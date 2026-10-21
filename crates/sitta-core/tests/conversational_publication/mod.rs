@@ -63,7 +63,7 @@ impl flow::Host for PublicationHost {
             ProcessPhase::GroupStopped
         );
         assert!(store.attempt(attempt.id)?.ended_ms.is_none());
-        assert!(store.workflow(self.task)?.unwrap().pull_request.is_none());
+        assert!(store.workflow(self.task)?.unwrap().pull_requests.is_empty());
         assert_eq!(tools.len(), 3);
         assert!(tools.iter().all(|tool| {
             tool.attempt_id == attempt.id
@@ -199,7 +199,8 @@ fn lead_native_delivery(force_uncertain: bool) -> Result<()> {
     }
     let saved = p.store.workflow(p.task.id)?.unwrap();
     assert_eq!(saved.verification, original);
-    assert_eq!(saved.pull_request.as_ref().unwrap().pr.url, url);
+    assert_eq!(saved.pull_requests.len(), 1);
+    assert_eq!(saved.pull_requests[0].pr.url, url);
     assert_eq!(p.store.task(p.task.id)?.state, TaskState::Completed);
     let status = Command::new("/usr/bin/git")
         .arg("-C")
@@ -248,21 +249,20 @@ fn lead_native_delivery(force_uncertain: bool) -> Result<()> {
     };
     let runtime = sitta_core::interactive::TaskRuntime::new(&p.db, config.clone())?;
     let listing = runtime.overview(None, 100)?;
-    let status = listing
-        .tasks
-        .iter()
-        .find(|t| t.id == p.task.id)
-        .unwrap()
-        .status
-        .as_ref()
-        .unwrap();
-    assert_eq!(status.pull_request_url.as_deref(), Some(url));
+    let row = listing.tasks.iter().find(|t| t.id == p.task.id).unwrap();
     assert_eq!(
-        status.reason,
+        row.pull_requests
+            .iter()
+            .map(|p| (p.pr.url.as_str(), p.pr.state.as_str()))
+            .collect::<Vec<_>>(),
+        [(url, "open")]
+    );
+    assert_eq!(
+        row.status.as_ref().unwrap().reason,
         Some(sitta_core::interactive::TaskStatusReason::PullRequestOpen)
     );
-    let controller = sitta_core::interactive::TaskController::new(&p.db, p.task.id, config)?;
-    assert_eq!(controller.snapshot()?.pull_request.unwrap().pr.url, url);
+    let controller =
+        sitta_core::interactive::TaskController::new(&p.db, p.task.id, config.clone())?;
     assert!(!controller.snapshot()?.running);
     let timeline = p.store.timeline(p.task.id, None, 200)?;
     assert!(timeline.entries.iter().any(|e| e.detail.contains(url)
@@ -273,14 +273,60 @@ fn lead_native_delivery(force_uncertain: bool) -> Result<()> {
     p.reopen()?;
     assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
     assert_eq!(
-        p.store
-            .workflow(p.task.id)?
-            .unwrap()
-            .pull_request
-            .unwrap()
+        p.store.workflow(p.task.id)?.unwrap().pull_requests[0]
             .pr
             .url,
         url
+    );
+    if force_uncertain {
+        return Ok(());
+    }
+    // A follow-up PR joins the list; observing the first again updates its entry.
+    let second = "https://github.com/fixture/project/pull/2";
+    let observe = |url: &str, number: u64, state: &str, extra: serde_json::Value| {
+        let mut observed = json!({"url":url,"number":number,"state":state,"headRefOid":"b".repeat(40),"baseRefName":"main"});
+        observed
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({
+            "text":json!({"response":"PR observed","pull_request":url,"progress":Progress::default(),"action":{"kind":"reply"}}).to_string(),
+            "native_commands":[["/usr/bin/printf","%s",observed.to_string()]]
+        })
+    };
+    fs::write(
+        p.root.path().join("codex/workflow.json"),
+        serde_json::to_vec(&json!([
+            observe(
+                second,
+                2,
+                "OPEN",
+                json!({"title":"Split the docs","additions":12,"deletions":3})
+            ),
+            observe(url, 1, "MERGED", json!({}))
+        ]))?,
+    )?;
+    for message in ["second", "refresh"] {
+        p.store.send_message(p.task.id, message, "PR 하나 더")?;
+        models.advance(&mut p, &mut host)?;
+    }
+    let runtime = sitta_core::interactive::TaskRuntime::new(&p.db, config)?;
+    let listing = runtime.overview(None, 100)?;
+    let row = listing.tasks.iter().find(|t| t.id == p.task.id).unwrap();
+    assert_eq!(
+        row.pull_requests
+            .iter()
+            .map(|p| (
+                p.pr.number,
+                p.pr.state.as_str(),
+                p.pr.title.as_deref(),
+                p.pr.additions
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (1, "merged", None, None),
+            (2, "open", Some("Split the docs"), Some(12))
+        ]
     );
     Ok(())
 }
@@ -305,7 +351,12 @@ fn prose_alone_cannot_attach_a_pr_or_complete_changed_followup() -> Result<()> {
         p.store.send_message(p.task.id, "publish", "PR 만들어줘")?;
         let status = models.advance(&mut p, &mut Host::new())?;
         assert_ne!(status, flow::Status::Completed);
-        assert!(p.store.workflow(p.task.id)?.unwrap().pull_request.is_none());
+        assert!(p
+            .store
+            .workflow(p.task.id)?
+            .unwrap()
+            .pull_requests
+            .is_empty());
         assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
     }
     Ok(())

@@ -567,6 +567,10 @@ pub struct PublishedPullRequest {
     pub state: String,
     pub head_commit: String,
     pub base: String,
+    /// Present only when the observed command output carried them.
+    pub title: Option<String>,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
 }
 
 /// A provider-observed native command result, separate from model prose.

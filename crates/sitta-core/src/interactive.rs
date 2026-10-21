@@ -97,7 +97,6 @@ pub struct Snapshot {
     pub task_plan: Option<crate::TaskPlanState>,
     pub native_plan: Option<crate::NativePlan>,
     pub pending_messages: usize,
-    pub pull_request: Option<PullRequestObservation>,
     /// While set, the worker waits for this reported quota reset (ms) and then
     /// retries in this app session. Closing the app abandons the wait.
     pub waiting_until: Option<i64>,
@@ -420,7 +419,6 @@ impl TaskController {
                 None
             },
             pending_messages,
-            pull_request: flow.pull_request.clone(),
         })
     }
     pub fn apply(&mut self, action: Action) -> Result<()> {

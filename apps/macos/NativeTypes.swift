@@ -702,6 +702,7 @@ struct TaskRow: Decodable, Equatable, Sendable, Identifiable {
   // Last stored activity at the latest Home snapshot. Home refreshes on task,
   // account and crew state changes; text chunks update the task view alone.
   @RequiredNullable var last_activity_ms: Int64?
+  let pull_requests: [TaskPullRequest]
   let id: Int64
   let request: String
   // Lead's name for the task; nil until its first decision names it.
@@ -711,16 +712,19 @@ struct TaskRow: Decodable, Equatable, Sendable, Identifiable {
   // Lead's title, else the request's first line as a provisional one.
   var name: String { title ?? request.taskTitle }
 }
-// A pull request a task opened, for its sidebar row. The status carries one URL
-// today; state, title and the diff size come with the core's per-task list.
-struct TaskPullRequest: Equatable, Sendable {
-  enum State: String, Sendable { case open, merged, closed }
+// A pull request a task opened, for its sidebar row, oldest first. state is the
+// value the lead last observed at observed_ms, not a live GitHub state; the
+// listing never asks GitHub again. Title and diff size are nil unless that
+// observation carried them.
+struct TaskPullRequest: Decodable, Equatable, Sendable {
+  enum State: String, Decodable, Sendable { case open, merged, closed }
   let number: Int
   let url: String
-  let state: State?
-  var title: String? = nil
-  var additions: UInt64? = nil
-  var deletions: UInt64? = nil
+  let state: State
+  let observed_ms: Int64
+  @RequiredNullable var title: String?
+  @RequiredNullable var additions: UInt64?
+  @RequiredNullable var deletions: UInt64?
 }
 struct TeamRow: Decodable, Equatable, Sendable, Identifiable {
   let reference: ExecutionReference
@@ -1458,7 +1462,8 @@ struct MessageDelivery: Codable, Equatable, Sendable {
 // Listing does not reconstruct workers. A saved lease after restart needs recovery;
 // a saved limit is a question until explicitly answered. Unknown history gives nil
 // status. stop_confirmation and recovery remain actionable exceptions. done with
-// pull_request_open records an observed PR, not CI success or verified completion.
+// pull_request_open means some PR was open when last observed, not CI success,
+// verified completion or a current GitHub state.
 struct TaskStatus: Codable, Equatable, Sendable {
   enum Kind: String, Codable, Sendable {
     case running, stopping, responseNeeded = "response_needed", waiting, stopped, done
@@ -1471,7 +1476,6 @@ struct TaskStatus: Codable, Equatable, Sendable {
   let reason: Reason?
   let detail: String?
   let resets_ms: Int64?
-  let pull_request_url: String?
 }
 // Saved display observations, including unsupported scopes. Sparse updates retain
 // other windows and their timestamps. Missing values stay nil. Admission uses

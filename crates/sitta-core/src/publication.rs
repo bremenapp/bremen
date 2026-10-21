@@ -50,6 +50,9 @@ pub(crate) fn accept_observation(
         state: String,
         head_ref_oid: String,
         base_ref_name: String,
+        title: Option<String>,
+        additions: Option<u64>,
+        deletions: Option<u64>,
     }
     let observed: Observed = serde_json::from_str(&raw)?;
     let parts: Vec<_> = observed
@@ -90,6 +93,9 @@ pub(crate) fn accept_observation(
             state,
             head_commit: observed.head_ref_oid,
             base: observed.base_ref_name,
+            title: observed.title.filter(|t| !t.trim().is_empty()),
+            additions: observed.additions,
+            deletions: observed.deletions,
         },
     };
     audit(
@@ -99,6 +105,14 @@ pub(crate) fn accept_observation(
         "pull_request_observed",
         &value,
     )?;
-    flow.pull_request = Some(value);
+    // A task can open several PRs; observing one again replaces its entry.
+    match flow
+        .pull_requests
+        .iter_mut()
+        .find(|saved| saved.pr.number == value.pr.number)
+    {
+        Some(saved) => *saved = value,
+        None => flow.pull_requests.push(value),
+    }
     Ok(())
 }

@@ -293,9 +293,10 @@ pub struct Workflow {
     /// Original verification retained only while completed artifacts stay unchanged.
     #[serde(default)]
     pub completed_followup: Option<i64>,
-    /// Most recent provider-observed PR, independent of completed artifact evidence.
+    /// Provider-observed PRs in first-observed order, each holding its latest
+    /// observation, independent of completed artifact evidence.
     #[serde(default)]
-    pub pull_request: Option<PullRequestObservation>,
+    pub pull_requests: Vec<PullRequestObservation>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1729,7 +1730,7 @@ fn prompt(
         "purpose":request.purpose,"instructions":request.instructions,"reason":request.reason,"note_refs":request.note_refs});
     let mut context = json!({"shared_notes":shared_notes,"handoff":handoff, "execution":execution,
         "user_messages":user_messages, "previous_response":flow.last_response,
-        "responsibilities":responsibilities,"verified_checks":checks,"completed_followup":flow.completed_followup,"task_title":flow.title,"pull_request":flow.pull_request,"feedback":flow.feedback, "last_command":last_command,
+        "responsibilities":responsibilities,"verified_checks":checks,"completed_followup":flow.completed_followup,"task_title":flow.title,"pull_requests":flow.pull_requests,"feedback":flow.feedback, "last_command":last_command,
         "recent_native_tools":recent_native_tools, "native_tool_context_is_partial":true,
         "workspace_root_entries":entries, "root_listing_may_be_partial":entries.len() == 256});
     // Only a start that missed the remote needs context: the model decides

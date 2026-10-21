@@ -570,7 +570,7 @@ struct TaskRowView: View {
     case (.responseNeeded, _): return "Confirm the previous run stopped"
     case (.waiting, _):
       return status.resets_ms.map { "Continues after the \(Stamp.time($0)) reset" } ?? "Waiting for reset"
-    case (.done, .pullRequestOpen): return pullRequests?.lead.map { "PR #\($0.number) open" } ?? "PR open"
+    case (.done, .pullRequestOpen): return pullRequests?.lead.map { "Finished with PR #\($0.number)" } ?? "Finished with a pull request"
     case (.stopped, .error): return "Stopped on an error"
     default: return StatusIcon.label(status)
     }
@@ -580,18 +580,16 @@ struct TaskRowView: View {
 // The pull requests a task opened, oldest first.
 struct TaskPullRequests: Equatable {
   let all: [TaskPullRequest]
-  // The one the row names: open first, then unknown, merged, closed; newest within each.
-  // A card only adds something once there are several or one carries details.
-  var hasCard: Bool { all.count > 1 || all.contains { $0.state != nil || $0.title != nil } }
+  // The one the row names: open first, then merged, closed; newest within each.
   var lead: TaskPullRequest? {
     all.enumerated().max { a, b in
-      (Self.rank(a.element.state), a.offset) < (Self.rank(b.element.state), b.offset)
+      (Self.rank(a.element.state), a.element.observed_ms, a.offset)
+        < (Self.rank(b.element.state), b.element.observed_ms, b.offset)
     }?.element
   }
-  private static func rank(_ state: TaskPullRequest.State?) -> Int {
+  private static func rank(_ state: TaskPullRequest.State) -> Int {
     switch state {
-    case .open: 3
-    case nil: 2
+    case .open: 2
     case .merged: 1
     case .closed: 0
     }
@@ -608,7 +606,7 @@ private struct PullRequestMark: View {
     Text(pullRequests.lead.map { "#\($0.number)" } ?? "")
       .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
       .frame(minHeight: 18).contentShape(Rectangle())
-      .onHover { hovering = $0 && pullRequests.hasCard }
+      .onHover { hovering = $0 }
       .task(id: hovering) {
         guard hovering else { return shown = false }
         try? await Task.sleep(for: .milliseconds(350))
@@ -624,7 +622,7 @@ struct PullRequestCard: View {
   let pullRequests: TaskPullRequests
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      ForEach(pullRequests.all.reversed(), id: \.number) { pullRequest($0) }
+      ForEach(pullRequests.all.reversed(), id: \.url) { pullRequest($0) }
     }
     .padding(14).frame(width: 280, alignment: .leading)
   }
@@ -636,7 +634,8 @@ struct PullRequestCard: View {
       }
       .font(Typeface.text(12.5))
       HStack(spacing: 6) {
-        if let state = pr.state { Text(state.rawValue.capitalized).foregroundStyle(Palette.fog) }
+        // The last observed state, never presented as live.
+        Text("\(pr.state.rawValue.capitalized) as of \(Stamp.time(pr.observed_ms))").foregroundStyle(Palette.fog)
         if let added = pr.additions { Text("+\(added)").foregroundStyle(Palette.added) }
         if let deleted = pr.deletions { Text("−\(deleted)").foregroundStyle(Palette.red) }
       }
@@ -683,7 +682,7 @@ struct StatusIcon: View {
     case (.waiting, _): "Waiting for reset"
     case (.stopped, .error): "Error"
     case (.stopped, _): "Stopped"
-    case (.done, .pullRequestOpen): "Done, PR open"
+    case (.done, .pullRequestOpen): "Done with a pull request"
     case (.done, _): "Done"
     default: "Unknown status"
     }
@@ -739,12 +738,9 @@ extension ProviderUsage {
 }
 
 extension AppModel {
-  // The row's pull requests: the status's one until the core sends the list.
+  // The row's pull requests; none leaves the row without a mark.
   func pullRequests(_ task: TaskRow) -> TaskPullRequests? {
-    guard let url = task.status?.pull_request_url,
-      let number = url.split(separator: "/").last.flatMap({ Int($0) })
-    else { return nil }
-    return TaskPullRequests(all: [TaskPullRequest(number: number, url: url, state: nil)])
+    task.pull_requests.isEmpty ? nil : TaskPullRequests(all: task.pull_requests)
   }
   // The name a project goes by: the user's, else its folder's.
   func projectName(_ path: String) -> String {

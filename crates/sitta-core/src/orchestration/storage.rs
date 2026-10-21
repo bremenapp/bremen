@@ -302,7 +302,7 @@ impl Store {
             orchestration_request: Some(bootstrap),
             decision_repair: None,
             completed_followup: None,
-            pull_request: None,
+            pull_requests: Vec::new(),
             title: None,
         };
         tx.execute(

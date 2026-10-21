@@ -341,6 +341,17 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(historical.last_role?.id == "historical" && historical.last_role?.symbol == nil)
     let home = try decode(HomeReply.self, "home")
     precondition(home.chats.isEmpty)
+    let prHome = try decode(HomeReply.self, "home_pull_requests")
+    let prRow = prHome.tasks.first { !$0.pull_requests.isEmpty }!
+    precondition(prRow.pull_requests.map(\.number) == [1, 2])
+    precondition(prRow.pull_requests.map(\.state) == [.merged, .open])
+    precondition(prRow.pull_requests[0].title == nil && prRow.pull_requests[0].additions == nil)
+    precondition(prRow.pull_requests[1].observed_ms == 1893456000001)
+    precondition(prRow.pull_requests[1].title == "Follow-up")
+    precondition(prRow.pull_requests[1].additions == 12 && prRow.pull_requests[1].deletions == 3)
+    let prJSON = fixtures["home_pull_requests"]!["tasks"].items.first { !$0["pull_requests"].items.isEmpty }!
+    try rejects(TaskRow.self, changing(prJSON, "pull_requests", to: nil))
+
     try rejects(HomeReply.self, changing(fixtures["home"]!, "chats", to: nil))
     try rejects(HomeReply.self, changing(fixtures["home"]!, "next_before", to: nil))
     let chatHome = try decode(HomeReply.self, "home_chat")
