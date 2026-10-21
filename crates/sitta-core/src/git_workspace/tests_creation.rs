@@ -143,7 +143,6 @@ fn source_notice_preserves_sparse_omissions_and_counts_empty_intent_to_add() {
 
 #[test]
 fn fetch_refreshes_selected_branch_without_moving_local_refs_and_offline_keeps_same_base() {
-    let _observations = crate::supervisor::WriterObservationFixture::install(true);
     let mut p = Project::new();
     let remote = p.root.path().join("remote.git");
     p.git(&[
@@ -199,7 +198,8 @@ fn fetch_refreshes_selected_branch_without_moving_local_refs_and_offline_keeps_s
 
 #[test]
 fn uncertain_fetch_stop_never_selects_a_local_fallback() {
-    let _observations = crate::supervisor::WriterObservationFixture::install(false);
+    // The fetch group cannot be inspected, so its termination stays unconfirmed.
+    let _denied = crate::supervisor::ObservationFailure::install_any();
     let p = Project::new();
     p.git(&[
         "remote",
@@ -352,7 +352,6 @@ fn cancel_hanging_fetch_confirms_transport_exit_and_does_not_start_locally() {
     let database = p.store.path.clone();
     let source = p.source.clone();
     let worker = thread::spawn(move || {
-        let _observations = crate::supervisor::WriterObservationFixture::install(true);
         Store::open(&database)
             .unwrap()
             .git_task_start(&source, "main", &cancel)

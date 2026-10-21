@@ -11,29 +11,14 @@ thread_local! {
     static DENIED_TIMES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static SNAPSHOT_HOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
         const { std::cell::RefCell::new(None) };
-    static WRITER_OBSERVATION: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
-// Policy tests supply external-process evidence independently of other apps.
-// Owned process groups still use real libproc observations; the supervisor and
-// shutdown tests exercise external snapshots without this fixture.
-pub(crate) struct WriterObservationFixture(Option<bool>);
-impl WriterObservationFixture {
-    pub(crate) fn install(stopped: bool) -> Self {
-        Self(WRITER_OBSERVATION.replace(Some(stopped)))
-    }
-}
-impl Drop for WriterObservationFixture {
-    fn drop(&mut self) {
-        WRITER_OBSERVATION.set(self.0);
-    }
-}
-pub(super) fn writer_observation_result() -> Option<bool> {
-    WRITER_OBSERVATION.get()
 }
 
 pub(super) fn check_observation(pid: i32) -> Result<()> {
-    if DENIED_PID.get() == Some(pid) {
+    // PID 0 is never enumerated, so it stands for every process.
+    if DENIED_PID
+        .get()
+        .is_some_and(|denied| denied == pid || denied == 0)
+    {
         let left = DENIED_TIMES.get();
         if left == 1 {
             DENIED_PID.set(None);
@@ -45,8 +30,11 @@ pub(super) fn check_observation(pid: i32) -> Result<()> {
     }
     Ok(())
 }
-struct ObservationFailure;
+pub(crate) struct ObservationFailure;
 impl ObservationFailure {
+    pub(crate) fn install_any() -> Self {
+        Self::install(0)
+    }
     fn install(pid: i32) -> Self {
         DENIED_TIMES.set(0);
         DENIED_PID.set(Some(pid));
@@ -1372,136 +1360,6 @@ fn owned_process_query_failure_keeps_cleanup_unconfirmed() {
         .confirmed());
 }
 
-fn observed(pid: i32, parent: i32, started: u64) -> Observed {
-    Observed {
-        identity: ProcessIdentity {
-            pid,
-            started_seconds: started,
-            started_microseconds: 0,
-        },
-        pgid: parent,
-        parent,
-        zombie: false,
-    }
-}
-
-#[test]
-fn final_snapshot_classifies_a_new_child_of_a_preexisting_process() {
-    let baseline = vec![observed(10, 1, 1), observed(20, 1, 2)];
-    let current = baseline.clone();
-    // An unrelated app forks after the first cleanup observation. Its live
-    // parent still has the identity recorded before our command was launched.
-    let child = observed(30, 20, 3);
-    let mut reads = Vec::new();
-    let confirmed = final_user_snapshot(&baseline, &current, &[10, 20, 30], |pid| {
-        reads.push(pid);
-        Ok(current
-            .iter()
-            .chain(std::iter::once(&child))
-            .find(|p| p.identity.pid == pid)
-            .cloned())
-    })
-    .unwrap();
-    assert!(
-        confirmed,
-        "a new PID alone does not establish an escaped writer"
-    );
-    assert_eq!(reads, [10, 20, 30, 20]);
-}
-
-#[test]
-fn new_process_provenance_requires_live_ancestry_and_original_identities() {
-    let baseline = vec![observed(10, 1, 1), observed(20, 1, 2)];
-    let current = baseline.clone();
-    let leaf = observed(40, 30, 4);
-    let middle = observed(30, 20, 3);
-    let mut zombie_parent = baseline[1].clone();
-    zombie_parent.zombie = true;
-    for (name, fresh, expected) in [
-        (
-            "live multi-generation ancestry",
-            vec![leaf.clone(), middle.clone(), baseline[1].clone()],
-            true,
-        ),
-        ("orphan", vec![observed(40, 1, 4)], false),
-        ("parent disappeared", vec![leaf.clone()], false),
-        (
-            "parent is a zombie",
-            vec![leaf.clone(), middle.clone(), zombie_parent],
-            false,
-        ),
-        (
-            "parent PID reused before child",
-            vec![leaf.clone(), observed(30, 20, 5), baseline[1].clone()],
-            false,
-        ),
-        (
-            "baseline PID reused",
-            vec![leaf.clone(), middle.clone(), observed(20, 1, 3)],
-            false,
-        ),
-        (
-            "ancestry cycle",
-            vec![observed(40, 30, 4), observed(30, 40, 4)],
-            false,
-        ),
-        ("new PID disappeared", vec![], false),
-    ] {
-        let result = final_user_snapshot(&baseline, &current, &[40], |pid| {
-            Ok(fresh.iter().find(|p| p.identity.pid == pid).cloned())
-        })
-        .unwrap();
-        assert_eq!(result, expected, "{name}");
-    }
-    for failed_pid in [40, 30, 20] {
-        let error = final_user_snapshot(&baseline, &current, &[40], |pid| {
-            ensure!(pid != failed_pid, "injected query failure");
-            Ok([&leaf, &middle, &baseline[1]]
-                .into_iter()
-                .find(|p| p.identity.pid == pid)
-                .cloned())
-        })
-        .unwrap_err();
-        assert!(error.to_string().contains("injected query failure"));
-    }
-}
-
-#[test]
-fn final_snapshot_does_not_reclassify_changed_or_missing_known_processes() {
-    let baseline = vec![observed(10, 1, 1), observed(20, 1, 2)];
-    let child = observed(30, 20, 3);
-    let current = vec![baseline[0].clone(), baseline[1].clone(), child.clone()];
-    for changed in [
-        None,
-        Some(observed(30, 20, 4)),
-        Some(observed(30, 10, 3)),
-        Some(Observed {
-            pgid: 99,
-            ..child.clone()
-        }),
-    ] {
-        assert!(!final_user_snapshot(&baseline, &current, &[30], |_| Ok(changed.clone())).unwrap());
-    }
-    let mut zombie = child.clone();
-    zombie.zombie = true;
-    assert!(
-        !final_user_snapshot(&baseline, &[zombie], &[30], |_| Ok(Some(child.clone()))).unwrap()
-    );
-}
-
-#[test]
-fn first_snapshot_also_requires_baseline_ancestry() {
-    let baseline = vec![observed(10, 1, 1), observed(20, 1, 2)];
-    let mut current = baseline.clone();
-    current.push(observed(30, 20, 3));
-    current.push(observed(40, 30, 4));
-    assert!(!unexplained_processes(&baseline, &current).unwrap());
-    current[3].parent = 1;
-    assert!(unexplained_processes(&baseline, &current).unwrap());
-    current[3].zombie = true;
-    assert!(!unexplained_processes(&baseline, &current).unwrap());
-}
-
 #[test]
 fn utility_stop_confirms_descendants_before_reaping_leader() {
     let root = tempfile::tempdir().unwrap();
@@ -1565,19 +1423,6 @@ fn unreaped_process_keeps_its_observable_identity_and_zombie_state() {
         ensure!(
             zombie.identity == live.identity && zombie.zombie,
             "missing zombie identity"
-        );
-        ensure!(
-            list_pids(4, unsafe { libc::getuid() })?.contains(&pid),
-            "missing listed zombie"
-        );
-        ensure!(
-            final_user_snapshot(
-                std::slice::from_ref(&live),
-                std::slice::from_ref(&zombie),
-                &[pid],
-                observe
-            )?,
-            "stable zombie is not a surviving writer"
         );
         Ok(())
     })();

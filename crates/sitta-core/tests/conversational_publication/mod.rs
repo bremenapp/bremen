@@ -30,8 +30,8 @@ impl flow::Host for PublicationHost {
                 }
             )
         {
-            // The provider has launched and captured its baseline. This unrelated
-            // orphan must make the later external-writer snapshot uncertain.
+            // The provider has launched. This unrelated orphan must not block
+            // delivery; owned-process stop evidence does not cover it.
             self.orphan = Some(unclassified_process::UnclassifiedProcess::start().unwrap());
         }
         self.base.activity(event);
