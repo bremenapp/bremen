@@ -809,6 +809,8 @@ pub struct ClaudeAttempt {
     /// Usage each API request of the current turn reported, by message id,
     /// as model and [input, cache read, cache creation, output].
     requests: std::collections::BTreeMap<String, (String, [i64; 4])>,
+    /// The latest request's model and prompt size, cache included.
+    last_prompt: Option<(String, i64)>,
     session_instruction_bytes: u64,
 }
 impl ClaudeAttempt {
@@ -939,6 +941,7 @@ impl ClaudeAttempt {
             _runtime: runtime,
             usage_baseline: previous.map(|s| s.conversation_usage).unwrap_or_default(),
             requests: Default::default(),
+            last_prompt: None,
             session_instruction_bytes: addition.len() as u64,
         };
         store.save_provider_state(id, &this.state)?;
@@ -1409,10 +1412,19 @@ impl ClaudeAttempt {
         self.observe_request(store, v)?;
         self.native_assistant(store, v)
     }
+    fn prompt_of(&self, model: &str) -> Option<i64> {
+        self.last_prompt
+            .as_ref()
+            .filter(|(last, _)| last == model)
+            .map(|(_, tokens)| *tokens)
+    }
     /// The meter for the current turn's per-request sum, one per model.
     fn request_meter(&self, model: &str) -> Option<String> {
         let turn = self.state.turn_id.as_deref()?;
-        Some(format!("claude:{}:{model}:turn:{turn}", self.state.session_id))
+        Some(format!(
+            "claude:{}:{model}:turn:{turn}",
+            self.state.session_id
+        ))
     }
     /// Each API request reports its usage on its assistant message. Until the
     /// turn's result gives the total, their sum stands in, so a turn that
@@ -1427,7 +1439,13 @@ impl ClaudeAttempt {
         ) else {
             return Ok(());
         };
-        let n = |key| usage.get(key).and_then(Value::as_i64).filter(|n| *n >= 0).unwrap_or(0);
+        let n = |key| {
+            usage
+                .get(key)
+                .and_then(Value::as_i64)
+                .filter(|n| *n >= 0)
+                .unwrap_or(0)
+        };
         let seen = [
             n("input_tokens"),
             n("cache_read_input_tokens"),
@@ -1442,6 +1460,11 @@ impl ClaudeAttempt {
         for (kept, seen) in entry.1.iter_mut().zip(seen) {
             *kept = (*kept).max(seen);
         }
+        let [input, read, created, _] = entry.1;
+        self.last_prompt = Some((
+            model.to_owned(),
+            input.saturating_add(read).saturating_add(created),
+        ));
         let mut models = std::collections::BTreeMap::<&str, [i64; 4]>::new();
         for (model, counts) in self.requests.values() {
             let sum = models.entry(model).or_default();
@@ -1467,6 +1490,8 @@ impl ClaudeAttempt {
                     reasoning_output_tokens: None,
                     cost: None,
                     is_final: false,
+                    context_tokens: self.prompt_of(model),
+                    context_window: None,
                 },
             )?;
         }
@@ -1519,8 +1544,11 @@ impl ClaudeAttempt {
             .context("The Claude exit status is missing")?;
         let totals = protocol::usage(&self.state.session_id, v)?;
         // The result's totals replace the turn's per-request sum.
-        let models: std::collections::BTreeSet<String> =
-            self.requests.values().map(|(model, _)| model.clone()).collect();
+        let models: std::collections::BTreeSet<String> = self
+            .requests
+            .values()
+            .map(|(model, _)| model.clone())
+            .collect();
         for model in models {
             if let Some(meter) = self.request_meter(&model) {
                 store.discard_usage(self.state.attempt_id, &meter)?;
@@ -1532,7 +1560,8 @@ impl ClaudeAttempt {
             if failed && total.input_tokens == Some(0) && total.output_tokens == Some(0) {
                 continue;
             }
-            let usage = session::usage_since(total, &self.usage_baseline)?;
+            let mut usage = session::usage_since(total, &self.usage_baseline)?;
+            usage.context_tokens = self.prompt_of(&usage.model);
             let seq = store.attempt(self.state.attempt_id)?.last_seq + 1;
             store.record_usage(self.state.attempt_id, seq, usage.clone())?;
             self.emit(ClaudeEvent::Usage(usage.clone()))?;

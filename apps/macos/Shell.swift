@@ -126,8 +126,7 @@ struct Sidebar: View {
             UsageMeters(model: model).contentShape(Rectangle())
           }
           .buttonStyle(.tactile(.row, radius: 10))
-          .help("Each provider's most-used window. Click for all windows and resets")
-          .popover(isPresented: $usageOpen, arrowEdge: .trailing) {
+          .hoverCard(isPresented: $usageOpen) {
             UsagePopover(model: model) {
               usageOpen = false
               openSettings(.providers)
@@ -234,9 +233,8 @@ struct Sidebar: View {
       .padding(.vertical, 6).frame(width: 60).contentShape(Rectangle())
     }
     .buttonStyle(.tactile(.row, radius: 8))
-    .tip(usageSummary + "\nClick for all windows and resets")
     .accessibilityLabel("Usage, " + usageSummary)
-    .popover(isPresented: $usageOpen, arrowEdge: .trailing) {
+    .hoverCard(isPresented: $usageOpen) {
       UsagePopover(model: model) {
         usageOpen = false
         openSettings(.providers)
@@ -802,147 +800,210 @@ extension AppModel {
   }
 }
 
+extension AppModel {
+  // Windows every model shares, shortest first: 5h above 7d.
+  func sharedWindows(_ usage: ProviderUsage) -> [ProviderUsage.Window] {
+    usage.windows.filter { $0.scope == nil && ($0.duration_minutes ?? 0) > 0 }
+      .sorted { ($0.duration_minutes ?? 0) < ($1.duration_minutes ?? 0) }
+  }
+  // At its saved cap, or used up.
+  func over(_ usage: ProviderUsage, _ window: ProviderUsage.Window) -> Bool {
+    guard let used = window.used_percent else { return false }
+    return used >= min(100, cap(provider: usage.provider, account: usage.account, window: window.window) ?? 100)
+  }
+}
+
+// Each provider's shared windows as strands of one gauge, 5h over 7d, and a
+// model's own window, such as Fable's weekly allowance, on a line below.
 private struct UsageMeters: View {
   @ObservedObject var model: AppModel
   var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
+    VStack(alignment: .leading, spacing: 9) {
       Text("Usage").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog)
       ForEach(model.activeUsage, id: \.key) { usage in
-        if let (top, over) = model.busiest(usage) {
-          HStack(spacing: 8) {
+        let shared = model.sharedWindows(usage)
+        let own = usage.windows.filter { $0.scope != nil && $0.used_percent != nil }
+        VStack(alignment: .leading, spacing: 5) {
+          HStack(spacing: 7) {
             ProviderMark(provider: usage.provider, size: 7)
-            Text(model.usageName(usage)).font(Typeface.text(12)).foregroundStyle(Palette.ink)
-              .frame(width: 70, alignment: .leading).lineLimit(1)
-            Meter(value: top.used_percent, cap: model.cap(provider: usage.provider, account: usage.account, window: top.window), over: over)
-              .frame(height: 4)
-            HStack(spacing: 3) {
-              Text(UsageWindowLabel.text(top))
-              Text(top.used_percent.map { "\(Int($0.rounded()))%" } ?? "–").rolling(top.used_percent)
-            }
-            .font(Typeface.text(11)).monospacedDigit().foregroundStyle(over ? Palette.red : Palette.fog)
-            .frame(width: 54, alignment: .trailing)
+            Text(model.usageName(usage)).font(Typeface.text(12)).foregroundStyle(Palette.ink).lineLimit(1)
+            Spacer(minLength: 4)
+            ForEach(shared, id: \.window) { window in figure(window, over: model.over(usage, window)) }
           }
-          // An old read fades instead of passing for the current value.
-          .opacity(UsageAge.stale(top.observed_ms) ? 0.45 : 1)
-          .help(UsageAge.text(top.observed_ms))
-        }
-        // A model's own window, such as Fable's weekly allowance, under its provider.
-        ForEach(usage.windows.filter { $0.scope != nil && $0.used_percent != nil }, id: \.window) { window in
-          HStack(spacing: 8) {
-            Color.clear.frame(width: 7, height: 7)
-            Text(window.scope ?? "").font(Typeface.text(12)).foregroundStyle(Palette.fog)
-              .frame(width: 70, alignment: .leading).lineLimit(1)
-            Meter(value: window.used_percent, cap: nil, over: false).frame(height: 4)
-            HStack(spacing: 3) {
-              Text(UsageWindowLabel.text(minutes: window.duration_minutes, fallback: window.window))
-              Text(window.used_percent.map { "\(Int($0.rounded()))%" } ?? "–").rolling(window.used_percent)
+          strands(usage, shared)
+          ForEach(own, id: \.window) { window in
+            HStack(spacing: 7) {
+              Text(window.scope ?? "").font(Typeface.text(11.5)).foregroundStyle(Palette.fog).lineLimit(1)
+              Spacer(minLength: 4)
+              figure(window, over: model.over(usage, window))
             }
-            .font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.fog)
-            .frame(width: 54, alignment: .trailing)
+            .padding(.leading, 14).padding(.top, 2)
+            strands(usage, [window])
           }
-          .opacity(UsageAge.stale(window.observed_ms) ? 0.45 : 1)
-          .help(UsageAge.text(window.observed_ms))
         }
+        // An old read fades instead of passing for the current value.
+        .opacity(UsageAge.stale(usage.observedMS) ? 0.45 : 1)
       }
     }
     .padding(.horizontal, 10).padding(.vertical, 8)
   }
+  // "5h 32": the window in fog, the percentage in ink, red over the cap.
+  private func figure(_ window: ProviderUsage.Window, over: Bool) -> some View {
+    HStack(spacing: 3) {
+      Text(UsageWindowLabel.text(minutes: window.duration_minutes, fallback: window.window))
+        .foregroundStyle(Palette.fog)
+      Text(window.used_percent.map { "\(Int($0.rounded()))" } ?? "–").rolling(window.used_percent)
+        .foregroundStyle(over ? Palette.red : Palette.ink)
+    }
+    .font(Typeface.text(11)).monospacedDigit()
+  }
+  private func strands(_ usage: ProviderUsage, _ windows: [ProviderUsage.Window]) -> some View {
+    UsageGauge(
+      strands: windows.map { window in
+        UsageGauge.Strand(
+          value: window.used_percent,
+          cap: model.cap(provider: usage.provider, account: usage.account, window: window.window),
+          over: model.over(usage, window))
+      },
+      tint: Palette.provider(usage.provider)
+    )
+    .padding(.leading, 14)
+  }
 }
 
-private struct Meter: View {
-  let value: Double?
-  let cap: Double?
-  let over: Bool
-  // Crossing the cap makes the bar glow red once.
+// One gauge per provider: a row of cells per window, shortest first and
+// lighter. A cell past the saved cap, or of a used-up window, is red; the
+// gauge glows red once when a window crosses it.
+struct UsageGauge: View {
+  struct Strand: Equatable {
+    let value: Double?
+    let cap: Double?
+    let over: Bool
+  }
+  let strands: [Strand]
+  let tint: Color
+  var cells = 24
+  var height: CGFloat = 5
   @State private var wash = 0.0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
   var body: some View {
-    GeometryReader { geometry in
-      ZStack(alignment: .leading) {
-        Capsule().fill(Palette.soft)
-        if let value {
-          Capsule().fill(over ? Palette.red : Palette.meter)
-            .frame(width: geometry.size.width * min(1, max(0, value / 100)))
-            .shadow(color: Palette.red.opacity(0.7 * wash), radius: 5)
-            .animation(reduceMotion ? nil : Motion.ease, value: value)
-        }
-        if let cap {
-          Rectangle().fill(Palette.ink.opacity(0.55)).frame(width: 1.5, height: geometry.size.height + 6)
-            .offset(x: geometry.size.width * min(1, cap / 100) - 0.75)
-        }
+    VStack(spacing: 2) {
+      ForEach(Array(strands.enumerated()), id: \.offset) { index, strand in
+        row(strand, light: index < strands.count - 1)
+          .frame(height: index < strands.count - 1 ? max(3, height - 2) : height)
       }
     }
-    .onChange(of: over) { was, now in
+    .shadow(color: Palette.red.opacity(0.7 * wash), radius: 5)
+    .animation(reduceMotion ? nil : Motion.ease, value: strands)
+    .onChange(of: strands.contains(where: \.over)) { was, now in
       guard !was, now, !reduceMotion else { return }
       wash = 1
       withAnimation(.easeOut(duration: 0.6).delay(Motion.standard)) { wash = 0 }
     }
   }
+
+  private func row(_ strand: Strand, light: Bool) -> some View {
+    GeometryReader { g in
+      let gap: CGFloat = 1.5
+      let width = (g.size.width - gap * CGFloat(cells - 1)) / CGFloat(cells)
+      let lit = Double(cells) * min(1, max(0, (strand.value ?? 0) / 100))
+      HStack(spacing: gap) {
+        ForEach(0..<cells, id: \.self) { i in
+          // A cell partly reached lights dimly.
+          let amount = min(1, max(0, lit - Double(i)))
+          let red = strand.over && (strand.cap.map { Double(i) >= Double(cells) * $0 / 100 } ?? true)
+          RoundedRectangle(cornerRadius: 1)
+            .fill(amount > 0 ? (red ? Palette.red : tint.opacity(light ? 0.5 : 1)) : Palette.soft)
+            .opacity(amount > 0 ? 0.35 + 0.65 * amount : 1)
+            .frame(width: width)
+        }
+      }
+    }
+  }
 }
 
-// Every observed window per provider, with the saved ceiling and next reset.
+// "4d 13h", "1h 48m", "12m": how long until a window resets.
+enum Countdown {
+  static func text(_ ms: Int64, now: Date = Date()) -> String {
+    let minutes = max(0, Int((Double(ms) / 1000 - now.timeIntervalSince1970) / 60))
+    if minutes >= 1440 { return "\(minutes / 1440)d \(minutes % 1440 / 60)h" }
+    if minutes >= 60 { return "\(minutes / 60)h \(minutes % 60)m" }
+    return minutes > 0 ? "\(minutes)m" : "<1m"
+  }
+}
+
+// Every observed window per provider, with the saved ceiling and time to reset.
 private struct UsagePopover: View {
   @ObservedObject var model: AppModel
   let openLimits: () -> Void
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      ForEach(model.activeUsage, id: \.key) { usage in
-        VStack(alignment: .leading, spacing: 6) {
-          HStack(spacing: 7) {
-            ProviderMark(provider: usage.provider, size: 7)
-            (Text(ProviderName.text(usage.provider))
-              + Text(model.accounts(of: usage.provider).count > 1
-                ? " · " + model.accountLabel(provider: usage.provider, account: usage.account) : "")
-                .foregroundColor(Palette.fog).fontWeight(.regular))
-              .font(Typeface.text(12.5, .semibold))
-              .foregroundStyle(Palette.black)
-            if let plan = usage.plan {
-              Text(plan).font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.ink)
-                .padding(.horizontal, 5).padding(.vertical, 1)
-                .background(RoundedRectangle(cornerRadius: 4).fill(Palette.soft))
-            }
-            Spacer()
-            if let seen = usage.observedMS {
-              Text(UsageAge.text(seen)).font(Typeface.text(11)).foregroundStyle(Palette.fog)
-            }
-            UsageRefreshButton(model: model, usages: [usage])
-          }
-          ForEach(usage.windows, id: \.window) { window in
-            let cap = model.cap(provider: usage.provider, account: usage.account, window: window.window)
-            let over = (window.used_percent ?? 0) >= (cap ?? 101)
-            HStack(spacing: 10) {
-              Text(UsageWindowLabel.text(window)).font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.fog)
-                .lineLimit(1).fixedSize().frame(minWidth: 22, alignment: .leading)
-              Meter(value: window.used_percent, cap: cap, over: over).frame(height: 5)
-              Text(window.used_percent.map { "\(Int($0.rounded()))%" } ?? "–")
-                .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(over ? Palette.red : Palette.black)
-                .rolling(window.used_percent).frame(width: 38, alignment: .trailing)
-              Group {
-                if let reset = window.resets_ms {
-                  (Text(Stamp.time(reset)).font(Typeface.text(11)).monospacedDigit() + Text(" reset"))
-                } else {
-                  Text("")
-                }
-              }
-              .font(Typeface.text(11)).foregroundStyle(Palette.fog).frame(width: 92, alignment: .trailing)
-            }
-            .padding(.leading, 14)
-            .opacity(UsageAge.stale(window.observed_ms) ? 0.45 : 1)
-          }
+    TimelineView(.periodic(from: .now, by: 30)) { context in
+      VStack(alignment: .leading, spacing: 0) {
+        ForEach(model.activeUsage, id: \.key) { usage in
+          provider(usage, now: context.date)
+          Divider().overlay(Palette.rule)
         }
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        Divider().overlay(Palette.rule)
+        HStack {
+          Spacer()
+          Button("Change caps", action: openLimits).buttonStyle(.tactile(.ghost))
+            .font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink).focusEffectDisabled()
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
       }
-      HStack {
-        Spacer()
-        Button("Change caps", action: openLimits).buttonStyle(.tactile(.ghost))
-          .font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink).focusEffectDisabled()
-      }
-      .padding(.horizontal, 12).padding(.vertical, 8)
     }
-    .frame(width: 360)
+    .frame(width: 340)
     .background(Palette.sheet)
     .onAppear { model.refreshUsage(model.activeUsage) }
+  }
+  private func provider(_ usage: ProviderUsage, now: Date) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 7) {
+        ProviderMark(provider: usage.provider, size: 7)
+        (Text(ProviderName.text(usage.provider))
+          + Text(model.accounts(of: usage.provider).count > 1
+            ? " · " + model.accountLabel(provider: usage.provider, account: usage.account) : "")
+            .foregroundColor(Palette.fog).fontWeight(.regular))
+          .font(Typeface.text(12.5, .semibold))
+          .foregroundStyle(Palette.black)
+        if let plan = usage.plan {
+          Text(plan.capitalized).font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.ink)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(RoundedRectangle(cornerRadius: 4).fill(Palette.soft))
+        }
+        Spacer()
+        if let seen = usage.observedMS {
+          Text(UsageAge.text(seen)).font(Typeface.text(11)).foregroundStyle(Palette.fog)
+        }
+        UsageRefreshButton(model: model, usages: [usage]).focusEffectDisabled()
+      }
+      // A window without a reading, such as unused credits, says nothing here.
+      ForEach(usage.windows.filter { $0.used_percent != nil }, id: \.window) { window in
+        let over = model.over(usage, window)
+        HStack(spacing: 10) {
+          Text(UsageWindowLabel.text(window)).font(Typeface.text(11.5)).foregroundStyle(Palette.ink)
+            .lineLimit(1).frame(width: 52, alignment: .leading)
+          UsageGauge(
+            strands: [
+              .init(
+                value: window.used_percent,
+                cap: model.cap(provider: usage.provider, account: usage.account, window: window.window),
+                over: over)
+            ],
+            tint: Palette.provider(usage.provider), cells: 16, height: 6)
+          Text(window.used_percent.map { "\(Int($0.rounded()))%" } ?? "–")
+            .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(over ? Palette.red : Palette.black)
+            .rolling(window.used_percent).frame(width: 36, alignment: .trailing)
+          Text(window.resets_ms.map { "Resets in \(Countdown.text($0, now: now))" } ?? "")
+            .font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.fog)
+            .frame(width: 104, alignment: .trailing)
+            .help(window.resets_ms.map { "Resets \(Stamp.time($0))" } ?? "")
+        }
+        .padding(.leading, 14)
+        .opacity(UsageAge.stale(window.observed_ms) ? 0.45 : 1)
+      }
+    }
+    .padding(.horizontal, 12).padding(.vertical, 11)
   }
 }
 

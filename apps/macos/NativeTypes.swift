@@ -1428,6 +1428,7 @@ enum UsageAge {
     observed.map { Date().timeIntervalSince1970 * 1000 - Double($0) > fresh } ?? true
   }
   static func text(_ observed: Int64) -> String {
+    if Date().timeIntervalSince1970 * 1000 - Double(observed) < 60_000 { return "Read just now" }
     let formatter = RelativeDateTimeFormatter()
     formatter.locale = Locale(identifier: "en_US")
     return "Read " + formatter.localizedString(for: Date(timeIntervalSince1970: Double(observed) / 1000), relativeTo: Date())
@@ -1573,6 +1574,12 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
       let amount = NSDecimalNumber(decimal: Decimal(micros) / 1_000_000).stringValue
       return "\(currency) \(amount) · \(basis == .reported ? "reported" : "estimated")"
     }
+    // "$0.54", "≈$0.54" when estimated.
+    var short: String {
+      let amount = (Double(micros) / 1_000_000).formatted(.number.precision(.fractionLength(2)))
+      let sign = currency == "USD" ? "$" : currency + " "
+      return (basis == .estimated ? "≈" : "") + sign + amount
+    }
   }
   struct Meter: Codable, Equatable, Sendable {
     let meter: String
@@ -1584,6 +1591,9 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
     @RequiredNullable var reasoning_output_tokens: Int64?
     @RequiredNullable var cost: Cost?
     let is_final: Bool
+    // The latest request's prompt and the model's window; not cumulative.
+    var context_tokens: Int64? = nil
+    var context_window: Int64? = nil
   }
   struct Attempt: Codable, Equatable, Sendable {
     // Name at admission, including later account/model switches. Nil means the
@@ -1712,6 +1722,15 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
       return "\(calls)\(callsIncomplete ? " + unreported" : "")"
     }
     var roleLabel: String { id.function == "__lead_conversation" ? "Lead conversation" : id.role }
+    // Share of input read from the provider's cache.
+    var cacheRate: Double? { TaskUsageReport.cacheRate(meters) }
+    // Reported or estimated cost; nil when no meter carries one.
+    var cost: Cost? { TaskUsageReport.cost(meters) }
+    // How full the conversation's context window was at its latest request.
+    var context: Double? {
+      meters.last { $0.context_tokens != nil && ($0.context_window ?? 0) > 0 }
+        .map { Double($0.context_tokens!) / Double($0.context_window!) }
+    }
     var modelLabel: String { id.reportedModel ?? "\(id.assigned.model) (model not reported)" }
     var effortLabel: String {
       switch id.effort {
@@ -1720,6 +1739,21 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
       case nil: return "Not reported"
       }
     }
+  }
+  static func cacheRate(_ meters: [Meter]) -> Double? {
+    let input = meters.compactMap(\.input_tokens).reduce(0, +)
+    let cached = meters.compactMap(\.cached_input_tokens).reduce(0, +)
+    return input > 0 && meters.contains { $0.cached_input_tokens != nil } ? Double(cached) / Double(input) : nil
+  }
+  static func cost(_ meters: [Meter]) -> Cost? {
+    let costs = meters.compactMap(\.cost)
+    guard let first = costs.first, costs.allSatisfy({ $0.currency == first.currency }) else { return nil }
+    return Cost(currency: first.currency, micros: costs.map(\.micros).reduce(0, +),
+      basis: costs.allSatisfy { $0.basis == .reported } ? .reported : .estimated)
+  }
+  // One provider's meters across the task's attempts.
+  func meters(provider: String) -> [Meter] {
+    attempts.filter { $0.attempt.assignment.model.provider == provider }.flatMap(\.usage)
   }
   var rows: [Row] {
     var rows: [Row] = []
