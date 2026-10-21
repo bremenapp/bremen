@@ -1,11 +1,16 @@
 import AppKit
 import SwiftUI
 
-// The panel on the right: what changed, what the checks said and the
-// workspace's files. The B in the window's top right corner opens it, and tabs
+// The panel on the right: what changed and the workspace's files. The B in the window's top right corner opens it, and tabs
 // across its top pick what it shows.
 
-enum PaneTab: String, CaseIterable, Codable { case changes, checks, files }
+enum PaneTab: String, CaseIterable, Codable {
+  case changes, files
+  // A layout saved with a retired tab opens it as Changes.
+  init(from decoder: Decoder) throws {
+    self = PaneTab(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .changes
+  }
+}
 
 enum ReviewPane {
   static let minWidth: CGFloat = 280
@@ -19,55 +24,33 @@ enum ReviewPane {
   }
 }
 
-// Facts the B and the panel read from the task.
+// Facts the panel reads from the task.
 @MainActor struct ReviewFacts {
   let files: [FileChange]
-  let checks: [TimelineCheck]
 
-  init(_ model: AppModel) {
-    files = model.changes?.files ?? []
-    var checks: [TimelineCheck] = []
-    for item in model.trunk {
-      guard case .branch(let branch) = item else { continue }
-      for block in branch.blocks { if case .check(let check) = block { checks.append(check) } }
-    }
-    self.checks = checks
-  }
+  init(_ model: AppModel) { files = model.changes?.files ?? [] }
 
   var added: UInt64 { files.reduce(0) { $0 + ($1.additions ?? 0) } }
   var deleted: UInt64 { files.reduce(0) { $0 + ($1.deletions ?? 0) } }
-  var failed: Int { checks.filter { $0.state == .failed }.count }
 }
 
 // The Bremen B in the window's top right corner opens and closes the panel:
 // at the conversation's top right while the panel is closed, at the end of
-// the panel's header while it is open, so it does not move. It shows a red
-// dot while a check has failed and the panel is closed. Sending a task's first
+// the panel's header while it is open, so it does not move. Sending a task's first
 // request carries the new task screen's B to this corner under its own flight
 // id, so the large mark never pairs with this one.
 struct PaneDoor: View {
   static let flight = "pane-door"
-  let failed: Bool
   let open: Bool
   let toggle: () -> Void
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     Button(action: toggle) {
       BremenMark().fill(BremenMark.brass).frame(width: 20, height: 20).flight(Self.flight)
-        .overlay(alignment: .topTrailing) {
-          if failed {
-            Circle().fill(Palette.red).frame(width: 6, height: 6)
-              .overlay(Circle().strokeBorder(Palette.sheet, lineWidth: 1.5).padding(-1.5))
-              .offset(x: 1, y: 1)
-              .transition(.scale(scale: 0.2).combined(with: .opacity))
-          }
-        }
         .frame(width: 28, height: 28).contentShape(Rectangle())
     }
     .buttonStyle(.tactile(.ghost, radius: 7))
-    .animation(reduceMotion ? nil : Motion.spring, value: failed)
     .tip(open ? "Hide panel, ⌥⌘0" : "Show panel, ⌥⌘0")
-    .accessibilityLabel(open ? "Hide Panel" : failed ? "Show Panel, a check failed" : "Show Panel")
+    .accessibilityLabel(open ? "Hide Panel" : "Show Panel")
   }
 }
 
@@ -145,9 +128,6 @@ struct TaskPane: View {
         Text("+\(facts.added)").foregroundStyle(layout.focusedTab == .changes ? Palette.onBrand : Palette.added)
       }
     }
-    slot(.checks, "Checks") {
-      if facts.failed > 0 { Circle().fill(Palette.red).frame(width: 6, height: 6) }
-    }
     slot(.files, "Files") { EmptyView() }
     Spacer(minLength: 4)
     if layout.focusedTab == .changes, !facts.files.isEmpty {
@@ -169,7 +149,7 @@ struct TaskPane: View {
   }
 
   // The trailing inset matches the conversation's bar, so the B stays put.
-  private var door: some View { PaneDoor(failed: false, open: true, toggle: close) }
+  private var door: some View { PaneDoor(open: true, toggle: close) }
 
   // Tiles along the top of the panel, and the one in its top right corner.
   private var top: Set<Int> {
@@ -189,7 +169,6 @@ struct TaskPane: View {
       Group {
         switch tile.tab {
         case .changes: ChangesPane(changes: model.changes)
-        case .checks: ChecksPane(checks: facts.checks)
         case .files: FilesPane(model: model, tile: tile.id).id(model.selected)
         }
       }
@@ -206,14 +185,12 @@ struct TaskPane: View {
   private func title(_ tile: PaneTile) -> String {
     switch tile.tab {
     case .changes: return "Changes"
-    case .checks: return "Checks"
     case .files: return model.previews[tile.id].map { ($0.name as NSString).lastPathComponent } ?? "Files"
     }
   }
   private func symbol(_ tile: PaneTile) -> String {
     switch tile.tab {
     case .changes: return "plus.forwardslash.minus"
-    case .checks: return "checkmark.circle"
     case .files: return model.previews[tile.id].map { FileKind(name: $0.name).symbol } ?? "folder"
     }
   }
@@ -502,77 +479,6 @@ struct DiffView: View {
       .background(
         line.kind == .added ? Palette.added.opacity(0.12)
           : line.kind == .removed ? Palette.red.opacity(0.10) : Color.clear)
-    }
-  }
-}
-
-// MARK: Checks
-
-// What the checks ran, newest first. A failure shows its output tail; the full
-// record stays in the thread.
-private struct ChecksPane: View {
-  let checks: [TimelineCheck]
-  @State private var open: Set<Int64> = []
-  var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 2) {
-        if checks.isEmpty {
-          Text("No checks yet").font(Typeface.text(12.5)).foregroundStyle(Palette.fog).padding(.top, 8)
-        }
-        ForEach(checks.reversed(), id: \.command_id) { check in
-          CheckRow(check: check, open: open.contains(check.command_id) || (check.state == .failed && open.isEmpty)) {
-            withAnimation(Motion.ease) {
-              if open.contains(check.command_id) { open.remove(check.command_id) } else { open.insert(check.command_id) }
-            }
-          }
-        }
-      }
-      .padding(.horizontal, 10).padding(.bottom, 16)
-    }
-  }
-}
-
-private struct CheckRow: View {
-  let check: TimelineCheck
-  let open: Bool
-  let toggle: () -> Void
-  private var command: String { ([check.command.program] + check.command.args).joined(separator: " ") }
-  private var tail: String {
-    let text = check.stderr.text.isEmpty ? check.stdout.text : check.stderr.text
-    return text.split(separator: "\n").suffix(8).joined(separator: "\n")
-  }
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Button(action: toggle) {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-          mark.frame(width: 16)
-          Text(command).font(Typeface.mono(11.5)).foregroundStyle(Palette.black).lineLimit(1)
-            .truncationMode(.middle)
-          Spacer(minLength: 4)
-          if let ms = check.duration_ms {
-            Text(ms < 10_000 ? String(format: "%.1fs", Double(ms) / 1000) : Clock.format(ms))
-              .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
-          }
-        }
-        .padding(.horizontal, 6).frame(minHeight: 30)
-        .background(RoundedRectangle(cornerRadius: 8).fill(open ? Palette.selection : .clear))
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.tactile(.row, radius: 8))
-      if open, !tail.isEmpty {
-        Text(tail).font(Typeface.mono(10.5)).foregroundStyle(Palette.checkFailure).lineSpacing(3)
-          .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-          .padding(10).background(RoundedRectangle(cornerRadius: 8).fill(Palette.paper))
-          .padding(.leading, 24)
-      }
-    }
-  }
-  @ViewBuilder private var mark: some View {
-    switch check.state {
-    case .passed: Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink)
-    case .failed: Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Palette.red)
-    case .running: Spinner(size: 12)
-    case .cancelled: Image(systemName: "minus.circle").foregroundStyle(Palette.ink)
     }
   }
 }

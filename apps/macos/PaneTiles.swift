@@ -27,7 +27,6 @@ extension PaneTab {
   var title: String {
     switch self {
     case .changes: "Changes"
-    case .checks: "Checks"
     case .files: "Files"
     }
   }

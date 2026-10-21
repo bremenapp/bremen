@@ -1066,7 +1066,7 @@ struct TaskHeader: View {
       }
       // Open, the panel's header holds the B in the same window corner.
       if !paneOpen {
-        PaneDoor(failed: ReviewFacts(model).failed > 0, open: false) {
+        PaneDoor(open: false) {
           withAnimation(Motion.ease) { paneOpen = true }
         }
       }
