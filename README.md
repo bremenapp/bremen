@@ -25,7 +25,7 @@ SITTA_APP_DATA=/absolute/test/directory target/macos/debug/Bremen.app/Contents/M
 ./scripts/check.sh
 ```
 
-Run on macOS. The script checks Rust formatting, Clippy, Rust tests, the timeline viewer's Node tests, and the native checks under `apps/macos/tests`, which `swift build` compiles as executables next to the app. Real-subscription tests are ignored by default; their annotations list the required environment variables. Run them with `--ignored` only when subscription use is authorized.
+Run on macOS. The script checks Rust formatting, Clippy, Rust tests, and the native checks under `apps/macos/tests`, which `swift build` compiles as executables next to the app. Real-subscription tests are ignored by default; their annotations list the required environment variables. Run them with `--ignored` only when subscription use is authorized.
 
 The adapters validate CLI versions at connection and execution time. Before supporting another version, verify authentication, model metadata, tool permissions, billing limits, cancellation, shutdown and session resume, then update the adapter and run the full checks.
 
