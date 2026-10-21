@@ -5,8 +5,7 @@ import SwiftUI
 final class AppModel: ObservableObject {
   @Published var trash: TrashReply?
   @Published var storage: StorageStatus?
-  @Published var browsingHistory = false
-  @Published var historyHasMore = false
+  private var historyLoading = false
   @Published var historyHasPrevious = true
   @Published var firstSequence: Int64 = 0
   @Published var lastSequence: Int64 = 0
@@ -92,7 +91,6 @@ final class AppModel: ObservableObject {
   @Published var closing = false
   @Published var opened = false
   @Published var draft = ""
-  @Published var historyNotice = ""
   @Published var detail = ""
   @Published var detailTitle = ""
   @Published var showDetail = false
@@ -466,7 +464,6 @@ final class AppModel: ObservableObject {
   func openTask(_ id: Int64, prepare: Bool = false) {
     guard !busy && !closing else { return }
     if let selected { drafts[selected] = draft }
-    browsingHistory = false
     historyHasPrevious = true
     firstSequence = 0
     lastSequence = 0
@@ -499,7 +496,6 @@ final class AppModel: ObservableObject {
     taskCrew = nil
     executionLoaded = nil
     executionKnown = nil
-    historyNotice = ""
     let completion: @MainActor @Sendable (Result<TaskViewReply, NativeFailure>) -> Void = {
       [weak self] result in
       guard let self else { return }
@@ -547,7 +543,7 @@ final class AppModel: ObservableObject {
       checks: timeline.checks, messages: timeline.messages)
     input.chapterIndex = timeline.chapterIndex()
     input.leadRole = leadRole
-    input.historyGap = timeline.historyGap || timeline.omitted
+    input.historyGap = timeline.historyGap
     input.running = control?.running ?? false
     input.question = control?.question
     let items = TrunkBuilder.items(input)
@@ -718,15 +714,10 @@ final class AppModel: ObservableObject {
   private func applyViewNow(_ value: TaskViewReply) {
     applyState(value.control, storage: value.storage)
     applyReport(value.report, revision: value.report_revision)
-    guard !browsingHistory else { rebuildTrunk(); return }
     let page = value.timeline
     cursor = page.cursor
     if firstSequence == 0 { firstSequence = page.entries.first?.seq ?? 0 }
     lastSequence = page.entries.last?.seq ?? lastSequence
-    if page.omitted_through != nil || page.prior_history_unavailable {
-      historyNotice = "Some progress from an earlier version was not saved."
-    }
-    if page.capture_unfinished { historyNotice = "The end of the last run may not have been saved." }
     timeline.apply(page)
     if events != timeline.rows { events = timeline.rows }
     rebuildTrunk()
@@ -736,7 +727,6 @@ final class AppModel: ObservableObject {
     loadFiles(session: value.control.session)
     if timeline.omitted {
       firstSequence = timeline.rows.first?.lastSequence ?? firstSequence
-      historyNotice = "Showing the latest 200 events. Earlier history loads on request."
     }
     if page.has_more { requestRefresh() }
   }
@@ -754,17 +744,9 @@ final class AppModel: ObservableObject {
     if let selected, needsReattach || control == nil {
       reconnectTask(selected)
     } else if let selected, let control {
-      if browsingHistory {
-        readUpdate(NativeRequests.State(task_id: selected, session: control.session, report_revision: reportRevision)) {
-          $0.applyState($1.control, storage: $1.storage)
-          $0.applyReport($1.report, revision: $1.report_revision)
-          $0.rebuildTrunk()
-        }
-      } else {
-        readUpdate(NativeRequests.Poll(task_id: selected, session: control.session, cursor: cursor, report_revision: reportRevision))
-        {
-          $0.applyView($1)
-        }
+      readUpdate(NativeRequests.Poll(task_id: selected, session: control.session, cursor: cursor, report_revision: reportRevision))
+      {
+        $0.applyView($1)
       }
     } else {
       taskRefresh.needed = false
@@ -1143,7 +1125,6 @@ final class AppModel: ObservableObject {
   ) {
     if let selected { drafts[selected] = draft }
     generation += 1
-    browsingHistory = false
     historyHasPrevious = true
     firstSequence = 0
     lastSequence = 0
@@ -1164,7 +1145,6 @@ final class AppModel: ObservableObject {
     executionLoaded = nil
     executionKnown = nil
     cursor = nil
-    historyNotice = ""
     applyView(value.view)
     updateHome(value.home)
     if let failure = value.run_error {
@@ -1433,26 +1413,30 @@ final class AppModel: ObservableObject {
       self.refreshTrash()
     }
   }
+  // Earlier history joins the top of the thread as the user scrolls up to it.
+  // A read, so it runs beside other requests instead of waiting for them.
   func history(before: Int64) {
-    guard canAct, let selected, let control else { return }
-    submit(NativeRequests.History(task_id: selected, session: control.session, before: before), taskScoped: true) {
-      page in
-      guard !page.entries.isEmpty else {
-        self.historyHasPrevious = false
-        self.historyNotice = "No earlier history."
-        return
+    guard opened && !closing && !historyLoading, let selected, let control else { return }
+    historyLoading = true
+    let epoch = generation
+    native.call(NativeRequests.History(task_id: selected, session: control.session, before: before)) {
+      [weak self] result in
+      guard let self else { return }
+      self.historyLoading = false
+      guard self.generation == epoch && !self.closing else { return }
+      switch result {
+      case .success(let page):
+        guard !page.entries.isEmpty else {
+          self.historyHasPrevious = false
+          return
+        }
+        self.timeline.prepend(page)
+        self.events = self.timeline.rows
+        self.rebuildTrunk()
+        self.firstSequence = page.entries.first?.seq ?? self.firstSequence
+        self.historyHasPrevious = self.firstSequence > max(1, (page.omitted_through ?? 0) + 1)
+      case .failure(let failure): self.failed(failure)
       }
-      self.browsingHistory = true
-      self.timeline = TimelineModel()
-      self.timeline.apply(page, combineStreams: false)
-      self.historyHasMore = page.has_more
-      self.events = self.timeline.rows
-      self.rebuildTrunk()
-      self.firstSequence = page.entries.first?.seq ?? 0
-      self.lastSequence = page.entries.last?.seq ?? 0
-      self.historyHasPrevious = self.firstSequence > max(1, (page.omitted_through ?? 0) + 1)
-      self.historyNotice =
-        page.omitted_through != nil ? "Some history from an earlier version was not saved." : "Viewing earlier history."
     }
   }
   func pickFolder() {

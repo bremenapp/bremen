@@ -129,6 +129,8 @@ struct TimelineModel {
   }
   private(set) var historyGap = false
   private var cursor: TimelineCursor?
+  // The window keeps the latest rows; history the user scrolled back to stays.
+  private var kept = 200
   static let blockBytes = 16_384
 
   mutating func apply(_ page: TimelinePage, combineStreams: Bool = true) {
@@ -155,8 +157,10 @@ struct TimelineModel {
     for message in page.messages { messages[message.message_id] = message }
     task = page.task
     if page.prior_history_unavailable { historyGap = true }
+    // Saved history pruned before this point cannot load again.
     if let through = page.omitted_through {
       omitted = true
+      historyGap = true
       rows.removeAll { $0.lastSequence <= through }
     }
     for entry in page.entries {
@@ -221,11 +225,10 @@ struct TimelineModel {
       rows[index].status = stream.status
       rows[index].truncated = rows[index].truncated || entry.truncated
     }
-    if rows.count > 200 {
-      rows.removeFirst(rows.count - 200)
+    if rows.count > kept {
+      rows.removeFirst(rows.count - kept)
       omitted = true
     }
-    if omitted { historyGap = true }
     if !page.has_more
       && (!page.capture_unfinished
         || ["Blocked", "Interrupted", "Completed"].contains(page.task.state))
@@ -234,6 +237,22 @@ struct TimelineModel {
     }
     retainVisibleFacts()
     cursor = next
+  }
+
+  // An earlier page joins above the rows already shown. Its rows are built on
+  // their own, so a stream split across the page edge keeps its later part.
+  mutating func prepend(_ page: TimelinePage) {
+    var older = TimelineModel()
+    older.apply(page)
+    for (id, summary) in older.chapterSummaries where chapterSummaries[id] == nil { chapterSummaries[id] = summary }
+    for (id, chapter) in older.chapters where chapters[id] == nil { chapters[id] = chapter }
+    for (id, check) in older.checks where checks[id] == nil { checks[id] = check }
+    for (id, message) in older.messages where messages[id] == nil { messages[id] = message }
+    cachedChapterIndex = nil
+    let shown = Set(rows.map(\.id))
+    rows = older.rows.filter { !shown.contains($0.id) } + rows
+    kept = max(kept, rows.count)
+    retainVisibleFacts()
   }
 
   private mutating func retainVisibleFacts() {

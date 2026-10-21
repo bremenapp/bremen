@@ -242,7 +242,8 @@ struct WorkspaceView: View {
             account: { attempt in model.taskAccountLabel(attempt: attempt) },
             effort: { role, name in model.taskEffort(role: role, model: name) }, column: column(id),
             earlier: model.historyHasPrevious && model.firstSequence > 1
-              ? { model.history(before: model.firstSequence) } : nil)
+              ? { model.history(before: model.firstSequence) } : nil,
+            earliest: model.firstSequence)
             .id(id)
             .environment(\.openFile) { file, from in
               withAnimation(reduceMotion ? nil : Motion.ease) {
