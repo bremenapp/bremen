@@ -6,12 +6,14 @@ struct NativeFailure: LocalizedError, Sendable {
   var staleQuestion = false
   // Connection evidence can survive a rejected synchronous request.
   var modelCatalog: CLIModelCatalog? = nil
+  // "pending" while macOS asks the user about a folder, "denied" once refused.
+  var folderAccess: String? = nil
   var errorDescription: String? { message }
 }
 
 struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
   let value: Reply
-  private enum Key: String, CodingKey { case ok, data, error, stale_question, model_catalog }
+  private enum Key: String, CodingKey { case ok, data, error, stale_question, model_catalog, folder_access }
   init(from decoder: Decoder) throws {
     let fields = try decoder.container(keyedBy: Key.self)
     if try fields.decode(Bool.self, forKey: .ok) {
@@ -25,7 +27,8 @@ struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
       throw NativeFailure(
         message: message,
         staleQuestion: try fields.decodeIfPresent(Bool.self, forKey: .stale_question) ?? false,
-        modelCatalog: try fields.decodeIfPresent(CLIModelCatalog.self, forKey: .model_catalog))
+        modelCatalog: try fields.decodeIfPresent(CLIModelCatalog.self, forKey: .model_catalog),
+        folderAccess: try fields.decodeIfPresent(String.self, forKey: .folder_access))
     }
   }
   static func decode(_ data: Data) throws -> Reply {

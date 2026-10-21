@@ -179,6 +179,8 @@ pub(crate) fn failure_response(error: &anyhow::Error) -> Value {
         };
     json!({ "ok": false, "error": format!("{error:#}"),
         "model_catalog": model_catalog,
+        "folder_access": error.downcast_ref::<sitta_core::folder_access::FolderAccessError>()
+            .map(|e| if e.pending { "pending" } else { "denied" }),
         "stale_question": error.is::<sitta_core::StaleMessageQuestion>() })
 }
 

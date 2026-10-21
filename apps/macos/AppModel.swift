@@ -85,7 +85,9 @@ final class AppModel: ObservableObject {
   // for it: without the Lead's role, Lead chapters would draw as branches first
   // and jump into place when the snapshot arrives.
   private var executionKnown: Int64?
-  @Published var error: String?
+  @Published var error: String? { didSet { errorOpensSettings = false } }
+  // The error is about folder access, which System Settings grants.
+  @Published var errorOpensSettings = false
   @Published var busy = false
   @Published var connected = false
   @Published var closing = false
@@ -407,9 +409,17 @@ final class AppModel: ObservableObject {
       guard let self, self.project == path else { return }
       switch result {
       case .success(let info):
+        if self.errorOpensSettings { self.error = nil }
         self.projectInfo = info
         if !(info.git?.branches.contains { $0.reference == self.base } ?? false) { self.base = "" }
-      case .failure(let failure): self.failed(failure)
+      case .failure(let failure):
+        self.failed(failure)
+        // Ask again once the user has answered macOS.
+        if failure.folderAccess == "pending" {
+          DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            if self.project == path && self.projectInfo == nil { self.selectProject(path) }
+          }
+        }
       }
     }
   }
@@ -737,6 +747,7 @@ final class AppModel: ObservableObject {
       if visible && selected != nil { taskRefresh.needed = true; scheduleRefresh() }
     }
     error = failure.message
+    errorOpensSettings = failure.folderAccess != nil
   }
   func poll() {
     pollCreation()

@@ -96,8 +96,11 @@ struct NewTaskScreen: View {
       .padding(.bottom, 22)
       VStack(alignment: .leading, spacing: 8) {
         if let error = model.error {
-          Label(error, systemImage: "exclamationmark.triangle").font(Typeface.text(12.5))
-            .foregroundStyle(Palette.red).textSelection(.enabled)
+          HStack(spacing: 8) {
+            Label(error, systemImage: "exclamationmark.triangle").font(Typeface.text(12.5))
+              .foregroundStyle(Palette.red).textSelection(.enabled)
+            if model.errorOpensSettings { FolderAccessButton() }
+          }
         }
         composer
         if unconnected {
@@ -362,8 +365,11 @@ private struct CreationThread: View {
         .frame(maxWidth: .infinity)
         VStack(alignment: .leading, spacing: 8) {
           if let error = model.error {
-            Label(error, systemImage: "exclamationmark.triangle").font(Typeface.text(12.5))
-              .foregroundStyle(Palette.red).textSelection(.enabled)
+            HStack(spacing: 8) {
+              Label(error, systemImage: "exclamationmark.triangle").font(Typeface.text(12.5))
+                .foregroundStyle(Palette.red).textSelection(.enabled)
+              if model.errorOpensSettings { FolderAccessButton() }
+            }
           }
           waitingBox
         }
