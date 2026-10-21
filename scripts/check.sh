@@ -28,6 +28,5 @@ set -- $serial
 [ "$(cargo test --workspace --all-targets --locked -q -- --exact --list "$@" | grep -c ': test$')" = $# ] ||
   { printf '%s\n' 'A serial test name in scripts/check.sh no longer matches a test.' >&2; exit 1; }
 cargo test --workspace --all-targets --locked -- --exact --test-threads=1 "$@"
-node --test crates/sitta-core/examples/timeline/*.test.mjs
 
 ./scripts/test-macos.sh

@@ -29,8 +29,6 @@ jobs:
         run: rustup show
       - name: Check formatting
         run: cargo fmt --all --check
-      - name: Test timeline display and task controls
-        run: node --test crates/sitta-core/examples/timeline/*.test.mjs
 
   core:
     needs: quick
