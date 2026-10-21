@@ -1,4 +1,4 @@
-//! Provider-observed PR results attached by the lead.
+//! Provider-observed PR results attached by the lead from any role's commands.
 //! Git/gh execution belongs to the lead's native tools.
 use crate::{store::*, *};
 use anyhow::{ensure, Context, Result};
@@ -22,24 +22,25 @@ pub(crate) fn accept_observation(
             && crew.config.orchestrator.as_deref() == Some(owner.assignment.role.as_str()),
         "only the lead can attach a PR observation"
     );
-    // Query this attempt's tool records, never search prose or parse shell text.
+    // Query this task's tool records from any role, since the role that opened
+    // the PR usually checked it; never search prose or parse shell text.
     // Claude/Antigravity may omit the exit code. A returned PR object is display
     // evidence only; accepting it never turns unknown exit status into success.
     let row: Option<(i64, String)> = db
         .query_row(
             "SELECT id,json_extract(data,'$.tool.Command.output') FROM agent_tools
-         WHERE task_id=?1 AND attempt_id=?2 AND json_extract(data,'$.status')='Completed'
+         WHERE task_id=?1 AND json_extract(data,'$.status')='Completed'
          AND (json_extract(data,'$.tool.Command.exit_code') IS NULL OR json_extract(data,'$.tool.Command.exit_code')=0)
          AND json_extract(data,'$.tool.Command.output_truncated')=0
          AND CASE WHEN json_valid(json_extract(data,'$.tool.Command.output'))
-             THEN json_extract(json_extract(data,'$.tool.Command.output'),'$.url') END=?3
+             THEN json_extract(json_extract(data,'$.tool.Command.output'),'$.url') END=?2
          ORDER BY id DESC LIMIT 1",
-            params![flow.task_id, attempt_id, url],
+            params![flow.task_id, url],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
     let (tool_id, raw) = row.context(
-        "PR URL needs a complete native command JSON result without a reported error from this lead attempt",
+        "PR URL needs a complete native command JSON result without a reported error from this task",
     )?;
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]

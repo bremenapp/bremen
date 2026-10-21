@@ -1287,8 +1287,7 @@ fn observed_pr_tool(
 }
 
 #[test]
-fn pr_observation_requires_complete_error_free_output_from_the_selected_lead_attempt() -> Result<()>
-{
+fn pr_observation_requires_complete_error_free_output_from_this_task() -> Result<()> {
     let url = "https://github.com/fixture/project/pull/42";
     for case in [
         "valid",
@@ -1301,7 +1300,9 @@ fn pr_observation_requires_complete_error_free_output_from_the_selected_lead_att
         "number",
         "head",
         "state",
-        "foreign_attempt",
+        "earlier_attempt",
+        "role",
+        "other_task",
         "worker",
     ] {
         let mut f = CompletedCheck::new()?;
@@ -1337,17 +1338,27 @@ fn pr_observation_requires_complete_error_free_output_from_the_selected_lead_att
             case == "truncated",
             &raw,
         )?;
-        if case == "worker" {
+        if case == "other_task" {
+            let other = f
+                .store
+                .create_task("another task", &f._root.path().join("workspace"))?;
+            f.store.db.execute(
+                "UPDATE agent_tools SET task_id=?1 WHERE id=?2",
+                [other.id, tool_id],
+            )?;
+        }
+        if case == "worker" || case == "role" {
             f.store.db.execute("UPDATE attempts SET data=json_set(data,'$.assignment.role','implementation') WHERE id=?1", [attempt_id])?;
         }
-        let selected = if case == "foreign_attempt" {
+        // A later lead attempt can attach what an earlier attempt or another role observed.
+        let selected = if matches!(case, "earlier_attempt" | "role") {
             finish_fixture_model(&mut f.store, &mut f.flow, &request)?
         } else {
             attempt_id
         };
         let result =
             crate::publication::accept_observation(&f.store.db, &mut f.flow, selected, Some(url));
-        if matches!(case, "valid" | "unknown_exit") {
+        if matches!(case, "valid" | "unknown_exit" | "earlier_attempt" | "role") {
             result?;
             assert_eq!(f.flow.pull_request.as_ref().unwrap().tool_id, tool_id);
             assert_eq!(f.flow.pull_request.as_ref().unwrap().pr.state, "open");
@@ -1481,6 +1492,22 @@ fn next_instruction_does_not_repair_malformed_metadata_or_accept_worker_suggesti
     );
     flow.source.role = "worker".into();
     assert!(conversation::suggestion(&crew, &flow, &decision).is_none());
+    Ok(())
+}
+
+#[test]
+fn pull_request_takes_the_url_from_a_copied_pr_object() -> Result<()> {
+    let f = CompletedCheck::new()?;
+    let crew = f.store.task_crew_revision(f.flow.task_id)?;
+    let url = "https://github.com/fixture/project/pull/42";
+    for value in [json!(url), json!({"url":url,"number":42,"state":"OPEN"})] {
+        let decision = Decision::parse(&json!({"progress":Progress::default(), "action":{"kind":"reply"}, "pull_request":value}).to_string(), &crew)?;
+        assert_eq!(decision.pull_request.as_deref(), Some(url));
+    }
+    for value in [json!(42), json!({"number":42})] {
+        let decision = json!({"progress":Progress::default(), "action":{"kind":"reply"}, "pull_request":value});
+        assert!(Decision::parse(&decision.to_string(), &crew).is_err());
+    }
     Ok(())
 }
 
