@@ -112,6 +112,12 @@ struct Sidebar: View {
             .disabled(!model.opened || model.closing)
           if searching { searchField }
         }
+        // Typing settles briefly before the store is searched.
+        .task(id: query) {
+          if !query.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
+          guard !Task.isCancelled else { return }
+          model.searchTasks(query)
+        }
         .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 6)
         if !model.activeUsage.isEmpty {
           Button {
@@ -172,7 +178,7 @@ struct Sidebar: View {
             }
             hiddenRow
             olderRow
-            if searching && !query.isEmpty && rows.isEmpty {
+            if searching && model.search?.loading == false && rows.isEmpty {
               Text("No tasks match ‘\(query)’")
                 .font(Typeface.text(12)).foregroundStyle(Palette.fog)
                 .padding(.horizontal, 18).padding(.top, 12)
@@ -276,11 +282,7 @@ struct Sidebar: View {
     searchFocused = false
   }
 
-  private var rows: [TaskRow] {
-    let needle = query.trimmingCharacters(in: .whitespaces)
-    guard searching, !needle.isEmpty else { return model.taskRows }
-    return model.taskRows.filter { TaskRowView.title($0).localizedCaseInsensitiveContains(needle) }
-  }
+  private var rows: [TaskRow] { searching && model.search?.answered == true ? model.searchRows : model.taskRows }
   // Hidden projects leave the sidebar; their tasks and history stay.
   private var projects: [String] {
     var seen: [String] = []
@@ -302,10 +304,20 @@ struct Sidebar: View {
   private var chats: [TaskRow] { rows.filter { model.isChat($0.id) } }
   // Folding shares the project set; no folder path can be this key.
   private static let chatsKey = "chats"
-  // Home sends the newest 50; older ones come a page at a time, and search
-  // covers only what is loaded.
+  // Home sends the newest 50; older ones, and older matches, come a page at a time.
   @ViewBuilder private var olderRow: some View {
-    if model.hasOlderTasks {
+    if let search = model.search, searching {
+      if search.more {
+        Button(action: model.loadMoreMatches) {
+          Text(search.loading ? "Loading…" : "Show older matches")
+            .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+            .padding(.horizontal, 8).frame(height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.tactile(.ghost, radius: 6))
+        .disabled(search.loading || model.closing)
+        .padding(.leading, 10).padding(.top, 10)
+      }
+    } else if model.hasOlderTasks {
       Button(action: model.loadOlderTasks) {
         Text(model.older.loading ? "Loading…" : "Show older tasks")
           .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)

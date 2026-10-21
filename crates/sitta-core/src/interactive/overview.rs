@@ -177,6 +177,21 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
 
 impl TaskRuntime {
     pub fn overview(&self, before: Option<i64>, limit: usize) -> Result<TaskOverview> {
+        self.listing(before, limit, None)
+    }
+
+    /// A page of the tasks whose request contains `query`, ignoring case,
+    /// across every task outside the trash rather than only a loaded page.
+    pub fn search(&self, query: &str, before: Option<i64>, limit: usize) -> Result<TaskOverview> {
+        self.listing(before, limit, Some(&query.trim().to_lowercase()))
+    }
+
+    fn listing(
+        &self,
+        before: Option<i64>,
+        limit: usize,
+        query: Option<&str>,
+    ) -> Result<TaskOverview> {
         ensure!(
             (1..=100).contains(&limit),
             "task page must contain 1–100 entries"
@@ -204,16 +219,17 @@ impl TaskRuntime {
         let tx = self.store.db.unchecked_transaction()?;
         // Scan only compact task/control facts for the global badge. Do not load
         // every transcript, provider state, plan, catalog or project tree.
-        let mut query = tx.prepare("SELECT t.id,t.state,o.task_id,
+        let mut scan = tx.prepare("SELECT t.id,t.state,o.task_id,
             json_extract(o.data,'$.action.kind'),json_extract(o.data,'$.action.question'),
             json_type(o.data,'$.active') IS NOT NULL AND json_type(o.data,'$.active')!='null',
             coalesce(json_extract(o.data,'$.decision_repair.repeated'),0),json_extract(o.data,'$.decision_repair.reason'),
             EXISTS(SELECT 1 FROM leases WHERE task_id=t.id) OR EXISTS(SELECT 1 FROM command_leases WHERE task_id=t.id),
             EXISTS(SELECT 1 FROM task_limits WHERE task_id=t.id),
-            json_extract(o.data,'$.pull_request.state'),json_extract(o.data,'$.pull_request.url'),substr(t.request,1,180)
+            json_extract(o.data,'$.pull_request.state'),json_extract(o.data,'$.pull_request.url'),substr(t.request,1,180),
+            CASE WHEN ?1 IS NULL THEN 1 ELSE instr(lower(t.request),?1)>0 END
             FROM tasks t LEFT JOIN orchestrations o ON o.task_id=t.id
             WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) ORDER BY t.id DESC")?;
-        let rows = query.query_map([], |r| {
+        let rows = scan.query_map([query], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -231,13 +247,14 @@ impl TaskRuntime {
                     pr_url: r.get(11)?,
                 },
                 r.get::<_, String>(12)?,
+                r.get::<_, bool>(13)?,
             ))
         })?;
         let mut tasks = Vec::new();
         let mut response_needed = 0;
         let mut notification_tasks = Vec::new();
         for row in rows {
-            let (id, state, mut saved, request) = row?;
+            let (id, state, mut saved, request, matches) = row?;
             saved.state = crate::store::decode(state)?;
             let status = status(&saved, live.get(&id));
             response_needed += usize::from(
@@ -261,7 +278,7 @@ impl TaskRuntime {
                     })
                     .cloned(),
             });
-            if id >= before.unwrap_or(i64::MAX) || tasks.len() == limit {
+            if !matches || id >= before.unwrap_or(i64::MAX) || tasks.len() == limit {
                 continue;
             }
             let task = self.store.task(id)?;
@@ -447,5 +464,31 @@ mod tests {
         );
         saved.pr_state = Some("merged".into());
         assert_eq!(status(&saved, None).unwrap().reason, Some(R::Completed));
+    }
+
+    #[test]
+    fn search_finds_tasks_beyond_the_loaded_page_and_keeps_the_badge() -> Result<()> {
+        let (root, original, _) = super::super::tests::fixture()?;
+        let mut app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
+        let project = root.path().join("search-project");
+        std::fs::create_dir(&project)?;
+        let project = project.canonicalize()?;
+        let old = app.store.create_task("Fix the Retry button", &project)?;
+        for n in 0..60 {
+            app.store
+                .create_task(&format!("Other work {n}"), &project)?;
+        }
+        assert!(app.overview(None, 50)?.tasks.iter().all(|t| t.id != old.id));
+        let found = app.search("  retry ", None, 50)?;
+        assert_eq!(
+            found.tasks.iter().map(|t| t.id).collect::<Vec<_>>(),
+            [old.id]
+        );
+        assert_eq!(
+            found.notification_tasks.len(),
+            app.overview(None, 50)?.notification_tasks.len()
+        );
+        assert!(app.search("결제", None, 50)?.tasks.is_empty());
+        Ok(())
     }
 }
