@@ -1304,6 +1304,18 @@ impl ClaudeAttempt {
         );
         Ok(())
     }
+    /// Record what the CLI sent before the adapter stops a turn over it, so
+    /// the task's record names the message instead of only the consequence.
+    fn audit_unexpected(&self, store: &mut Store, kind: &str, name: &str) -> Result<()> {
+        let task_id = store.attempt(self.state.attempt_id)?.task_id;
+        crate::store::audit(
+            &store.db,
+            task_id,
+            Some(self.state.attempt_id),
+            "claude_unexpected_message",
+            &json!({"kind":kind,"name":name,"turn_id":self.state.turn_id}),
+        )
+    }
     fn system(&mut self, store: &mut Store, v: &Value) -> Result<()> {
         self.check_session(v)?;
         match text(v, "subtype")? {
@@ -1355,10 +1367,11 @@ impl ClaudeAttempt {
             // and do not prove process termination.
             "hook_started" | "hook_progress" | "hook_response" | "informational" => {}
             "permission_denied" => self.native_denied(v)?,
-            "task_started" | "task_updated" | "task_progress" | "task_notification" => {
+            subtype @ ("task_started" | "task_updated" | "task_progress" | "task_notification") => {
                 if let Err(error) = self.child_system(store, v) {
                     self.state.external_writers_possible = true;
                     store.save_provider_state(self.state.attempt_id, &self.state)?;
+                    self.audit_unexpected(store, "system", subtype)?;
                     self.interrupt(store, Outcome::Fallback)?;
                     return Err(error);
                 }
@@ -1378,11 +1391,12 @@ impl ClaudeAttempt {
             "background_tasks_changed" => {
                 self.background_inventory(v)?;
             }
-            _ => {
-                self.state.external_writers_possible = true;
-                store.save_provider_state(self.state.attempt_id, &self.state)?;
-                self.interrupt(store, Outcome::Fallback)?;
-            }
+            // A lifecycle report this adapter does not know is recorded and
+            // otherwise ignored. Claude Code 2.1.303 added post_turn_summary and
+            // task_summary, and stopping the turn over each new banner blocked
+            // every task on a newer CLI. Writer and termination evidence comes
+            // from tool, task and process observations, never from a banner.
+            other => self.audit_unexpected(store, "system", other)?,
         }
         Ok(())
     }
@@ -1408,6 +1422,7 @@ impl ClaudeAttempt {
         self.wire.deny(&id)?;
         self.state.external_writers_possible = true;
         store.save_provider_state(self.state.attempt_id, &self.state)?;
+        self.audit_unexpected(store, "control_request", text(r, "subtype")?)?;
         self.emit(ClaudeEvent::RequestDenied {
             method: text(r, "subtype")?.into(),
         })?;

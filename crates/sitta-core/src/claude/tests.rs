@@ -2016,6 +2016,34 @@ fn native_hook_lifecycle_does_not_interrupt_startup_or_claim_termination() {
     s.abort(&mut p.store, Outcome::Cancelled).unwrap();
 }
 
+// Claude Code 2.1.303 sends post_turn_summary and task_summary banners the
+// adapter had never seen (2026-10-21); stopping the turn over each one blocked
+// every task on that release. A banner is recorded, never writer evidence.
+#[test]
+fn unknown_system_banner_is_recorded_without_stopping_the_turn() {
+    let mut p = Project::new();
+    let mut s = p.connect();
+    s.start_turn(&mut p.store, "Respond without tools.")
+        .unwrap();
+    s.handle(&mut p.store, json!({"type":"system","subtype":"task_summary","session_id":s.state.session_id,"summarizes_uuid":"fixture","status_category":"done","status_detail":"","needs_action":false})).unwrap();
+    assert!(!s.state.external_writers_possible);
+    assert!(p
+        .store
+        .attempt(p.attempt.id)
+        .unwrap()
+        .stop_requested
+        .is_none());
+    let recorded: i64 = p.store.db.query_row(
+        "SELECT count(*) FROM events WHERE attempt_id=?1 AND kind='claude_unexpected_message' AND json_extract(data,'$.kind')='system' AND json_extract(data,'$.name')='task_summary'",
+        [p.attempt.id],
+        |r| r.get(0),
+    ).unwrap();
+    assert_eq!(recorded, 1);
+    finished(&mut s, &mut p.store);
+    assert_eq!(s.state.turn_status, Some(TurnStatus::Completed));
+    assert!(s.state.settled_turn.is_some());
+}
+
 // A real account (2026-10-19): after a Pro to Max upgrade reset the weekly
 // window, a saved block and a 64% high-water kept every Claude run out until
 // the old weekly reset, while get_usage read 9% and 25% with nothing locked.
