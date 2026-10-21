@@ -172,6 +172,9 @@ pub(super) struct NoteContext {
     notes: Vec<SharedNote>,
     /// Only the size omission count; unselected review notes are not disclosed.
     omitted: usize,
+    /// What this turn's record keeps about the notes; not sent to the model.
+    #[serde(skip)]
+    pub(super) measure: crate::NoteInput,
 }
 
 pub(super) fn context(
@@ -182,7 +185,13 @@ pub(super) fn context(
     let mut result = NoteContext {
         notes: vec![],
         omitted: 0,
+        measure: Default::default(),
     };
+    let total: i64 = db.query_row(
+        "SELECT count(*) FROM shared_notes WHERE task_id=?1",
+        [task_id],
+        |r| r.get(0),
+    )?;
     // Reserve space for the JSON envelope and omission count; measure encoded
     // bytes, including escapes, rather than raw character lengths.
     let mut bytes = 128;
@@ -207,11 +216,6 @@ pub(super) fn context(
         }
     }
     if request.purpose != Purpose::Review {
-        let total: i64 = db.query_row(
-            "SELECT count(*) FROM shared_notes WHERE task_id=?1",
-            [task_id],
-            |r| r.get(0),
-        )?;
         let mut query = db.prepare(
             "SELECT id,attempt_id,role,data FROM shared_notes WHERE task_id=?1 ORDER BY id DESC",
         )?;
@@ -233,6 +237,16 @@ pub(super) fn context(
         result.omitted = total as usize - result.notes.len();
     }
     result.notes.sort_by_key(|n| n.id);
+    result.measure = crate::NoteInput {
+        held: total as u64,
+        selected: request.note_refs.len() as u64,
+        sent: result.notes.len() as u64,
+        bytes: if result.notes.is_empty() {
+            0
+        } else {
+            serde_json::to_vec(&result.notes)?.len() as u64
+        },
+    };
     Ok(result)
 }
 
@@ -245,15 +259,17 @@ pub(super) fn continuation_prompt(store: &Store, flow: &Workflow) -> Result<Prom
             plan.remove("evidence");
         }
     }
+    let shared_notes = context(&store.db, flow.task_id, &flow.source)?;
+    let notes = shared_notes.measure;
     let serde_json::Value::Object(context) = json!({"instructions":flow.source.instructions,"reason":flow.source.reason,
         "note_refs":flow.source.note_refs,"responsibilities":responsibilities,
-        "shared_notes":context(&store.db, flow.task_id, &flow.source)?})
+        "shared_notes":shared_notes})
     else {
         unreachable!()
     };
     super::check_context_size(&serde_json::to_string(&context)?)?;
     let team = crate::limits::effective_execution(&store.db, flow.task_id)?;
-    Prompt::measured(
+    let mut prompt = Prompt::measured(
         PromptShape::Continuation,
         "Continue your assigned work in this same conversation. Your previous contribution, if any, was superseded by this continuation. Report contribution when your responsibility is finished; use the same Decision JSON contract. Shared notes remain model claims, not verification evidence.",
         "Task data:",
@@ -261,5 +277,7 @@ pub(super) fn continuation_prompt(store: &Store, flow: &Workflow) -> Result<Prom
         team.config.orchestrator.as_deref() == Some(flow.source.role.as_str()),
         Some(flow.source.purpose),
         flow.decision_repair.is_some(),
-    )
+    )?;
+    prompt.input.notes = notes;
+    Ok(prompt)
 }

@@ -118,6 +118,12 @@ pub(crate) fn audit(
                     input.omitted.join(" · ")
                 ));
             }
+            if input.notes.held > 0 || input.notes.selected > 0 {
+                e.detail.push_str(&format!(
+                    "\nshared notes: sent {} of {} held · {} selected · {} bytes",
+                    input.notes.sent, input.notes.held, input.notes.selected, input.notes.bytes
+                ));
+            }
             e
         }
         "task_model_changed" => {

@@ -82,9 +82,29 @@ fn bounded_notes_preserve_whole_entries_and_prioritize_selected_questions() -> R
     );
     assert!(!view.to_string().contains("Old question"));
     request.note_refs = vec![oldest];
-    let view = serde_json::to_value(notes::context(&f.store.db, f.flow.task_id, &request)?)?;
+    let context = notes::context(&f.store.db, f.flow.task_id, &request)?;
+    // The record counts what the task held, what the lead selected and what
+    // went out, without entering the prompt itself.
+    let sent = context.measure;
+    let view = serde_json::to_value(context)?;
+    assert!(view.get("measure").is_none());
     assert_eq!(view["notes"][0]["id"], oldest);
     assert!(serde_json::to_vec(&view)?.len() <= 16 * 1024);
+    assert_eq!((sent.held, sent.selected), (81, 1));
+    assert_eq!(sent.sent as usize, view["notes"].as_array().unwrap().len());
+    assert_eq!(
+        sent.bytes as usize,
+        serde_json::to_vec(&view["notes"])?.len()
+    );
+    let built = prompt(&f.store, &f.flow, &request)?.0.render(false, None)?;
+    assert_eq!(built.input.notes, sent);
+    assert_eq!(
+        notes::continuation_prompt(&f.store, &f.flow)?
+            .input
+            .notes
+            .selected,
+        0
+    );
     // Notes remain in the same 512 KiB context budget, on both input paths.
     let mut flow = f.flow.clone();
     flow.source = request.clone();

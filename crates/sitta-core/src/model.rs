@@ -325,6 +325,26 @@ pub struct PromptInput {
     pub purpose: Option<Purpose>,
     /// The call answers a rejected proposal.
     pub decision_repair: bool,
+    /// Shared notes around this turn. Zero for records made before notes were
+    /// measured and for a task that holds none.
+    #[serde(default)]
+    pub notes: NoteInput,
+}
+
+/// How this turn used the task's shared notes, counted when it was sent. The
+/// notes a role writes in its answers are counted per attempt in the report.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteInput {
+    /// Notes the task held when this turn was sent.
+    pub held: u64,
+    /// Note references this call carried: the lead's selection, which a
+    /// same-attempt continuation inherits and counts again.
+    pub selected: u64,
+    /// Notes this turn delivered, selected or recent.
+    pub sent: u64,
+    /// JSON-encoded bytes of the delivered notes array, zero when none went
+    /// out. The `shared_notes` piece adds its envelope on top.
+    pub bytes: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -385,6 +405,9 @@ pub struct AttemptReport {
     /// failures remain unknown; admitting an attempt alone is not a submission.
     #[serde(default)]
     pub submitted_turns: Option<u64>,
+    /// Shared notes this attempt's accepted decisions wrote.
+    #[serde(default)]
+    pub notes_written: u64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TokenSubtotal {
