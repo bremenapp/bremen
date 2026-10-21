@@ -120,7 +120,7 @@ pub(super) fn decision_metadata(wire: &mut Wire, value: &Value) -> Result<bool> 
         Some("initialize") => {
             json!({"protocolVersion":message["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":crate::decision_tool::SERVER,"version":env!("CARGO_PKG_VERSION")}})
         }
-        Some("tools/list") => json!({"tools":[crate::decision_tool::spec()]}),
+        Some("tools/list") => json!({"tools":[crate::decision_tool::claude_spec()]}),
         Some("notifications/initialized" | "notifications/cancelled" | "ping") => json!({}),
         _ => return Ok(false),
     };

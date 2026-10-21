@@ -273,6 +273,15 @@ fn claude_waits_for_its_sdk_server_before_sending_a_model_turn() -> Result<()> {
     let mut host = Host::new();
     assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
     assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
-    assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
+    let report = p.store.report(p.task.id)?;
+    assert_eq!(report.attempts.len(), 1);
+    let spec: serde_json::Value = serde_json::from_slice(&fs::read(
+        p.root.path().join("claude").join("decision-spec"),
+    )?)?;
+    assert_eq!(spec["_meta"]["anthropic/alwaysLoad"], true);
+    assert_eq!(
+        report.attempts[0].inputs[0].tool_schema_bytes,
+        spec.to_string().len() as u64
+    );
     Ok(())
 }

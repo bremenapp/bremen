@@ -470,7 +470,12 @@ impl NativeSession {
             Self::Antigravity(s) => s.decision.is_some(),
         };
         if supplied {
-            crate::decision_tool::spec().to_string().len() as u64
+            let spec = if matches!(self, Self::Claude(_)) {
+                crate::decision_tool::claude_spec()
+            } else {
+                crate::decision_tool::spec()
+            };
+            spec.to_string().len() as u64
         } else {
             0
         }

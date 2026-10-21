@@ -115,6 +115,15 @@ pub(crate) fn spec() -> Value {
     json!({"name":NAME,"description":"Submit this role's final decision once after finishing its work. Arguments are a proposal; Sitta validates responsibilities and evidence after the turn ends. Ordinary response text is display-only.","inputSchema":schema})
 }
 
+/// This tool is needed on every role turn. Supply its schema before Claude's
+/// first inference instead of requiring ToolSearch or guessed arguments.
+/// Other MCP tools retain the user's loading policy.
+pub(crate) fn claude_spec() -> Value {
+    let mut tool = spec();
+    tool["_meta"] = json!({"anthropic/alwaysLoad":true});
+    tool
+}
+
 pub(crate) fn result(result: Result<()>) -> Value {
     match result {
         Ok(()) => {
