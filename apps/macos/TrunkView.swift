@@ -21,6 +21,8 @@ struct TrunkView: View {
   // The trunk and the message box share one centred column that fills the
   // centre less its margins, up to 1100pt.
   var column: CGFloat = 720
+  // Loads the page before the first one shown; nil once the start is shown.
+  var earlier: (() -> Void)? = nil
   static func column(for width: CGFloat) -> CGFloat { min(1100, max(480, width - 64)) }
   @State private var toggled: Set<String> = []
   // Items already shown when the task opened, including history pages that
@@ -41,6 +43,13 @@ struct TrunkView: View {
     let lastUser = items.last { if case .user = $0 { true } else { false } }?.id
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
+        // Long tasks open on their latest page; the start is a click away.
+        if let earlier {
+          Button(action: earlier) {
+            Label("Show earlier", systemImage: "arrow.up").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+              .frame(maxWidth: .infinity, minHeight: 28).contentShape(Rectangle())
+          }.buttonStyle(.tactile(.ghost, radius: 7))
+        }
         ForEach(Array(opening)) { item in row(item, lastUser: lastUser) }
         if !rest.isEmpty {
           VStack(alignment: .leading, spacing: 16) {
@@ -205,7 +214,11 @@ private struct LeadView: View {
         if lead.kind == .final, let assessment = lead.assessment {
           ResultCard(assessment: assessment)
         } else if !expanded {
-          FoldLine(text: reason)
+          Button {
+            withAnimation(Motion.ease) { expanded.toggle() }
+          } label: {
+            FoldLine(text: reason).contentShape(Rectangle())
+          }.buttonStyle(.tactile)
         }
         if expanded && !lead.blocks.isEmpty {
           BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live)
@@ -281,7 +294,13 @@ private struct BranchView: View {
           LiveLine(text: label)
         }
       } else if let summary = branch.summary {
-        FoldLine(text: summary, problem: branch.endReason == .error, notes: branch.notes)
+        // The summary and its chevron open the branch too.
+        Button {
+          withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
+        } label: {
+          FoldLine(text: summary, problem: branch.endReason == .error, notes: branch.notes)
+            .contentShape(Rectangle())
+        }.buttonStyle(.tactile)
       }
     }
     .padding(.leading, Geometry.branchInset)
@@ -440,7 +459,7 @@ private struct BlockList: View {
         }
       }
     case .tools(_, let tally):
-      CommandTools(tally: tally, inspect: inspect)
+      CommandTools(tally: tally)
     case .modelChange(_, let text):
       HStack(spacing: 6) {
         Image(systemName: "arrow.left.arrow.right").font(.system(size: 11))
@@ -1019,16 +1038,12 @@ struct Chevron: View {
 
 private struct CommandTools: View {
   let tally: ToolTally
-  let inspect: (TimelineReference) -> Void
   @State private var expanded = false
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       Button { expanded.toggle() } label: {
         HStack(spacing: 12) {
-          if !tally.records.isEmpty {
-            Chevron(open: expanded)
-            Text("Command record").font(Typeface.text(12))
-          }
+          if !tally.records.isEmpty { Chevron(open: expanded) }
           if tally.read > 0 { ToolChip(count: tally.read, label: "read") }
           if tally.modified > 0 { ToolChip(count: tally.modified, label: "edited") }
           if tally.commands > 0 { ToolChip(count: tally.commands, label: "run") }
@@ -1040,16 +1055,13 @@ private struct CommandTools: View {
           }
         }
       }.buttonStyle(.tactile).disabled(tally.records.isEmpty)
-        .accessibilityLabel("Show command record")
+        .accessibilityLabel("Show commands")
+      // The commands as they ran; where they ran and their raw records stay for
+      // the stop check, where they decide something.
       if expanded {
         ForEach(tally.records) { record in
-          VStack(alignment: .leading, spacing: 4) {
-            Text(record.command ?? "Command: unknown").lineLimit(3)
-            Text("Directory: \(record.directory ?? "unknown")").lineLimit(2)
-            if let reference = record.reference {
-              Button("View raw") { inspect(reference) }.buttonStyle(.tactile(.ghost))
-            }
-          }.font(Typeface.mono(11)).foregroundStyle(Palette.fog).textSelection(.enabled)
+          Text(record.command ?? "Unknown command").lineLimit(3)
+            .font(Typeface.mono(11)).foregroundStyle(Palette.fog).textSelection(.enabled)
         }
       }
     }

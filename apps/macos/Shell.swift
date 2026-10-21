@@ -1046,9 +1046,6 @@ struct TaskHeader: View {
         titleText.truncationMode(.tail)
       }
       Menu {
-        if model.historyHasPrevious && model.firstSequence > 1 {
-          Button("Show earlier history") { model.history(before: model.firstSequence) }
-        }
         if model.browsingHistory, let id = model.selected {
           Button("Jump to latest") { model.openTask(id) }
         }

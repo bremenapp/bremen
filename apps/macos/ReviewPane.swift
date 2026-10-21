@@ -465,7 +465,9 @@ struct DiffView: View {
     // Rows are at least as wide as the pane so added and removed tints reach the edge.
     GeometryReader { geo in
       ScrollView(.horizontal) {
-        LazyVStack(alignment: .leading, spacing: 0) {
+        // Every row is laid out so the longest line sets the scroll width; the
+        // view is as tall as all its rows anyway.
+        VStack(alignment: .leading, spacing: 0) {
           ForEach(lines) { line in row(line) }
         }
         .frame(minWidth: geo.size.width, alignment: .leading)
