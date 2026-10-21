@@ -669,8 +669,10 @@ pathlib.Path('signin-started').touch()
                 &worker_pending,
             )
         });
-        let until = Instant::now() + Duration::from_secs(5);
+        // Metadata and writer startup are setup, not the cancellation bound.
+        let until = Instant::now() + Duration::from_secs(60);
         while (!workspace.join("help-ready").exists() || !workspace.join("help-writes").exists())
+            && !worker.is_finished()
             && Instant::now() < until
         {
             thread::sleep(Duration::from_millis(10));
