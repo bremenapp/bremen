@@ -2,11 +2,12 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-// Split view inside the panel (canvas 51–54). The panel holds tiles cut side
-// by side or stacked, each showing one tab. The tab row acts on the focused
-// tile. Dragging a file, a file chip or a tile header onto a tile's edge splits
-// that tile; dropping on its middle shows the file there. A split needs room
-// for two tiles of the minimum size, which is what bounds how many there are.
+// Split view inside the panel (the canvas's Split view boards). The panel holds
+// tiles cut side by side or stacked, each showing one tab. The tab row acts on
+// the focused tile. Dragging a file, a file chip or a tile header onto a tile's
+// edge splits that tile; dropping on its middle shows the file there. A split
+// needs room for two tiles of the minimum size, which is what bounds how many
+// there are.
 
 struct PaneTile: Equatable, Identifiable, Codable {
   let id: Int

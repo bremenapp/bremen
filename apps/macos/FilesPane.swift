@@ -3,11 +3,11 @@ import Quartz
 import SwiftUI
 import UniformTypeIdentifiers
 
-// The panel's Files tab (canvas 43–47): the workspace as a tree, and a
-// read-only preview of one file. Changed files are bold with their +/−. Text
-// shows with line numbers and muted highlighting; anything else goes to Quick
-// Look. Opening a file slides it in from the right, going back brings the tree
-// in from the left.
+// The panel's Files tab (the canvas's Files boards): the workspace as a tree,
+// and a read-only preview of one file. Changed files are bold with their +/−.
+// Text shows with line numbers and muted highlighting; anything else goes to
+// Quick Look. Opening a file slides it in from the right, going back brings the
+// tree in from the left.
 struct FilesPane: View {
   @ObservedObject var model: AppModel
   // The panel tile this tab is in; each tile keeps its own open file.

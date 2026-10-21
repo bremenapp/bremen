@@ -1,6 +1,6 @@
 import SwiftUI
 
-// First run (canvas board 29): the settings screen's provider list under a
+// First run (the First run board): the settings screen's provider list under a
 // welcome, then the default crew's role models and Get started. Shown only
 // while no provider was connected when the app opened.
 struct OnboardingScreen: View {

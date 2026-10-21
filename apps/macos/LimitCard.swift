@@ -1,10 +1,10 @@
 import SwiftUI
 
-// The usage-limit question (canvas board 11): the role and model that hit a
-// cap and its windows against the saved ceilings. Waiting for the reset is the
-// default while the app runs; the card offers what else the user can do:
-// continue once usage is back, switch account or model, or continue to 100%
-// at a Sitta cap. The composer's stop button stops the task.
+// The usage-limit question (the Limit card board): the role and model that hit
+// a cap and its windows against the saved ceilings. Waiting for the reset is
+// the default while the app runs; the card offers what else the user can do:
+// continue once usage is back, switch account or model, or continue to 100% at
+// a Sitta cap. The composer's stop button stops the task.
 struct LimitCard: View {
   @ObservedObject var model: AppModel
   let question: LimitQuestion

@@ -1,7 +1,7 @@
 import SwiftUI
 
 // Center panel: the Lead is a thick ink trunk at x = 12; other roles branch out
-// at x = 43 and return. Geometry follows the canvas (board 3, kit board 5).
+// at x = 43 and return. Geometry follows the canvas.
 private enum Geometry {
   static let trunkX: CGFloat = 12
   static let leadInset: CGFloat = 36
