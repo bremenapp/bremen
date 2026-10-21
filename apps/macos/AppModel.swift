@@ -72,6 +72,8 @@ final class AppModel: ObservableObject {
   }
   // Each panel tile that shows a file has its own preview, by tile id.
   @Published private(set) var previews: [Int: FilePreview] = [:]
+  // Tiles whose file was just opened from the thread; its lines arrive one by one.
+  private(set) var arriving: Set<Int> = []
   // Told when the user opens or closes a file, so the panel can remember it.
   var previewsChosen: ((Int64, [Int: FilePreview]) -> Void)?
   // The Lead's member ID from the task's pinned execution; nil until loaded.
@@ -616,6 +618,7 @@ final class AppModel: ObservableObject {
   func openFile(_ path: [UInt8], name: String, tile: Int, quietly: Bool = false) {
     guard let selected, let control else { return }
     if !quietly {
+      arriving.remove(tile)
       previews[tile] = .loading(path: path, name: name)
       previewsChosen?(selected, previews)
     }
@@ -648,6 +651,7 @@ final class AppModel: ObservableObject {
       return
     }
     openFile(Array(relative.utf8), name: relative, tile: tile)
+    arriving.insert(tile)
   }
   nonisolated static func relative(_ path: String, in root: String?) -> String? {
     var path = path
