@@ -787,6 +787,7 @@ fn followup_messages_continue_completed_question_and_cancelled_tasks() -> Result
                 next_instruction: None,
                 notes: vec![],
                 pull_request: None,
+                title: None,
                 response: None,
                 plan: None,
                 contribution: None,

@@ -548,8 +548,9 @@ struct TaskRowView: View {
     Button(action: open) {
       HStack(spacing: 10) {
         StatusIcon(status: task.status).frame(width: 16, height: 18)
+        // A request line stands in, faded, until Lead names the task.
         Text(Self.title(task)).font(Typeface.text(13, unread ? .semibold : .regular))
-          .foregroundStyle(muted ? Palette.fog : (unread ? Palette.black : Palette.ink))
+          .foregroundStyle(muted || task.title == nil ? Palette.fog : (unread ? Palette.black : Palette.ink))
           .lineLimit(1).truncationMode(.tail)
         Spacer(minLength: 0)
         if let pullRequests { PullRequestMark(pullRequests: pullRequests) }
@@ -570,9 +571,7 @@ struct TaskRowView: View {
       "\(Self.title(task)), \(StatusIcon.label(task.status)), \(liveText)\(unread ? ", unread" : "")")
   }
 
-  static func title(_ task: TaskRow) -> String {
-    task.request.taskTitle
-  }
+  static func title(_ task: TaskRow) -> String { task.name }
   private var muted: Bool { task.status?.reason == .interrupted }
 
   // Only facts the status carries; a question shows its own text.

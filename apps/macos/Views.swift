@@ -304,8 +304,7 @@ struct WorkspaceView: View {
     return model.projectName(path)
   }
   private func title(_ id: Int64) -> String {
-    let request = model.taskRows.first { $0.id == id }?.request ?? ""
-    return request.taskTitle
+    model.taskRows.first { $0.id == id }?.name ?? ""
   }
   private func paneBinding(_ id: Int64) -> Binding<Bool> {
     Binding(

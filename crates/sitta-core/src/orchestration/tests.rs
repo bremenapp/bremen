@@ -401,6 +401,7 @@ impl CompletedCheck {
                 next_instruction: None,
                 notes: vec![],
                 pull_request: None,
+                title: None,
                 response: None,
                 plan: Some(plan),
                 contribution: Some(Assessment {
@@ -656,6 +657,7 @@ fn plan_and_role_evidence_roll_back_when_the_decision_save_fails() -> Result<()>
             text: "Public concern for the new scope".into(),
         }],
         pull_request: None,
+        title: None,
         response: None,
         plan: Some(proposal),
         contribution: Some(Assessment {
@@ -766,6 +768,7 @@ fn commands_after_model_input_require_a_fresh_review_decision() -> Result<()> {
             next_instruction: None,
             notes: vec![],
             pull_request: None,
+            title: None,
             response: None,
             plan: None,
             contribution: Some(Assessment {
@@ -938,6 +941,7 @@ fn followup_budget_waits_for_committed_model_progress() -> Result<()> {
         next_instruction: None,
         notes: vec![],
         pull_request: None,
+        title: None,
         response: None,
         plan: None,
         contribution: None,
@@ -1089,6 +1093,7 @@ fn completed_followup_preserves_proof_for_reply_and_questions() -> Result<()> {
                 next_instruction: None,
                 notes: vec![],
                 pull_request: None,
+                title: None,
                 response: Some("Prepared the requested response".into()),
                 plan: None,
                 contribution: None,
@@ -1136,6 +1141,7 @@ fn completed_followup_work_handoff_invalidates_prior_proof() -> Result<()> {
             next_instruction: None,
             notes: vec![],
             pull_request: None,
+            title: None,
             response: None,
             plan: None,
             contribution: None,
@@ -1181,6 +1187,7 @@ fn changed_files_or_plan_cannot_keep_completed_proof() -> Result<()> {
                     next_instruction: None,
                     notes: vec![],
                     pull_request: None,
+                    title: None,
                     response: None,
                     plan,
                     contribution: None,
@@ -1406,6 +1413,7 @@ fn completed_followup_cannot_bypass_review_after_a_failed_native_tool() -> Resul
                 next_instruction: None,
                 notes: vec![],
                 pull_request: None,
+                title: None,
                 response: Some("Done".into()),
                 plan: None,
                 contribution: None,
@@ -1508,6 +1516,43 @@ fn pull_request_takes_the_url_from_a_copied_pr_object() -> Result<()> {
         let decision = json!({"progress":Progress::default(), "action":{"kind":"reply"}, "pull_request":value});
         assert!(Decision::parse(&decision.to_string(), &crew).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn lead_names_the_task_once_and_workers_cannot() -> Result<()> {
+    let mut f = CompletedCheck::new()?;
+    let crew = f.store.task_crew_revision(f.flow.task_id)?;
+    let attempt_id = f.store.report(f.flow.task_id)?.attempts[0].attempt.id;
+    let title = |value: serde_json::Value| -> Result<Option<String>> {
+        let decision =
+            json!({"progress":Progress::default(), "action":{"kind":"reply"}, "title":value});
+        Ok(Decision::parse(&decision.to_string(), &crew)?.title)
+    };
+    assert_eq!(
+        title(json!("  결제\n 재시도\t정리 "))?.as_deref(),
+        Some("결제 재시도 정리")
+    );
+    assert_eq!(title(json!(42))?, None);
+    assert_eq!(title(json!(" \n "))?, None);
+    f.store.db.execute(
+        "UPDATE attempts SET data=json_set(data,'$.assignment.role','implementation') WHERE id=?1",
+        [attempt_id],
+    )?;
+    accept_title(&f.store.db, &mut f.flow, attempt_id, Some("Worker title"))?;
+    assert_eq!(f.flow.title, None);
+    f.store.db.execute(
+        "UPDATE attempts SET data=json_set(data,'$.assignment.role','orchestrator') WHERE id=?1",
+        [attempt_id],
+    )?;
+    accept_title(
+        &f.store.db,
+        &mut f.flow,
+        attempt_id,
+        Some("결제 재시도 정리"),
+    )?;
+    accept_title(&f.store.db, &mut f.flow, attempt_id, Some("Renamed"))?;
+    assert_eq!(f.flow.title.as_deref(), Some("결제 재시도 정리"));
     Ok(())
 }
 

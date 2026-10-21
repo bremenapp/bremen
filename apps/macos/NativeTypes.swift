@@ -704,8 +704,12 @@ struct TaskRow: Decodable, Equatable, Sendable, Identifiable {
   @RequiredNullable var last_activity_ms: Int64?
   let id: Int64
   let request: String
+  // Lead's name for the task; nil until its first decision names it.
+  @RequiredNullable var title: String?
   let prepared: Bool
   let state: String
+  // Lead's title, else the request's first line as a provisional one.
+  var name: String { title ?? request.taskTitle }
 }
 // A pull request a task opened, for its sidebar row. The status carries one URL
 // today; state, title and the diff size come with the core's per-task list.
@@ -917,6 +921,7 @@ struct ProjectPreferences: Decodable, Sendable {
 struct TaskNotificationState: Decodable, Sendable {
   let id: Int64
   let request: String
+  @RequiredNullable var title: String?
   @RequiredNullable var status: TaskStatus?
 }
 

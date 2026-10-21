@@ -512,7 +512,7 @@ private func checkNewDraft() {
 
 private func checkTaskAlerts() {
   func row(_ id: Int, _ status: String) -> TaskNotificationState {
-    fixtureDecode(TaskNotificationState.self, fixtureJSON(#"{"id":\#(id),"request":"Task \#(id)\nmore","status":\#(status)}"#))
+    fixtureDecode(TaskNotificationState.self, fixtureJSON(#"{"id":\#(id),"request":"Task \#(id)\nmore","title":null,"status":\#(status)}"#))
   }
   let running = "null"
   let question = #"{"kind":"response_needed","reason":"question","detail":"Keep the label?","resets_ms":null,"pull_request_url":null}"#
@@ -600,7 +600,7 @@ private func checkOlderTaskPages() {
   let model = AppModel(native: native)
   func row(_ id: Int, chat: Bool = false) -> JSON {
     let path = chat ? "/data/chats/task-\(id)" : "/dev/app"
-    return fixtureJSON(#"{"id":\#(id),"request":"Task \#(id)","state":"Ready","prepared":true,"workspace":"\#(path)","project":"\#(path)","status":null,"last_activity_ms":null}"#)
+    return fixtureJSON(#"{"id":\#(id),"request":"Task \#(id)","state":"Ready","prepared":true,"workspace":"\#(path)","project":"\#(path)","status":null,"title":null,"last_activity_ms":null}"#)
   }
   func page(_ ids: ClosedRange<Int>, chats: [Int] = [], next: Int?) -> JSON {
     guard case .object(var fields) = fixtureHome(tasks: ids.reversed().map { row($0) }) else { preconditionFailure() }
@@ -945,7 +945,7 @@ private func checkGlobalRefresh() async throws {
   native.reply("detach", .object(["detached": .bool(true)]))
   precondition(native.changeHandler != nil)
 
-  guard case .object(var changed) = fixtureHome(tasks: [fixtureJSON(#"{"id":2,"request":"Background task","state":"Waiting","prepared":true,"workspace":"/tmp","project":"/tmp","status":{"kind":"response_needed","reason":"question"},"last_activity_ms":12}"#)]) else { preconditionFailure() }
+  guard case .object(var changed) = fixtureHome(tasks: [fixtureJSON(#"{"id":2,"request":"Background task","state":"Waiting","prepared":true,"workspace":"/tmp","project":"/tmp","status":{"kind":"response_needed","reason":"question"},"title":null,"last_activity_ms":12}"#)]) else { preconditionFailure() }
   changed["response_needed"] = .integer(3)
   changed["usage"] = fixtureJSON(#"[{"provider":"openai","account":"a","plan":"pro","windows":[{"product":"codex","window":"300m","duration_minutes":300,"used_percent":81,"resets_ms":100,"observed_ms":12}]}]"#)
   changed["connection"] = fixtureJSON(#"{"provider":"codex","stage":"connected","stages":["checking_login","connected"],"inheritance":[]}"#)
@@ -1382,7 +1382,7 @@ private func checkCreateTaskDrafts() {
   guard case .object(var chatHome) = home else { preconditionFailure() }
   chatHome["projects"] = .array([.string("/dev/app")])
   chatHome["chats"] = .array([
-    fixtureJSON(#"{"id":5,"request":"Quick question","state":"Ready","prepared":true,"workspace":"/data/chats/task-5","project":"/data/chats/task-5","status":null,"last_activity_ms":null}"#)
+    fixtureJSON(#"{"id":5,"request":"Quick question","state":"Ready","prepared":true,"workspace":"/data/chats/task-5","project":"/data/chats/task-5","status":null,"title":null,"last_activity_ms":null}"#)
   ])
   model.selectNoFolder()
   model.refreshHome()
@@ -1525,7 +1525,7 @@ private func checkTrashWhileDetached() {
   native.reply(
     "restore_task",
     fixtureHome(tasks: [
-      fixtureJSON(#"{"id":1,"request":"Restored","state":"Ready","prepared":true,"workspace":"/tmp","project":"/tmp","status":null,"last_activity_ms":null}"#)
+      fixtureJSON(#"{"id":1,"request":"Restored","state":"Ready","prepared":true,"workspace":"/tmp","project":"/tmp","status":null,"title":null,"last_activity_ms":null}"#)
     ]))
   precondition(
     model.selected == nil && !native.pending.contains { $0.request["op"].text == "action" })

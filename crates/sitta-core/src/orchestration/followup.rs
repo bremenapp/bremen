@@ -97,6 +97,7 @@ pub(super) fn accept(
         decision.pull_request.as_deref(),
     )
     .map_err(|e| Rejected::new(Issue::Format, e))?;
+    super::accept_title(&tx, &mut next, attempt_id, decision.title.as_deref())?;
     notes::save(&tx, task.id, attempt_id, &decision.notes)?;
     next.action = decision.action.clone();
     next.consumed_user_message = flow.user_message;
