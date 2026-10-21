@@ -240,7 +240,9 @@ struct WorkspaceView: View {
           TrunkView(
             items: model.trunk, inspect: model.inspect,
             account: { attempt in model.taskAccountLabel(attempt: attempt) },
-            effort: { role, name in model.taskEffort(role: role, model: name) }, column: column(id))
+            effort: { role, name in model.taskEffort(role: role, model: name) }, column: column(id),
+            earlier: model.historyHasPrevious && model.firstSequence > 1
+              ? { model.history(before: model.firstSequence) } : nil)
             .id(id)
             .environment(\.openFile) { file, from in
               withAnimation(reduceMotion ? nil : Motion.ease) {
