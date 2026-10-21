@@ -292,6 +292,14 @@ impl Store {
                 let files = changes
                     .changes
                     .into_iter()
+                    // A folder appearing or going is not a file change; the
+                    // files inside it are listed on their own.
+                    .filter(|change| {
+                        [&change.before, &change.after]
+                            .into_iter()
+                            .flatten()
+                            .any(|entry| entry.kind != WorkspaceEntryKind::Directory)
+                    })
                     .map(|change| {
                         use WorkspaceEntryKind::Directory;
                         let status = match (&change.before, &change.after) {
@@ -453,8 +461,14 @@ mod tests {
         let task = store.create_task("Compare", &workspace)?;
         std::fs::write(workspace.join("text"), "after\nkept\nnew\n")?;
         std::fs::write(workspace.join("binary"), b"\0data")?;
+        std::fs::create_dir_all(workspace.join("docs/empty"))?;
+        std::fs::write(workspace.join("docs/note.md"), "note\n")?;
         let diff = store.workspace_changes(task.id)?;
         assert_eq!(diff.location.mode, WorkspaceKind::Current);
+        // New folders are not rows; the file inside one is.
+        let paths: Vec<_> = diff.files.iter().map(|f| f.display_path.as_str()).collect();
+        assert!(paths.contains(&"docs/note.md"));
+        assert!(!paths.contains(&"docs") && !paths.contains(&"docs/empty"));
         assert_eq!(diff.location.path, workspace.canonicalize()?);
         let text = diff
             .files
