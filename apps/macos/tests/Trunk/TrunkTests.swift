@@ -153,6 +153,19 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
     let tally = branch.blocks.steps.compactMap { if case .tools(_, let t) = $0 { t } else { nil } }.first
     precondition(tally?.modified == 0 && tally?.failed == 1)
 
+    // The user's stop confirmation replaces the warning that asked for it.
+    var stopTimeline = TimelineModel()
+    stopTimeline.apply(page([
+      row(1, attempt: 3, kind: "error", text: "Write termination confirmation needed", detail: "Confirm writes stopped."),
+      row(2, attempt: 3, kind: "cleanup", text: "Stop confirmed"),
+    ], seq: 2))
+    let stopBlocks = TrunkBuilder.blocks(stopTimeline.rows, checks: [], ended: true)
+    precondition(stopBlocks.count == 1)
+    if case .status(_, let text) = stopBlocks[0] { precondition(text == "You confirmed the run stopped") } else { preconditionFailure() }
+    var unconfirmed = TimelineModel()
+    unconfirmed.apply(page([row(1, attempt: 3, kind: "error", text: "Write termination confirmation needed")], seq: 1))
+    if case .error = TrunkBuilder.blocks(unconfirmed.rows, checks: [], ended: true).first {} else { preconditionFailure() }
+
     // Cleanup previews show eight targets; the timeline must keep every command
     // inspectable, including still-running and failed commands.
     var commandTimeline = TimelineModel()

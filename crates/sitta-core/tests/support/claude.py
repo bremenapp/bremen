@@ -175,6 +175,10 @@ for line in sys.stdin:
   if mode() in ['early-eof','truncated-eof']:
    if mode()=='truncated-eof':print('{"type":',end='',flush=True)
    sys.exit(0)
+  if mode() in ['request-usage','request-usage-eof']:
+   for block in range(2):
+    send({'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{'id':'request-'+str(turn),'model':model,'content':[],'usage':{'input_tokens':3,'cache_read_input_tokens':400,'cache_creation_input_tokens':50,'output_tokens':7+block}}})
+   if mode()=='request-usage-eof':sys.exit(0)
   with (state/'session-turns').open('a') as log:log.write(json.dumps({'session':session,'pid':os.getpid(),'message':m})+'\n')
   if mode().startswith('native-child'):
    args=json.loads((root/'child-input').read_text()) if (root/'child-input').exists() else {'subagent_type':'sitta-reader','prompt':'Inspect fixture.txt','description':'Inspect fixture'}

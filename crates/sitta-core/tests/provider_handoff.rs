@@ -593,6 +593,46 @@ fn missing_terminal_frames_never_complete_or_release_an_adapter() -> Result<()> 
 }
 
 #[test]
+fn claude_request_usage_stands_in_until_the_turn_reports_its_total() -> Result<()> {
+    for lost in [false, true] {
+        let mut p = Project::new()?;
+        let client = p.fixture(Provider::Claude)?;
+        let d = client.discover(&mut p.store, &p.workspace)?;
+        let a = d.admit(&mut p.store, p.task.id, &client)?;
+        let mut session = d.connect(&mut p.store, a.id)?;
+        p.mode(
+            Provider::Claude,
+            if lost { "request-usage-eof" } else { "request-usage" },
+        )?;
+        let result = session
+            .start(&mut p.store, "Report usage per request")
+            .and_then(|_| session.wait(&mut p.store, LOCAL_WAIT));
+        assert_eq!(result.is_err(), lost, "{result:?}");
+        if lost {
+            session.abort(&mut p.store)?;
+        } else {
+            session.close(&mut p.store)?;
+        }
+        drop(session);
+        p.reopen()?;
+        let usage = p.store.report(p.task.id)?.attempts[0].usage.clone();
+        let estimates: Vec<_> = usage.iter().filter(|u| u.meter.contains(":turn:")).collect();
+        if lost {
+            // One request seen twice counts once, with its largest output.
+            assert_eq!(estimates.len(), 1, "{usage:?}");
+            assert_eq!(estimates[0].input_tokens, Some(453));
+            assert_eq!(estimates[0].cached_input_tokens, Some(400));
+            assert_eq!(estimates[0].output_tokens, Some(8));
+            assert!(!estimates[0].is_final);
+        } else {
+            assert!(estimates.is_empty(), "{usage:?}");
+            assert!(!usage.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn missing_final_usage_preserves_unknown_or_prior_totals_for_every_adapter() -> Result<()> {
     for source in PROVIDERS {
         for prior_usage in [false, true] {

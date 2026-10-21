@@ -1423,10 +1423,8 @@ private struct StopCard: View {
       HStack(alignment: .firstTextBaseline, spacing: 8) {
         Text("Stop check").font(Typeface.text(11.5, .medium)).foregroundStyle(Palette.fog)
         Text("Check that the previous run stopped").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
+          .help("Files a run still writes could mix with the next one.")
       }
-      Text("Bremen couldn't confirm the run stopped, so the folder is locked. If it's still writing files, they could mix with the next task.")
-        .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
-        .fixedSize(horizontal: false, vertical: true)
       if showDetail, let detail {
         // Short details take their own height; long ones scroll.
         Group {

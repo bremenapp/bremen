@@ -461,6 +461,8 @@ enum TrunkBuilder {
       toolOrder = []
       toolBlockID = nil
     }
+    // Once the user confirms the run stopped, the warning that asked for it is resolved.
+    let stopConfirmed = rows.contains { $0.kind == "cleanup" && $0.text == "Stop confirmed" }
     for row in rows {
       if case .tool(let activity) = row.payload {
         if toolBlockID == nil { toolBlockID = "tools-\(row.id)" }
@@ -504,8 +506,12 @@ enum TrunkBuilder {
         } else {
           out.append(.status(id: row.id, text: row.text))
         }
+      case "cleanup" where row.text == "Stop confirmed":
+        flushTools()
+        out.append(.status(id: row.id, text: "You confirmed the run stopped"))
       case "error":
         flushTools()
+        if stopConfirmed && row.text == "Write termination confirmation needed" { continue }
         out.append(.error(id: row.id, text: row.detail.isEmpty ? row.text : row.detail))
       default:
         continue

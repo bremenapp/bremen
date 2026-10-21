@@ -806,6 +806,9 @@ pub struct ClaudeAttempt {
     native: native::NativeState,
     _runtime: Option<tempfile::TempDir>,
     usage_baseline: Vec<Usage>,
+    /// Usage each API request of the current turn reported, by message id,
+    /// as model and [input, cache read, cache creation, output].
+    requests: std::collections::BTreeMap<String, (String, [i64; 4])>,
     session_instruction_bytes: u64,
 }
 impl ClaudeAttempt {
@@ -935,6 +938,7 @@ impl ClaudeAttempt {
             native: native::NativeState::default(),
             _runtime: runtime,
             usage_baseline: previous.map(|s| s.conversation_usage).unwrap_or_default(),
+            requests: Default::default(),
             session_instruction_bytes: addition.len() as u64,
         };
         store.save_provider_state(id, &this.state)?;
@@ -1084,6 +1088,7 @@ impl ClaudeAttempt {
         self.state.turn_id = Some(id.clone());
         self.state.turn_status = Some(TurnStatus::Running);
         self.state.usage_turn_id = None;
+        self.requests.clear();
         self.state.queue_cleared = false;
         self.state.settled_turn = None;
         let message = json!({"type":"user","uuid":id,"session_id":self.state.session_id,"parent_tool_use_id":null,"client_composed":true,"message":{"role":"user","content":[{"type":"text","text":input}]}});
@@ -1401,7 +1406,71 @@ impl ClaudeAttempt {
         Ok(())
     }
     fn assistant(&mut self, store: &mut Store, v: &Value) -> Result<()> {
+        self.observe_request(store, v)?;
         self.native_assistant(store, v)
+    }
+    /// The meter for the current turn's per-request sum, one per model.
+    fn request_meter(&self, model: &str) -> Option<String> {
+        let turn = self.state.turn_id.as_deref()?;
+        Some(format!("claude:{}:{model}:turn:{turn}", self.state.session_id))
+    }
+    /// Each API request reports its usage on its assistant message. Until the
+    /// turn's result gives the total, their sum stands in, so a turn that
+    /// fails before its result still shows what it used.
+    fn observe_request(&mut self, store: &mut Store, v: &Value) -> Result<()> {
+        let message = v.get("message");
+        let field = |key| message.and_then(|m| m.get(key));
+        let (Some(id), Some(model), Some(usage)) = (
+            field("id").and_then(Value::as_str),
+            field("model").and_then(Value::as_str),
+            field("usage"),
+        ) else {
+            return Ok(());
+        };
+        let n = |key| usage.get(key).and_then(Value::as_i64).filter(|n| *n >= 0).unwrap_or(0);
+        let seen = [
+            n("input_tokens"),
+            n("cache_read_input_tokens"),
+            n("cache_creation_input_tokens"),
+            n("output_tokens"),
+        ];
+        // A message repeats per content block; its counts only grow.
+        let entry = self
+            .requests
+            .entry(id.to_owned())
+            .or_insert_with(|| (model.to_owned(), [0; 4]));
+        for (kept, seen) in entry.1.iter_mut().zip(seen) {
+            *kept = (*kept).max(seen);
+        }
+        let mut models = std::collections::BTreeMap::<&str, [i64; 4]>::new();
+        for (model, counts) in self.requests.values() {
+            let sum = models.entry(model).or_default();
+            for (total, n) in sum.iter_mut().zip(counts) {
+                *total = total.saturating_add(*n);
+            }
+        }
+        for (model, [input, read, created, output]) in models {
+            let Some(meter) = self.request_meter(model) else {
+                continue;
+            };
+            let seq = store.attempt(self.state.attempt_id)?.last_seq + 1;
+            store.record_usage(
+                self.state.attempt_id,
+                seq,
+                Usage {
+                    meter,
+                    model: model.to_owned(),
+                    input_tokens: Some(input.saturating_add(read).saturating_add(created)),
+                    output_tokens: Some(output),
+                    cached_input_tokens: Some(read),
+                    cache_creation_input_tokens: Some(created),
+                    reasoning_output_tokens: None,
+                    cost: None,
+                    is_final: false,
+                },
+            )?;
+        }
+        Ok(())
     }
     fn control_request(&mut self, store: &mut Store, v: Value) -> Result<()> {
         let id = text(&v, "request_id")?.to_owned();
@@ -1449,6 +1518,15 @@ impl ClaudeAttempt {
             .and_then(Value::as_bool)
             .context("The Claude exit status is missing")?;
         let totals = protocol::usage(&self.state.session_id, v)?;
+        // The result's totals replace the turn's per-request sum.
+        let models: std::collections::BTreeSet<String> =
+            self.requests.values().map(|(model, _)| model.clone()).collect();
+        for model in models {
+            if let Some(meter) = self.request_meter(&model) {
+                store.discard_usage(self.state.attempt_id, &meter)?;
+            }
+        }
+        self.requests.clear();
         let mut usages = Vec::new();
         for total in &totals {
             if failed && total.input_tokens == Some(0) && total.output_tokens == Some(0) {
