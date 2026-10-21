@@ -53,6 +53,10 @@ pub struct UsageWindow {
     pub used_percent: Option<f64>,
     pub resets_ms: Option<i64>,
     pub observed_ms: i64,
+    /// The model family a window limits, such as Fable's own weekly
+    /// allowance; none when every model of the account shares it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 impl UsageWindow {
     pub(crate) fn from_observation(value: &QuotaObservation) -> Self {
@@ -64,6 +68,7 @@ impl UsageWindow {
             resets_ms: (!value.window_not_started && value.resets_ms > 0)
                 .then_some(value.resets_ms),
             observed_ms: value.observed_ms,
+            scope: None,
         }
     }
     pub(crate) fn observed(
@@ -81,7 +86,12 @@ impl UsageWindow {
             used_percent: used_percent.filter(|n| n.is_finite() && (0.0..=100.0).contains(n)),
             resets_ms: resets_ms.filter(|n| *n > 0),
             observed_ms,
+            scope: None,
         }
+    }
+    pub(crate) fn scoped(mut self, scope: Option<&str>) -> Self {
+        self.scope = scope.map(Into::into);
+        self
     }
 }
 /// Sparse provider updates retain other observed meters with their old timestamps.

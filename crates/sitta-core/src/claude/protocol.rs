@@ -701,18 +701,25 @@ pub(super) fn display_quota(
                     && value.get("resets_at").is_some()))
             && !windows.iter().any(|w| w.window == key)
         {
-            windows.push(UsageWindow::observed(
-                "claude-code",
-                key.into(),
-                match name.as_str() {
-                    "five_hour" => Some(300),
-                    "seven_day" | "seven_day_opus" | "seven_day_sonnet" => Some(10080),
+            windows.push(
+                UsageWindow::observed(
+                    "claude-code",
+                    key.into(),
+                    match name.as_str() {
+                        "five_hour" => Some(300),
+                        "seven_day" | "seven_day_opus" | "seven_day_sonnet" => Some(10080),
+                        _ => None,
+                    },
+                    value.get("utilization").and_then(Value::as_f64),
+                    value.get("resets_at").and_then(timestamp),
+                    now,
+                )
+                .scoped(match name.as_str() {
+                    "seven_day_opus" => Some("Opus"),
+                    "seven_day_sonnet" => Some("Sonnet"),
                     _ => None,
-                },
-                value.get("utilization").and_then(Value::as_f64),
-                value.get("resets_at").and_then(timestamp),
-                now,
-            ));
+                }),
+            );
         }
     }
     for row in q
@@ -745,14 +752,20 @@ pub(super) fn display_quota(
                 },
             )
         };
-        windows.push(UsageWindow::observed(
-            "claude-code",
-            key,
-            duration,
-            row.get("percent").and_then(Value::as_f64),
-            row.get("resets_at").and_then(timestamp),
-            now,
-        ));
+        windows.push(
+            UsageWindow::observed(
+                "claude-code",
+                key,
+                duration,
+                row.get("percent").and_then(Value::as_f64),
+                row.get("resets_at").and_then(timestamp),
+                now,
+            )
+            .scoped(
+                row.pointer("/scope/model/display_name")
+                    .and_then(Value::as_str),
+            ),
+        );
     }
     windows
 }
