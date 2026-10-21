@@ -289,6 +289,7 @@ fn final_scan_rejects_a_changed_managed_baseline_binding() {
         let metadata = GitWorkspace {
             base_branch: None,
             base_reference: None,
+            fetch_error: None,
             task_id: task.id,
             source: PathBuf::from("/fixture"),
             directory: task.workspace,

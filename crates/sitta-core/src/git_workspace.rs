@@ -317,7 +317,13 @@ fn git_in(
     if matches!(context, GitContext::Fetch) {
         command
             .env("GIT_ALLOW_PROTOCOL", "https:http:ssh:git:file")
-            .env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes -oConnectTimeout=10")
+            // No total time limit: a slow but moving transfer continues until
+            // the user cancels. SSH keepalive and the HTTP low-speed limit fail
+            // a transfer that stops moving for about 15 seconds.
+            .env(
+                "GIT_SSH_COMMAND",
+                "ssh -oBatchMode=yes -oConnectTimeout=10 -oServerAliveInterval=5 -oServerAliveCountMax=3",
+            )
             .args([
                 "-c",
                 "credential.interactive=false",
@@ -433,24 +439,12 @@ fn git_in(
             )
         })
     };
-    // A fetch runs in its own process group and inherits the operation lock;
-    // wait_git reaps it only after that whole group has stopped.
-    let confirmation = match &status {
-        Err(error) => Err(anyhow::anyhow!(
-            "Git termination confirmation failed: {error}"
-        )),
-        Ok(_) => Ok(()),
-    };
-    if confirmation.is_ok() {
-        lock.child_running.set(false);
-    } else if let Some(control) = &lock.creation {
-        control.mark_termination_uncertain();
-    }
-    confirmation?;
+    let status = status.context("Could not wait for Git")?;
+    lock.child_running.set(false);
     let out = out?;
     let err = err?;
     ensure!(
-        status?.success(),
+        status.success(),
         "Git operation failed: {}",
         String::from_utf8_lossy(&err.bytes)
     );
@@ -1215,6 +1209,7 @@ impl Store {
             source_head,
             base_reference: base_branch.as_ref().map(|_| base_name.to_owned()),
             base_branch,
+            fetch_error: None,
             initial_revision: None,
             phase: GitWorkspacePhase::Preparing,
             directory_identity: identity(&directory)?,

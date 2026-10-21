@@ -125,6 +125,10 @@ pub struct GitWorkspace {
     /// Exact starting branch ref; absent in historical records.
     #[serde(default)]
     pub base_reference: Option<String>,
+    /// Why refreshing the starting branch failed; source_head is then the
+    /// local commit, which may be behind the remote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_error: Option<String>,
     pub initial_revision: Option<String>,
     pub phase: GitWorkspacePhase,
     pub directory_identity: FileIdentity,

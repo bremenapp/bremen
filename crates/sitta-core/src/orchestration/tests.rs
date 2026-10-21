@@ -1708,14 +1708,66 @@ fn question_options_remain_in_reply_context_after_unsent_edits_and_new_messages(
 }
 
 #[test]
+fn a_start_that_missed_the_remote_reaches_the_model_once() -> Result<()> {
+    let fixture = CompletedCheck::new()?;
+    let task = fixture.store.task(fixture.flow.task_id)?;
+    let workspace = GitWorkspace {
+        task_id: task.id,
+        source: std::path::PathBuf::from("/fixture"),
+        directory: task.workspace,
+        source_head: "local commit".into(),
+        base_branch: Some("main".into()),
+        base_reference: Some("refs/heads/main".into()),
+        fetch_error: Some("Could not resolve host".into()),
+        initial_revision: None,
+        phase: GitWorkspacePhase::Ready,
+        directory_identity: FileIdentity {
+            device: 0,
+            inode: 0,
+        },
+        git_identity: None,
+        worktree: None,
+        owner_token: "fixture".into(),
+    };
+    fixture.store.db.execute(
+        "INSERT INTO git_workspaces(task_id,data) VALUES(?1,?2)",
+        rusqlite::params![task.id, serde_json::to_string(&workspace)?],
+    )?;
+    let mut request = fixture.flow.source.clone();
+    request.purpose = Purpose::Work;
+    let (build, _, _) = prompt(&fixture.store, &fixture.flow, &request)?;
+    let full = build.render(false, None)?;
+    let data: serde_json::Value =
+        serde_json::from_str(full.text.split_once("Task data:\n").unwrap().1)?;
+    assert_eq!(data["starting_commit"]["source"], "local_fallback");
+    assert_eq!(
+        data["starting_commit"]["fetch_error"],
+        "Could not resolve host"
+    );
+    // A resumed conversation already holds it.
+    let delta = build.render(true, Some(&full.input.held))?;
+    assert!(delta
+        .input
+        .omitted
+        .iter()
+        .any(|piece| piece == "starting_commit"));
+    Ok(())
+}
+
+#[test]
 fn resumed_conversations_receive_only_changed_pieces() -> Result<()> {
     let fixture = CompletedCheck::new()?;
     let mut request = fixture.flow.source.clone();
     request.purpose = Purpose::Work;
     let (build, _, _) = prompt(&fixture.store, &fixture.flow, &request)?;
     let full = build.render(false, None)?;
+    // This fixture is not a Git worktree, so it has no starting_commit.
+    let stable: Vec<_> = STABLE_PIECES
+        .into_iter()
+        .filter(|piece| *piece != "starting_commit")
+        .collect();
     assert_eq!(full.input.shape, PromptShape::Full);
-    assert_eq!(full.input.held.len(), STABLE_PIECES.len() + 1);
+    assert_eq!(full.input.held.len(), stable.len() + 1);
     assert!(full.input.omitted.is_empty());
     // A new conversation carries the fixed rules in its session-level
     // instructions, so its message starts with the task data.
@@ -1747,7 +1799,7 @@ fn resumed_conversations_receive_only_changed_pieces() -> Result<()> {
     );
     let delta = build.render(true, Some(&full.input.held))?;
     assert_eq!(delta.input.shape, PromptShape::Delta);
-    assert_eq!(delta.input.omitted, STABLE_PIECES);
+    assert_eq!(delta.input.omitted, stable);
     assert_eq!(delta.input.held, full.input.held);
     assert!(delta.input.total_bytes < full.input.total_bytes);
     assert!(delta
@@ -1789,7 +1841,7 @@ fn resumed_conversations_receive_only_changed_pieces() -> Result<()> {
     let (waiting, _, _) = prompt(&fixture.store, &later, &request)?;
     assert_eq!(
         waiting.render(true, Some(&full.input.held))?.input.omitted,
-        STABLE_PIECES
+        stable
     );
     // A decision repair and a review always receive the full context; the
     // follow-up rules travel with every delta.

@@ -1107,7 +1107,8 @@ struct CreatedTaskReply: Decodable, Sendable {
   var without_worktree: Bool? = nil
 }
 // Where a new worktree started. source: refreshed (latest remote), local_only
-// (no remote), or local_fallback (the fetch failed; fetch_error says why).
+// (no remote), or local_fallback (the fetch failed; fetch_error says why, and
+// Lead is told the start may be behind the remote).
 // uncommitted counts source changes the new worktree does not include.
 struct GitStart: Decodable, Sendable, Equatable {
   let base_branch: String
@@ -1121,13 +1122,11 @@ struct GitStart: Decodable, Sendable, Equatable {
 // prepared, stopping after cancel or a current-folder request, then ready,
 // cancelled or failed. A change notification is a reason to poll, not a result.
 // progress.task_id may name a saved task that cannot be opened until ready.
-// termination_uncertain means the stop was not observed, never that it finished.
 struct TaskCreation: Decodable, Sendable {
   struct Progress: Decodable, Sendable, Equatable {
     enum Phase: String, Decodable, Sendable { case preparing, checking_out, ready }
     let phase: Phase
     let task_id: Int64?
-    let termination_uncertain: Bool
   }
   let operation_id: String
   let state: String
@@ -1135,8 +1134,6 @@ struct TaskCreation: Decodable, Sendable {
   var result: CreatedTaskReply? = nil
   var error: String? = nil
   var retained_task_id: Int64? = nil
-  // False means the creator's stop was not confirmed; no current-folder fallback.
-  var stop_confirmed: Bool? = nil
   var active: Bool { ["preparing", "creating", "stopping"].contains(state) }
 }
 struct ConnectionReply: Decodable, Sendable {

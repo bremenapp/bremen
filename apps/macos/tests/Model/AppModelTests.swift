@@ -1323,7 +1323,7 @@ private func checkCreateTaskDrafts() {
   func creation(_ id: String, _ state: String, phase: String = "preparing", extra: [String: JSON] = [:]) -> JSON {
     var fields: [String: JSON] = [
       "operation_id": .string(id), "state": .string(state),
-      "progress": fixtureJSON(#"{"phase":"\#(phase)","task_id":9,"stop_requested":false,"termination_uncertain":false}"#),
+      "progress": fixtureJSON(#"{"phase":"\#(phase)","task_id":9,"stop_requested":false}"#),
     ]
     for (key, value) in extra { fields[key] = value }
     return .object(fields)
@@ -1379,7 +1379,7 @@ private func checkCreateTaskDrafts() {
   native.reply("create_crew_task", creation("c4", "creating"))
   model.poll()
   native.reply("poll_task_creation", creation("c4", "failed", extra: [
-    "error": .string("git failed"), "retained_task_id": .integer(9), "stop_confirmed": .bool(true),
+    "error": .string("git failed"), "retained_task_id": .integer(9),
   ]))
   precondition(model.creation?.state == "failed" && model.creation?.retained_task_id == 9)
   model.dismissCreation()
