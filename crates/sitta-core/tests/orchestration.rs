@@ -584,7 +584,30 @@ fn lead_tools_save_titles_ask_choices_and_offer_a_next_instruction() -> Result<(
             [true, false, false, false, true],
             "{which:?}: {replies:?}"
         );
+        let saved_question = |p: &Project| -> Result<()> {
+            let page = p.store.timeline(p.task.id, None, 200)?;
+            let entry = page
+                .entries
+                .iter()
+                .find(|e| {
+                    e.kind == sitta_core::timeline::TimelineKind::Response
+                        && e.text == "어느 쪽을 바꿀까요?"
+                })
+                .expect("The tool question remains in the conversation history");
+            assert!(entry.detail.contains("Trim: Trim surrounding whitespace"));
+            assert!(entry.detail.contains("Keep: Keep the current behavior"));
+            assert_eq!(
+                entry.source.as_ref().unwrap().attempt_id,
+                p.store.report(p.task.id)?.attempts[0].attempt.id
+            );
+            Ok(())
+        };
+        saved_question(&p)?;
         p.reopen()?;
+        saved_question(&p)?;
+        if which == Provider::Codex {
+            fs::write(p.root.path().join(which.name()).join("archive-resume"), "")?;
+        }
         p.store.send_message_at(
             p.task.id,
             "choice",
@@ -611,6 +634,20 @@ fn lead_tools_save_titles_ask_choices_and_offer_a_next_instruction() -> Result<(
             inputs.lines().last().unwrap().contains("Trim"),
             "The selected label reaches the native lead: {which:?}"
         );
+        assert!(
+            inputs
+                .lines()
+                .last()
+                .unwrap()
+                .contains("Trim surrounding whitespace"),
+            "The choice meaning reaches the native lead: {which:?}"
+        );
+        if which == Provider::Codex {
+            assert!(!p.store.report(p.task.id)?.attempts[1].inputs[0].resumed);
+            fs::remove_file(p.root.path().join(which.name()).join("archive-resume"))?;
+        }
+        p.reopen()?;
+        saved_question(&p)?;
         p.store
             .send_message(p.task.id, "followup", "Continue without a suggestion")?;
         assert!(view.snapshot()?.next_instruction.is_none());

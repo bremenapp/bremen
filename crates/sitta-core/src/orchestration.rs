@@ -99,6 +99,14 @@ pub struct Workflow {
     #[serde(default)]
     pub pull_request: Option<PullRequestObservation>,
 }
+fn question_choices_text(options: &[QuestionOption]) -> String {
+    options
+        .iter()
+        .map(|option| format!("- {}: {}", option.label, option.description))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     Advanced,
@@ -402,7 +410,6 @@ pub fn advance_at(
             } else if store.apply_pending_messages(&mut flow)? {
                 Status::Advanced
             } else if let Some(question) = result.question {
-                flow.last_response = Some(question.clone());
                 flow.consumed_user_message = flow.user_message;
                 flow.feedback.clear();
                 flow.action = Action::Ask {
@@ -608,6 +615,15 @@ impl<H: Host> Runner<'_, H> {
                 if let Some(limit) = store.quota_stop(attempt.id)? {
                     return Err(limit.into());
                 }
+                if let Some(question) = &response.question {
+                    let mut entry = crate::timeline::entry(
+                        crate::timeline::TimelineKind::Response,
+                        question.clone(),
+                    );
+                    entry.source = Some(crate::timeline::source(&store.db, attempt.id)?);
+                    entry.detail = question_choices_text(&flow.question_options);
+                    store.observe_timeline(flow.task_id, entry)?;
+                }
                 if parent.is_none() {
                     crate::publication::refresh_observation(&store.db, flow, attempt.id)?;
                 }
@@ -745,6 +761,8 @@ impl<H: Host> Runner<'_, H> {
                             continue;
                         }
                     };
+                    flow.last_response =
+                        Some(format!("{text}\n\n{}", question_choices_text(&choices)));
                     flow.question_options = choices;
                     flow.next_instruction = None;
                     flow.action = Action::Ask {

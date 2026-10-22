@@ -528,6 +528,7 @@ struct ControlSnapshot: Codable, Equatable, Sendable {
   // is pending. The recommended choice is first, never selected automatically.
   // Send its exact label as a user message with workflow_revision as reply_to;
   // free-form answers remain available. Empty for prose questions and other states.
+  // Answered tool questions persist as Response timeline text with choices in detail.
   var question_options: [QuestionOption] = []
   // Optional one-line sitta_finish suggestion, exposed only after completion
   // with no execution, pending message, limit or cleanup. Empty input yields nil.
