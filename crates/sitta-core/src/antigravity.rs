@@ -222,17 +222,38 @@ impl AntigravityDiscovery {
             "subscription usage and billing evidence",
             read_usage(store, &profile, &account, settings_at),
         )?;
+        // Exercise the same on-disk profile preparation and reopen as execution,
+        // but remove this metadata-only probe when discovery ends.
+        let probe = check.require(
+            "account profile storage",
+            (|| -> Result<_> {
+                let account_root = session::account_directory(store, &account)?;
+                Ok(tempfile::Builder::new()
+                    .prefix("probe-")
+                    .tempdir_in(account_root)?)
+            })(),
+        )?;
+        let root = probe.path().join("profile");
+        let created = check.require(
+            "persistent profile creation",
+            Profile::persistent(executable, allow_credits, root.clone(), false),
+        )?;
+        drop(created);
+        profile = check.require(
+            "persistent profile reopening",
+            Profile::persistent(executable, allow_credits, root, true),
+        )?;
         let workspace = profile.cwd.clone();
         let _bridge = check.require(
             "per-tool approval, completion and Stop hooks",
             profile.enable_native(&workspace, false, None, &account, None),
         )?;
         let (native_account, settings) = check.require(
-            "native settings and account identity",
+            "persistent profile settings and account identity",
             profile.metadata("config"),
         )?;
         check.require(
-            "native subscription billing and settings isolation",
+            "persistent profile subscription billing and settings isolation",
             protocol::settings_with_credits(&settings, true, allow_credits),
         )?;
         check.require(
@@ -266,7 +287,6 @@ pub struct AntigravityAttempt {
     policy: Policy,
     state: AntigravityState,
     events: VecDeque<AntigravityEvent>,
-    transcript: transcript::Transcript,
     native: native::NativeState,
     usage_baseline: Option<Usage>,
     session_instruction_bytes: u64,
@@ -300,20 +320,26 @@ impl AntigravityAttempt {
         );
         let policy = store.admission_policy(id)?;
         discovery.quota.authorize(&assignment, &policy, now()?)?;
-        let mut profile = Profile::with_credits(
+        let profile_id = previous.as_ref().and_then(|s| s.profile_id).unwrap_or(id);
+        let root = session::profile_directory(
+            store,
+            attempt.task_id,
+            &assignment.model.account,
+            profile_id,
+        )?;
+        let mut profile = Profile::persistent(
             &discovery.executable,
             policy.allows_credits(
                 crate::providers::Provider::Antigravity,
                 &assignment.model.account,
             ),
+            root,
+            previous.is_some(),
         )?;
         ensure!(
             profile.version()? == discovery.cli_version,
             "Antigravity changed after capability verification; reconnect the CLI"
         );
-        if let Some(state) = &previous {
-            session::restore(store, &profile, state)?;
-        }
         let workspace = store.task(attempt.task_id)?.workspace;
         // The task's linked worktree stores its index/refs/objects outside
         // the work directory. Admit only the recorded, validated repository
@@ -329,9 +355,7 @@ impl AntigravityAttempt {
             &discovery.account,
             Some(&rules),
         )?;
-        if assignment.writes_workspace {
-            profile.protect(&session::directory(store))?;
-        }
+        profile.protect_other_profiles(&session::directory(store))?;
         let mut native = native::NativeState::new(bridge);
         native.last_started = previous.as_ref().and_then(|s| s.last_tool_step);
         let quota = refresh(store, &profile, &discovery.account)?;
@@ -389,19 +413,14 @@ impl AntigravityAttempt {
                 fully_idle: false,
                 settled_turn: None,
                 deferred_turns: Vec::new(),
-                session_digest: None,
+                profile_id: Some(profile_id),
+                session_ready: false,
                 session_workspace: Some(workspace),
                 conversation_usage: None,
-                transcript_step: None,
                 last_tool_step: None,
                 resumed: previous.is_some(),
             },
             events: VecDeque::new(),
-            transcript: previous
-                .as_ref()
-                .map_or_else(transcript::Transcript::default, |s| {
-                    transcript::Transcript::resume(s.transcript_step)
-                }),
             usage_baseline: previous.as_ref().and_then(|s| s.conversation_usage.clone()),
             native,
             session_instruction_bytes: rules.len() as u64,
@@ -701,15 +720,6 @@ impl AntigravityAttempt {
             "The Antigravity termination response was duplicated or regressed"
         );
         self.state.reported_turns = turns;
-        for mut content in self.transcript.read(
-            &self.profile.root,
-            &self.state.session_id,
-            self.state.turns_started,
-        ) {
-            content.turn_id = self.state.turn_id.clone().unwrap();
-            self.emit(AntigravityEvent::Content(content))?;
-        }
-        self.state.transcript_step = self.transcript.last_step();
         self.state.last_tool_step = self.native.last_started;
         if let Some(usage) =
             protocol::usage(&self.state.session_id, &self.assignment.model.model, v)?
@@ -879,8 +889,7 @@ impl AntigravityAttempt {
                         .stop_requested
                         .is_none()
                 {
-                    self.state.session_digest =
-                        Some(session::save(store, &self.profile, &self.state)?);
+                    self.state.session_ready = true;
                     store.save_provider_state(self.state.attempt_id, &self.state)?;
                 }
                 Ok(())

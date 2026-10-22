@@ -2940,6 +2940,8 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
                     },
                 }),
                 is_final: index != 4,
+                context_tokens: None,
+                context_window: None,
             };
             db.execute(
                 "INSERT INTO usage(attempt_id,meter,data) VALUES(?1,?2,?3)",

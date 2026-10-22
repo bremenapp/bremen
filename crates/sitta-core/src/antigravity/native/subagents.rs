@@ -154,6 +154,8 @@ impl AntigravityAttempt {
                 reasoning_output_tokens: None,
                 cost: None,
                 is_final: false,
+                context_tokens: None,
+                context_window: None,
             };
             let seq = store.attempt(self.state.attempt_id)?.last_seq + 1;
             store.record_usage(self.state.attempt_id, seq, usage.clone())?;

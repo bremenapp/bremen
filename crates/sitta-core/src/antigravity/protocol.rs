@@ -401,6 +401,8 @@ pub(super) fn usage(session: &str, model: &str, v: &Value) -> Result<Option<Usag
         reasoning_output_tokens: Some(thinking),
         cost: None,
         is_final: false,
+        context_tokens: None,
+        context_window: None,
     }))
 }
 pub use crate::providers::TurnStatus;
@@ -428,14 +430,17 @@ pub struct AntigravityState {
     /// for the handoff. Only `confirm_native_stop` clears them.
     #[serde(default)]
     pub deferred_turns: Vec<String>,
+    /// First attempt in this conversation's account/task profile. Older states
+    /// have no durable profile and begin a new conversation.
     #[serde(default)]
-    pub session_digest: Option<String>,
+    pub profile_id: Option<i64>,
+    /// Set only after a successful turn and confirmed process termination.
+    #[serde(default)]
+    pub session_ready: bool,
     #[serde(default)]
     pub session_workspace: Option<std::path::PathBuf>,
     #[serde(default)]
     pub conversation_usage: Option<Usage>,
-    #[serde(default)]
-    pub transcript_step: Option<u64>,
     #[serde(default)]
     pub last_tool_step: Option<u64>,
     /// This connection resumed an earlier attempt's saved conversation.

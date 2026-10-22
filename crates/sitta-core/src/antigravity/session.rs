@@ -1,11 +1,7 @@
-//! Only a closed conversation database crosses the disposable CLI boundary.
+//! The CLI owns durable conversation storage; Sitta owns profile lifetimes.
 use super::*;
 use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    io::{Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-};
+use std::{fs, os::unix::fs::DirBuilderExt};
 
 pub(super) fn directory(store: &Store) -> PathBuf {
     let mut path = store.path.as_os_str().to_owned();
@@ -13,7 +9,7 @@ pub(super) fn directory(store: &Store) -> PathBuf {
     path.into()
 }
 
-fn private_directory(path: &Path) -> Result<()> {
+pub(super) fn private_directory(path: &Path) -> Result<()> {
     match fs::DirBuilder::new().mode(0o700).create(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -27,80 +23,38 @@ fn private_directory(path: &Path) -> Result<()> {
     }
 }
 
-fn filename(session: &str) -> Result<String> {
-    ensure!(
-        !session.is_empty()
-            && session.len() <= 128
-            && session
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
-        "Invalid Antigravity conversation ID"
-    );
-    Ok(format!("{session}.db"))
-}
-
-// Stream into an owner-only temporary file, then atomically replace the snapshot.
-// Neither credentials, configuration, hooks nor provider artifacts are copied.
-fn copy(source: &Path, destination: &Path, expected: Option<&str>) -> Result<String> {
-    ensure!(
-        source.canonicalize()? == source
-            && destination.parent().unwrap().canonicalize()? == destination.parent().unwrap(),
-        "The Antigravity conversation path contains a symbolic link"
-    );
-    let mut input = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(source)?;
-    ensure!(
-        input.metadata()?.is_file(),
-        "The Antigravity conversation file is not a regular file"
-    );
-    let mut output = tempfile::NamedTempFile::new_in(destination.parent().unwrap())?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        let size = input.read(&mut buffer)?;
-        if size == 0 {
-            break;
-        }
-        hash.update(&buffer[..size]);
-        output.write_all(&buffer[..size])?;
+pub(super) fn account_directory(store: &Store, account: &str) -> Result<PathBuf> {
+    let base = directory(store);
+    let account = base.join(format!("{:x}", Sha256::digest(account.as_bytes())));
+    for path in [&base, &account] {
+        private_directory(path)?;
+        ensure!(
+            path.canonicalize()? == *path,
+            "The Antigravity profile path changed"
+        );
     }
-    let digest = format!("{:x}", hash.finalize());
-    ensure!(
-        expected.is_none_or(|v| v == digest),
-        "The Antigravity conversation file changed"
-    );
-    output.as_file().sync_all()?;
-    output.persist(destination)?;
-    Ok(digest)
+    Ok(account)
 }
 
-pub(super) fn restore(store: &Store, profile: &Profile, state: &AntigravityState) -> Result<()> {
-    let name = filename(&state.session_id)?;
-    let target = profile.root.join("antigravity-cli/conversations");
-    fs::create_dir(&target)?;
-    copy(
-        &directory(store).join(&name),
-        &target.join(name),
-        state.session_digest.as_deref(),
-    )?;
-    Ok(())
-}
-
-pub(super) fn save(store: &Store, profile: &Profile, state: &AntigravityState) -> Result<String> {
-    let name = filename(&state.session_id)?;
-    private_directory(&directory(store))?;
-    let source = profile
-        .root
-        .join("antigravity-cli/conversations")
-        .join(&name);
-    let wal = source.with_file_name(format!("{name}-wal"));
+/// Each account owns task/lineage profiles. The task lease excludes concurrent
+/// reuse; different tasks and roles never share mutable settings or hooks.
+pub(super) fn profile_directory(
+    store: &Store,
+    task: i64,
+    account: &str,
+    profile: i64,
+) -> Result<PathBuf> {
     ensure!(
-        !wal.try_exists()? || fs::symlink_metadata(&wal)?.len() == 0,
-        "Antigravity conversation data is not yet final"
+        task > 0 && profile > 0,
+        "Invalid Antigravity profile identity"
     );
-    copy(&source, &directory(store).join(name), None)
+    let task = account_directory(store, account)?.join(task.to_string());
+    private_directory(&task)?;
+    ensure!(
+        task.canonicalize()? == task,
+        "The Antigravity profile path changed"
+    );
+    Ok(task.join(profile.to_string()))
 }
 
 pub(super) fn previous(
@@ -130,7 +84,8 @@ pub(super) fn previous(
         }
         let state: Option<AntigravityState> = store.provider_state(previous.id)?;
         return Ok(state.filter(|s| {
-            s.session_digest.is_some()
+            s.profile_id.is_some()
+                && s.session_ready
                 && s.session_workspace.as_ref() == Some(&workspace)
                 && s.cli_version == cli_version
                 && s.account == owner.assignment.model.account
@@ -197,22 +152,50 @@ impl Store {
             |r| r.get(0),
         )?;
         ensure!(purging, "The task is not marked for permanent deletion");
-        let mut q = tx.prepare("SELECT DISTINCT json_extract(p.data,'$.session_id') FROM provider_states p JOIN attempts a ON a.id=p.attempt_id WHERE a.task_id=?1 AND json_extract(a.data,'$.assignment.model.provider')='google' AND json_extract(p.data,'$.session_id') IS NOT NULL")?;
+        let mut q = tx.prepare("SELECT DISTINCT json_extract(data,'$.assignment.model.account') FROM attempts WHERE task_id=?1 AND json_extract(data,'$.assignment.model.provider')='google'")?;
+        let accounts = q
+            .query_map([task_id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(q);
+        for account in accounts {
+            let account = directory.join(format!("{:x}", Sha256::digest(account.as_bytes())));
+            let task = account.join(task_id.to_string());
+            if task.try_exists()? {
+                ensure!(
+                    task.canonicalize()? == task,
+                    "The Antigravity task profile path changed"
+                );
+                // This task owns every lineage and child conversation here. No
+                // provider database, journal or artifact filename is interpreted.
+                fs::remove_dir_all(task)?;
+            }
+        }
+        // Old releases owned these snapshots under Sitta's naming convention.
+        // They are never restored, but must still expire with the task.
+        let mut q = tx.prepare("SELECT DISTINCT json_extract(p.data,'$.session_id') FROM provider_states p JOIN attempts a ON a.id=p.attempt_id WHERE a.task_id=?1 AND json_extract(a.data,'$.assignment.model.provider')='google' AND json_extract(p.data,'$.profile_id') IS NULL AND json_extract(p.data,'$.session_id') IS NOT NULL")?;
         let sessions = q
             .query_map([task_id], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(q);
         for session in sessions {
+            ensure!(
+                !session.is_empty()
+                    && session.len() <= 128
+                    && session
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
+                "Invalid Antigravity conversation ID"
+            );
             let shared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM provider_states p JOIN attempts a ON a.id=p.attempt_id WHERE a.task_id<>?1 AND json_extract(p.data,'$.session_id')=?2)", rusqlite::params![task_id,session], |r| r.get(0))?;
             if shared {
                 continue;
             }
-            let path = directory.join(filename(&session)?);
+            let path = directory.join(format!("{session}.db"));
             match fs::symlink_metadata(&path) {
                 Ok(metadata) => {
                     ensure!(
                         metadata.is_file() && !metadata.file_type().is_symlink(),
-                        "The Antigravity conversation file changed"
+                        "The Antigravity snapshot path changed"
                     );
                     fs::remove_file(path)?;
                 }
@@ -241,6 +224,8 @@ mod tests {
             reasoning_output_tokens: Some(20),
             cost: None,
             is_final: false,
+            context_tokens: None,
+            context_window: None,
         };
         let total = Usage {
             input_tokens: Some(350),

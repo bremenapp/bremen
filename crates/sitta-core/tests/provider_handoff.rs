@@ -630,6 +630,7 @@ fn claude_request_usage_stands_in_until_the_turn_reports_its_total() -> Result<(
             assert_eq!(estimates[0].input_tokens, Some(453));
             assert_eq!(estimates[0].cached_input_tokens, Some(400));
             assert_eq!(estimates[0].output_tokens, Some(8));
+            assert_eq!(estimates[0].context_tokens, Some(453));
             assert!(!estimates[0].is_final);
         } else {
             assert!(estimates.is_empty(), "{usage:?}");
