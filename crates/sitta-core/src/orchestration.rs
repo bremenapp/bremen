@@ -11,6 +11,8 @@ mod prompt;
 mod question;
 pub use question::QuestionOption;
 mod repair;
+mod routing;
+pub use routing::{ObservationKind, RoutingObservation};
 mod session;
 pub use crate::{SharedNote, WorkNote};
 pub(crate) mod storage;
@@ -187,6 +189,9 @@ pub type Action = ActionData<ModelRequest>;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionData<R> {
+    /// User-confirmed failures of the automatic acceptance assumptions.
+    #[serde(default, deserialize_with = "routing::deserialize_observations")]
+    pub routing_observations: Vec<RoutingObservation>,
     /// Optional public claims; malformed entries are ignored, never evidence.
     #[serde(default, deserialize_with = "notes::deserialize")]
     pub notes: Vec<WorkNote>,
@@ -254,6 +259,9 @@ pub enum ActiveStep {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Workflow {
+    /// One autonomous check repair per role; reset on a lead decision or handoff.
+    #[serde(default)]
+    pub check_repair_role: Option<String>,
     #[serde(default)]
     pub pending_conversation: Option<conversation::PendingConversation>,
     /// Display-only wording. The accepted Ask action remains authoritative.
@@ -625,6 +633,7 @@ impl DecisionData<IncomingRequest> {
             ActionData::Reply => Action::Reply,
         };
         Ok(Decision {
+            routing_observations: self.routing_observations,
             notes: self.notes,
             response: self.response,
             next_instruction: self.next_instruction,
@@ -1083,6 +1092,11 @@ fn model_step(
                     if session.can_continue()
                         && flow.completed_followup.is_none()
                         && !pending_messages
+                        && (crew.config.orchestrator.as_deref()
+                            == Some(flow.source.role.as_str())
+                            || !d.notes.iter().any(|n| {
+                                matches!(n, WorkNote::Question { .. } | WorkNote::Concern { .. })
+                            }))
                         && (request.purpose != Purpose::Review
                             || request.note_refs == flow.source.note_refs
                             || (request.note_refs.is_empty()
@@ -1394,6 +1408,9 @@ fn check_step(
             .iter()
             .all(|run| run.outcome == Some(Outcome::Succeeded))
     {
+        if let Some(status) = store.advance_planned_checks(flow, &ids)? {
+            return Ok(status);
+        }
         if let Some(next) = on_success {
             store.continue_after_checks(flow, &ids, *next)?;
             return Ok(Status::Advanced);
@@ -1402,7 +1419,20 @@ fn check_step(
         return Ok(Status::Completed);
     }
     // Include actual persisted exit/output evidence in the next model input.
+    let crew = store.task_crew_revision(flow.task_id)?;
+    if crew.config.orchestrator.as_deref() == Some(on_failure.role.as_str())
+        && flow.source.role != on_failure.role
+    {
+        audit(
+            &store.db,
+            flow.task_id,
+            None,
+            "orchestration_exception",
+            &json!({"kind":"check_failure","role":flow.source.role,"commands":ids,"self_repair_used":flow.check_repair_role.is_some()}),
+        )?;
+    }
     flow.feedback = "Checks did not verify the current artifacts. Inspect the recorded command result and changed artifacts, repair if needed, and choose the verification appropriate to the task. Do not report failed or unrun checks as passing.".into();
+    flow.check_repair_role = Some(flow.source.role.clone());
     flow.action = Action::Model {
         request: on_failure,
     };

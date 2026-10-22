@@ -228,3 +228,103 @@ fn three_roles_five_exchanges_resume_with_changes_only() -> Result<()> {
     assert_eq!(shown, 9);
     Ok(())
 }
+
+/// The same four worker turns as the eight-handoff fixture, grouped by assigned
+/// responsibility. Two same-role turns retain their native connection; accepted
+/// responsibility results move directly to the next role in the lead's plan.
+#[test]
+fn planned_responsibilities_keep_four_worker_turns_without_intermediate_lead_calls() -> Result<()> {
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[Provider::Codex])?;
+    let lead = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        Purpose::Work,
+    );
+    let implementation = request(
+        &models.catalog,
+        Provider::Codex,
+        "implementation",
+        Purpose::Work,
+    );
+    let verification = request(
+        &models.catalog,
+        Provider::Codex,
+        "verification",
+        Purpose::Work,
+    );
+    start(
+        &mut p,
+        lead.clone(),
+        &[implementation.clone(), verification.clone()],
+    )?;
+    let actions = [
+        flow::Action::Model {
+            request: implementation.clone(),
+        },
+        flow::Action::Model {
+            request: implementation,
+        },
+        lead_supervision::complete(),
+        flow::Action::Model {
+            request: verification,
+        },
+        lead_supervision::complete(),
+        lead_supervision::complete(),
+    ];
+    let mut turns = Vec::new();
+    for (index, action) in actions.into_iter().enumerate() {
+        let mut value: serde_json::Value = serde_json::from_str(&decision(&p, action))?;
+        if index == 0 {
+            for duty in value["plan"]["responsibilities"].as_array_mut().unwrap() {
+                duty["next"] = match duty["role"].as_str().unwrap() {
+                    "orchestrator" => json!({"kind":"role","role":"implementation"}),
+                    "implementation" => json!({"kind":"role","role":"verification"}),
+                    _ => json!({"kind":"complete"}),
+                };
+            }
+        } else {
+            value["plan"] = serde_json::Value::Null;
+        }
+        if matches!(index, 1 | 3) {
+            value["contribution"] = serde_json::Value::Null;
+        }
+        turns.push(json!({"text":value.to_string()}));
+    }
+    p.mode(Provider::Codex, "workflow")?;
+    let root = p.root.path().join("codex");
+    fs::write(root.join("workflow.json"), serde_json::to_vec(&turns)?)?;
+    let mut host = Host::new();
+    for _ in 0..4 {
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    }
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
+    let report = p.store.report(p.task.id)?;
+    let inputs: Vec<_> = report.attempts.iter().flat_map(|a| &a.inputs).collect();
+    let sent: Vec<serde_json::Value> = fs::read_to_string(root.join("native-turns"))?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<std::result::Result<_, _>>()?;
+    assert_eq!(inputs.len(), 6);
+    assert_eq!(sent.len(), 6);
+    assert_eq!(inputs.iter().filter(|i| i.lead).count(), 2);
+    assert_eq!(
+        inputs
+            .iter()
+            .filter(|i| i.shape == PromptShape::Continuation)
+            .count(),
+        2
+    );
+    assert_eq!(inputs.iter().filter(|i| i.decision_repair).count(), 0);
+    for (input, turn) in inputs.iter().zip(&sent) {
+        assert_eq!(
+            input.total_bytes,
+            turn["params"]["input"][0]["text"].as_str().unwrap().len() as u64
+        );
+    }
+    let total: u64 = inputs.iter().map(|i| i.total_bytes).sum();
+    let session: u64 = inputs.iter().map(|i| i.session_bytes).sum();
+    eprintln!("PLANNED_MEASUREMENT calls={} lead=2 workers=4 repairs=0 message_bytes={total} session_bytes={session} completed=true", inputs.len());
+    Ok(())
+}

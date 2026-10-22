@@ -144,7 +144,7 @@ pub(crate) fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<(
     Ok(())
 }
 
-fn lead_request(
+pub(super) fn lead_request(
     db: &rusqlite::Connection,
     crew: &CrewRevision,
     flow: &Workflow,
@@ -173,7 +173,7 @@ fn lead_request(
         lead,
         previous.as_ref().and_then(|r| r.function.as_deref()),
         instructions,
-        "lead verification is required before continuing",
+        "lead planning, exception handling or final response",
     )?;
     if let Some(previous) = previous.filter(|r| r.purpose != Purpose::FollowUp) {
         request.purpose = previous.purpose;
@@ -282,6 +282,7 @@ impl Store {
             None => checkpoint(&tx, &task, None, Progress::default())?,
         };
         let value = Workflow {
+            check_repair_role: None,
             pending_conversation: None,
             conversation_question: None,
             task_id,
@@ -455,41 +456,78 @@ impl Store {
             .as_deref()
             .context("a task requires a lead")?;
         let owner = attempt(&tx, attempt_id)?;
-        if owner.assignment.role != lead {
-            let return_to_lead = lead_request(
-                &tx,
-                &crew,
-                flow,
-                "Inspect the delegated result against its assigned scope and acceptance criteria, actual artifacts and recorded checks. Decide whether to request a focused repair, assign remaining work, ask the user or finish. Preserve valid evidence and the existing plan unless requirements change.",
-            )?;
-            match &decision.action {
-                Action::Model { request } if request.role == owner.assignment.role => {}
-                Action::Check { .. } => {
-                    // Both outcomes return to the lead; a worker cannot choose
-                    // another specialist or finish the task through checks.
-                    if let Action::Check {
+        let worker = owner.assignment.role != lead;
+        let concern = decision
+            .notes
+            .iter()
+            .any(|n| matches!(n, WorkNote::Question { .. } | WorkNote::Concern { .. }));
+        let mut completed_role = false;
+        if worker {
+            let exception = match &decision.action {
+                _ if concern => Some("role_question_or_concern"),
+                Action::Ask { .. } => Some("role_question"),
+                Action::Model { request }
+                    if request.role == lead && decision.contribution.is_none() =>
+                {
+                    Some("role_escalation")
+                }
+                Action::Model { request }
+                    if request.role != owner.assignment.role && decision.contribution.is_none() =>
+                {
+                    Some("review_rejection_or_disagreement")
+                }
+                _ => None,
+            };
+            if let Some(kind) = exception {
+                let detail = serde_json::to_string(
+                    &json!({"action":decision.action,"response":decision.response,"notes":decision.notes}),
+                )?;
+                let (action, feedback) =
+                    super::routing::exception(&tx, &crew, flow, attempt_id, kind, &detail)?;
+                decision.action = action;
+                // Keep attributed completed work for the lead to resolve the
+                // exception. This branch never advances the plan automatically.
+                result_feedback = Some(feedback);
+            } else {
+                match &mut decision.action {
+                    Action::Model { request } if request.role == owner.assignment.role => {
+                        decision.contribution = None;
+                    }
+                    Action::Check {
                         on_failure,
                         on_success,
                         ..
-                    } = &mut decision.action
-                    {
-                        *on_failure = return_to_lead.clone();
-                        *on_success = Some(Box::new(return_to_lead));
+                    } => {
+                        let planned = crate::task_plan::read(&tx, task.id)?.is_some_and(|p| {
+                            p.plan
+                                .responsibilities
+                                .iter()
+                                .any(|d| d.role == owner.assignment.role && d.next.is_some())
+                        });
+                        let lead_request = lead_request(&tx, &crew, flow,
+                            "The role could not satisfy its checks. Resolve the failure or revise the plan using recorded results.")?;
+                        // A read-only reviewer cannot repair code. A work role gets one
+                        // attempt at autonomous repair; this is an escalation boundary,
+                        // not a task-wide retry or work limit.
+                        *on_failure = if planned
+                            && flow.check_repair_role.as_deref()
+                                != Some(owner.assignment.role.as_str())
+                            && owner.assignment.purpose == Some(Purpose::Work)
+                        {
+                            flow.source.clone()
+                        } else {
+                            lead_request.clone()
+                        };
+                        *on_success = Some(Box::new(lead_request));
                     }
-                }
-                _ => {
-                    result_feedback = Some(format!(
-                        "Delegated role {} returned this proposal: {}. Treat its claims as unverified until you inspect the referenced artifacts and recorded results.",
-                        owner.assignment.role, serde_json::to_string(&decision.action)?
-                    ));
-                    if let Action::Complete { assessment } = &decision.action {
+                    Action::Complete { assessment } => {
                         if decision.contribution.is_none() {
                             decision.contribution = Some(assessment.clone());
                         }
+                        completed_role = true;
                     }
-                    decision.action = Action::Model {
-                        request: return_to_lead,
-                    };
+                    Action::Model { .. } => completed_role = true,
+                    _ => {}
                 }
             }
         }
@@ -502,6 +540,12 @@ impl Store {
             decision.plan.as_ref(),
             decision.contribution.as_ref(),
         )?;
+        if completed_role {
+            let (action, feedback) =
+                super::routing::after_result(&tx, &crew, flow, &task, &saved, attempt_id)?;
+            decision.action = action;
+            result_feedback = Some(feedback);
+        }
         match &decision.action {
             Action::Ask { .. } => {}
             Action::Reply => unreachable!(),
@@ -529,7 +573,36 @@ impl Store {
                 crate::task_plan::ensure_complete(&tx, &task, &saved.workspace_revision)?;
             }
         }
+        if worker
+            && decision.response.is_none()
+            && matches!(
+                decision.action,
+                Action::Complete { .. } | Action::Check { .. }
+            )
+            && crate::task_plan::read(&tx, task.id)?.is_some_and(|p| {
+                p.plan.finish == PlanFinish::ReviewerReport
+                    && p.plan.responsibilities.iter().any(|d| {
+                        d.role == owner.assignment.role
+                            && d.purpose == Some(Purpose::Review)
+                            && d.next == Some(NextStep::Complete)
+                    })
+            })
+        {
+            // A reviewer-report ending must never reuse another role's prose.
+            decision.response = decision.contribution.as_ref().map(|a| {
+                std::iter::once(a.summary.as_str())
+                    .chain(std::iter::once(a.evidence.as_str()))
+                    .chain(a.limitations.iter().map(String::as_str))
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            });
+        }
         let mut next = flow.clone();
+        if !worker
+            || matches!(&decision.action, Action::Model { request } if request.role != owner.assignment.role)
+        {
+            next.check_repair_role = None;
+        }
         if crew.config.orchestrator.as_deref() == Some(flow.source.role.as_str()) {
             next.orchestration_request = Some(flow.source.clone());
         }
@@ -542,6 +615,12 @@ impl Store {
         )
         .map_err(|e| Rejected::new(Issue::Format, e))?;
         super::accept_title(&tx, &mut next, attempt_id, decision.title.as_deref())?;
+        super::routing::observations(
+            &tx,
+            flow.task_id,
+            attempt_id,
+            &decision.routing_observations,
+        )?;
         notes::save(&tx, flow.task_id, attempt_id, &decision.notes)?;
         next.next_instruction = super::conversation::suggestion(&crew, &next, &decision);
         next.action = decision.action.clone();
@@ -605,6 +684,31 @@ impl Store {
                 .same_execution(&flow.source.assignment(flow.crew)),
             "response repair changed the admitted execution"
         );
+        let crew = crate::limits::effective_execution(&tx, flow.task_id)?;
+        if crew.config.orchestrator.as_deref() != Some(owner.assignment.role.as_str())
+            && matches!(error.issue, Issue::Assessment | Issue::UnfinishedRole)
+        {
+            let (action, feedback) = super::routing::exception(
+                &tx,
+                &crew,
+                flow,
+                attempt_id,
+                "completion_mismatch",
+                &error.reason,
+            )?;
+            let mut next = flow.clone();
+            next.action = action;
+            next.feedback = feedback;
+            next.active = None;
+            next.checkpoint = Some(saved.id);
+            next.decision_repair = None;
+            next.verification = None;
+            next.check_repair_role = None;
+            update(&tx, &mut next)?;
+            tx.commit()?;
+            *flow = next;
+            return Ok(());
+        }
         let request = flow.source.clone();
         // Repair belongs to this author. Availability and quota are checked anew;
         // failure cannot authorize another model for this feedback.
@@ -704,6 +808,12 @@ impl Store {
         )
         .map_err(|e| Rejected::new(Issue::Format, e))?;
         super::accept_title(&tx, &mut next, attempt_id, decision.title.as_deref())?;
+        super::routing::observations(
+            &tx,
+            flow.task_id,
+            attempt_id,
+            &decision.routing_observations,
+        )?;
         notes::save(&tx, flow.task_id, attempt_id, &decision.notes)?;
         next.action = decision.action;
         next.consumed_user_message = flow.user_message;
@@ -725,6 +835,74 @@ impl Store {
         tx.commit()?;
         *flow = next;
         Ok(())
+    }
+
+    pub(crate) fn advance_planned_checks(
+        &mut self,
+        flow: &mut Workflow,
+        ids: &[i64],
+    ) -> Result<Option<Status>> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = writable(&tx, flow.task_id)?;
+        let crew = crate::limits::effective_execution(&tx, task.id)?;
+        if crew.config.orchestrator.as_deref() == Some(flow.source.role.as_str())
+            || !crate::task_plan::read(&tx, task.id)?.is_some_and(|p| {
+                p.plan
+                    .responsibilities
+                    .iter()
+                    .any(|d| d.role == flow.source.role && d.next.is_some())
+            })
+        {
+            return Ok(None);
+        }
+        let saved = latest_checkpoint(&tx, task.id)?.context("missing check checkpoint")?;
+        check_workflow_boundary(
+            &tx,
+            task.id,
+            saved.id,
+            Some(WorkflowBoundary {
+                checkpoint: flow.checkpoint,
+                revision: flow.revision,
+            }),
+        )?;
+        let verified = crate::command_store::record_command_verification(
+            &tx,
+            task.id,
+            ids,
+            "planned responsibility checks",
+        )?;
+        let attempt_id = saved
+            .attempt_id
+            .context("checks require an attributed result")?;
+        let mut next = flow.clone();
+        // The just-recorded checks close the role's single autonomous repair.
+        next.check_repair_role = None;
+        let (action, feedback) =
+            super::routing::after_result(&tx, &crew, &next, &task, &saved, attempt_id)?;
+        next.action = action;
+        next.active = None;
+        next.feedback = feedback;
+        next.verification = Some(verified);
+        update(&tx, &mut next)?;
+        let completed = matches!(next.action, Action::Complete { .. });
+        if completed {
+            // The reviewer assessed the artifacts before these commands ran.
+            // Complete from their recorded results, never pretend the earlier
+            // assessment observed later commands or add a model call to do so.
+            complete_task(&tx, task.id, verified)?;
+        }
+        if let Action::Model { request } = &next.action {
+            crate::timeline::check_handoff(&tx, task.id, ids, request, false)?;
+        }
+        tx.commit()?;
+        *flow = next;
+        Ok(Some(if completed {
+            Status::Completed
+        } else {
+            Status::Advanced
+        }))
     }
 
     pub(crate) fn continue_after_checks(
@@ -861,6 +1039,7 @@ impl Store {
             flow.orchestration_request = Some(request.clone());
         }
         crate::task_plan::authorize_role(&tx, &task, &request.role)?;
+        flow.check_repair_role = None;
         flow.pending_conversation = None;
         flow.conversation_question = None;
         flow.decision_repair = None;
@@ -943,6 +1122,7 @@ impl Store {
             |r| r.get(0),
         )?;
         let mut next = flow.clone();
+        next.check_repair_role = None;
         next.pending_conversation = None;
         next.conversation_question = None;
         next.decision_repair = None;
@@ -952,6 +1132,13 @@ impl Store {
             Action::Ask { .. } => format!("The preceding question was: {}. Interpret the user's new messages in that context; they may answer it or change the request.", serde_json::to_string(&flow.action)?),
             _ => "New user messages supersede conflicting earlier instructions. Reassess the saved responsibility plan and completion evidence for this scope; retain completed work and inspect actual command results before deciding what to do next.".into(),
         };
+        audit(
+            &tx,
+            task.id,
+            None,
+            "orchestration_exception",
+            &json!({"kind":"user_message","through":last,"previous_role":flow.source.role}),
+        )?;
         next.source = request.clone();
         next.orchestration_request = Some(request.clone());
         next.action = Action::Model { request };

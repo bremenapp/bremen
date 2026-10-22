@@ -10,11 +10,27 @@ use std::collections::HashSet;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleResponsibility {
+    /// Planned successor or completion. Missing only in older plans.
+    #[serde(default)]
+    pub next: Option<NextStep>,
+    /// Exact supervised checks required at the current artifact revision.
+    #[serde(default)]
+    pub checks: Vec<CommandRequest>,
+    /// The lead chooses permissions for automatic dispatch, never the worker.
+    #[serde(default)]
+    pub purpose: Option<Purpose>,
     #[serde(default)]
     pub requires_review: bool,
     pub role: String,
     pub scope: String,
     pub acceptance: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum NextStep {
+    Role { role: String },
+    Complete,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,9 +43,19 @@ pub struct OmittedRole {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskPlan {
+    #[serde(default)]
+    pub finish: PlanFinish,
     pub responsibilities: Vec<RoleResponsibility>,
     pub omitted: Vec<OmittedRole>,
     pub reason: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanFinish {
+    #[default]
+    Lead,
+    ReviewerReport,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -116,10 +142,52 @@ impl TaskPlan {
         let mut roles = HashSet::new();
         for duty in &self.responsibilities {
             crew.role(&duty.role)?;
+            ensure!(
+                duty.next.is_some(),
+                "each responsibility requires a next role or complete"
+            );
             ensure!(roles.insert(&duty.role), "duplicate planned role");
             ensure!(
                 !duty.scope.trim().is_empty() && !duty.acceptance.trim().is_empty(),
                 "a responsibility requires scope and acceptance criteria"
+            );
+        }
+        for duty in &self.responsibilities {
+            if let Some(NextStep::Role { role: next }) = &duty.next {
+                ensure!(
+                    next != &duty.role && self.responsibilities.iter().any(|d| &d.role == next),
+                    "next must name another assigned role or complete"
+                );
+            }
+            ensure!(
+                duty.purpose != Some(Purpose::FollowUp),
+                "a responsibility cannot use follow_up"
+            );
+        }
+        // Normal flow is finite. Further repair/review cycles are exception plans.
+        for start in &self.responsibilities {
+            let mut visited = HashSet::new();
+            let mut duty = start;
+            while let Some(NextStep::Role { role: next }) = &duty.next {
+                ensure!(
+                    visited.insert(&duty.role),
+                    "planned next steps form a cycle"
+                );
+                duty = self
+                    .responsibilities
+                    .iter()
+                    .find(|d| &d.role == next)
+                    .context("next role is not assigned")?;
+            }
+        }
+        if self.finish == PlanFinish::ReviewerReport {
+            ensure!(
+                self.responsibilities
+                    .iter()
+                    .any(|d| d.purpose == Some(Purpose::Review)
+                        && d.next == Some(NextStep::Complete)
+                        && Some(d.role.as_str()) != crew.orchestrator.as_deref()),
+                "reviewer_report requires an independent terminal reviewer"
             );
         }
         for omitted in &self.omitted {
@@ -395,104 +463,210 @@ pub(crate) fn ensure_complete(db: &Connection, task: &Task, revision: &str) -> R
         "task plan belongs to another crew revision"
     );
     let crew = crate::crews::revision(db, current.crew)?;
-    if crate::orchestration::storage::read(db, task.id)?.is_some() {
+    if orchestrated {
+        let saved = latest_checkpoint(db, task.id)?.context("missing completion checkpoint")?;
+        let owner = saved.attempt_id.map(|id| attempt(db, id)).transpose()?;
         let lead = crew
             .config
             .orchestrator
             .as_deref()
             .context("a task requires a lead")?;
-        let saved = latest_checkpoint(db, task.id)?.context("missing lead checkpoint")?;
-        let owner = saved.attempt_id.map(|id| attempt(db, id)).transpose()?;
+        let final_role = owner
+            .as_ref()
+            .context("completion requires a model checkpoint")?;
+        let allowed = match current.plan.finish {
+            PlanFinish::Lead => final_role.assignment.role == lead,
+            PlanFinish::ReviewerReport => current.plan.responsibilities.iter().any(|d| {
+                d.role == final_role.assignment.role
+                    && d.purpose == Some(Purpose::Review)
+                    && d.role != lead
+                    && d.next == Some(NextStep::Complete)
+            }),
+        };
         ensure!(
             saved.workspace_revision == revision
-                && owner.as_ref().is_some_and(|a| a.assignment.role == lead
-                    && a.outcome == Some(Outcome::Succeeded)
-                    && a.stop.as_ref().is_some_and(StopEvidence::confirmed))
-                && current.plan.responsibilities.iter().any(|d| d.role == lead),
+                && allowed
+                && final_role.outcome == Some(Outcome::Succeeded)
+                && final_role
+                    .stop
+                    .as_ref()
+                    .is_some_and(StopEvidence::confirmed),
             Rejected::new(
                 Issue::UnfinishedRole,
-                "the lead must inspect the delegated results before completion"
+                "completion must follow the plan's final response owner"
             )
         );
     }
+    ensure_responsibilities(db, task, revision, &current)
+}
+
+pub(crate) fn ensure_responsibilities(
+    db: &Connection,
+    task: &Task,
+    revision: &str,
+    current: &TaskPlanState,
+) -> Result<()> {
     for duty in &current.plan.responsibilities {
-        if !current.evidence.iter().any(|r| r.role == duty.role) {
-            return Err(Rejected::new(
+        ensure_responsibility(db, task, revision, current, &duty.role, false)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_responsibility(
+    db: &Connection,
+    task: &Task,
+    revision: &str,
+    current: &TaskPlanState,
+    role: &str,
+    pending_review: bool,
+) -> Result<()> {
+    let duty = current
+        .plan
+        .responsibilities
+        .iter()
+        .find(|d| d.role == role)
+        .context("role has no assigned responsibility")?;
+    let result = current
+        .evidence
+        .iter()
+        .find(|r| r.role == duty.role)
+        .ok_or_else(|| {
+            Rejected::new(
                 Issue::UnfinishedRole,
                 format!("responsibility is unfinished: {}", duty.role),
             )
-            .into());
-        }
-        if duty.requires_review {
-            // Another role reviews the responsibility's final result; a role
-            // never reviews its own work.
-            let Some(result) = current
+        })?;
+    // A reviewer must have actual review-purpose evidence for its own scope.
+    // requires_review belongs to the producer and needs a different role.
+    let reviewed = if duty.purpose == Some(Purpose::Review) {
+        ensure!(
+            result.purpose == Some(Purpose::Review),
+            Rejected::new(
+                Issue::UnfinishedRole,
+                "planned reviewer requires review-purpose evidence"
+            )
+        );
+        Some(result)
+    } else {
+        None
+    };
+    let independent = if duty.requires_review && !pending_review {
+        Some(
+            current
                 .evidence
                 .iter()
                 .find(|r| r.role != duty.role && r.purpose == Some(Purpose::Review))
-            else {
-                return Err(Rejected::new(
-                    Issue::UnfinishedRole,
-                    format!(
-                        "responsibility requires an independent review by another role: {}",
-                        duty.role
-                    ),
-                )
-                .into());
-            };
-            let source = attempt(db, result.attempt_id)?;
-            ensure!(source.assignment.purpose == Some(Purpose::Review)
+                .ok_or_else(|| {
+                    Rejected::new(
+                        Issue::UnfinishedRole,
+                        format!(
+                            "responsibility requires an independent review by another role: {}",
+                            duty.role
+                        ),
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
+    for result in reviewed.into_iter().chain(independent) {
+        let source = attempt(db, result.attempt_id)?;
+        ensure!(
+            source.assignment.purpose == Some(Purpose::Review)
                 && !source.assignment.writes_workspace
                 && source.outcome == Some(Outcome::Succeeded)
                 && source.stop.as_ref().is_some_and(StopEvidence::confirmed),
-                "responsibility requires a successful review-purpose attempt with confirmed cleanup");
-            let mut tools = db.prepare(
+            Rejected::new(Issue::UnfinishedRole, "responsibility requires a successful review-purpose attempt with confirmed cleanup")
+        );
+        let mut tools = db.prepare(
                 "SELECT t.data,a.data FROM agent_tools t JOIN attempts a ON a.id=t.attempt_id WHERE t.task_id=?1 AND t.id>?2 ORDER BY t.id",
             )?;
-            let rows = tools.query_map(params![task.id, result.last_tool.unwrap_or(0)], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?;
-            for row in rows {
-                let (tool, owner) = row?;
-                let tool: AgentToolRun = decode(tool)?;
-                let owner: Attempt = decode(owner)?;
-                // Judge actual tools and artifact revisions, not permission to
-                // write. A successful inspection can reuse review evidence in a
-                // Work call too. File changes, failed tools and unknown cleanup
-                // still require renewed review.
-                ensure!(
-                    owner.outcome == Some(Outcome::Succeeded)
-                        && owner.stop.as_ref().is_some_and(StopEvidence::confirmed)
-                        && tool.status == AgentToolStatus::Completed
-                        && matches!(
-                            tool.tool,
-                            AgentTool::Command {
-                                exit_code: Some(0),
-                                ..
-                            } | AgentTool::Subagent { .. }
-                        ),
-                    "later native agent tools require renewed review"
-                );
-            }
+        let rows = tools.query_map(params![task.id, result.last_tool.unwrap_or(0)], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (tool, owner) = row?;
+            let tool: AgentToolRun = decode(tool)?;
+            let owner: Attempt = decode(owner)?;
+            // Judge actual tools and artifact revisions, not permission to
+            // write. A successful inspection can reuse review evidence in a
+            // Work call too. File changes, failed tools and unknown cleanup
+            // still require renewed review.
             ensure!(
-                result.workspace_revision == revision,
-                "reviewed artifacts changed; repeat the assigned review"
+                owner.outcome == Some(Outcome::Succeeded)
+                    && owner.stop.as_ref().is_some_and(StopEvidence::confirmed)
+                    && tool.status == AgentToolStatus::Completed
+                    && matches!(
+                        tool.tool,
+                        AgentTool::Command {
+                            exit_code: Some(0),
+                            ..
+                        } | AgentTool::Subagent { .. }
+                    ),
+                Rejected::new(
+                    Issue::UnfinishedRole,
+                    "later native agent tools require renewed review"
+                )
             );
-            let mut query = db.prepare("SELECT data FROM commands WHERE task_id=?1 AND id>?2")?;
-            let runs = query
-                .query_map(params![task.id, result.last_command.unwrap_or(0)], |r| {
-                    r.get::<_, String>(0)
-                })?;
-            for raw in runs {
-                let run: CommandRun = decode(raw?)?;
+        }
+        ensure!(
+            result.workspace_revision == revision,
+            Rejected::new(
+                Issue::UnfinishedRole,
+                "reviewed artifacts changed; repeat the assigned review"
+            )
+        );
+        let mut query = db.prepare("SELECT data FROM commands WHERE task_id=?1 AND id>?2")?;
+        let runs = query.query_map(params![task.id, result.last_command.unwrap_or(0)], |r| {
+            r.get::<_, String>(0)
+        })?;
+        for raw in runs {
+            let run: CommandRun = decode(raw?)?;
+            ensure!(
+                run.outcome == Some(Outcome::Succeeded)
+                    && run.stop.as_ref().is_some_and(StopEvidence::confirmed)
+                    && run.final_revision.as_ref() == Some(&run.input_revision),
+                Rejected::new(
+                    Issue::UnfinishedRole,
+                    "a later command requires renewed review"
+                )
+            );
+        }
+    }
+    if !duty.checks.is_empty() {
+        // Newest result wins; scan once even when a responsibility needs several checks.
+        let mut remaining: Vec<_> = duty.checks.iter().collect();
+        let mut query =
+            db.prepare("SELECT data FROM commands WHERE task_id=?1 ORDER BY id DESC")?;
+        for raw in query.query_map([task.id], |r| r.get::<_, String>(0))? {
+            let run: CommandRun = decode(raw?)?;
+            if remaining.iter().any(|required| **required == run.request) {
                 ensure!(
                     run.outcome == Some(Outcome::Succeeded)
                         && run.stop.as_ref().is_some_and(StopEvidence::confirmed)
-                        && run.final_revision.as_ref() == Some(&run.input_revision),
-                    "a later command requires renewed review"
+                        && run.input_revision == revision
+                        && run.final_revision.as_deref() == Some(revision),
+                    Rejected::new(
+                        Issue::UnfinishedRole,
+                        format!(
+                            "required check has no current passing result: {}",
+                            run.request.program.display()
+                        )
+                    )
                 );
+                remaining.retain(|required| **required != run.request);
+                if remaining.is_empty() {
+                    break;
+                }
             }
         }
+        ensure!(
+            remaining.is_empty(),
+            Rejected::new(
+                Issue::UnfinishedRole,
+                "a required check has no recorded result"
+            )
+        );
     }
     Ok(())
 }
@@ -532,12 +706,16 @@ mod tests {
             functions: vec![],
         });
         let duty = |role: &str| RoleResponsibility {
+            next: Some(NextStep::Complete),
+            checks: vec![],
+            purpose: None,
             requires_review: false,
             role: role.into(),
             scope: "Request scope".into(),
             acceptance: "Acceptance criteria".into(),
         };
         let mut plan = TaskPlan {
+            finish: Default::default(),
             responsibilities: vec![duty("orchestrator")],
             omitted: crew
                 .roles
@@ -556,6 +734,28 @@ mod tests {
         assert!(plan.validate(&crew).is_err());
         plan.responsibilities.push(duty("compatibility"));
         plan.validate(&crew)?;
+        let mut invalid = plan.clone();
+        invalid.responsibilities[0].next = None;
+        assert!(invalid.validate(&crew).is_err());
+        invalid.responsibilities[0].next = Some(NextStep::Role {
+            role: "not-assigned".into(),
+        });
+        assert!(invalid.validate(&crew).is_err());
+        invalid.responsibilities[0].next = Some(NextStep::Role {
+            role: "compatibility".into(),
+        });
+        invalid.responsibilities[1].next = Some(NextStep::Role {
+            role: "orchestrator".into(),
+        });
+        assert!(invalid.validate(&crew).is_err());
+        let mut reviewed = plan.clone();
+        reviewed.finish = PlanFinish::ReviewerReport;
+        assert!(reviewed.validate(&crew).is_err());
+        reviewed.responsibilities[0].requires_review = true;
+        reviewed.responsibilities[1].purpose = Some(Purpose::Work);
+        assert!(reviewed.validate(&crew).is_err());
+        reviewed.responsibilities[1].purpose = Some(Purpose::Review);
+        reviewed.validate(&crew)?;
         // Optional roles also need an explicit omission reason.
         let omitted = plan.omitted.pop().unwrap();
         assert!(plan.validate(&crew).is_err());

@@ -19,7 +19,7 @@ pub(super) fn next_role(p: &Project) -> String {
 }
 
 #[test]
-fn delegated_completion_returns_to_lead_across_all_provider_pairs() -> Result<()> {
+fn delegated_completion_requests_final_lead_across_all_provider_pairs() -> Result<()> {
     for lead_provider in PROVIDERS {
         for worker_provider in PROVIDERS {
             if lead_provider == worker_provider {
@@ -68,12 +68,10 @@ fn delegated_completion_returns_to_lead_across_all_provider_pairs() -> Result<()
             assert_eq!(returned.model, lead.model);
             assert_eq!(returned.effort, lead.effort);
             assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
-            assert!(p
-                .store
-                .workflow(p.task.id)?
-                .unwrap()
-                .feedback
-                .contains("unverified"));
+            assert!(p.store.workflow(p.task.id)?.unwrap().feedback.is_empty());
+            assert!(returned
+                .instructions
+                .contains("final self-contained response"));
             let worker_evidence = p
                 .store
                 .task_plan(p.task.id)?
@@ -109,7 +107,8 @@ fn delegated_completion_returns_to_lead_across_all_provider_pairs() -> Result<()
 }
 
 #[test]
-fn worker_checks_and_questions_return_to_lead_without_finishing_or_prompting_user() -> Result<()> {
+fn worker_checks_retry_once_and_questions_reach_lead_without_finishing_or_prompting_user(
+) -> Result<()> {
     for outcome in ["pass", "fail", "question", "reassign"] {
         let mut p = Project::new()?;
         let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
@@ -167,7 +166,14 @@ fn worker_checks_and_questions_return_to_lead_without_finishing_or_prompting_use
                 assert!(p.store.complete_task(p.task.id, id).is_err());
             }
         }
-        assert_eq!(next_role(&p), "orchestrator");
+        assert_eq!(
+            next_role(&p),
+            if outcome == "fail" {
+                "implementation"
+            } else {
+                "orchestrator"
+            }
+        );
         assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
         assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
     }

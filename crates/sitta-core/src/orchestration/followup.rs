@@ -71,7 +71,14 @@ pub(super) fn accept(
         )
     );
     if matches!(decision.action, Action::Reply) {
-        crate::task_plan::ensure_complete(&tx, task, &saved.workspace_revision)
+        let plan = crate::task_plan::read(&tx, task.id)?.context("missing completed plan")?;
+        ensure!(
+            Some(plan.crew) == task.crew,
+            "completed plan belongs to another crew"
+        );
+        // The saved verification already certifies the original final owner.
+        // A later Lead reply need not impersonate a reviewer-report completion.
+        crate::task_plan::ensure_responsibilities(&tx, task, &saved.workspace_revision, &plan)
             .map_err(|e| Rejected::new(Issue::Assessment, e))?;
     }
     let mut next = flow.clone();
@@ -98,6 +105,7 @@ pub(super) fn accept(
     )
     .map_err(|e| Rejected::new(Issue::Format, e))?;
     super::accept_title(&tx, &mut next, attempt_id, decision.title.as_deref())?;
+    super::routing::observations(&tx, task.id, attempt_id, &decision.routing_observations)?;
     notes::save(&tx, task.id, attempt_id, &decision.notes)?;
     next.action = decision.action.clone();
     next.consumed_user_message = flow.user_message;

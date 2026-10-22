@@ -54,7 +54,9 @@ pub(super) fn reject(
         return Err(error);
     };
     store.reject_workflow_decision(flow, attempt, input_command, response, rejected)?;
-    let repair = flow.decision_repair.as_ref().unwrap();
+    let Some(repair) = flow.decision_repair.as_ref() else {
+        return Ok(Status::Advanced);
+    };
     Ok(if repair.repeated {
         Status::Paused(repair.status())
     } else {

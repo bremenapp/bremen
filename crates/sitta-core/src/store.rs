@@ -1630,10 +1630,8 @@ pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> R
     );
     crate::task_plan::ensure_complete(db, &task, &saved.workspace_revision)?;
     if let Some(flow) = crate::orchestration::storage::read(db, task.id)? {
-        let crew = crate::crews::revision(db, flow.crew)?;
         ensure!(
-            crew.config.orchestrator.as_deref() == Some(flow.source.role.as_str())
-                && flow.checkpoint == Some(saved.id)
+            flow.checkpoint == Some(saved.id)
                 && matches!(
                     flow.action,
                     crate::orchestration::Action::Complete { .. }
@@ -1642,11 +1640,27 @@ pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> R
                             ..
                         }
                 ),
-            "completion requires an accepted lead decision for the current checkpoint"
+            "completion requires an accepted planned decision for the current checkpoint"
         );
     }
     state(db, id, TaskState::Completed)?;
     audit(db, id, None, "completed", &verification_id)?;
+    if let Some(plan) = crate::task_plan::read(db, id)? {
+        let checked_or_reviewed = !verification.checks.is_empty()
+            || plan.plan.responsibilities.iter().any(|d| {
+                d.requires_review
+                    || d.purpose == Some(crate::orchestration::Purpose::Review)
+                    || !d.checks.is_empty()
+            });
+        audit(
+            db,
+            id,
+            saved.attempt_id,
+            "orchestration_completion",
+            &serde_json::json!({"plan_revision":plan.revision,"finish":plan.plan.finish,
+                "checked_or_reviewed":checked_or_reviewed,"verification_id":verification_id}),
+        )?;
+    }
     Ok(())
 }
 

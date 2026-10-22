@@ -239,6 +239,7 @@ fn notes_do_not_supply_role_or_completion_evidence_and_rejected_decisions_do_not
     assert!(f.store.task_plan(id)?.unwrap().evidence.is_empty());
     assert_eq!(f.verification_count()?, 0);
     let decision = Decision {
+        routing_observations: vec![],
         next_instruction: None,
         notes: claimed,
         response: None,
@@ -296,6 +297,7 @@ fn accepted_notes_and_question_handoff_are_atomic_and_survive_reopen() -> Result
         attempt,
         Some(f.command),
         Decision {
+            routing_observations: vec![],
             next_instruction: None,
             notes: vec![fact("The API source is available")],
             response: None,

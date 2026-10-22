@@ -375,7 +375,11 @@ impl CompletedCheck {
         };
         let attempt_id = finish_fixture_model(&mut store, &mut flow, &request)?;
         let plan = TaskPlan {
+            finish: Default::default(),
             responsibilities: vec![RoleResponsibility {
+                next: Some(NextStep::Complete),
+                checks: vec![],
+                purpose: None,
                 requires_review: false,
                 role: "orchestrator".into(),
                 scope: "inspect fixture".into(),
@@ -398,6 +402,7 @@ impl CompletedCheck {
             attempt_id,
             None,
             Decision {
+                routing_observations: vec![],
                 next_instruction: None,
                 notes: vec![],
                 pull_request: None,
@@ -652,6 +657,7 @@ fn plan_and_role_evidence_roll_back_when_the_decision_save_fails() -> Result<()>
     proposal.reason = "Updated scope requires a fresh decision".into();
     proposal.responsibilities[0].scope = "New fixture scope".into();
     let decision = Decision {
+        routing_observations: vec![],
         next_instruction: None,
         notes: vec![WorkNote::Concern {
             text: "Public concern for the new scope".into(),
@@ -765,6 +771,7 @@ fn commands_after_model_input_require_a_fresh_review_decision() -> Result<()> {
             failed_check(&mut f.store, task_id)?;
         }
         let decision = Decision {
+            routing_observations: vec![],
             next_instruction: None,
             notes: vec![],
             pull_request: None,
@@ -938,6 +945,7 @@ fn followup_budget_waits_for_committed_model_progress() -> Result<()> {
     let request = f.flow.source.clone();
     let attempt = finish_fixture_model(&mut f.store, &mut f.flow, &request)?;
     let decision = Decision {
+        routing_observations: vec![],
         next_instruction: None,
         notes: vec![],
         pull_request: None,
@@ -1090,6 +1098,7 @@ fn completed_followup_preserves_proof_for_reply_and_questions() -> Result<()> {
             attempt,
             input_command,
             Decision {
+                routing_observations: vec![],
                 next_instruction: None,
                 notes: vec![],
                 pull_request: None,
@@ -1138,6 +1147,7 @@ fn completed_followup_work_handoff_invalidates_prior_proof() -> Result<()> {
         attempt,
         input,
         Decision {
+            routing_observations: vec![],
             next_instruction: None,
             notes: vec![],
             pull_request: None,
@@ -1184,6 +1194,7 @@ fn changed_files_or_plan_cannot_keep_completed_proof() -> Result<()> {
                 attempt,
                 input,
                 Decision {
+                    routing_observations: vec![],
                     next_instruction: None,
                     notes: vec![],
                     pull_request: None,
@@ -1428,6 +1439,7 @@ fn completed_followup_cannot_bypass_review_after_a_failed_native_tool() -> Resul
             attempt,
             Some(f.command),
             Decision {
+                routing_observations: vec![],
                 next_instruction: None,
                 notes: vec![],
                 pull_request: None,

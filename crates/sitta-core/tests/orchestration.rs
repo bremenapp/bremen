@@ -24,6 +24,8 @@ mod decision_repair;
 mod lead_conversation;
 #[path = "lead_supervision/mod.rs"]
 mod lead_supervision;
+#[path = "planned_routing/mod.rs"]
+mod planned_routing;
 #[path = "prompt_inputs/mod.rs"]
 mod prompt_inputs;
 #[path = "shared_notes/mod.rs"]
@@ -304,13 +306,16 @@ fn decision(p: &Project, action: flow::Action) -> String {
         vec![]
     };
     let plan = existing.is_none().then(|| TaskPlan {
+        finish: Default::default(),
         responsibilities: crew
             .config
             .roles
             .iter()
             .filter(|r| r.required || r.id == active.role)
             .map(|r| RoleResponsibility {
-                // A role another role reviews; a reviewer is not reviewed again.
+                next: Some(NextStep::Complete),
+                checks: vec![],
+                purpose: reviews.contains(&r.id).then_some(Purpose::Review),
                 requires_review: !reviews.contains(&r.id) && reviews.iter().any(|v| v != &r.id),
                 role: r.id.clone(),
                 scope: "Inspect or repair the fixture API".into(),
@@ -336,6 +341,7 @@ fn decision(p: &Project, action: flow::Action) -> String {
         limitations: vec![],
     });
     let mut proposal = serde_json::to_value(&flow::Decision {
+        routing_observations: vec![],
         next_instruction: None,
         notes: vec![],
         pull_request: None,
@@ -1343,6 +1349,27 @@ fn live_claude_orchestration_measures_input_and_cache() -> Result<()> {
         "LIVE_MEASUREMENT outcome={outcome:?} state={:?}",
         report.task.state
     );
+    let inputs: Vec<_> = report.attempts.iter().flat_map(|a| &a.inputs).collect();
+    let meters: Vec<_> = report.attempts.iter().flat_map(|a| &a.usage).collect();
+    let input: Option<i64> = meters
+        .iter()
+        .map(|u| u.input_tokens)
+        .sum::<Option<i64>>()
+        .filter(|_| !meters.is_empty());
+    let cached: Option<i64> = meters
+        .iter()
+        .map(|u| u.cached_input_tokens)
+        .sum::<Option<i64>>()
+        .filter(|_| !meters.is_empty());
+    let created: Option<i64> = meters
+        .iter()
+        .map(|u| u.cache_creation_input_tokens)
+        .sum::<Option<i64>>()
+        .filter(|_| !meters.is_empty());
+    eprintln!("LIVE_TOTAL calls={} lead={} repairs={} message_bytes={} session_bytes={} input={input:?} cached={cached:?} created={created:?} completed={}",
+        inputs.len(), inputs.iter().filter(|i| i.lead).count(), inputs.iter().filter(|i| i.decision_repair).count(),
+        inputs.iter().map(|i| i.total_bytes).sum::<u64>(), inputs.iter().map(|i| i.session_bytes).sum::<u64>(),
+        report.task.state == TaskState::Completed);
     eprintln!("attempt\trole\tpurpose\tturn\tshape\tresumed\tmsg_bytes\tsession_bytes\tomitted\tnotes_held\tnotes_selected\tnotes_sent\tnotes_bytes\tnotes_written\tmodel\tinput\tcached\tcache_created\toutput\treasoning");
     for a in &report.attempts {
         for input in &a.inputs {
@@ -2082,7 +2109,12 @@ fn assigned_review_must_be_renewed_after_repairs_or_later_checks() -> Result<()>
         response(&p, Provider::Codex, &decision(&p, completion.clone()), None)?;
         let status = models.advance(&mut p, &mut host)?;
         assert!(
-            matches!(status, flow::Status::Paused(ref reason) if reason.contains("review")),
+            matches!(status, flow::Status::Advanced)
+                && p.store
+                    .workflow(p.task.id)?
+                    .unwrap()
+                    .decision_repair
+                    .is_some_and(|repair| repair.reason.contains("review")),
             "{mode}: {status:?}"
         );
         assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
@@ -3507,6 +3539,7 @@ fn followup_messages_reach_each_provider_after_completion() -> Result<()> {
                     &p,
                     provider,
                     &serde_json::to_string(&flow::Decision {
+                        routing_observations: vec![],
                         next_instruction: None,
                         notes: vec![],
                         pull_request: None,

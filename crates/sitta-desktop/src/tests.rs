@@ -121,12 +121,16 @@ fn response(p: &Project, host: &AppHost, action: flow::Action) -> Result<()> {
         .task_plan(p.task.id)?
         .is_none()
         .then(|| TaskPlan {
+            finish: Default::default(),
             responsibilities: crew
                 .config
                 .roles
                 .iter()
                 .filter(|r| r.required || r.id == workflow.source.role)
                 .map(|r| RoleResponsibility {
+                    next: Some(NextStep::Complete),
+                    checks: vec![],
+                    purpose: None,
                     requires_review: false,
                     role: r.id.clone(),
                     scope: "Inspect the temporary project".into(),
@@ -146,6 +150,7 @@ fn response(p: &Project, host: &AppHost, action: flow::Action) -> Result<()> {
             reason: "Local app host test".into(),
         });
     let text = serde_json::to_string(&flow::Decision {
+        routing_observations: vec![],
         next_instruction: None,
         notes: vec![],
         pull_request: None,
@@ -739,6 +744,9 @@ fn native_contract_matches_swift() -> Result<()> {
     let work = AssignedWork {
         plan_revision: 1,
         responsibility: RoleResponsibility {
+            next: Some(NextStep::Complete),
+            checks: vec![],
+            purpose: None,
             role: "review".into(),
             scope: "Inspect changes".into(),
             acceptance: "Recorded evidence".into(),

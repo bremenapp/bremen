@@ -87,8 +87,8 @@ pub use roles::*;
 pub use selection::*;
 pub use store::Store;
 pub use task_plan::{
-    NativePlan, NativePlanStatus, NativePlanStep, OmittedRole, RoleEvidence, RoleResponsibility,
-    TaskPlan, TaskPlanState,
+    NativePlan, NativePlanStatus, NativePlanStep, NextStep, OmittedRole, PlanFinish, RoleEvidence,
+    RoleResponsibility, TaskPlan, TaskPlanState,
 };
 pub use workspace::workspace_revision;
 
