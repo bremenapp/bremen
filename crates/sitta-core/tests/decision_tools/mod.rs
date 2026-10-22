@@ -322,34 +322,53 @@ fn a_child_or_old_turn_cannot_submit_the_primary_role_decision() -> Result<()> {
 
 #[test]
 fn claude_waits_for_its_sdk_server_before_sending_a_model_turn() -> Result<()> {
-    let which = Provider::Claude;
-    let mut p = Project::new()?;
-    fs::write(p.root.path().join("decision-tools"), "")?;
-    fs::write(p.root.path().join("decision-pending"), "")?;
-    let models = setup(&mut p, &[which])?;
-    let discovery = models.clients[0].discover(&mut p.store, &p.workspace)?;
-    assert!(!discovery
-        .compatibility()
-        .unverified
-        .iter()
-        .any(|name| name == "Sitta decision tool"));
-    let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
-    start(&mut p, first, &[])?;
-    let proposal = decision(&p, lead_supervision::complete());
-    scripted(&p, which, &proposal, json!({}))?;
-    let mut host = Host::new();
-    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
-    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
-    let report = p.store.report(p.task.id)?;
-    assert_eq!(report.attempts.len(), 1);
-    let spec: serde_json::Value = serde_json::from_slice(&fs::read(
-        p.root.path().join("claude").join("decision-spec"),
-    )?)?;
-    assert_eq!(spec["_meta"]["anthropic/alwaysLoad"], true);
-    assert_eq!(
-        report.attempts[0].inputs[0].tool_schema_bytes,
-        spec.to_string().len() as u64
-    );
+    for initial in ["pending", "missing"] {
+        let which = Provider::Claude;
+        let mut p = Project::new()?;
+        fs::write(p.root.path().join("decision-tools"), "")?;
+        fs::write(p.root.path().join("decision-startup"), initial)?;
+        let models = setup(&mut p, &[which])?;
+        let discovery = models.clients[0].discover(&mut p.store, &p.workspace)?;
+        assert!(!discovery
+            .compatibility()
+            .unverified
+            .iter()
+            .any(|name| name == "Sitta decision tool"));
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        let proposal = decision(&p, lead_supervision::complete());
+        let mut rejected: serde_json::Value = serde_json::from_str(&proposal)?;
+        rejected["plan"] = serde_json::Value::Null;
+        scripted(&p, which, &rejected.to_string(), json!({}))?;
+        let mut host = Host::new();
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        assert!(p
+            .store
+            .workflow(p.task.id)?
+            .unwrap()
+            .decision_repair
+            .is_some());
+        fs::write(p.root.path().join("decision-startup"), "missing-on-resume")?;
+        p.reopen()?;
+        scripted(&p, which, &proposal, json!({}))?;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.attempts.len(), 2);
+        assert!(report.attempts[1].inputs[0].resumed);
+        assert!(report.attempts[1].inputs[0].decision_repair);
+        let spec: serde_json::Value = serde_json::from_slice(&fs::read(
+            p.root.path().join("claude").join("decision-spec"),
+        )?)?;
+        assert_eq!(spec["_meta"]["anthropic/alwaysLoad"], true);
+        for attempt in &report.attempts {
+            assert!(attempt.attempt.stop.as_ref().unwrap().confirmed());
+            assert_eq!(
+                attempt.inputs[0].tool_schema_bytes,
+                spec.to_string().len() as u64
+            );
+        }
+    }
     Ok(())
 }
 

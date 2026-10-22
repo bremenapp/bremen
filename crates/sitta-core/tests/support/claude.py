@@ -209,6 +209,7 @@ for line in sys.stdin:
    for block in range(2):
     send({'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{'id':'request-'+str(turn),'model':model,'content':[],'usage':{'input_tokens':3,'cache_read_input_tokens':400,'cache_creation_input_tokens':50,'output_tokens':7+block}}})
    if mode()=='request-usage-eof':sys.exit(0)
+  if decision_tools and (root.parent/'decision-startup').exists():assert decision_status_reads>=4, 'model input preceded SDK connection'
   with (state/'session-turns').open('a') as log:log.write(json.dumps({'session':session,'pid':os.getpid(),'message':m})+'\n')
   if mode().startswith('native-child'):
    args=json.loads((root/'child-input').read_text()) if (root/'child-input').exists() else {'subagent_type':'sitta-reader','prompt':'Inspect fixture.txt','description':'Inspect fixture'}
@@ -279,8 +280,11 @@ for line in sys.stdin:
  elif name=='list_permission_rules':reply(i,{} if mode()=='missing-permission-metadata' else {'state':{'rules':[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
  elif name=='mcp_status':
   decision_status_reads+=1
-  if decision_tools and (root.parent/'decision-pending').exists() and decision_status_reads<3:
-   reply(i,{'mcpServers':[{'name':'sitta_decisions','source':'sdk','status':'pending'}]})
+  startup=root.parent/'decision-startup'
+  if decision_tools and startup.exists() and decision_status_reads<4:
+   # Real 2.1.303 returns an empty list before the SDK dial becomes visible.
+   servers=[] if startup.read_text()=='missing' or (startup.read_text()=='missing-on-resume' and resumed) else [{'name':'sitta_decisions','source':'sdk','status':'pending'}]
+   reply(i,{'mcpServers':servers})
    continue
   servers=[{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}]
   if decision_tools and 'sitta_decisions' in sdk_servers:
@@ -290,6 +294,9 @@ for line in sys.stdin:
    assert spec['name']=='sitta_decide' and spec['inputSchema']['properties']['action']
    (state/'decision-spec').write_text(json.dumps(spec))
    servers.append({'name':'sitta_decisions','source':'sdk','status':'connected','tools':[{'name':'sitta_decide'}]})
+  elif not decision_tools and 'sitta_decisions' in sdk_servers:
+   # Explicit unsupported state; persistent absence is covered by the deadline test.
+   servers.append({'name':'sitta_decisions','source':'sdk','status':'failed'})
   reply(i,{'mcpServers':servers})
  elif name=='stop_task':
   (state/'child-stop-request').write_text(json.dumps(r));reply(i,{})

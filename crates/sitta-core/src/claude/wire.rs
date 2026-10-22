@@ -127,47 +127,114 @@ pub(super) fn decision_metadata(wire: &mut Wire, value: &Value) -> Result<bool> 
     decision_reply(wire, value, result)?;
     Ok(true)
 }
-pub(super) fn decision_available(value: &Value) -> Result<()> {
-    ensure!(
-        value["mcpServers"]
-            .as_array()
-            .is_some_and(|servers| servers.iter().any(|server| {
-                server["name"] == crate::decision_tool::SERVER
-                    && server["source"] == "sdk"
-                    && server["status"] == "connected"
-            })),
-        "Claude did not connect the Sitta decision tool"
-    );
-    Ok(())
+/// SDK registration may not appear in mcp_status yet, including on resume.
+/// Service its MCP requests until it connects, fails, or the wait expires.
+pub(super) fn wait_decision(initial: &Value, refresh: impl FnMut() -> Result<Value>) -> Result<()> {
+    wait_decision_until(initial, refresh, Instant::now() + RPC_WAIT)
 }
 
-/// SDK servers connect asynchronously after initialize, including on resume.
-/// Keep servicing their MCP requests before admitting the first model turn.
-pub(super) fn wait_decision(
+fn wait_decision_until(
     initial: &Value,
     mut refresh: impl FnMut() -> Result<Value>,
+    deadline: Instant,
 ) -> Result<()> {
-    let deadline = Instant::now() + RPC_WAIT;
     let mut status = initial.clone();
     loop {
-        if decision_available(&status).is_ok() {
-            return Ok(());
-        }
-        ensure!(
-            status["mcpServers"]
-                .as_array()
-                .is_some_and(|servers| servers
-                    .iter()
-                    .any(|server| server["name"] == crate::decision_tool::SERVER
-                        && server["source"] == "sdk"
-                        && server["status"] == "pending")),
-            "Claude did not connect the Sitta decision tool"
-        );
+        let servers = status["mcpServers"]
+            .as_array()
+            .context("Claude MCP status is unavailable")?;
+        let server = servers.iter().find(|server| {
+            server["name"] == crate::decision_tool::SERVER && server["source"] == "sdk"
+        });
+        let last = match server {
+            None => "not listed",
+            Some(server) => match server["status"].as_str() {
+                Some("connected") => return Ok(()),
+                Some("pending") => "pending",
+                state => anyhow::bail!(
+                    "Claude decision tool server is unavailable (status: {:?})",
+                    state
+                        .unwrap_or("unknown")
+                        .chars()
+                        .take(64)
+                        .collect::<String>()
+                ),
+            },
+        };
         ensure!(
             Instant::now() < deadline,
-            "Claude did not connect the Sitta decision tool before the connection deadline"
+            "Claude did not connect the Sitta decision tool before the connection deadline (last state: {last})"
         );
         std::thread::sleep(Duration::from_millis(100));
         status = refresh()?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server(state: Value) -> Value {
+        json!({"mcpServers":[{"name":"sitta_decisions","source":"sdk","status":state}]})
+    }
+
+    #[test]
+    fn missing_and_pending_sdk_servers_wait_for_the_registered_connection() {
+        let foreign =
+            json!({"mcpServers":[{"name":"sitta_decisions","source":"user","status":"connected"}]});
+        let mut states = [
+            json!({"mcpServers":[]}),
+            server(json!("pending")),
+            server(json!("connected")),
+        ]
+        .into_iter();
+        wait_decision(&foreign, || Ok(states.next().unwrap())).unwrap();
+        assert!(states.next().is_none());
+    }
+
+    #[test]
+    fn failed_or_malformed_sdk_status_never_admits_a_model_turn() {
+        for state in [
+            json!("failed"),
+            json!("disabled"),
+            json!("needs-auth"),
+            json!("disconnected"),
+            Value::Null,
+        ] {
+            let error = wait_decision(&server(state), || panic!("unavailable server was retried"))
+                .unwrap_err();
+            assert!(error.to_string().contains("server is unavailable"));
+        }
+        for malformed in [json!({}), json!({"mcpServers":{}})] {
+            let error =
+                wait_decision(&malformed, || panic!("malformed status was retried")).unwrap_err();
+            assert!(error.to_string().contains("MCP status is unavailable"));
+        }
+    }
+
+    #[test]
+    fn missing_or_pending_sdk_server_stops_at_the_connection_deadline() {
+        for status in [
+            json!({"mcpServers":[]}),
+            server(json!("pending")),
+            json!({"mcpServers":[{"name":"sitta_decisions","source":"user","status":"connected"}]}),
+        ] {
+            let error = wait_decision_until(
+                &status,
+                || panic!("expired connection was retried"),
+                Instant::now(),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("connection deadline"));
+        }
+    }
+
+    #[test]
+    fn sdk_status_refresh_failure_is_not_retried() {
+        let error = wait_decision(&json!({"mcpServers":[]}), || {
+            anyhow::bail!("connection closed")
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "connection closed");
     }
 }
