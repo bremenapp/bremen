@@ -616,14 +616,18 @@ fn lead_tools_save_titles_ask_choices_and_offer_a_next_instruction() -> Result<(
         assert!(view.snapshot()?.next_instruction.is_none());
         assert_eq!(
             models.advance(&mut p, &mut Host::new())?,
-            flow::Status::Completed
+            flow::Status::Completed,
+            "{which:?}: tool results {:?}",
+            results(&p, which)?
         );
         assert!(view.snapshot()?.next_instruction.is_none());
         p.store
             .send_message(p.task.id, "empty", "Finish with an empty suggestion")?;
         assert_eq!(
             models.advance(&mut p, &mut Host::new())?,
-            flow::Status::Completed
+            flow::Status::Completed,
+            "{which:?}: tool results {:?}",
+            results(&p, which)?
         );
         assert!(view.snapshot()?.next_instruction.is_none());
     }
