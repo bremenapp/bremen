@@ -306,7 +306,9 @@ SQLite는 WAL 모드에서 여러 연결의 읽기·쓰기와 체크포인트를
 
 저장 팀은 코드에서 크루(`crews.rs`의 `CrewRef`·`CrewRevision`·`CrewConfig`·`CrewSelection::Saved`)로 부른다. 테이블 `teams`·`team_revisions`·`team_default`·`team_roles`·`task_teams`, 저장 JSON과 와이어의 `team`·`saved_team`·`default_team`·`teams`, 관련 요청 이름은 유지한다.
 
-Antigravity의 CLI 제공사 키는 저장 JSON·호스트 응답·Swift 모두 `antigravity`이며, 예전 제공사 단위 크레딧 필드를 읽는 키는 `allow_antigravity_credits`다. 릴리즈 전이므로 `gemini` 값을 변환하는 마이그레이션이나 serde 별칭은 추가하지 않았다. `Policy`의 알 수 없는 필드인 `allow_gemini_credits`는 무시되고, 계정별 허용값이 없으면 크레딧 사용은 기본값 false다. 반면 저장된 클라이언트의 `provider: "gemini"`와 `account_credits`의 `gemini` 키는 알 수 없는 열거형 값이므로 설정 열기가 실패하며 파일을 다시 쓰지 않는다. 로컬 호스트 테스트로 이 차이를 검사한다. 기존 DB의 작업·사용량에 쓰는 `google` / `antigravity-cli` 식별자는 바꾸지 않는다. 이번 이름 변경 범위 밖인 세션 폴더 `tasks.sqlite.gemini`, 사용량 구간 `gemini-weekly`, 승인 종류 `gemini_approval`과 CLI의 실제 모델 ID(`gemini-*`)도 유지한다.
+Antigravity의 CLI 제공사 키는 저장 JSON·호스트 응답·Swift 모두 `antigravity`이며, 예전 제공사 단위 크레딧 필드를 읽는 키는 `allow_antigravity_credits`다. 릴리즈 전이므로 `gemini` 값을 변환하는 마이그레이션이나 serde 별칭은 추가하지 않았다. `Policy`의 알 수 없는 필드인 `allow_gemini_credits`는 무시되고, 계정별 허용값이 없으면 크레딧 사용은 기본값 false다.
+
+저장된 클라이언트에 `provider: "gemini"`가 있으면 `AppHost::open`이 `settings.json`을 역직렬화하는 단계에서 앱 시작이 거절된다. 개발 중인 설치에서는 Bremen을 종료한 뒤 오류에 표시된 `settings.json`의 `runtime.clients[*].provider` 값을 `antigravity`로 바꾼다. 모델 ID(`gemini-3.8-flash-*`)와 사용량 구간 ID(`gemini-weekly`)는 그대로 둔다. `account_credits`의 `gemini` 키도 같은 단계에서 거절되며, 오류에는 설정 파일 경로와 원래 역직렬화 오류가 표시된다. 파일을 자동으로 다시 쓰지 않으며, 로컬 호스트 테스트로 오류 응답과 파일 보존을 확인한다. 기존 DB의 작업·사용량에 쓰는 `google` / `antigravity-cli` 식별자, 세션 폴더 `tasks.sqlite.gemini`와 승인 종류 `gemini_approval`도 유지한다.
 
 네 번째 플랫폼 추가 시 공통 이벤트 모델과 열거형 dispatch의 trait 전환을 함께 재검토하고, 같은 CLI 하네스에 다른 모델 공급사를 연결할 때는 `Provider`의 성질을 하네스 성질과 공급사 성질로 나누는 방안도 재검토한다.
 

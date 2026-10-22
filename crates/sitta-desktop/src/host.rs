@@ -397,7 +397,7 @@ impl AppHost {
                 fs::metadata(&config_path)?.len() <= 1024 * 1024,
                 "The app settings file is too large"
             );
-            let mut value: Value = serde_json::from_slice(&fs::read(config_path)?)?;
+            let mut value: Value = serde_json::from_slice(&fs::read(&config_path)?)?;
             // Retire rollback metadata without rewriting saved clients or tasks.
             let legacy_clients = value
                 .as_object_mut()
@@ -421,7 +421,9 @@ impl AppHost {
                 }
             }
             (
-                serde_json::from_value(value)?,
+                serde_json::from_value(value).with_context(|| {
+                    format!("Invalid app settings in {}", config_path.display())
+                })?,
                 legacy_clients || removed_legacy || !has_account_credits,
             )
         } else {

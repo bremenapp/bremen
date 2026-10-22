@@ -893,9 +893,12 @@ fn retired_gemini_keys_are_not_migrated_or_granted_credit_permission() -> Result
         let error = AppHost::open(p.root.path())
             .err()
             .expect("retired enum key must be rejected");
+        let response = crate::bridge::failure_response(&error);
+        let message = response["error"].as_str().unwrap();
+        assert!(message.contains("unknown variant `gemini`"), "{message}");
         assert!(
-            error.to_string().contains("unknown variant `gemini`"),
-            "{error}"
+            message.contains(&path.canonicalize()?.display().to_string()),
+            "{message}"
         );
         assert_eq!(fs::read(&path)?, bytes);
     }
