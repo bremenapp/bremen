@@ -310,7 +310,8 @@ fn decision(p: &Project, action: flow::Action) -> String {
             .iter()
             .filter(|r| r.required || r.id == active.role)
             .map(|r| RoleResponsibility {
-                requires_review: reviews.contains(&r.id),
+                // A role another role reviews; a reviewer is not reviewed again.
+                requires_review: !reviews.contains(&r.id) && reviews.iter().any(|v| v != &r.id),
                 role: r.id.clone(),
                 scope: "Inspect or repair the fixture API".into(),
                 acceptance: "Greeting shape and trimming satisfy the request".into(),
@@ -4986,51 +4987,68 @@ fn task_limit_exception_reaches_100_and_asks_again_without_changing_settings() -
 }
 
 #[test]
-fn a_role_can_change_purpose_but_work_cannot_satisfy_required_review() -> Result<()> {
-    for purpose in [flow::Purpose::Work, flow::Purpose::ReadOnly] {
-        let mut p = Project::new()?;
-        let models = setup(&mut p, &[Provider::Codex])?;
-        let first = request(&models.catalog, Provider::Codex, "orchestrator", purpose);
-        let mut review = first.clone();
-        review.purpose = flow::Purpose::Review;
-        start(&mut p, first, std::slice::from_ref(&review))?;
-        let mut host = Host::new();
-        let complete = flow::Action::Complete {
-            assessment: Assessment {
-                summary: "Fixture complete".into(),
-                evidence: "Inspected fixture source".into(),
-                limitations: vec![],
-            },
-        };
-        response(&p, Provider::Codex, &decision(&p, complete.clone()), None)?;
-        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
-        assert!(p
-            .store
+fn a_required_review_needs_another_role_not_the_author() -> Result<()> {
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[Provider::Codex])?;
+    let first = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    let mut own = first.clone();
+    own.purpose = flow::Purpose::Review;
+    let review = request(
+        &models.catalog,
+        Provider::Codex,
+        "verification",
+        flow::Purpose::Review,
+    );
+    start(&mut p, first, std::slice::from_ref(&review))?;
+    let mut host = Host::new();
+    let complete = lead_supervision::complete();
+    let repaired = |p: &Project| -> Result<bool> {
+        Ok(p.store
             .workflow(p.task.id)?
             .unwrap()
             .decision_repair
-            .is_some());
-        assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
-        response(
-            &p,
-            Provider::Codex,
-            &decision(&p, flow::Action::Model { request: review }),
-            None,
-        )?;
-        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
-        response(&p, Provider::Codex, &decision(&p, complete), None)?;
-        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
-        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
-        let plan = p.store.task_plan(p.task.id)?.unwrap();
-        assert_eq!(plan.evidence.len(), 1);
-        assert_eq!(plan.evidence[0].purpose, Some(Purpose::Review));
-        let report = p.store.report(p.task.id)?;
-        let first = &report.attempts.first().unwrap().attempt;
-        let last = &report.attempts.last().unwrap().attempt;
-        assert_eq!(first.assignment.purpose, Some(purpose));
-        assert_eq!(last.assignment.purpose, Some(Purpose::Review));
-        assert_ne!(first.id, last.id);
-        assert!(!last.assignment.writes_workspace);
-    }
+            .is_some()
+            && p.store.task(p.task.id)?.state != TaskState::Completed)
+    };
+    // Lead's own work is not reviewed yet.
+    response(&p, Provider::Codex, &decision(&p, complete.clone()), None)?;
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    assert!(repaired(&p)?);
+    // Lead inspecting its own work in a review call is not an independent review.
+    response(
+        &p,
+        Provider::Codex,
+        &decision(&p, flow::Action::Model { request: own }),
+        None,
+    )?;
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    response(&p, Provider::Codex, &decision(&p, complete.clone()), None)?;
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    assert!(repaired(&p)?);
+    // Another role's review completes it.
+    response(
+        &p,
+        Provider::Codex,
+        &decision(&p, flow::Action::Model { request: review }),
+        None,
+    )?;
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    response(&p, Provider::Codex, &decision(&p, complete.clone()), None)?;
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    response(&p, Provider::Codex, &decision(&p, complete), None)?;
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
+    let plan = p.store.task_plan(p.task.id)?.unwrap();
+    let reviewer = plan
+        .evidence
+        .iter()
+        .find(|e| e.role == "verification")
+        .unwrap();
+    assert_eq!(reviewer.purpose, Some(Purpose::Review));
     Ok(())
 }
