@@ -7,8 +7,9 @@ set -eu
 # unstaged and untracked files): Rust edits run fmt, Clippy and the unit tests
 # of the changed modules plus changed integration test files; Swift or bridge
 # edits run the native checks; documents run nothing. --all runs every check
-# and waits while another checkout on this Mac runs --all, because parallel
-# full runs overload the timing-sensitive tests.
+# with the test binaries running at once, and waits while another checkout on
+# this Mac runs --all, because parallel full runs overload the timing-sensitive
+# tests.
 #
 # Each step prints one line; a failed step prints its log tail. Full logs are
 # in target/check/.
@@ -59,6 +60,42 @@ serial_tests() {
   cargo test --workspace --all-targets --locked -- --exact --test-threads=1 "$@"
 }
 
+# Runs every test binary at once from its package directory, as cargo test
+# would one after another. The tests mostly wait on fixture processes, so the
+# run takes about as long as the slowest binary instead of their sum.
+pids=
+# Background jobs ignore SIGINT, so an interrupted run stops them itself.
+stop_tests() {
+  for pid in $pids; do
+    pkill -TERM -P "$pid" 2> /dev/null || :
+    kill "$pid" 2> /dev/null || :
+  done
+}
+rust_tests() {
+  cargo test --workspace --all-targets --locked --no-run --message-format=json-render-diagnostics \
+    > "$logs/build.json" || return 1
+  sed -n 's#.*"manifest_path":"\([^"]*\)/Cargo.toml".*"executable":"\([^"]*\)".*#\1 \2#p' \
+    "$logs/build.json" > "$logs/tests.txt"
+  [ -s "$logs/tests.txt" ] || { printf '%s\n' 'No test binaries were built.'; return 1; }
+  out="$PWD/$logs"
+  while read -r dir exe; do
+    bin=${exe##*/}
+    bin=${bin%-*}
+    (cd "$dir" && "$exe" --exact $skip > "$out/test-$bin.log" 2>&1 || : > "$out/test-$bin.failed") &
+    pids="$pids $!"
+  done < "$logs/tests.txt"
+  wait
+  pids=
+  failed=0
+  for mark in "$logs"/*.failed; do
+    [ -e "$mark" ] || continue
+    failed=1
+    printf '%s\n' "${mark%.failed}.log"
+    sed -n '/^failures:$/,$p' "${mark%.failed}.log"
+  done
+  return $failed
+}
+
 if [ -n "$all" ]; then
   lock="$(git rev-parse --git-common-dir)/sitta-check.lock"
   until mkdir "$lock" 2> /dev/null; do
@@ -69,12 +106,12 @@ if [ -n "$all" ]; then
   done
   printf '%s\n' $$ > "$lock/pid"
   pwd > "$lock/dir"
-  trap 'rm -rf "$lock"' EXIT
+  trap 'stop_tests; rm -rf "$lock"' EXIT
   trap 'exit 130' INT TERM
 
   step fmt cargo fmt --all --check
   step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
-  step rust-tests cargo test --workspace --all-targets --locked -- --exact $skip
+  step rust-tests rust_tests
   step serial-tests serial_tests
   step macos ./scripts/test-macos.sh
   exit 0
