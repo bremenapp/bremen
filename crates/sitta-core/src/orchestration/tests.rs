@@ -381,7 +381,7 @@ fn fresh_lead_receives_saved_fetch_fallback_without_repeating_it() -> Result<()>
 fn pr_observations_keep_one_entry_per_url_without_restamping_the_same_tool() -> Result<()> {
     let mut f = Fixture::new()?;
     let parent = f.parent()?;
-    let observe = |f: &mut Fixture, item: &str, pr: serde_json::Value| -> Result<i64> {
+    let record = |f: &mut Fixture, item: &str, pr: serde_json::Value| -> Result<i64> {
         let mut run = f.store.record_agent_tool(AgentToolRun {
             display: None,
             id: 0,
@@ -403,9 +403,12 @@ fn pr_observations_keep_one_entry_per_url_without_restamping_the_same_tool() -> 
             },
         })?;
         run.status = AgentToolStatus::Completed;
-        let run = f.store.record_agent_tool(run)?;
+        Ok(f.store.record_agent_tool(run)?.id)
+    };
+    let observe = |f: &mut Fixture, item: &str, pr: serde_json::Value| -> Result<i64> {
+        let id = record(f, item, pr)?;
         crate::publication::refresh_observation(&f.store.db, &mut f.flow, parent.id)?;
-        Ok(run.id)
+        Ok(id)
     };
     let pr = |number: u64, state: &str| {
         json!({"url":format!("https://github.com/example/repo/pull/{number}"),"number":number,
@@ -445,5 +448,29 @@ fn pr_observations_keep_one_entry_per_url_without_restamping_the_same_tool() -> 
         ),
         (Some("Split the change"), Some(12), Some(3))
     );
+
+    // Within one refresh, outputs that are not PRs never hide or abort valid
+    // ones, and a URL keeps the place where it was first seen.
+    record(&mut f, "numeric", json!({"url":42}))?;
+    record(&mut f, "third", pr(3, "OPEN"))?;
+    record(
+        &mut f,
+        "partial",
+        json!({"url":"https://github.com/example/repo/pull/3"}),
+    )?;
+    record(&mut f, "fourth", pr(4, "OPEN"))?;
+    let last = record(&mut f, "third again", pr(3, "CLOSED"))?;
+    crate::publication::refresh_observation(&f.store.db, &mut f.flow, parent.id)?;
+    let seen: Vec<_> = f
+        .flow
+        .pull_requests
+        .iter()
+        .map(|o| (o.pr.number, o.pr.state.as_str()))
+        .collect();
+    assert_eq!(
+        seen,
+        [(1, "merged"), (2, "open"), (3, "closed"), (4, "open")]
+    );
+    assert_eq!(f.flow.pull_requests[2].tool_id, last);
     Ok(())
 }

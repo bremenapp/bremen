@@ -624,7 +624,7 @@ struct PullRequestCard: View {
   let pullRequests: TaskPullRequests
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      ForEach(pullRequests.all.reversed(), id: \.number) { pullRequest($0) }
+      ForEach(pullRequests.all.reversed(), id: \.url) { pullRequest($0) }
     }
     .padding(14).frame(width: 280, alignment: .leading)
   }

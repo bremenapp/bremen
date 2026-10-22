@@ -21,8 +21,7 @@ pub(crate) fn refresh_observation(
         .max()
         .unwrap_or(0);
     let mut stmt = db.prepare(
-        "SELECT id,json_extract(json_extract(data,'$.tool.Command.output'),'$.url'),
-         json_extract(data,'$.tool.Command.output') FROM agent_tools
+        "SELECT id,json_extract(data,'$.tool.Command.output') FROM agent_tools
          WHERE task_id=?1 AND id>?2 AND json_extract(data,'$.status')='Completed'
          AND (json_extract(data,'$.tool.Command.exit_code') IS NULL OR json_extract(data,'$.tool.Command.exit_code')=0)
          AND json_extract(data,'$.tool.Command.output_truncated')=0
@@ -32,41 +31,53 @@ pub(crate) fn refresh_observation(
     )?;
     let rows = stmt
         .query_map(params![flow.task_id, seen], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (i, (tool_id, url, raw)) in rows.iter().enumerate() {
-        // Only the newest output per URL in this batch is recorded, as before.
-        if rows[i + 1..].iter().any(|(_, later, _)| later == url) {
-            continue;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let owner = attempt(db, attempt_id)?;
+    let crew = crate::limits::effective_execution(db, flow.task_id)?;
+    if owner.task_id != flow.task_id
+        || crew.config.orchestrator.as_deref() != Some(owner.assignment.role.as_str())
+    {
+        // Only the lead attaches PR observations.
+        return Ok(());
+    }
+    // An unrelated JSON object is not a PR observation. Its command still
+    // remains in the timeline with its original result. Only the newest valid
+    // output per URL in this batch is audited, as before.
+    let mut fresh = Vec::new();
+    for (tool_id, raw) in rows {
+        if let Ok(value) = observation(attempt_id, tool_id, &raw) {
+            merge(&mut fresh, value);
         }
-        // An unrelated JSON object is not a PR observation. Its command still
-        // remains in the timeline with its original result.
-        let _ = accept_observation(db, flow, attempt_id, *tool_id, raw);
+    }
+    for value in fresh {
+        audit(
+            db,
+            flow.task_id,
+            Some(attempt_id),
+            "pull_request_observed",
+            &value,
+        )?;
+        merge(&mut flow.pull_requests, value);
     }
     Ok(())
 }
 
-/// Attach only a full, completed provider-observed command result. It does not
+/// Same URL, same PR: replace it in place so it keeps its creation order.
+fn merge(list: &mut Vec<PullRequestObservation>, value: PullRequestObservation) {
+    match list.iter_mut().find(|o| o.pr.url == value.pr.url) {
+        Some(old) => *old = value,
+        None => list.push(value),
+    }
+}
+
+/// Accept only a full, completed provider-observed command result. It does not
 /// authorize execution or certify remote CI/completion.
-fn accept_observation(
-    db: &Connection,
-    flow: &mut crate::orchestration::Workflow,
-    attempt_id: i64,
-    tool_id: i64,
-    raw: &str,
-) -> Result<()> {
-    let owner = attempt(db, attempt_id)?;
-    let crew = crate::limits::effective_execution(db, flow.task_id)?;
-    ensure!(
-        owner.task_id == flow.task_id
-            && crew.config.orchestrator.as_deref() == Some(owner.assignment.role.as_str()),
-        "only the lead can attach a PR observation"
-    );
+fn observation(attempt_id: i64, tool_id: i64, raw: &str) -> Result<PullRequestObservation> {
     // The rows come from this task's tool records from any role, since the role
     // that opened the PR usually checked it; never search prose or parse shell
     // text. Claude/Antigravity may omit the exit code. A returned PR object is
@@ -115,7 +126,7 @@ fn accept_observation(
             && !observed.base_ref_name.trim().is_empty(),
         "incomplete observed PR state"
     );
-    let value = PullRequestObservation {
+    Ok(PullRequestObservation {
         tool_id,
         attempt_id,
         observed_ms: now()?,
@@ -132,22 +143,5 @@ fn accept_observation(
             additions: observed.additions,
             deletions: observed.deletions,
         },
-    };
-    audit(
-        db,
-        flow.task_id,
-        Some(attempt_id),
-        "pull_request_observed",
-        &value,
-    )?;
-    // Same URL, same PR: refresh it in place so it keeps its creation order.
-    match flow
-        .pull_requests
-        .iter_mut()
-        .find(|o| o.pr.url == value.pr.url)
-    {
-        Some(old) => *old = value,
-        None => flow.pull_requests.push(value),
-    }
-    Ok(())
+    })
 }
