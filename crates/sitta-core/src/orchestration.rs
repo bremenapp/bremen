@@ -729,24 +729,29 @@ impl<H: Host> Runner<'_, H> {
                     continue;
                 }
                 if call.name == crate::role_tools::TITLE {
-                    let result = (|| -> Result<()> {
+                    // The first valid title is final; later calls succeed without
+                    // changing it so the lead has no reason to retry.
+                    let result = (|| -> Result<&str> {
                         let title: crate::role_tools::Title =
                             serde_json::from_value(call.arguments)?;
                         ensure!(
                             !title.title.trim().is_empty(),
                             "The title must not be empty"
                         );
+                        if flow.title.is_some() {
+                            return Ok("The task already has a title; it stays unchanged.");
+                        }
                         let mut next = flow.clone();
                         next.title = Some(title.title.trim().to_owned());
                         store.save_workflow(&mut next)?;
                         *flow = next;
-                        Ok(())
+                        Ok("Task title saved.")
                     })();
                     let success = result.is_ok();
-                    let message = result
-                        .err()
-                        .map(|e| e.to_string())
-                        .unwrap_or_else(|| "Task title saved.".into());
+                    let message = match result {
+                        Ok(message) => message.to_owned(),
+                        Err(error) => error.to_string(),
+                    };
                     session.role_result(&call.receipt, &message, success)?;
                     continue;
                 }
