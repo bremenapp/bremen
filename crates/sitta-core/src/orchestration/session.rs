@@ -17,7 +17,7 @@ impl Session {
     pub fn before_role_result(&mut self, store: &mut Store) -> Result<()> {
         self.run.before_role_result(store)
     }
-    pub fn take_role_call(&mut self, store: &Store) -> Result<Option<crate::role_tools::Call>> {
+    pub fn take_role_call(&mut self, store: &mut Store) -> Result<Option<crate::role_tools::Call>> {
         if self.role_calls_ready {
             self.run.take_role_call(store)
         } else {

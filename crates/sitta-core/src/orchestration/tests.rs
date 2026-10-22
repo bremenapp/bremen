@@ -255,7 +255,9 @@ fn nested_cancel_propagates_to_lead_and_new_input_blocks_admission() -> Result<(
 fn failed_finish_save_does_not_complete_task() -> Result<()> {
     let mut f = Fixture::new()?;
     f.store.db.execute_batch("CREATE TRIGGER reject_flow BEFORE UPDATE ON orchestrations BEGIN SELECT RAISE(ABORT,'fixture'); END;")?;
+    let before = serde_json::to_value(&f.flow)?;
     assert!(f.store.finish_workflow(&mut f.flow).is_err());
+    assert_eq!(serde_json::to_value(&f.flow)?, before);
     assert_ne!(f.store.task(f.flow.task_id)?.state, TaskState::Completed);
     assert!(!matches!(
         f.store.workflow(f.flow.task_id)?.unwrap().action,
@@ -268,16 +270,91 @@ fn failed_finish_save_does_not_complete_task() -> Result<()> {
 fn a_new_lead_gets_plain_reports_while_a_resumed_lead_keeps_its_context() -> Result<()> {
     let mut f = Fixture::new()?;
     f.record("implementation", Purpose::Work)?;
+    f.flow.last_response = Some("The previous lead found the failing input".into());
     let (fresh, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, false)?;
     assert!(fresh.text.contains("Observed files"));
+    assert!(fresh
+        .text
+        .contains("The previous lead found the failing input"));
     assert!(fresh.text.contains("Inspect the current files"));
     let (resumed, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, true)?;
     assert!(!resumed.text.contains("Observed files"));
+    assert!(!resumed
+        .text
+        .contains("The previous lead found the failing input"));
     assert!(resumed.input.total_bytes < fresh.input.total_bytes);
     assert!(!fresh.input.decision_repair);
     let (worker, _) = prompt::build(&f.store, &f.flow, &f.flow.source, false, false)?;
     assert!(!worker.input.pieces.contains_key("task"));
     assert!(!worker.text.contains("Observed files"));
+    f.flow.feedback = "Continue with the user answer".into();
+    f.flow.source.instructions = f.flow.feedback.clone();
+    let (answered, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, true)?;
+    assert_eq!(
+        answered
+            .text
+            .matches("Continue with the user answer")
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn fresh_lead_receives_saved_fetch_fallback_without_repeating_it() -> Result<()> {
+    let f = Fixture::new()?;
+    let task = f.store.task(f.flow.task_id)?;
+    let build = |lead, resumed| {
+        prompt::build(&f.store, &f.flow, &f.flow.source, lead, resumed).map(|p| p.0)
+    };
+    assert!(!build(true, false)?
+        .input
+        .pieces
+        .contains_key("starting_commit"));
+    let mut git = GitWorkspace {
+        task_id: task.id,
+        source: task.workspace.clone(),
+        directory: task.workspace,
+        source_head: "local-commit".into(),
+        base_branch: Some("main".into()),
+        base_reference: Some("refs/heads/main".into()),
+        fetch_error: None,
+        initial_revision: None,
+        phase: GitWorkspacePhase::Ready,
+        directory_identity: FileIdentity {
+            device: 0,
+            inode: 0,
+        },
+        git_identity: None,
+        worktree: None,
+        owner_token: "fixture".into(),
+    };
+    f.store.db.execute(
+        "INSERT INTO git_workspaces(task_id,data) VALUES(?1,?2)",
+        rusqlite::params![task.id, encode(&git)?],
+    )?;
+    assert!(!build(true, false)?
+        .input
+        .pieces
+        .contains_key("starting_commit"));
+    let reason = "연결".repeat(250);
+    git.fetch_error = Some(format!("{reason}omitted tail"));
+    f.store.db.execute(
+        "UPDATE git_workspaces SET data=?2 WHERE task_id=?1",
+        rusqlite::params![task.id, encode(&git)?],
+    )?;
+    let fresh = build(true, false)?;
+    assert!(fresh.input.pieces.contains_key("starting_commit"));
+    assert!(fresh
+        .text
+        .contains("worktree starts from the local commit; the remote may have newer commits"));
+    assert!(fresh.text.contains(&reason));
+    assert!(!fresh.text.contains("omitted tail"));
+    for (lead, resumed) in [(true, true), (false, false), (false, true)] {
+        let prompt = build(lead, resumed)?;
+        assert!(!prompt.input.pieces.contains_key("starting_commit"));
+        assert!(!prompt.text.contains(&reason));
+    }
     Ok(())
 }
 

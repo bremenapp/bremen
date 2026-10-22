@@ -292,6 +292,8 @@ def native_work(plan):
     if plan.get('wait_before_complete'):
         (root/'turn-ready').touch()
         while not (root/'turn-release').exists(): time.sleep(.002)
+    if 'calls' in plan:
+        crew_pending=list(plan['calls']);next_crew_call();return
     if plan.get('finish'):
         crew_pending=[{'name':'sitta_finish'}];next_crew_call();return
     if mode() != 'no-usage': usage(count*100)
@@ -459,7 +461,9 @@ for line in sys.stdin:
         if mode() == 'crew-tools':
             import crew_fixture
             plan=crew_fixture.plan(root);final_answer=plan['text']
-            if 'calls' in plan:
+            if plan.get('command'):
+                native_work({'native_commands':[['/bin/sh','-c',plan['command']]],'calls':plan.get('calls',[])})
+            elif 'calls' in plan:
                 crew_pending=list(plan['calls']);next_crew_call()
             else:native_work(plan)
             continue

@@ -82,6 +82,7 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
 @main struct TrunkTests {
   static func main() {
     checkRetainedWindowFacts()
+    checkLongQuestionIsShownOnce()
     var timeline = TimelineModel()
     timeline.apply(page([
       row(1, attempt: nil, kind: "task", text: "Task", detail: "Fix the greeting", payload: #"{"kind":"task_requested"}"#),
@@ -106,6 +107,15 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
     precondition(worker.foldedByDefault && worker.title == "Implementation scope")
     precondition(after.blocks.contains { if case .prose(_,"The greeting now strips whitespace.",_,_,_) = $0 { true } else { false } })
     precondition(worker.blocks.contains { if case .files(_,let files) = $0 { files.first?.additions == 1 } else { false } })
+    let asking = build(timeline, lead: "lead", running: false,
+      question: "The greeting now strips whitespace.")
+    precondition(asking.filter { if case .question = $0 { true } else { false } }.count == 1)
+    precondition(!asking.contains { item in
+      guard case .lead(let lead) = item else { return false }
+      return lead.blocks.contains {
+        if case .prose(_, "The greeting now strips whitespace.", _, _, _) = $0 { true } else { false }
+      }
+    })
     // Calling the lead's own role is a nested worker, not another trunk session.
     let child = fixtureDecode(AttemptChapter.self,chapter(3,role:"lead",name:"Lead",symbol:"compass",started:9,parent:1))
     var input = TrunkInput();input.leadRole="lead"
@@ -115,6 +125,46 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
     unknown.apply(page([row(1,attempt:nil,kind:"task",text:"Task requested")],seq:1))
     precondition(build(unknown,lead:nil).isEmpty)
   }
+}
+
+private func checkLongQuestionIsShownOnce() {
+  // The byte bound splits a multibyte scalar; the visible prefix must match
+  // the actual TimelineModel clipping, without swallowing ordinary prose.
+  let question = String(repeating: "검토", count: TimelineModel.blockBytes) + " Which option?"
+  let other = String(repeating: "Other progress. ", count: TimelineModel.blockBytes)
+  var timeline = TimelineModel()
+  timeline.apply(page([
+    row(1, attempt: 1, role: "lead", kind: "explanation", text: "검토"),
+    row(2, attempt: 1, role: "lead", kind: "explanation", text: other),
+    row(3, attempt: 1, role: "lead", kind: "explanation", text: question),
+  ], seq: 3, chapters: [
+    chapter(1, role: "lead", name: "Lead", symbol: "compass", started: 1, ended: 4),
+  ]))
+  precondition(timeline.rows[2].truncated && timeline.rows[2].text.utf8.count < TimelineModel.blockBytes)
+  let items = build(timeline, lead: "lead", running: false, question: question)
+  let prose = items.flatMap { item -> [String] in
+    guard case .lead(let lead) = item else { return [] }
+    return lead.blocks.compactMap {
+      if case .prose(_, let text, _, _, _) = $0 { return text }
+      return nil
+    }
+  }
+  precondition(prose == ["검토", timeline.rows[1].text])
+  precondition(items.filter {
+    if case .question(_, let text, _) = $0 { return text == question }
+    return false
+  }.count == 1)
+  // A prefix without explicit truncation is a separate statement.
+  var input = TrunkInput(rows: timeline.rows, chapters: timeline.chapters)
+  input.leadRole = "lead"; input.question = question
+  input.rows[2].truncated = false
+  precondition(TrunkBuilder.items(input).contains {
+    guard case .lead(let lead) = $0 else { return false }
+    return lead.blocks.contains {
+      if case .prose(_, let text, _, _, _) = $0 { return text == timeline.rows[2].text }
+      return false
+    }
+  })
 }
 
 private func checkRetainedWindowFacts() {

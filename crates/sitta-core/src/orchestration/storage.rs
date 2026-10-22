@@ -262,14 +262,16 @@ impl Store {
             crate::messages::pending(&tx, task.id)? == 0,
             "New user input is waiting"
         );
-        flow.action = Action::Complete;
-        flow.active = None;
-        flow.checkpoint = latest_checkpoint(&tx, task.id)?.map(|c| c.id);
-        update(&tx, flow)?;
+        let mut finished = flow.clone();
+        finished.action = Action::Complete;
+        finished.active = None;
+        finished.checkpoint = latest_checkpoint(&tx, task.id)?.map(|c| c.id);
+        update(&tx, &mut finished)?;
         state(&tx, task.id, TaskState::Completed)?;
         let parent: Option<i64> = tx.query_row("SELECT max(id) FROM attempts WHERE task_id=?1 AND json_extract(data,'$.parent_attempt') IS NULL", [task.id], |r| r.get(0))?;
         audit(&tx, task.id, parent, "task_finished", &())?;
         tx.commit()?;
+        *flow = finished;
         Ok(())
     }
 

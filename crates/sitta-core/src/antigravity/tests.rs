@@ -760,6 +760,42 @@ fn native_os_profile_keeps_hook_settings_socket_and_other_workspaces_immutable()
 use crate::test_support as provider_fixture;
 
 #[test]
+fn role_result_rechecks_live_quota_policy_before_resuming_the_lead() -> Result<()> {
+    use provider_fixture::{Discovery, Project, Provider};
+    let mut p = Project::new()?;
+    let client = p.fixture(Provider::Antigravity)?;
+    p.mode(Provider::Antigravity, "native")?;
+    let discovery = client.discover(&mut p.store, &p.workspace)?;
+    let assignment = discovery.assignment(&client);
+    let initial = policy(&assignment);
+    let attempt = p.store.start_attempt(
+        p.task.id,
+        assignment,
+        &initial,
+        discovery.observations(),
+        "lead quota boundary",
+    )?;
+    let Discovery::Antigravity(discovery) = discovery else {
+        unreachable!()
+    };
+    let mut session = AntigravityAttempt::connect_native(&mut p.store, attempt.id, &discovery)?;
+    let shared = std::sync::Arc::new(std::sync::RwLock::new(initial));
+    p.store.live_policy = Some(shared.clone());
+    // A user can lower the cap while a crew worker holds the workspace.
+    shared.write().unwrap().models[0].limits[0].max_percent = 1.;
+    let error = session.before_role_result(&mut p.store).unwrap_err();
+    assert!(error.is::<crate::policy::QuotaLimitReached>(), "{error:#}");
+    shared.write().unwrap().models[0].limits[0].max_percent = 80.;
+    session.before_role_result(&mut p.store)?;
+    assert!(
+        session
+            .abort(&mut p.store, Outcome::Cancelled)?
+            .owned_processes_stopped
+    );
+    Ok(())
+}
+
+#[test]
 fn rejected_metadata_stream_stops_children_after_leader_exit() -> Result<()> {
     use provider_fixture::{Project, Provider};
     let p = Project::new()?;

@@ -53,6 +53,17 @@ impl NativeState {
         self.command_seen = false;
         Ok(())
     }
+
+    fn role_boundary_ready(&self) -> bool {
+        !self.command_seen
+            && self
+                .tools
+                .values()
+                .all(|tool| tool.permission == Some(false) || crew_name(&tool.name).is_some())
+            // A child's command can return before its process exits. Only its
+            // fully idle Stop removes the child and permits a workspace handoff.
+            && self.children.is_empty()
+    }
 }
 
 // CLI 1.2.14 shortens long stream parameters to 512 characters plus an
@@ -93,41 +104,42 @@ fn crew_name(name: &str) -> Option<&str> {
     name.strip_prefix("mcp_sitta_crew_")
 }
 impl AntigravityAttempt {
-    pub(crate) fn take_role_call(&self) -> Result<Option<crate::role_tools::Call>> {
+    pub(crate) fn take_role_call(
+        &self,
+        store: &mut Store,
+    ) -> Result<Option<crate::role_tools::Call>> {
         let Some(server) = &self.tools else {
             return Ok(None);
         };
         let Some(call) = server.take() else {
             return Ok(None);
         };
-        let ready = !self.native.command_seen
-            && self
-                .native
-                .tools
-                .values()
-                .all(|t| t.permission == Some(false) || crew_name(&t.name).is_some())
-            && self
-                .native
-                .children
-                .values()
-                .all(|child| child.tools.is_empty());
+        let ready = self.native.role_boundary_ready();
         if !ready && call.name != crate::role_tools::FINISH {
-            server.respond(
-                &call.receipt,
-                "A native tool may still be running. End this turn before calling a crew role.",
-                false,
-            )?;
+            // Antigravity proves command shutdown only at Stop.fullyIdle.
+            // Keep this turn-wide restriction in this adapter; Codex and
+            // Claude can prove completion of individual commands.
+            let message = if self.native.command_seen {
+                let attempt = store.attempt(self.state.attempt_id)?;
+                crate::store::audit(
+                    &store.db,
+                    attempt.task_id,
+                    Some(attempt.id),
+                    "role_call_refused",
+                    &json!({"provider":"antigravity", "reason":"command_termination_unconfirmed",
+                        "turn_id":self.state.turn_id, "tool":call.name}),
+                )?;
+                "This role call was refused because a command you ran in this turn has no termination evidence yet. Call roles before running commands in a turn, or in a new turn."
+            } else {
+                "A native tool or agent is still running. Wait for it to finish before calling a crew role."
+            };
+            server.respond(&call.receipt, message, false)?;
             return Ok(None);
         }
         Ok(Some(call))
     }
     pub(crate) fn before_role_result(&mut self, store: &mut Store) -> Result<()> {
-        self.state.quota = refresh(store, &self.profile, &self.state.account)?;
-        store.save_provider_state(self.state.attempt_id, &self.state)?;
-        self.state
-            .quota
-            .authorize(&self.assignment, &self.policy, now()?)?;
-        Ok(())
+        self.refresh(store)
     }
 
     pub(crate) fn message_boundary_ready(&self, _store: &Store) -> Result<bool> {

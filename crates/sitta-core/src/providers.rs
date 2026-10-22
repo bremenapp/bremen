@@ -465,14 +465,12 @@ impl NativeSession {
 
     pub(crate) fn take_role_call(
         &mut self,
-        store: &Store,
+        store: &mut Store,
     ) -> Result<Option<crate::role_tools::Call>> {
         match self {
-            Self::Codex(run) if run.message_boundary_ready(store)? => {
-                Ok(run.tools.pending.pop_front())
-            }
+            Self::Codex(run) => run.take_role_call(store),
             Self::Claude(run) if run.role_boundary_ready() => Ok(run.tools.pending.pop_front()),
-            Self::Antigravity(run) => run.take_role_call(),
+            Self::Antigravity(run) => run.take_role_call(store),
             _ => Ok(None),
         }
     }

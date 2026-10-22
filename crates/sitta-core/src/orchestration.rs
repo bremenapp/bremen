@@ -396,8 +396,17 @@ pub fn advance_at(
                 flow.consumed_user_message = flow.user_message;
                 flow.feedback.clear();
                 if result.finished {
-                    store.finish_workflow(&mut flow)?;
-                    Status::Completed
+                    match store.finish_workflow(&mut flow) {
+                        Ok(()) => Status::Completed,
+                        Err(error) => {
+                            // The lead can change files after its finish call.
+                            // Cleanup succeeded, so a rejected final commit must
+                            // leave a resumable boundary, not a stale active run.
+                            flow.feedback = error.to_string();
+                            store.save_workflow(&mut flow)?;
+                            Status::Paused(format!("{error:#}"))
+                        }
+                    }
                 } else {
                     flow.action = Action::Ask {
                         question: result.text.clone(),

@@ -123,7 +123,8 @@ def native_result(allowed):
   elif native_name=='Read':output=Path(native_args['file_path']).read_text()
   elif native_name=='Skill':output='skill loaded';(state/'skill-loaded').touch()
  send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'tool-'+str(turn),'is_error':failed,'content':output}]},'tool_use_result':structured})
- complete()
+ if mode()=='crew-tools' and crew_pending:next_crew_call()
+ else:complete()
 def child_start():
  (state/'child-started').touch()
  cid='child-'+str(turn);pid='tool-'+str(turn)
@@ -217,7 +218,10 @@ for line in sys.stdin:
   if mode()=='crew-tools':
    import crew_fixture
    plan=crew_fixture.plan(root);final_answer=plan['text']
-   if 'calls' in plan:crew_pending=list(plan['calls']);next_crew_call()
+   if 'calls' in plan:
+    crew_pending=list(plan['calls'])
+    if plan.get('command'):native_tool('Bash',{'command':plan['command']})
+    else:next_crew_call()
    elif plan.get('write'):native_tool('Write',{'file_path':str(Path(plan['write']['path']).absolute()),'content':plan['write']['content']})
    else:complete()
    continue

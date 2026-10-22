@@ -1221,6 +1221,7 @@ struct ToolActivity: Codable, Equatable, Sendable {
 enum TimelinePayload: Codable, Equatable, Sendable {
   case assignment(String?)
   case transition(AttemptEndReason, String?)
+  // The task's saved role name and the plain instructions for this call.
   case roleCall(String, String)
   case messageDelivery([Int64])
   case tool(ToolActivity)

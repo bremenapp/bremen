@@ -217,6 +217,7 @@ for line in sys.stdin:
     elif m == 'crew-tools':
         sys.path.insert(0,str(base));import crew_fixture
         crew_plan=crew_fixture.plan(base)
+        if crew_plan.get('command'):tool('run_command',{'CommandLine':crew_plan['command'],'Cwd':str(workspace),'WaitMsBeforeAsync':5000})
         for call in crew_plan.get('calls',[]):tool('mcp_sitta_crew_'+call['name'],call.get('arguments',{}))
         if crew_plan.get('write'):tool('write_to_file',{'TargetFile':str(workspace/crew_plan['write']['path']),'CodeContent':crew_plan['write']['content'],'Overwrite':True})
     elif m == 'workflow':

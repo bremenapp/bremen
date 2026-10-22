@@ -278,6 +278,12 @@ enum TrunkBuilder {
       .sorted { $0.started_ms < $1.started_ms }
     let live = chapter.ended_ms == nil && input.running
     if isLead(chapter, input) {
+      // The latest response is also the pending question. Show it once in
+      // the user-turn node below, while retaining the saved provider prose.
+      let rows = rows.filter { row in
+        !(chapter.attempt_id == lastLead && !live && matchesQuestion(row, input.question)
+          && ["explanation", "answer", "response", "result"].contains(row.kind))
+      }
       let firstLead = input.chapterIndex?.first[chapter.source.role]
       let kind: TrunkLead.Kind =
         isConversation(chapter) ? .conversation :
@@ -310,6 +316,18 @@ enum TrunkBuilder {
           blocks(rows, checks: checks, ended: chapter.ended_ms != nil),
           keep: false),
         liveLabel: live ? liveLabel(rows) : nil))
+  }
+
+  private static func matchesQuestion(_ row: EventRow, _ question: String?) -> Bool {
+    guard let question else { return false }
+    if row.text == question { return true }
+    guard row.truncated && !row.partial else { return false }
+    // TimelineModel clips at a UTF-8 scalar boundary and adds no text marker.
+    let bytes = Array(question.utf8.prefix(TimelineModel.blockBytes + 1))
+    guard bytes.count > TimelineModel.blockBytes else { return false }
+    var end = TimelineModel.blockBytes
+    while end > 0 && bytes[end] & 0xc0 == 0x80 { end -= 1 }
+    return row.text == String(decoding: bytes.prefix(end), as: UTF8.self)
   }
 
   private static func merge(

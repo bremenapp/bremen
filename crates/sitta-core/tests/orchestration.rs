@@ -23,6 +23,7 @@ fn check() -> CommandRequest {
 struct Host {
     allow: bool,
     allow_children: bool,
+    native_command: Option<String>,
     cancel: bool,
     calls: usize,
     cleanup_requests: usize,
@@ -34,6 +35,7 @@ impl Host {
         Self {
             allow: true,
             allow_children: false,
+            native_command: None,
             cancel: false,
             calls: 0,
             cleanup_requests: 0,
@@ -101,6 +103,11 @@ impl flow::Host for Host {
     ) -> Result<Option<codex::ApprovalDecision>> {
         Ok(Some(
             if request.params["tool_name"] == "Write"
+                || (request.params["tool_name"] == "Bash"
+                    && self
+                        .native_command
+                        .as_ref()
+                        .is_some_and(|command| request.params["input"]["command"] == *command))
                 || (self.allow_children
                     && matches!(request.params["tool_name"].as_str(), Some("Agent" | "Read")))
             {
@@ -585,6 +592,87 @@ fn role_tools_round_trip_review_guards_and_reuse_work_sessions() -> Result<()> {
 }
 
 #[test]
+fn only_antigravity_refuses_and_audits_role_calls_after_a_command_in_the_same_turn() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[{
+                    "command":"/usr/bin/printf before-role",
+                    "calls":[call(&p,"implementation","work"),call(&p,"implementation","work"),
+                        {"name":"sitta_finish","arguments":{}}],
+                    "text":"Finished the boundary check"
+                }],
+                "implementation":[{"text":"Role ran after the lead command"}]
+            }),
+        )?;
+        let mut host = Host::new();
+        host.native_command = Some("/usr/bin/printf before-role".into());
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            flow::Status::Completed,
+            "{which:?}"
+        );
+        let report = p.store.report(p.task.id)?;
+        let lead = report
+            .attempts
+            .iter()
+            .find(|a| a.attempt.parent_attempt.is_none())
+            .unwrap();
+        assert!(
+            p.store.agent_tools(p.task.id, 0, 100)?.iter().any(|run| {
+                run.attempt_id == lead.attempt.id
+                    && run.status == AgentToolStatus::Completed
+                    && matches!(&run.tool, AgentTool::Command { output: Some(output), .. }
+                    if output.contains("before-role"))
+            }),
+            "{which:?}: the lead command must finish before the role calls"
+        );
+        let replies = results(&p, which)?;
+        assert_eq!(replies.len(), 3, "{which:?}");
+        let refused = which == Provider::Antigravity;
+        assert_eq!(
+            replies
+                .iter()
+                .map(|r| succeeded(which, r))
+                .collect::<Vec<_>>(),
+            vec![!refused, !refused, true],
+            "{which:?}: {replies:#?}"
+        );
+        let events = p.store.events(p.task.id)?;
+        let refusals: Vec<_> = events
+            .iter()
+            .filter(|e| e.kind == "role_call_refused")
+            .collect();
+        assert_eq!(refusals.len(), if refused { 2 } else { 0 }, "{which:?}");
+        assert_eq!(
+            report.attempts.len(),
+            if refused { 1 } else { 3 },
+            "{which:?}"
+        );
+        for (reply, event) in replies.iter().zip(refusals) {
+            assert_eq!(reply["content"][0]["text"], "This role call was refused because a command you ran in this turn has no termination evidence yet. Call roles before running commands in a turn, or in a new turn.");
+            assert_eq!(event.attempt_id, Some(lead.attempt.id));
+            assert_eq!(event.data["provider"], "antigravity");
+            assert_eq!(event.data["reason"], "command_termination_unconfirmed");
+            assert!(event.data["turn_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()));
+            assert_eq!(
+                event.data["tool"],
+                call(&p, "implementation", "work")["name"]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn plain_question_resumes_the_lead_without_parsing_control_json() -> Result<()> {
     for which in PROVIDERS {
         let mut p = Project::new()?;
@@ -688,5 +776,54 @@ fn cancellation_during_role_execution_stops_both_sessions() -> Result<()> {
             .as_ref()
             .is_some_and(StopEvidence::confirmed)));
     }
+    Ok(())
+}
+
+#[test]
+fn a_workspace_change_after_finish_pauses_without_leaving_a_closed_execution_active() -> Result<()>
+{
+    let which = Provider::Antigravity;
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[which])?;
+    let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+    start(&mut p, first, &[])?;
+    let calls = json!([
+        call(&p, "verification", "review"),
+        {"name":"sitta_finish", "arguments":{}}
+    ]);
+    script(
+        &p,
+        which,
+        json!({
+            "orchestrator":[
+                {"calls":calls, "write":{"path":"late.txt", "content":"changed after finish"}, "text":"Premature final response"},
+                {"calls":calls, "text":"Reviewed the updated files"}
+            ],
+            "verification":[{"text":"Reviewed the current workspace"}]
+        }),
+    )?;
+    let status = models.advance(&mut p, &mut Host::new())?;
+    assert!(
+        matches!(status, flow::Status::Paused(ref reason) if reason.contains("workspace changed")),
+        "{status:?}"
+    );
+    assert!(results(&p, which)?.iter().all(|r| succeeded(which, r)));
+    let saved = p.store.workflow(p.task.id)?.unwrap();
+    assert!(
+        saved.active.is_none(),
+        "A closed lead cannot require execution cleanup"
+    );
+    assert!(!matches!(saved.action, flow::Action::Complete));
+    assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
+    assert!(p.store.report(p.task.id)?.attempts.iter().all(|a| a
+        .attempt
+        .stop
+        .as_ref()
+        .is_some_and(StopEvidence::confirmed)));
+    p.reopen()?;
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Completed
+    );
     Ok(())
 }

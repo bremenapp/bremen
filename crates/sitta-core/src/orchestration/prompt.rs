@@ -36,6 +36,15 @@ pub(super) fn build(
             "task",
             format!("Task:\n{}", store.task(flow.task_id)?.request),
         );
+        if let Some(error) = store
+            .git_workspace(flow.task_id)?
+            .and_then(|git| git.fetch_error)
+        {
+            push("starting_commit", format!(
+                "Starting commit:\nRefreshing the starting branch from its remote failed, so the worktree starts from the local commit; the remote may have newer commits.\nReason: {}",
+                error.chars().take(500).collect::<String>(),
+            ));
+        }
     }
     if !request.instructions.trim().is_empty() {
         push(
@@ -49,8 +58,18 @@ pub(super) fn build(
             let reports = flow.calls.iter().map(|c| format!("{} ({:?}):\n{}\nReport:\n{}", c.role, c.purpose, c.instructions,
                 c.report.as_deref().unwrap_or("Interrupted; no completed report. Inspect actual work before continuing."))).collect::<Vec<_>>().join("\n\n");
             push("reports", reports);
+            if let Some(response) = flow.last_response.as_ref().filter(|response| {
+                *response != &flow.feedback && *response != &request.instructions
+            }) {
+                push(
+                    "lead_response",
+                    format!("Previous lead response:\n{response}"),
+                );
+            }
         }
-        push("feedback", flow.feedback.clone());
+        if flow.feedback != request.instructions {
+            push("feedback", flow.feedback.clone());
+        }
         let context = store.message_context(flow.task_id, flow.user_message)?;
         if let Some(messages) = context["messages"].as_array() {
             let messages: Vec<_> = messages

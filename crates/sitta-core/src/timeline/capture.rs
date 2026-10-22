@@ -169,7 +169,6 @@ impl Store {
         let kind = match content.kind {
             ContentKind::Thinking => TimelineKind::Thinking,
             ContentKind::Commentary => TimelineKind::Explanation,
-            ContentKind::Output if crate::role_tools::is_lead(self, a)? => TimelineKind::Answer,
             ContentKind::Output => TimelineKind::Output,
         };
         let identity =
@@ -349,11 +348,13 @@ impl Store {
                 self.observe_timeline(attempt.task_id, e)?;
             }
             Activity::RoleCall { parent, request } => {
-                let mut e = entry(TimelineKind::Handoff, &request.role);
+                let crew = self.task_crew_revision(parent.task_id)?;
+                let name = &crew.config.role(&request.role)?.name;
+                let mut e = entry(TimelineKind::Handoff, name);
                 e.detail = request.instructions.clone();
                 e.source = Some(source(&self.db, parent.id)?);
                 e.payload = Some(TimelinePayload::RoleCall {
-                    role: request.role.clone(),
+                    role: name.clone(),
                     instructions: request.instructions.clone(),
                     purpose: request.purpose,
                 });
@@ -499,16 +500,60 @@ impl Store {
                             )?;
                         }
                     }
-                    // Content events already carry the text and its native lifecycle.
+                    ProviderEvent::Codex(C::Message {
+                        item_id,
+                        text,
+                        complete: true,
+                        final_answer: true,
+                    }) => {
+                        self.capture_content(
+                            a,
+                            &ContentEvent::new(
+                                "response",
+                                item_id,
+                                ContentKind::Commentary,
+                                ContentOperation::Replace,
+                                text,
+                            ),
+                        )?;
+                    }
+                    ProviderEvent::Claude(crate::claude::ClaudeEvent::FinalAnswer { text }) => {
+                        self.capture_content(
+                            a,
+                            &ContentEvent::new(
+                                "response",
+                                "final",
+                                ContentKind::Commentary,
+                                ContentOperation::Replace,
+                                text,
+                            ),
+                        )?;
+                    }
+                    ProviderEvent::Antigravity(crate::antigravity::AntigravityEvent::Turn {
+                        number,
+                        status: crate::antigravity::TurnStatus::Completed,
+                        summary,
+                    }) => {
+                        self.capture_content(
+                            a,
+                            &ContentEvent::new(
+                                number.to_string(),
+                                "final",
+                                ContentKind::Commentary,
+                                ContentOperation::Replace,
+                                summary,
+                            ),
+                        )?;
+                    }
+                    // Commentary and command output already have Content events.
+                    // Partial text without an item identity cannot replace the
+                    // completed response saved above.
                     ProviderEvent::Codex(
                         C::Message { .. }
                         | C::ReasoningSummaryDelta { .. }
                         | C::CommandOutputDelta { .. },
                     )
-                    | ProviderEvent::Claude(
-                        crate::claude::ClaudeEvent::Message { .. }
-                        | crate::claude::ClaudeEvent::FinalAnswer { .. },
-                    )
+                    | ProviderEvent::Claude(crate::claude::ClaudeEvent::Message { .. })
                     | ProviderEvent::Antigravity(crate::antigravity::AntigravityEvent::Text(_)) => {
                     }
                     _ => self.flush_timeline_due()?,

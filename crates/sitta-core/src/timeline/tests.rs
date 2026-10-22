@@ -308,6 +308,129 @@ fn observed_attempt(task_id: i64) -> Attempt {
 }
 #[cfg(target_os = "macos")]
 #[test]
+fn role_call_label_uses_the_tasks_saved_role_name() {
+    let (_root, mut store, initial) = project();
+    let saved = store.default_crew().unwrap();
+    let mut config = saved.config;
+    for role in &mut config.roles {
+        role.definition = None;
+    }
+    config.roles[1].id = "specialist-id".into();
+    config.roles[1].name = "Custom reviewer".into();
+    let saved = store.update_crew(saved.reference, config).unwrap();
+    let task = store
+        .create_task_with_saved_crew("Review", &initial.workspace, Some(saved.reference.id))
+        .unwrap();
+    let mut config = saved.config;
+    config.roles[1].name = "Renamed reviewer".into();
+    for role in &mut config.roles {
+        role.definition = None;
+    }
+    store.update_crew(saved.reference, config).unwrap();
+    let attempt = observed_attempt(task.id);
+    store
+        .db
+        .execute(
+            "INSERT INTO attempts(id,task_id,data) VALUES(?1,?2,?3)",
+            params![
+                attempt.id,
+                task.id,
+                serde_json::to_string(&attempt).unwrap()
+            ],
+        )
+        .unwrap();
+    let request = crate::orchestration::ModelRequest {
+        role: "specialist-id".into(),
+        function: None,
+        model: attempt.assignment.model.clone(),
+        effort: Effort::ModelDefined,
+        speed: Speed::Standard,
+        purpose: Purpose::ReadOnly,
+        instructions: "Inspect the changes".into(),
+        reason: "Role tool".into(),
+    };
+    store
+        .capture_activity(&crate::orchestration::Activity::RoleCall {
+            parent: &attempt,
+            request: &request,
+        })
+        .unwrap();
+    let page = store.timeline(task.id, None, 100).unwrap();
+    let call = page
+        .entries
+        .iter()
+        .find(|e| matches!(e.payload, Some(TimelinePayload::RoleCall { .. })))
+        .unwrap();
+    assert_eq!(call.text, "Custom reviewer");
+    assert!(
+        matches!(&call.payload, Some(TimelinePayload::RoleCall { role, instructions, .. })
+        if role == "Custom reviewer" && instructions == "Inspect the changes")
+    );
+}
+#[cfg(target_os = "macos")]
+#[test]
+fn native_final_responses_are_prose_and_command_output_stays_output() {
+    use crate::content::{ContentEvent, ContentKind, ContentOperation};
+    use crate::orchestration::{Activity, ProviderEvent};
+    let (_root, mut store, task) = project();
+    let attempt = observed_attempt(task.id);
+    let codex = crate::codex::CodexEvent::Message {
+        item_id: "final-message".into(),
+        text: "Codex final response".into(),
+        complete: true,
+        final_answer: true,
+    };
+    let claude = crate::claude::ClaudeEvent::FinalAnswer {
+        text: "Claude role report".into(),
+    };
+    let agy = crate::antigravity::AntigravityEvent::Turn {
+        number: 1,
+        status: crate::antigravity::TurnStatus::Completed,
+        summary: "Antigravity final response".into(),
+    };
+    let output = crate::codex::CodexEvent::Content(ContentEvent::new(
+        "turn",
+        "command",
+        ContentKind::Output,
+        ContentOperation::Replace,
+        "command stdout",
+    ));
+    for event in [
+        ProviderEvent::Codex(&codex),
+        ProviderEvent::Claude(&claude),
+        ProviderEvent::Antigravity(&agy),
+        ProviderEvent::Codex(&output),
+    ] {
+        store
+            .capture_activity(&Activity::Provider {
+                attempt: &attempt,
+                event,
+            })
+            .unwrap();
+    }
+    let page = store.timeline(task.id, None, 100).unwrap();
+    let prose: Vec<_> = page
+        .entries
+        .iter()
+        .filter(|e| e.kind == TimelineKind::Explanation)
+        .map(|e| e.text.as_str())
+        .collect();
+    assert_eq!(
+        prose,
+        [
+            "Codex final response",
+            "Claude role report",
+            "Antigravity final response"
+        ]
+    );
+    assert!(page
+        .entries
+        .iter()
+        .any(|e| e.kind == TimelineKind::Output && e.text == "command stdout"));
+    assert!(!page.entries.iter().any(|e| e.kind == TimelineKind::Answer));
+}
+#[cfg(target_os = "macos")]
+#[test]
 fn snapshots_commit_atomically_and_unfinished_blocks_end_as_interrupted() {
     use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentStatus};
     use crate::orchestration::{Activity, ProviderEvent};

@@ -2526,6 +2526,50 @@ fn model_catalog_isolates_malformed_hidden_and_unsupported_rows() {
 }
 
 #[test]
+fn role_handoff_checks_native_child_turns_and_background_terminals() -> Result<()> {
+    let mut p = Project::new("workflow");
+    fs::write(
+        p.root.path().join("workflow.json"),
+        json!({"text":"done", "platform_items":[
+            {"id":"child-call","type":"collabAgentToolCall","tool":"spawnAgent",
+             "receiverThreadIds":["child-fixture"],
+             "agentsStates":{"child-fixture":{"status":"running"}}}
+        ]})
+        .to_string(),
+    )?;
+    let mut session = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
+    session.start_turn(&mut p.store, "delegate")?;
+    completed(&mut session, &mut p.store);
+    // The spawn tool has returned, but its native child is still running.
+    assert!(session.message_boundary_ready(&p.store)?);
+    let queue = |session: &mut CodexAttempt| {
+        session.tools.pending.push_back(crate::role_tools::Call {
+            receipt: json!("boundary-request"),
+            name: "sitta_role_0".into(),
+            arguments: json!({"instructions":"Work", "purpose":"work"}),
+        });
+    };
+    queue(&mut session);
+    assert!(session.take_role_call(&mut p.store)?.is_none());
+    assert!(session.tools.pending.is_empty());
+    session.rpc(
+        &mut p.store,
+        "turn/interrupt",
+        json!({"threadId":"child-fixture", "turnId":"child-turn"}),
+    )?;
+    // An idle child is still unsafe to hand off while its terminal is live.
+    p.mode("unclean");
+    queue(&mut session);
+    assert!(session.take_role_call(&mut p.store)?.is_none());
+    assert!(session.tools.pending.is_empty());
+    p.mode("workflow");
+    queue(&mut session);
+    assert!(session.take_role_call(&mut p.store)?.is_some());
+    session.abort(&mut p.store, Outcome::Cancelled)?;
+    Ok(())
+}
+
+#[test]
 fn native_platform_tools_preserve_grants_and_stop_known_children() -> Result<()> {
     let mut p = Project::new("workflow");
     fs::write(p.root.path().join("workflow.json"), json!({
