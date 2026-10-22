@@ -1912,6 +1912,88 @@ fn fable_quota_reply(used: f64) -> Value {
     value
 }
 
+// Claude Code 2.1.303, 2026-10-22: get_usage falls back to its saved
+// observation when the endpoint cannot be reached. It omits limits but keeps
+// model_scoped and weekly_scoped_shares. No model call produced this fixture.
+#[test]
+fn cached_scoped_quota_keeps_fable_separate_from_shared_usage() {
+    let p = Project::new();
+    let at = 1_792_663_200_000;
+    let value: Value =
+        serde_json::from_str(include_str!("tests/scoped_quota_cached.json")).unwrap();
+    assert!(value["rate_limits"].get("limits").is_none());
+    let q = protocol::quota(&p.discovery.account, &value, at).unwrap();
+    assert!(q.unsupported.is_empty(), "{:?}", q.unsupported);
+    assert_eq!(q.fable_weekly.as_ref().unwrap().used_percent, 17.);
+    q.authorize(&p.attempt.assignment, &p.policy, at).unwrap();
+
+    let mut spent = value.clone();
+    spent["rate_limits"]["model_scoped"][0]["utilization"] = json!(100.);
+    let q = protocol::quota(&p.discovery.account, &spent, at).unwrap();
+    q.authorize(&p.attempt.assignment, &p.policy, at).unwrap();
+    let mut fable = p.attempt.assignment.clone();
+    fable.model.model = "claude-fable-5-1".into();
+    let mut policy = p.policy.clone();
+    policy.models[0].model = fable.model.clone();
+    assert!(q
+        .authorize(&fable, &policy, at)
+        .unwrap_err()
+        .is::<QuotaLimitReached>());
+    let windows = q.display_windows.as_ref().unwrap();
+    assert!(windows
+        .iter()
+        .any(|w| w.scope.as_deref() == Some("Fable") && w.used_percent == Some(100.)));
+    assert!(windows
+        .iter()
+        .filter(|w| w.scope.is_none())
+        .all(|w| w.used_percent != Some(100.)));
+}
+
+#[test]
+fn cached_scoped_quota_rejects_unknown_or_invalid_meters() {
+    let at = 1_792_663_200_000;
+    let value: Value =
+        serde_json::from_str(include_str!("tests/scoped_quota_cached.json")).unwrap();
+    for (pointer, replacement) in [
+        ("/rate_limits/model_scoped/0/utilization", json!(101)),
+        ("/rate_limits/model_scoped/0/resets_at", json!("unknown")),
+        ("/rate_limits/weekly_scoped_shares/0/limit_index", json!(-1)),
+        (
+            "/rate_limits/weekly_scoped_shares/0/allowance_percent_of_weekly",
+            json!(0),
+        ),
+    ] {
+        let mut invalid = value.clone();
+        *invalid.pointer_mut(pointer).unwrap() = replacement;
+        assert!(
+            protocol::quota("fixture", &invalid, at).is_err(),
+            "{pointer}"
+        );
+    }
+    let mut unknown = value.clone();
+    unknown["rate_limits"]["model_scoped"][0]["display_name"] = json!("Unknown");
+    let q = protocol::quota("fixture", &unknown, at).unwrap();
+    assert!(q.fable_weekly.is_none());
+    assert!(!q.unsupported.is_empty());
+    // A supplied list that contradicts the named projection is not a cached
+    // response with its list omitted.
+    let mut contradictory = value.clone();
+    contradictory["rate_limits"]["limits"] = json!([]);
+    assert!(!protocol::quota("fixture", &contradictory, at)
+        .unwrap()
+        .unsupported
+        .is_empty());
+
+    let mut header_seeded = value;
+    header_seeded["rate_limits"]
+        .as_object_mut()
+        .unwrap()
+        .remove("weekly_scoped_shares");
+    let q = protocol::quota("fixture", &header_seeded, at).unwrap();
+    assert!(q.unsupported.is_empty());
+    assert_eq!(q.fable_weekly.unwrap().used_percent, 17.);
+}
+
 #[test]
 fn fable_weekly_allowance_applies_only_to_fable_and_keeps_the_user_weekly_cap() {
     let p = Project::new();

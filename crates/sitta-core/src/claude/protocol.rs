@@ -767,6 +767,29 @@ pub(super) fn display_quota(
             ),
         );
     }
+    // Cached get_usage replies omit limits while retaining named model meters.
+    // Keep the same display identity as the full row so refresh cannot add a
+    // second Fable window or make it look like an account-wide weekly meter.
+    if !q.contains_key("limits") {
+        for model in q
+            .get("model_scoped")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(name) = model.get("display_name").and_then(Value::as_str) else {
+                continue;
+            };
+            windows.push(UsageWindow::observed(
+                "claude-code",
+                format!("limits.{}", serde_json::json!(["weekly_scoped", "weekly", {"model":{"id":null,"display_name":name},"surface":null}])),
+                Some(10080),
+                model.get("utilization").and_then(Value::as_f64),
+                model.get("resets_at").and_then(timestamp),
+                now,
+            ).scoped(Some(name)));
+        }
+    }
     windows
 }
 pub(super) fn display_rate_event(
