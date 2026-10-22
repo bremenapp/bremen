@@ -142,28 +142,14 @@ impl Profile {
     pub fn verify_role_server(
         &self,
         server: &crate::role_tools::http::Server,
+        model: &str,
         expected_account: &str,
     ) -> Result<()> {
-        // /mcp is a local configuration query and need not authenticate. The
-        // connection already verified its account through config and quota;
-        // reject an identity mismatch if this query does report one.
-        let (account, frames) = self.read(
-            &[
-                "-p".into(),
-                "/mcp".into(),
-                "--output-format".into(),
-                "json".into(),
-            ],
-            false,
-            false,
-        )?;
+        // /mcp opens an interactive view and fails in print mode. An empty
+        // stream initializes MCP without sending a user frame or model turn.
+        self.verify_stream(model, expected_account)?;
         ensure!(
-            account.as_deref().is_none_or(|id| id == expected_account)
-                && frames.len() == 1
-                && frames[0]["status"] == "SUCCESS"
-                && frames[0]["num_turns"] == 0
-                && frames[0].pointer("/command/name").and_then(Value::as_str) == Some("mcp")
-                && server.listed(),
+            server.listed(),
             "Antigravity did not list the Sitta crew tools"
         );
         Ok(())

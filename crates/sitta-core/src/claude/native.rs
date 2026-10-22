@@ -21,7 +21,8 @@ pub(super) struct NativeState {
     // alone is not terminal evidence.
     pub(super) unlinked_tasks: std::collections::HashSet<String>,
     pub(super) background: std::collections::HashSet<String>,
-    pub(super) retired_children: VecDeque<String>,
+    // Keep task and delegation IDs together for late informational frames.
+    pub(super) retired_children: VecDeque<(String, String)>,
     pub(super) stop_requests: BTreeMap<String, String>,
 }
 pub(super) struct Tool {
@@ -186,6 +187,9 @@ impl ClaudeAttempt {
 
     pub(super) fn native_assistant(&mut self, store: &mut Store, value: &Value) -> Result<()> {
         self.check_session(value)?;
+        if self.retired_child_tail(value)? {
+            return Ok(());
+        }
         let parent = self.child_parent(value)?;
         ensure!(
             self.state.turn_status == Some(TurnStatus::Running) || parent.is_some(),

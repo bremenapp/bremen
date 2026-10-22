@@ -1306,7 +1306,7 @@ impl ClaudeAttempt {
             "result" => self.result(store, &value)?,
             "stream_event" => {
                 self.check_session(&value)?;
-                if self.child_parent(&value)?.is_some() {
+                if self.retired_child_tail(&value)? || self.child_parent(&value)?.is_some() {
                     return Ok(());
                 }
                 self.stream_display(&value)?;
@@ -1328,7 +1328,9 @@ impl ClaudeAttempt {
             "tool_progress" => return self.native_progress(&value),
             "tool_use_summary" => {
                 self.check_session(&value)?;
-                self.child_parent(&value)?;
+                if !self.retired_child_tail(&value)? {
+                    self.child_parent(&value)?;
+                }
                 return Ok(());
             }
             "command_lifecycle" => {

@@ -43,10 +43,12 @@ def mcp(method, params=None):
     request=urllib.request.Request(url,data=data,headers={'Content-Type':'application/json'})
     return json.load(urllib.request.urlopen(request,timeout=120))['result']
 if '-p' in sys.argv and arg('-p')=='/mcp':
-    if mode()!='no-crew-tools':
-        mcp('initialize',{'protocolVersion':'2024-11-05'});mcp('tools/list')
-    emit({'status':'SUCCESS','num_turns':0,'command':{'name':'mcp','data':{}}})
-    sys.exit(0)
+    emit({'status':'ERROR','num_turns':0,'error':'/mcp is not available in print mode (it opens the interactive MCP server view)'})
+    sys.exit(2)
+mcp_path=root/'config/mcp_config.json'
+mcp_config=json.loads(mcp_path.read_text().strip() or '{}') if mcp_path.exists() else {}
+if 'sitta_crew' in mcp_config.get('mcpServers',{}) and mode()!='no-crew-tools':
+    mcp('initialize',{'protocolVersion':'2024-11-05'});mcp('tools/list')
 
 assert '--dangerously-skip-permissions' not in sys.argv
 assert '--agent' not in sys.argv

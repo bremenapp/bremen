@@ -141,6 +141,10 @@ def child_done(allowed,read=True):
  if read and mode()!='native-child-missing-read':send({'type':'user','session_id':session,'parent_tool_use_id':pid,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'read-'+str(turn),'is_error':not allowed,'content':'fixture contents' if allowed else 'cancelled'}]}})
  if mode() in ['native-child-background','native-child-inventory','native-child-background-late','native-child-background-late-ack','native-child-background-late-tool']:
   send({'type':'system','subtype':'task_notification','session_id':session,'task_id':cid,'status':'completed' if allowed else 'stopped','tool_use_id':pid,'summary':'done','output_file':''})
+  if mode()=='native-child-background-late':
+   send({'type':'stream_event','session_id':session,'parent_tool_use_id':pid,'event':{'type':'message_stop'}})
+   send({'type':'assistant','session_id':session,'parent_tool_use_id':pid,'agent_id':cid,'message':{'model':model,'content':[{'type':'text','text':'child stopped'}]}})
+   send({'type':'tool_use_summary','session_id':session,'parent_tool_use_id':pid,'summary':'child stopped'})
   send({'type':'system','subtype':'background_tasks_changed','session_id':session,'tasks':[]})
   if active:complete(not allowed)
   return

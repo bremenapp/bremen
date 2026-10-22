@@ -275,7 +275,7 @@ impl AntigravityDiscovery {
                 (|| {
                     let server = crate::role_tools::http::Server::bind(vec![])?;
                     profile.role_server(&server)?;
-                    profile.verify_role_server(&server, &account)
+                    profile.verify_role_server(&server, &models[0], &account)
                 })(),
             )
             .is_some();
@@ -376,7 +376,7 @@ impl AntigravityAttempt {
         let tools = if tool_specs.enabled() {
             let server = crate::role_tools::http::Server::bind(tool_specs.specs)?;
             profile.role_server(&server)?;
-            profile.verify_role_server(&server, &discovery.account)?;
+            profile.verify_role_server(&server, &assignment.model.model, &discovery.account)?;
             Some(server)
         } else {
             None
