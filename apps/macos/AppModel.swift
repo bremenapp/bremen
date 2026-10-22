@@ -59,6 +59,8 @@ final class AppModel: ObservableObject {
   // when a chapter ends or the task opens, not on every poll.
   @Published private(set) var workspace: WorkspaceLocation?
   @Published private(set) var changes: WorkspaceChanges?
+  // Why the latest read of the changes failed; the last list stays on screen.
+  @Published private(set) var changesError: String?
   private var changesKey: String?
   // The Files tab lists the workspace only while it shows, on the same
   // revisions as the changes. A preview reads one file when it is opened.
@@ -500,6 +502,7 @@ final class AppModel: ObservableObject {
     trunk = []
     workspace = nil
     changes = nil
+    changesError = nil
     changesKey = nil
     files = nil
     filesError = nil
@@ -594,9 +597,13 @@ final class AppModel: ObservableObject {
       }
       self.changesRefresh.finish(success: result.isSuccess)
       guard key == self.currentChangesKey else { self.changesRefresh.needed = true; return }
-      if case .success(let value) = result {
+      switch result {
+      case .success(let value):
         self.changesKey = key
         if self.changes != value { self.changes = value }
+        if self.changesError != nil { self.changesError = nil }
+      case .failure(let failure):
+        if self.changesError != failure.message { self.changesError = failure.message }
       }
     }
   }
@@ -1183,6 +1190,7 @@ final class AppModel: ObservableObject {
     timeline = TimelineModel()
     workspace = nil
     changes = nil
+    changesError = nil
     changesKey = nil
     files = nil
     filesError = nil
