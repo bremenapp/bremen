@@ -400,9 +400,11 @@ for line in sys.stdin:
         elif mode() == 'agents-null': config['agents']['enabled'] = None
         elif mode() == 'agents-invalid': config['agents']['enabled'] = 'false'
         reply(i, {'config':config})
-    elif method == 'thread/resume' and mode() == 'archived':
+    elif method == 'thread/resume' and (mode() == 'archived' or (root/'archived-resume').exists()):
         assert 'allowProviderModelFallback' not in p
         assert 'environments' not in p
+        assert 'dynamicTools' not in p
+        (root/'archived-resume-observed').touch()
         send({'id':i,'error':{'code':-32600,'message':'session '+p['threadId']+' is archived. Run `codex unarchive '+p['threadId']+'` to unarchive it first.'}})
     elif method in ['thread/start', 'thread/resume']:
         if method == 'thread/resume':

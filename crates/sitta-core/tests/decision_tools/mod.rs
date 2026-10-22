@@ -112,7 +112,12 @@ fn all_adapters_receive_the_tool_decision_and_ignore_body_json() -> Result<()> {
 
 #[test]
 fn supported_turn_without_tool_repairs_even_with_valid_body_json() -> Result<()> {
-    for which in PROVIDERS {
+    for (which, archived) in [
+        (Provider::Codex, false),
+        (Provider::Codex, true),
+        (Provider::Claude, false),
+        (Provider::Antigravity, false),
+    ] {
         let (mut p, models) = configured(which, true)?;
         let proposal = decision(&p, lead_supervision::complete());
         scripted(&p, which, &proposal, json!({"no_decision":true}))?;
@@ -131,6 +136,9 @@ fn supported_turn_without_tool_repairs_even_with_valid_body_json() -> Result<()>
         );
         assert!(repair.rejected_response.is_empty());
         assert!(saved.last_response.is_none());
+        if archived {
+            fs::write(p.root.path().join("codex/archived-resume"), "")?;
+        }
         p.reopen()?;
         scripted(&p, which, &proposal, json!({}))?;
         assert_eq!(
@@ -145,6 +153,30 @@ fn supported_turn_without_tool_repairs_even_with_valid_body_json() -> Result<()>
             .decision_repair
             .is_none());
         assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
+        if archived {
+            let root = p.root.path().join("codex");
+            assert!(root.join("archived-resume-observed").exists());
+            let requests: Vec<serde_json::Value> =
+                fs::read_to_string(root.join("thread-requests"))?
+                    .lines()
+                    .map(serde_json::from_str)
+                    .collect::<std::result::Result<_, _>>()?;
+            assert_eq!(requests.len(), 2);
+            assert!(requests.iter().all(|r| r["method"] == "thread/start"));
+            assert_ne!(requests[0]["thread"], requests[1]["thread"]);
+            let spec = &requests[1]["dynamicTools"][0];
+            assert_eq!(spec["name"], "sitta_decide");
+            assert!(spec["inputSchema"]["properties"]["action"].is_object());
+            let report = p.store.report(p.task.id)?;
+            assert_eq!(report.attempts.len(), 2);
+            let input = &report.attempts[1].inputs[0];
+            assert!(!input.resumed);
+            assert!(input.decision_repair);
+            assert_eq!(
+                input.tool_schema_bytes,
+                serde_json::to_vec(spec)?.len() as u64
+            );
+        }
     }
     Ok(())
 }
