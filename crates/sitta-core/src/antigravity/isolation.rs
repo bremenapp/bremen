@@ -15,7 +15,7 @@ use std::{
 use tempfile::TempDir;
 
 pub(super) struct Profile {
-    _directory: TempDir,
+    runtime: TempDir,
     pub root: PathBuf,
     pub cwd: PathBuf,
     executable: PathBuf,
@@ -97,9 +97,17 @@ pub(super) fn native_sandbox(
     ))
 }
 impl Profile {
-    pub fn protect(&mut self, path: &Path) -> Result<()> {
-        self.sandbox
-            .push_str(&format!("(deny file-write* (subpath {}))\n", quoted(path)?));
+    pub fn protect_other_profiles(&mut self, storage: &Path) -> Result<()> {
+        self.sandbox.push_str(&format!(
+            "(deny file-write* (require-all (subpath {}) (require-not (subpath {}))))\n",
+            quoted(storage)?,
+            quoted(&self.root)?
+        ));
+        self.sandbox.push_str(&format!(
+            "(deny file-write* (literal {}) (literal {}))\n",
+            quoted(&self.root)?,
+            quoted(&self.root.join("antigravity-cli"))?
+        ));
         Ok(())
     }
     /// Native execution inherits user configuration and adds a lifecycle observer.
@@ -114,7 +122,8 @@ impl Profile {
         rules: Option<&str>,
     ) -> Result<super::bridge::Bridge> {
         let workspace = workspace.canonicalize()?;
-        let socket = self.root.join("config/g");
+        let runtime_root = self.runtime.path().canonicalize()?;
+        let socket = runtime_root.join("g");
         let bridge = super::bridge::Bridge::bind(&socket)?;
         fs::write(
             self.root.join("config/gate.sh"),
@@ -160,8 +169,13 @@ impl Profile {
         } else {
             native_sandbox(&self.root, &workspace, false, git_metadata)?
         };
+        self.sandbox.push_str(&format!(
+            "(deny file-write* (literal {}) (literal {}))\n",
+            quoted(&socket)?,
+            quoted(&runtime_root)?
+        ));
         self.cwd = workspace;
-        fs::create_dir(self.root.join("tmp"))?;
+        fs::create_dir_all(self.root.join("tmp"))?;
         self.native = true;
         let (account, data) = self
             .metadata("hooks")
@@ -209,6 +223,52 @@ impl Profile {
         let executable = executable.canonicalize()?;
         let directory = tempfile::Builder::new().prefix("sitta-gemini-").tempdir()?;
         let root = directory.path().canonicalize()?;
+        Self::prepare(executable, allow_credits, directory, root)
+    }
+    pub fn persistent(
+        executable: &Path,
+        allow_credits: bool,
+        root: PathBuf,
+        resume: bool,
+    ) -> Result<Self> {
+        if resume {
+            ensure!(root.is_dir(), "The saved Antigravity profile is missing");
+        } else {
+            ensure!(
+                !root.try_exists()?,
+                "The Antigravity profile already exists"
+            );
+            super::session::private_directory(&root)?;
+        }
+        ensure!(
+            root.canonicalize()? == root,
+            "The Antigravity profile path changed"
+        );
+        let directory = tempfile::Builder::new().prefix("sitta-agy-").tempdir()?;
+        Self::prepare(executable.canonicalize()?, allow_credits, directory, root)
+    }
+    fn prepare(
+        executable: PathBuf,
+        allow_credits: bool,
+        directory: TempDir,
+        root: PathBuf,
+    ) -> Result<Self> {
+        // Rebuild only Sitta-owned configuration. The CLI's data stays in place.
+        let config = root.join("config");
+        if config.symlink_metadata().is_ok() {
+            ensure!(
+                config.canonicalize()? == config,
+                "The Antigravity configuration path changed"
+            );
+            fs::remove_dir_all(&config)?;
+        }
+        for name in ["AGENTS.md", "GEMINI.md"] {
+            match fs::remove_file(root.join(name)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
         let cwd = root.join("workspace");
         for path in [
             &cwd,
@@ -217,6 +277,17 @@ impl Profile {
             &root.join("antigravity-cli"),
         ] {
             fs::create_dir_all(path)?;
+        }
+        ensure!(
+            root.join("antigravity-cli").canonicalize()? == root.join("antigravity-cli"),
+            "The Antigravity data path changed"
+        );
+        let settings = root.join("antigravity-cli/settings.json");
+        if let Ok(metadata) = fs::symlink_metadata(&settings) {
+            ensure!(
+                metadata.is_file() && !metadata.file_type().is_symlink(),
+                "The Antigravity settings path changed"
+            );
         }
         fs::write(
             root.join("antigravity-cli/settings.json"),
@@ -240,7 +311,7 @@ impl Profile {
             "Return an empty actions array with a summary when the requested work is done.\n"))?;
         let sandbox = sandbox(&executable, &root)?;
         Ok(Self {
-            _directory: directory,
+            runtime: directory,
             root,
             cwd,
             executable,

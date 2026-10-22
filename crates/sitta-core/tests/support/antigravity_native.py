@@ -41,7 +41,7 @@ schema = json.loads(arg('--json-schema'))
 interrupted = False
 signal.signal(signal.SIGINT, lambda *_: globals().__setitem__('interrupted', True))
 session = arg('--conversation') if '--conversation' in sys.argv else str(uuid.uuid4())
-conversation_file = root / 'antigravity-cli/conversations' / (session + '.db')
+conversation_file = root / 'peer-storage' / (session + '.json')
 conversation_file.parent.mkdir(exist_ok=True)
 previous = json.loads(conversation_file.read_text()) if '--conversation' in sys.argv else {}
 assert not previous or previous['cwd'] == str(Path.cwd())
@@ -49,13 +49,6 @@ turn = 0
 total_turns = previous.get('turns', 0)
 step_index = previous.get('step_index', 0)
 history = previous.get('history', [])
-transcript = root / 'antigravity-cli/brain' / session / '.system_generated/logs/transcript_full.jsonl'
-transcript.parent.mkdir(parents=True, exist_ok=True)
-
-def record(index, source, kind, thinking=None):
-    with transcript.open('a') as f:
-        f.write(json.dumps({'step_index': index, 'source': source, 'type': kind, 'status': 'DONE', 'thinking': thinking}) + '\n')
-
 workspace = None
 async_commands = []
 
@@ -66,7 +59,8 @@ def common(identity=None):
 
 def hook(value, identity=None, post=False, drain_after_interrupt=False):
     with socket.socket(socket.AF_UNIX) as peer:
-        peer.connect(str(root / 'config/g'))
+        import re
+        peer.connect(re.search(r"nc -U '([^']+)'", (root / 'config/gate.sh').read_text())[1])
         request = common(identity) | value
         if post: request = {"postToolUse": request}
         if mode() == 'native-hook-session': request['conversationId'] = 'another-session'
@@ -124,7 +118,6 @@ def tool(name, args):
     if output: frame['tool_info']['output'] = output
     if mode() == 'native-result-args': frame['tool_info']['parameters'] = {'TargetFile': str(workspace / 'different.txt')}
     emit({'event': 'step_update', 'step_update': frame})
-    record(index, 'MODEL', 'GENERIC')
     return error or output
 
 def subagent(m):
@@ -184,11 +177,9 @@ for line in sys.stdin:
     deferred_child = None
     turn += 1
     total_turns += 1
-    record(step_index, 'USER_EXPLICIT', 'USER_INPUT')
     step_index += 1
     if previous and turn == 1:
         emit({'event': 'step_update', 'step_update': {'conversation_id': session, 'step_index': step_index, 'state': 'DONE', 'step_type': 'system_message'}})
-        record(step_index, 'SYSTEM', 'SYSTEM_MESSAGE')
         step_index += 1
     history.append({'pid': os.getpid(), 'root': str(root), 'turn': total_turns, 'cwd': str(Path.cwd())})
     message = json.loads(line)['message']['content']
@@ -242,7 +233,6 @@ for line in sys.stdin:
         # File-only handoff holds explicitly report idle after interruption.
         # Command/workflow fixtures retain their missing-stop failure behavior.
         hook({'executionNum': 1 if m == 'native-stop-execution' else 0, 'fullyIdle': m != 'native-busy' and deferred_child is None, 'terminationReason': 'TERMINAL_STEP_TYPE' if deferred_child else 'NO_TOOL_CALL', 'error': ''}, drain_after_interrupt=m in ('hold', 'limited'))
-    record(step_index, 'MODEL', 'PLANNER_RESPONSE', 'current thinking ' + str(total_turns))
     step_index += 1
     conversation_file.write_text(json.dumps({'turns': total_turns, 'step_index': step_index, 'cwd': str(Path.cwd()), 'history': history}))
     result = {'conversation_id': session, 'status': 'INTERRUPTED' if interrupted else 'SUCCESS', 'num_turns': total_turns, 'json_schema': schema, 'structured_output': {'actions': [], 'summary': summary}}

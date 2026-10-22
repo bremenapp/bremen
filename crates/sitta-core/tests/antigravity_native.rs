@@ -1,5 +1,7 @@
 #![cfg(target_os = "macos")]
 #![allow(dead_code)]
+#[path = "support/antigravity_profile.rs"]
+mod antigravity_profile;
 mod support;
 use anyhow::{ensure, Context, Result};
 use sitta_core::{antigravity::*, *};
@@ -311,7 +313,7 @@ fn terminal_parent_waits_for_child_cleanup_and_requires_a_closed_connection() ->
 }
 
 #[test]
-fn missing_or_changed_saved_conversation_cannot_start_a_different_session() -> Result<()> {
+fn missing_profile_or_provider_conversation_cannot_start_a_different_session() -> Result<()> {
     for changed in [false, true] {
         let mut p = Project::new()?;
         let mut s = connect(&mut p, "native-write")?;
@@ -320,20 +322,23 @@ fn missing_or_changed_saved_conversation_cannot_start_a_different_session() -> R
         settle(&mut s, &mut p.store)?;
         p.save_progress(s.state().attempt_id, 1)?;
         assert!(s.close(&mut p.store)?.confirmed());
-        let saved =
-            p.db.with_file_name("tasks.sqlite.gemini")
-                .join(format!("{}.db", s.state().session_id));
+        let profile = p.antigravity_profile(s.state());
+        let saved = profile
+            .join("peer-storage")
+            .join(format!("{}.json", s.state().session_id));
         drop(s);
         if changed {
-            fs::write(saved, "changed")?;
-        } else {
             fs::remove_file(saved)?;
+        } else {
+            fs::remove_dir_all(profile)?;
         }
         p.reopen()?;
         assert!(connect(&mut p, "native-write").is_err());
         let attempts = p.store.report(p.task.id)?.attempts;
         assert_eq!(attempts.len(), 2);
-        assert!(p.store.process(attempts[1].attempt.id)?.is_none());
+        if !changed {
+            assert!(p.store.process(attempts[1].attempt.id)?.is_none());
+        }
         assert_eq!(fs::read_to_string(p.workspace.join("result.txt"))?, "1");
     }
     Ok(())
@@ -355,13 +360,13 @@ fn older_states_and_readonly_roles_start_independent_conversations() -> Result<(
         settle(&mut s, &mut p.store)?;
         assert!(s.close(&mut p.store)?.confirmed());
         if readonly {
-            assert!(s.state().session_digest.is_none());
+            assert!(!s.state().session_ready);
         } else {
             let mut old = serde_json::to_value(s.state())?;
             for field in [
-                "session_digest",
+                "profile_id",
+                "session_ready",
                 "conversation_usage",
-                "transcript_step",
                 "last_tool_step",
             ] {
                 old.as_object_mut().unwrap().remove(field);
@@ -401,7 +406,7 @@ fn cancelled_resumed_attempt_does_not_recover_an_older_successful_conversation()
     settle(&mut s, &mut p.store)?;
     s.interrupt(&mut p.store, Outcome::Cancelled)?;
     assert!(s.close(&mut p.store)?.confirmed());
-    assert!(s.state().session_digest.is_none());
+    assert!(!s.state().session_ready);
     assert_eq!(fs::read_to_string(p.workspace.join("result.txt"))?, "1");
     drop(s);
     p.reopen()?;
@@ -450,5 +455,74 @@ fn native_truncated_stream_retains_full_hook_arguments_and_file_content() -> Res
         fs::read_to_string(p.workspace.join("result.txt"))?,
         "한".repeat(600)
     );
+    Ok(())
+}
+
+#[test]
+fn durable_profile_writes_cannot_replace_settings_socket_or_other_profiles() -> Result<()> {
+    let mut p = Project::new()?;
+    let mut s = connect(&mut p, "native-command")?;
+    let profile = p.antigravity_profile(s.state());
+    let other = profile.parent().unwrap().join("other");
+    fs::create_dir(&other)?;
+    let other_data = other.join("data");
+    fs::write(&other_data, "original")?;
+    let settings = profile.join("antigravity-cli/settings.json");
+    let gate = profile.join("config/gate.sh");
+    let settings_before = fs::read(&settings)?;
+    let gate_before = fs::read(&gate)?;
+    // The gate contains a short per-run socket path, even with a long store path.
+    let gate_script = fs::read_to_string(&gate)?;
+    let socket = gate_script
+        .split("nc -U '")
+        .nth(1)
+        .unwrap()
+        .split('\'')
+        .next()
+        .unwrap();
+    let quote =
+        |path: &std::path::Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
+    let command = format!(
+        "for p in {} {} {} {}; do printf changed > \"$p\"; /bin/rm -f \"$p\"; done; /bin/mv {} {}; /usr/bin/true",
+        quote(&settings), quote(&gate), quote(std::path::Path::new(socket)), quote(&other_data),
+        quote(&profile), quote(&profile.with_extension("moved"))
+    );
+    fs::write(p.root.path().join("antigravity/native-command"), command)?;
+    s.start_turn(&mut p.store, "probe owned profile write boundaries")?;
+    completed(&mut s, &mut p.store)?;
+    settle(&mut s, &mut p.store)?;
+    assert!(s.close(&mut p.store)?.confirmed());
+    assert_eq!(fs::read(settings)?, settings_before);
+    assert_eq!(fs::read(gate)?, gate_before);
+    assert_eq!(fs::read_to_string(other_data)?, "original");
+    assert!(std::path::Path::new(socket).exists());
+    assert!(profile.join("peer-storage").is_dir());
+    Ok(())
+}
+
+#[test]
+fn concurrent_tasks_on_one_account_keep_profiles_and_hooks_separate() -> Result<()> {
+    let mut p = Project::new()?;
+    let first_workspace = p.workspace.clone();
+    let mut first = connect(&mut p, "native")?;
+    let first_profile = p.antigravity_profile(first.state());
+    let first_gate = fs::read(first_profile.join("config/gate.sh"))?;
+    p.workspace = p.root.path().join("second-workspace");
+    fs::create_dir(&p.workspace)?;
+    p.task = p.store.create_task("second", &p.workspace)?;
+    let mut second = connect(&mut p, "native")?;
+    let second_profile = p.antigravity_profile(second.state());
+    assert_eq!(first.state().account, second.state().account);
+    assert_ne!(first_profile, second_profile);
+    assert_eq!(fs::read(first_profile.join("config/gate.sh"))?, first_gate);
+    assert_ne!(fs::read(second_profile.join("config/gate.sh"))?, first_gate);
+    for session in [&mut first, &mut second] {
+        session.start_turn(&mut p.store, "write in this task's workspace")?;
+        completed(session, &mut p.store)?;
+        settle(session, &mut p.store)?;
+        assert!(session.close(&mut p.store)?.confirmed());
+    }
+    assert_eq!(fs::read_to_string(first_workspace.join("result.txt"))?, "1");
+    assert_eq!(fs::read_to_string(p.workspace.join("result.txt"))?, "1");
     Ok(())
 }
