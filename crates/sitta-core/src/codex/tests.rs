@@ -2201,15 +2201,18 @@ fn approval_refresh_tail_is_observed_before_retrying_the_same_receipt() {
             observation.observed_ms = now().unwrap() - 60_001;
         }
         p.mode(&format!("approval-refresh-tail-{mode}"));
-        let error = s
-            .answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
-            .unwrap_err();
+        let Err(error) = s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+        else {
+            panic!("{mode}: approval was answered past the refresh tail");
+        };
         assert!(
             !p.root.path().join("native-approval-answer").exists(),
             "{mode}"
         );
         assert!(!p.task.workspace.join("approved.txt").exists(), "{mode}");
-        if mode != "eof" {
+        if mode == "eof" {
+            assert_eq!(error.to_string(), "provider event stream closed");
+        } else {
             assert!(error.is::<ApprovalPendingInput>(), "{mode}: {error:#}");
             assert!(!s.state.protocol_failed);
         }
