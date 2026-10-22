@@ -20,6 +20,7 @@ use std::{
 };
 
 mod accounts;
+mod cli_updates;
 mod notifications;
 use notifications::NotificationPreferences;
 
@@ -36,6 +37,17 @@ pub(super) enum Request {
         query: String,
         before: Option<i64>,
     },
+    CheckCliVersions {},
+    PrepareCliUpdate {
+        provider: Provider,
+        account: Option<String>,
+        profile: Option<PathBuf>,
+        executable: Option<PathBuf>,
+    },
+    ConfirmCliUpdate {
+        confirmation: String,
+    },
+    CancelCliUpdate {},
     SetNotifications {
         notifications: NotificationPreferences,
     },
@@ -320,6 +332,8 @@ pub(super) struct AppHost {
     closing: bool,
     creation: Option<crate::task_creation::Creation>,
     connection: crate::connections::Connection,
+    cli_checks: crate::cli_updates::Checks,
+    cli_update: crate::cli_updates::Update,
     usage_refresh: crate::usage_refresh::UsageRefresh,
     maintenance: Option<crate::storage::Maintenance>,
     _changes: sitta_core::changes::ChangeSubscription,
@@ -337,6 +351,8 @@ impl Drop for AppHost {
         }
         let _ = self.runtime.shutdown();
         let _ = self.connection.stop();
+        let _ = self.cli_update.stop();
+        self.cli_checks.stop();
         self.maintenance.take();
         // A forked child may still hold this file description before exec.
         // Release the claim explicitly after our workers have joined.
@@ -477,6 +493,8 @@ impl AppHost {
         )?);
         let mut host = Self {
             connection: Default::default(),
+            cli_checks: Default::default(),
+            cli_update: Default::default(),
             usage_refresh: Default::default(),
             _changes: changes,
             maintenance,
@@ -511,6 +529,7 @@ impl AppHost {
             host.settings.role_defaults_initialized = true;
             host.save_settings(&host.settings)?;
         }
+        host.check_cli_versions();
         Ok(host)
     }
 
@@ -564,6 +583,15 @@ impl AppHost {
             .iter()
             .filter(|(path, _)| !self.internal_workspace(path))
             .collect();
+        let mut cli_updates_blocked = serde_json::Map::new();
+        for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
+            if let Some(reason) = self.cli_update_blocked(provider) {
+                cli_updates_blocked.insert(
+                    serde_json::to_value(provider)?.as_str().unwrap().into(),
+                    json!(reason),
+                );
+            }
+        }
         let usage = self.store.usage_windows()?;
         let mut policy = serde_json::to_value(&self.settings.runtime.policy)?;
         policy["windows"] = serde_json::to_value(self.settings.runtime.policy.windows())?;
@@ -582,6 +610,7 @@ impl AppHost {
                 "inheritance": provider.inheritance(),
             }))),
             "connection": self.connection.snapshot(), "storage": self.maintenance.as_ref().map(|m|m.status()),
+            "cli_updates_blocked": cli_updates_blocked, "cli_health": self.cli_health(), "cli_update": self.cli_update.snapshot(),
             "usage_refreshing": self.usage_refresh.running().into_iter().map(|(provider, account)| json!({"provider": provider, "account": account})).collect::<Vec<_>>() }),
         )
     }
@@ -878,11 +907,7 @@ impl AppHost {
         discovery: &sitta_core::providers::Discovery,
         model_catalog: &mut sitta_core::providers::ModelCatalogDiagnostics,
     ) -> Result<()> {
-        self.runtime.end_limit_waits()?;
-        ensure!(
-            !self.runtime.has_active_work(),
-            "Finish running tasks before connecting the CLI"
-        );
+        self.runtime.ensure_provider_idle(client.provider)?;
         let catalog = discovery.capabilities();
         let client = self.bind_client(client, discovery)?;
         let provider = client.provider.identity().0;
@@ -946,11 +971,10 @@ impl AppHost {
         {
             saved.model_catalog = Some(model_catalog.clone());
         }
-        let replacement =
-            TaskRuntime::new(&self.directory.join("tasks.sqlite"), next.runtime.clone())?;
-        self.save_settings(&next)?;
-        self.view = None;
-        self.runtime = replacement;
+        self.runtime.edit_accounts(&next.runtime, None, || {
+            Self::write_settings(&self.directory, &next)
+        })?;
+        self.sync_account_labels(&next)?;
         self.settings = next;
         self.fill_recommended_roles()?;
         Ok(())
@@ -1172,11 +1196,14 @@ impl AppHost {
         let Some(result) = self.connection.take_finished() else {
             return;
         };
+        let required_error = result.as_ref().err().map(ToString::to_string);
+        let mut connected_account = None;
         let mut version = None;
         let mut compatibility = None;
         let mut model_catalog = None;
         let result = result.and_then(|connected| {
             ensure!(!self.connection.cancelled(), "Account connection cancelled");
+            connected_account = Some(connected.discovery.account().to_owned());
             version = Some(connected.discovery.cli_version().to_owned());
             compatibility = Some(connected.discovery.compatibility());
             model_catalog = Some(connected.discovery.model_catalog().clone());
@@ -1200,8 +1227,19 @@ impl AppHost {
                 .map(drop)
             }
         });
+        if result.is_ok() {
+            if let Some(account) = connected_account {
+                self.connection.connected_account(&account);
+                self.cli_update.connected_account(&account);
+            }
+        }
         self.connection
             .finish(&result, version, compatibility, model_catalog);
+        self.record_cli_connection(required_error);
+        self.cli_update.reconnected(&result);
+        if !self.cli_update.busy() {
+            let _ = self.runtime.set_cli_updating(None);
+        }
     }
 
     fn set_account_credits(
@@ -1625,7 +1663,7 @@ impl AppHost {
             return Ok(json!({
                 "running_tasks": self.runtime.active_task_count(),
                 "creating_task": self.creation.as_ref().is_some_and(|c| c.response.is_none()),
-                "connecting": self.connection.busy(),
+                "connecting": self.connection.busy() || self.cli_update.busy(),
             }));
         }
         if matches!(request, Request::Shutdown {}) {
@@ -1642,9 +1680,12 @@ impl AppHost {
             // trash transition until cancellation has been durably saved.
             let runtime_stopped = self.runtime.shutdown();
             let connection_stopped = self.connection.stop();
+            let update_stopped = self.cli_update.stop();
+            self.cli_checks.stop();
             let task_id = creation_task?;
             runtime_stopped?;
             connection_stopped?;
+            update_stopped?;
             if let Some(task_id) = task_id {
                 self.store.trash_task(task_id)?;
             }
@@ -1661,6 +1702,20 @@ impl AppHost {
             self.connection.cancel();
         }
         self.finish_connection();
+        self.cli_checks.finish();
+        self.finish_cli_update();
+        if self.cli_update.busy()
+            && matches!(
+                request,
+                Request::Connect { .. }
+                    | Request::BeginConnection { .. }
+                    | Request::BeginAccountLogin { .. }
+                    | Request::VerifyCliConnection { .. }
+                    | Request::RemoveAccount { .. }
+            )
+        {
+            bail!("Wait for the CLI update and reconnection to finish.");
+        }
         // A failed account cleanup must not prevent observing or stopping an
         // existing worker. These requests cannot start a new task execution;
         // responses only control work that was already admitted.
@@ -1699,6 +1754,28 @@ impl AppHost {
                 let found = self.runtime.search(&query, before, 50)?;
                 let (tasks, chats, next_before) = self.page(found.tasks);
                 Ok(json!({ "tasks": tasks, "chats": chats, "next_before": next_before }))
+            }
+            Request::CheckCliVersions {} => {
+                self.check_cli_versions();
+                self.home(None)
+            }
+            Request::PrepareCliUpdate {
+                provider,
+                account,
+                profile,
+                executable,
+            } => self.prepare_cli_update(provider, account, profile, executable),
+            Request::ConfirmCliUpdate { confirmation } => self.confirm_cli_update(&confirmation),
+            Request::CancelCliUpdate {} => {
+                self.cli_update.cancel();
+                if self
+                    .cli_update
+                    .snapshot()
+                    .is_some_and(|s| s.stage == crate::cli_updates::UpdateStage::Reconnecting)
+                {
+                    self.connection.cancel();
+                }
+                self.home(None)
             }
             Request::SetNotifications { notifications } => {
                 if notifications != self.settings.notifications {
@@ -1745,7 +1822,11 @@ impl AppHost {
                 workspace,
                 max_percent,
                 limits,
-            } => self.connect(client, workspace.as_deref(), max_percent, &limits),
+            } => {
+                let recovery = crate::cli_updates::Recovery::client(&client);
+                self.connect(client, workspace.as_deref(), max_percent, &limits)
+                    .map_err(|error| crate::cli_updates::Failure { error, recovery }.into())
+            }
             Request::BeginConnection {
                 provider,
                 account,
@@ -1801,12 +1882,25 @@ impl AppHost {
                     })
                     .cloned()
                     .context("Connect a provider first")?;
-                let model_catalog = self.switch_cli(client)?;
+                let recovery = crate::cli_updates::Recovery::client(&client);
+                let model_catalog = self
+                    .switch_cli(client)
+                    .map_err(|error| crate::cli_updates::Failure { error, recovery })?;
                 let mut home = self.home(None)?;
                 home["model_catalog"] = serde_json::to_value(model_catalog)?;
                 Ok(home)
             }
             Request::RefreshUsage { provider, account } => {
+                ensure!(
+                    !self.cli_update.busy()
+                        || self.cli_update.snapshot().is_none_or(|s| s
+                            .recovery
+                            .provider
+                            .identity()
+                            .0
+                            != provider),
+                    "Wait for the CLI update and reconnection to finish."
+                );
                 let client = self
                     .settings
                     .runtime
@@ -1838,7 +1932,18 @@ impl AppHost {
                 provider,
                 account,
                 allowed,
-            } => self.set_account_credits(provider, &account, allowed),
+            } => {
+                ensure!(
+                    !allowed
+                        || !self.cli_update.busy()
+                        || self
+                            .cli_update
+                            .snapshot()
+                            .is_none_or(|s| s.recovery.provider != provider),
+                    "Wait for the CLI update and reconnection to finish."
+                );
+                self.set_account_credits(provider, &account, allowed)
+            }
             Request::SetLimits {
                 provider,
                 account,

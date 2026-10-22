@@ -4,6 +4,9 @@ use sitta_core::interactive::{Action, Snapshot};
 use std::time::{Duration, Instant};
 use support::{Project, Provider as FixtureProvider};
 
+#[path = "cli_update_tests.rs"]
+mod cli_updates;
+
 #[path = "account_tests.rs"]
 mod accounts;
 #[path = "notification_tests.rs"]
@@ -1047,6 +1050,7 @@ fn native_contract_matches_swift() -> Result<()> {
             name: None,
         })?,
     );
+    replies.insert("cli_updates".into(), cli_updates::contract_replies()?);
     replies.insert("home".into(), host.home(None)?);
     replies.insert(
         "notification_settings".into(),
@@ -1108,7 +1112,7 @@ fn native_contract_matches_swift() -> Result<()> {
         "home_model_excluded".into(),
         connection_result(&mut connection_host)?,
     );
-    connection_fixture.mode(FixtureProvider::Codex, "missing-fallback-protocol")?;
+    connection_fixture.mode(FixtureProvider::Codex, "missing-resume-model")?;
     connection_host.dispatch(Request::BeginConnection {
         account: None,
         provider: Provider::Codex,
@@ -1309,7 +1313,20 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 81);
+    assert_eq!(requests.len(), 85);
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::CheckCliVersions {})));
+    assert!(requests.iter().any(|r| matches!(r,
+        Request::PrepareCliUpdate { provider: Provider::Codex, account: Some(account), profile: None, executable: None }
+        if account == "fixture"
+    )));
+    assert!(requests.iter().any(|r| matches!(r,
+        Request::ConfirmCliUpdate { confirmation } if confirmation == "reviewed-command"
+    )));
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::CancelCliUpdate {})));
     assert!(requests.iter().any(|r| matches!(r,
         Request::SetNotifications { notifications } if serde_json::to_value(notifications).unwrap()
             == json!({"response_needed":"off","completed":"sound","failed":"silent"})

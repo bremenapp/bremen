@@ -882,6 +882,64 @@ struct CLIModelCatalog: Codable, Equatable, Sendable {
   let missing_model_reason: String
   let excluded: [Exclusion]
 }
+// Installation recovery is separate from the last successful account evidence.
+// command is one of the three official self-update commands; executable is the
+// launcher to confirm, including symlinks. A missing executable only offers the
+// official installation link and a copyable manual command; Bremen never runs it.
+struct CLIRecovery: Decodable, Sendable {
+  let provider: String
+  let account: String?
+  let profile: String?
+  let executable: String?
+  let command: String
+  let installation_url: String
+  let manual_install_command: String
+}
+
+// A launch/day metadata snapshot. It does not grant execution permission or
+// claim a newer release exists online: update_available means older than a
+// version in tested_versions. required_error only comes from a required check.
+// HomeReply.cli_updates_blocked is refreshed from runtime ownership without a CLI.
+struct CLIHealth: Decodable, Sendable {
+  enum Status: String, Decodable, Sendable {
+    case tested, missing
+    case updateAvailable = "update_available"
+    case requiredCheckFailed = "required_check_failed"
+    case unverifiedVersion = "unverified_version"
+    case versionUnavailable = "version_unavailable"
+  }
+  let recovery: CLIRecovery
+  let cli_version: String?
+  let tested_versions: [String]
+  let status: Status
+  let required_error: String?
+  let checked_at: UInt64
+}
+
+// Echo only confirmation after showing command and executable. The core checks
+// ownership and the launcher's identity again; this token authorizes no other
+// arguments, shell commands, installer, or package-manager fallback.
+struct CLIUpdatePlan: Decodable, Sendable {
+  let confirmation: String
+  let recovery: CLIRecovery
+  let blocked_reason: String?
+}
+
+// Output is a bounded in-memory tail of stdout/stderr, never a diagnostics log.
+// Exit code/signal describe the updater, not the subsequent connection check.
+// Reconnection evidence is returned in HomeReply.connection at the same row.
+struct CLIUpdateProgress: Decodable, Sendable {
+  enum Stage: String, Decodable, Sendable { case updating, reconnecting, connected, failed, cancelled }
+  let recovery: CLIRecovery
+  let stage: Stage
+  let output: String
+  let output_truncated: Bool
+  let exit_code: Int?
+  let termination_signal: Int?
+  let error: String?
+  var running: Bool { stage == .updating || stage == .reconnecting }
+}
+
 struct CLIConnectionProgress: Decodable, Sendable {
   enum Stage: String, Decodable, Sendable {
     case findingExecutable = "finding_executable"
@@ -901,6 +959,7 @@ struct CLIConnectionProgress: Decodable, Sendable {
   let cli_version: String?
   var compatibility: CLICompatibility? = nil
   var model_catalog: CLIModelCatalog? = nil
+  var cli_recovery: CLIRecovery? = nil
   let error: String?
   let inheritance: [CLIInheritance]
 }
@@ -987,6 +1046,9 @@ struct TaskSearchReply: Decodable, Sendable {
 }
 
 struct HomeReply: Decodable, Sendable {
+  var cli_health: [CLIHealth]? = nil
+  var cli_updates_blocked: [String: String]? = nil
+  var cli_update: CLIUpdateProgress? = nil
   var recommendations: RoleRecommendations? = nil
   let connections: [ProviderConnectionInfo]?
   let connection: CLIConnectionProgress?

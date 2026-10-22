@@ -88,8 +88,11 @@ private struct ProviderCard: View {
   private var progress: CLIConnectionProgress? {
     model.home?.connection.flatMap { $0.provider == provider ? $0 : nil }
   }
+  private var update: CLIUpdateProgress? {
+    model.home?.cli_update.flatMap { $0.recovery.provider == provider ? $0 : nil }
+  }
   // One connection runs at a time, across providers.
-  private var busyElsewhere: Bool { model.home?.connection?.running ?? false }
+  private var busyElsewhere: Bool { (model.home?.connection?.running ?? false) || (model.home?.cli_update?.running ?? false) }
   // Google accounts can't be added yet; Antigravity keeps the CLI's own login.
   private var multiple: Bool { provider != "gemini" }
   private var usageProvider: String { ProviderID.usage(provider) }
@@ -124,6 +127,9 @@ private struct ProviderCard: View {
         Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
           .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 29).padding(.bottom, 10)
       }
+      if accounts.isEmpty, let recovery = progress?.cli_recovery ?? update?.recovery ?? model.cliRecoveries[provider] {
+        CLIUpdateRow(model: model, recovery: recovery).padding(.horizontal, 10).padding(.bottom, 10)
+      }
       ForEach(Array(accounts.enumerated()), id: \.element.key) { index, client in
         if index > 0 { Rectangle().fill(Palette.rule).frame(height: 1).padding(.horizontal, 10) }
         AccountRow(model: model, client: client, progress: progress, busyElsewhere: busyElsewhere)
@@ -145,7 +151,9 @@ private struct ProviderCard: View {
     }
     // A first connection can wait on the browser indefinitely; it must be stoppable here.
     if let progress, progress.running {
-      SoftButton(title: "Cancel") { model.cancelConnection() }.disabled(model.busy)
+      if update?.running != true {
+        SoftButton(title: "Cancel") { model.cancelConnection() }.disabled(model.busy)
+      }
     } else {
       // When the CLI isn't where Sitta looks, the user points at it.
       if progress?.failed_stage == .findingExecutable {
@@ -228,6 +236,19 @@ private struct AccountRow: View {
     }
   }
   private var name: String { client.label ?? "Default" }
+  private var health: CLIHealth? {
+    model.home?.cli_health?.first { $0.recovery.provider == client.provider && $0.recovery.account == client.account
+      && $0.recovery.profile == client.profile && $0.recovery.executable == client.executable }
+  }
+  private var recovery: CLIRecovery? {
+    if let recovery = mine?.cli_recovery { return recovery }
+    if let recovery = model.cliRecoveries[client.provider], recovery.account == client.account { return recovery }
+    if let health, health.status != .tested { return health.recovery }
+    if let progress = model.home?.cli_update, progress.recovery.provider == client.provider,
+      progress.recovery.account == client.account, progress.recovery.profile == client.profile,
+      progress.recovery.executable == client.executable { return progress.recovery }
+    return nil
+  }
 
   // What the connection could not confirm: an untested version, optional
   // checks that failed, or both. Nil when every check passed on a tested version.
@@ -283,9 +304,12 @@ private struct AccountRow: View {
         Spacer(minLength: 8)
         trailing
       }
-      if let mine, mine.stage == .failed, let error = mine.error {
+      if let mine, mine.stage == .failed, let error = mine.error, error != health?.required_error {
         Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
           .fixedSize(horizontal: false, vertical: true)
+      }
+      if let recovery {
+        CLIUpdateRow(model: model, recovery: recovery, health: health)
       }
       if details { InheritanceList(model: model, provider: client.provider) }
       // Caps belong to a signed-in account; a registration gets them once connected.
@@ -325,7 +349,9 @@ private struct AccountRow: View {
 
   @ViewBuilder private var trailing: some View {
     if running {
-      SoftButton(title: "Cancel") { model.cancelConnection() }.disabled(model.busy)
+      if model.home?.cli_update?.running != true {
+        SoftButton(title: "Cancel") { model.cancelConnection() }.disabled(model.busy)
+      }
     } else if client.account == nil {
       SoftButton(title: "Sign in again") {
         model.beginAccountLogin(client.provider, label: name, profile: client.profile)
@@ -345,6 +371,11 @@ private struct AccountRow: View {
         Button("Check again") { model.beginConnection(client.provider, account: client.account) }
           .disabled(busyElsewhere)
       }
+      Button("Update and reconnect") {
+        model.prepareCLIUpdate(client) { plan in
+          modal.present { CLIUpdateConfirmation(model: model, plan: plan, close: modal.dismiss) }
+        }
+      }.disabled(model.home?.cli_updates_blocked?[client.provider] != nil)
       Button("Rename…", action: rename)
       Button("Show in Finder") {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: client.profile ?? client.executable)])

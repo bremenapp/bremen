@@ -8,12 +8,13 @@ struct NativeFailure: LocalizedError, Sendable {
   var modelCatalog: CLIModelCatalog? = nil
   // "pending" while macOS asks the user about a folder, "denied" once refused.
   var folderAccess: String? = nil
+  var cliRecovery: CLIRecovery? = nil
   var errorDescription: String? { message }
 }
 
 struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
   let value: Reply
-  private enum Key: String, CodingKey { case ok, data, error, stale_question, model_catalog, folder_access }
+  private enum Key: String, CodingKey { case ok, data, error, stale_question, model_catalog, folder_access, cli_recovery }
   init(from decoder: Decoder) throws {
     let fields = try decoder.container(keyedBy: Key.self)
     if try fields.decode(Bool.self, forKey: .ok) {
@@ -28,7 +29,8 @@ struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
         message: message,
         staleQuestion: try fields.decodeIfPresent(Bool.self, forKey: .stale_question) ?? false,
         modelCatalog: try fields.decodeIfPresent(CLIModelCatalog.self, forKey: .model_catalog),
-        folderAccess: try fields.decodeIfPresent(String.self, forKey: .folder_access))
+        folderAccess: try fields.decodeIfPresent(String.self, forKey: .folder_access),
+        cliRecovery: try fields.decodeIfPresent(CLIRecovery.self, forKey: .cli_recovery))
     }
   }
   static func decode(_ data: Data) throws -> Reply {
@@ -141,6 +143,27 @@ enum NativeRequests {
     let client: ClientConfiguration
     let workspace: String?
     let max_percent: Double
+  }
+  struct CheckCLIVersions: NativeRequest {
+    static let operation = "check_cli_versions"
+    typealias Reply = HomeReply
+  }
+  struct PrepareCLIUpdate: NativeRequest {
+    static let operation = "prepare_cli_update"
+    typealias Reply = CLIUpdatePlan
+    let provider: String
+    var account: String? = nil
+    var profile: String? = nil
+    var executable: String? = nil
+  }
+  struct ConfirmCLIUpdate: NativeRequest {
+    static let operation = "confirm_cli_update"
+    typealias Reply = HomeReply
+    let confirmation: String
+  }
+  struct CancelCLIUpdate: NativeRequest {
+    static let operation = "cancel_cli_update"
+    typealias Reply = HomeReply
   }
   struct BeginConnection: NativeRequest {
     static let operation = "begin_connection"

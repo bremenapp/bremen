@@ -78,10 +78,13 @@ fn handshake_is_bounded_and_reaps_the_host_on_success_and_failure() {
         fs::write(&host, include_str!("../../../tests/support/codex_host.py")).unwrap();
         fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(root.path().join("host-mode"), mode).unwrap();
+        // Use the runtime deadline: a fresh executable can take more than
+        // five seconds to start on macOS, before the peer writes any bytes.
+        let timeout = RPC_WAIT;
         let started = Instant::now();
-        let result = handshake(&host, root.path(), Duration::from_secs(5));
+        let result = handshake(&host, root.path(), timeout);
         assert_eq!(result.is_ok(), mode == "normal", "{mode}: {result:?}");
-        assert!(started.elapsed() < Duration::from_secs(8));
+        assert!(started.elapsed() < timeout + Duration::from_secs(3));
         let pid: i32 = fs::read_to_string(root.path().join("host-pid"))
             .unwrap_or_else(|e| panic!("{mode}: {e}; handshake: {result:?}"))
             .parse()

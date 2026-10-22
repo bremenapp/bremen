@@ -6,7 +6,10 @@ profile = Path(os.environ['CODEX_HOME']) if os.environ.get('CODEX_HOME') else No
 fixture_mode_path = profile/'fixture-mode' if profile and (profile/'fixture-mode').exists() else root/'mode'
 fixture_mode = fixture_mode_path.read_text() if fixture_mode_path.exists() else ''
 fixture_version = fixture_mode.removeprefix('version-') if fixture_mode.startswith('version-') else '0.159.2'
+if sys.argv[1:] == ['update']:
+ os.execv('/usr/bin/python3', ['/usr/bin/python3', str(root/'cli_update.py')])
 if '--version' in sys.argv:
+ with (root/'version-reads').open('a') as log: log.write('version\n')
  print('codex-cli '+fixture_version);sys.exit(0)
 if '--help' in sys.argv:
  print('login --config');sys.exit(0)
@@ -14,14 +17,17 @@ if 'generate-json-schema' in sys.argv:
  out = Path(sys.argv[sys.argv.index('--out')+1])
  def schema(methods, definitions={}):
   return {'oneOf':[{'properties':{'method':{'enum':[method]},'params':{'$ref':'#/definitions/'+{'thread/start':'ThreadStartParams','thread/resume':'ThreadResumeParams','turn/start':'TurnStartParams'}.get(method,'MetadataParams')}}} for method in methods], 'definitions':{name:{'properties':{field:({'type':'boolean'} if field in ['allowProviderModelFallback','ephemeral'] else {'type':'array','items':{'type':'string'}} if field=='runtimeWorkspaceRoots' else {'type':'string'}) for field in fields}} for name,fields in definitions.items()}}
- fields=['approvalPolicy','approvalsReviewer','permissions','allowProviderModelFallback','runtimeWorkspaceRoots']
- requests=schema(['account/read','account/rateLimits/read','model/list','config/read','server/diagnostics','thread/start','thread/resume','turn/start','turn/interrupt','thread/read','thread/backgroundTerminals/list','thread/backgroundTerminals/clean'], {'ThreadStartParams':fields+['threadSource','ephemeral'], 'ThreadResumeParams':[f for f in fields if f!='allowProviderModelFallback'], 'TurnStartParams':['permissions','approvalsReviewer','serviceTierForTurn']})
+ fields=['approvalPolicy','approvalsReviewer','permissions','model','modelProvider','runtimeWorkspaceRoots']
+ requests=schema(['account/read','account/rateLimits/read','model/list','config/read','server/diagnostics','thread/start','thread/resume','turn/start','turn/interrupt','thread/read','thread/backgroundTerminals/list','thread/backgroundTerminals/clean'], {'ThreadStartParams':fields+['allowProviderModelFallback','threadSource','ephemeral'], 'ThreadResumeParams':fields, 'TurnStartParams':['permissions','approvalsReviewer','serviceTierForTurn']})
  approvals=schema(['item/commandExecution/requestApproval','item/fileChange/requestApproval','item/permissions/requestApproval'])
  events=schema(['turn/completed','item/started','item/completed','thread/tokenUsage/updated','account/rateLimits/updated'])
  if fixture_mode=='missing-approval-protocol': approvals['oneOf'].pop()
  if fixture_mode=='missing-stop-protocol': requests['oneOf'].pop()
  if fixture_mode=='missing-hidden-protocol': del requests['definitions']['ThreadStartParams']['properties']['threadSource']
  if fixture_mode=='missing-fallback-protocol': del requests['definitions']['ThreadStartParams']['properties']['allowProviderModelFallback']
+ if fixture_mode=='missing-resume-model': del requests['definitions']['ThreadResumeParams']['properties']['model']
+ if fixture_mode=='missing-resume-provider': del requests['definitions']['ThreadResumeParams']['properties']['modelProvider']
+ if fixture_mode=='changed-resume-model-type': requests['definitions']['ThreadResumeParams']['properties']['model']={'type':'boolean'}
  if fixture_mode=='changed-approval-enum': requests['definitions']['ThreadStartParams']['properties']['approvalPolicy']={'enum':['never']}
  if fixture_mode=='changed-request-params':
   next(v for v in requests['oneOf'] if v['properties']['method']['enum']==['thread/resume'])['properties']['params']['$ref']='#/definitions/ThreadStartParams'
@@ -361,8 +367,15 @@ for line in sys.stdin:
         elif mode() == 'agents-invalid': config['agents']['enabled'] = 'false'
         reply(i, {'config':config})
     elif method == 'thread/resume' and mode() == 'archived':
+        assert 'allowProviderModelFallback' not in p
+        assert 'environments' not in p
         send({'id':i,'error':{'code':-32600,'message':'session '+p['threadId']+' is archived. Run `codex unarchive '+p['threadId']+'` to unarchive it first.'}})
     elif method in ['thread/start', 'thread/resume']:
+        if method == 'thread/resume':
+            assert 'allowProviderModelFallback' not in p
+            assert 'environments' not in p
+        else:
+            assert p['allowProviderModelFallback'] is False
         thread_params = dict(p, approvalPolicy=p.get("approvalPolicy", "untrusted"))
         # Codex ConfigOverrides replaces configured developer instructions when supplied.
         instructions_file = root/'configured-developer-instructions'
@@ -391,7 +404,7 @@ for line in sys.stdin:
         t = {'id':thread_id,'cliVersion':version,'ephemeral':p.get('ephemeral',False) or mode()=='ephemeral-native'}
         if native and mode() != 'missing-thread-source': t['threadSource'] = sources.get(thread_id)
         notify('thread/started', {'thread':t})
-        reply(i, {'thread':t,'model':p['model'],'modelProvider':'openai','cwd':p['cwd'],
+        reply(i, {'thread':t,'model':'different-model' if mode()=='changed-thread-model' else p['model'],'modelProvider':'different-provider' if mode()=='changed-thread-provider' else 'openai','cwd':p['cwd'],
           'approvalPolicy':thread_params['approvalPolicy'], 'approvalsReviewer':'auto_review' if mode()=='changed-reviewer' else p.get('approvalsReviewer','user'), 'activePermissionProfile':{'id':p.get('permissions'), 'extends':selected_profile.get('extends')},
           'sandbox':{'type':'workspaceWrite' if thread_sandbox=='workspace-write' else 'readOnly','networkAccess':False,'writableRoots':[]}})
     elif method == 'turn/start':

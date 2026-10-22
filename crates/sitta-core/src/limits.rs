@@ -25,7 +25,7 @@ impl LimitQuestion {
         let window = self.window.as_deref().unwrap_or("unknown window");
         format!("{} reached the usage limit for {window}.", self.role)
     }
-    fn parse(&self, answer: &str) -> Result<LimitChoice> {
+    pub(crate) fn parse(&self, answer: &str) -> Result<LimitChoice> {
         match answer.trim() {
             "기다리기" | "리셋까지 기다리기" | "wait" => Ok(LimitChoice::Wait),
             "이 작업만 100%까지 계속" | "continue_to_100" => Ok(LimitChoice::ContinueTo100),

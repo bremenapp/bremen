@@ -731,9 +731,9 @@ impl CodexAttempt {
             None => rules,
         };
         let mut params = json!({"model":this.assignment.model.model,
-            "modelProvider":"openai", "cwd":workspace, "ephemeral":false,
+            "modelProvider":"openai", "cwd":workspace,
             "developerInstructions":developer_instructions,
-            "allowProviderModelFallback":false, "environments":[{"environmentId":"local","cwd":workspace,"runtimeWorkspaceRoots":[workspace]}], "runtimeWorkspaceRoots":[workspace]});
+            "runtimeWorkspaceRoots":[workspace]});
         if let Some(policy) = &this.native_policy {
             params["permissions"] = json!(policy.name);
         }
@@ -742,10 +742,6 @@ impl CodexAttempt {
             Some(previous) => {
                 params["threadId"] = json!(previous.thread_id);
                 params["excludeTurns"] = json!(true);
-                // Neither is a resume parameter; Codex resumes without model fallback.
-                let fields = params.as_object_mut().unwrap();
-                fields.remove("ephemeral");
-                fields.remove("allowProviderModelFallback");
                 match this.rpc(store, "thread/resume", params) {
                     // An archived conversation can't resume; the role starts a
                     // new one and receives the whole task data again.
@@ -817,6 +813,11 @@ impl CodexAttempt {
     }
 
     fn start_thread(&mut self, store: &mut Store, mut params: Value) -> Result<Value> {
+        let workspace = params["cwd"].clone();
+        params["ephemeral"] = json!(false);
+        params["allowProviderModelFallback"] = json!(false);
+        params["environments"] =
+            json!([{"environmentId":"local","cwd":workspace,"runtimeWorkspaceRoots":[workspace]}]);
         if self.state.hidden_thread {
             params["threadSource"] = json!(HIDDEN_THREAD_SOURCE);
         }
