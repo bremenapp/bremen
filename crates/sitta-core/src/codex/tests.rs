@@ -186,7 +186,13 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
         // front of Sitta's task rules.
         let rules =
             crate::orchestration::session_instructions(&p.store, &p.store.attempt(p.attempt.id)?)?;
-        assert!(rules.starts_with("Execute the Sitta task"));
+        assert!(rules.contains(
+            &p.store
+                .task_crew_revision(p.attempt.task_id)?
+                .config
+                .role(&p.attempt.assignment.role)?
+                .instructions
+        ));
         assert_eq!(session.session_instruction_bytes(), rules.len() as u64);
         assert_eq!(
             serde_json::from_slice::<Value>(&fs::read(&effective)?)?,
@@ -2517,6 +2523,50 @@ fn model_catalog_isolates_malformed_hidden_and_unsupported_rows() {
         assert!(report.excluded.iter().any(|e| e.reason == reason));
     }
     assert!(protocol::models(&json!({"data":{}})).is_err());
+}
+
+#[test]
+fn role_handoff_checks_native_child_turns_and_background_terminals() -> Result<()> {
+    let mut p = Project::new("workflow");
+    fs::write(
+        p.root.path().join("workflow.json"),
+        json!({"text":"done", "platform_items":[
+            {"id":"child-call","type":"collabAgentToolCall","tool":"spawnAgent",
+             "receiverThreadIds":["child-fixture"],
+             "agentsStates":{"child-fixture":{"status":"running"}}}
+        ]})
+        .to_string(),
+    )?;
+    let mut session = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
+    session.start_turn(&mut p.store, "delegate")?;
+    completed(&mut session, &mut p.store);
+    // The spawn tool has returned, but its native child is still running.
+    assert!(session.message_boundary_ready(&p.store)?);
+    let queue = |session: &mut CodexAttempt| {
+        session.tools.pending.push_back(crate::role_tools::Call {
+            receipt: json!("boundary-request"),
+            name: "sitta_role_0".into(),
+            arguments: json!({"instructions":"Work", "purpose":"work"}),
+        });
+    };
+    queue(&mut session);
+    assert!(session.take_role_call(&mut p.store)?.is_none());
+    assert!(session.tools.pending.is_empty());
+    session.rpc(
+        &mut p.store,
+        "turn/interrupt",
+        json!({"threadId":"child-fixture", "turnId":"child-turn"}),
+    )?;
+    // An idle child is still unsafe to hand off while its terminal is live.
+    p.mode("unclean");
+    queue(&mut session);
+    assert!(session.take_role_call(&mut p.store)?.is_none());
+    assert!(session.tools.pending.is_empty());
+    p.mode("workflow");
+    queue(&mut session);
+    assert!(session.take_role_call(&mut p.store)?.is_some());
+    session.abort(&mut p.store, Outcome::Cancelled)?;
+    Ok(())
 }
 
 #[test]

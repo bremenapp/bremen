@@ -12,8 +12,6 @@ struct EventRow: Identifiable, Equatable {
   var model: String? = nil
   var provider: String? = nil
   var payload: TimelinePayload? = nil
-  // Shared work notes are model claims, kept apart from checks and assessments.
-  var notes: [SharedWorkNote] = []
   // Observed stream boundaries; nil when the provider did not report them.
   var startedMs: Int64? = nil
   var endedMs: Int64? = nil
@@ -51,17 +49,15 @@ struct ChapterSummary: Equatable {
   let started: Int64
   let ended: Bool
   let conversation: Bool
-  let noteRefs: [Int64]
   init(_ chapter: AttemptChapter) {
     id = chapter.attempt_id
     role = chapter.source.role
     roleName = chapter.role_name
     roleSymbol = chapter.role_symbol
-    scope = chapter.planned_work?.responsibility.scope
+    scope = chapter.instructions
     started = chapter.started_ms
     ended = chapter.ended_ms != nil
     conversation = chapter.source.function == "__lead_conversation"
-    noteRefs = chapter.handoff?.note_refs ?? []
   }
 }
 
@@ -72,7 +68,6 @@ struct ChapterIndex {
   var roles: [String: ChapterSummary] = [:]
   var next: [Int64: ChapterSummary] = [:]
   var redo: [Int64: Int] = [:]
-  var passedNotes: Set<Int64> = []
   var hasConversation = false
 
   init(_ chapters: [ChapterSummary]) {
@@ -92,7 +87,6 @@ struct ChapterIndex {
         { roles[chapter.role] = chapter }
         if !chapter.conversation { lastWork[chapter.role] = chapter.id }
         hasConversation = hasConversation || chapter.conversation
-        passedNotes.formUnion(chapter.noteRefs)
         if end < ordered.count { next[chapter.id] = ordered[end] }
         if let scope = chapter.scope {
           redo[chapter.id] = counts[Work(role: chapter.role, scope: scope), default: 0]
@@ -191,7 +185,6 @@ struct TimelineModel {
       }
       rows[index].lastSequence = sequence
       if let payload = entry.payload { rows[index].payload = payload }
-      if let notes = entry.notes, !notes.isEmpty { rows[index].notes = notes }
       if let started = stream?.started_ms { rows[index].startedMs = started }
       if let ended = stream?.ended_ms { rows[index].endedMs = ended }
       guard let stream else {

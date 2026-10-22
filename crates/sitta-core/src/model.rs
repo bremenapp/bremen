@@ -213,6 +213,9 @@ impl StopEvidence {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Attempt {
+    /// Lead waiting for this role tool; its lease returns only after confirmed cleanup.
+    #[serde(default)]
+    pub parent_attempt: Option<i64>,
     pub id: i64,
     pub task_id: i64,
     /// Display name captured on admission; absent in historical records.
@@ -296,9 +299,9 @@ pub enum PromptShape {
     /// A resumed conversation receives only the pieces that changed since its
     /// earlier turns, plus a line saying the rest still applies.
     Delta,
-    /// A same-attempt turn: the changed assignment, plan and notes.
+    /// Historical same-attempt input shape.
     Continuation,
-    /// Lead conversation prose written from an accepted decision.
+    /// Historical separate prose call; no longer produced.
     Conversation,
 }
 
@@ -318,7 +321,7 @@ pub struct PromptInput {
     /// process hand over nothing more.
     #[serde(default)]
     pub session_bytes: u64,
-    /// JSON-encoded bytes of each sent piece; the remainder is the envelope.
+    /// UTF-8 bytes of each sent piece; the remainder is separators.
     pub pieces: BTreeMap<String, u64>,
     /// Pieces the resumed conversation already held, so this turn left them out.
     #[serde(default)]
@@ -331,30 +334,11 @@ pub struct PromptInput {
     pub resumed: bool,
     /// The call went to the configured orchestrator role.
     pub lead: bool,
-    /// None for a conversation call, which has no work purpose.
+    /// Historical prose calls had no work purpose.
     pub purpose: Option<Purpose>,
-    /// The call answers a rejected proposal.
-    pub decision_repair: bool,
-    /// Shared notes around this turn. Zero for records made before notes were
-    /// measured and for a task that holds none.
+    /// Historical measurement only. New crew-tool sessions never repair decisions.
     #[serde(default)]
-    pub notes: NoteInput,
-}
-
-/// How this turn used the task's shared notes, counted when it was sent. The
-/// notes a role writes in its answers are counted per attempt in the report.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NoteInput {
-    /// Notes the task held when this turn was sent.
-    pub held: u64,
-    /// Note references this call carried: the lead's selection, which a
-    /// same-attempt continuation inherits and counts again.
-    pub selected: u64,
-    /// Notes this turn delivered, selected or recent.
-    pub sent: u64,
-    /// JSON-encoded bytes of the delivered notes array, zero when none went
-    /// out. The `shared_notes` piece adds its envelope on top.
-    pub bytes: u64,
+    pub decision_repair: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -415,9 +399,6 @@ pub struct AttemptReport {
     /// failures remain unknown; admitting an attempt alone is not a submission.
     #[serde(default)]
     pub submitted_turns: Option<u64>,
-    /// Shared notes this attempt's accepted decisions wrote.
-    #[serde(default)]
-    pub notes_written: u64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TokenSubtotal {
@@ -646,30 +627,4 @@ mod tests {
         review.purpose = None;
         assert!(!new.same_execution(&review));
     }
-}
-
-/// Optional public model claims in the task journal. These are not verification
-/// results or role evidence, even when a fact cites a check or another artifact.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum WorkNote {
-    Fact {
-        text: String,
-        references: Vec<String>,
-    },
-    Question {
-        text: String,
-        target: String,
-    },
-    Concern {
-        text: String,
-    },
-}
-/// Stable task-local reference with its original author and execution attempt.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SharedNote {
-    pub id: i64,
-    pub attempt_id: i64,
-    pub role: String,
-    pub note: WorkNote,
 }

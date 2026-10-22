@@ -53,6 +53,7 @@ fn model_defined_effort_rejects_a_separate_level_before_launch() {
     a.selection.as_mut().unwrap().effort = Effort::Level("high".into());
     let quota = protocol::quota("fixture", &quota_value(0.9), now().unwrap()).unwrap();
     let discovery = AntigravityDiscovery {
+        role_tools: false,
         unverified: Vec::new(),
         model_catalog: crate::providers::Provider::Antigravity.model_catalog(),
         cli_version: CLI_VERSION.into(),
@@ -88,6 +89,7 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
         let mut a = assignment();
         a.model.model = "gemini-3.8-flash-low".into();
         let discovery = AntigravityDiscovery {
+            role_tools: false,
             unverified: Vec::new(),
             model_catalog: crate::providers::Provider::Antigravity.model_catalog(),
             cli_version: CLI_VERSION.into(),
@@ -412,6 +414,7 @@ impl SessionFixture {
             .unwrap();
         let socket = root.path().join("g");
         let session = AntigravityAttempt {
+            tools: None,
             running: Some(running),
             wire,
             profile: Profile::new(Path::new("/bin/bash")).unwrap(),
@@ -484,7 +487,7 @@ impl SessionFixture {
         anyhow::bail!("fixture did not complete")
     }
     fn result(turns: u64, usage: bool) -> Value {
-        let mut v = json!({"event":"result","result":{"conversation_id":"fixture-session","status":"SUCCESS","num_turns":turns,"json_schema":protocol::schema(),"structured_output":{"actions":[],"summary":"done"}}});
+        let mut v = json!({"event":"result","result":{"conversation_id":"fixture-session","status":"SUCCESS","num_turns":turns,"response":"done"}});
         if usage {
             v["result"]["usage"] = json!({"input_tokens":10*turns,"cache_read_tokens":20*turns,"output_tokens":5*turns,"thinking_tokens":turns,"total_tokens":15*turns});
         }
@@ -755,6 +758,42 @@ fn native_os_profile_keeps_hook_settings_socket_and_other_workspaces_immutable()
 }
 
 use crate::test_support as provider_fixture;
+
+#[test]
+fn role_result_rechecks_live_quota_policy_before_resuming_the_lead() -> Result<()> {
+    use provider_fixture::{Discovery, Project, Provider};
+    let mut p = Project::new()?;
+    let client = p.fixture(Provider::Antigravity)?;
+    p.mode(Provider::Antigravity, "native")?;
+    let discovery = client.discover(&mut p.store, &p.workspace)?;
+    let assignment = discovery.assignment(&client);
+    let initial = policy(&assignment);
+    let attempt = p.store.start_attempt(
+        p.task.id,
+        assignment,
+        &initial,
+        discovery.observations(),
+        "lead quota boundary",
+    )?;
+    let Discovery::Antigravity(discovery) = discovery else {
+        unreachable!()
+    };
+    let mut session = AntigravityAttempt::connect_native(&mut p.store, attempt.id, &discovery)?;
+    let shared = std::sync::Arc::new(std::sync::RwLock::new(initial));
+    p.store.live_policy = Some(shared.clone());
+    // A user can lower the cap while a crew worker holds the workspace.
+    shared.write().unwrap().models[0].limits[0].max_percent = 1.;
+    let error = session.before_role_result(&mut p.store).unwrap_err();
+    assert!(error.is::<crate::policy::QuotaLimitReached>(), "{error:#}");
+    shared.write().unwrap().models[0].limits[0].max_percent = 80.;
+    session.before_role_result(&mut p.store)?;
+    assert!(
+        session
+            .abort(&mut p.store, Outcome::Cancelled)?
+            .owned_processes_stopped
+    );
+    Ok(())
+}
 
 #[test]
 fn rejected_metadata_stream_stops_children_after_leader_exit() -> Result<()> {

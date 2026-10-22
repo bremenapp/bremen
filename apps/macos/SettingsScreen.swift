@@ -312,8 +312,10 @@ private struct AccountRow: View {
         "Untested version. Required checks passed when this account connected."
           + (tested.isEmpty ? "" : " Tested: \(tested)."))
     }
-    if !compatibility.unverified.isEmpty {
-      lines.append("Connected without confirming: \(compatibility.unverified.joined(separator: ", ")).")
+    if compatibility.unverified.contains("Crew tools") { lines.append("This CLI cannot lead") }
+    let other = compatibility.unverified.filter { $0 != "Crew tools" }
+    if !other.isEmpty {
+      lines.append("Connected without confirming: \(other.joined(separator: ", ")).")
     }
     return lines.isEmpty ? nil : lines.joined(separator: "\n")
   }
@@ -578,7 +580,6 @@ enum AccountUseText {
     for use in uses {
       let line: String? = switch use {
       case .roleModel(_, let name, _): "\(name) · role default"
-      case .roleConversation(_, let name, _): "\(name) · conversation"
       }
       if let line, !seen.contains(line) { seen.append(line) }
     }

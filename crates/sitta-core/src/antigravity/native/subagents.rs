@@ -300,3 +300,51 @@ impl AntigravityAttempt {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_handoff_waits_for_child_stop_after_command_result() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let bridge = bridge::Bridge::bind(&directory.path().join("g"))?;
+        let mut native = NativeState::new(bridge);
+        assert!(native.role_boundary_ready());
+        native.children.insert(
+            "child".into(),
+            Child {
+                run: AgentToolRun {
+                    display: None,
+                    id: 1,
+                    attempt_id: 1,
+                    turn_id: "turn".into(),
+                    item_id: "spawn".into(),
+                    status: AgentToolStatus::Running,
+                    tool: AgentTool::Subagent {
+                        role: "lead".into(),
+                        model: "unreported".into(),
+                        effort: "model-defined".into(),
+                        description: "Inspect the workspace".into(),
+                        prompt: "Run a command".into(),
+                        provider_id: Some("child".into()),
+                        result: None,
+                        result_truncated: false,
+                        reported_tokens: None,
+                    },
+                },
+                tools: BTreeMap::from([(1, "run_command".into())]),
+                last_step: Some(1),
+            },
+        );
+        assert!(!native.role_boundary_ready());
+        // PostToolUse removes the call even when WaitMsBeforeAsync returned
+        // while the command process is still running. It cannot release a role.
+        native.children.get_mut("child").unwrap().tools.remove(&1);
+        assert!(!native.role_boundary_ready());
+        // The fullyIdle Stop hook retires the child after its calls finish.
+        native.children.remove("child");
+        assert!(native.role_boundary_ready());
+        Ok(())
+    }
+}

@@ -308,6 +308,129 @@ fn observed_attempt(task_id: i64) -> Attempt {
 }
 #[cfg(target_os = "macos")]
 #[test]
+fn role_call_label_uses_the_tasks_saved_role_name() {
+    let (_root, mut store, initial) = project();
+    let saved = store.default_crew().unwrap();
+    let mut config = saved.config;
+    for role in &mut config.roles {
+        role.definition = None;
+    }
+    config.roles[1].id = "specialist-id".into();
+    config.roles[1].name = "Custom reviewer".into();
+    let saved = store.update_crew(saved.reference, config).unwrap();
+    let task = store
+        .create_task_with_saved_crew("Review", &initial.workspace, Some(saved.reference.id))
+        .unwrap();
+    let mut config = saved.config;
+    config.roles[1].name = "Renamed reviewer".into();
+    for role in &mut config.roles {
+        role.definition = None;
+    }
+    store.update_crew(saved.reference, config).unwrap();
+    let attempt = observed_attempt(task.id);
+    store
+        .db
+        .execute(
+            "INSERT INTO attempts(id,task_id,data) VALUES(?1,?2,?3)",
+            params![
+                attempt.id,
+                task.id,
+                serde_json::to_string(&attempt).unwrap()
+            ],
+        )
+        .unwrap();
+    let request = crate::orchestration::ModelRequest {
+        role: "specialist-id".into(),
+        function: None,
+        model: attempt.assignment.model.clone(),
+        effort: Effort::ModelDefined,
+        speed: Speed::Standard,
+        purpose: Purpose::ReadOnly,
+        instructions: "Inspect the changes".into(),
+        reason: "Role tool".into(),
+    };
+    store
+        .capture_activity(&crate::orchestration::Activity::RoleCall {
+            parent: &attempt,
+            request: &request,
+        })
+        .unwrap();
+    let page = store.timeline(task.id, None, 100).unwrap();
+    let call = page
+        .entries
+        .iter()
+        .find(|e| matches!(e.payload, Some(TimelinePayload::RoleCall { .. })))
+        .unwrap();
+    assert_eq!(call.text, "Custom reviewer");
+    assert!(
+        matches!(&call.payload, Some(TimelinePayload::RoleCall { role, instructions, .. })
+        if role == "Custom reviewer" && instructions == "Inspect the changes")
+    );
+}
+#[cfg(target_os = "macos")]
+#[test]
+fn native_final_responses_are_prose_and_command_output_stays_output() {
+    use crate::content::{ContentEvent, ContentKind, ContentOperation};
+    use crate::orchestration::{Activity, ProviderEvent};
+    let (_root, mut store, task) = project();
+    let attempt = observed_attempt(task.id);
+    let codex = crate::codex::CodexEvent::Message {
+        item_id: "final-message".into(),
+        text: "Codex final response".into(),
+        complete: true,
+        final_answer: true,
+    };
+    let claude = crate::claude::ClaudeEvent::FinalAnswer {
+        text: "Claude role report".into(),
+    };
+    let agy = crate::antigravity::AntigravityEvent::Turn {
+        number: 1,
+        status: crate::antigravity::TurnStatus::Completed,
+        summary: "Antigravity final response".into(),
+    };
+    let output = crate::codex::CodexEvent::Content(ContentEvent::new(
+        "turn",
+        "command",
+        ContentKind::Output,
+        ContentOperation::Replace,
+        "command stdout",
+    ));
+    for event in [
+        ProviderEvent::Codex(&codex),
+        ProviderEvent::Claude(&claude),
+        ProviderEvent::Antigravity(&agy),
+        ProviderEvent::Codex(&output),
+    ] {
+        store
+            .capture_activity(&Activity::Provider {
+                attempt: &attempt,
+                event,
+            })
+            .unwrap();
+    }
+    let page = store.timeline(task.id, None, 100).unwrap();
+    let prose: Vec<_> = page
+        .entries
+        .iter()
+        .filter(|e| e.kind == TimelineKind::Explanation)
+        .map(|e| e.text.as_str())
+        .collect();
+    assert_eq!(
+        prose,
+        [
+            "Codex final response",
+            "Claude role report",
+            "Antigravity final response"
+        ]
+    );
+    assert!(page
+        .entries
+        .iter()
+        .any(|e| e.kind == TimelineKind::Output && e.text == "command stdout"));
+    assert!(!page.entries.iter().any(|e| e.kind == TimelineKind::Answer));
+}
+#[cfg(target_os = "macos")]
+#[test]
 fn snapshots_commit_atomically_and_unfinished_blocks_end_as_interrupted() {
     use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentStatus};
     use crate::orchestration::{Activity, ProviderEvent};
@@ -494,95 +617,6 @@ fn saved_attempt(store: &Store, task: i64, id: i64) -> Attempt {
 }
 #[cfg(target_os = "macos")]
 #[test]
-fn screen_chapters_keep_assigned_history_and_observed_transition_evidence() {
-    use serde_json::json;
-    let (root, store, task) = project();
-    let mut a = saved_attempt(&store, task.id, 42);
-    let plan = |revision, scope| {
-        json!({"team":{"id":1,"revision":1},"revision":revision,
-        "plan":{"responsibilities":[{"role":"review","scope":scope,"acceptance":"Evidence","requires_review":false}],"omitted":[],"reason":"Plan"},"evidence":[]})
-    };
-    store
-        .db
-        .execute(
-            "INSERT INTO task_plans VALUES(?1,?2)",
-            params![task.id, plan(1, "Original responsibility").to_string()],
-        )
-        .unwrap();
-    audit(&store.db, task.id, Some(a.id), "admitted", &()).unwrap();
-    let original: String = store
-        .db
-        .query_row(
-            "SELECT data FROM timeline_entries WHERE task_id=?1 ORDER BY seq DESC LIMIT 1",
-            [task.id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    audit(&store.db,task.id,Some(a.id),"decision_accepted",&json!({"action":{"kind":"model","request":{"role":"writer","reason":"Apply findings"}},"continuing":false,"contribution":{"summary":"Reviewed","evidence":"Read the changed files","limitations":["No runtime check"]}})).unwrap();
-    a.ended_ms = Some(300);
-    a.outcome = Some(Outcome::Succeeded);
-    store
-        .db
-        .execute(
-            "UPDATE attempts SET data=?2 WHERE id=?1",
-            params![a.id, encode(&a).unwrap()],
-        )
-        .unwrap();
-    let page = store.timeline(task.id, None, 200).unwrap();
-    let c = &page.chapters[0];
-    assert_eq!(
-        c.planned_work.as_ref().unwrap().responsibility.scope,
-        "Original responsibility"
-    );
-    assert_eq!(c.end_reason, Some(AttemptEndReason::Completed));
-    assert_eq!(
-        c.assessment.as_ref().unwrap().evidence,
-        "Read the changed files"
-    );
-    assert_eq!(c.handoff.as_ref().unwrap().to, "writer");
-    store
-        .db
-        .execute(
-            "UPDATE task_plans SET data=?2 WHERE task_id=?1",
-            params![task.id, plan(2, "Later task scope").to_string()],
-        )
-        .unwrap();
-    let b = saved_attempt(&store, task.id, 43);
-    audit(&store.db, task.id, Some(b.id), "admitted", &()).unwrap();
-    let reader = TimelineReader::open(&root.path().join("tasks.sqlite")).unwrap();
-    let historical = reader
-        .history(task.id, Some(page.cursor.seq + 1), 100)
-        .unwrap();
-    let old = historical
-        .chapters
-        .iter()
-        .find(|c| c.attempt_id == 42)
-        .unwrap();
-    assert_eq!(old.planned_work.as_ref().unwrap().plan_revision, 1);
-    let kept: String = store
-        .db
-        .query_row(
-            "SELECT data FROM timeline_entries WHERE task_id=?1 AND seq=2",
-            [task.id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(kept, original);
-    // The latest active chapter refreshes even with an empty incremental page.
-    let end = reader.history(task.id, None, 100).unwrap().cursor;
-    let empty = reader.page(task.id, Some(&end), 100).unwrap();
-    assert!(empty.entries.is_empty());
-    assert_eq!(empty.chapters[0].attempt_id, 43);
-    assert_eq!(empty.chapters[0].end_reason, None);
-    // Old successful attempts without accepted structured evidence stay unknown.
-    store.db.execute("DELETE FROM timeline_entries WHERE task_id=?1 AND json_extract(data,'$.source.attempt_id')=42",[task.id]).unwrap();
-    let old = presentation::chapter(&store.db, &a).unwrap();
-    assert!(old.planned_work.is_none() && old.end_reason.is_none());
-    let detail=store.db.prepare("EXPLAIN QUERY PLAN SELECT data FROM timeline_entries INDEXED BY timeline_chapters WHERE task_id=1 AND json_extract(data,'$.source.attempt_id')=42 AND json_extract(data,'$.payload.kind') IN ('assignment','transition') AND json_extract(data,'$.payload.kind')=?1 ORDER BY seq DESC LIMIT 1").unwrap().query_map(["assignment"],|r|r.get::<_,String>(3)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap().join(" ");
-    assert!(detail.contains("timeline_chapters"), "{detail}");
-}
-#[cfg(target_os = "macos")]
-#[test]
 fn screen_limit_transition_requires_confirmed_stop_and_preserves_cancellation() {
     let (_root, store, task) = project();
     let mut a = saved_attempt(&store, task.id, 42);
@@ -599,9 +633,7 @@ fn screen_limit_transition_requires_confirmed_stop_and_preserves_cancellation() 
     transition.source = Some(source(&store.db, a.id).unwrap());
     transition.payload = Some(TimelinePayload::Transition {
         end_reason: AttemptEndReason::AwaitingResponse,
-        assessment: None,
-        handoff: None,
-        planned_work: None,
+        instructions: None,
     });
     append(&store.db, task.id, transition.clone()).unwrap();
     assert_eq!(
@@ -753,17 +785,12 @@ fn screen_checks_refresh_output_without_a_new_entry_and_return_to_the_actual_rol
         .db
         .execute("UPDATE commands SET data=?1 WHERE id=1", [raw.to_string()])
         .unwrap();
-    let request:crate::orchestration::ModelRequest=serde_json::from_value(json!({"role":"repair","function":null,"model":a.assignment.model,"effort":"low","purpose":"work","instructions":"Fix","reason":"Inspect the failing check"})).unwrap();
-    check_handoff(&store.db, task.id, &[1], &request, true).unwrap();
+    // A command completion normally appends the observation that refreshes
+    // this historical standalone check after it leaves the active set.
+    crate::store::audit(&store.db, task.id, None, "command_ended", &raw).unwrap();
     let failed = store.timeline(task.id, Some(&next.cursor), 100).unwrap();
     assert_eq!(failed.checks[0].state, CheckState::Failed);
     assert_eq!(failed.checks[0].duration_ms, Some(150));
-    assert_eq!(
-        failed.chapters[0].end_reason,
-        Some(AttemptEndReason::ChecksFailedReturn)
-    );
-    assert_eq!(failed.chapters[0].handoff.as_ref().unwrap().from, "review");
-    assert_eq!(failed.chapters[0].handoff.as_ref().unwrap().to, "repair");
 }
 
 #[cfg(target_os = "macos")]
@@ -849,52 +876,6 @@ fn screen_thinking_boundaries_and_native_reads_never_invent_missing_facts() {
     assert_eq!(streams[1].started_ms, streams[0].started_ms);
     assert!(streams[1].ended_ms >= streams[0].started_ms);
     assert!(streams[2].started_ms.is_none() && streams[2].ended_ms.is_some());
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn screen_continuing_contribution_never_becomes_completion_evidence() {
-    let (_root, store, task) = project();
-    let mut a = saved_attempt(&store, task.id, 42);
-    audit(&store.db, task.id, Some(a.id), "admitted", &()).unwrap();
-    audit(&store.db, task.id, Some(a.id), "decision_accepted", &serde_json::json!({
-        "action": {"kind": "model", "request": {"role": "review", "reason": "Continue"}},
-        "continuing": true,
-        "contribution": {"summary": "Superseded", "evidence": "Not yet finished", "limitations": []}
-    })).unwrap();
-    let live = store.timeline(task.id, None, 100).unwrap();
-    let transition = live
-        .entries
-        .iter()
-        .find_map(|e| match &e.payload {
-            Some(TimelinePayload::Transition {
-                end_reason,
-                assessment,
-                handoff,
-                ..
-            }) => Some((end_reason, assessment, handoff)),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(*transition.0, AttemptEndReason::Continuing);
-    assert!(transition.1.is_none() && transition.2.is_none());
-    assert!(live.chapters[0].assessment.is_none());
-    // Next-turn admission can stop the same conversation before a new decision.
-    a.ended_ms = Some(300);
-    a.outcome = Some(Outcome::Fallback);
-    store
-        .db
-        .execute(
-            "UPDATE attempts SET data=?2 WHERE id=?1",
-            params![a.id, encode(&a).unwrap()],
-        )
-        .unwrap();
-    let stopped = store.timeline(task.id, Some(&live.cursor), 100).unwrap();
-    assert_eq!(
-        stopped.chapters[0].end_reason,
-        Some(AttemptEndReason::Continuing)
-    );
-    assert!(stopped.chapters[0].assessment.is_none());
 }
 
 #[cfg(target_os = "macos")]

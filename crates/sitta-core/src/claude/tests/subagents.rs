@@ -617,7 +617,9 @@ fn a_resumed_child_can_reuse_a_retired_task_id() {
     let spawn = request(&mut s, &mut p.store);
     // A resumed platform task retains its ID; the new tool call must supersede
     // the remembered terminal state of the previous execution.
-    s.native.retired_children.push_back("child-1".into());
+    s.native
+        .retired_children
+        .push_back(("child-1".into(), "old-call".into()));
     s.answer_approval(&mut p.store, &spawn, ApprovalDecision::Approve)
         .unwrap();
     let read = request(&mut s, &mut p.store);
@@ -626,4 +628,51 @@ fn a_resumed_child_can_reuse_a_retired_task_id() {
     completed(&mut s, &mut p.store);
     settle(&mut s, &mut p.store);
     assert!(s.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn retired_child_tails_do_not_authorize_new_activity_or_other_sessions() {
+    let mut p = Project::new();
+    p.mode("native-child");
+    let mut s = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+    s.start_turn(&mut p.store, "delegate").unwrap();
+    for _ in 0..2 {
+        let approval = request(&mut s, &mut p.store);
+        s.answer_approval(&mut p.store, &approval, ApprovalDecision::Approve)
+            .unwrap();
+    }
+    completed(&mut s, &mut p.store);
+    assert!(s.native.children.is_empty());
+    let tail = json!({"type":"assistant", "session_id":s.state.session_id,
+        "parent_tool_use_id":"tool-1", "agent_id":"child-1",
+        "message":{"content":[{"type":"text","text":"done"}]}});
+    for kind in ["assistant", "stream_event", "tool_use_summary"] {
+        let mut value = tail.clone();
+        value["type"] = json!(kind);
+        s.handle(&mut p.store, value).unwrap();
+    }
+    for (field, value) in [
+        ("parent_tool_use_id", "unknown"),
+        ("agent_id", "another-child"),
+        ("session_id", "another-session"),
+    ] {
+        let mut frame = tail.clone();
+        frame[field] = json!(value);
+        assert!(s.handle(&mut p.store, frame).is_err());
+    }
+    let mut call = tail.clone();
+    call["message"]["content"] = json!([{"type":"tool_use","id":"late-read","name":"Read","input":{"file_path":"fixture.txt"}}]);
+    assert!(s.handle(&mut p.store, call).is_err());
+    let mut result = tail;
+    result["type"] = json!("user");
+    result["message"]["content"] =
+        json!([{"type":"tool_result","tool_use_id":"read-1","content":"late"}]);
+    assert!(s.handle(&mut p.store, result).is_err());
+    let status = json!({"type":"system","subtype":"task_notification","session_id":s.state.session_id,
+        "task_id":"child-1","tool_use_id":"other-call","status":"completed"});
+    assert!(s.handle(&mut p.store, status).is_err());
+    assert!(s.native.tools.is_empty());
+    assert!(s.native.children.is_empty());
+    assert!(s.settle_native(&mut p.store).is_err());
+    assert!(!s.abort(&mut p.store, Outcome::Failed).unwrap().confirmed());
 }

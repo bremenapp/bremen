@@ -1142,9 +1142,6 @@ struct Composer: View {
     let question = model.control?.question?.trimmingCharacters(in: .whitespacesAndNewlines)
     let replying = !(question ?? "").isEmpty
     VStack(spacing: 0) {
-      if replying, let options = model.control?.question_options, !options.isEmpty {
-        QuestionCard(model: model, question: question ?? "", options: options)
-      }
       if !model.queued.isEmpty {
         QueueTray(model: model).transition(.move(edge: .bottom).combined(with: .opacity))
       }
@@ -1155,18 +1152,7 @@ struct Composer: View {
   private func field(replying: Bool) -> some View {
     HStack(alignment: .bottom, spacing: 6) {
       ZStack(alignment: .topLeading) {
-        if let suggestion {
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(suggestion).lineLimit(1).truncationMode(.tail)
-            Spacer(minLength: 4)
-            if acceptable {
-              Text("Tab").font(Typeface.mono(10.5)).padding(.horizontal, 4)
-                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.rule))
-            }
-          }
-          .font(Typeface.text(13.5)).foregroundStyle(Palette.fog)
-          .padding(.leading, EditorInset.leading).padding(.top, 1).allowsHitTesting(false)
-        } else if model.draft.isEmpty {
+        if model.draft.isEmpty {
           Text(placeholder).font(Typeface.text(13.5)).foregroundStyle(Palette.fog)
             .padding(.leading, EditorInset.leading).padding(.top, 1).allowsHitTesting(false)
         }
@@ -1175,10 +1161,8 @@ struct Composer: View {
           .frame(minHeight: 22, maxHeight: 160).fixedSize(horizontal: false, vertical: true)
           .focused($focused)
           .sendsOnReturn($model.draft) { if sendable { model.sendMessage() } }
-          .acceptsSuggestion(acceptable ? suggestion : nil, into: $model.draft)
           .accessibilityLabel(replying ? "Reply to the Lead" : "Message")
-          .accessibilityHint(
-            suggestion.map { acceptable ? "Suggestion: \($0). Press Tab to fill it in" : "Suggestion: \($0)" } ?? "")
+
       }
       .padding(.vertical, 5)
       // One button: it sends what is typed, runs a task that is not running
@@ -1220,94 +1204,14 @@ struct Composer: View {
       .background(Circle().fill(on ? Palette.brand : Palette.soft))
   }
   private var stoppable: Bool { model.control?.can_cancel == true }
-  // The Lead's suggested next instruction, from the open task's latest control.
-  // The core decides when there is one and trims it; it is never sent on its
-  // own, so Return on an empty box still does nothing.
-  private var suggestion: String? {
-    guard model.draft.isEmpty, let text = model.control?.next_instruction, !text.isEmpty else {
-      return nil
-    }
-    return text
-  }
-  // Tab takes it only while the app can act on the task.
-  private var acceptable: Bool { suggestion != nil && model.canAct }
   private var placeholder: String {
     if !(model.control?.question ?? "").isEmpty {
-      return model.control?.question_options?.isEmpty == false ? "Or type your own answer" : "Reply"
+      return "Reply"
     }
     switch model.control?.running {
     case true: return "Add to queue"
     default: return "What's next"
     }
-  }
-}
-
-// The Lead's question with its choices, on the message box. A choice answers at
-// once with its label; the box below stays the free answer.
-private struct QuestionCard: View {
-  @ObservedObject var model: AppModel
-  let question: String
-  let options: [QuestionOption]
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Text("Question").font(Typeface.text(11.5, .medium)).foregroundStyle(Palette.fog)
-        Text(question).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
-          .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-      }
-      .padding(.leading, 2).padding(.bottom, 4)
-      ForEach(Array(options.prefix(4).enumerated()), id: \.offset) { index, option in
-        OptionRow(index: index + 1, option: option) { model.answer(option) }
-          .disabled(!model.canAct)
-          .flight(UserBubble.flight(option.label))
-      }
-    }
-    .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 22)
-    .background(UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16).fill(Palette.soft))
-    .padding(.horizontal, 6).padding(.bottom, -12)
-    .accessibilityElement(children: .contain)
-    .accessibilityLabel("Question: \(question)")
-  }
-}
-
-private struct OptionRow: View {
-  let index: Int
-  let option: QuestionOption
-  let choose: () -> Void
-  @State private var hover = false
-  var body: some View {
-    Button(action: choose) {
-      HStack(alignment: .top, spacing: 10) {
-        Text("\(index)").font(Typeface.mono(11)).frame(width: 20, height: 20)
-          .foregroundStyle(option.recommended ? Palette.onBrass : Palette.fog)
-          .background(RoundedRectangle(cornerRadius: 6).fill(option.recommended ? Palette.brassFill : Palette.soft))
-        VStack(alignment: .leading, spacing: 2) {
-          Text(option.label).font(Typeface.text(13, .medium)).foregroundStyle(Palette.black)
-          if !option.description.isEmpty {
-            Text(option.description).font(Typeface.text(12)).foregroundStyle(Palette.fog)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        if option.recommended {
-          Text("Recommended").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.onBrass)
-            .padding(.horizontal, 6).frame(height: 17)
-            .background(RoundedRectangle(cornerRadius: 5).fill(Palette.brassFill))
-        }
-      }
-      .padding(.horizontal, 10).padding(.vertical, 9)
-      .background(RoundedRectangle(cornerRadius: 10).fill(hover ? Palette.selection : Palette.sheet))
-      .overlay(
-        RoundedRectangle(cornerRadius: 10)
-          .strokeBorder(option.recommended ? Palette.brass : Palette.rule, lineWidth: option.recommended ? 1.5 : 1))
-      .contentShape(RoundedRectangle(cornerRadius: 10))
-    }
-    .buttonStyle(.plain)
-    .onHover { hover = $0 }
-    .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
-    .tip("Answer \"\(option.label)\", ⌘\(index)")
-    .accessibilityLabel(option.label + (option.recommended ? ", recommended" : ""))
-    .accessibilityHint(option.description)
   }
 }
 

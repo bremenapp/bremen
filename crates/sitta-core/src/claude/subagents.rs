@@ -26,7 +26,11 @@ impl ClaudeAttempt {
                 "The Claude child execution ID is too long"
             );
             if !self.native.children.contains_key(id)
-                && !self.native.retired_children.iter().any(|old| old == id)
+                && !self
+                    .native
+                    .retired_children
+                    .iter()
+                    .any(|(old, _)| old == id)
             {
                 self.native.unlinked_tasks.insert(id.into());
             }
@@ -38,9 +42,10 @@ impl ClaudeAttempt {
     }
 
     pub(super) fn retire_child(&mut self, id: &str) {
-        self.native.children.remove(id);
+        if let Some(parent) = self.native.children.remove(id) {
+            self.native.retired_children.push_back((id.into(), parent));
+        }
         self.native.unlinked_tasks.remove(id);
-        self.native.retired_children.push_back(id.into());
         while self.native.retired_children.len() > 64 {
             self.native.retired_children.pop_front();
         }
@@ -68,6 +73,45 @@ impl ClaudeAttempt {
             result_truncated: false,
             reported_tokens: None,
         }
+    }
+
+    /// A terminal task notification can precede queued forwarded text.
+    /// A late display frame grants no authority and must not reopen the task.
+    /// Tool calls, results and permission requests still use active correlation.
+    pub(super) fn retired_child_tail(&self, value: &Value) -> Result<bool> {
+        let Some(parent) = value.get("parent_tool_use_id").and_then(Value::as_str) else {
+            return Ok(false);
+        };
+        let Some((child, _)) = self
+            .native
+            .retired_children
+            .iter()
+            .find(|(_, p)| p == parent)
+        else {
+            return Ok(false);
+        };
+        self.check_session(value)?;
+        ensure!(
+            value
+                .get("agent_id")
+                .is_none_or(|id| id.as_str() == Some(child)),
+            "The retired Claude child execution ID does not match"
+        );
+        Ok(match value["type"].as_str() {
+            Some("stream_event" | "tool_use_summary") => true,
+            Some("assistant") => value
+                .pointer("/message/content")
+                .and_then(Value::as_array)
+                .is_some_and(|blocks| {
+                    blocks.iter().all(|block| {
+                        matches!(
+                            block["type"].as_str(),
+                            Some("text" | "thinking" | "redacted_thinking")
+                        )
+                    })
+                }),
+            _ => false,
+        })
     }
 
     pub(super) fn child_parent(&self, value: &Value) -> Result<Option<String>> {
@@ -148,7 +192,7 @@ impl ClaudeAttempt {
                 *run = store.record_agent_tool(run.clone())?;
                 self.native.children.insert(id.into(), parent.into());
                 self.native.unlinked_tasks.remove(id);
-                self.native.retired_children.retain(|old| old != id);
+                self.native.retired_children.retain(|(old, _)| old != id);
                 if self.state.turn_status != Some(TurnStatus::Running) {
                     self.interrupt_children()?;
                 } else if let Some(outcome) = store.attempt(self.state.attempt_id)?.stop_requested {
@@ -160,7 +204,18 @@ impl ClaudeAttempt {
                     .pointer("/patch/status")
                     .or_else(|| value.get("status"))
                     .and_then(Value::as_str);
-                if self.native.retired_children.iter().any(|old| old == id) {
+                if let Some((_, parent)) = self
+                    .native
+                    .retired_children
+                    .iter()
+                    .find(|(old, _)| old == id)
+                {
+                    ensure!(
+                        value
+                            .get("tool_use_id")
+                            .is_none_or(|v| v.as_str() == Some(parent)),
+                        "The Claude child status has a different delegation ID"
+                    );
                     ensure!(
                         matches!(status, Some("completed" | "failed" | "killed" | "stopped")),
                         "A finished Claude child execution became active again"

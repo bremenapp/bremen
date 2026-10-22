@@ -90,11 +90,8 @@ pub struct Snapshot {
     pub can_run: bool,
     pub can_cancel: bool,
     pub question: Option<String>,
-    pub question_options: Vec<flow::QuestionOption>,
-    pub next_instruction: Option<String>,
     /// Structured quota details from the same read transaction as the revisions.
     pub limit_question: Option<crate::LimitQuestion>,
-    pub task_plan: Option<crate::TaskPlanState>,
     pub native_plan: Option<crate::NativePlan>,
     pub pending_messages: usize,
     pub pull_request: Option<PullRequestObservation>,
@@ -303,49 +300,17 @@ impl TaskController {
             && owner.is_none()
             && !state.running
             && flow.active.is_none()
-            && !flow.decision_repair.as_ref().is_some_and(|r| r.repeated)
             && matches!(task.state, TaskState::Ready | TaskState::Waiting);
         let limit = store.limit_question(self.task_id)?;
         let question = if idle && limit.is_none() {
             match &flow.action {
-                flow::Action::Ask { question, .. } => Some(
-                    flow.conversation_question
-                        .clone()
-                        .unwrap_or_else(|| question.clone()),
-                ),
+                flow::Action::Ask { question } => Some(question.clone()),
                 _ => None,
             }
         } else {
             None
         };
-        let question_options = match &flow.action {
-            flow::Action::Ask { options, .. } if question.is_some() => options.clone(),
-            _ => Vec::new(),
-        };
-        let next_instruction = if task.state == TaskState::Completed
-            && matches!(
-                flow.action,
-                flow::Action::Complete { .. } | flow::Action::Reply
-            )
-            && !state.closed
-            && !state.running
-            && !state.cancelling
-            && !state.recovering
-            && state.pending.is_none()
-            && state.waiting_until.is_none()
-            && owner.is_none()
-            && flow.active.is_none()
-            && flow.pending_conversation.is_none()
-            && flow.decision_repair.is_none()
-            && limit.is_none()
-            && outstanding_messages == 0
-        {
-            flow::normalize_next_instruction(flow.next_instruction.as_deref())
-        } else {
-            None
-        };
         Ok(Snapshot {
-            next_instruction,
             session: self.session.clone(),
             revision: state.revision,
             workflow_revision: flow.revision,
@@ -374,30 +339,14 @@ impl TaskController {
                     .into(),
                 )
             } else {
-                state
-                    .status
-                    .clone()
-                    .or_else(|| {
-                        if !matches!(task.state, TaskState::Ready | TaskState::Waiting | TaskState::Running) {
-                            return None;
-                        }
-                        let repair = flow.decision_repair.as_ref()?;
-                        Some(if state.running && !repair.repeated {
-                            format!("Repairing the model response: {}", repair.reason)
-                        } else if flow.active.is_some() && !repair.repeated {
-                            "Response repair stopped. Check the error in the activity history and send a follow-up to resume.".into()
-                        } else {
-                            repair.status()
-                        })
-                    })
-                    .or_else(|| match task.state {
-                        TaskState::Blocked => Some("Confirm that file writes have stopped".into()),
-                        TaskState::Interrupted => Some(
-                            "The task was interrupted. Send a follow-up to resume.".into(),
-                        ),
-                        TaskState::Completed => Some("Task completed".into()),
-                        _ => None,
-                    })
+                state.status.clone().or_else(|| match task.state {
+                    TaskState::Blocked => Some("Confirm that file writes have stopped".into()),
+                    TaskState::Interrupted => {
+                        Some("The task was interrupted. Send a follow-up to resume.".into())
+                    }
+                    TaskState::Completed => Some("Task completed".into()),
+                    _ => None,
+                })
             },
             can_run: !state.closed
                 && !state.running
@@ -405,17 +354,11 @@ impl TaskController {
                 && limit.is_none()
                 && (pending_messages != 0 || (idle && question.is_none())),
             can_cancel: !state.closed
-                && (state.running
-                    || outstanding_messages != 0
-                    || limit.is_some()
-                    || (flow.decision_repair.is_some()
-                        && matches!(task.state, TaskState::Ready | TaskState::Waiting))),
+                && (state.running || outstanding_messages != 0 || limit.is_some()),
             question,
-            question_options,
             limit_question: limit,
-            task_plan: store.task_plan(self.task_id)?,
             native_plan: if state.running && !state.recovering {
-                crate::task_plan::native_plan(&store.db, &flow)?
+                crate::native_plan::native_plan(&store.db, &flow)?
             } else {
                 None
             },
@@ -538,18 +481,9 @@ impl TaskController {
         }
         match action {
             Action::Cancel { .. } => {
-                let pending_repair = !state.running
-                    && store
-                        .workflow(self.task_id)?
-                        .is_some_and(|f| f.decision_repair.is_some())
-                    && matches!(
-                        store.task(self.task_id)?.state,
-                        TaskState::Ready | TaskState::Waiting
-                    );
                 ensure!(
                     (state.running && !state.cancelling)
                         || (!state.running && store.outstanding_messages(self.task_id)? != 0)
-                        || pending_repair
                         || store.limit_question(self.task_id)?.is_some(),
                     "There is no execution or message to cancel"
                 );

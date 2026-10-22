@@ -149,3 +149,51 @@ impl FreeWorkspaceObservation {
         self.guard.validate(db)
     }
 }
+
+/// Nested role admission retains the lead's exclusive lease during its scan.
+/// The lease moves atomically to the role and returns after confirmed cleanup.
+pub(crate) enum AdmissionObservation {
+    Free(FreeWorkspaceObservation),
+    Delegated(WorkspaceObservation),
+}
+impl AdmissionObservation {
+    pub fn read(db: &Connection, task_id: i64, parent: Option<i64>) -> Result<Self> {
+        match parent {
+            Some(parent) => Ok(Self::Delegated(WorkspaceObservation::attempt(
+                db,
+                parent,
+                |db, _| delegated_admission(db, task_id, parent),
+            )?)),
+            None => Ok(Self::Free(FreeWorkspaceObservation::read(
+                db,
+                task_id,
+                true,
+                |task| {
+                    ensure!(
+                        matches!(task.state, TaskState::Ready | TaskState::Waiting),
+                        "task cannot be assigned in this state"
+                    );
+                    Ok(())
+                },
+            )?)),
+        }
+    }
+    pub fn validate(&self, db: &Connection) -> Result<()> {
+        match self {
+            Self::Free(o) => o.validate(db),
+            Self::Delegated(o) => o.validate(db, &task(db, o.task_id)?),
+        }
+    }
+    pub fn revision(&self) -> &str {
+        match self {
+            Self::Free(o) => &o.revision,
+            Self::Delegated(o) => &o.revision,
+        }
+    }
+    pub fn initial_revision(&self) -> Option<String> {
+        match self {
+            Self::Free(o) => o.initial_revision.clone(),
+            Self::Delegated(_) => None,
+        }
+    }
+}

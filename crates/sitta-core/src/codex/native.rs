@@ -225,6 +225,71 @@ pub(super) fn usage_since(total: &Usage, baseline: Option<&Usage>, resumed: bool
 }
 
 impl CodexAttempt {
+    pub(crate) fn take_role_call(
+        &mut self,
+        store: &mut Store,
+    ) -> Result<Option<crate::role_tools::Call>> {
+        if self.tools.pending.is_empty() || !self.message_boundary_ready(store)? {
+            return Ok(None);
+        }
+        if !self.role_children_ready(store)? {
+            let call = self.tools.pending.pop_front().unwrap();
+            self.tool_result(
+                &call.receipt,
+                "A native agent or its command is still running. Wait for it to finish or close it before calling a crew role.",
+                false,
+            )?;
+            return Ok(None);
+        }
+        // The metadata replies may have delivered another native tool event.
+        if !self.events.is_empty() || !self.message_boundary_ready(store)? {
+            return Ok(None);
+        }
+        Ok(self.tools.pending.pop_front())
+    }
+
+    pub(super) fn role_children_ready(&mut self, store: &mut Store) -> Result<bool> {
+        let children: Vec<_> = self
+            .owned_children
+            .iter()
+            .filter(|(_, state)| !matches!(state.as_str(), "shutdown" | "notFound"))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for child in children {
+            let current = self.rpc(
+                store,
+                "thread/read",
+                json!({"threadId":child,"includeTurns":false}),
+            )?;
+            ensure!(
+                current.pointer("/thread/id").and_then(Value::as_str) == Some(&child),
+                "Codex child identity changed"
+            );
+            if current
+                .pointer("/thread/status/type")
+                .and_then(Value::as_str)
+                != Some("idle")
+            {
+                return Ok(false);
+            }
+            // An idle model turn can still own a yielded shell process.
+            let terminals = self.rpc(
+                store,
+                "thread/backgroundTerminals/list",
+                json!({"threadId":child}),
+            )?;
+            if !terminals["data"]
+                .as_array()
+                .context("invalid Codex child background terminal list")?
+                .is_empty()
+                || terminals.get("nextCursor").is_some_and(|v| !v.is_null())
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn observe_children(&mut self, item: &Value) -> Result<()> {
         if matches!(item["tool"].as_str(), Some("spawnAgent" | "resumeAgent")) {
             if let Some(ids) = item["receiverThreadIds"].as_array() {

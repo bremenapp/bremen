@@ -42,8 +42,8 @@ func fixtureControl(_ session: String) -> JSON {
     "session": .string(session), "revision": .integer(7), "workflow_revision": .integer(3),
     "running": .bool(false), "cancelling": .bool(false), "recovering": .bool(false),
     "recovery": .null, "recovery_detail": .null, "pending": .null, "status": .null,
-    "next_instruction": .null, "can_run": .bool(true), "can_cancel": .bool(false), "question": .null,
-    "task_plan": .null, "native_plan": .null, "limit_question": .null, "waiting_until": .null,
+    "can_run": .bool(true), "can_cancel": .bool(false), "question": .null,
+    "native_plan": .null, "limit_question": .null, "waiting_until": .null,
     "pending_messages": .integer(0),
   ])
 }

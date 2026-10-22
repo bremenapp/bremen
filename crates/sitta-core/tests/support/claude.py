@@ -43,6 +43,7 @@ effort=sys.argv[sys.argv.index('--effort')+1] if '--effort' in sys.argv else Non
 if session!='metadata':(state/'launch-effort').write_text(effort or '')
 native='--permission-prompt-tool' in sys.argv
 native_tools=['Read','Write','Edit','Glob','Grep','Bash','Agent','Skill']
+sdk_servers=[]
 model='fixture-model';turn=int(saved.read_text()) if resumed else 0;local_turn=0;active=False;turn_id=None;final_answer='';usage_reads=0;cancel_file_sent=False
 def workflow():
  plan=json.loads((root/'workflow.json').read_text()) if (root/'workflow.json').exists() else {}
@@ -122,7 +123,8 @@ def native_result(allowed):
   elif native_name=='Read':output=Path(native_args['file_path']).read_text()
   elif native_name=='Skill':output='skill loaded';(state/'skill-loaded').touch()
  send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'tool-'+str(turn),'is_error':failed,'content':output}]},'tool_use_result':structured})
- complete()
+ if mode()=='crew-tools' and crew_pending:next_crew_call()
+ else:complete()
 def child_start():
  (state/'child-started').touch()
  cid='child-'+str(turn);pid='tool-'+str(turn)
@@ -140,6 +142,10 @@ def child_done(allowed,read=True):
  if read and mode()!='native-child-missing-read':send({'type':'user','session_id':session,'parent_tool_use_id':pid,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'read-'+str(turn),'is_error':not allowed,'content':'fixture contents' if allowed else 'cancelled'}]}})
  if mode() in ['native-child-background','native-child-inventory','native-child-background-late','native-child-background-late-ack','native-child-background-late-tool']:
   send({'type':'system','subtype':'task_notification','session_id':session,'task_id':cid,'status':'completed' if allowed else 'stopped','tool_use_id':pid,'summary':'done','output_file':''})
+  if mode()=='native-child-background-late':
+   send({'type':'stream_event','session_id':session,'parent_tool_use_id':pid,'event':{'type':'message_stop'}})
+   send({'type':'assistant','session_id':session,'parent_tool_use_id':pid,'agent_id':cid,'message':{'model':model,'content':[{'type':'text','text':'child stopped'}]}})
+   send({'type':'tool_use_summary','session_id':session,'parent_tool_use_id':pid,'summary':'child stopped'})
   send({'type':'system','subtype':'background_tasks_changed','session_id':session,'tasks':[]})
   if active:complete(not allowed)
   return
@@ -156,9 +162,29 @@ def tool():
   native_tool('Write',{'file_path':str(Path(args['path']).absolute()),'content':args['content']});return
  send({'type':'assistant','session_id':'foreign' if mode()=='foreign-file' else session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':'tool-'+str(turn),'name':'mcp__sitta__sitta_write_file','input':args}]}})
  send({'type':'control_request','request_id':'tool-request-'+str(turn),'request':{'subtype':'mcp_message','server_name':'sitta','message':{'jsonrpc':'2.0','id':turn,'method':'tools/call','params':{'name':'sitta_write_file','arguments':args}}}})
+crew_pending=[]
+crew_serial=0
+def next_crew_call():
+ global crew_call,crew_serial,crew_key
+ if not crew_pending:complete();return
+ crew_serial+=1;crew_key='crew-tool-'+str(crew_serial)
+ crew_call=crew_pending.pop(0)
+ name='mcp__sitta_crew__'+crew_call['name'];args=crew_call.get('arguments',{})
+ send({'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':crew_key,'name':name,'input':args}]}})
+ send({'type':'control_request','request_id':'crew-permission-'+str(crew_serial),'request':{'subtype':'can_use_tool','tool_name':name,'tool_use_id':crew_key,'input':args}})
+
 for line in sys.stdin:
  m=json.loads(line)
  if m['type']=='control_response':
+  if m['response']['request_id'].startswith('crew-permission-'):
+   if m['response'].get('response',{}).get('behavior')=='allow':
+    send({'type':'control_request','request_id':'crew-call-'+str(crew_serial),'request':{'subtype':'mcp_message','server_name':'sitta_crew','message':{'jsonrpc':'2.0','id':crew_serial,'method':'tools/call','params':{'name':crew_call['name'],'arguments':crew_call.get('arguments',{})}}}})
+   else:complete(True)
+  if m['response']['request_id'].startswith('crew-call-'):
+   import crew_fixture
+   result=m['response']['response']['mcp_response']['result'];crew_fixture.record(root,result)
+   send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':crew_key,'is_error':result.get('isError',False),'content':result['content']}]},'tool_use_result':{}})
+   next_crew_call()
   if m['response']['request_id'].startswith('native-request-'):
    (state/'native-reply.pending').write_text(json.dumps(m))
    (state/'native-reply.pending').replace(state/'native-reply')
@@ -189,6 +215,16 @@ for line in sys.stdin:
   if mode()=='native-skill':native_tool('Skill',{'skill':'sitta-fixture-skill'});continue
   if mode()=='native-foreground-shell':native_tool('Bash',{'command':'printf fixed'});continue
   if mode()=='native-command':native_tool('Bash',{'command':(root/'native-command').read_text()});continue
+  if mode()=='crew-tools':
+   import crew_fixture
+   plan=crew_fixture.plan(root);final_answer=plan['text']
+   if 'calls' in plan:
+    crew_pending=list(plan['calls'])
+    if plan.get('command'):native_tool('Bash',{'command':plan['command']})
+    else:next_crew_call()
+   elif plan.get('write'):native_tool('Write',{'file_path':str(Path(plan['write']['path']).absolute()),'content':plan['write']['content']})
+   else:complete()
+   continue
   if mode()=='workflow':
    plan=workflow();final_answer=plan['text']
    for fragment in plan.get('expected_input_fragments',[]):assert fragment in json.dumps(m), 'missing expected input: '+fragment
@@ -223,6 +259,9 @@ for line in sys.stdin:
  r=m['request'];name=r['subtype'];i=m['request_id']
  if mode()=='stderr':sys.stderr.write('x'*200000);sys.stderr.flush()
  if name=='initialize':
+  sdk_servers=r.get('sdkMcpServers',[])
+  if 'sitta_crew' in sdk_servers and mode()!='no-crew-tools':
+   send({'type':'control_request','request_id':'crew-list-'+str(i),'request':{'subtype':'mcp_message','server_name':'sitta_crew','message':{'jsonrpc':'2.0','id':1,'method':'tools/list'}}})
   (state/'initialize').write_text(json.dumps(r))
   if mode() in ['fast-model-specific','fast-model-probe-fails']:
    with (state/'metadata-models').open('a') as log:log.write(model+'\n')
@@ -249,7 +288,7 @@ for line in sys.stdin:
    while not (root/'quota-release').exists():time.sleep(.002)
   reply(i,quota())
  elif name=='list_permission_rules':reply(i,{} if mode()=='missing-permission-metadata' else {'state':{'rules':[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
- elif name=='mcp_status':reply(i,{'mcpServers':[{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}]})
+ elif name=='mcp_status':reply(i,{'mcpServers':([{'name':'sitta_crew','source':'sdk','status':'failed' if mode()=='no-crew-tools' else 'connected'}] if 'sitta_crew' in sdk_servers else []) + ([{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}])})
  elif name=='stop_task':
   (state/'child-stop-request').write_text(json.dumps(r));reply(i,{})
   if mode()=='native-child-background-late-tool':

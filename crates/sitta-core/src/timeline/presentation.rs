@@ -3,11 +3,6 @@ use super::*;
 use rusqlite::OptionalExtension;
 use std::collections::BTreeSet;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct AssignedWork {
-    pub plan_revision: i64,
-    pub responsibility: RoleResponsibility,
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttemptEndReason {
@@ -19,27 +14,22 @@ pub enum AttemptEndReason {
     Error,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RoleHandoff {
-    #[serde(default)]
-    pub note_refs: Vec<i64>,
-    pub from: String,
-    pub to: String,
-    pub reason: String,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TimelinePayload {
     TaskRequested,
     TaskResumed,
     TaskModelChanged,
     Assignment {
-        planned_work: Option<AssignedWork>,
+        instructions: Option<String>,
     },
     Transition {
         end_reason: AttemptEndReason,
-        assessment: Option<Assessment>,
-        handoff: Option<RoleHandoff>,
-        planned_work: Option<AssignedWork>,
+        instructions: Option<String>,
+    },
+    RoleCall {
+        role: String,
+        instructions: String,
+        purpose: Purpose,
     },
     MessageDelivery {
         ids: Vec<i64>,
@@ -79,16 +69,15 @@ pub struct ToolActivity {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AttemptChapter {
+    pub parent_attempt: Option<i64>,
     pub attempt_id: i64,
     pub source: TimelineSource,
     pub role_name: Option<String>,
     pub role_symbol: Option<RoleSymbol>,
-    pub planned_work: Option<AssignedWork>,
+    pub instructions: Option<String>,
     pub started_ms: i64,
     pub ended_ms: Option<i64>,
     pub end_reason: Option<AttemptEndReason>,
-    pub assessment: Option<Assessment>,
-    pub handoff: Option<RoleHandoff>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -154,17 +143,16 @@ pub struct MessageDelivery {
     pub attempt_id: Option<i64>,
 }
 
-pub(super) fn assigned(db: &Connection, task: i64, role: &str) -> Result<Option<AssignedWork>> {
-    Ok(crate::task_plan::read(db, task)?.and_then(|p| {
-        p.plan
-            .responsibilities
-            .into_iter()
-            .find(|r| r.role == role)
-            .map(|responsibility| AssignedWork {
-                plan_revision: p.revision,
-                responsibility,
-            })
-    }))
+pub(super) fn assigned(db: &Connection, task: i64, role: &str) -> Result<Option<String>> {
+    Ok(
+        crate::orchestration::storage::read(db, task)?.and_then(|flow| {
+            flow.calls
+                .into_iter()
+                .rev()
+                .find(|call| call.role == role)
+                .map(|call| call.instructions)
+        }),
+    )
 }
 
 pub(crate) fn chapter(db: &Connection, a: &Attempt) -> Result<AttemptChapter> {
@@ -182,16 +170,15 @@ pub(crate) fn chapter(db: &Connection, a: &Attempt) -> Result<AttemptChapter> {
                 .find(|r| r.id == a.assignment.role)
         });
     let mut c = AttemptChapter {
+        parent_attempt: a.parent_attempt,
         attempt_id: id,
         source: source(db, id)?,
         role_name: role.as_ref().map(|r| r.name.clone()),
         role_symbol: role.map(|r| r.symbol),
-        planned_work: None,
+        instructions: None,
         started_ms: a.started_ms,
         ended_ms: a.ended_ms,
         end_reason: None,
-        assessment: None,
-        handoff: None,
     };
     let mut rejected_for_response = false;
     // At most the latest assignment and transition, using the partial index.
@@ -200,22 +187,18 @@ pub(crate) fn chapter(db: &Connection, a: &Attempt) -> Result<AttemptChapter> {
         if let Some(raw) = raw {
             let e: TimelineEntry = decode(raw)?;
             match e.payload {
-                Some(TimelinePayload::Assignment { planned_work }) => c.planned_work = planned_work,
+                Some(TimelinePayload::Assignment { instructions }) => c.instructions = instructions,
                 Some(TimelinePayload::Transition {
                     end_reason,
-                    assessment,
-                    handoff,
-                    planned_work,
+                    instructions,
                 }) => {
                     // A rejected execution can end as Failed while its
                     // confirmed limit boundary asks for a user response.
                     // An accepted question does not override a later failure.
                     rejected_for_response = e.kind == TimelineKind::Error
                         && end_reason == AttemptEndReason::AwaitingResponse;
-                    c.planned_work = planned_work.or(c.planned_work);
+                    c.instructions = instructions.or(c.instructions);
                     c.end_reason = a.ended_ms.map(|_| end_reason);
-                    c.assessment = assessment;
-                    c.handoff = handoff;
                 }
                 _ => {}
             }
@@ -546,48 +529,4 @@ pub(crate) fn patch_counts(patch: &str) -> Option<(u64, u64)> {
         }
     }
     (hunks > 0 && remaining == (0, 0)).then_some(counts)
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn check_handoff(
-    db: &Connection,
-    task: i64,
-    ids: &[i64],
-    request: &crate::orchestration::ModelRequest,
-    failed: bool,
-) -> Result<()> {
-    let Some(id) = ids.last() else { return Ok(()) };
-    let Some(check) = check(db, *id)? else {
-        return Ok(());
-    };
-    let Some(attempt) = check.after_attempt_id else {
-        return Ok(());
-    };
-    let previous = chapter(db, &store::attempt(db, attempt)?)?;
-    let mut e = entry(
-        TimelineKind::Handoff,
-        if failed {
-            "Returned to role after failed checks"
-        } else {
-            "Handed off to role after passed checks"
-        },
-    );
-    e.source = Some(previous.source.clone());
-    e.reference = Some(TimelineReference::Command(*id));
-    e.payload = Some(TimelinePayload::Transition {
-        end_reason: if failed {
-            AttemptEndReason::ChecksFailedReturn
-        } else {
-            previous.end_reason.unwrap_or(AttemptEndReason::Continuing)
-        },
-        assessment: previous.assessment,
-        handoff: Some(RoleHandoff {
-            note_refs: request.note_refs.clone(),
-            from: previous.source.role,
-            to: request.role.clone(),
-            reason: request.reason.clone(),
-        }),
-        planned_work: previous.planned_work,
-    });
-    append(db, task, e)
 }

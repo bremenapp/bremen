@@ -51,7 +51,7 @@ pub mod orchestration;
 mod policy;
 mod presentation;
 pub use presentation::*;
-mod proposal;
+mod native_plan;
 #[cfg(target_os = "macos")]
 mod provider_io;
 #[cfg(target_os = "macos")]
@@ -61,12 +61,13 @@ mod publication;
 #[cfg(target_os = "macos")]
 pub mod recommendations;
 mod report;
+#[cfg(target_os = "macos")]
+mod role_tools;
 mod roles;
 mod selection;
 mod store;
 #[cfg(target_os = "macos")]
 pub mod supervisor;
-mod task_plan;
 pub mod timeline;
 pub mod trash;
 mod workspace;
@@ -82,14 +83,11 @@ pub use crews::*;
 pub use limits::*;
 pub use messages::{StaleMessageQuestion, UserMessage};
 pub use model::*;
+pub use native_plan::{NativePlan, NativePlanStatus, NativePlanStep};
 pub use policy::*;
 pub use roles::*;
 pub use selection::*;
 pub use store::Store;
-pub use task_plan::{
-    NativePlan, NativePlanStatus, NativePlanStep, OmittedRole, RoleEvidence, RoleResponsibility,
-    TaskPlan, TaskPlanState,
-};
 pub use workspace::workspace_revision;
 
 mod speed;

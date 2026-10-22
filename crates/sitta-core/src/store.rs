@@ -58,15 +58,12 @@ CREATE TABLE team_roles(team_id INTEGER NOT NULL REFERENCES teams(id),role_id IN
 CREATE INDEX role_teams ON team_roles(role_id,team_id);
 CREATE TABLE task_teams(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),team_id INTEGER NOT NULL,revision INTEGER NOT NULL,FOREIGN KEY(team_id,revision) REFERENCES team_revisions(team_id,revision));
 CREATE TABLE orchestrations(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),revision INTEGER NOT NULL,data TEXT NOT NULL);
-CREATE TABLE task_plans(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL);
 CREATE TABLE task_limits(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),data TEXT NOT NULL);
 CREATE TABLE task_model_changes(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),role TEXT NOT NULL,data TEXT NOT NULL);
 CREATE INDEX task_model_changes_role ON task_model_changes(task_id,role,id);
 CREATE TABLE task_quota_grants(task_id INTEGER NOT NULL REFERENCES tasks(id),model TEXT NOT NULL,window TEXT NOT NULL,resets_ms INTEGER NOT NULL,PRIMARY KEY(task_id,model,window));
 CREATE TABLE agent_tools(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),attempt_id INTEGER NOT NULL REFERENCES attempts(id),turn_id TEXT NOT NULL,item_id TEXT NOT NULL,data TEXT NOT NULL,UNIQUE(attempt_id,turn_id,item_id));
 CREATE INDEX agent_tools_task ON agent_tools(task_id,id);
-CREATE TABLE shared_notes(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),attempt_id INTEGER NOT NULL REFERENCES attempts(id),role TEXT NOT NULL,data TEXT NOT NULL);
-CREATE INDEX shared_notes_task ON shared_notes(task_id,id);
 CREATE TABLE user_messages(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id),client_id TEXT NOT NULL,at_ms INTEGER NOT NULL,text TEXT NOT NULL,reply_to INTEGER,question TEXT,context_bytes INTEGER NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','applied','cancelled')),delivery TEXT,delivered_ms INTEGER,delivered_attempt_id INTEGER,deleted INTEGER NOT NULL DEFAULT 0,UNIQUE(task_id,client_id));
 CREATE INDEX user_messages_pending ON user_messages(task_id,status,id);
 CREATE INDEX user_messages_task ON user_messages(task_id,id);
@@ -370,6 +367,27 @@ pub(crate) fn owns_lease(db: &Connection, value: &Attempt) -> Result<()> {
     );
     Ok(())
 }
+pub(crate) fn delegated_admission(db: &Connection, task_id: i64, parent: i64) -> Result<()> {
+    let owner = attempt(db, parent)?;
+    owns_lease(db, &owner)?;
+    ensure!(
+        owner.task_id == task_id
+            && owner.parent_attempt.is_none()
+            && owner.ended_ms.is_none()
+            && owner.stop_requested.is_none(),
+        "Lead is not available for a role call"
+    );
+    ensure!(
+        crate::messages::pending(db, task_id)? == 0,
+        "New user input is waiting"
+    );
+    let crew = crate::limits::effective_execution(db, task_id)?;
+    ensure!(
+        crew.config.orchestrator.as_deref() == Some(owner.assignment.role.as_str()),
+        "Only the lead can delegate roles"
+    );
+    Ok(())
+}
 pub(crate) fn ensure_releasable(db: &Connection, value: &Attempt) -> Result<()> {
     owns_lease(db, value)?;
     let process: Option<String> = db
@@ -398,14 +416,21 @@ fn release(db: &Connection, value: &Attempt, task: &Task, revision: Option<Strin
         None => task_workspace_revision(db, &task.workspace)?,
     };
     let saved = latest_checkpoint(db, task.id)?.context("missing task checkpoint")?;
-    // Prose cannot replace the Lead's checkpoint or its completion evidence.
-    if crate::orchestration::conversation::is_assignment(&value.assignment) {
+    save_checkpoint_record(db, task, Some(value), saved.progress, revision)?;
+    if let Some(parent) = value.parent_attempt {
+        let owner = attempt(db, parent)?;
         ensure!(
-            revision == saved.workspace_revision,
-            "conversation changed the workspace; cleanup and reconciliation are required"
+            owner.task_id == task.id && owner.ended_ms.is_none(),
+            "Delegating lead changed before role cleanup"
         );
-    } else {
-        save_checkpoint_record(db, task, Some(value), saved.progress, revision)?;
+        db.execute(
+            "UPDATE leases SET attempt_id=?2 WHERE attempt_id=?1",
+            params![value.id, parent],
+        )?;
+        if value.outcome == Some(Outcome::Cancelled) {
+            return stop_attempt(db, parent, Outcome::Cancelled);
+        }
+        return state(db, task.id, TaskState::Running);
     }
     db.execute("DELETE FROM leases WHERE attempt_id=?1", [value.id])?;
     state(
@@ -1030,11 +1055,53 @@ impl Store {
     pub(crate) fn start_attempt_in_workflow(
         &mut self,
         task_id: i64,
+        assignment: Assignment,
+        policy: &Policy,
+        observations: &[QuotaObservation],
+        reason: &str,
+        boundary: Option<WorkflowBoundary>,
+    ) -> Result<Attempt> {
+        self.start_attempt_with_parent(
+            task_id,
+            assignment,
+            policy,
+            observations,
+            reason,
+            boundary,
+            None,
+        )
+    }
+
+    pub(crate) fn start_role_attempt(
+        &mut self,
+        parent: i64,
+        assignment: Assignment,
+        policy: &Policy,
+        observations: &[QuotaObservation],
+        reason: &str,
+    ) -> Result<Attempt> {
+        let owner = self.attempt(parent)?;
+        self.start_attempt_with_parent(
+            owner.task_id,
+            assignment,
+            policy,
+            observations,
+            reason,
+            None,
+            Some(parent),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_attempt_with_parent(
+        &mut self,
+        task_id: i64,
         mut assignment: Assignment,
         policy: &Policy,
         observations: &[QuotaObservation],
         reason: &str,
         boundary: Option<WorkflowBoundary>,
+        parent: Option<i64>,
     ) -> Result<Attempt> {
         ensure!(!reason.trim().is_empty(), "assignment reason is required");
         #[cfg(target_os = "macos")]
@@ -1051,13 +1118,8 @@ impl Store {
             authorize(&policy, &assignment, observations, now()?)?;
         }
         #[cfg(target_os = "macos")]
-        let observed = FreeWorkspaceObservation::read(&self.db, task_id, true, |task| {
-            ensure!(
-                matches!(task.state, TaskState::Ready | TaskState::Waiting),
-                "task cannot be assigned in this state"
-            );
-            Ok(())
-        })?;
+        let observed =
+            crate::workspace_observation::AdmissionObservation::read(&self.db, task_id, parent)?;
         let live = self
             .live_policy
             .as_ref()
@@ -1074,20 +1136,41 @@ impl Store {
         let task = task(&tx, task_id)?;
         crate::crews::bind_assignment(&tx, &task, &mut assignment)?;
         ensure!(
-            matches!(task.state, TaskState::Ready | TaskState::Waiting),
+            if let Some(parent) = parent {
+                delegated_admission(&tx, task_id, parent)?;
+                task.state == TaskState::Running
+            } else {
+                matches!(task.state, TaskState::Ready | TaskState::Waiting)
+            },
             "task cannot be assigned in this state"
         );
         #[cfg(target_os = "macos")]
         observed.validate(&tx)?;
         #[cfg(not(target_os = "macos"))]
-        workspace_free(&tx, &task.workspace)?;
+        if let Some(parent) = parent {
+            delegated_admission(&tx, task_id, parent)?;
+        } else {
+            workspace_free(&tx, &task.workspace)?;
+        }
         let previous = last_attempt(&tx, task_id)?;
         if let Some(ref prior) = previous {
             ensure!(
-                prior.ended_ms.is_some()
-                    && prior.stop.as_ref().is_some_and(StopEvidence::confirmed),
+                Some(prior.id) == parent
+                    || (prior.ended_ms.is_some()
+                        && prior.stop.as_ref().is_some_and(StopEvidence::confirmed)),
                 "previous execution has no confirmed stop evidence"
             );
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(parent) = parent {
+            let owner = attempt(&tx, parent)?;
+            save_checkpoint_record(
+                &tx,
+                &task,
+                Some(&owner),
+                Progress::default(),
+                observed.revision().to_owned(),
+            )?;
         }
         let input = match latest_checkpoint(&tx, task_id)? {
             Some(value) => value,
@@ -1100,8 +1183,7 @@ impl Store {
                         None,
                         Progress::default(),
                         observed
-                            .initial_revision
-                            .clone()
+                            .initial_revision()
                             .context("missing initial workspace observation")?,
                     )?
                 }
@@ -1113,7 +1195,7 @@ impl Store {
         };
         check_workflow_boundary(&tx, task_id, input.id, boundary)?;
         #[cfg(target_os = "macos")]
-        let revision = observed.revision;
+        let revision = observed.revision().to_owned();
         #[cfg(not(target_os = "macos"))]
         let revision = task_workspace_revision(&tx, &task.workspace)?;
         ensure!(
@@ -1139,26 +1221,25 @@ impl Store {
             stop: None,
             reason: reason.into(),
             previous_attempt: previous.as_ref().map(|a| a.id),
+            parent_attempt: parent,
             previous_seq: previous.as_ref().map(|a| a.last_seq),
             input_checkpoint: Some(input.id),
         };
         save_attempt(&tx, &value)?;
-        #[cfg(target_os = "macos")]
-        let preserve_role = crate::orchestration::followup::preserves_completion(
-            &tx,
-            task_id,
-            &value.assignment,
-            boundary,
-        )?;
-        #[cfg(not(target_os = "macos"))]
-        let preserve_role = false;
-        if !preserve_role && !crate::orchestration::conversation::is_assignment(&value.assignment) {
-            crate::task_plan::invalidate_role(&tx, task_id, &value.assignment.role)?;
+        if let Some(parent) = parent {
+            ensure!(
+                tx.execute(
+                    "UPDATE leases SET attempt_id=?2 WHERE attempt_id=?1",
+                    params![parent, value.id]
+                )? == 1,
+                "Lead no longer owns this workspace"
+            );
+        } else {
+            tx.execute(
+                "INSERT INTO leases(workspace,task_id,attempt_id) VALUES(?1,?2,?3)",
+                params![task.workspace.to_str(), task_id, value.id],
+            )?;
         }
-        tx.execute(
-            "INSERT INTO leases(workspace,task_id,attempt_id) VALUES(?1,?2,?3)",
-            params![task.workspace.to_str(), task_id, value.id],
-        )?;
         state(&tx, task_id, TaskState::Running)?;
         audit(
             &tx,
@@ -1628,23 +1709,10 @@ pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> R
             && verification.checks.iter().all(|c| c.exit_code == 0),
         "verification failed"
     );
-    crate::task_plan::ensure_complete(db, &task, &saved.workspace_revision)?;
-    if let Some(flow) = crate::orchestration::storage::read(db, task.id)? {
-        let crew = crate::crews::revision(db, flow.crew)?;
-        ensure!(
-            crew.config.orchestrator.as_deref() == Some(flow.source.role.as_str())
-                && flow.checkpoint == Some(saved.id)
-                && matches!(
-                    flow.action,
-                    crate::orchestration::Action::Complete { .. }
-                        | crate::orchestration::Action::Check {
-                            on_success: None,
-                            ..
-                        }
-                ),
-            "completion requires an accepted lead decision for the current checkpoint"
-        );
-    }
+    ensure!(
+        crate::orchestration::storage::read(db, task.id)?.is_none(),
+        "Crew tasks finish through the lead tool"
+    );
     state(db, id, TaskState::Completed)?;
     audit(db, id, None, "completed", &verification_id)?;
     Ok(())

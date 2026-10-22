@@ -188,31 +188,9 @@ private struct LeadView: View {
     case .conversation:
       // The writer line under the prose says who wrote it; no extra header.
       BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live).padding(.leading, Geometry.leadInset)
-    // A finished look with nothing to say, open or hand on draws nothing.
-    case .check where !lead.live && lead.handoff == nil && lead.assessment == nil && lead.blocks.isEmpty
-      && lead.handoffNotes.isEmpty:
-      EmptyView()
     case .check:
-      VStack(alignment: .leading, spacing: 10) {
-        TrunkKnot(fill: Palette.sheet, edge: Palette.fog) {
-          Button {
-            withAnimation(Motion.ease) { expanded.toggle() }
-          } label: {
-            // The Lead's look between turns is process: one quiet line that opens.
-            HStack(spacing: 8) {
-              Chevron(open: expanded)
-              Text(reason).font(Typeface.text(12.5)).foregroundStyle(Palette.fog).lineLimit(2)
-              ForEach(lead.handoffNotes) { NoteRef(line: $0) }
-              if let name = lead.handoffName {
-                HandoffTarget(name: name, symbol: lead.handoffSymbol, live: lead.handoffLive)
-              }
-            }
-          }.buttonStyle(.tactile)
-        }
-        if expanded && !lead.blocks.isEmpty {
-          BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live).padding(.leading, Geometry.leadInset)
-        }
-      }
+      // Role calls carry their own collapsed instruction line.
+      BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live).padding(.leading, Geometry.leadInset)
     case .plan, .final:
       VStack(alignment: .leading, spacing: 10) {
         Button {
@@ -228,9 +206,7 @@ private struct LeadView: View {
             Elapsed(start: lead.startedMs, end: lead.endedMs, live: lead.live)
           }.frame(minHeight: 28).contentShape(Rectangle())
         }.buttonStyle(.tactile)
-        if lead.kind == .final, let assessment = lead.assessment {
-          ResultCard(assessment: assessment)
-        } else if !expanded {
+        if !expanded {
           Button {
             withAnimation(Motion.ease) { expanded.toggle() }
           } label: {
@@ -249,26 +225,7 @@ private struct LeadView: View {
   }
 
   private var reason: String {
-    lead.handoff?.reason ?? lead.assessment?.summary ?? (lead.live ? "Checking" : "Checked")
-  }
-}
-
-private struct HandoffTarget: View {
-  let name: String
-  let symbol: RoleSymbol?
-  var live = false
-  var body: some View {
-    HStack(spacing: 5) {
-      Image(systemName: "arrow.right").font(.system(size: 9, weight: .semibold))
-        .foregroundStyle(Palette.fog)
-      if let symbol {
-        Circle().fill(Palette.sheet)
-          .overlay(Circle().strokeBorder(live ? Palette.ink : Palette.branch, lineWidth: 1.2))
-          .overlay(RoleMark(symbol: symbol, size: 9, color: live ? Palette.ink : Palette.fog))
-          .frame(width: 16, height: 16)
-      }
-      Text(name).font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
-    }.fixedSize()
+    lead.live ? "Working" : "Lead response"
   }
 }
 
@@ -315,7 +272,7 @@ private struct BranchView: View {
         Button {
           withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
         } label: {
-          FoldLine(text: summary, problem: branch.endReason == .error, notes: branch.notes)
+          FoldLine(text: summary, problem: branch.endReason == .error)
             .contentShape(Rectangle())
         }.buttonStyle(.tactile)
       }
@@ -423,8 +380,7 @@ private struct BlockList: View {
       ForEach(blocks) { block in
         view(block).frame(maxWidth: .infinity, alignment: .leading)
           .overlay(alignment: .topLeading) {
-            // Note rows put their own marks on the spine.
-            if case .notes = block {} else { dot }
+            dot
           }
           .transition(.opacity.combined(with: .offset(y: 6)))
       }
@@ -533,8 +489,13 @@ private struct BlockList: View {
       FlowChips(files: files)
     case .check(let check):
       CheckBlock(check: check)
-    case .notes(_, let lines):
-      NoteBlock(lines: lines, onSpine: spine != .none)
+    case .roleCall(_, let role, let instructions):
+      DisclosureGroup {
+        Text(instructions).textSelection(.enabled)
+      } label: {
+        Text("\(role) · \(instructions)").lineLimit(1)
+      }.font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+
     case .work(let id, let steps):
       let open = opened.contains(id)
       VStack(alignment: .leading, spacing: 8) {
@@ -595,117 +556,6 @@ private struct WorkLine: View {
   }
   static func duration(_ seconds: Int) -> String {
     seconds < 60 ? "\(seconds)s" : "\(seconds / 60)m \(seconds % 60)s"
-  }
-}
-
-// What a role left at the end of its work: facts with their sources, questions
-// for another role, and concerns. Marks sit where the spine dots would be.
-private struct NoteBlock: View {
-  let lines: [NoteLine]
-  let onSpine: Bool
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 3) {
-      HStack(spacing: 8) {
-        Text("Notes").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-        Rectangle().fill(Palette.rule).frame(height: 1)
-      }.padding(.bottom, 2)
-      ForEach(lines) { line in
-        HStack(alignment: .top, spacing: 8) {
-          if !onSpine { NoteMark(kind: line.kind) }
-          row(line)
-        }
-        .overlay(alignment: .topLeading) {
-          if onSpine {
-            NoteMark(kind: line.kind).offset(x: Geometry.branchX - Geometry.branchInset - 8, y: 3)
-          }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Self.label(line))
-      }
-    }
-  }
-
-  private func row(_ line: NoteLine) -> some View {
-    VStack(alignment: .leading, spacing: 3) {
-      Text(line.text)
-        .font(Typeface.text(12.5, line.kind == .question ? .medium : .regular))
-        .foregroundStyle(line.kind == .question ? Palette.black : Palette.ink)
-        .lineSpacing(2).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-      if !line.references.isEmpty || line.target != nil { chips(line) }
-    }
-  }
-
-  private func chips(_ line: NoteLine) -> some View {
-    FlowLayout(spacing: 6) {
-      ForEach(line.references, id: \.self) { reference in
-        Text(reference).font(Typeface.mono(10.5)).foregroundStyle(Palette.ink)
-          .padding(.horizontal, 7).frame(height: 20)
-          .background(RoundedRectangle(cornerRadius: 5).fill(Palette.paper))
-      }
-      if let target = line.target {
-        HStack(spacing: 5) {
-          if let symbol = line.targetSymbol {
-            Circle().fill(Palette.sheet)
-              .overlay(Circle().strokeBorder(Palette.ink, lineWidth: 1.6))
-              .overlay(RoleMark(symbol: symbol, size: 9, color: Palette.ink))
-              .frame(width: 16, height: 16)
-          }
-          Text(target)
-          if line.passed {
-            Image(systemName: "arrow.right").font(.system(size: 8, weight: .semibold))
-            Text("Handoff")
-          }
-        }.font(Typeface.text(11.5)).foregroundStyle(Palette.fog).frame(height: 20)
-      }
-    }
-  }
-
-  private static func label(_ line: NoteLine) -> String {
-    let kind = switch line.kind {
-    case .fact: "Fact"
-    case .question: "Question"
-    case .concern: "Concern"
-    }
-    return [kind, line.text, line.target.map { "To \($0)" } ?? "", line.passed ? "Handoff" : ""]
-      .filter { !$0.isEmpty }.joined(separator: ", ")
-  }
-}
-
-private struct NoteMark: View {
-  let kind: SharedWorkNote.Note.Kind
-  var body: some View {
-    ZStack {
-      Circle().fill(Palette.sheet)
-      switch kind {
-      case .fact:
-        Circle().strokeBorder(Palette.fog, lineWidth: 1.5)
-        Image(systemName: "checkmark").font(.system(size: 7, weight: .heavy)).foregroundStyle(Palette.ink)
-      case .question:
-        Circle().strokeBorder(Palette.ink, lineWidth: 2)
-        Text("?").font(Typeface.text(10, .semibold)).foregroundStyle(Palette.ink)
-      case .concern:
-        Circle().strokeBorder(Palette.fog, style: StrokeStyle(lineWidth: 1.5, dash: [2, 1.6]))
-        Text("!").font(Typeface.text(10, .semibold)).foregroundStyle(Palette.ink)
-      }
-    }
-    .frame(width: 16, height: 16)
-    .accessibilityHidden(true)
-  }
-}
-
-// A shared note the Lead put into a handoff.
-private struct NoteRef: View {
-  let line: NoteLine
-  var body: some View {
-    HStack(spacing: 5) {
-      NoteMark(kind: line.kind).scaleEffect(0.875).frame(width: 14, height: 14)
-      Text(line.text).font(Typeface.text(11.5)).foregroundStyle(Palette.ink).lineLimit(1)
-        .frame(maxWidth: 260, alignment: .leading)
-    }
-    .padding(.leading, 4).padding(.trailing, 9).frame(height: 22).fixedSize()
-    .overlay(Capsule().strokeBorder(Palette.rule))
-    .tip(line.text)
   }
 }
 
@@ -927,34 +777,13 @@ struct UserBubble: View {
   }
 }
 
-private struct ResultCard: View {
-  let assessment: TaskPlanState.Evidence.Assessment
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text(assessment.summary).font(Typeface.text(13)).foregroundStyle(Palette.black)
-        .textSelection(.enabled)
-      if !assessment.limitations.isEmpty {
-        Text("Not checked: " + assessment.limitations.joined(separator: ", "))
-          .font(Typeface.text(12)).foregroundStyle(Palette.fog)
-      }
-    }
-    .padding(14)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.rule))
-  }
-}
-
 private struct FoldLine: View {
   let text: String
   var problem = false
-  var notes: [NoteLine] = []
   var body: some View {
     HStack(spacing: 8) {
       Text(text).lineLimit(1).truncationMode(.tail)
         .foregroundStyle(problem ? Palette.red : Palette.fog)
-      if !notes.isEmpty { CountChip(text: "Notes \(notes.count)") }
-      let questions = notes.filter { $0.kind == .question }.count
-      if questions > 0 { CountChip(text: "Questions \(questions)", question: true) }
       Spacer(minLength: 8)
       Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
         .foregroundStyle(Palette.fog)
@@ -975,22 +804,6 @@ private struct AuthorLine: View {
     }
     .foregroundStyle(Palette.fog)
     .accessibilityElement(children: .combine)
-  }
-}
-
-private struct CountChip: View {
-  let text: String
-  var question = false
-  var body: some View {
-    HStack(spacing: 4) {
-      if question {
-        Text("?").font(Typeface.text(8, .semibold)).frame(width: 12, height: 12)
-          .overlay(Circle().strokeBorder(Palette.ink, lineWidth: 1.4))
-      }
-      Text(text).font(Typeface.text(11))
-    }
-    .foregroundStyle(Palette.ink).padding(.horizontal, 7).frame(height: 20)
-    .background(Capsule().fill(Palette.soft)).fixedSize()
   }
 }
 

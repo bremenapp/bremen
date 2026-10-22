@@ -157,10 +157,6 @@ impl Store {
         Ok(())
     }
     fn capture_content(&mut self, a: &Attempt, content: &ContentEvent) -> Result<()> {
-        // Prose is published once its strict response envelope is accepted.
-        if crate::orchestration::conversation::is_assignment(&a.assignment) {
-            return Ok(());
-        }
         ensure!(
             !content.turn_id.is_empty()
                 && content.turn_id.len() <= 1024
@@ -339,6 +335,31 @@ impl Store {
                 }
                 self.observe_timeline(*task_id, e)?;
             }
+            Activity::Assigned(attempt) if attempt.parent_attempt.is_some() => {
+                let mut e = entry(TimelineKind::Task, "Role session started");
+                e.source = Some(source(&self.db, attempt.id)?);
+                e.payload = Some(TimelinePayload::Assignment {
+                    instructions: presentation::assigned(
+                        &self.db,
+                        attempt.task_id,
+                        &attempt.assignment.role,
+                    )?,
+                });
+                self.observe_timeline(attempt.task_id, e)?;
+            }
+            Activity::RoleCall { parent, request } => {
+                let crew = self.task_crew_revision(parent.task_id)?;
+                let name = &crew.config.role(&request.role)?.name;
+                let mut e = entry(TimelineKind::Handoff, name);
+                e.detail = request.instructions.clone();
+                e.source = Some(source(&self.db, parent.id)?);
+                e.payload = Some(TimelinePayload::RoleCall {
+                    role: name.clone(),
+                    instructions: request.instructions.clone(),
+                    purpose: request.purpose,
+                });
+                self.observe_timeline(parent.task_id, e)?;
+            }
             Activity::Provider { attempt: a, event } => {
                 use crate::codex::CodexEvent as C;
                 match event {
@@ -479,17 +500,60 @@ impl Store {
                             )?;
                         }
                     }
-                    // Raw messages may contain Decision JSON. The validated
-                    // response field is published only in its commit transaction.
+                    ProviderEvent::Codex(C::Message {
+                        item_id,
+                        text,
+                        complete: true,
+                        final_answer: true,
+                    }) => {
+                        self.capture_content(
+                            a,
+                            &ContentEvent::new(
+                                "response",
+                                item_id,
+                                ContentKind::Commentary,
+                                ContentOperation::Replace,
+                                text,
+                            ),
+                        )?;
+                    }
+                    ProviderEvent::Claude(crate::claude::ClaudeEvent::FinalAnswer { text }) => {
+                        self.capture_content(
+                            a,
+                            &ContentEvent::new(
+                                "response",
+                                "final",
+                                ContentKind::Commentary,
+                                ContentOperation::Replace,
+                                text,
+                            ),
+                        )?;
+                    }
+                    ProviderEvent::Antigravity(crate::antigravity::AntigravityEvent::Turn {
+                        number,
+                        status: crate::antigravity::TurnStatus::Completed,
+                        summary,
+                    }) => {
+                        self.capture_content(
+                            a,
+                            &ContentEvent::new(
+                                number.to_string(),
+                                "final",
+                                ContentKind::Commentary,
+                                ContentOperation::Replace,
+                                summary,
+                            ),
+                        )?;
+                    }
+                    // Commentary and command output already have Content events.
+                    // Partial text without an item identity cannot replace the
+                    // completed response saved above.
                     ProviderEvent::Codex(
                         C::Message { .. }
                         | C::ReasoningSummaryDelta { .. }
                         | C::CommandOutputDelta { .. },
                     )
-                    | ProviderEvent::Claude(
-                        crate::claude::ClaudeEvent::Message { .. }
-                        | crate::claude::ClaudeEvent::FinalAnswer { .. },
-                    )
+                    | ProviderEvent::Claude(crate::claude::ClaudeEvent::Message { .. })
                     | ProviderEvent::Antigravity(crate::antigravity::AntigravityEvent::Text(_)) => {
                     }
                     _ => self.flush_timeline_due()?,

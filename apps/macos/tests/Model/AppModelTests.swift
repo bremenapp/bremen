@@ -178,7 +178,7 @@ final class FakeNative: NativeCalling {
     checkTaskAccountLabels()
     checkSpeedLines()
     checkOlderTaskPages()
-    checkQuestionOptionAnswer()
+    checkQuestionAnswer()
     checkTaskAlerts()
     checkNotificationPreferences()
     try await checkNotificationNavigation()
@@ -572,7 +572,7 @@ private func checkTaskAlerts() {
 }
 
 @MainActor
-private func checkQuestionOptionAnswer() {
+private func checkQuestionAnswer() {
   let native = FakeNative()
   let model = AppModel(native: native)
   model.shown()
@@ -583,17 +583,14 @@ private func checkQuestionOptionAnswer() {
   else { preconditionFailure() }
   control["question"] = .string("Keep the old label?")
   control["workflow_revision"] = .integer(7)
-  control["question_options"] = fixtureJSON(#"[{"label":"Change it","description":"Matches the copy.","recommended":true},{"label":"Keep it","description":"No change.","recommended":false}]"#)
   fields["control"] = .object(control)
   native.reply("open_task", .object(fields))
-  // A choice answers with its label as a reply to the shown question; the draft is untouched.
-  model.draft = "half-typed"
-  guard let option = model.control?.question_options?.first else { preconditionFailure("no options") }
-  model.answer(option)
+  model.draft = "Change it"
+  model.sendMessage()
   let action = native.request("action")["action"]
   precondition(action["text"].text == "Change it" && action["reply_to"] == .integer(7))
   native.reply("action", .object(fields))
-  precondition(model.draft == "half-typed")
+  precondition(model.draft.isEmpty)
 }
 
 @MainActor

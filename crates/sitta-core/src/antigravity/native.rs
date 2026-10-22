@@ -53,6 +53,17 @@ impl NativeState {
         self.command_seen = false;
         Ok(())
     }
+
+    fn role_boundary_ready(&self) -> bool {
+        !self.command_seen
+            && self
+                .tools
+                .values()
+                .all(|tool| tool.permission == Some(false) || crew_name(&tool.name).is_some())
+            // A child's command can return before its process exits. Only its
+            // fully idle Stop removes the child and permits a workspace handoff.
+            && self.children.is_empty()
+    }
 }
 
 // CLI 1.2.14 shortens long stream parameters to 512 characters plus an
@@ -89,7 +100,48 @@ fn recorded_tool(name: &str, input: &Value, assignment: &Assignment) -> Result<O
     })
 }
 
+fn crew_name(name: &str) -> Option<&str> {
+    name.strip_prefix("mcp_sitta_crew_")
+}
 impl AntigravityAttempt {
+    pub(crate) fn take_role_call(
+        &self,
+        store: &mut Store,
+    ) -> Result<Option<crate::role_tools::Call>> {
+        let Some(server) = &self.tools else {
+            return Ok(None);
+        };
+        let Some(call) = server.take() else {
+            return Ok(None);
+        };
+        let ready = self.native.role_boundary_ready();
+        if !ready && call.name != crate::role_tools::FINISH {
+            // Antigravity proves command shutdown only at Stop.fullyIdle.
+            // Keep this turn-wide restriction in this adapter; Codex and
+            // Claude can prove completion of individual commands.
+            let message = if self.native.command_seen {
+                let attempt = store.attempt(self.state.attempt_id)?;
+                crate::store::audit(
+                    &store.db,
+                    attempt.task_id,
+                    Some(attempt.id),
+                    "role_call_refused",
+                    &json!({"provider":"antigravity", "reason":"command_termination_unconfirmed",
+                        "turn_id":self.state.turn_id, "tool":call.name}),
+                )?;
+                "This role call was refused because a command you ran in this turn has no termination evidence yet. Call roles before running commands in a turn, or in a new turn."
+            } else {
+                "A native tool or agent is still running. Wait for it to finish before calling a crew role."
+            };
+            server.respond(&call.receipt, message, false)?;
+            return Ok(None);
+        }
+        Ok(Some(call))
+    }
+    pub(crate) fn before_role_result(&mut self, store: &mut Store) -> Result<()> {
+        self.refresh(store)
+    }
+
     pub(crate) fn message_boundary_ready(&self, _store: &Store) -> Result<bool> {
         let native = &self.native;
         // CLI 1.2.14 can emit DONE after WaitMsBeforeAsync while the command
@@ -258,7 +310,7 @@ impl AntigravityAttempt {
                         ),
                     "A read-only Antigravity role changed files"
                 );
-                if tool.run.is_none() {
+                if tool.run.is_none() && crew_name(&tool.name).is_none() {
                     let status = if tool.permission == Some(false) {
                         AgentToolStatus::Declined
                     } else if failed {
@@ -334,6 +386,12 @@ impl AntigravityAttempt {
                 "The Antigravity hook does not belong to the active turn"
             );
             if session != self.state.session_id {
+                if crew_name(hook["toolCall"]["name"].as_str().unwrap_or_default()).is_some()
+                    && post.is_none()
+                {
+                    self.native.bridge.reply(channel, bridge::DENY)?;
+                    continue;
+                }
                 if !self.child_hook(store, channel, hook, post.is_some())? {
                     self.native.waiting.push((channel, value));
                 }
@@ -397,6 +455,9 @@ impl AntigravityAttempt {
                     store.record_agent_tool(child.run)?;
                 }
                 native.stop_seen = true;
+                if let Some(server) = &self.tools {
+                    server.disarm();
+                }
                 self.state.fully_idle = value["fullyIdle"] == true;
                 native.bridge.reply(channel, bridge::STOP)?;
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
@@ -431,6 +492,25 @@ impl AntigravityAttempt {
                 "Antigravity tool and approval arguments differ or are duplicated"
             );
             tool.input = Some(input.clone());
+            if let Some(name) = crew_name(name) {
+                if let Some(server) = &self.tools {
+                    let denied = !server.contains(name)
+                        || store
+                            .attempt(self.state.attempt_id)?
+                            .stop_requested
+                            .is_some()
+                        || store.pending_messages(store.attempt(self.state.attempt_id)?.task_id)?
+                            != 0;
+                    if !denied {
+                        server.permit(name, input);
+                    }
+                    tool.permission = Some(!denied);
+                    native
+                        .bridge
+                        .reply(channel, if denied { bridge::DENY } else { bridge::ALLOW })?;
+                    continue;
+                }
+            }
             if name == "finish" {
                 // No filesystem or process effect. The same gate still has to
                 // be present, matched to this step, and return a valid response.

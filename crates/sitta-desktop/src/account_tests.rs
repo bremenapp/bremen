@@ -84,7 +84,6 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
         &p,
         &host,
         flow::Action::Ask {
-            options: Vec::new(),
             question: "Continue?".into(),
         },
     )?;
@@ -100,10 +99,6 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
     let lead = configured_host_lead(&mut host)?;
     let mut definition = lead.definition.clone();
     definition.model = Some(first_model.clone());
-    definition.conversation = Some(ConversationModel {
-        model: first_model.clone(),
-        effort: "low".into(),
-    });
     let lead = host
         .store
         .update_role(lead.reference, definition, &host.settings.catalog)?;
@@ -161,10 +156,8 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
         .iter()
         .map(|u| u["kind"].as_str().unwrap())
         .collect();
-    assert!(kinds.contains(&"role_model") && kinds.contains(&"role_conversation"));
-    assert!(kinds
-        .iter()
-        .all(|kind| matches!(*kind, "role_model" | "role_conversation")));
+    assert!(kinds.contains(&"role_model"));
+    assert!(kinds.iter().all(|kind| *kind == "role_model"));
     assert!(remove(&mut host, &first, Some(vec![])).is_err());
     assert_eq!(host.settings.runtime.clients.len(), 2);
     let settings = fs::read(p.root.path().join("settings.json"))?;

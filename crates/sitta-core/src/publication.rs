@@ -4,6 +4,36 @@ use crate::{store::*, *};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 
+/// Display the latest complete PR object observed in this task's native command
+/// results. No prose is parsed and this does not authorize publication.
+pub(crate) fn refresh_observation(
+    db: &Connection,
+    flow: &mut crate::orchestration::Workflow,
+    attempt_id: i64,
+) -> Result<()> {
+    let latest: Option<(i64, String)> = db.query_row(
+        "SELECT id,json_extract(json_extract(data,'$.tool.Command.output'),'$.url') FROM agent_tools
+         WHERE task_id=?1 AND json_extract(data,'$.status')='Completed'
+         AND (json_extract(data,'$.tool.Command.exit_code') IS NULL OR json_extract(data,'$.tool.Command.exit_code')=0)
+         AND json_extract(data,'$.tool.Command.output_truncated')=0
+         AND CASE WHEN json_valid(json_extract(data,'$.tool.Command.output'))
+             THEN json_extract(json_extract(data,'$.tool.Command.output'),'$.url') END IS NOT NULL
+         ORDER BY id DESC LIMIT 1", [flow.task_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    if latest.as_ref().is_some_and(|(tool_id, _)| {
+        flow.pull_request
+            .as_ref()
+            .is_some_and(|old| old.tool_id == *tool_id)
+    }) {
+        return Ok(());
+    }
+    if let Some((_, url)) = latest {
+        // An unrelated JSON object is not a PR observation. Its command still
+        // remains in the timeline with its original result.
+        let _ = accept_observation(db, flow, attempt_id, Some(&url));
+    }
+    Ok(())
+}
+
 /// Attach only a full, completed provider-observed command result selected
 /// by the lead. It does not authorize execution or certify remote CI/completion.
 pub(crate) fn accept_observation(

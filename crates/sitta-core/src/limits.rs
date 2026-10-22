@@ -240,8 +240,7 @@ pub(crate) fn answer_in(
             let Preference::Fixed(effort) = choices.effort else {
                 unreachable!()
             };
-            let function = (request.function.as_deref() == Some(LEAD_CONVERSATION_FUNCTION))
-                .then(|| LEAD_CONVERSATION_FUNCTION.to_owned());
+            let function = request.function.clone();
             let change = TaskModelChange {
                 function: function.clone(),
                 speed: request.speed,
@@ -269,10 +268,7 @@ pub(crate) fn answer_in(
                     .as_mut()
                     .unwrap_or(&mut *request),
             ] {
-                if previous.role == question.role
-                    && (previous.function.as_deref() == Some(LEAD_CONVERSATION_FUNCTION))
-                        == function.is_some()
-                {
+                if previous.role == question.role && previous.function == function {
                     previous.model = model.clone();
                     previous.effort = effort.clone();
                 }

@@ -257,7 +257,7 @@ fn installed_cli_compatibility_without_model_calls() -> Result<()> {
             Ok(discovery) => eprintln!(
                 "{provider:?} {}: {:?}; models={:?}; catalog={:?}",
                 discovery.cli_version(),
-                discovery.compatibility().status,
+                discovery.compatibility(),
                 discovery
                     .capabilities()
                     .iter()

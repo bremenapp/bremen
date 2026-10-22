@@ -41,8 +41,6 @@ pub struct CrewRole {
     /// Requires a provider screen tool with host approval and cleanup support.
     #[serde(default)]
     pub requires_computer_use: bool,
-    #[serde(default)]
-    pub conversation: Option<ConversationModel>,
     pub symbol: RoleSymbol,
     #[serde(default)]
     pub effort_requires_selection: bool,
@@ -64,8 +62,6 @@ pub struct CrewRole {
 struct SavedCrewRole {
     #[serde(default)]
     requires_computer_use: bool,
-    #[serde(default)]
-    conversation: Option<ConversationModel>,
     symbol: Option<RoleSymbol>,
     #[serde(default)]
     effort_requires_selection: bool,
@@ -83,7 +79,7 @@ impl From<SavedCrewRole> for CrewRole {
     fn from(saved: SavedCrewRole) -> Self {
         Self {
             requires_computer_use: saved.requires_computer_use,
-            conversation: saved.conversation,
+
             symbol: saved
                 .symbol
                 .unwrap_or_else(|| RoleSymbol::for_name(&saved.name)),
@@ -224,7 +220,7 @@ impl CrewConfig {
             .filter(|(id, _, _)| *id != "computer_use")
             .take(if all_roles { 7 } else { 4 }).map(|(id, name, instructions)| CrewRole {
                 requires_computer_use: id == "computer_use",
-                conversation: None,
+
                 symbol: match name {
                     "Architecture" => RoleSymbol::Layers,
                     "Computer Use" => RoleSymbol::Cursor,
@@ -326,21 +322,7 @@ impl CrewConfig {
             .iter()
             .find(|value| value.id == role)
             .context("role is not in the selected crew")?;
-        if function == Some(LEAD_CONVERSATION_FUNCTION) {
-            ensure!(
-                self.orchestrator.as_deref() == Some(role.id.as_str()),
-                "only Lead has a conversation model"
-            );
-            let conversation = role
-                .conversation
-                .as_ref()
-                .context("Lead conversation model is not configured")?;
-            return Ok(self
-                .runtime_models
-                .get(&format!("{}/{}", role.id, LEAD_CONVERSATION_FUNCTION))
-                .cloned()
-                .unwrap_or_else(|| conversation.preferences()));
-        }
+
         let mut choices = self.preferences.clone();
         role.execution.apply(&mut choices);
         if let Some(id) = function {
@@ -533,18 +515,6 @@ pub(crate) fn bind_assignment(
             assignment.model == model && selection.effort == effort,
             "assignment changed the configured crew execution"
         );
-        if binding.function.as_deref() == Some(LEAD_CONVERSATION_FUNCTION) {
-            let flow = crate::orchestration::storage::read(db, task.id)?
-                .context("missing conversation workflow")?;
-            ensure!(
-                flow.pending_conversation.is_some()
-                    && assignment.purpose == Some(Purpose::ReadOnly)
-                    && !assignment.writes_workspace,
-                "conversation requires an accepted Lead decision and read-only execution"
-            );
-        } else {
-            crate::task_plan::authorize_role(db, task, &assignment.role)?;
-        }
     }
     let expected = config.execution_preferences(&assignment.role, binding.function.as_deref())?;
     ensure!(
