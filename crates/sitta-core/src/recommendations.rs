@@ -177,7 +177,7 @@ fn candidate(
             "Connect this provider to use this model.".into(),
         );
     };
-    let ids = if data.provider == Provider::Antigravity && spec.effort != "default" {
+    let ids = if data.provider.properties().effort_in_model_id && spec.effort != "default" {
         vec![format!("{}-{}", data.model, spec.effort)]
     } else if !data.default_ids.is_empty() {
         data.default_ids.clone()
@@ -223,7 +223,7 @@ fn candidate(
     };
     result.model = Some(cap.model.clone());
     let mut used_default_effort = false;
-    let effort = if data.provider == Provider::Antigravity {
+    let effort = if data.provider.properties().effort_in_model_id {
         Some(Effort::ModelDefined)
     } else if supported(cap, &requested) {
         Some(requested)

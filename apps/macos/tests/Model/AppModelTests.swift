@@ -121,6 +121,7 @@ final class FakeNative: NativeCalling {
     precondition(AppModel.relative("/wx/a.ts", in: "/w") == nil)
   }
   @MainActor static func main() async throws {
+    checkProviderMetadata()
     checkReportRevisions()
     let native = FakeNative()
     let model = AppModel(native: native)
@@ -1717,4 +1718,39 @@ private func checkRecommendationUndo() {
   precondition(single["expected"] == role(4, 5, applied: true)["reference"])
   precondition(native.count("update_role") == 0 && model.recommendationUndo?.entries.count == 1)
   precondition(model.canUndoRecommendation(role: 3) && !model.canUndoRecommendation(role: 4))
+}
+
+@MainActor
+private func checkProviderMetadata() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.open()
+  var home = fixtureHome()
+  let connections = fixtureJSON(#"[{"provider":"new-cli","usage_provider":"new-vendor","display_name":"New provider","brand_key":"new-brand","model_menu_order":0,"multiple_accounts":true,"credits_tooltip":"Uses personal credits","executable":null,"inheritance":[]}]"#)
+  if case .object(var fields) = home {
+    fields["connections"] = connections
+    home = .object(fields)
+  }
+  native.reply("open", home)
+  precondition(model.home?.connections?.map(\.provider) == ["new-cli"])
+  precondition(ProviderDirectory.name("new-cli") == "New provider")
+  precondition(ProviderDirectory.name("new-vendor") == "New provider")
+  precondition(ProviderDirectory.usage("new-cli") == "new-vendor")
+  precondition(ProviderDirectory.info("new-cli")?.multiple_accounts == true)
+  precondition(ProviderDirectory.info("new-cli")?.credits_tooltip == "Uses personal credits")
+  precondition(Palette.providerColors("new-cli") == [Palette.fog])
+  precondition(Palette.providerColors("unrecognized") == [Palette.fog])
+  precondition(ProviderDirectory.name("unrecognized") == "unrecognized")
+  model.setLimits([(provider: "new-vendor", account: "a", limits: ["300m": 75])])
+  let request = native.reply("set_limits", home)
+  precondition(request["provider"].text == "new-cli")
+  precondition(request["account"].text == "a")
+  // Metadata replacement must not leave removed provider IDs in the directory.
+  model.refreshHome()
+  native.reply("home", fixtureHome())
+  precondition(ProviderDirectory.info("new-cli") == nil)
+  precondition(["claude", "codex", "antigravity"].map(ProviderDirectory.modelOrder) == [0, 1, 2])
+  precondition(Palette.providerColors("claude").count == 1)
+  precondition(Palette.providerColors("codex").count == 1)
+  precondition(Palette.providerColors("antigravity").count == 4)
 }

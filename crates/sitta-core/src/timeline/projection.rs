@@ -167,12 +167,13 @@ pub(crate) fn audit(
         }
         "admitted" => {
             let mut e = entry(TimelineKind::Assignment, "Agent assigned");
-            if attempt_id
+            if let Some(note) = attempt_id
                 .map(|id| source(db, id))
                 .transpose()?
-                .is_some_and(|s| s.provider == "google")
+                .and_then(|s| crate::providers::Provider::for_usage_provider(&s.provider))
+                .and_then(|p| p.properties().admission_note)
             {
-                e.detail = "Antigravity thought summaries appear after each model response ends. File operation progress and final responses are also shown.".into();
+                e.detail = note.into();
             }
             e
         }

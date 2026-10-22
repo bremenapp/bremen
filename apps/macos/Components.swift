@@ -866,24 +866,22 @@ extension View {
   }
 }
 
-// A provider's dot: one color, or Google's four for Antigravity.
+// Provider marks use the palette selected by host metadata.
 struct ProviderMark: View {
   let provider: String
   var size: CGFloat = 6
-  static func multicolor(_ provider: String) -> Bool {
-    ["google", "gemini", "antigravity"].contains(provider)
-  }
   var body: some View {
+    let colors = Palette.providerColors(provider)
     Group {
-      if Self.multicolor(provider) {
+      if colors.count > 1 {
         Circle().fill(
           AngularGradient(
-            stops: Palette.google.enumerated().flatMap { index, color in
-              [Gradient.Stop(color: color, location: Double(index) / 4),
-               Gradient.Stop(color: color, location: Double(index + 1) / 4)]
+            stops: colors.enumerated().flatMap { index, color in
+              [Gradient.Stop(color: color, location: Double(index) / Double(colors.count)),
+               Gradient.Stop(color: color, location: Double(index + 1) / Double(colors.count))]
             }, center: .center, angle: .degrees(-90)))
       } else {
-        Circle().fill(Palette.provider(provider))
+        Circle().fill(colors[0])
       }
     }
     .frame(width: size, height: size)

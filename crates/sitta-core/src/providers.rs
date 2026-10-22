@@ -10,8 +10,10 @@ mod inheritance;
 pub use compatibility::{CLICompatibility, CompatibilityError, CompatibilityStatus};
 pub(crate) mod launcher;
 pub use launcher::user_path;
+mod properties;
 mod state;
 pub use inheritance::{InheritanceItem, InheritanceState};
+pub use properties::{CreditRoute, DecisionChannel, ProviderProperties};
 pub(crate) use state::{saved_usage, State};
 
 use crate::{antigravity::*, claude::*, codex::*, *};
@@ -27,12 +29,12 @@ use std::{
 pub enum Provider {
     Codex,
     Claude,
-    /// The Antigravity CLI (identity `google` / `antigravity-cli`). Saved
-    /// settings, snapshots and the Swift app still spell this provider `gemini`.
-    #[serde(rename = "gemini")]
+    /// The Antigravity CLI (identity `google` / `antigravity-cli`).
     Antigravity,
 }
 impl Provider {
+    pub const ALL: [Self; 3] = [Self::Codex, Self::Claude, Self::Antigravity];
+
     pub fn identity(self) -> (&'static str, &'static str) {
         match self {
             Self::Codex => ("openai", "codex"),
@@ -40,10 +42,11 @@ impl Provider {
             Self::Antigravity => ("google", "antigravity-cli"),
         }
     }
+    pub(crate) fn for_usage_provider(provider: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.identity().0 == provider)
+    }
     pub fn for_model(model: &ModelId) -> Option<Self> {
-        [Self::Codex, Self::Claude, Self::Antigravity]
-            .into_iter()
-            .find(|p| p.matches(model))
+        Self::ALL.into_iter().find(|p| p.matches(model))
     }
     pub(crate) fn matches(self, model: &ModelId) -> bool {
         let (provider, product) = self.identity();
@@ -98,7 +101,12 @@ impl Client {
     pub fn update_command(&self) -> Result<crate::supervisor::ProcessCommand> {
         self.validate()?;
         let mut command = launcher::command(&self.executable)?;
-        command.args = vec!["update".into()];
+        command.args = self
+            .provider
+            .update_arguments()
+            .iter()
+            .map(|s| (*s).into())
+            .collect();
         Ok(command)
     }
 
@@ -140,7 +148,7 @@ impl Client {
         );
         if let Some(profile) = &self.profile {
             ensure!(
-                matches!(self.provider, Provider::Codex | Provider::Claude),
+                self.provider.properties().multiple_accounts,
                 "This provider does not support multiple registered accounts"
             );
             ensure!(

@@ -492,7 +492,7 @@ struct ApprovalPrompt: Codable, Equatable, Sendable {
   }
 }
 
-// Provider-observed steps only. Codex resets the list each turn; Claude and Gemini
+// Provider-observed steps only. Codex resets the list each turn; Claude and Antigravity
 // currently return nil. Stopped/inactive attempts, restart without a live worker,
 // and recovery also return nil; reattaching to a live worker retains its list.
 struct NativePlan: Codable, Equatable, Sendable {
@@ -623,7 +623,7 @@ struct TimelineReference: Codable, Equatable, Sendable {
   let kind: Kind
   let id: Int64
 }
-// Times describe observed boundaries. A completed Gemini snapshot can have an end
+// Times describe observed boundaries. A completed Antigravity snapshot can have an end
 // without a known start; never invent its elapsed thinking time.
 // Fold by source attempt, turn_id, item_id and part: append extends the block,
 // replace supersedes its text, and end records completion or interruption.
@@ -819,9 +819,22 @@ struct CLIInheritance: Decodable, Sendable {
   let state: State
   let reason: String?
 }
+// Home's connections is the ordered provider list used by Home and Settings.
+// provider is the CLI/request/settings key; usage_provider joins model and quota IDs.
+// model_menu_order preserves the model picker order, separately from Settings.
+// display_name and credits_tooltip are host-owned English labels. brand_key selects
+// a Theme palette; unknown brands use a neutral color. multiple_accounts controls
+// Add account only; the host still validates registration. None of these fields
+// grants execution, credits or quota permission.
 struct ProviderConnectionInfo: Decodable, Sendable, Identifiable {
   var id: String { provider }
   let provider: String
+  let usage_provider: String
+  let display_name: String
+  let brand_key: String
+  let model_menu_order: Int
+  let multiple_accounts: Bool
+  let credits_tooltip: String
   let executable: String?
   let inheritance: [CLIInheritance]
 }
@@ -1022,7 +1035,7 @@ struct RoleRecommendationCandidate: Decodable, Sendable {
   let account: String?
   let cli_version: String?
   let requested_effort: Effort
-  // Save these actual values. Gemini encodes its effort in the concrete model ID,
+  // Save these actual values. Antigravity encodes its effort in the concrete model ID,
   // so effort is model_defined even when requested_effort is medium or high.
   let model: ModelIdentity?
   let effort: Effort?
@@ -1080,7 +1093,7 @@ struct HomeReply: Decodable, Sendable {
   let storage: StorageStatus
 }
 struct PolicyReply: Decodable, Sendable {
-  // Keys are CLI providers (codex/claude/gemini), then verified account IDs.
+  // Keys are CLI provider IDs from connections, then verified account IDs.
   // Missing providers/accounts mean false. An opt-in never permits API-key
   // billing or bypasses quota/spending checks, including Continue to 100%.
   let account_credits: [String: [String: Bool]]?
@@ -1293,7 +1306,7 @@ struct ToolMetadata: Codable, Equatable, Sendable {
   enum Kind: String, Codable, Sendable { case read, modify, search, command, other }
   struct Target: Codable, Equatable, Sendable {
     let path: String
-    // Codex counts complete successful patches; Claude/Gemini file counts stay nil.
+    // Codex counts complete successful patches; Claude/Antigravity file counts stay nil.
     let additions: UInt64?
     let deletions: UInt64?
   }

@@ -397,6 +397,7 @@ final class AppModel: ObservableObject {
     }
   }
   private func updateHome(_ value: HomeReply) {
+    ProviderDirectory.connections = value.connections ?? []
     home = value
     storage = value.storage
     if selectedTeam == 0 { selectedTeam = value.default_team.id }
@@ -975,7 +976,7 @@ final class AppModel: ObservableObject {
   func setLimits(_ changes: [(provider: String, account: String?, limits: [String: Double])]) {
     guard let first = changes.first else { return }
     let client =
-      ["openai": "codex", "anthropic": "claude", "google": "gemini"][first.provider] ?? first.provider
+      ProviderDirectory.info(first.provider)?.provider ?? first.provider
     submit(NativeRequests.SetLimits(provider: client, account: first.account, limits: first.limits)) {
       self.updateHome($0)
       self.setLimits(Array(changes.dropFirst()))
@@ -1587,17 +1588,16 @@ struct NewTaskDraft: Equatable {
   }
 }
 
-// A saved crew has a name; an ad hoc pick does not.
-// CLI rows use the adapter IDs; usage, plans and limits use model provider IDs.
-enum ProviderID {
-  static func usage(_ cli: String) -> String {
-    switch cli {
-    case "codex": "openai"
-    case "claude": "anthropic"
-    case "gemini": "google"
-    default: cli
-    }
+// Metadata from the latest host response, shared by model menus and usage marks.
+@MainActor
+enum ProviderDirectory {
+  static var connections: [ProviderConnectionInfo] = []
+  static func info(_ id: String) -> ProviderConnectionInfo? {
+    connections.first { $0.provider == id || $0.usage_provider == id }
   }
+  static func usage(_ id: String) -> String { info(id)?.usage_provider ?? id }
+  static func name(_ id: String) -> String { info(id)?.display_name ?? id }
+  static func modelOrder(_ id: String) -> Int { info(id)?.model_menu_order ?? Int.max }
 }
 
 extension AppModel {
@@ -1615,7 +1615,7 @@ extension AppModel {
     guard let label else { return nil }
     let seen = Set(report.attempts.map(\.attempt.assignment.model).filter { $0.provider == identity.provider }.map(\.account))
       .union((report.account_labels ?? []).filter { $0.provider == identity.provider }.map(\.account))
-    return seen.count > 1 || (home?.clients ?? []).filter { ProviderID.usage($0.provider) == identity.provider && $0.account != nil }.count > 1 ? label : nil
+    return seen.count > 1 || (home?.clients ?? []).filter { ProviderDirectory.usage($0.provider) == identity.provider && $0.account != nil }.count > 1 ? label : nil
   }
   func taskAccountLabel(attempt: Int64) -> String? {
     guard let identity = report?.attempts.first(where: { $0.attempt.id == attempt })?.attempt.assignment.model

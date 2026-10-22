@@ -43,31 +43,15 @@ impl Recovery {
         profile: Option<PathBuf>,
         executable: Option<PathBuf>,
     ) -> Self {
-        let (command, installation_url, manual_install_command) = match provider {
-            Provider::Claude => (
-                "claude update",
-                "https://code.claude.com/docs/en/setup",
-                "curl -fsSL https://claude.ai/install.sh | bash",
-            ),
-            Provider::Codex => (
-                "codex update",
-                "https://developers.openai.com/codex/cli",
-                "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
-            ),
-            Provider::Antigravity => (
-                "agy update",
-                "https://antigravity.google/docs/getting-started?tab=cli",
-                "curl -fsSL https://antigravity.google/cli/install.sh | bash",
-            ),
-        };
+        let properties = provider.properties();
         Self {
             provider,
             account,
             profile,
             executable,
-            command: command.into(),
-            installation_url,
-            manual_install_command,
+            command: provider.update_command_text(),
+            installation_url: properties.installation_url,
+            manual_install_command: properties.manual_install_command,
         }
     }
     pub fn client(client: &Client) -> Self {

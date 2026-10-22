@@ -57,7 +57,9 @@ pub(crate) fn session_rules(provider: Provider, role: &str, config: &CrewConfig)
     parts.push("While task_title is null, Lead adds the decision field title: a few words naming the task in the request's language. Otherwise omit it.");
     parts.push("Optional notes hold public facts with references, questions targeted to a role, or concerns; never private reasoning or invented progress. Notes are not completion/check/review evidence. Only Lead selects note_refs for handoffs; workers retain the selection on continuations. Review receives only selected notes; omitted notes and other provider conversations are unknown. Do not call a role just to answer notes. Invalid or absent notes do not invalidate a decision.");
     parts.push("Use brief public commentary for updates when supported, without decision JSON or tool arguments. Write everything the user sees in the language of the user's request: commentary, response, notes and any reasoning summary you produce. response is the useful user-facing answer; on completion it is self-contained with results and limitations, never private reasoning or proof of execution. Finish file work before returning ONE JSON object, without a fence or surrounding prose.");
-    if provider == Provider::Antigravity {
+    if provider.properties().decision_channel
+        == crate::providers::DecisionChannel::StructuredSummary
+    {
         parts.push("Put the entire final decision JSON in structured_output.summary with actions empty; use ordinary file-action continuations first when needed.");
     }
     parts.push(r#"Decision: {"response":"user-facing answer","progress":{"completed":[],"remaining":[],"constraints":[]},"plan":PLAN_OR_NULL,"contribution":ASSESSMENT_OR_NULL,"action":ACTION}.

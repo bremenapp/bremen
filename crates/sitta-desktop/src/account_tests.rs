@@ -745,7 +745,7 @@ fn legacy_provider_credits_migrate_once_to_existing_accounts() -> Result<()> {
         (
             Provider::Antigravity,
             FixtureProvider::Antigravity,
-            "allow_gemini_credits",
+            "allow_antigravity_credits",
         ),
     ] {
         for allowed in [false, true] {
@@ -845,4 +845,59 @@ fn credit_requests_require_an_explicit_account() {
     ] {
         assert!(serde_json::from_value::<Request>(value).is_err());
     }
+}
+
+#[test]
+fn retired_gemini_keys_are_not_migrated_or_granted_credit_permission() -> Result<()> {
+    let p = Project::new()?;
+    let fixture = p.fixture(FixtureProvider::Antigravity)?;
+    let mut host = AppHost::open(p.root.path())?;
+    host.connect(
+        Client::new(Provider::Antigravity, fixture.executable),
+        Some(&p.workspace),
+        90.,
+        &BTreeMap::new(),
+    )?;
+    let account = host.settings.runtime.clients[0].account.clone().unwrap();
+    let path = p.root.path().join("settings.json");
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    assert_eq!(saved["runtime"]["clients"][0]["provider"], "antigravity");
+    let mut legacy = saved.clone();
+    legacy["runtime"]["policy"]
+        .as_object_mut()
+        .unwrap()
+        .remove("account_credits");
+    legacy["runtime"]["policy"]["allow_gemini_credits"] = json!(true);
+    fs::write(&path, serde_json::to_vec(&legacy)?)?;
+    let mut host = AppHost::open(p.root.path())?;
+    // Unknown Policy fields are ignored; missing account opt-ins default to false.
+    assert!(!host
+        .settings
+        .runtime
+        .policy
+        .allows_credits(Provider::Antigravity, &account));
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    for old_client in [true, false] {
+        let mut legacy = saved.clone();
+        if old_client {
+            legacy["runtime"]["clients"][0]["provider"] = json!("gemini");
+        } else {
+            legacy["runtime"]["policy"]["account_credits"] =
+                json!({"gemini": {account.clone(): true}});
+        }
+        let bytes = serde_json::to_vec(&legacy)?;
+        fs::write(&path, &bytes)?;
+        let error = AppHost::open(p.root.path())
+            .err()
+            .expect("retired enum key must be rejected");
+        assert!(
+            error.to_string().contains("unknown variant `gemini`"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&path)?, bytes);
+    }
+    Ok(())
 }

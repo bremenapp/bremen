@@ -705,17 +705,6 @@ enum UsageWindowLabel {
   }
 }
 
-enum ProviderName {
-  static func text(_ id: String) -> String {
-    switch id {
-    case "anthropic", "claude": "Claude"
-    case "openai", "codex": "Codex"
-    case "google", "gemini", "antigravity": "Antigravity"
-    default: id
-    }
-  }
-}
-
 extension ProviderUsage {
   var key: String { provider + "/" + account }
 }
@@ -761,17 +750,17 @@ extension AppModel {
   }
   // Connected accounts of a usage provider (openai, anthropic, google).
   func accounts(of provider: String) -> [ClientConfiguration] {
-    (home?.clients ?? []).filter { ProviderID.usage($0.provider) == provider && $0.account != nil }
+    (home?.clients ?? []).filter { ProviderDirectory.usage($0.provider) == provider && $0.account != nil }
   }
   // The name a user gave an account; the CLI's own login has none.
   func accountLabel(provider: String, account: String) -> String {
-    home?.clients.first { ProviderID.usage($0.provider) == provider && $0.account == account }?.label
+    home?.clients.first { ProviderDirectory.usage($0.provider) == provider && $0.account == account }?.label
       ?? "Default"
   }
   // With one account, a provider's name is enough; with more, the account name says which.
   func usageName(_ usage: ProviderUsage) -> String {
     accounts(of: usage.provider).count > 1
-      ? accountLabel(provider: usage.provider, account: usage.account) : ProviderName.text(usage.provider)
+      ? accountLabel(provider: usage.provider, account: usage.account) : ProviderDirectory.name(usage.provider)
   }
   // The shared window closest to its limit, shown where there is room for one per provider.
   // A provider whose every window belongs to one model family (Antigravity) offers those.
@@ -976,7 +965,7 @@ private struct UsagePopover: View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 7) {
         ProviderMark(provider: usage.provider, size: 7)
-        (Text(ProviderName.text(usage.provider))
+        (Text(ProviderDirectory.name(usage.provider))
           + Text(model.accounts(of: usage.provider).count > 1
             ? " · " + model.accountLabel(provider: usage.provider, account: usage.account) : "")
             .foregroundColor(Palette.fog).fontWeight(.regular))

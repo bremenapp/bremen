@@ -69,7 +69,7 @@
       "documented_default": null
     },
     "argon": {
-      "provider": "gemini",
+      "provider": "antigravity",
       "model": "gemini-4-argon",
       "name": "Gemini 4 Argon",
       "documented_default": null,
@@ -79,7 +79,7 @@
       ]
     },
     "flash": {
-      "provider": "gemini",
+      "provider": "antigravity",
       "model": "gemini-3.8-flash",
       "name": "Gemini 3.8 Flash",
       "documented_default": null

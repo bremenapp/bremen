@@ -1,5 +1,4 @@
 //! Model discovery diagnostics are display evidence, never execution authority.
-use super::Provider;
 use crate::ModelCapabilities;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -46,21 +45,6 @@ pub struct ModelCatalogDiagnostics {
     pub observed: bool,
     pub missing_model_reason: MissingModelReason,
     pub excluded: Vec<ModelExclusion>,
-}
-
-impl Provider {
-    pub(crate) fn model_catalog(self) -> ModelCatalogDiagnostics {
-        ModelCatalogDiagnostics {
-            source: match self {
-                Self::Codex => ModelCatalogSource::CodexModelList,
-                Self::Claude => ModelCatalogSource::ClaudeInitialize,
-                Self::Antigravity => ModelCatalogSource::AntigravityModels,
-            },
-            observed: false,
-            missing_model_reason: MissingModelReason::CliVersionAndAccount,
-            excluded: Vec::new(),
-        }
-    }
 }
 
 impl ModelCatalogDiagnostics {

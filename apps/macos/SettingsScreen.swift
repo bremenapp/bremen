@@ -117,14 +117,12 @@ extension SectionHeading where Trailing == EmptyView {
 }
 
 // Each provider's CLI, found on this Mac and signed in with the user's own
-// login. Codex and Claude can hold more accounts, each in its own CLI profile;
-// the first one is the CLI's own login. Sitta installs nothing.
+// login. Additional accounts use separate profiles when the host supports them.
 struct ProvidersList: View {
   @ObservedObject var model: AppModel
-  private let providers = ["codex", "claude", "gemini"]
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      ForEach(providers, id: \.self) { provider in ProviderCard(model: model, provider: provider) }
+      ForEach(model.home?.connections ?? []) { connection in ProviderCard(model: model, connection: connection) }
       if let error = model.error, model.home?.connection?.error == nil {
         Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
       }
@@ -134,7 +132,8 @@ struct ProvidersList: View {
 
 private struct ProviderCard: View {
   @ObservedObject var model: AppModel
-  let provider: String
+  let connection: ProviderConnectionInfo
+  private var provider: String { connection.provider }
   @State private var adding = false
   @State private var label = ""
   @FocusState private var focused: Bool
@@ -148,9 +147,8 @@ private struct ProviderCard: View {
   }
   // One connection runs at a time, across providers.
   private var busyElsewhere: Bool { (model.home?.connection?.running ?? false) || (model.home?.cli_update?.running ?? false) }
-  // Google accounts can't be added yet; Antigravity keeps the CLI's own login.
-  private var multiple: Bool { provider != "gemini" }
-  private var usageProvider: String { ProviderID.usage(provider) }
+  private var multiple: Bool { connection.multiple_accounts }
+  private var usageProvider: String { ProviderDirectory.usage(provider) }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -160,7 +158,7 @@ private struct ProviderCard: View {
         } else {
           Circle().strokeBorder(Palette.provider(usageProvider), lineWidth: 1.5).frame(width: 9, height: 9)
         }
-        Text(ProviderName.text(provider)).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black)
+        Text(ProviderDirectory.name(provider)).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black)
         Spacer()
         if accounts.isEmpty { connect } else {
           if multiple {
@@ -233,7 +231,7 @@ private struct ProviderCard: View {
           .disabled(label.trimmingCharacters(in: .whitespaces).isEmpty || model.busy)
       }
       .padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Palette.soft))
-      Text("Opens \(ProviderName.text(provider))'s sign-in page in your browser.")
+      Text("Opens \(ProviderDirectory.name(provider))'s sign-in page in your browser.")
         .font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.leading, 10)
     }
     .padding(.horizontal, 4).padding(.top, 6)
@@ -253,7 +251,7 @@ private struct ProviderCard: View {
   panel.canChooseFiles = true
   panel.canChooseDirectories = false
   panel.treatsFilePackagesAsDirectories = true
-  panel.message = "Choose the \(ProviderName.text(provider)) CLI"
+  panel.message = "Choose the \(ProviderDirectory.name(provider)) CLI"
   panel.prompt = "Use this CLI"
   if panel.runModal() == .OK, let path = panel.url?.path { use(path) }
 }
@@ -275,7 +273,7 @@ private struct AccountRow: View {
   @FocusState private var nameFocused: Bool
   @State private var nameHover = false
 
-  private var usageProvider: String { ProviderID.usage(client.provider) }
+  private var usageProvider: String { ProviderDirectory.usage(client.provider) }
   private var mine: CLIConnectionProgress? {
     guard let progress else { return nil }
     if let account = client.account, progress.account == account { return progress }
@@ -550,7 +548,7 @@ private struct CapRow: View {
       if let saved = entry.cap {
         CapSlider(
           value: Binding(get: { value ?? saved }, set: { value = $0 }), now: entry.used,
-          tint: Palette.provider(provider), label: "\(ProviderName.text(provider)) \(entry.label) usage cap",
+          tint: Palette.provider(provider), label: "\(ProviderDirectory.name(provider)) \(entry.label) usage cap",
           commit: save)
           .onChange(of: saved) { _, _ in value = nil }
       } else {
@@ -711,11 +709,7 @@ private struct CreditsSwitch: View {
     model.home?.policy.allowsCredits(provider: provider, account: account) == true
   }
   private var tip: String {
-    switch provider {
-    case "claude": "Fast uses usage credits outside your plan. Your Anthropic account sets the budget; costs shown are estimates"
-    case "codex": "Allows speeds that use credits outside your plan"
-    default: "Allows your personal AI credits"
-    }
+    ProviderDirectory.info(provider)?.credits_tooltip ?? ""
   }
 
   var body: some View {
@@ -725,7 +719,7 @@ private struct CreditsSwitch: View {
         .accessibilityLabel(tip)
       Toggle("", isOn: Binding(get: { allowed }, set: { model.setAccountCredits(provider, account: account, $0) }))
         .toggleStyle(SwitchStyle()).labelsHidden().disabled(model.busy)
-        .accessibilityLabel("Use extra credits for \(ProviderName.text(provider)) · \(label)")
+        .accessibilityLabel("Use extra credits for \(ProviderDirectory.name(provider)) · \(label)")
     }
 
   }

@@ -175,7 +175,7 @@ struct ChoiceList: View {
 }
 
 // Models grouped by provider and account, in the order every model list uses.
-enum ModelChoices {
+@MainActor enum ModelChoices {
   static func sections(
     _ capabilities: [ModelCapability], checked: ModelIdentity?, choose: @escaping @MainActor (ModelCapability) -> Void
   ) -> [ChoiceSection] {
@@ -184,13 +184,12 @@ enum ModelChoices {
     where !keys.contains(where: { $0 == (capability.model.provider, capability.model.account) }) {
       keys.append((capability.model.provider, capability.model.account))
     }
-    let rank = ["anthropic": 0, "openai": 1, "google": 2]
-    keys.sort { (rank[$0.0] ?? 9, $0.1) < (rank[$1.0] ?? 9, $1.1) }
+    keys.sort { (ProviderDirectory.modelOrder($0.0), $0.1) < (ProviderDirectory.modelOrder($1.0), $1.1) }
     return keys.map { provider, account in
       let items = capabilities.filter { $0.model.provider == provider && $0.model.account == account }
       let several = keys.filter { $0.0 == provider }.count > 1
       let label = items.first?.account_label ?? "Default"
-      let name = ProviderName.text(provider)
+      let name = ProviderDirectory.name(provider)
       return ChoiceSection(
         title: several ? "\(name) · \(label)" : name,
         choices: items.map { capability in

@@ -4012,7 +4012,15 @@ fn connection_evidence_is_saved_per_account_and_home_does_not_probe_cli() -> Res
     host.dispatch(Request::Shutdown {})?;
     drop(host);
 
-    // Any attempted CLI launch leaves evidence, including at startup or on Home.
+    let mut reopened = AppHost::open(p.root.path())?;
+    // Startup checks CLI versions once. Wait for that independent check before
+    // watching for launches caused by Home reads.
+    let until = Instant::now() + Duration::from_secs(60);
+    while reopened.cli_checks.busy() {
+        reopened.dispatch(Request::ConnectionStatus {})?;
+        ensure!(Instant::now() < until, "startup CLI checks did not settle");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let marker = p.root.path().join("unexpected-cli-probe");
     for client in clients {
         support::fixture_cache::replace(
@@ -4020,7 +4028,6 @@ fn connection_evidence_is_saved_per_account_and_home_does_not_probe_cli() -> Res
             &format!("#!/bin/sh\n/usr/bin/touch '{}'\nexit 1\n", marker.display()),
         )?;
     }
-    let mut reopened = AppHost::open(p.root.path())?;
     for _ in 0..2 {
         let home = reopened.dispatch(Request::Home { before: None })?;
         assert!(home["connection"].is_null());
@@ -5072,5 +5079,41 @@ fn usage_refresh_reads_in_the_background_without_changing_settings() -> Result<(
     assert_eq!(after["usage_refreshing"], json!([]));
     assert!(after["usage"].as_array().is_some_and(|u| !u.is_empty()));
     assert_eq!(fs::read(&settings)?, saved);
+    Ok(())
+}
+
+#[test]
+fn home_connections_supply_the_ordered_provider_presentation_contract() -> Result<()> {
+    let p = Project::new()?;
+    let mut host = AppHost::open(p.root.path())?;
+    let home = host.dispatch(Request::Home { before: None })?;
+    let rows = home["connections"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["model_menu_order"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!(1), json!(0), json!(2)]
+    );
+    for (row, (id, usage, name, multiple, tip)) in rows.iter().zip([
+        ("codex", "openai", "Codex", true, "Allows speeds that use credits outside your plan"),
+        ("claude", "anthropic", "Claude", true, "Fast uses usage credits outside your plan. Your Anthropic account sets the budget; costs shown are estimates"),
+        ("antigravity", "google", "Antigravity", false, "Allows your personal AI credits"),
+    ]) {
+        assert_eq!(row["provider"], id);
+        assert_eq!(row["usage_provider"], usage);
+        assert_eq!(row["display_name"], name);
+        assert_eq!(row["brand_key"], usage);
+        assert_eq!(row["multiple_accounts"], multiple);
+        assert_eq!(row["credits_tooltip"], tip);
+        assert!(row["executable"].is_null());
+        assert_eq!(row["inheritance"].as_array().unwrap().len(), 6);
+    }
+    assert!(host.settings.runtime.clients.is_empty());
+    assert!(host.settings.runtime.policy.account_credits.is_empty());
+    assert!(host
+        .begin_account_login(Provider::Antigravity, "Another account".into(), None, None)
+        .is_err());
+    assert!(host.settings.runtime.clients.is_empty());
     Ok(())
 }

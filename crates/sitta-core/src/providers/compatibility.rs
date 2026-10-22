@@ -34,14 +34,6 @@ pub struct CLICompatibility {
 }
 
 impl Provider {
-    pub fn tested_versions(self) -> &'static [&'static str] {
-        match self {
-            Self::Codex => crate::codex::CLI_VERSIONS,
-            Self::Claude => &[crate::claude::CLI_VERSION],
-            Self::Antigravity => crate::antigravity::CLI_VERSIONS,
-        }
-    }
-
     pub(crate) fn compatibility(self, version: &str, unverified: &[String]) -> CLICompatibility {
         CLICompatibility {
             status: if self.tested_versions().contains(&version) {
@@ -66,11 +58,7 @@ pub struct CompatibilityError {
 }
 impl std::fmt::Display for CompatibilityError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let name = match self.provider {
-            Provider::Codex => "Codex",
-            Provider::Claude => "Claude Code",
-            Provider::Antigravity => "Antigravity CLI",
-        };
+        let name = self.provider.properties().cli_name;
         write!(
             f,
             "{name} {} cannot connect because {} could not be verified; tested versions: {}.",
