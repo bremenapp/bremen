@@ -45,10 +45,10 @@ step() {
   fi
 }
 
-# Run these alone after the rest. They assert real time bounds: the runtime
-# handshake deadline with host cleanup, and a PATH answer within 2 seconds.
-# Tests that only wait for a state instead get liveness deadlines long enough
-# for a loaded parallel run.
+# Run these alone after the rest: the runtime handshake asserts a real deadline
+# with host cleanup, and the PATH probe uses real shell startup. Its answer must
+# arrive before the pipe-holding helper finishes. Keep both separate from the
+# loaded parallel run.
 serial='codex::runtime::tests::handshake_is_bounded_and_reaps_the_host_on_success_and_failure
 providers::launcher::path_tests::a_helper_holding_the_pipe_does_not_delay_the_answer'
 skip=
