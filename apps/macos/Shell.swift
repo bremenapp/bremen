@@ -1193,16 +1193,17 @@ struct Composer: View {
             suggestion.map { acceptable ? "Suggestion: \($0). Press Tab to fill it in" : "Suggestion: \($0)" } ?? "")
       }
       .padding(.vertical, 5)
-      // One button: it sends what is typed, stops running work when nothing
-      // is typed, and runs a saved task that is not running.
-      if stoppable && !sendable {
-        Button { model.action(.cancel) } label: { round("stop.fill", size: 10, on: true) }
-          .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(".", modifiers: .command)
-          .disabled(!model.canAct).help("Stop, ⌘.").accessibilityLabel("Stop")
-      } else if runnable && !sendable {
+      // One button: it sends what is typed, runs a task that is not running
+      // and can (a queued message waits for it), and otherwise stops what
+      // can be stopped.
+      if runnable && !sendable {
         Button { model.action(.run) } label: { round("play.fill", size: 11, on: model.canAct) }
           .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(.return, modifiers: .command)
           .disabled(!model.canAct).help("Run the saved task, ⌘↩").accessibilityLabel("Run")
+      } else if stoppable && !sendable {
+        Button { model.action(.cancel) } label: { round("stop.fill", size: 10, on: true) }
+          .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(".", modifiers: .command)
+          .disabled(!model.canAct).help("Stop, ⌘.").accessibilityLabel("Stop")
       } else {
         Button(action: model.sendMessage) { round("arrow.up", size: 13, on: sendable) }
           .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(.return, modifiers: .command)
