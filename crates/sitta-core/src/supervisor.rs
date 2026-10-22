@@ -276,11 +276,11 @@ pub fn stop_utility_child(child: &mut Child) -> Result<()> {
 fn group(pgid: i32) -> Result<Vec<Observed>> {
     let mut result = Vec::new();
     for pid in group_pids(pgid)? {
-        if let Some(value) = observe(pid)? {
-            ensure!(
-                value.pgid == pgid,
-                "process group changed during observation"
-            );
+        // A snapshot member can call setpgid (as Command::process_group does
+        // after fork) or exit and lose its PID before inspection. It is then no
+        // longer in this group; failing here blocked a delegated check.sh run
+        // and kept its lease after its processes were gone (2026-10-22).
+        if let Some(value) = observe(pid)?.filter(|value| value.pgid == pgid) {
             result.push(value);
         }
     }
