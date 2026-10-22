@@ -627,7 +627,8 @@ fn lead_tools_save_titles_ask_choices_and_offer_a_next_instruction() -> Result<(
         );
         assert_eq!(
             runtime.overview(None, 10)?.tasks[0].title.as_deref(),
-            Some("공백 처리 수정")
+            Some("인사 함수 수정"),
+            "The first title stays after a follow-up turn"
         );
         let inputs = fs::read_to_string(p.root.path().join(which.name()).join("crew-inputs"))?;
         assert!(
