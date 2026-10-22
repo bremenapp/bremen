@@ -164,8 +164,7 @@ mod path_tests {
 
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let path = dir.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_support::fixture_cache::script(&path, &format!("#!/bin/sh\n{body}\n")).unwrap();
         path
     }
 

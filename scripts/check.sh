@@ -44,14 +44,19 @@ step() {
   fi
 }
 
-# Run this alone after the rest. It asserts the runtime handshake deadline
-# and host cleanup. Tests that only wait for a state instead get liveness
-# deadlines long enough for a loaded parallel run.
-serial='codex::runtime::tests::handshake_is_bounded_and_reaps_the_host_on_success_and_failure'
+# Run these alone after the rest. They assert real time bounds: the runtime
+# handshake deadline with host cleanup, and a PATH answer within 2 seconds.
+# Tests that only wait for a state instead get liveness deadlines long enough
+# for a loaded parallel run.
+serial='codex::runtime::tests::handshake_is_bounded_and_reaps_the_host_on_success_and_failure
+providers::launcher::path_tests::a_helper_holding_the_pipe_does_not_delay_the_answer'
+skip=
+for name in $serial; do skip="$skip --skip $name"; done
 serial_tests() {
-  [ "$(cargo test --workspace --all-targets --locked -q -- --exact --list $serial | grep -c ': test$')" = 1 ] ||
-    { printf '%s\n' 'The serial test name in scripts/check.sh no longer matches a test.'; return 1; }
-  cargo test --workspace --all-targets --locked -- --exact --test-threads=1 $serial
+  set -- $serial
+  [ "$(cargo test --workspace --all-targets --locked -q -- --exact --list "$@" | grep -c ': test$')" = $# ] ||
+    { printf '%s\n' 'A serial test name in scripts/check.sh no longer matches a test.'; return 1; }
+  cargo test --workspace --all-targets --locked -- --exact --test-threads=1 "$@"
 }
 
 if [ -n "$all" ]; then
@@ -69,8 +74,8 @@ if [ -n "$all" ]; then
 
   step fmt cargo fmt --all --check
   step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
-  step rust-tests cargo test --workspace --all-targets --locked -- --exact --skip $serial
-  step serial-test serial_tests
+  step rust-tests cargo test --workspace --all-targets --locked -- --exact $skip
+  step serial-tests serial_tests
   step macos ./scripts/test-macos.sh
   exit 0
 fi
@@ -87,6 +92,10 @@ for path in $changed; do
       module=${path#crates/sitta-core/src/}
       module=${module%%/*}
       [ "$core_lib" = all ] || core_lib="$core_lib ${module%.rs}::" ;;
+    crates/sitta-core/tests/support/*)
+      # Unit tests in both crates include this directory through #[path].
+      rust=1 core_lib=all desktop=1
+      core_tests="$core_tests $(grep -lw support crates/sitta-core/tests/*.rs | sed 's#.*/##; s#\.rs$##')" ;;
     crates/sitta-core/tests/*.rs | crates/sitta-core/tests/*/*)
       rust=1
       file=${path#crates/sitta-core/tests/}
@@ -109,15 +118,18 @@ if [ -n "$rust" ]; then
   step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
 fi
 if [ "$core_lib" = all ]; then
-  step core-unit cargo test -p sitta-core --lib --locked -- --skip $serial
+  step core-unit cargo test -p sitta-core --lib --locked -- $skip
 elif [ -n "$core_lib" ]; then
-  step core-unit cargo test -p sitta-core --lib --locked -- --skip $serial $core_lib
+  step core-unit cargo test -p sitta-core --lib --locked -- $skip $core_lib
 fi
 for name in $(printf '%s\n' $core_tests | sort -u); do
   step "core-$name" cargo test -p sitta-core --test "$name" --locked
 done
-case " $core_lib " in
-  ' all ' | *' codex::'*) step serial-test serial_tests ;;
-esac
+# A changed module runs the serial tests whose names it prefixes.
+for filter in $core_lib; do
+  for name in $serial; do
+    case $name in "${filter%all}"*) step serial-tests serial_tests; break 2 ;; esac
+  done
+done
 [ -z "$desktop" ] || step desktop-tests cargo test -p sitta-desktop --all-targets --locked
 [ -z "$swift" ] || step macos ./scripts/test-macos.sh

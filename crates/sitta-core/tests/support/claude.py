@@ -30,8 +30,8 @@ def account_identity():
  source = profile/'fixture-account' if profile else root/'fixture-account'
  return source.read_text() if source.exists() else 'test@example.invalid'
 # The provider's reset times remain stable across isolated read-only probes.
-# Fixture creation sets this timestamp without requiring a CLI-side write.
-quota_epoch=int(Path(__file__).stat().st_mtime)
+# Fixture creation writes this timestamp without requiring a CLI-side write.
+quota_epoch=int((root/'quota-epoch').read_text())
 resumed='--resume' in sys.argv
 session=sys.argv[sys.argv.index('--resume')+1] if resumed else (sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'metadata')
 persistent=session!='metadata' and '--no-session-persistence' not in sys.argv

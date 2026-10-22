@@ -331,7 +331,7 @@ fn cli_update_confirmation_rechecks_executable_and_running_work() -> Result<()> 
     let plan = prepared(&mut host, Provider::Codex)?;
     let mut text = fs::read_to_string(&executable)?;
     text.push_str("\n# installation changed\n");
-    fs::write(&executable, text)?;
+    crate::test_support::fixture_cache::replace(&executable, &text)?;
     assert!(host
         .dispatch(Request::ConfirmCliUpdate {
             confirmation: plan["confirmation"].as_str().unwrap().into()

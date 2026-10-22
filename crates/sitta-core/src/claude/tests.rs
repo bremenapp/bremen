@@ -1,8 +1,16 @@
 use super::*;
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::fs;
 use tempfile::TempDir;
 
 const SERVER: &str = include_str!("../../tests/support/claude.py");
+fn install(root: &std::path::Path, exe: &std::path::Path, script: &str) -> Result<()> {
+    crate::test_support::fixture_cache::script(exe, script)?;
+    fs::write(
+        root.join("quota-epoch"),
+        std::time::UNIX_EPOCH.elapsed()?.as_secs().to_string(),
+    )?;
+    Ok(())
+}
 struct Project {
     root: TempDir,
     store: Store,
@@ -30,8 +38,7 @@ impl Project {
     ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let exe = root.path().join("claude");
-        fs::write(&exe, SERVER).unwrap();
-        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        install(root.path(), &exe, SERVER).unwrap();
         fs::write(root.path().join("mode"), mode).unwrap();
         if mode == "model-defined" {
             fs::write(root.path().join("model-defined"), "").unwrap();
@@ -174,8 +181,7 @@ fn fast_metadata_probes_confirm_child_cleanup_on_success_and_failure() -> Result
         "for line in sys.stdin:",
         "import subprocess\nchild = subprocess.Popen(['/bin/sleep', '60'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n(root/'metadata-child.pid').write_text(str(child.pid))\nif mode() == 'probe-fails': sys.exit(1)\nfor line in sys.stdin:",
     );
-    fs::write(&exe, script)?;
-    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700))?;
+    install(root.path(), &exe, &script)?;
     let account = protocol::account(&json!({"account":{
         "email":"test@example.invalid", "organization":"fixture-org",
         "subscriptionType":"Claude Pro", "apiProvider":"firstParty", "apiKeySource":"none"

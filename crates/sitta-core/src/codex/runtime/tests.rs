@@ -1,8 +1,5 @@
 use super::*;
-use std::{
-    fs,
-    os::unix::fs::{symlink, PermissionsExt},
-};
+use std::{fs, os::unix::fs::symlink};
 
 #[test]
 fn resolves_the_cli_package_resource_before_the_legacy_helper() {
@@ -75,8 +72,11 @@ fn handshake_is_bounded_and_reaps_the_host_on_success_and_failure() {
     ] {
         let root = tempfile::tempdir().unwrap();
         let host = root.path().join("codex-code-mode-host");
-        fs::write(&host, include_str!("../../../tests/support/codex_host.py")).unwrap();
-        fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_support::fixture_cache::script(
+            &host,
+            include_str!("../../../tests/support/codex_host.py"),
+        )
+        .unwrap();
         fs::write(root.path().join("host-mode"), mode).unwrap();
         // Use the runtime deadline: a fresh executable can take more than
         // five seconds to start on macOS, before the peer writes any bytes.

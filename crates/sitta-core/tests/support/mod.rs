@@ -1,11 +1,11 @@
 pub(crate) mod codex_runtime;
+pub(crate) mod fixture_cache;
 use anyhow::{ensure, Context, Result};
 use sitta_core::{antigravity::*, claude::*, codex::*, *};
 use std::{
     fs,
-    os::unix::fs::{symlink, PermissionsExt},
+    os::unix::fs::symlink,
     path::{Path, PathBuf},
-    process::Command,
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
@@ -443,7 +443,7 @@ impl Project {
         if !executable.exists() {
             match provider {
                 Provider::Codex | Provider::Claude => {
-                    fs::write(
+                    fixture_cache::script(
                         &executable,
                         if provider == Provider::Codex {
                             include_str!("codex.py")
@@ -451,29 +451,21 @@ impl Project {
                             include_str!("claude.py")
                         },
                     )?;
-                    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+                    fs::write(
+                        root.join("quota-epoch"),
+                        std::time::UNIX_EPOCH.elapsed()?.as_secs().to_string(),
+                    )?;
                     symlink(&self.db, root.join("tasks.sqlite"))?;
                     if provider == Provider::Codex {
                         codex_runtime::install(&root)?;
                     }
                 }
                 Provider::Antigravity => {
-                    let source = root.join("peer.c");
-                    fs::write(&source, include_str!("antigravity.c"))?;
                     fs::write(
                         root.join("antigravity_native.py"),
                         include_str!("antigravity_native.py"),
                     )?;
-                    let compiled = Command::new("/usr/bin/clang")
-                        .args(["-Wall", "-Wextra", "-Werror", "-o"])
-                        .arg(&executable)
-                        .arg(source)
-                        .output()?;
-                    ensure!(
-                        compiled.status.success(),
-                        "compile fixture: {}",
-                        String::from_utf8_lossy(&compiled.stderr)
-                    );
+                    fixture_cache::compiled(&executable, include_str!("antigravity.c"))?;
                 }
             }
             fs::write(root.join("cli_update.py"), include_str!("cli_update.py"))?;

@@ -3996,9 +3996,9 @@ fn connection_evidence_is_saved_per_account_and_home_does_not_probe_cli() -> Res
     // Any attempted CLI launch leaves evidence, including at startup or on Home.
     let marker = p.root.path().join("unexpected-cli-probe");
     for client in clients {
-        fs::write(
-            client["executable"].as_str().unwrap(),
-            format!("#!/bin/sh\n/usr/bin/touch '{}'\nexit 1\n", marker.display()),
+        support::fixture_cache::replace(
+            Path::new(client["executable"].as_str().unwrap()),
+            &format!("#!/bin/sh\n/usr/bin/touch '{}'\nexit 1\n", marker.display()),
         )?;
     }
     let mut reopened = AppHost::open(p.root.path())?;
