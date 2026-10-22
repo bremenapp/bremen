@@ -1353,7 +1353,16 @@ final class AppModel: ObservableObject {
       self.showDetail = true
     }
   }
+  // The panel already holds the task's changes; asking again could be dropped
+  // while another request runs, leaving the button without an answer.
   func diff() {
+    if let changes {
+      detailTitle = "Task changes"
+      detail = ""
+      detailChanges = changes
+      showDetail = true
+      return
+    }
     guard canAct, let selected, let control else { return }
     submit(NativeRequests.Diff(task_id: selected, session: control.session), taskScoped: true) {
       self.detailTitle = "Task changes"

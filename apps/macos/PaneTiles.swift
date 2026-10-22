@@ -421,23 +421,20 @@ struct PaneTileFrame<Content: View>: View {
 
   @ViewBuilder private var header: some View {
     HStack(spacing: 6) {
-      Menu {
-        ForEach(PaneTab.allCases, id: \.self) { option in
-          Button {
-            pick(option)
-          } label: {
-            if option == tab { Label(option.title, systemImage: "checkmark") } else { Text(option.title) }
-          }
-        }
+      Chooser(width: 180) {
+        [ChoiceSection(choices: PaneTab.allCases.map { option in
+          Choice(id: option.title, title: option.title, selected: option == tab) { pick(option) }
+        })]
       } label: {
         HStack(spacing: 6) {
           Image(systemName: symbol).font(.system(size: 10.5)).foregroundStyle(Palette.fog)
           Text(title).font(Typeface.text(12, focused ? .medium : .regular))
             .foregroundStyle(focused ? Palette.black : Palette.fog).lineLimit(1).truncationMode(.head)
+          Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .semibold)).foregroundStyle(Palette.fog)
         }
+        .contentShape(Rectangle())
       }
-      // A borderless menu drops extra label images, so the system indicator shows it opens.
-      .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
+      .fixedSize()
       .accessibilityLabel("\(title), change what this tile shows")
       Spacer(minLength: 4)
       if let fullDiff {
@@ -446,7 +443,7 @@ struct PaneTileFrame<Content: View>: View {
             .frame(width: 20, height: 20).contentShape(Rectangle())
         }
         .buttonStyle(.tactile(.ghost, radius: 5)).foregroundStyle(Palette.fog)
-        .help("Full diff").accessibilityLabel("Full diff")
+        .tip("Full diff").accessibilityLabel("Full diff")
       }
       Button(action: close) {
         Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))

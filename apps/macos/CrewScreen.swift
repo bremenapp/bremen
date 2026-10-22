@@ -30,40 +30,18 @@ struct RolesCrewsScreen: View {
   private var crewsWidth: CGFloat { CGFloat(teams.count) * Self.crewWidth + 36 }
   private func isLead(_ role: RoleRevision) -> Bool { role.reference.id == model.leadRoleReference?.id }
 
+  // A section of the settings page; the page scrolls, so this does not.
   var body: some View {
-    VStack(spacing: 0) {
-      ScreenBar {
-        Text("Roles & crews").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
-        Spacer()
-        if model.recommendations != nil {
-          // A button like the other secondary actions: a quiet fill, a ranked-list glyph.
-          Button(action: showRecommendations) {
-            Label("Recommended models", systemImage: "list.number")
-              .font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.black)
-              .padding(.horizontal, 11).frame(height: 28)
-              .background(RoundedRectangle(cornerRadius: 7).fill(Palette.soft))
-              .contentShape(RoundedRectangle(cornerRadius: 7))
-          }
-          .buttonStyle(.tactile)
-        }
+    VStack(alignment: .leading, spacing: 14) {
+      undoBanner
+      HStack(alignment: .top, spacing: 0) {
+        roleColumns.fixedSize(horizontal: true, vertical: false)
+        crewColumns
       }
-      ScrollView {
-        VStack(alignment: .leading, spacing: 14) {
-          undoBanner
-          HStack(alignment: .top, spacing: 0) {
-            roleColumns.fixedSize(horizontal: true, vertical: false)
-            crewColumns
-          }
-          if let error = model.error {
-            Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
-          }
-        }
-        .frame(maxWidth: 1080, alignment: .leading)
-        .padding(.horizontal, 32).padding(.top, 24).padding(.bottom, 32)
-        .frame(maxWidth: .infinity, alignment: .leading)
+      if let error = model.error {
+        Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
       }
     }
-    .background(Palette.sheet)
     .onAppear { model.loadCrews() }
   }
 
@@ -195,12 +173,6 @@ struct RolesCrewsScreen: View {
     .accessibilityValue(inside ? "On" : "Off")
   }
 
-  // MARK: Recommendations
-
-  private func showRecommendations() {
-    modal.present { RecommendationsCard(model: model, close: modal.dismiss) }
-  }
-
   // Undo stays offered while the changed roles keep the revisions apply returned.
   @ViewBuilder private var undoBanner: some View {
     if let undo = model.recommendationUndo, model.canUndoRecommendations {
@@ -244,6 +216,26 @@ struct RolesCrewsScreen: View {
 }
 
 // Names a new or copied crew.
+// Opens the recommended models card; it sits at the end of the Roles & crews heading.
+struct RecommendationsButton: View {
+  @ObservedObject var model: AppModel
+  @EnvironmentObject private var modal: ModalCenter
+  var body: some View {
+    if model.recommendations != nil {
+      Button {
+        modal.present { RecommendationsCard(model: model, close: modal.dismiss) }
+      } label: {
+        Label("Recommended models", systemImage: "list.number")
+          .font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.black)
+          .padding(.horizontal, 11).frame(height: 28)
+          .background(RoundedRectangle(cornerRadius: 7).fill(Palette.soft))
+          .contentShape(RoundedRectangle(cornerRadius: 7))
+      }
+      .buttonStyle(.tactile)
+    }
+  }
+}
+
 private struct NameCard: View {
   let prompt: NamePrompt
   let close: () -> Void
@@ -462,7 +454,7 @@ private struct RoleName: View {
   var body: some View {
     HStack(spacing: 6) {
       Text(name).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black).lineLimit(1)
-      if let unavailable { CutTag(text: "Unavailable").help(unavailable) }
+      if let unavailable { CutTag(text: "Unavailable").tip(unavailable) }
     }
   }
 }
@@ -536,24 +528,23 @@ struct ModelCells: View {
 
 
   private var modelMenu: some View {
-    Menu {
+    Chooser(width: 300, style: .tactile(.ghost, radius: 7), filterPrompt: "Filter models") {
+      var sections: [ChoiceSection] = []
       if let recommended, let model = recommended.model, let useRecommended {
-        Section("Recommended") {
-          Button(action: useRecommended) {
-            Label { Text(ModelSetting.text(model, recommended.effort)) } icon: { ProviderDot.image(model.provider) }
-          }
-        }
-        Divider()
+        sections.append(ChoiceSection(title: "Recommended", choices: [
+          Choice(
+            id: "recommended", title: ModelSetting.text(model, recommended.effort), provider: model.provider,
+            recommended: true
+          ) { useRecommended() }
+        ]))
       }
-      ModelMenuItems(
-        capabilities: capabilities, checked: shown.model
-      ) { choose($0.model) }
+      return sections + ModelChoices.sections(capabilities, checked: shown.model) { choose($0.model) }
     } label: {
       Cell {
         if let model = shown.model {
           ProviderMark(provider: model.provider, size: 6)
           Text(model.model).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.middle)
-          if let account = ModelMenuItems.accountLabel(model, in: capabilities) {
+          if let account = ModelChoices.accountLabel(model, in: capabilities) {
             Text("· \(account)").foregroundStyle(Palette.fog).lineLimit(1)
           }
         } else {
@@ -562,7 +553,7 @@ struct ModelCells: View {
         }
       }
     }
-    .cellMenu()
+    .fixedSize()
     .accessibilityLabel("\(role) model")
     .accessibilityValue(shown.model.map { $0.model } ?? "Not chosen")
   }
@@ -576,30 +567,28 @@ struct ModelCells: View {
 
   @ViewBuilder private var tuneCell: some View {
     if levels != nil || speeds {
-      Menu {
+      Chooser(width: 220, style: .tactile(.ghost, radius: 7)) {
+        var sections: [ChoiceSection] = []
         if let levels {
-          Section("Effort") {
-            ForEach(levels, id: \.self) { value in
-              Button { chooseEffort(.level(value)) } label: {
-                Checked(on: shown.effort == .level(value), title: value)
+          sections.append(ChoiceSection(title: "Effort", choices:
+            levels.map { value in
+              Choice(id: "effort-" + value, title: value, selected: shown.effort == .level(value)) {
+                chooseEffort(.level(value))
               }
-            }
-            ForEach(capability?.unavailable_efforts ?? [], id: \.value) { item in
-              Button("\(item.value) (\(item.reason.message))") {}.disabled(true)
-            }
-          }
+            } + (capability?.unavailable_efforts ?? []).map { item in
+              Choice(id: "effort-" + item.value, title: item.value, detail: item.reason.message, enabled: false) {}
+            }))
         }
         if speeds, let capability {
-          Section("Speed") {
-            ForEach(Speed.allCases, id: \.self) { value in
-              if let blocked = capability.unavailable_speeds.first(where: { $0.value == value }) {
-                Button("\(value.label) (\(blocked.message))") {}.disabled(true)
-              } else if value == .standard || capability.speeds.contains(value) {
-                Button { chooseSpeed(value) } label: { Checked(on: shown.speed == value, title: value.label) }
-              }
+          sections.append(ChoiceSection(title: "Speed", choices: Speed.allCases.compactMap { value in
+            if let blocked = capability.unavailable_speeds.first(where: { $0.value == value }) {
+              return Choice(id: "speed-\(value)", title: value.label, detail: blocked.message, enabled: false) {}
             }
-          }
+            guard value == .standard || capability.speeds.contains(value) else { return nil }
+            return Choice(id: "speed-\(value)", title: value.label, selected: shown.speed == value) { chooseSpeed(value) }
+          }))
         }
+        return sections
       } label: {
         Cell {
           if speeds, let value = shown.speed, value != .standard {
@@ -611,7 +600,7 @@ struct ModelCells: View {
           }
         }
       }
-      .cellMenu()
+      .fixedSize()
       .accessibilityLabel("\(role) effort and speed")
       .accessibilityValue([EffortText.text(shown.effort) ?? "Effort not chosen", shown.speed?.label].compactMap { $0 }.joined(separator: ", "))
     } else {
@@ -666,14 +655,6 @@ struct ModelCells: View {
   }
 }
 
-private struct Checked: View {
-  let on: Bool
-  let title: String
-  var body: some View {
-    if on { Label(title, systemImage: "checkmark") } else { Text(title) }
-  }
-}
-
 private struct Cell<Content: View>: View {
   @ViewBuilder let content: Content
   var body: some View {
@@ -684,12 +665,6 @@ private struct Cell<Content: View>: View {
     }
     .font(Typeface.text(12.5))
     .padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
-  }
-}
-
-private extension View {
-  func cellMenu() -> some View {
-    menuStyle(.button).buttonStyle(.tactile(.ghost, radius: 7)).menuIndicator(.hidden).fixedSize()
   }
 }
 
@@ -924,32 +899,33 @@ struct ExecutionFields: View {
     VStack(alignment: .leading, spacing: 14) {
       HStack(alignment: .top, spacing: 8) {
         Field(label: "Model") {
-          Menu {
+          Chooser(width: 320, filterPrompt: "Filter models") {
+            var sections: [ChoiceSection] = []
             if let recommended, let next = recommended.model, next != model || recommended.effort != effort {
-              Section("Recommended") {
-                Button {
+              sections.append(ChoiceSection(title: "Recommended", choices: [
+                Choice(
+                  id: "recommended", title: ModelSetting.text(next, recommended.effort), provider: next.provider,
+                  recommended: true
+                ) {
                   model = next
                   effort = recommended.effort
                   if speed != .standard, !(capabilities.first { $0.model == next }?.speeds.contains(speed) ?? false) {
                     speed = .standard
                   }
-                } label: {
-                  Label { Text(ModelSetting.text(next, recommended.effort)) } icon: { ProviderDot.image(next.provider) }
                 }
-              }
-              Divider()
+              ]))
             }
-            ModelMenuItems(capabilities: capabilities, checked: model) { capability in
-                model = capability.model
-                if case .levels(let values) = capability.effort,
-                  case .level(let current) = effort, values.contains(current)
-                {
-                } else if case .modelDefined = capability.effort {
-                  effort = .modelDefined
-                } else {
-                  effort = nil
-                }
-                if !capability.speeds.contains(speed) { speed = .standard }
+            return sections + ModelChoices.sections(capabilities, checked: model) { capability in
+              model = capability.model
+              if case .levels(let values) = capability.effort,
+                case .level(let current) = effort, values.contains(current)
+              {
+              } else if case .modelDefined = capability.effort {
+                effort = .modelDefined
+              } else {
+                effort = nil
+              }
+              if !capability.speeds.contains(speed) { speed = .standard }
             }
           } label: {
             HStack(spacing: 8) {
@@ -966,7 +942,7 @@ struct ExecutionFields: View {
             }
             .padding(.horizontal, 10).frame(height: 32).boxed()
           }
-          .menuStyle(.button).buttonStyle(.tactile).menuIndicator(.hidden).frame(maxWidth: .infinity)
+          .frame(maxWidth: .infinity)
         }
         Field(label: "Effort") {
           effortMenu.frame(width: 84)
@@ -986,7 +962,7 @@ struct ExecutionFields: View {
                   .contentShape(Rectangle())
               }
               .buttonStyle(.tactile).disabled(!usable).opacity(usable ? 1 : 0.4)
-              .help(blocked?.message ?? "")
+              .tip(blocked?.message ?? "")
             }
           }
           .padding(2).background(RoundedRectangle(cornerRadius: 7).fill(Palette.soft))
@@ -998,12 +974,13 @@ struct ExecutionFields: View {
   @ViewBuilder private var effortMenu: some View {
     switch chosen?.effort {
     case .levels(let values):
-      Menu {
-        ForEach(values, id: \.self) { value in Button(value) { effort = .level(value) } }
-        ForEach(chosen?.unavailable_efforts ?? [], id: \.value) { item in
-          Button("\(item.value) (\(item.reason.message))") {}
-            .disabled(true)
-        }
+      Chooser(width: 200, style: .tactile(.ghost)) {
+        [ChoiceSection(choices:
+          values.map { value in
+            Choice(id: value, title: value, selected: effort == .level(value)) { effort = .level(value) }
+          } + (chosen?.unavailable_efforts ?? []).map { item in
+            Choice(id: item.value, title: item.value, detail: item.reason.message, enabled: false) {}
+          })]
       } label: {
         HStack {
           Text(EffortText.text(effort) ?? "Choose").font(Typeface.text(12.5))
@@ -1013,7 +990,6 @@ struct ExecutionFields: View {
         }
         .padding(.horizontal, 10).frame(height: 32).boxed()
       }
-      .menuStyle(.button).buttonStyle(.tactile(.ghost)).menuIndicator(.hidden)
     case .modelDefined:
       Text("Set by model").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
         .padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading).frame(height: 32)
@@ -1033,12 +1009,11 @@ private struct ConversationField: View {
 
   var body: some View {
     Field(label: "Replies", tip: RepliesLine.tip) {
-      Menu {
-        Button("Same as Lead") { value = nil }
-        Divider()
-        ModelMenuItems(capabilities: capabilities, checked: value?.model) { capability in
-          value = ConversationModel(model: capability.model, effort: RepliesLine.effort(capability))
-        }
+      Chooser(width: 300, filterPrompt: "Filter models") {
+        [ChoiceSection(choices: [Choice(id: "lead", title: "Same as Lead", selected: value == nil) { value = nil }])]
+          + ModelChoices.sections(capabilities, checked: value?.model) { capability in
+            value = ConversationModel(model: capability.model, effort: RepliesLine.effort(capability))
+          }
       } label: {
         HStack(spacing: 8) {
           if let value {
@@ -1053,7 +1028,6 @@ private struct ConversationField: View {
         }
         .padding(.horizontal, 10).frame(height: 32).boxed()
       }
-      .menuStyle(.button).buttonStyle(.tactile).menuIndicator(.hidden)
     }
   }
 }
@@ -1090,14 +1064,11 @@ private struct RepliesLine: View {
   }
 
   private var modelMenu: some View {
-    Menu {
-      Button { commit(nil) } label: {
-        Checked(on: following, title: "Same as Lead")
-      }
-      Divider()
-      ModelMenuItems(capabilities: capabilities, checked: following ? nil : value?.model) { capability in
-        commit(ConversationModel(model: capability.model, effort: Self.effort(capability)))
-      }
+    Chooser(width: 300, style: .tactile(.ghost, radius: 7), filterPrompt: "Filter models") {
+      [ChoiceSection(choices: [Choice(id: "lead", title: "Same as Lead", selected: following) { commit(nil) }])]
+        + ModelChoices.sections(capabilities, checked: following ? nil : value?.model) { capability in
+          commit(ConversationModel(model: capability.model, effort: Self.effort(capability)))
+        }
     } label: {
       Cell {
         if let value {
@@ -1112,23 +1083,23 @@ private struct RepliesLine: View {
         }
       }
     }
-    .cellMenu()
+    .fixedSize()
     .accessibilityLabel("Replies model")
     .accessibilityValue(value?.model.model ?? "Same as Lead")
   }
 
   @ViewBuilder private var effortCell: some View {
     if let value, case .levels(let levels)? = capabilities.first(where: { $0.model == value.model })?.effort {
-      Menu {
-        ForEach(levels, id: \.self) { level in
-          Button { commit(ConversationModel(model: value.model, effort: .level(level))) } label: {
-            Checked(on: value.effort == .level(level), title: level)
+      Chooser(width: 200, style: .tactile(.ghost, radius: 7)) {
+        [ChoiceSection(choices: levels.map { level in
+          Choice(id: level, title: level, selected: value.effort == .level(level)) {
+            commit(ConversationModel(model: value.model, effort: .level(level)))
           }
-        }
+        })]
       } label: {
         Cell { Text(EffortText.text(value.effort) ?? "").foregroundStyle(following ? Palette.fog : Palette.black) }
       }
-      .cellMenu().accessibilityLabel("Replies effort")
+      .fixedSize().accessibilityLabel("Replies effort")
     } else {
       Color.clear.frame(height: 1)
     }

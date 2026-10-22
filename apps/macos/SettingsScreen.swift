@@ -2,12 +2,12 @@ import AppKit
 import SwiftUI
 import UserNotifications
 
-// Settings in the main window (the canvas's settings boards): one Providers
-// page where each account carries its connection, usage caps and its own extra
-// credits, then how task notifications arrive. First run shows the same
-// provider list. Crews and roles live on the crew screen.
-// The settings list in the sidebar, in order: providers first, since roles
-// need models, and roles before the crews built from them.
+// Settings in the main window (the canvas's settings board): one page where
+// each account carries its connection, usage caps and its own extra credits,
+// then roles and crews, how task notifications arrive, and the trash. First
+// run shows the same provider list.
+// The page's sections, in order: providers first, since roles need models,
+// and roles before the crews built from them.
 enum SettingsPage: String, CaseIterable {
   case providers, roles, notifications, trash
   var title: String {
@@ -18,46 +18,101 @@ enum SettingsPage: String, CaseIterable {
     case .trash: "Trash"
     }
   }
-  var symbol: String {
-    switch self {
-    case .providers: "link"
-    case .roles: "person.2"
-    case .notifications: "bell"
-    case .trash: "trash"
-    }
-  }
 }
 
+// Settings are one page: Providers, Roles & crews, Notifications, Trash. Each
+// heading stays at the top while its section scrolls; the bar jumps to one.
 struct SettingsScreen: View {
   @ObservedObject var model: AppModel
+  // The section a link asked for; the page scrolls there.
   var page: SettingsPage = .providers
+  @State private var target: SettingsPage?
+
   var body: some View {
-    VStack(spacing: 0) {
-      ScreenBar {
-        Text(page.title).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
-      }
-      ScrollView {
-        VStack(alignment: .leading, spacing: 14) {
-          if page == .notifications {
-            if let notifications = model.home?.notifications {
-              NotificationSettings(model: model, preferences: notifications)
-            }
-          } else {
-            ProvidersList(model: model)
-            Text("At a cap, Bremen asks before starting new work. API billing is never used.")
-              .font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.leading, 2)
+    ScrollViewReader { proxy in
+      VStack(spacing: 0) {
+        ScreenBar {
+          Text("Settings").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
+          Spacer()
+          ForEach(SettingsPage.allCases, id: \.self) { section in
+            Button(section.title) { scroll(proxy, to: section) }
+              .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
           }
         }
-        .frame(maxWidth: 680, alignment: .leading)
-        .padding(EdgeInsets(top: 22, leading: 24, bottom: 32, trailing: 24))
-        .frame(maxWidth: .infinity)
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+            Section {
+              ProvidersList(model: model).padding(.bottom, 8)
+            } header: {
+              SectionHeading(title: SettingsPage.providers.title)
+            }
+            .id(SettingsPage.providers)
+            Section {
+              RolesCrewsScreen(model: model).padding(.top, 4)
+            } header: {
+              SectionHeading(title: SettingsPage.roles.title) { RecommendationsButton(model: model) }
+            }
+            .id(SettingsPage.roles)
+            Section {
+              if let notifications = model.home?.notifications {
+                NotificationSettings(model: model, preferences: notifications)
+              }
+            } header: {
+              SectionHeading(title: SettingsPage.notifications.title)
+            }
+            .id(SettingsPage.notifications)
+            Section {
+              TrashScreen(model: model)
+            } header: {
+              SectionHeading(title: SettingsPage.trash.title, count: TrashScreen.count(model.trash)) {
+                Image(systemName: "info.circle").font(.system(size: 11)).foregroundStyle(Palette.fog)
+                  .tip(TrashScreen.policy).accessibilityLabel(TrashScreen.policy)
+              }
+            }
+            .id(SettingsPage.trash)
+          }
+          .frame(maxWidth: 880, alignment: .leading)
+          .padding(EdgeInsets(top: 4, leading: 32, bottom: 40, trailing: 32))
+          .frame(maxWidth: .infinity)
+        }
       }
+      // The sections lay out on the first pass; scroll once they are there.
+      .onAppear { DispatchQueue.main.async { scroll(proxy, to: page, animated: false) } }
+      .onChange(of: page) { _, page in scroll(proxy, to: page) }
     }
     .background(Palette.sheet)
     .onAppear {
       model.refreshHome()
       model.refreshUsage(model.activeUsage)
     }
+  }
+
+  private func scroll(_ proxy: ScrollViewProxy, to section: SettingsPage, animated: Bool = true) {
+    withAnimation(animated ? Motion.ease : nil) { proxy.scrollTo(section, anchor: .top) }
+  }
+}
+
+// A section's name over an ink rule, on the sheet so it stays legible while pinned.
+private struct SectionHeading<Trailing: View>: View {
+  let title: String
+  var count: String? = nil
+  @ViewBuilder var trailing: Trailing
+  var body: some View {
+    HStack(spacing: 8) {
+      Text(title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black)
+      if let count { Text(count).font(Typeface.text(12.5)).monospacedDigit().foregroundStyle(Palette.fog) }
+      Spacer()
+      trailing
+    }
+    .frame(height: 44, alignment: .bottom).padding(.bottom, 8)
+    .padding(.top, 20)
+    .overlay(alignment: .bottom) { Rectangle().fill(Palette.ink).frame(height: 1) }
+    .background(Palette.sheet)
+  }
+}
+extension SectionHeading where Trailing == EmptyView {
+  init(title: String, count: String? = nil) {
+    self.init(title: title, count: count) { EmptyView() }
   }
 }
 
@@ -68,7 +123,7 @@ struct ProvidersList: View {
   @ObservedObject var model: AppModel
   private let providers = ["codex", "claude", "gemini"]
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
+    VStack(alignment: .leading, spacing: 0) {
       ForEach(providers, id: \.self) { provider in ProviderCard(model: model, provider: provider) }
       if let error = model.error, model.home?.connection?.error == nil {
         Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
@@ -130,9 +185,8 @@ private struct ProviderCard: View {
       }
       if adding { addRow }
     }
-    .padding(6)
-    .background(RoundedRectangle(cornerRadius: 14).fill(Palette.sheet).elevation(.card))
-    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.rule))
+    .padding(.vertical, 6)
+    .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
   }
 
   @ViewBuilder private var connect: some View {
@@ -422,24 +476,20 @@ private struct AccountRow: View {
 
 
 // An account's caps, one booster gauge per window the provider reports.
+// Every window the account reports, from the same list the sidebar reads, so a
+// model's own window such as Fable 7d shows here too. A window with a saved cap
+// gets the cap slider; one without, its usage alone.
 private struct AccountCaps: View {
   @ObservedObject var model: AppModel
   let provider: String
   let account: String
 
   private var usage: ProviderUsage? { model.activeUsage.first { $0.provider == provider && $0.account == account } }
-  private var windows: [PolicyReply.Window] {
-    (model.home?.policy.windows ?? []).filter {
-      $0.provider == provider && ($0.account == nil || $0.account == account)
-    }
-  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
-      ForEach(windows, id: \.window) { entry in
-        CapRow(
-          model: model, provider: provider, account: account, window: entry.window, saved: entry.percent,
-          durationMinutes: entry.duration_minutes, used: usage?.windows.first { $0.window == entry.window }?.used_percent)
+      ForEach(model.accountWindows(provider: provider, account: account), id: \.window) { entry in
+        CapRow(model: model, provider: provider, account: account, entry: entry)
       }
       if let usage, let seen = usage.observedMS {
         HStack(spacing: 4) {
@@ -456,29 +506,38 @@ private struct CapRow: View {
   @ObservedObject var model: AppModel
   let provider: String
   let account: String
-  let window: String
-  let saved: Double
-  let durationMinutes: Int64?
-  let used: Double?
+  let entry: AccountWindow
   @State private var value: Double?
 
-  private var name: String { UsageWindowLabel.text(minutes: durationMinutes, fallback: window) }
+  private var over: Bool { (entry.used ?? 0) >= min(100, value ?? entry.cap ?? 100) }
 
   var body: some View {
     HStack(spacing: 12) {
       // A window without a known duration keeps its ID on one line.
-      Text(name).font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1).fixedSize()
-        .frame(minWidth: 24, alignment: .trailing)
-      CapSlider(
-        value: Binding(get: { value ?? saved }, set: { value = $0 }), now: used,
-        label: "\(ProviderName.text(provider)) \(name) usage cap", commit: save)
+      Text(entry.label).font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1).fixedSize()
+        .frame(minWidth: 56, alignment: .trailing)
+      if let saved = entry.cap {
+        CapSlider(
+          value: Binding(get: { value ?? saved }, set: { value = $0 }), now: entry.used,
+          tint: Palette.provider(provider), label: "\(ProviderName.text(provider)) \(entry.label) usage cap",
+          commit: save)
+          .onChange(of: saved) { _, _ in value = nil }
+      } else {
+        UsageGauge(
+          strands: [UsageGauge.Strand(value: entry.used, cap: nil, over: over)],
+          tint: Palette.provider(provider), cells: 40, height: 6
+        )
+        .frame(height: 6).frame(height: 30)
+      }
+      Text(entry.used.map { $0 >= 100 ? "Used up" : "\(Int($0.rounded()))% used" } ?? "Not read")
+        .font(Typeface.text(12)).monospacedDigit().foregroundStyle(over ? Palette.red : Palette.ink)
+        .frame(width: 76, alignment: .leading).frame(height: 30)
     }
-    .onChange(of: saved) { _, _ in value = nil }
   }
 
   private func save() {
-    guard let value, value != saved else { return }
-    model.setLimits([(provider: provider, account: account, limits: [window: value])])
+    guard let value, value != entry.cap else { return }
+    model.setLimits([(provider: provider, account: account, limits: [entry.window: value])])
   }
 }
 
@@ -653,9 +712,7 @@ private struct NotificationSettings: View {
   var body: some View {
     VStack(spacing: 0) {
       row("Waiting for you", help: "Questions, approvals, usage caps and stop checks", \.response_needed)
-      Divider().overlay(Palette.rule).padding(.horizontal, 14)
       row("Finished", help: nil, \.completed)
-      Divider().overlay(Palette.rule).padding(.horizontal, 14)
       row("Stopped on an error", help: nil, \.failed)
       if blocked {
         HStack(spacing: 8) {
@@ -666,13 +723,9 @@ private struct NotificationSettings: View {
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
           }
         }
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(Palette.paper)
+        .padding(.vertical, 10)
       }
     }
-    .clipShape(RoundedRectangle(cornerRadius: 14))
-    .background(RoundedRectangle(cornerRadius: 14).fill(Palette.sheet).elevation(.card))
-    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.rule))
     .task { await readAuthorization() }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
       Task { await readAuthorization() }
@@ -682,7 +735,7 @@ private struct NotificationSettings: View {
   private func row(_ title: String, help: String?, _ key: WritableKeyPath<NotificationPreferences, Delivery>) -> some View {
     HStack(spacing: 12) {
       Text(title).font(Typeface.text(13, .medium)).foregroundStyle(Palette.black)
-        .help(help ?? "")
+        .tip(help ?? "")
       Spacer(minLength: 12)
       SlidingSegments(
         options: deliveries,
@@ -696,7 +749,8 @@ private struct NotificationSettings: View {
       )
       .frame(width: 210)
     }
-    .padding(.horizontal, 14).frame(height: 48)
+    .padding(.horizontal, 10).frame(height: 48)
+    .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
     .accessibilityElement(children: .contain)
     .accessibilityLabel(title)
   }

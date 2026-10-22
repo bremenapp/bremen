@@ -119,6 +119,16 @@ private struct FileTreeView: View {
   var body: some View {
     let changed = changedFiles
     VStack(alignment: .leading, spacing: 6) {
+      // Where the files live: the task's branch and the one it started from.
+      if let branch = model.changes?.location.branch {
+        HStack(spacing: 6) {
+          Image(systemName: "arrow.triangle.branch").font(.system(size: 10))
+          Text(branch + (model.changes?.location.base_branch.map { " → \($0)" } ?? ""))
+            .lineLimit(1).truncationMode(.middle)
+        }
+        .font(Typeface.mono(11)).foregroundStyle(Palette.fog)
+        .padding(.horizontal, 12).frame(height: 20)
+      }
       HStack(spacing: 6) {
         Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(Palette.fog)
         TextField("Filter files", text: $query).textFieldStyle(.plain).font(Typeface.text(12.5))
@@ -228,7 +238,7 @@ private struct FileTreeRow: View {
       .padding(.leading, flat ? 6 : 6 + CGFloat(node.depth) * 14).padding(.trailing, 6)
       .frame(height: 26).contentShape(Rectangle())
     }
-    .buttonStyle(.tactile(.row, radius: 7)).help(node.entry.display_path)
+    .buttonStyle(.tactile(.row, radius: 7)).tip(node.entry.display_path)
   }
 
   @ViewBuilder private var label: some View {
@@ -317,7 +327,7 @@ private struct FilePreviewView: View {
       let folder = (preview.name as NSString).deletingLastPathComponent
       (Text(folder.isEmpty ? "" : folder + "/").foregroundColor(Palette.fog)
         + Text((preview.name as NSString).lastPathComponent).foregroundColor(Palette.black))
-        .font(Typeface.mono(11.5)).lineLimit(1).truncationMode(.head).help(preview.name)
+        .font(Typeface.mono(11.5)).lineLimit(1).truncationMode(.head).tip(preview.name)
       Spacer(minLength: 4)
       if let change, change.additions != nil || change.deletions != nil {
         HStack(spacing: 4) {
@@ -330,11 +340,7 @@ private struct FilePreviewView: View {
           .font(Typeface.text(11.5)).foregroundStyle(Palette.fog).monospacedDigit()
       }
       if kind.markdown, case .loaded(let content) = preview, content.text != nil {
-        Picker("", selection: $source) {
-          Text("Preview").tag(false)
-          Text("Source").tag(true)
-        }
-        .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize()
+        SlidingSegments(options: [(false, "Preview"), (true, "Source")], selection: $source).fixedSize()
       }
       if case .loaded(let content) = preview {
         Button {

@@ -120,20 +120,117 @@ enum EditorInset {
   static let leading: CGFloat = 5
 }
 
-// SwiftUI's .help did not show for buttons in the sidebar's lazy lists; an
-// AppKit view behind the control carries the tooltip instead.
+// Hints are Bremen's own tip: one ink line under the control after a short
+// rest, gone on leaving or clicking. An AppKit view behind the control tracks
+// the pointer, which also works in the sidebar's lazy lists where SwiftUI's
+// .help did not show. The text is the control's accessibility help too.
 extension View {
-  func tip(_ text: String) -> some View { background(ToolTipView(text: text)) }
-}
-private struct ToolTipView: NSViewRepresentable {
-  let text: String
-  func makeNSView(context: Context) -> NSView {
-    let view = NSView()
-    view.toolTip = text
-    return view
+  @ViewBuilder func tip(_ text: String) -> some View {
+    if text.isEmpty { self } else { background(TipAnchor(text: text)).accessibilityHint(text) }
   }
-  func updateNSView(_ view: NSView, context: Context) {
-    if view.toolTip != text { view.toolTip = text }
+}
+private struct TipAnchor: NSViewRepresentable {
+  let text: String
+  func makeNSView(context: Context) -> TipView { TipView(text: text) }
+  func updateNSView(_ view: TipView, context: Context) { view.text = text }
+  static func dismantleNSView(_ view: TipView, coordinator: ()) { view.hide() }
+}
+
+final class TipView: NSView {
+  var text: String { didSet { if TipPanel.shared.owner === self { TipPanel.shared.show(text, under: self) } } }
+  private var pending: DispatchWorkItem?
+  init(text: String) {
+    self.text = text
+    super.init(frame: .zero)
+  }
+  required init?(coder: NSCoder) { nil }
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    trackingAreas.forEach(removeTrackingArea)
+    addTrackingArea(
+      NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+  }
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  override func mouseEntered(with event: NSEvent) {
+    pending?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, self.window?.isKeyWindow == true else { return }
+      TipPanel.shared.show(self.text, under: self)
+    }
+    pending = work
+    // A tip already showing moves at once, as the system's tooltips do.
+    DispatchQueue.main.asyncAfter(deadline: .now() + (TipPanel.shared.isVisible ? 0.05 : 0.6), execute: work)
+    TipPanel.shared.watchClicks()
+  }
+  override func mouseExited(with event: NSEvent) { hide() }
+  override func viewWillMove(toWindow newWindow: NSWindow?) {
+    if newWindow == nil { hide() }
+  }
+  func hide() {
+    pending?.cancel()
+    pending = nil
+    if TipPanel.shared.owner === self { TipPanel.shared.hide() }
+  }
+}
+
+@MainActor private final class TipPanel {
+  static let shared = TipPanel()
+  private(set) weak var owner: TipView?
+  private let panel: NSPanel
+  private let host = NSHostingView(rootView: TipLabel(text: ""))
+  private var clicks: Any?
+  var isVisible: Bool { panel.isVisible }
+
+  private init() {
+    panel = NSPanel(
+      contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+    panel.isOpaque = false
+    panel.backgroundColor = .clear
+    panel.hasShadow = true
+    panel.ignoresMouseEvents = true
+    panel.level = .popUpMenu
+    panel.contentView = host
+  }
+
+  func show(_ text: String, under view: TipView) {
+    guard let window = view.window, let screen = window.screen ?? NSScreen.main else { return }
+    owner = view
+    host.rootView = TipLabel(text: text)
+    let size = host.fittingSize
+    let anchor = window.convertToScreen(view.convert(view.bounds, to: nil))
+    let visible = screen.visibleFrame
+    var origin = NSPoint(x: anchor.midX - size.width / 2, y: anchor.minY - size.height - 6)
+    // Above the control when there is no room below it.
+    if origin.y < visible.minY { origin.y = anchor.maxY + 6 }
+    origin.x = min(max(origin.x, visible.minX + 4), visible.maxX - size.width - 4)
+    panel.appearance = window.effectiveAppearance
+    panel.setFrame(NSRect(origin: origin, size: size), display: true)
+    panel.orderFront(nil)
+  }
+  func hide() {
+    owner = nil
+    panel.orderOut(nil)
+  }
+  // A click anywhere puts the tip away, like the system's.
+  func watchClicks() {
+    guard clicks == nil else { return }
+    clicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel]) {
+      [weak self] event in
+      self?.hide()
+      return event
+    }
+  }
+}
+
+private struct TipLabel: View {
+  let text: String
+  var body: some View {
+    Text(text).font(Typeface.text(11.5)).foregroundStyle(Palette.onBrand)
+      .multilineTextAlignment(.leading).frame(maxWidth: 280, alignment: .leading)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.horizontal, 9).padding(.vertical, 5)
+      .background(RoundedRectangle(cornerRadius: 6).fill(Palette.brand))
   }
 }
 
