@@ -788,9 +788,11 @@ extension AppModel {
       ? accountLabel(provider: usage.provider, account: usage.account) : ProviderName.text(usage.provider)
   }
   // The shared window closest to its limit, shown where there is room for one per provider.
+  // A provider whose every window belongs to one model family (Antigravity) offers those.
   func busiest(_ usage: ProviderUsage) -> (window: ProviderUsage.Window, over: Bool)? {
+    let shared = usage.windows.filter { $0.scope == nil }
     guard
-      let top = usage.windows.filter({ $0.scope == nil })
+      let top = (shared.isEmpty ? usage.windows : shared)
         .max(by: { ($0.used_percent ?? -1) < ($1.used_percent ?? -1) })
     else { return nil }
     let over = top.used_percent.flatMap { used in
@@ -830,7 +832,7 @@ private struct UsageMeters: View {
             Spacer(minLength: 4)
             ForEach(shared, id: \.window) { window in figure(window, over: model.over(usage, window)) }
           }
-          strands(usage, shared)
+          if !shared.isEmpty { strands(usage, shared) }
           ForEach(own, id: \.window) { window in
             HStack(spacing: 7) {
               Text(window.scope ?? "").font(Typeface.text(11.5)).foregroundStyle(Palette.fog).lineLimit(1)
