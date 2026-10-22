@@ -1534,6 +1534,15 @@ fn lead_names_the_task_once_and_workers_cannot() -> Result<()> {
         Some("결제 재시도 정리")
     );
     assert_eq!(title(json!(42))?, None);
+    // Lead sometimes names the field after the context key it was shown.
+    let decision =
+        json!({"progress":Progress::default(), "action":{"kind":"reply"}, "task_title":"PR 검토"});
+    assert_eq!(
+        Decision::parse(&decision.to_string(), &crew)?
+            .title
+            .as_deref(),
+        Some("PR 검토")
+    );
     assert_eq!(title(json!(" \n "))?, None);
     f.store.db.execute(
         "UPDATE attempts SET data=json_set(data,'$.assignment.role','implementation') WHERE id=?1",

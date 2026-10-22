@@ -35,12 +35,14 @@ pub struct RuntimeConfig {
 struct RuntimeSettings {
     clients: RwLock<Vec<flow::Client>>,
     policy: Arc<RwLock<Policy>>,
+    updating: RwLock<Option<flow::Provider>>,
 }
 impl RuntimeSettings {
     fn new(config: RuntimeConfig) -> Self {
         Self {
             clients: RwLock::new(config.clients),
             policy: Arc::new(RwLock::new(config.policy)),
+            updating: RwLock::new(None),
         }
     }
     fn snapshot(&self) -> RuntimeConfig {
@@ -426,6 +428,51 @@ impl TaskController {
             action.session() == self.session,
             "This request belongs to an earlier runtime. Refresh the view."
         );
+        if matches!(
+            action,
+            Action::Run { .. }
+                | Action::Message { .. }
+                | Action::Answer { .. }
+                | Action::AnswerLimit { .. }
+        ) {
+            if let Some(provider) = *self
+                .config
+                .updating
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+            {
+                let limit_choice = match &action {
+                    Action::AnswerLimit { choice, .. } => Some(choice.clone()),
+                    Action::Answer { answer, .. } => self
+                        .store
+                        .limit_question(self.task_id)?
+                        .map(|question| question.parse(answer))
+                        .transpose()?,
+                    _ => None,
+                };
+                let uses = |model: &ModelId| model.provider == provider.identity().0;
+                let crew_uses = self.store.task(self.task_id)?.crew.is_some()
+                    && self
+                        .store
+                        .task_crew_revision(self.task_id)?
+                        .config
+                        .selected_models()?
+                        .iter()
+                        .any(uses);
+                let workflow_uses = self.store.workflow(self.task_id)?.is_some_and(|flow|
+                    uses(&flow.source.model)
+                    || matches!(&flow.action, flow::Action::Model { request } if uses(&request.model)));
+                let switches_to_updating = matches!(
+                    &limit_choice,
+                    Some(LimitChoice::Switch { model, .. }) if uses(model)
+                );
+                ensure!(
+                    matches!(limit_choice, Some(LimitChoice::Stop))
+                        || (!crew_uses && !workflow_uses && !switches_to_updating),
+                    "Wait for the CLI update and reconnection to finish."
+                );
+            }
+        }
         if let Action::Recover {
             revision,
             workflow_revision,

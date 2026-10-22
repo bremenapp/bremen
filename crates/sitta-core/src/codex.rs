@@ -611,7 +611,7 @@ impl CodexAttempt {
     /// a fresh AgentStop receipt before another writer can own the workspace.
     pub fn connect_native(store: &mut Store, id: i64, discovery: &CodexDiscovery) -> Result<Self> {
         let attempt = store.attempt(id)?;
-        let previous_thread = native::previous_thread(store, &attempt)?;
+        let mut previous_thread = native::previous_thread(store, &attempt)?;
         ensure!(
             attempt.assignment.model.provider == "openai"
                 && attempt.assignment.model.account == discovery.account,
@@ -731,27 +731,32 @@ impl CodexAttempt {
             None => rules,
         };
         let mut params = json!({"model":this.assignment.model.model,
-            "modelProvider":"openai", "cwd":workspace, "ephemeral":false,
+            "modelProvider":"openai", "cwd":workspace,
             "developerInstructions":developer_instructions,
-            "allowProviderModelFallback":false, "environments":[{"environmentId":"local","cwd":workspace,"runtimeWorkspaceRoots":[workspace]}], "runtimeWorkspaceRoots":[workspace]});
+            "runtimeWorkspaceRoots":[workspace]});
         if let Some(policy) = &this.native_policy {
             params["permissions"] = json!(policy.name);
         }
-        let method = if let Some(previous) = &previous_thread {
-            params["threadId"] = json!(previous.thread_id);
-            params["excludeTurns"] = json!(true);
-            // Neither is a resume parameter; Codex resumes without model fallback.
-            let params = params.as_object_mut().unwrap();
-            params.remove("ephemeral");
-            params.remove("allowProviderModelFallback");
-            "thread/resume"
-        } else {
-            if this.state.hidden_thread {
-                params["threadSource"] = json!(HIDDEN_THREAD_SOURCE);
+        let start = params.clone();
+        let response = match &previous_thread {
+            Some(previous) => {
+                params["threadId"] = json!(previous.thread_id);
+                params["excludeTurns"] = json!(true);
+                match this.rpc(store, "thread/resume", params) {
+                    // An archived conversation can't resume; the role starts a
+                    // new one and receives the whole task data again.
+                    Err(e) if e.is::<wire::ArchivedThread>() => {
+                        previous_thread = None;
+                        this.state.resumed = false;
+                        this.state.usage_baseline = None;
+                        this.state.hidden_thread = discovery.hidden_threads;
+                        this.start_thread(store, start)?
+                    }
+                    other => other?,
+                }
             }
-            "thread/start"
+            None => this.start_thread(store, start)?,
         };
-        let response = this.rpc(store, method, params)?;
         if let Some(policy) = &this.native_policy {
             policy.verify_bindings()?;
         }
@@ -805,6 +810,18 @@ impl CodexAttempt {
         this.state.isolation_verified = true;
         store.save_provider_state(id, &this.state)?;
         Ok(this)
+    }
+
+    fn start_thread(&mut self, store: &mut Store, mut params: Value) -> Result<Value> {
+        let workspace = params["cwd"].clone();
+        params["ephemeral"] = json!(false);
+        params["allowProviderModelFallback"] = json!(false);
+        params["environments"] =
+            json!([{"environmentId":"local","cwd":workspace,"runtimeWorkspaceRoots":[workspace]}]);
+        if self.state.hidden_thread {
+            params["threadSource"] = json!(HIDDEN_THREAD_SOURCE);
+        }
+        self.rpc(store, "thread/start", params)
     }
 
     fn bind_thread(&mut self, id: &str) -> Result<()> {

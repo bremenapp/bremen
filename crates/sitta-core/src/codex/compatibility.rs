@@ -287,7 +287,7 @@ fn validate(requests: &Value, approvals: &Value, events: &Value, check: &Check) 
     }
     // Fallback is an opt-in chosen when a thread picks its model. Codex
     // resumes every thread with it off and exposes no resume field for it, so
-    // only thread creation has anything to check.
+    // check the fallback option only on thread creation.
     require(
         check,
         "model fallback isolation on thread creation",
@@ -296,6 +296,23 @@ fn validate(requests: &Value, approvals: &Value, events: &Value, check: &Check) 
             "ThreadStartParams",
             "allowProviderModelFallback",
             json!(false),
+        ),
+    )?;
+    // Require explicit resume overrides; the returned model/provider is also
+    // checked before starting a turn.
+    require(
+        check,
+        "explicit model selection on thread resume",
+        field(
+            requests,
+            "ThreadResumeParams",
+            "model",
+            json!("sitta-probe"),
+        ) && field(
+            requests,
+            "ThreadResumeParams",
+            "modelProvider",
+            json!("openai"),
         ),
     )?;
     require(

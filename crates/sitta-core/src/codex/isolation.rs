@@ -80,14 +80,16 @@ impl NativePolicy {
             "-c".into(),
             format!("permissions.{name}.network.enabled=false").into(),
         ]);
-        for path in filesystem.keys() {
+        // One inline table: Codex splits a dotted -c key at every dot, so a
+        // path such as tasks.sqlite can't be part of the key.
+        if !filesystem.is_empty() {
+            let mut entries = Vec::new();
+            for path in filesystem.keys() {
+                entries.push(format!("{}=\"deny\"", quoted(Path::new(path))?));
+            }
             spec.args.extend([
                 "-c".into(),
-                format!(
-                    "permissions.{name}.filesystem.{}=\"deny\"",
-                    quoted(Path::new(path))?
-                )
-                .into(),
+                format!("permissions.{name}.filesystem={{{}}}", entries.join(",")).into(),
             ]);
         }
         ensure!(home.is_absolute(), "Codex home must be absolute");

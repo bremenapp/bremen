@@ -201,7 +201,7 @@ pub struct DecisionData<R> {
     #[serde(default, deserialize_with = "deserialize_pull_request")]
     pub pull_request: Option<String>,
     /// Lead's short name for the task, taken from its first decision that has one.
-    #[serde(default, deserialize_with = "deserialize_title")]
+    #[serde(default, alias = "task_title", deserialize_with = "deserialize_title")]
     pub title: Option<String>,
     #[serde(default)]
     pub plan: Option<TaskPlan>,

@@ -9,6 +9,7 @@ pub use catalog::{
 mod inheritance;
 pub use compatibility::{CLICompatibility, CompatibilityError, CompatibilityStatus};
 pub(crate) mod launcher;
+pub use launcher::user_path;
 mod state;
 pub use inheritance::{InheritanceItem, InheritanceState};
 pub(crate) use state::{saved_usage, State};
@@ -92,6 +93,24 @@ pub enum ConnectionStage {
     Cancelled,
 }
 impl Client {
+    /// Installation maintenance uses the selected launcher and its companion
+    /// runtime, without opening a model session or changing an account profile.
+    pub fn update_command(&self) -> Result<crate::supervisor::ProcessCommand> {
+        self.validate()?;
+        let mut command = launcher::command(&self.executable)?;
+        command.args = vec!["update".into()];
+        Ok(command)
+    }
+
+    pub fn installed_version(&self, workspace: &Path) -> Result<String> {
+        Ok(compatibility::Check::version(
+            self.provider,
+            launcher::command(&self.executable)?,
+            workspace,
+        )?
+        .version)
+    }
+
     pub fn new(provider: Provider, executable: PathBuf) -> Self {
         Self {
             provider,

@@ -12,9 +12,9 @@ export MACOSX_DEPLOYMENT_TARGET=14.0
 
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-# Run this alone after the rest. It asserts a real time bound: the Codex host
-# must start Python within the handshake's 5-second limit. Tests that only wait
-# for a state instead get liveness deadlines long enough for a loaded parallel run.
+# Run this alone after the rest. It asserts the runtime handshake deadline
+# and host cleanup. Tests that only wait for a state instead get liveness
+# deadlines long enough for a loaded parallel run.
 serial='codex::runtime::tests::handshake_is_bounded_and_reaps_the_host_on_success_and_failure'
 skip=
 for name in $serial; do skip="$skip --skip $name"; done

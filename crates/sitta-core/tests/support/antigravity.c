@@ -79,6 +79,14 @@ int main(int argc, char **argv) {
     *slash = '\0';
     strlcat(mode_path, "/mode", sizeof(mode_path));
     read_mode();
+    if (argc == 2 && !strcmp(argv[1], "update")) {
+        char updater[4096];
+        strlcpy(updater, mode_path, sizeof(updater));
+        *strrchr(updater, '/') = '\0';
+        strlcat(updater, "/cli_update.py", sizeof(updater));
+        execl("/usr/bin/python3", "python3", updater, NULL);
+        return 127;
+    }
     setvbuf(stdout, NULL, _IONBF, 0);
     for (int i = 1; i < argc; i++) {
         if (!strncmp(argv[i], "--gemini_dir=", 13)) root = argv[i] + 13;

@@ -166,6 +166,13 @@ fn request_op_of(input: &[u8]) -> String {
 }
 
 pub(crate) fn failure_response(error: &anyhow::Error) -> Value {
+    let recovery = error
+        .downcast_ref::<crate::cli_updates::Failure>()
+        .map(|f| &f.recovery);
+    let error = error
+        .downcast_ref::<crate::cli_updates::Failure>()
+        .map(|f| &f.error)
+        .unwrap_or(error);
     let (error, model_catalog) =
         if let Some(failure) = error.downcast_ref::<crate::connections::CatalogFailure>() {
             (&failure.error, Some(&failure.model_catalog))
@@ -181,6 +188,7 @@ pub(crate) fn failure_response(error: &anyhow::Error) -> Value {
         "model_catalog": model_catalog,
         "folder_access": error.downcast_ref::<sitta_core::folder_access::FolderAccessError>()
             .map(|e| if e.pending { "pending" } else { "denied" }),
+        "cli_recovery": recovery,
         "stale_question": error.is::<sitta_core::StaleMessageQuestion>() })
 }
 

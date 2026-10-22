@@ -465,7 +465,7 @@ fn remember_exit(store: &mut Store, record: &mut ProcessRecord, status: ExitStat
     store.save_process(record)
 }
 
-pub(crate) fn peek_exit(child: &Child) -> Result<Option<ExitStatus>> {
+pub fn peek_exit(child: &Child) -> Result<Option<ExitStatus>> {
     let mut info = MaybeUninit::<libc::siginfo_t>::zeroed();
     // WNOWAIT keeps the leader's PID allocated until its whole group is cleaned.
     // Reaping it during ordinary polling would lose our ownership anchor while

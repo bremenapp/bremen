@@ -58,6 +58,7 @@ pub(super) struct Snapshot {
     pub model_catalog: Option<ModelCatalogDiagnostics>,
     pub error: Option<String>,
     pub inheritance: Vec<InheritanceItem>,
+    pub cli_recovery: Option<crate::cli_updates::Recovery>,
 }
 impl Snapshot {
     fn new(provider: Provider) -> Self {
@@ -75,6 +76,7 @@ impl Snapshot {
             model_catalog: None,
             error: None,
             inheritance: provider.inheritance(),
+            cli_recovery: None,
         }
     }
 }
@@ -107,6 +109,16 @@ pub(super) struct Connection {
     cleanup_pending: Arc<Mutex<Option<Child>>>,
 }
 impl Connection {
+    pub fn connected_account(&mut self, account: &str) {
+        if let Some(snapshot) = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            snapshot.account = Some(account.into());
+        }
+    }
     pub fn snapshot(&self) -> Option<Snapshot> {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -146,6 +158,7 @@ impl Connection {
         snapshot.account = pending.account.clone();
         snapshot.profile = pending.profile.clone();
         snapshot.label = pending.label.clone();
+        snapshot.executable = pending.executable.clone();
         *self.state.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
         crate::bridge::changed();
         let state = self.state.clone();
@@ -286,6 +299,12 @@ impl Connection {
                     snapshot.failed_stage = Some(snapshot.stage);
                     snapshot.stage = ConnectionStage::Failed;
                     snapshot.error = Some(format!("{error:#}"));
+                    snapshot.cli_recovery = Some(crate::cli_updates::Recovery::new(
+                        snapshot.provider,
+                        snapshot.account.clone(),
+                        snapshot.profile.clone(),
+                        snapshot.executable.clone(),
+                    ));
                 }
             }
             snapshot.stages.push(snapshot.stage);
@@ -533,7 +552,7 @@ pub(super) fn find_executable(provider: Provider, explicit: Option<&Path>) -> Re
     resolve(
         provider,
         explicit,
-        std::env::var_os("PATH").as_deref(),
+        Some(sitta_core::providers::user_path()),
         std::env::var_os("HOME").as_deref().map(Path::new),
     )
 }
@@ -650,8 +669,11 @@ pathlib.Path('signin-started').touch()
                 &worker_pending,
             )
         });
-        let until = Instant::now() + Duration::from_secs(5);
+        // Wait for the fixture, not a startup performance target. Cancellation
+        // still has its separate three-second bound below.
+        let until = Instant::now() + Duration::from_secs(60);
         while (!workspace.join("help-ready").exists() || !workspace.join("help-writes").exists())
+            && !worker.is_finished()
             && Instant::now() < until
         {
             thread::sleep(Duration::from_millis(10));

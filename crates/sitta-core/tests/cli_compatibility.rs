@@ -15,6 +15,18 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
                 ("missing-account-protocol", "account and usage queries"),
                 ("missing-approval-protocol", "tool approval requests"),
                 ("missing-fallback-protocol", "model fallback isolation"),
+                (
+                    "missing-resume-model",
+                    "explicit model selection on thread resume",
+                ),
+                (
+                    "missing-resume-provider",
+                    "explicit model selection on thread resume",
+                ),
+                (
+                    "changed-resume-model-type",
+                    "explicit model selection on thread resume",
+                ),
                 ("changed-approval-enum", "host-controlled permissions"),
                 ("changed-fallback-type", "model fallback isolation"),
                 ("unknown-fallback-constraint", "model fallback isolation"),
@@ -226,16 +238,20 @@ fn codex_catalog_rejects_invalid_pagination_and_preserves_diagnostics() -> Resul
 
 /// Explicit opt-in smoke check of installed CLIs; never sends a prompt or tools.
 #[test]
-#[ignore = "requires SITTA_CODEX_BIN, SITTA_CLAUDE_BIN and SITTA_GEMINI_BIN; metadata only"]
+#[ignore = "requires at least one of SITTA_CODEX_BIN, SITTA_CLAUDE_BIN or SITTA_GEMINI_BIN; metadata only"]
 fn installed_cli_compatibility_without_model_calls() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut store = sitta_core::Store::open(&root.path().join("metadata.sqlite"))?;
+    let mut checked = 0;
     for (provider, variable) in [
         (Provider::Codex, "SITTA_CODEX_BIN"),
         (Provider::Claude, "SITTA_CLAUDE_BIN"),
         (Provider::Antigravity, "SITTA_GEMINI_BIN"),
     ] {
-        let executable = std::env::var_os(variable).expect(variable);
+        let Some(executable) = std::env::var_os(variable) else {
+            continue;
+        };
+        checked += 1;
         let client = Client::new(provider, executable.into());
         match client.discover(&mut store, root.path()) {
             Ok(discovery) => eprintln!(
@@ -258,5 +274,6 @@ fn installed_cli_compatibility_without_model_calls() -> Result<()> {
             }
         }
     }
+    assert!(checked > 0, "Set a CLI path to run its metadata check");
     Ok(())
 }

@@ -16,6 +16,7 @@ final class AppModel: ObservableObject {
   private var filesRefresh = RefreshRead()
   private var executionRefresh = RefreshRead()
   private var refreshTimer: Task<Void, Never>?
+  private var cliCheckTimer: Task<Void, Never>?
   private var refreshDeadline: ContinuousClock.Instant?
   private var observing = false
   private var needsReattach = false
@@ -44,6 +45,7 @@ final class AppModel: ObservableObject {
   @Published private(set) var search: TaskSearch?
   @Published var home: HomeReply?
   @Published var cliConnectionErrors: [String: String] = [:]
+  @Published var cliRecoveries: [String: CLIRecovery] = [:]
   @Published var control: ControlSnapshot?
   @Published var report: TaskUsageReport?
   private var reportRevision: Int64?
@@ -295,6 +297,7 @@ final class AppModel: ObservableObject {
       switch result {
       case .success(let home):
         self.opened = true
+        self.scheduleCLICheck()
         self.updateHome(home)
         self.startObserving()
         self.openPendingNotificationTask()
@@ -306,6 +309,7 @@ final class AppModel: ObservableObject {
   func shown() {
     visible = true
     if opened {
+      checkCLIVersions()
       refreshHome()
       if !openPendingNotificationTask() {
         if busy { reattachRequested = true } else if let selected { openTask(selected) }
@@ -955,11 +959,13 @@ final class AppModel: ObservableObject {
       switch result {
       case .success(let value):
         self.cliConnectionErrors.removeValue(forKey: provider)
+        self.cliRecoveries.removeValue(forKey: provider)
         self.updateHome(value)
         self.connected = false
         if let selected = self.selected, self.visible { self.openTask(selected) }
       case .failure(let failure):
         self.cliConnectionErrors[provider] = failure.message
+        self.cliRecoveries[provider] = failure.cliRecovery
         self.failed(failure)
       }
     }
@@ -1010,6 +1016,38 @@ final class AppModel: ObservableObject {
       self.updateHome(reply.home)
       if reply.removed { self.loadCrews() } else { preview(reply.uses) }
     }
+  }
+  private func checkCLIVersions() {
+    guard opened && !closing else { return }
+    native.call(NativeRequests.CheckCLIVersions()) { [weak self] result in
+      if case .success(let home) = result { self?.updateHome(home) }
+    }
+  }
+  // One sleeping task, no resident polling or model calls. The core also gates
+  // repeated foreground notifications to one automatic check per day.
+  private func scheduleCLICheck() {
+    cliCheckTimer?.cancel()
+    cliCheckTimer = Task { [weak self] in
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .seconds(24 * 60 * 60)) } catch { return }
+        guard let self else { return }
+        self.checkCLIVersions()
+      }
+    }
+  }
+  func prepareCLIUpdate(_ recovery: CLIRecovery, ready: @escaping @MainActor @Sendable (CLIUpdatePlan) -> Void) {
+    submit(NativeRequests.PrepareCLIUpdate(provider: recovery.provider, account: recovery.account,
+      profile: recovery.profile, executable: recovery.executable), success: ready)
+  }
+  func prepareCLIUpdate(_ client: ClientConfiguration, ready: @escaping @MainActor @Sendable (CLIUpdatePlan) -> Void) {
+    submit(NativeRequests.PrepareCLIUpdate(provider: client.provider, account: client.account,
+      profile: client.profile, executable: client.executable), success: ready)
+  }
+  func confirmCLIUpdate(_ plan: CLIUpdatePlan) {
+    submit(NativeRequests.ConfirmCLIUpdate(confirmation: plan.confirmation)) { self.updateHome($0) }
+  }
+  func cancelCLIUpdate() {
+    submit(NativeRequests.CancelCLIUpdate()) { self.updateHome($0) }
   }
   func cancelConnection() {
     submit(NativeRequests.CancelConnection()) { self.updateHome($0) }
@@ -1500,6 +1538,8 @@ final class AppModel: ObservableObject {
     startObserving()
   }
   func shutdown(completion: @escaping @MainActor @Sendable (Bool) -> Void) {
+    cliCheckTimer?.cancel()
+    cliCheckTimer = nil
     closing = true
     quitWait?.cancel()
     quitWait = nil
