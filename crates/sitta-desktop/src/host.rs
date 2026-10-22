@@ -60,6 +60,10 @@ pub(super) enum Request {
     RestoreTask {
         task_id: i64,
     },
+    // Permanently deletes one trashed task, or every one when task_id is null.
+    DeleteTrashed {
+        task_id: Option<i64>,
+    },
     Storage {},
     History {
         task_id: i64,
@@ -1788,6 +1792,13 @@ impl AppHost {
             Request::RestoreTask { task_id } => {
                 self.store.restore_task(task_id)?;
                 self.home(None)
+            }
+            Request::DeleteTrashed { task_id } => {
+                self.store.expire_trashed(task_id)?;
+                if let Some(maintenance) = &self.maintenance {
+                    maintenance.wake();
+                }
+                Ok(json!({"tasks": self.store.trashed_tasks(None, 50)?}))
             }
             Request::History {
                 task_id,

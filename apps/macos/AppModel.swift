@@ -394,7 +394,11 @@ final class AppModel: ObservableObject {
       guard let self else { return }
       self.storageRefresh.finish(success: result.isSuccess)
       guard !self.closing else { return }
-      if case .success(let value) = result { self.storage = value }
+      if case .success(let value) = result {
+        self.storage = value
+        // A pass may have removed tasks that were waiting to be deleted.
+        if self.trash?.tasks.contains(where: \.removing) == true { self.refreshTrash() }
+      }
       self.scheduleRefresh()
     }
   }
@@ -1472,6 +1476,10 @@ final class AppModel: ObservableObject {
       }
       self.finishedRequest()
     }
+  }
+  // nil empties Trash.
+  func deleteTrashed(_ id: Int64? = nil) {
+    submit(NativeRequests.DeleteTrashed(task_id: id)) { self.trash = $0 }
   }
   func restoreTask(_ id: Int64) {
     submit(NativeRequests.RestoreTask(task_id: id)) {

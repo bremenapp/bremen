@@ -7,7 +7,10 @@ use std::{
     fs,
     os::unix::fs::MetadataExt,
     path::PathBuf,
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex,
+    },
     thread::{self, JoinHandle},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -37,6 +40,8 @@ pub(super) struct Status {
 pub(super) struct Maintenance {
     status: Arc<Mutex<Status>>,
     stop: Arc<(Mutex<bool>, Condvar)>,
+    // Run the next pass now, as after deleting from Trash.
+    wake: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 impl Maintenance {
@@ -45,6 +50,8 @@ impl Maintenance {
         let stop = Arc::new((Mutex::new(false), Condvar::new()));
         let shared = status.clone();
         let signal = stop.clone();
+        let wake = Arc::new(AtomicBool::new(false));
+        let woken = wake.clone();
         let worker = thread::Builder::new()
             .name("sitta-storage".into())
             .spawn(move || loop {
@@ -77,7 +84,7 @@ impl Maintenance {
                     .wait_timeout_while(
                         signal.0.lock().unwrap(),
                         Duration::from_secs(300),
-                        |stop| !*stop,
+                        |stop| !*stop && !woken.swap(false, Ordering::Relaxed),
                     )
                     .unwrap();
                 if *stopped {
@@ -87,8 +94,15 @@ impl Maintenance {
         Ok(Self {
             status,
             stop,
+            wake,
             worker: Some(worker),
         })
+    }
+    pub fn wake(&self) {
+        // Set under the lock so a worker about to wait cannot miss it.
+        let _guard = self.stop.0.lock().unwrap();
+        self.wake.store(true, Ordering::Relaxed);
+        self.stop.1.notify_all();
     }
     pub fn request_stop(&self) {
         *self.stop.0.lock().unwrap() = true;

@@ -1080,6 +1080,8 @@ struct TrashReply: Decodable, Sendable {
     let expires_ms: Int64
     let purging: Bool
     var id: Int64 { task.id }
+    // Deleted or expired; the next maintenance pass removes it.
+    var removing: Bool { purging || Double(expires_ms) / 1000 <= Date().timeIntervalSince1970 }
   }
   let tasks: [Row]
 }

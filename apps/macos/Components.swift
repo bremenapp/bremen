@@ -25,6 +25,17 @@ final class ModalCenter: ObservableObject {
   }
 
   // A yes/no question. A destructive action gets the red button.
+  // The task header and the sidebar row both move a task here.
+  func confirmTrash(_ id: Int64, model: AppModel) {
+    guard model.taskRows.contains(where: { $0.id == id }) else { return }
+    confirm(
+      title: "Move the task to Trash?",
+      message: model.isChat(id)
+        ? "A running chat stops. It can be restored for 30 days."
+        : "A running task stops. History and Bremen's worktrees can be restored for 30 days; your project folder stays as it is.",
+      action: "Move to Trash"
+    ) { model.trashTask(id) }
+  }
   func confirm(
     title: String, message: String, action: String, destructive: Bool = true,
     perform: @escaping () -> Void

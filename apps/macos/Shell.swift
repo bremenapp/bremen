@@ -7,6 +7,7 @@ import SwiftUI
 
 struct Sidebar: View {
   @ObservedObject var model: AppModel
+  @EnvironmentObject private var modal: ModalCenter
   var settingsOpen = false
   var settingsPage: SettingsPage = .providers
   // Set by ⌘K, which lives on the window so it works while the sidebar is hidden.
@@ -138,6 +139,8 @@ struct Sidebar: View {
                 markSeen(task)
                 opened()
                 model.openTask(task.id, prepare: !task.prepared)
+              } moveToTrash: {
+                modal.confirmTrash(task.id, model: model)
               }
               .disabled(model.busy || model.closing)
             }
@@ -156,6 +159,8 @@ struct Sidebar: View {
                 markSeen(task)
                 opened()
                 model.openTask(task.id, prepare: !task.prepared)
+              } moveToTrash: {
+                modal.confirmTrash(task.id, model: model)
               }
               .disabled(model.busy || model.closing)
             }
@@ -528,6 +533,9 @@ struct TaskRowView: View {
   var pullRequests: TaskPullRequests? = nil
   let selection: Namespace.ID
   let open: () -> Void
+  // The row's actions; more join "Move to Trash…" in the same menu.
+  var moveToTrash: (() -> Void)? = nil
+  @State private var hovering = false
   var body: some View {
     Button(action: open) {
       HStack(spacing: 10) {
@@ -538,6 +546,8 @@ struct TaskRowView: View {
           .lineLimit(1).truncationMode(.tail)
         Spacer(minLength: 0)
         if let pullRequests { PullRequestMark(pullRequests: pullRequests) }
+        // Room for the menu, which sits outside the row's button.
+        if menuShown { Color.clear.frame(width: 18, height: 18) }
       }
       .padding(.horizontal, 10).padding(.vertical, 6)
       .background {
@@ -550,10 +560,25 @@ struct TaskRowView: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.tactile(.row, radius: 9))
-    .padding(.horizontal, 8)
     .accessibilityLabel(
       "\(Self.title(task)), \(StatusIcon.label(task.status)), \(liveText)\(unread ? ", unread" : "")")
+    .overlay(alignment: .trailing) {
+      if let moveToTrash {
+        Menu {
+          Button("Move to Trash…", role: .destructive, action: moveToTrash)
+        } label: {
+          Image(systemName: "ellipsis").font(.system(size: 11)).frame(width: 22, height: 22)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .foregroundStyle(Palette.fog).padding(.trailing, 8)
+        .opacity(menuShown ? 1 : 0).allowsHitTesting(menuShown)
+        .accessibilityLabel("\(Self.title(task)) menu")
+      }
+    }
+    .padding(.horizontal, 8)
+    .onHover { hovering = $0 }
   }
+  private var menuShown: Bool { hovering && moveToTrash != nil }
 
   static func title(_ task: TaskRow) -> String { task.name }
   private var muted: Bool { task.status?.reason == .interrupted }

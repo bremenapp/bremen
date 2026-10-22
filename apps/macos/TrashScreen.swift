@@ -9,6 +9,7 @@ struct TrashScreen: View {
   private var rows: [TrashReply.Row] { model.trash?.tasks ?? [] }
   static let policy =
     "After 30 days, Bremen removes the history and the worktrees it created. Your project folders and pushed branches stay. Restoring doesn't rerun a task."
+  static let kept = "Your project folders and pushed branches stay. This can't be undone."
 
   // A section of the settings page; the page scrolls, so this does not.
   var body: some View {
@@ -44,6 +45,7 @@ struct TrashScreen: View {
         Text("Deleted").frame(width: 96, alignment: .leading)
         Text("Remaining").frame(width: 72, alignment: .trailing)
         Color.clear.frame(width: 80)
+        Color.clear.frame(width: 72)
       }
       .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
       .padding(.horizontal, 8).frame(height: 30)
@@ -60,6 +62,7 @@ struct TrashScreen: View {
 
 private struct TrashRow: View {
   @ObservedObject var model: AppModel
+  @EnvironmentObject private var modal: ModalCenter
   let row: TrashReply.Row
   let now: Date
 
@@ -99,6 +102,19 @@ private struct TrashRow: View {
       .buttonStyle(.tactile(.ghost, radius: 7)).frame(width: 80, alignment: .trailing)
       .disabled(model.busy || model.closing || row.purging || expired)
       .opacity(row.purging || expired ? 0.4 : 1)
+      Button {
+        modal.confirm(
+          title: "Delete the task permanently?",
+          message: "Its history and the worktrees Bremen created are removed now. " + TrashScreen.kept,
+          action: "Delete"
+        ) { model.deleteTrashed(row.task.id) }
+      } label: {
+        Text("Delete").font(Typeface.text(12.5, .medium)).foregroundStyle(hover ? Palette.black : Palette.fog)
+          .padding(.horizontal, 10).frame(height: 28).contentShape(Rectangle())
+      }
+      .buttonStyle(.tactile(.ghost, radius: 7)).frame(width: 72, alignment: .trailing)
+      .disabled(model.busy || model.closing || row.removing)
+      .opacity(row.removing ? 0.4 : 1)
     }
     .padding(.horizontal, 8).frame(height: 40)
     .background(RoundedRectangle(cornerRadius: 8).fill(hover ? Palette.soft : .clear))

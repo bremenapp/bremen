@@ -1209,7 +1209,7 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 85);
+    assert_eq!(requests.len(), 87);
     assert!(requests
         .iter()
         .any(|r| matches!(r, Request::CheckCliVersions {})));
@@ -1392,6 +1392,11 @@ fn native_contract_matches_swift() -> Result<()> {
             ..
         }
     )));
+    for one in [true, false] {
+        assert!(requests
+            .iter()
+            .any(|r| matches!(r, Request::DeleteTrashed { task_id } if task_id.is_some() == one)));
+    }
     assert!(matches!(requests.last(), Some(Request::Shutdown {})));
     println!("Rust/Swift native contract checks passed");
     Ok(())
@@ -1421,6 +1426,27 @@ fn trash_detaches_controllers_and_restore_does_not_execute() -> Result<()> {
     host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     assert!(!snapshot(&host)?.running);
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
+    Ok(())
+}
+
+#[test]
+fn deleting_from_trash_is_permanent() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    assert!(host
+        .dispatch(Request::DeleteTrashed {
+            task_id: Some(p.task.id)
+        })
+        .is_err());
+    host.dispatch(Request::TrashTask { task_id: p.task.id })?;
+    let trash = host.dispatch(Request::DeleteTrashed {
+        task_id: Some(p.task.id),
+    })?;
+    // The maintenance pass may already have removed it.
+    assert!(trash["tasks"].as_array().unwrap().len() <= 1);
+    assert!(host
+        .dispatch(Request::RestoreTask { task_id: p.task.id })
+        .is_err());
+    host.dispatch(Request::DeleteTrashed { task_id: None })?;
     Ok(())
 }
 
