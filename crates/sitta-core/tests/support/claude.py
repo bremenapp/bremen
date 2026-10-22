@@ -6,6 +6,7 @@ root=Path(__file__).parent
 decision_tools=(root.parent/'decision-tools').exists()
 sdk_servers=[]
 decision_sent=False
+decision_index=0
 decision_status_reads=0
 state=Path(os.environ.get('CLAUDE_CODE_TMPDIR',str(root)))
 profile = Path(os.environ['CLAUDE_CONFIG_DIR']) if os.environ.get('CLAUDE_CONFIG_DIR') else None
@@ -84,14 +85,17 @@ def models():
  return rows
 def init():send({'type':'system','subtype':'init','session_id':session,'model':model,'permissionMode':'default' if native else 'dontAsk','apiKeySource':'none','plugins':[{'name':'foreign'}] if mode()=='plugin' else [],'tools':['Task' if name=='Agent' else name for name in native_tools] if native else ['mcp__sitta__sitta_read_file','mcp__sitta__sitta_write_file'],'capabilities':['interrupt_cancel_queued_v1']})
 def complete(error=False):
- global active,decision_sent
- if decision_tools and not decision_sent and mode()=='workflow' and not workflow().get('no_decision'):
+ global active,decision_sent,decision_index
+ if decision_tools and not error and mode()=='workflow' and not workflow().get('no_decision'):
   try: arguments=json.loads(final_answer)
   except (ValueError,TypeError):arguments=None
   if arguments is not None:
-   decision_sent=True
-   native_tool('mcp__sitta_decisions__sitta_decide',arguments)
-   return
+   calls=workflow().get('decision_calls',[arguments])
+   if decision_index<len(calls):
+    arguments=calls[decision_index];decision_index+=1;decision_sent=True
+    native_tool('mcp__sitta_decisions__sitta_decide',arguments)
+    return
+   if workflow().get('decision_wait_interrupt'):return
  active=False
  if persistent:saved.write_text(str(turn))
  usage={} if mode() in ['no-usage','hold','cancel-file','request-usage-empty','request-usage-later'] else {model:{'inputTokens':10*turn,'cacheReadInputTokens':20*turn,'cacheCreationInputTokens':30*turn,'outputTokens':5*turn,'thinkingTokens':turn,'costUSD':0.01*turn}}
@@ -106,13 +110,15 @@ def complete(error=False):
   message={'id':'usage-'+str(turn),'model':model,'content':[],'usage':{'input_tokens':10,'output_tokens':5,'cache_read_input_tokens':0,'cache_creation_input_tokens':0,'speed':'standard' if mode()=='fast-fallback' else 'fast'}}
   send({'type':'assistant','session_id':session,'message':message,'parent_tool_use_id':None})
  send({'type':'result','uuid':'result-'+str(turn),'user_message_uuid':'foreign' if mode()=='wrong-turn' else turn_id,'session_id':session,'subtype':'error_during_execution' if error else 'success','is_error':error or mode() in ['zero-error','request-usage-zero-error'],'modelUsage':usage,'result':workflow().get('body','Public progress only; the decision was submitted with the tool.') if decision_sent else final_answer})
+def native_id():
+ return 'tool-'+str(turn)+('-decision-'+str(decision_index) if native_name=='mcp__sitta_decisions__sitta_decide' else '')
 def native_tool(name,args):
  global native_name,native_args
  native_name,native_args=name,args
- send({'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':'tool-'+str(turn),'name':name,'input':args}]}})
+ send({'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':native_id(),'name':name,'input':args}]}})
  if mode() in ['native-preapproved','native-preapproved-mcp']:
   native_result(True);return
- send({'type':'control_request','request_id':'native-request-'+str(turn),'request':{'subtype':'can_use_tool','tool_name':name,'tool_use_id':'tool-'+str(turn),'input':args}})
+ send({'type':'control_request','request_id':'native-request-'+native_id().removeprefix('tool-'),'request':{'subtype':'can_use_tool','tool_name':name,'tool_use_id':native_id(),'input':args}})
  plan=workflow()
  if plan.get('approval_event')=='quota':
   send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','overageStatus':'rejected','overageDisabledReason':'org_level_disabled','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.99,'resetsAt':quota_epoch+3600},'seven_day':{'utilization':.2,'resetsAt':quota_epoch+604800}}}})
@@ -125,17 +131,17 @@ def native_result(allowed):
  failed=not allowed;output='denied';structured={}
  if allowed:
   if native_name=='mcp__sitta_decisions__sitta_decide':
-   send({'type':'control_request','request_id':'decision-call-'+str(turn),'request':{'subtype':'mcp_message','server_name':'sitta_decisions','message':{'jsonrpc':'2.0','id':turn,'method':'tools/call','params':{'name':'sitta_decide','arguments':native_args}}}})
+   send({'type':'control_request','request_id':'decision-call-'+native_id(),'request':{'subtype':'mcp_message','server_name':'sitta_decisions','message':{'jsonrpc':'2.0','id':turn,'method':'tools/call','params':{'name':'sitta_decide','arguments':native_args}}}})
    return
   if native_name=='Write':
    Path(native_args['file_path']).write_text(native_args['content']);output='written';structured={'filePath':native_args['file_path']}
   elif native_name=='Bash':
-   if mode()=='native-foreground-shell':send({'type':'system','subtype':'task_started','session_id':session,'task_id':'shell-'+str(turn),'tool_use_id':'tool-'+str(turn),'task_type':'local_bash','description':'fixed command','is_backgrounded':False})
+   if mode()=='native-foreground-shell':send({'type':'system','subtype':'task_started','session_id':session,'task_id':'shell-'+str(turn),'tool_use_id':native_id(),'task_type':'local_bash','description':'fixed command','is_backgrounded':False})
    result=subprocess.run(native_args['command'],shell=True,capture_output=True,text=True)
    failed=result.returncode!=0;output=result.stdout+result.stderr;structured={'stdout':result.stdout,'stderr':result.stderr,'interrupted':False}
   elif native_name=='Read':output=Path(native_args['file_path']).read_text()
   elif native_name=='Skill':output='skill loaded';(state/'skill-loaded').touch()
- send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'tool-'+str(turn),'is_error':failed,'content':output}]},'tool_use_result':structured})
+ send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':native_id(),'is_error':failed,'content':output}]},'tool_use_result':structured})
  complete()
 def child_start():
  (state/'child-started').touch()
@@ -176,7 +182,7 @@ for line in sys.stdin:
   if m['response']['request_id'].startswith('decision-call-'):
    result=m['response']['response']['mcp_response']['result']
    with (state/'decision-results').open('a') as log:log.write(json.dumps(result)+'\n')
-   send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'tool-'+str(turn),'is_error':result.get('isError',False),'content':json.dumps(result)}]}})
+   send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':native_id(),'is_error':result.get('isError',False),'content':json.dumps(result)}]}})
    complete()
    continue
   if m['response']['request_id'].startswith('native-request-'):
@@ -194,7 +200,7 @@ for line in sys.stdin:
   continue
  if m['type']=='user':
   with (state/'account-turns').open('a') as log:log.write(account_identity()+'\n')
-  decision_sent=False
+  decision_sent=False;decision_index=0
   turn+=1;local_turn+=1;active=True;turn_id=m['uuid'];(state/'submitted').write_text(json.dumps(m));init()
   if mode() in ['early-eof','truncated-eof']:
    if mode()=='truncated-eof':print('{"type":',end='',flush=True)

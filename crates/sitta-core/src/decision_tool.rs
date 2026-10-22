@@ -9,14 +9,32 @@ pub(crate) const NAME: &str = "sitta_decide";
 pub(crate) const SERVER: &str = "sitta_decisions";
 pub(crate) const CAPABILITY: &str = "Sitta decision tool";
 pub(crate) const LIMIT: usize = 64 * 1024;
+// Initial call plus two argument corrections in the same provider turn.
+const MAX_ARGUMENT_ERRORS: u8 = 3;
+pub(crate) const RETRY_EXHAUSTED: &str =
+    "sitta_decide arguments remained invalid after two retries";
+
+#[derive(Debug)]
+struct ArgumentError {
+    reason: String,
+    first: bool,
+    exhausted: bool,
+}
+impl std::fmt::Display for ArgumentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+impl std::error::Error for ArgumentError {}
 
 #[derive(Default)]
 pub(crate) struct Inbox {
     arguments: Option<Value>,
+    argument_errors: u8,
 }
 impl Inbox {
     pub fn clear(&mut self) {
-        self.arguments = None;
+        *self = Self::default();
     }
     pub fn arguments(&self) -> Option<Value> {
         self.arguments.clone()
@@ -26,6 +44,23 @@ impl Inbox {
             self.arguments.is_none(),
             "A decision was already submitted for this turn"
         );
+        ensure!(!self.exhausted(), "{RETRY_EXHAUSTED}");
+        if let Err(error) = Self::validate(arguments) {
+            self.argument_errors += 1;
+            return Err(ArgumentError {
+                reason: error.to_string().chars().take(512).collect(),
+                first: self.argument_errors == 1,
+                exhausted: self.exhausted(),
+            }
+            .into());
+        }
+        self.arguments = Some(arguments.clone());
+        Ok(())
+    }
+    pub fn exhausted(&self) -> bool {
+        self.argument_errors >= MAX_ARGUMENT_ERRORS
+    }
+    fn validate(arguments: &Value) -> Result<()> {
         ensure!(
             serde_json::to_vec(arguments)?.len() <= LIMIT,
             "Decision arguments exceed the transport limit"
@@ -48,7 +83,6 @@ impl Inbox {
             }
             _ => {}
         }
-        self.arguments = Some(arguments.clone());
         Ok(())
     }
 }
@@ -131,7 +165,19 @@ pub(crate) fn result(result: Result<()>) -> Value {
             json!({"content":[{"type":"text","text":"Decision recorded. End this turn; Sitta will validate the proposal before acting."}]})
         }
         Err(error) => {
-            json!({"isError":true,"content":[{"type":"text","text":format!("Decision not recorded: {error}. Correct malformed arguments using this input schema and call sitta_decide again. If a decision was already recorded, end the turn instead. Input schema: {}", spec()["inputSchema"])}]})
+            let mut text = format!("Decision not recorded: {error}.");
+            if let Some(error) = error.downcast_ref::<ArgumentError>() {
+                if error.first {
+                    text.push_str(&format!(" Correct the arguments and call sitta_decide again; at most two retries are allowed. Input schema: {}", spec()["inputSchema"]));
+                } else if error.exhausted {
+                    text.push_str(
+                        " End this turn. Sitta will use response repair after confirming cleanup.",
+                    );
+                } else {
+                    text.push_str(" Correct the arguments; one retry remains.");
+                }
+            }
+            json!({"isError":true,"content":[{"type":"text","text":text}]})
         }
     }
 }
@@ -157,6 +203,33 @@ mod tests {
         inbox.clear();
         assert!(inbox.arguments().is_none());
         inbox.submit(&replacement).unwrap();
+    }
+    #[test]
+    fn two_retries_allow_correction_but_exhaustion_latches_until_the_next_turn() {
+        let mut inbox = Inbox::default();
+        let bad = json!({});
+        for index in 0..2 {
+            let reply = result(inbox.submit(&bad));
+            assert_eq!(
+                reply["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Input schema:"),
+                index == 0
+            );
+            assert!(!inbox.exhausted());
+        }
+        inbox.submit(&proposal()).unwrap();
+        inbox.clear();
+        for _ in 0..3 {
+            assert!(inbox.submit(&bad).is_err());
+        }
+        assert!(inbox.exhausted());
+        assert!(inbox.submit(&proposal()).is_err());
+        assert!(inbox.arguments().is_none());
+        inbox.clear();
+        assert!(!inbox.exhausted());
+        inbox.submit(&proposal()).unwrap();
     }
     #[test]
     fn execution_settings_are_not_decision_arguments() {

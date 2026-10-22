@@ -13,6 +13,10 @@ pub(super) struct Session {
     waiting_for_message_boundary: bool,
 }
 impl Session {
+    pub fn decision_retry_exhausted(&self) -> bool {
+        self.run.decision_retry_exhausted()
+    }
+
     pub fn decision_arguments(&self) -> Option<Option<serde_json::Value>> {
         self.run.decision_arguments()
     }

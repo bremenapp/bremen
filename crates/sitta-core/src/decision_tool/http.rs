@@ -76,6 +76,9 @@ impl Server {
     pub fn arguments(&self) -> Option<Value> {
         self.state.lock().unwrap().inbox.arguments()
     }
+    pub fn exhausted(&self) -> bool {
+        self.state.lock().unwrap().inbox.exhausted()
+    }
     pub fn disarm(&self) {
         self.state.lock().unwrap().permitted = None;
     }

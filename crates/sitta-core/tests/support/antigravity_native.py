@@ -251,13 +251,16 @@ for line in sys.stdin:
         try: arguments = json.loads(summary)
         except (ValueError, TypeError): arguments = None
         if arguments is not None:
-            tool('mcp_sitta_decisions_sitta_decide', arguments)
+            for args in (row or {}).get('decision_calls', [arguments]):
+                tool('mcp_sitta_decisions_sitta_decide', args)
+            if (row or {}).get('decision_wait_interrupt'):
+                while not interrupted: time.sleep(.01)
             summary = (row or {}).get('body', 'Public progress only; the decision was submitted with the tool.')
-    if m == 'workflow': tool('finish', {'actions': [], 'summary': summary})
+    if m == 'workflow' and not interrupted: tool('finish', {'actions': [], 'summary': summary})
     if m not in ('native-no-stop', 'native-child-no-stop'):
         # File-only handoff holds explicitly report idle after interruption.
         # Command/workflow fixtures retain their missing-stop failure behavior.
-        hook({'executionNum': 1 if m == 'native-stop-execution' else 0, 'fullyIdle': m != 'native-busy' and deferred_child is None, 'terminationReason': 'TERMINAL_STEP_TYPE' if deferred_child else 'NO_TOOL_CALL', 'error': ''}, drain_after_interrupt=m in ('hold', 'limited'))
+        hook({'executionNum': 1 if m == 'native-stop-execution' else 0, 'fullyIdle': m != 'native-busy' and deferred_child is None, 'terminationReason': 'TERMINAL_STEP_TYPE' if deferred_child else 'NO_TOOL_CALL', 'error': ''}, drain_after_interrupt=m in ('hold', 'limited') or (m=='workflow' and (row or {}).get('decision_wait_interrupt',False)))
     step_index += 1
     conversation_file.write_text(json.dumps({'turns': total_turns, 'step_index': step_index, 'cwd': str(Path.cwd()), 'history': history}))
     result = {'conversation_id': session, 'status': 'INTERRUPTED' if interrupted else 'SUCCESS', 'num_turns': total_turns, 'json_schema': schema, 'structured_output': {'actions': [], 'summary': summary}}

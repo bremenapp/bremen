@@ -463,6 +463,14 @@ impl NativeSession {
         }
     }
 
+    pub fn decision_retry_exhausted(&self) -> bool {
+        match self {
+            Self::Codex(s) => s.decision.as_ref().is_some_and(|inbox| inbox.exhausted()),
+            Self::Claude(s) => s.decision.as_ref().is_some_and(|inbox| inbox.exhausted()),
+            Self::Antigravity(s) => s.decision.as_ref().is_some_and(|server| server.exhausted()),
+        }
+    }
+
     pub fn tool_schema_bytes(&self) -> u64 {
         let supplied = match self {
             Self::Codex(s) => s.decision.is_some() && !s.state().resumed,
@@ -517,7 +525,8 @@ impl NativeSession {
         wait: Duration,
         draining: bool,
     ) -> Result<(Option<Event>, bool)> {
-        match self {
+        self.stop_invalid_decision(store)?;
+        let result = match self {
             Self::Codex(s) => s
                 .poll_event(store, wait, draining)
                 .map(|(event, idle)| (event.map(Event::Codex), idle)),
@@ -527,7 +536,17 @@ impl NativeSession {
             Self::Antigravity(s) => s
                 .poll_event(store, wait, draining)
                 .map(|(event, idle)| (event.map(Event::Antigravity), idle)),
+        };
+        self.stop_invalid_decision(store)?;
+        result
+    }
+    fn stop_invalid_decision(&mut self, store: &mut Store) -> Result<()> {
+        if self.decision_retry_exhausted()
+            && store.attempt(self.attempt_id())?.stop_requested.is_none()
+        {
+            self.interrupt(store, Outcome::Fallback)?;
         }
+        Ok(())
     }
     pub fn running(&self) -> bool {
         match self {

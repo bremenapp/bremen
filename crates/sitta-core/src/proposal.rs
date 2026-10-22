@@ -7,6 +7,7 @@ use std::fmt;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Issue {
     Format,
+    ArgumentRetries,
     Plan,
     Assessment,
     MissingPlan,

@@ -200,6 +200,15 @@ def publish_answer(plan):
                 with (root/'decision-results').open('a') as log: log.write(json.dumps(response)+'\n')
                 item['status'] = 'completed' if response.get('result',{}).get('success') else 'failed'
                 notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
+            if plan.get('decision_wait_interrupt'):
+                while True:
+                    response = json.loads(next(sys.stdin))
+                    if response.get('method') == 'turn/interrupt':
+                        reply(response['id'], {})
+                        (root/'decision-interrupted').touch()
+                        complete('interrupted')
+                        return False
+                    assert metadata(response.get('method'), response.get('id')), response
             body = plan.get('body', 'Public progress only; the decision was submitted with the tool.')
     if body is not None:
         notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':body,'phase':'final_answer'}})
@@ -295,7 +304,7 @@ def native_work(plan):
         (root/'turn-ready').touch()
         while not (root/'turn-release').exists(): time.sleep(.002)
     if mode() != 'no-usage': usage(count*100)
-    publish_answer(plan)
+    if publish_answer(plan) is False: return
     complete('completed')
     if mode() == 'early-events': reply(start_request_id, {'turn':{'id':turn,'status':'completed','items':[]}})
 

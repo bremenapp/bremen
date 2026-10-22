@@ -218,43 +218,48 @@ fn unsupported_tool_is_optional_and_keeps_legacy_decisions() -> Result<()> {
 #[test]
 fn tool_argument_errors_are_corrected_in_the_same_turn_without_replacing_a_decision() -> Result<()>
 {
-    let which = Provider::Codex;
-    let (mut p, models) = configured(which, true)?;
-    let proposal = decision(&p, lead_supervision::complete());
-    let accepted: serde_json::Value = serde_json::from_str(&proposal)?;
-    let mut replacement = accepted.clone();
-    replacement["response"] = json!("Must not replace the accepted decision");
-    scripted(
-        &p,
-        which,
-        &proposal,
-        json!({"decision_calls":[{"action":{"kind":"unknown"}}, accepted, replacement]}),
-    )?;
-    let mut host = Host::new();
-    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
-    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
-    let report = p.store.report(p.task.id)?;
-    assert_eq!(report.attempts.len(), 1);
-    assert_eq!(
-        p.store
-            .workflow(p.task.id)?
-            .unwrap()
-            .last_response
-            .as_deref(),
-        Some("사용자에게 전달할 응답입니다.")
-    );
-    let responses: Vec<serde_json::Value> =
-        fs::read_to_string(p.root.path().join("codex/decision-results"))?
-            .lines()
-            .map(serde_json::from_str)
-            .collect::<std::result::Result<_, _>>()?;
-    assert_eq!(
-        responses
-            .iter()
-            .map(|v| v["result"]["success"].as_bool().unwrap())
-            .collect::<Vec<_>>(),
-        [false, true, false]
-    );
+    for which in PROVIDERS {
+        let (mut p, models) = configured(which, true)?;
+        let proposal = decision(&p, lead_supervision::complete());
+        let accepted: serde_json::Value = serde_json::from_str(&proposal)?;
+        let mut replacement = accepted.clone();
+        replacement["response"] = json!("Must not replace the accepted decision");
+        scripted(
+            &p,
+            which,
+            &proposal,
+            json!({"decision_calls":[{"action":{"kind":"unknown"}}, {}, accepted, replacement]}),
+        )?;
+        let mut host = Host::new();
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.attempts.len(), 1);
+        assert_eq!(
+            p.store
+                .workflow(p.task.id)?
+                .unwrap()
+                .last_response
+                .as_deref(),
+            Some("사용자에게 전달할 응답입니다.")
+        );
+        let responses: Vec<serde_json::Value> =
+            fs::read_to_string(p.root.path().join(which.name()).join("decision-results"))?
+                .lines()
+                .map(serde_json::from_str)
+                .collect::<std::result::Result<_, _>>()?;
+        assert_eq!(
+            responses
+                .iter()
+                .map(|v| if which == Provider::Codex {
+                    v["result"]["success"].as_bool().unwrap()
+                } else {
+                    !v["isError"].as_bool().unwrap_or(false)
+                })
+                .collect::<Vec<_>>(),
+            [false, false, true, false]
+        );
+    }
     Ok(())
 }
 
@@ -313,5 +318,90 @@ fn claude_waits_for_its_sdk_server_before_sending_a_model_turn() -> Result<()> {
         report.attempts[0].inputs[0].tool_schema_bytes,
         spec.to_string().len() as u64
     );
+    Ok(())
+}
+
+#[test]
+fn invalid_argument_retries_stop_the_turn_and_enter_existing_repair() -> Result<()> {
+    for which in PROVIDERS {
+        let (mut p, models) = configured(which, true)?;
+        let proposal = decision(&p, lead_supervision::complete());
+        let invalid = json!({"action":{"kind":"unknown"}});
+        scripted(
+            &p,
+            which,
+            &proposal,
+            json!({"decision_calls":[invalid,invalid,invalid],"decision_wait_interrupt":true}),
+        )?;
+        let mut host = Host::new();
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            flow::Status::Advanced,
+            "{which:?}"
+        );
+        let saved = p.store.workflow(p.task.id)?.unwrap();
+        assert!(saved.last_response.is_none());
+        assert!(
+            saved
+                .decision_repair
+                .unwrap()
+                .reason
+                .contains("after two retries"),
+            "{which:?}"
+        );
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.attempts.len(), 1);
+        assert_eq!(
+            report.attempts[0].attempt.stop_requested,
+            Some(Outcome::Fallback)
+        );
+        assert!(
+            report.attempts[0]
+                .attempt
+                .stop
+                .as_ref()
+                .unwrap()
+                .confirmed(),
+            "{which:?}"
+        );
+        let replies: Vec<serde_json::Value> =
+            fs::read_to_string(p.root.path().join(which.name()).join("decision-results"))?
+                .lines()
+                .map(serde_json::from_str)
+                .collect::<std::result::Result<_, _>>()?;
+        assert_eq!(replies.len(), 3, "{which:?}");
+        for (index, reply) in replies.iter().enumerate() {
+            let text = if which == Provider::Codex {
+                &reply["result"]["contentItems"][0]["text"]
+            } else {
+                &reply["content"][0]["text"]
+            }
+            .as_str()
+            .unwrap();
+            assert_eq!(
+                text.contains("Input schema:"),
+                index == 0,
+                "{which:?}: {text}"
+            );
+            if index > 0 {
+                assert!(text.len() < 1024);
+            }
+        }
+        p.reopen()?;
+        scripted(&p, which, &proposal, json!({}))?;
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            flow::Status::Advanced,
+            "{which:?}"
+        );
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            flow::Status::Completed,
+            "{which:?}"
+        );
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.attempts.len(), 2);
+        assert!(report.attempts[1].inputs[0].decision_repair);
+    }
     Ok(())
 }

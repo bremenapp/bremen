@@ -569,8 +569,8 @@ impl Store {
         Ok(())
     }
 
-    /// Store feedback only after a successful, fully stopped attempt. The failed
-    /// acceptance transaction has rolled back every proposed action and result.
+    /// Store feedback after confirmed cleanup. A stopped argument-retry loop
+    /// is repairable; other interrupted or failed executions remain excluded.
     pub(crate) fn reject_workflow_decision(
         &mut self,
         flow: &mut Workflow,
@@ -592,12 +592,20 @@ impl Store {
             "new user messages supersede model response repair"
         );
         let owner = attempt(&tx, attempt_id)?;
+        let argument_stop = error.issue == Issue::ArgumentRetries
+            && owner.outcome == Some(Outcome::Fallback)
+            && owner.stop_requested == Some(Outcome::Fallback)
+            && !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM events WHERE attempt_id=?1 AND kind='quota_stop')",
+                [attempt_id],
+                |row| row.get::<_, bool>(0),
+            )?;
         ensure!(
             owner.task_id == task.id
-                && owner.outcome == Some(Outcome::Succeeded)
-                && owner.stop_requested.is_none()
+                && ((owner.outcome == Some(Outcome::Succeeded) && owner.stop_requested.is_none())
+                    || argument_stop)
                 && owner.stop.as_ref().is_some_and(StopEvidence::confirmed),
-            "response repair requires a successfully completed attempt"
+            "Response repair requires confirmed cleanup after completion or an argument retry stop"
         );
         ensure!(
             owner

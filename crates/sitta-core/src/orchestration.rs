@@ -1064,7 +1064,16 @@ fn model_step(
                 Some(None) => String::new(),
                 None => text.clone(),
             };
-            let decision = if terminal == Terminal::Completed
+            let decision = if session.decision_retry_exhausted()
+                && store.attempt(attempt.id)?.stop_requested == Some(Outcome::Fallback)
+                && store.quota_stop(attempt.id)?.is_none()
+            {
+                Err(Rejected::new(
+                    Issue::ArgumentRetries,
+                    crate::decision_tool::RETRY_EXHAUSTED,
+                )
+                .into())
+            } else if terminal == Terminal::Completed
                 && store.attempt(attempt.id)?.stop_requested.is_none()
             {
                 match arguments {
