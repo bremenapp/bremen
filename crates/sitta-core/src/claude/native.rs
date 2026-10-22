@@ -535,6 +535,17 @@ impl ClaudeAttempt {
         self.check_session(value)?;
         let id = text(value, "tool_use_id")?;
         let parent = value.get("parent_tool_use_id").and_then(Value::as_str);
+        // Claude Code beats every 30 s on a running tool as `<tool id>-heartbeat-<n>`
+        // under that tool. It reports elapsed time only.
+        let heartbeat = parent.filter(|parent| {
+            id.strip_prefix(parent)
+                .and_then(|rest| rest.strip_prefix("-heartbeat-"))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        });
+        if heartbeat.is_some_and(|tool| !self.turn_closed() && self.native.tools.contains_key(tool))
+        {
+            return Ok(());
+        }
         let tool = self.native.tools.get(id);
         if self.turn_closed() || tool.is_none_or(|tool| tool.parent.as_deref() != parent) {
             // Which condition failed, without the event's content, so a rejected
