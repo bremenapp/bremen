@@ -1062,7 +1062,7 @@ fn platform_preapproved_tools_complete_without_a_duplicate_host_prompt() {
 }
 
 #[test]
-fn lead_tools_do_not_wait_behind_a_native_tool_of_the_same_batch() {
+fn crew_calls_wait_only_for_native_tools_listed_before_them() {
     let mut p = Project::new();
     let mut s = connect(&mut p);
     s.start_turn(&mut p.store, "write").unwrap();
@@ -1080,9 +1080,31 @@ fn lead_tools_do_not_wait_behind_a_native_tool_of_the_same_batch() {
         session.take_role_call(&mut p.store).unwrap().unwrap().name,
         crate::role_tools::TITLE
     );
+    let crate::providers::NativeSession::Claude(s) = &mut session else {
+        unreachable!()
+    };
+    let role = |order| crate::claude::native::Tool {
+        name: "mcp__sitta_crew__sitta_role_1".into(),
+        input: json!({}),
+        permission: None,
+        run: None,
+        parent: None,
+        order,
+    };
+    // Listed after the native tool, the role waits for it to finish.
+    s.native
+        .tools
+        .insert("role".into(), role(s.native.next_order + 1));
     assert!(
-        session.take_role_call(&mut p.store).unwrap().is_none(),
-        "A role session still waits for the native tool"
+        !s.role_boundary_ready(),
+        "An earlier native tool is still open"
+    );
+    // Listed first, the role call runs before Claude starts the later tool.
+    s.native.tools.insert("role".into(), role(0));
+    assert!(s.role_boundary_ready(), "A later tool has not started");
+    assert_eq!(
+        session.take_role_call(&mut p.store).unwrap().unwrap().name,
+        "sitta_role_1"
     );
     let crate::providers::NativeSession::Claude(s) = &mut session else {
         unreachable!()
