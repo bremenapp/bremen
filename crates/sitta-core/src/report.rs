@@ -113,6 +113,7 @@ fn read(tx: &Connection, id: i64) -> Result<TaskReport> {
         .collect::<rusqlite::Result<_>>()?;
     let mut attempts = Vec::with_capacity(raw.len());
     let mut providers = std::collections::BTreeMap::new();
+    let mut calls = CallSubtotal::default();
     for (data, provider_state, process) in raw {
         let attempt: Attempt = decode(data)?;
         // All three adapters persist these fields. Read only explicit
@@ -172,9 +173,24 @@ fn read(tx: &Connection, id: i64) -> Result<TaskReport> {
                 }
             }
         }
+        let inputs = inputs.remove(&attempt.id).unwrap_or_default();
+        // Inputs are saved after the provider accepts a turn and the counter
+        // rises before it, so only an attempt with none at all is unmeasured.
+        if inputs.is_empty() && submitted_turns != Some(0) {
+            calls.incomplete = true;
+        }
+        for input in &inputs {
+            *if input.lead {
+                &mut calls.lead
+            } else {
+                &mut calls.worker
+            } += 1;
+            calls.repairs += input.decision_repair as u64;
+            calls.resumed += input.resumed as u64;
+        }
         attempts.push(AttemptReport {
             speed_observations,
-            inputs: inputs.remove(&attempt.id).unwrap_or_default(),
+            inputs,
             notes_written: notes_written.remove(&attempt.id).unwrap_or_default(),
             attempt,
             usage,
@@ -190,6 +206,7 @@ fn read(tx: &Connection, id: i64) -> Result<TaskReport> {
             .into_iter()
             .map(|(provider, tokens)| ProviderTokenSubtotal { provider, tokens })
             .collect(),
+        calls,
     })
 }
 
@@ -239,7 +256,9 @@ mod tests {
             params![task.id, raw.to_string()],
         )?;
         let (next, updated) = store.report_update(task.id, Some(revision))?;
-        assert_eq!(updated.unwrap().attempts[0].submitted_turns, None);
+        let report = updated.unwrap();
+        assert_eq!(report.attempts[0].submitted_turns, None);
+        assert!(report.calls.incomplete);
         revision = next;
         writer.execute(
             "INSERT INTO provider_states VALUES(1,?1)",
@@ -262,7 +281,9 @@ mod tests {
             [json!({"attempt_id":1,"phase":"NeverExecuted","members":[]}).to_string()],
         )?;
         let (next, updated) = store.report_update(task.id, Some(revision))?;
-        assert_eq!(updated.unwrap().attempts[0].submitted_turns, Some(0));
+        let report = updated.unwrap();
+        assert_eq!(report.attempts[0].submitted_turns, Some(0));
+        assert!(!report.calls.incomplete);
         revision = next;
         writer.execute(
             "UPDATE processes SET data=json_set(data,'$.phase','Running')",
@@ -299,6 +320,30 @@ mod tests {
         assert_eq!(report.attempts[0].inputs[0].total_bytes, 12);
         assert_eq!(report.attempts[0].inputs[0].notes, Default::default());
         assert_eq!(report.attempts[0].notes_written, 0);
+        assert_eq!(
+            report.calls,
+            CallSubtotal {
+                lead: 1,
+                ..Default::default()
+            }
+        );
+        revision = next;
+        let repair = json!({"turn":2,"shape":"delta","total_bytes":8,"pieces":{},"resumed":true,"lead":false,"purpose":"work","decision_repair":true});
+        writer.execute(
+            "INSERT INTO prompt_inputs VALUES(1,2,?1)",
+            [repair.to_string()],
+        )?;
+        let (next, updated) = store.report_update(task.id, Some(revision))?;
+        assert_eq!(
+            updated.unwrap().calls,
+            CallSubtotal {
+                lead: 1,
+                worker: 1,
+                repairs: 1,
+                resumed: 1,
+                incomplete: false
+            }
+        );
         revision = next;
         writer.execute(
             "INSERT INTO shared_notes(task_id,attempt_id,role,data) VALUES(?1,1,'implementation','{}')",

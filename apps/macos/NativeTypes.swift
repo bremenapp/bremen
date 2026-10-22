@@ -1738,6 +1738,20 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
   var external_service_costs_included: Bool? = nil
   let attempts: [AttemptUsage]
   let tokens: [ProviderTokens]
+  // Outer calls Bremen sent, counted from saved inputs. Lead is the configured
+  // orchestrator role; a repair answers a rejected proposal; resumed calls
+  // continued an earlier attempt's conversation. Incomplete means an attempt
+  // sent turns, or may have, without saved inputs, so the counts are a subtotal.
+  struct Calls: Codable, Equatable, Sendable {
+    let lead: UInt64
+    let worker: UInt64
+    let repairs: UInt64
+    let resumed: UInt64
+    let incomplete: Bool
+    var total: UInt64 { lead + worker }
+  }
+  // Absent from reports made before calls were counted.
+  var calls: Calls? = nil
 
   // Calls count saved outer turn requests sent to the assigned model, including
   // continuations in one attempt. Missing/uncertain submission history stays nil.
@@ -1763,9 +1777,32 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
     var incomplete = false
     var meters: [Meter] = []
     var speedObservations: [SpeedObservation] = []
+    // Observations that read the same make one line with a count, in first-seen
+    // order across the row's attempts. Source and reported model are already the
+    // row's. A confirmed Fast cost is per request, so each costed one keeps its line.
+    struct SpeedLine: Equatable, Sendable {
+      let observation: SpeedObservation
+      var requests = 1
+    }
+    var speedLines: [SpeedLine] {
+      var lines: [SpeedLine] = []
+      for observation in speedObservations {
+        if observation.estimated_cost == nil, let index = lines.firstIndex(where: {
+          $0.observation.estimated_cost == nil && $0.observation.applied == observation.applied
+            && $0.observation.reason == observation.reason && $0.observation.billing == observation.billing
+        }) {
+          lines[index].requests += 1
+        } else {
+          lines.append(SpeedLine(observation: observation))
+        }
+      }
+      return lines
+    }
     // Bytes Sitta sent across the row's recorded turns; nil until one is recorded.
     var sentBytes: UInt64?
     var sentTurns = 0
+    // Recorded turns that answered a rejected proposal.
+    var repairs = 0
     init(id: Key) { self.id = id }
     mutating func addCalls(_ count: UInt64?) {
       guard let count else { callsIncomplete = true; return }
@@ -1840,6 +1877,7 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
           for input in item.inputs ?? [] {
             rows[index].sentBytes = (rows[index].sentBytes ?? 0) + input.total_bytes
             rows[index].sentTurns += 1
+            if input.decision_repair { rows[index].repairs += 1 }
           }
         }
         rows[index].incomplete = rows[index].incomplete || item.attempt.incomplete || meters.isEmpty

@@ -930,8 +930,28 @@ fn screen_windows_keep_one_window_and_observed_third_party_without_authorizing_i
         next.display_windows.as_ref().unwrap()[1].used_percent,
         Some(50.)
     );
+    let scopes = |q: &AntigravityQuota| {
+        q.display_windows
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|w| w.scope.clone())
+            .collect::<Vec<_>>()
+    };
+    let families = vec![Some("Gemini".into()), Some("Claude & GPT".into())];
+    assert_eq!(scopes(&next), families);
     let sparse = q.merge(Some(next), 300);
     assert_eq!(sparse.display_windows.as_ref().unwrap()[1].observed_ms, 200);
+    assert_eq!(scopes(&sparse), families);
+    let saved = crate::providers::saved_usage(
+        "google:antigravity-cli",
+        "display".into(),
+        &serde_json::to_string(&sparse).unwrap(),
+    )
+    .unwrap()
+    .unwrap();
+    let saved: Vec<_> = saved.windows.into_iter().map(|w| w.scope).collect();
+    assert_eq!(saved, families);
     // Unsupported topology is still rejected; its observed display fields need
     // not disappear just because the execution path cannot authorize them.
     raw["groups"][1]["name"] = json!("unknown");

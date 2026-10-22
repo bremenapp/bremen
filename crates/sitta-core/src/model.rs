@@ -431,6 +431,21 @@ pub struct ProviderTokenSubtotal {
     pub provider: String,
     pub tokens: TokenSubtotal,
 }
+/// Outer model calls Sitta sent for the task, counted from saved prompt inputs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallSubtotal {
+    /// Calls to the configured orchestrator role.
+    pub lead: u64,
+    /// Calls to every other role.
+    pub worker: u64,
+    /// Calls that answered a rejected proposal.
+    pub repairs: u64,
+    /// Calls that resumed an earlier attempt's conversation.
+    pub resumed: u64,
+    /// An attempt sent turns, or may have, without saved inputs, as before
+    /// inputs were measured. The counts are then a subtotal.
+    pub incomplete: bool,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskReport {
     pub task: Task,
@@ -445,6 +460,8 @@ pub struct TaskReport {
     /// Provider token units remain separate. Providers with missing observations
     /// retain an incomplete subtotal; tasks with no model attempts have none.
     pub tokens: Vec<ProviderTokenSubtotal>,
+    #[serde(default)]
+    pub calls: CallSubtotal,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
