@@ -322,12 +322,15 @@ enum TrunkBuilder {
     guard let question else { return false }
     if row.text == question { return true }
     guard row.truncated && !row.partial else { return false }
-    // TimelineModel clips at a UTF-8 scalar boundary and adds no text marker.
+    // The journal caps text at 8 KiB; TimelineModel caps assembled streams at
+    // blockBytes. Both clip at a UTF-8 scalar boundary without a text marker.
     let bytes = Array(question.utf8.prefix(TimelineModel.blockBytes + 1))
-    guard bytes.count > TimelineModel.blockBytes else { return false }
-    var end = TimelineModel.blockBytes
-    while end > 0 && bytes[end] & 0xc0 == 0x80 { end -= 1 }
-    return row.text == String(decoding: bytes.prefix(end), as: UTF8.self)
+    return [8192, TimelineModel.blockBytes].contains { limit in
+      guard bytes.count > limit else { return false }
+      var end = limit
+      while end > 0 && bytes[end] & 0xc0 == 0x80 { end -= 1 }
+      return row.text == String(decoding: bytes.prefix(end), as: UTF8.self)
+    }
   }
 
   private static func merge(
@@ -445,9 +448,11 @@ enum TrunkBuilder {
       case "explanation", "answer", "response", "result":
         flushTools()
         guard !row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+        let text = row.kind == "response" && !row.detail.isEmpty
+          ? row.text + "\n\n" + row.detail : row.text
         out.append(
           .prose(
-            id: row.id, text: row.text, streaming: row.status == .streaming,
+            id: row.id, text: text, streaming: row.status == .streaming,
             interrupted: row.status == .interrupted, author: author(row)))
       case "handoff":
         flushTools()

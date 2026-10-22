@@ -153,6 +153,9 @@ fn serve(
     state: &Mutex<State>,
     listed: &AtomicBool,
 ) -> Result<Option<(Value, std::sync::mpsc::Receiver<Value>)>> {
+    // macOS accepts inherit O_NONBLOCK from the listener. These bounded reads
+    // must wait for later header/body fragments rather than close on WouldBlock.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_millis(200)))?;
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -270,4 +273,95 @@ fn serve(
         Some(json!({"jsonrpc":"2.0","id":id,"result":result})),
     )?;
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fragmented_request(request: Value, split: usize) -> Result<(String, bool, VecDeque<Call>)> {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        let address = listener.local_addr()?;
+        let mut client = TcpStream::connect(address)?;
+        let (mut stream, _) = listener.accept()?;
+        // macOS accepts inherit the listener's nonblocking mode. Exercise that
+        // mode explicitly so delayed packet delivery is reproducible elsewhere.
+        stream.set_nonblocking(true)?;
+        client.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let body = request.to_string();
+        let header = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {address}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let bytes = format!("{header}{body}").into_bytes();
+        let split = match split {
+            0 => 0,
+            1 => header.len() / 2,
+            _ => header.len() + body.len() / 2,
+        };
+        client.write_all(&bytes[..split])?;
+        let state = Mutex::new(State {
+            specs: vec![],
+            permitted: vec![("sitta_finish".into(), json!({}))],
+            calls: VecDeque::new(),
+            replies: Default::default(),
+            next: 0,
+        });
+        let listed = AtomicBool::new(false);
+        let result = std::thread::scope(|scope| -> Result<String> {
+            let writer = scope.spawn(move || -> Result<String> {
+                std::thread::sleep(Duration::from_millis(50));
+                client.write_all(&bytes[split..])?;
+                let mut response = String::new();
+                client.read_to_string(&mut response)?;
+                Ok(response)
+            });
+            let result = serve(&mut stream, "/mcp", address, &state, &listed);
+            if let Ok(Some((id, _receive))) = &result {
+                reply(
+                    &mut stream,
+                    "200 OK",
+                    Some(
+                        json!({"jsonrpc":"2.0","id":id,"result":super::super::result("Done", true)}),
+                    ),
+                )?;
+            }
+            drop(stream);
+            let response = writer.join().unwrap();
+            result?;
+            response
+        })?;
+        Ok((
+            result,
+            listed.load(Ordering::Acquire),
+            state.into_inner().unwrap().calls,
+        ))
+    }
+
+    #[test]
+    fn metadata_accepts_delayed_headers_and_body() -> Result<()> {
+        for split in 0..3 {
+            let (response, listed, calls) =
+                fragmented_request(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}), split)?;
+            assert!(response.contains("200 OK") && response.contains("\"tools\":[]"));
+            assert!(listed && calls.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tool_calls_accept_delayed_headers_and_body() -> Result<()> {
+        for split in 0..3 {
+            let (response, listed, calls) = fragmented_request(
+                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sitta_finish","arguments":{}}}),
+                split,
+            )?;
+            assert!(response.contains("200 OK") && response.contains("\"isError\":false"));
+            assert!(!listed);
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].name, "sitta_finish");
+            assert_eq!(calls[0].arguments, json!({}));
+        }
+        Ok(())
+    }
 }

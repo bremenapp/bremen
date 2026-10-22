@@ -399,7 +399,7 @@ for line in sys.stdin:
         elif mode() == 'agents-null': config['agents']['enabled'] = None
         elif mode() == 'agents-invalid': config['agents']['enabled'] = 'false'
         reply(i, {'config':config})
-    elif method == 'thread/resume' and mode() == 'archived':
+    elif method == 'thread/resume' and (mode() == 'archived' or (mode() == 'crew-tools' and (root/'archive-resume').exists())):
         assert 'allowProviderModelFallback' not in p
         assert 'environments' not in p
         send({'id':i,'error':{'code':-32600,'message':'session '+p['threadId']+' is archived. Run `codex unarchive '+p['threadId']+'` to unarchive it first.'}})
@@ -460,7 +460,7 @@ for line in sys.stdin:
         if mode() == 'terminal-interrupt-race': complete('completed'); continue
         if mode() == 'crew-tools':
             import crew_fixture
-            plan=crew_fixture.plan(root);final_answer=plan['text']
+            plan=crew_fixture.plan(root);final_answer=plan['text'];crew_fixture.record_input(root,plan,p['input'])
             if plan.get('command'):
                 native_work({'native_commands':[['/bin/sh','-c',plan['command']]],'calls':plan.get('calls',[])})
             elif 'calls' in plan:

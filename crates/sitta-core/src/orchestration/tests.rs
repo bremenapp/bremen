@@ -136,7 +136,7 @@ fn review_is_optional_and_required_is_only_a_tool_description() -> Result<()> {
     let mut f = Fixture::new()?;
     let crew = f.store.task_crew_revision(f.flow.task_id)?;
     let specs = crate::role_tools::specs(&crew.config);
-    assert_eq!(specs.len(), crew.config.roles.len() + 1);
+    assert_eq!(specs.len(), crew.config.roles.len() + 3);
     for (role, spec) in crew.config.roles.iter().zip(&specs) {
         assert_eq!(
             spec["description"]

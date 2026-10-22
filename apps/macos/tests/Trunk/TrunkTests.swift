@@ -22,13 +22,13 @@ private func chapter(
 }
 private func row(_ seq: Int, attempt: Int64?, role: String = "implementation", kind: String,
   text: String = "", detail: String = "", payload: String? = nil, stream: String? = nil,
-  reference: String? = nil, model: String = "gpt-6-astra"
+  reference: String? = nil, model: String = "gpt-6-astra", truncated: Bool = false
 ) -> JSON {
   var fields: [String: JSON] = [
     "seq": .integer(Int64(seq)), "at_ms": .integer(Int64(seq)),
     "source": attempt.map { fixtureJSON(source($0, role, model: model)) } ?? .null,
     "kind": .string(kind), "text": .string(text), "detail": .string(detail),
-    "reference": reference.map(fixtureJSON) ?? .null, "truncated": .bool(false),
+    "reference": reference.map(fixtureJSON) ?? .null, "truncated": .bool(truncated),
   ]
   if let payload { fields["payload"] = fixtureJSON(payload) }
   if let stream { fields["stream"] = fixtureJSON(stream) }
@@ -83,6 +83,7 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
   static func main() {
     checkRetainedWindowFacts()
     checkLongQuestionIsShownOnce()
+    checkStructuredQuestionHistory()
     var timeline = TimelineModel()
     timeline.apply(page([
       row(1, attempt: nil, kind: "task", text: "Task", detail: "Fix the greeting", payload: #"{"kind":"task_requested"}"#),
@@ -125,6 +126,57 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
     unknown.apply(page([row(1,attempt:nil,kind:"task",text:"Task requested")],seq:1))
     precondition(build(unknown,lead:nil).isEmpty)
   }
+}
+
+private func checkStructuredQuestionHistory() {
+  let choices = "- Keep: Keep the current behavior\n- Trim: Trim surrounding whitespace"
+  let longQuestion = String(repeating: "검토", count: 2000) + " Which option?"
+  let prefix = String(repeating: "검토", count: 1365) // 8190 bytes, before the 8 KiB boundary.
+  for (question, saved, truncated) in [
+    ("Which approach?", "Which approach?", false),
+    (longQuestion, prefix, true),
+  ] {
+    var timeline = TimelineModel()
+    timeline.apply(page([
+      row(1, attempt: 1, role: "lead", kind: "response", text: saved, detail: choices,
+        truncated: truncated),
+    ], seq: 1, chapters: [
+      chapter(1, role: "lead", name: "Lead", symbol: "compass", started: 1, ended: 2),
+    ]))
+    let pending = build(timeline, lead: "lead", running: false, question: question)
+    precondition(pending.filter {
+      if case .question(_, let text, _) = $0 { return text == question }
+      return false
+    }.count == 1)
+    precondition(!pending.contains {
+      guard case .lead(let lead) = $0 else { return false }
+      return lead.blocks.contains { if case .prose = $0 { true } else { false } }
+    })
+    let answered = build(timeline, lead: "lead", running: false)
+    let prose = answered.flatMap { item -> [String] in
+      guard case .lead(let lead) = item else { return [] }
+      return lead.blocks.compactMap {
+        if case .prose(_, let text, _, _, _) = $0 { return text }
+        return nil
+      }
+    }
+    precondition(prose == [saved + "\n\n" + choices])
+    precondition(!answered.contains { if case .question = $0 { true } else { false } })
+  }
+  var shortPrefix = TimelineModel()
+  shortPrefix.apply(page([
+    row(1, attempt: 1, role: "lead", kind: "response", text: "검토", detail: choices,
+      truncated: true),
+  ], seq: 1, chapters: [
+    chapter(1, role: "lead", name: "Lead", symbol: "compass", started: 1, ended: 2),
+  ]))
+  precondition(build(shortPrefix, lead: "lead", running: false, question: longQuestion).contains {
+    guard case .lead(let lead) = $0 else { return false }
+    return lead.blocks.contains {
+      if case .prose(_, let text, _, _, _) = $0 { return text == "검토\n\n" + choices }
+      return false
+    }
+  })
 }
 
 private func checkLongQuestionIsShownOnce() {

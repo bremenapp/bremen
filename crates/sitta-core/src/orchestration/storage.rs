@@ -188,6 +188,8 @@ impl Store {
             calls: vec![],
             pull_request: None,
             title: None,
+            question_options: vec![],
+            next_instruction: None,
         };
         tx.execute(
             "INSERT INTO orchestrations VALUES(?1,1,?2)",

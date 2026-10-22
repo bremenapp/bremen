@@ -40,7 +40,7 @@ pub struct TaskStatus {
 pub struct TaskListItem {
     pub id: i64,
     pub request: String,
-    /// A historical model title, otherwise the UI uses the request's first line.
+    /// The lead's saved sitta_title value, otherwise the request's first line is provisional.
     pub title: Option<String>,
     pub workspace: std::path::PathBuf,
     pub project: std::path::PathBuf,

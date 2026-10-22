@@ -217,6 +217,9 @@ impl Session {
     pub fn interrupt(&mut self, store: &mut Store) -> Result<()> {
         self.run.interrupt(store, Outcome::Cancelled)
     }
+    pub fn pause_for_question(&mut self, store: &mut Store) -> Result<()> {
+        self.run.interrupt(store, Outcome::Fallback)
+    }
     pub fn close(&mut self, store: &mut Store, _host: &mut impl Host) -> Result<StopEvidence> {
         let Some((turn, turns)) = self.cleanup.as_ref() else {
             return self.run.close(store);

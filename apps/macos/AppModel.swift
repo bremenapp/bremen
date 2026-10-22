@@ -897,6 +897,7 @@ final class AppModel: ObservableObject {
     }
   }
   func sendMessage() { send(draft) }
+  func answer(_ option: QuestionOption) { send(option.label) }
   // A chosen option answers exactly like typing its label; the draft stays as it is.
   private func send(_ text: String) {
     guard canAct, let selected, let control,

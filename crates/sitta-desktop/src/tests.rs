@@ -1153,6 +1153,17 @@ fn native_contract_matches_swift() -> Result<()> {
                 question: "다음에 무엇을 할까요?".into(),
             },
         )?;
+        if with_options {
+            fs::write(
+                question_project.root.path().join("codex/workflow.json"),
+                serde_json::to_vec(&json!({"text":"Unused final response","calls":[
+                    {"name":"sitta_title","arguments":{"title":"다음 작업 선택"}},
+                    {"name":"sitta_ask","arguments":{"question":"다음에 무엇을 할까요?",
+                        "options":[{"label":"Wait","description":"Leave the task here"},
+                            {"label":"Inspect","description":"Inspect the current changes"}],"recommended":1}}
+                ]}))?,
+            )?;
+        }
         run(&mut question_host)?;
         let question = wait(&question_host, |s| !s.running && s.question.is_some())?;
         replies.insert(
@@ -1166,6 +1177,27 @@ fn native_contract_matches_swift() -> Result<()> {
         );
         question_host.dispatch(Request::Shutdown {})?;
     }
+    let (suggestion_project, mut suggestion_host) = fixture()?;
+    response(
+        &suggestion_project,
+        &suggestion_host,
+        flow::Action::Complete,
+    )?;
+    fs::write(
+        suggestion_project.root.path().join("codex/workflow.json"),
+        serde_json::to_vec(&json!({"text":"Done","calls":[
+            {"name":"sitta_finish","arguments":{"suggestion":"Review the changes"}}
+        ]}))?,
+    )?;
+    run(&mut suggestion_host)?;
+    let suggestion = wait(&suggestion_host, |s| {
+        !s.running && s.next_instruction.is_some()
+    })?;
+    replies.insert(
+        "suggestion_control".into(),
+        serde_json::to_value(suggestion)?,
+    );
+    suggestion_host.dispatch(Request::Shutdown {})?;
     replies.extend(recommendations::contract_replies()?);
     replies.extend(accounts::contract()?);
     let path = p.root.path().join("native-contract.json");

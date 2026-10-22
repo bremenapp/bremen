@@ -501,6 +501,12 @@ struct NativePlan: Codable, Equatable, Sendable {
   let steps: [Step]
 }
 
+struct QuestionOption: Codable, Equatable, Sendable {
+  let label: String
+  let description: String
+  let recommended: Bool
+}
+
 // Revisions identify accepted actions. Display evidence cannot authorize execution.
 // Store-backed fields share a read transaction; runtime state comes from the live worker.
 struct ControlSnapshot: Codable, Equatable, Sendable {
@@ -518,6 +524,16 @@ struct ControlSnapshot: Codable, Equatable, Sendable {
   let can_run: Bool
   let can_cancel: Bool
   @RequiredNullable var question: String?
+  // sitta_ask choices appear only after provider cleanup and while this question
+  // is pending. The recommended choice is first, never selected automatically.
+  // Send its exact label as a user message with workflow_revision as reply_to;
+  // free-form answers remain available. Empty for prose questions and other states.
+  // Answered tool questions persist as Response timeline text with choices in detail.
+  var question_options: [QuestionOption] = []
+  // Optional one-line sitta_finish suggestion, exposed only after completion
+  // with no execution, pending message, limit or cleanup. Empty input yields nil.
+  // Accepting fills the composer; sending still requires a user action.
+  @RequiredNullable var next_instruction: String? = nil
   @RequiredNullable var limit_question: LimitQuestion?
   @RequiredNullable var native_plan: NativePlan? = nil
   @RequiredNullable var waiting_until: Int64?
@@ -619,7 +635,7 @@ struct TaskRow: Decodable, Equatable, Sendable, Identifiable {
   @RequiredNullable var title: String?
   let prepared: Bool
   let state: String
-  // Lead's title, else the request's first line as a provisional one.
+  // Latest sitta_title value, else the request's first line as a muted provisional title.
   var name: String { title ?? request.taskTitle }
 }
 // A pull request a task opened, for its sidebar row. The status carries one URL

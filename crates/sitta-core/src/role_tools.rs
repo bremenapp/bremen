@@ -8,6 +8,8 @@ use std::collections::VecDeque;
 
 pub(crate) const SERVER: &str = "sitta_crew";
 pub(crate) const FINISH: &str = "sitta_finish";
+pub(crate) const TITLE: &str = "sitta_title";
+pub(crate) const ASK: &str = "sitta_ask";
 pub(crate) const CAPABILITY: &str = "Crew tools";
 
 #[derive(Clone, Debug)]
@@ -76,8 +78,19 @@ pub(crate) fn specs(crew: &CrewConfig) -> Vec<Value> {
                 "purpose":{"type":"string","enum":["work","read_only","review"]}},
                 "required":["instructions","purpose"],"additionalProperties":false}})
     }).collect();
-    specs.push(json!({"name":FINISH,"description":"Finish the task, then give the user your final response.",
-        "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
+    specs.push(json!({"name":TITLE,"description":"Name the task once in the request's language, a few words, before other tool calls.",
+        "inputSchema":{"type":"object","properties":{"title":{"type":"string","minLength":1}},
+            "required":["title"],"additionalProperties":false}}));
+    specs.push(json!({"name":ASK,"description":"End this turn to ask the user a question with two to four choices, optionally recommending one by its zero-based index.",
+        "inputSchema":{"type":"object","properties":{
+            "question":{"type":"string","minLength":1},
+            "options":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"object",
+                "properties":{"label":{"type":"string","minLength":1},"description":{"type":"string"}},
+                "required":["label","description"],"additionalProperties":false}},
+            "recommended":{"type":"integer","minimum":0,"maximum":3}},
+            "required":["question","options"],"additionalProperties":false}}));
+    specs.push(json!({"name":FINISH,"description":"Finish the task with an optional one-line suggestion for the user's next instruction, then give your final response.",
+        "inputSchema":{"type":"object","properties":{"suggestion":{"type":"string","pattern":"^[^\\r\\n\\u2028\\u2029]*$"}},"additionalProperties":false}}));
     specs
 }
 
@@ -86,6 +99,84 @@ pub(crate) fn specs(crew: &CrewConfig) -> Vec<Value> {
 pub(crate) struct Instructions {
     pub instructions: String,
     pub purpose: Purpose,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Title {
+    pub title: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Ask {
+    pub question: String,
+    pub options: Vec<Choice>,
+    pub recommended: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Choice {
+    label: String,
+    description: String,
+}
+
+impl Ask {
+    pub fn choices(self) -> Result<(String, Vec<crate::orchestration::QuestionOption>)> {
+        ensure!(
+            !self.question.trim().is_empty(),
+            "The question must not be empty"
+        );
+        ensure!(
+            (2..=4).contains(&self.options.len()),
+            "Provide two to four choices"
+        );
+        ensure!(
+            self.recommended.is_none_or(|i| i < self.options.len()),
+            "The recommended index must refer to an option"
+        );
+        ensure!(
+            self.options.iter().all(|o| !o.label.trim().is_empty()),
+            "Choice labels must not be empty"
+        );
+        let mut choices: Vec<_> = self
+            .options
+            .into_iter()
+            .enumerate()
+            .map(|(i, o)| crate::orchestration::QuestionOption {
+                label: o.label,
+                description: o.description,
+                recommended: self.recommended == Some(i),
+            })
+            .collect();
+        if let Some(i) = self.recommended {
+            let recommended = choices.remove(i);
+            choices.insert(0, recommended);
+        }
+        Ok((self.question, choices))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Finish {
+    pub suggestion: Option<String>,
+}
+
+impl Finish {
+    pub fn suggestion(self) -> Result<Option<String>> {
+        let Some(text) = self.suggestion else {
+            return Ok(None);
+        };
+        ensure!(
+            !text
+                .chars()
+                .any(|c| matches!(c, '\r' | '\n' | '\u{2028}' | '\u{2029}')),
+            "The suggestion must be one line"
+        );
+        Ok((!text.trim().is_empty()).then(|| text.trim().to_owned()))
+    }
 }
 
 pub(crate) fn result(text: &str, success: bool) -> Value {

@@ -1145,6 +1145,29 @@ struct Composer: View {
       if !model.queued.isEmpty {
         QueueTray(model: model).transition(.move(edge: .bottom).combined(with: .opacity))
       }
+      if let options = model.control?.question_options, replying && !options.isEmpty {
+        VStack(spacing: 6) {
+          ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+            OptionRow(index: index + 1, option: option) { model.answer(option) }
+              .disabled(!model.canAct)
+              .flight(UserBubble.flight(option.label))
+          }
+        }
+        .padding(.bottom, 8)
+      }
+      if let suggestion {
+        Button { model.draft = suggestion; focused = true } label: {
+          HStack(spacing: 8) {
+            Text(suggestion).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
+            Text("Tab").font(Typeface.mono(10.5))
+          }
+          .font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+          .padding(.horizontal, 12).padding(.bottom, 8)
+        }
+        .buttonStyle(.plain).disabled(!model.canAct)
+        .accessibilityHint("Fill in the next message")
+      }
       field(replying: replying)
     }
   }
@@ -1161,6 +1184,7 @@ struct Composer: View {
           .frame(minHeight: 22, maxHeight: 160).fixedSize(horizontal: false, vertical: true)
           .focused($focused)
           .sendsOnReturn($model.draft) { if sendable { model.sendMessage() } }
+          .acceptsSuggestion(model.canAct ? suggestion : nil, into: $model.draft)
           .accessibilityLabel(replying ? "Reply to the Lead" : "Message")
 
       }
@@ -1204,14 +1228,59 @@ struct Composer: View {
       .background(Circle().fill(on ? Palette.brand : Palette.soft))
   }
   private var stoppable: Bool { model.control?.can_cancel == true }
+  private var suggestion: String? {
+    guard model.draft.isEmpty, let text = model.control?.next_instruction, !text.isEmpty else { return nil }
+    return text
+  }
   private var placeholder: String {
     if !(model.control?.question ?? "").isEmpty {
-      return "Reply"
+      return model.control?.question_options.isEmpty == false ? "Or type your own answer" : "Reply"
     }
     switch model.control?.running {
     case true: return "Add to queue"
     default: return "What's next"
     }
+  }
+}
+
+private struct OptionRow: View {
+  let index: Int
+  let option: QuestionOption
+  let choose: () -> Void
+  @State private var hover = false
+  var body: some View {
+    Button(action: choose) {
+      HStack(alignment: .top, spacing: 10) {
+        Text("\(index)").font(Typeface.mono(11)).frame(width: 20, height: 20)
+          .foregroundStyle(option.recommended ? Palette.onBrass : Palette.fog)
+          .background(RoundedRectangle(cornerRadius: 6).fill(option.recommended ? Palette.brassFill : Palette.soft))
+        VStack(alignment: .leading, spacing: 2) {
+          Text(option.label).font(Typeface.text(13, .medium)).foregroundStyle(Palette.black)
+          if !option.description.isEmpty {
+            Text(option.description).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+              .lineLimit(1)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        if option.recommended {
+          Text("Recommended").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.onBrass)
+            .padding(.horizontal, 6).frame(height: 17)
+            .background(RoundedRectangle(cornerRadius: 5).fill(Palette.brassFill))
+        }
+      }
+      .padding(.horizontal, 10).padding(.vertical, 9)
+      .background(RoundedRectangle(cornerRadius: 10).fill(hover ? Palette.selection : Palette.sheet))
+      .overlay(
+        RoundedRectangle(cornerRadius: 10)
+          .strokeBorder(option.recommended ? Palette.brass : Palette.rule, lineWidth: option.recommended ? 1.5 : 1))
+      .contentShape(RoundedRectangle(cornerRadius: 10))
+    }
+    .buttonStyle(.plain)
+    .onHover { hover = $0 }
+    .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
+    .tip("Answer \"\(option.label)\", ⌘\(index)")
+    .accessibilityLabel(option.label + (option.recommended ? ", recommended" : ""))
+    .accessibilityHint(option.description)
   }
 }
 

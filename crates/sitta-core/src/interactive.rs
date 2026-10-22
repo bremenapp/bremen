@@ -90,6 +90,8 @@ pub struct Snapshot {
     pub can_run: bool,
     pub can_cancel: bool,
     pub question: Option<String>,
+    pub question_options: Vec<flow::QuestionOption>,
+    pub next_instruction: Option<String>,
     /// Structured quota details from the same read transaction as the revisions.
     pub limit_question: Option<crate::LimitQuestion>,
     pub native_plan: Option<crate::NativePlan>,
@@ -355,6 +357,23 @@ impl TaskController {
                 && (pending_messages != 0 || (idle && question.is_none())),
             can_cancel: !state.closed
                 && (state.running || outstanding_messages != 0 || limit.is_some()),
+            question_options: if question.is_some() {
+                flow.question_options.clone()
+            } else {
+                vec![]
+            },
+            next_instruction: if !state.closed
+                && !state.running
+                && owner.is_none()
+                && flow.active.is_none()
+                && task.state == TaskState::Completed
+                && limit.is_none()
+                && outstanding_messages == 0
+            {
+                flow.next_instruction.clone()
+            } else {
+                None
+            },
             question,
             limit_question: limit,
             native_plan: if state.running && !state.recovering {

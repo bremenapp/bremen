@@ -115,7 +115,7 @@ impl AntigravityAttempt {
             return Ok(None);
         };
         let ready = self.native.role_boundary_ready();
-        if !ready && call.name != crate::role_tools::FINISH {
+        if !ready && call.name.starts_with("sitta_role_") {
             // Antigravity proves command shutdown only at Stop.fullyIdle.
             // Keep this turn-wide restriction in this adapter; Codex and
             // Claude can prove completion of individual commands.
