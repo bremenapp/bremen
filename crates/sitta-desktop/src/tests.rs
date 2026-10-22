@@ -2911,6 +2911,21 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
                 rusqlite::params![attempt.id, state.to_string()],
             )?;
         }
+        // Saved inputs: a lead turn and its repair, then a resumed worker
+        // turn. The review attempt sent unknown turns without any record.
+        let inputs: &[(bool, bool, bool)] = match index {
+            0 => &[(true, false, false), (true, false, true)],
+            1 => &[(false, true, false)],
+            _ => &[],
+        };
+        for (turn, (lead, resumed, decision_repair)) in inputs.iter().enumerate() {
+            let input = json!({"turn":turn + 1,"shape":"full","total_bytes":10,"pieces":{},
+                "resumed":resumed,"lead":lead,"purpose":"read_only","decision_repair":decision_repair});
+            db.execute(
+                "INSERT INTO prompt_inputs(attempt_id,turn,data) VALUES(?1,?2,?3)",
+                rusqlite::params![attempt.id, turn as i64 + 1, input.to_string()],
+            )?;
+        }
         if matches!(index, 0 | 1 | 4) {
             let usage = Usage {
                 meter: "same-meter-name-across-attempts".into(),
@@ -3006,6 +3021,10 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
     assert_eq!(
         subtotal("missing"),
         json!({"input_tokens":null,"output_tokens":null,"incomplete":true})
+    );
+    assert_eq!(
+        final_report["calls"],
+        json!({"lead":2,"worker":1,"repairs":1,"resumed":1,"incomplete":true})
     );
     let attempts = final_report["attempts"].as_array().unwrap();
     assert_eq!(attempts.len(), 5);

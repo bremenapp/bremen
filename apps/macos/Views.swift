@@ -186,7 +186,7 @@ struct WorkspaceView: View {
     newTask = true
     settingsOpen = false
   }
-  // Settings take over the sidebar with their own list; Back returns to the tasks.
+  // Settings open as one page beside the tasks; a link names the section to show.
   private func openSettings(_ page: SettingsPage) {
     settingsPage = page
     settingsOpen = true
@@ -213,11 +213,7 @@ struct WorkspaceView: View {
 
   @ViewBuilder private var screen: some View {
     if settingsOpen && !newTask {
-      switch settingsPage {
-      case .providers, .notifications: SettingsScreen(model: model, page: settingsPage).onPaper()
-      case .roles: RolesCrewsScreen(model: model).onPaper()
-      case .trash: TrashScreen(model: model).onPaper()
-      }
+      SettingsScreen(model: model, page: settingsPage).onPaper()
     } else if newTask || model.selected == nil {
       NewTaskScreen(model: model, connect: { openSettings(.providers) }, editCrews: { openSettings(.roles) }) {
         newTask = false
@@ -241,6 +237,7 @@ struct WorkspaceView: View {
             items: model.trunk, inspect: model.inspect,
             account: { attempt in model.taskAccountLabel(attempt: attempt) },
             effort: { role, name in model.taskEffort(role: role, model: name) }, column: column(id),
+            margin: margin(id),
             earlier: model.historyHasPrevious && model.firstSequence > 1
               ? { model.history(before: model.firstSequence) } : nil,
             earliest: model.firstSequence)
@@ -273,7 +270,8 @@ struct WorkspaceView: View {
             UsageStrip(model: model)
           }
           .frame(maxWidth: column(id))
-          .padding(EdgeInsets(top: 8, leading: 24, bottom: 14, trailing: 24))
+          .padding(EdgeInsets(top: 8, leading: margin(id), bottom: 14, trailing: margin(id)))
+          .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minWidth: Self.column, maxWidth: .infinity)
         .onPaper(clip: false)
@@ -287,13 +285,15 @@ struct WorkspaceView: View {
     }
   }
 
-  // The centre's width decides the column: the window less the sidebar, pane and margins.
-  private func column(_ id: Int64) -> CGFloat {
+  // The centre's width decides the column and its margins: the window less the sidebar and pane.
+  private func center(_ id: Int64) -> CGFloat {
     let side = sidebarShown ? 256 : Sidebar.railWidth
     let pane: CGFloat =
       paneBinding(id).wrappedValue ? ReviewPane.shown(paneWidth, reading: reading(id)) + Elevation.margin : 0
-    return TrunkView.column(for: width - side - pane - Elevation.margin - 48)
+    return width - side - pane - Elevation.margin
   }
+  private func column(_ id: Int64) -> CGFloat { TrunkView.column(for: center(id)) }
+  private func margin(_ id: Int64) -> CGFloat { TrunkView.margin(for: center(id)) }
   // An open file widens the pane only while the conversation keeps its minimum column.
   private func reading(_ id: Int64) -> Bool {
     guard pane.tiles.contains(where: { $0.tab == .files && model.previews[$0.id] != nil }) else { return false }
@@ -393,7 +393,7 @@ private struct ErrorLine: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       if opensSettings { FolderAccessButton() }
       Button(action: close) { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
-        .buttonStyle(.tactile(.ghost)).help("Close")
+        .buttonStyle(.tactile(.ghost)).tip("Close")
     }
     .foregroundStyle(tone)
   }
@@ -424,17 +424,34 @@ private struct UsageStrip: View {
               if entry.tokens.incomplete { Text("· partly unreported") }
             }
           }
+          if let calls = report.calls, calls.total > 0 {
+            HStack(spacing: 5) {
+              Text(Self.plural(calls.total, "call") + (calls.incomplete ? "+" : ""))
+                .rolling(Double(calls.total))
+              if calls.repairs > 0 { Text("· " + Self.plural(calls.repairs, "repair")) }
+            }
+            .fixedSize().layoutPriority(1)
+          }
         }
         .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
         .padding(.horizontal, 6).frame(height: 22).contentShape(Rectangle())
       }
       .buttonStyle(.tactile(.ghost, radius: 6))
-      .help("Tokens this task used. Click for each role")
+      .tip("Tokens this task used. Click for each role")
       .popover(isPresented: $open, arrowEdge: .top) {
         // A long task scrolls past the cap; a short one keeps its own height.
         ScrollView {
           VStack(alignment: .leading, spacing: 12) {
             Text("External service charges are not included.").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+            if let calls = report.calls, calls.total > 0 {
+              HStack(spacing: 14) {
+                UsageRow.pair("Calls", "\(calls.total)\(calls.incomplete ? " + unreported" : "")")
+                UsageRow.pair("Lead", "\(calls.lead)")
+                UsageRow.pair("Workers", "\(calls.worker)")
+                UsageRow.pair("Repairs", "\(calls.repairs)")
+                UsageRow.pair("Resumed", "\(Int((Double(calls.resumed) / Double(calls.total) * 100).rounded()))%")
+              }
+            }
             ForEach(report.rows) { row in
               UsageRow(row: row, account: model.taskAccountLabel(row.id.assigned), roleName: { model.roleLabel($0).name })
             }
@@ -449,6 +466,7 @@ private struct UsageStrip: View {
       .accessibilityLabel("Task usage")
     }
   }
+  static func plural(_ count: UInt64, _ noun: String) -> String { "\(count) \(noun)\(count == 1 ? "" : "s")" }
   // 418K, 1.2M: the strip only needs the size; the detail has exact counts.
   static func short(_ value: Int64?) -> String {
     value.map { $0.formatted(.number.notation(.compactName).precision(.significantDigits(1...3))) } ?? "–"
@@ -469,14 +487,15 @@ private struct UsageRow: View {
         if let account { Text("· \(account)").font(Typeface.text(11.5)).foregroundStyle(Palette.fog) }
         if row.incomplete { CutTag(text: "Incomplete") }
         Spacer(minLength: 8)
-        pair("Calls", row.callsLabel)
-        pair("Input", TaskUsageReport.count(row.input))
-        pair("Output", TaskUsageReport.count(row.output))
+        Self.pair("Calls", row.callsLabel)
+        Self.pair("Input", TaskUsageReport.count(row.input))
+        Self.pair("Output", TaskUsageReport.count(row.output))
       }
       // Cache, cost and context at a glance; the lines below keep the detail.
       HStack(spacing: 14) {
-        if let rate = row.cacheRate { pair("Cached", "\(Int((rate * 100).rounded()))%") }
-        if let cost = row.cost { pair("Cost", cost.short) }
+        if let rate = row.cacheRate { Self.pair("Cached", "\(Int((rate * 100).rounded()))%") }
+        if let cost = row.cost { Self.pair("Cost", cost.short) }
+        if row.repairs > 0 { Self.pair("Repairs", "\(row.repairs)") }
         if let context = row.context {
           HStack(spacing: 6) {
             Text("Context").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
@@ -520,7 +539,7 @@ private struct UsageRow: View {
       .font(Typeface.text(11.5)).foregroundStyle(Palette.fog).padding(.leading, 14)
     }
   }
-  private func pair(_ label: String, _ value: String) -> some View {
+  static func pair(_ label: String, _ value: String) -> some View {
     HStack(spacing: 4) {
       Text(label).font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
       Text(value).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.black)

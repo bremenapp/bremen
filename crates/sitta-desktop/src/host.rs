@@ -366,6 +366,10 @@ impl AppHost {
             directory.is_absolute(),
             "The app storage path must be absolute"
         );
+        // Read the user's shell PATH while the app opens, off the request path.
+        std::thread::spawn(|| {
+            sitta_core::providers::user_path();
+        });
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)

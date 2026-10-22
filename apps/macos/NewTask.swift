@@ -88,7 +88,7 @@ struct NewTaskScreen: View {
       ScreenBar()
       Spacer(minLength: 24)
       VStack(spacing: 14) {
-        AssemblingMark().flight(AssemblingMark.flight).padding(.bottom, 4)
+        AssemblingMark(activity: model.newRequest).flight(AssemblingMark.flight).padding(.bottom, 4)
         Text("What should we work on?").font(Typeface.text(26, .semibold)).foregroundStyle(Palette.black)
           .kerning(-0.5)
         projectChip
@@ -132,26 +132,35 @@ struct NewTaskScreen: View {
   }
 
   private var projectChip: some View {
-    Menu {
-      ForEach(model.home?.projects ?? [], id: \.self) { path in
-        Button(mark(model.projectName(path), model.project == path)) { model.selectProject(path) }
-      }
-      Divider()
-      Button(mark("No folder", model.project.isEmpty)) { model.selectNoFolder() }
-      Button("Open folder…") { model.pickFolder() }.keyboardShortcut("o")
+    Chooser(width: 280, filterPrompt: "Filter projects") {
+      [
+        ChoiceSection(
+          choices: (model.home?.projects ?? []).map { path in
+            Choice(id: path, title: model.projectName(path), selected: model.project == path) {
+              model.selectProject(path)
+            }
+          }),
+        ChoiceSection(choices: [
+          Choice(id: "no-folder", title: "No folder", selected: model.project.isEmpty) { model.selectNoFolder() },
+          Choice(id: "open-folder", title: "Open folder…", detail: "⌘O") { model.pickFolder() },
+        ]),
+      ]
     } label: {
-      Label(
-        model.project.isEmpty ? "No folder" : model.projectName(model.project),
-        systemImage: model.project.isEmpty ? "bubble.left" : "folder")
+      HStack(spacing: 6) {
+        Image(systemName: model.project.isEmpty ? "bubble.left" : "folder").font(.system(size: 11))
+        Text(model.project.isEmpty ? "No folder" : model.projectName(model.project))
+        Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
+      }
+      .font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+      .padding(.horizontal, 10).frame(height: 28).contentShape(Rectangle())
     }
-    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-    .font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
-    .padding(.leading, 10).padding(.trailing, 24).frame(height: 28)
-    .overlay(alignment: .trailing) {
-      Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
-        .foregroundStyle(Palette.fog).padding(.trailing, 10).allowsHitTesting(false)
+    // ⌘O opens a folder while this screen shows, as the row says.
+    .background {
+      Button("") { model.pickFolder() }.keyboardShortcut("o").opacity(0).allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
-    .help(model.project.isEmpty ? "Chat without a project folder" : abbreviated(model.project))
+    .tip(model.project.isEmpty ? "Chat without a project folder" : abbreviated(model.project))
+    .accessibilityLabel("Project, " + (model.project.isEmpty ? "No folder" : model.projectName(model.project)))
   }
 
   private var composer: some View {
@@ -178,7 +187,7 @@ struct NewTaskScreen: View {
             .background(Circle().fill(sendable ? Palette.brand : Palette.soft))
         }
         .buttonStyle(.tactile(.solid, radius: 16)).keyboardShortcut(.return, modifiers: .command)
-        .disabled(!sendable).help("↩ to send and run, ⇧↩ for a new line").accessibilityLabel("Send and run")
+        .disabled(!sendable).tip("↩ to send and run, ⇧↩ for a new line").accessibilityLabel("Send and run")
       }
     }
     .padding(.top, 14).padding(.leading, 12).padding(.trailing, 10).padding(.bottom, 10)
@@ -188,31 +197,40 @@ struct NewTaskScreen: View {
   // New Git tasks always get their own workspace; only the starting branch is a
   // choice, and it starts on the repository's default branch.
   private var branchChip: some View {
-    let git = model.projectInfo?.git
-    return Menu {
-      ForEach(git?.branches ?? []) { branch in
-        Button(mark(branch.name + (branch.default ? " (default)" : ""), branch.reference == selectedBranch?.reference)) {
-          model.base = branch.default ? "" : branch.reference
+    Chooser(width: 320, filterPrompt: "Filter branches") {
+      let git = model.projectInfo?.git
+      let branches = git?.branches ?? []
+      let remote = { (branch: GitBranchRow) in branch.reference.hasPrefix("refs/remotes/") }
+      func choices(_ rows: [GitBranchRow]) -> [Choice] {
+        rows.map { branch in
+          Choice(
+            id: branch.reference, title: branch.name, tag: branch.default ? "default" : nil, mono: true,
+            selected: branch.reference == selectedBranch?.reference
+          ) { model.base = branch.default ? "" : branch.reference }
         }
       }
+      var sections = [ChoiceSection(title: "Local", choices: choices(branches.filter { !remote($0) }))]
+      let remotes = branches.filter(remote)
+      if !remotes.isEmpty { sections.append(ChoiceSection(title: "Remote", choices: choices(remotes))) }
       if git?.truncated == true {
-        Text("Showing some branches")
+        sections.append(ChoiceSection(choices: [Choice(id: "more", title: "Showing some branches", enabled: false) {}]))
       }
+      return sections.filter { !$0.choices.isEmpty }
     } label: {
-      Label(branchName ?? "Default branch", systemImage: "arrow.triangle.branch")
+      HStack(spacing: 6) {
+        Image(systemName: "arrow.triangle.branch").font(.system(size: 10.5))
+        Text(branchName ?? "Default branch").lineLimit(1)
+        Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
+          .foregroundStyle(Palette.fog)
+      }
+      .font(Typeface.mono(12)).foregroundStyle(Palette.ink)
+      .padding(.horizontal, 10).frame(height: 28)
+      .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.rule))
+      .contentShape(Rectangle())
     }
-    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-    .font(Typeface.mono(12)).foregroundStyle(Palette.ink)
-    .padding(.leading, 10).padding(.trailing, 24).frame(height: 28)
-    .overlay(alignment: .trailing) {
-      Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
-        .foregroundStyle(Palette.fog).padding(.trailing, 10).allowsHitTesting(false)
-    }
-    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.rule))
-    .help("Branch to start from. Work happens in a separate worktree, so files in this folder don't change")
+    .tip("Branch to start from. Work happens in a separate worktree, so files in this folder don't change")
+    .accessibilityLabel("Starting branch, " + (branchName ?? "Default branch"))
   }
-
-  private func mark(_ title: String, _ on: Bool) -> String { (on ? "✓ " : "   ") + title }
 
   private var selectedBranch: GitBranchRow? {
     let branches = model.projectInfo?.git?.branches ?? []
@@ -408,7 +426,7 @@ private struct CreationThread: View {
           if !chat {
           Button("Work in this folder", action: model.continueWithoutWorktree)
             .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
-            .help("This task works directly in the project folder. Edits can mix with other tasks touching the same files")
+            .tip("This task works directly in the project folder. Edits can mix with other tasks touching the same files")
           }
           Button("Cancel", action: model.cancelCreation)
             .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
@@ -724,17 +742,19 @@ private struct CrewPicker: View {
                 .frame(width: 14)
             }
             if !isLead { RoleMark(symbol: role.definition.symbol, size: 14) } else { Color.clear.frame(width: 14) }
+            // The name keeps one line; the model line gives way first.
             Text(role.definition.name).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
+              .lineLimit(1).fixedSize()
             if isLead {
               Text("Always included").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.ink)
                 .fixedSize().padding(.horizontal, 5).frame(height: 16).background(RoundedRectangle(cornerRadius: 3).fill(Palette.soft))
             }
             Spacer(minLength: 8)
             ModelLine(model: role.definition.model, effort: role.definition.effort)
-              .frame(width: 196, alignment: .leading)
+              .frame(maxWidth: 196, alignment: .leading)
             Group {
               if let reason = role.tool_unavailability {
-                CutTag(text: "Unavailable").help(reason)
+                CutTag(text: "Unavailable").tip(reason)
               } else if let hot = self.model.hotWindow(role.definition.model) {
                 Label(hot, systemImage: "exclamationmark.triangle").labelStyle(.titleAndIcon)
               } else {
@@ -747,9 +767,8 @@ private struct CrewPicker: View {
         }
         .buttonStyle(.tactile)
         // The row button flattens its label for accessibility, so the reason
-        // goes on the row itself. On macOS a hint also becomes AXHelp, even an
-        // empty one, so only the Lead row sets a hint.
-        .help(role.tool_unavailability ?? "")
+        // goes on the row itself. A tip with no reason adds nothing.
+        .tip(role.tool_unavailability ?? "")
         // The Lead row stays at full contrast; pressing it changes nothing.
         .modifier(LeadHint(lead: isLead))
       }

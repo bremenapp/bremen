@@ -18,14 +18,18 @@ struct TrunkView: View {
   var account: (Int64) -> String? = { _ in nil }
   // The effort a role ran at, by role name (nil for the Lead) and model, when the crew pins it.
   var effort: (String?, String) -> Effort? = { _, _ in nil }
-  // The trunk and the message box share one centred column that fills the
-  // centre less its margins, up to 1100pt.
+  // The trunk and the message box share one column. Its side margins grow
+  // with the centre (a tenth of it each, 28–240pt), so the trunk keeps its
+  // place on the left at any size; the column stops at 1100pt for reading,
+  // and a wider centre leaves the rest on the right.
   var column: CGFloat = 720
+  var margin: CGFloat = 28
   // Loads the page before the first one shown; nil once the start is shown.
   var earlier: (() -> Void)? = nil
   // The first sequence shown; it moves when an earlier page joins.
   var earliest: Int64 = 0
-  static func column(for width: CGFloat) -> CGFloat { min(1100, max(480, width - 64)) }
+  static func margin(for width: CGFloat) -> CGFloat { min(240, max(28, width * 0.1)) }
+  static func column(for width: CGFloat) -> CGFloat { min(1100, max(0, width - 2 * margin(for: width))) }
   @State private var toggled: Set<String> = []
   // The top of the thread is in or near view, so earlier history should load.
   @State private var nearTop = false
@@ -68,8 +72,8 @@ struct TrunkView: View {
         }
       }
       .frame(maxWidth: column, alignment: .leading)
-      .padding(EdgeInsets(top: 16, leading: 28, bottom: 16, trailing: 28))
-      .frame(maxWidth: .infinity)
+      .padding(EdgeInsets(top: 16, leading: margin, bottom: 16, trailing: margin))
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
     .defaultScrollAnchor(.bottom)
     .background(Palette.sheet)
@@ -184,15 +188,20 @@ private struct LeadView: View {
     case .conversation:
       // The writer line under the prose says who wrote it; no extra header.
       BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live).padding(.leading, Geometry.leadInset)
+    // A finished look with nothing to say, open or hand on draws nothing.
+    case .check where !lead.live && lead.handoff == nil && lead.assessment == nil && lead.blocks.isEmpty
+      && lead.handoffNotes.isEmpty:
+      EmptyView()
     case .check:
       VStack(alignment: .leading, spacing: 10) {
         TrunkKnot(fill: Palette.sheet, edge: Palette.fog) {
           Button {
             withAnimation(Motion.ease) { expanded.toggle() }
           } label: {
+            // The Lead's look between turns is process: one quiet line that opens.
             HStack(spacing: 8) {
-              Text("Checked").font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
-              Text(reason).font(Typeface.text(12.5)).foregroundStyle(Palette.ink).lineLimit(2)
+              Chevron(open: expanded)
+              Text(reason).font(Typeface.text(12.5)).foregroundStyle(Palette.fog).lineLimit(2)
               ForEach(lead.handoffNotes) { NoteRef(line: $0) }
               if let name = lead.handoffName {
                 HandoffTarget(name: name, symbol: lead.handoffSymbol, live: lead.handoffLive)
@@ -500,11 +509,26 @@ private struct BlockList: View {
           .background(RoundedRectangle(cornerRadius: 7).fill(Palette.paper))
         }
       }
-    case .error(_, let text):
-      HStack(spacing: 8) {
-        Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
-        Text(text).font(Typeface.text(12.5)).textSelection(.enabled)
-      }.foregroundStyle(Palette.red)
+    case .error(let id, let text):
+      // One red line; the rest of a long error opens on Show log.
+      let lines = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n", omittingEmptySubsequences: true)
+      let first = lines.first.map(String.init) ?? text
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 8) {
+          Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
+          Text(first).font(Typeface.text(12.5)).lineLimit(2).textSelection(.enabled)
+          if lines.count > 1 || first.count > 160 {
+            LogToggle(open: opened.contains(id)) {
+              if opened.contains(id) { opened.remove(id) } else { opened.insert(id) }
+            }
+          }
+        }.foregroundStyle(Palette.red)
+        if opened.contains(id) {
+          Text(text).font(Typeface.mono(11)).foregroundStyle(Palette.ink).textSelection(.enabled)
+            .padding(9).frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Palette.paper))
+        }
+      }
     case .files(_, let files):
       FlowChips(files: files)
     case .check(let check):
@@ -681,7 +705,7 @@ private struct NoteRef: View {
     }
     .padding(.leading, 4).padding(.trailing, 9).frame(height: 22).fixedSize()
     .overlay(Capsule().strokeBorder(Palette.rule))
-    .help(line.text)
+    .tip(line.text)
   }
 }
 
@@ -726,7 +750,7 @@ private struct FlowChips: View {
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames[file.path] = $0 }
         }
           .buttonStyle(.tactile(.row, radius: 7)).disabled(openFile == nil)
-          .help(file.path)
+          .tip(file.path)
           .onDrag { PaneDrag.threadFile(file.path).provider() }
           .splitMenu(.threadFile(file.path), split: split)
       }
@@ -790,8 +814,10 @@ private struct FlowLayout: Layout {
 
 private struct CheckBlock: View {
   let check: TimelineCheck
-  // A check that fails on screen flushes red once; its edge and output stay.
+  // A check that fails on screen flushes red once; its edge stays, and its
+  // output opens on Show log.
   @State private var flush = 0.0
+  @State private var log = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -805,9 +831,12 @@ private struct CheckBlock: View {
           if let state = stateLabel { Text(state).font(Typeface.text(11.5)) }
           if let ms = check.duration_ms { Text(Clock.format(ms)).font(Typeface.mono(11.5)) }
         }.foregroundStyle(check.state == .failed ? Palette.checkFailure : Palette.checkMuted)
+        if check.state == .failed, !tail.isEmpty {
+          LogToggle(open: log, tint: Palette.checkText) { withAnimation(reduceMotion ? nil : Motion.ease) { log.toggle() } }
+        }
       }
       .padding(.horizontal, 14).frame(height: 38)
-      if check.state == .failed, !tail.isEmpty {
+      if check.state == .failed, !tail.isEmpty, log {
         Text(tail).font(Typeface.mono(11)).lineSpacing(4).foregroundStyle(Palette.checkFailure)
           .textSelection(.enabled)
           .padding(EdgeInsets(top: 2, leading: 14, bottom: 12, trailing: 14))
@@ -1031,6 +1060,17 @@ struct CutTag: View {
       .padding(.horizontal, 7).frame(height: 20)
       .overlay(
         Capsule().strokeBorder(Palette.branch, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+  }
+}
+
+// "Show log" beside a failure that has more to say than its first line.
+private struct LogToggle: View {
+  let open: Bool
+  var tint = Palette.ink
+  let toggle: () -> Void
+  var body: some View {
+    Button(open ? "Hide log" : "Show log", action: toggle)
+      .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .medium)).foregroundStyle(tint).fixedSize()
   }
 }
 

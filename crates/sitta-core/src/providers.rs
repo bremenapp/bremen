@@ -9,6 +9,7 @@ pub use catalog::{
 mod inheritance;
 pub use compatibility::{CLICompatibility, CompatibilityError, CompatibilityStatus};
 pub(crate) mod launcher;
+pub use launcher::user_path;
 mod state;
 pub use inheritance::{InheritanceItem, InheritanceState};
 pub(crate) use state::{saved_usage, State};

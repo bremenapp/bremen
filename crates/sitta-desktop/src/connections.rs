@@ -552,7 +552,7 @@ pub(super) fn find_executable(provider: Provider, explicit: Option<&Path>) -> Re
     resolve(
         provider,
         explicit,
-        std::env::var_os("PATH").as_deref(),
+        Some(sitta_core::providers::user_path()),
         std::env::var_os("HOME").as_deref().map(Path::new),
     )
 }
