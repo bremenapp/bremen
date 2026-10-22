@@ -857,6 +857,7 @@ fn role_request(
         .enumerate()
         .find(|(i, _)| crate::role_tools::name(*i) == call.name)
         .map(|(_, role)| role)
+        .filter(|role| crew.config.orchestrator.as_deref() != Some(role.id.as_str()))
         .context("Unknown crew role tool")?;
     let instructions: crate::role_tools::Instructions =
         serde_json::from_value(call.arguments.clone())?;

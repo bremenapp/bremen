@@ -69,7 +69,9 @@ impl Tools {
 }
 
 pub(crate) fn specs(crew: &CrewConfig) -> Vec<Value> {
-    let mut specs: Vec<_> = crew.roles.iter().enumerate().map(|(index, role)| {
+    // The lead works directly; it never calls itself as a role.
+    let lead = crew.orchestrator.as_deref();
+    let mut specs: Vec<_> = crew.roles.iter().enumerate().filter(|(_, role)| lead != Some(role.id.as_str())).map(|(index, role)| {
         let instructions: String = role.instructions.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(320).collect();
         let required = if role.required { "\nthe user marked this role as required for this crew" } else { "" };
         json!({"name":name(index),"description":format!("{}: {}{}", role.name, instructions, required),
