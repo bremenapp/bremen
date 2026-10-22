@@ -24,6 +24,7 @@ pub(super) struct NativeState {
     // Keep task and delegation IDs together for late informational frames.
     pub(super) retired_children: VecDeque<(String, String)>,
     pub(super) stop_requests: BTreeMap<String, String>,
+    pub(super) next_order: u64,
 }
 pub(super) struct Tool {
     pub(super) name: String,
@@ -31,6 +32,8 @@ pub(super) struct Tool {
     pub(super) permission: Option<bool>,
     pub(super) run: Option<AgentToolRun>,
     pub(super) parent: Option<String>,
+    // Position among the tool requests Claude sent, in its execution order.
+    pub(super) order: u64,
 }
 
 /// The text appended to Claude's default system prompt: Sitta's lead-in and
@@ -128,8 +131,21 @@ fn clipped(text: &str) -> String {
 
 impl ClaudeAttempt {
     pub(crate) fn role_boundary_ready(&self) -> bool {
+        // Claude runs a message's tools in order and sends a crew call only when
+        // it reaches it, so the call and tools listed after it have not started.
+        let call = self.tools.pending.front().and_then(|call| {
+            let name = format!("mcp__sitta_crew__{}", call.name);
+            self.native
+                .tools
+                .values()
+                .find(|tool| {
+                    tool.name == name && tool.parent.is_none() && tool.input == call.arguments
+                })
+                .map(|tool| tool.order)
+        });
         self.native.tools.values().all(|tool| {
-            tool.permission == Some(false)
+            call.is_some_and(|order| tool.order >= order)
+                || tool.permission == Some(false)
                 || tool
                     .name
                     .strip_prefix("mcp__sitta_crew__")
@@ -301,6 +317,10 @@ impl ClaudeAttempt {
                     permission: None,
                     run,
                     parent: parent.clone(),
+                    order: {
+                        self.native.next_order += 1;
+                        self.native.next_order
+                    },
                 },
             );
             if let Some(parent) = &parent {
