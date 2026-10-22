@@ -1423,3 +1423,48 @@ fn unreaped_process_keeps_its_observable_identity_and_zombie_state() {
     checked.unwrap();
     assert!(observe(pid).unwrap().is_none());
 }
+
+#[test]
+fn member_leaving_the_group_after_snapshot_is_not_a_cleanup_failure() {
+    use std::io::{BufRead, BufReader};
+    let leader = HostGuard(
+        Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+    );
+    let pgid = leader.0.id() as i32;
+    let mut member = HostGuard(
+        Command::new("/usr/bin/python3")
+            .args([
+                "-c",
+                "import os, signal, sys, time\n\
+                 signal.signal(signal.SIGUSR1, lambda *_: os.setpgid(0, 0))\n\
+                 print('ready', flush=True)\n\
+                 while True: time.sleep(1)",
+            ])
+            .process_group(pgid)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = member.0.id() as i32;
+    let mut line = String::new();
+    BufReader::new(member.0.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    // A child calling setpgid between enumeration and inspection, as
+    // Command::process_group does in every test run by a delegated check.
+    let mut left = false;
+    let _hook = SnapshotHook::install(move || {
+        if !left {
+            left = true;
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGUSR1) }, 0);
+            until(|| unsafe { libc::getpgid(pid) } == pid);
+        }
+    });
+    let members = group(pgid).unwrap();
+    assert!(members.iter().all(|p| p.identity.pid != pid));
+    assert!(members.iter().any(|p| p.identity.pid == pgid));
+}
