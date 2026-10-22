@@ -1,27 +1,123 @@
 #!/bin/sh
 set -eu
 
+# Usage: scripts/check.sh [--all]
+#
+# Without --all, checks only what changed from origin/main (commits, staged,
+# unstaged and untracked files): Rust edits run fmt, Clippy and the unit tests
+# of the changed modules plus changed integration test files; Swift or bridge
+# edits run the native checks; documents run nothing. --all runs every check
+# and waits while another checkout on this Mac runs --all, because parallel
+# full runs overload the timing-sensitive tests.
+#
+# Each step prints one line; a failed step prints its log tail. Full logs are
+# in target/check/.
+
 cd "$(dirname "$0")/.."
 
 if [ "$(uname -s)" != Darwin ]; then
-  printf '%s\n' 'Run the full checks on macOS to include process supervision and provider adapters.' >&2
+  printf '%s\n' 'Run the checks on macOS to include process supervision and provider adapters.' >&2
   exit 1
 fi
+case "${1-}" in
+  '') all= ;;
+  --all) all=1 ;;
+  *) printf '%s\n' 'Usage: scripts/check.sh [--all]' >&2; exit 1 ;;
+esac
 
 export MACOSX_DEPLOYMENT_TARGET=14.0
+logs=target/check
+rm -rf "$logs"
+mkdir -p "$logs"
+n=0
+step() {
+  name=$1; shift
+  n=$((n + 1))
+  log="$logs/$n-$name.log"
+  start=$(date +%s)
+  if "$@" > "$log" 2>&1; then
+    printf 'ok   %4ss  %s\n' $(($(date +%s) - start)) "$name"
+  else
+    printf 'FAIL %4ss  %s  (%s)\n' $(($(date +%s) - start)) "$name" "$log"
+    tail -n 60 "$log"
+    exit 1
+  fi
+}
 
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
 # Run this alone after the rest. It asserts the runtime handshake deadline
 # and host cleanup. Tests that only wait for a state instead get liveness
 # deadlines long enough for a loaded parallel run.
 serial='codex::runtime::tests::handshake_is_bounded_and_reaps_the_host_on_success_and_failure'
-skip=
-for name in $serial; do skip="$skip --skip $name"; done
-cargo test --workspace --all-targets --locked -- --exact $skip
-set -- $serial
-[ "$(cargo test --workspace --all-targets --locked -q -- --exact --list "$@" | grep -c ': test$')" = $# ] ||
-  { printf '%s\n' 'A serial test name in scripts/check.sh no longer matches a test.' >&2; exit 1; }
-cargo test --workspace --all-targets --locked -- --exact --test-threads=1 "$@"
+serial_tests() {
+  [ "$(cargo test --workspace --all-targets --locked -q -- --exact --list $serial | grep -c ': test$')" = 1 ] ||
+    { printf '%s\n' 'The serial test name in scripts/check.sh no longer matches a test.'; return 1; }
+  cargo test --workspace --all-targets --locked -- --exact --test-threads=1 $serial
+}
 
-./scripts/test-macos.sh
+if [ -n "$all" ]; then
+  lock="$(git rev-parse --git-common-dir)/sitta-check.lock"
+  until mkdir "$lock" 2> /dev/null; do
+    owner=$(cat "$lock/pid" 2> /dev/null || :)
+    if [ -n "$owner" ] && ! kill -0 "$owner" 2> /dev/null; then rm -rf "$lock"; continue; fi
+    [ -n "${waiting-}" ] || { waiting=1; printf '%s\n' "Waiting for the full check in $(cat "$lock/dir" 2> /dev/null || :)"; }
+    sleep 5
+  done
+  printf '%s\n' $$ > "$lock/pid"
+  pwd > "$lock/dir"
+  trap 'rm -rf "$lock"' EXIT
+  trap 'exit 130' INT TERM
+
+  step fmt cargo fmt --all --check
+  step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
+  step rust-tests cargo test --workspace --all-targets --locked -- --exact --skip $serial
+  step serial-test serial_tests
+  step macos ./scripts/test-macos.sh
+  exit 0
+fi
+
+base=$(git merge-base HEAD origin/main 2> /dev/null || git merge-base HEAD main)
+changed=$({ git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u)
+rust= swift= core_lib= core_tests= desktop=
+for path in $changed; do
+  case $path in
+    *.md | docs/* | .claude/* | .gitignore | .github/pull_request_template.md) ;;
+    crates/sitta-core/src/lib.rs | crates/sitta-core/Cargo.toml) rust=1 core_lib=all ;;
+    crates/sitta-core/src/*)
+      rust=1
+      module=${path#crates/sitta-core/src/}
+      module=${module%%/*}
+      [ "$core_lib" = all ] || core_lib="$core_lib ${module%.rs}::" ;;
+    crates/sitta-core/tests/*.rs | crates/sitta-core/tests/*/*)
+      rust=1
+      file=${path#crates/sitta-core/tests/}
+      case $file in
+        */*) core_tests="$core_tests $(grep -lw "${file%%/*}" crates/sitta-core/tests/*.rs | sed 's#.*/##; s#\.rs$##')" ;;
+        *) core_tests="$core_tests ${file%.rs}" ;;
+      esac ;;
+    crates/sitta-desktop/*) rust=1 desktop=1 swift=1 ;;
+    apps/macos/* | Package.swift) swift=1 ;;
+    *) printf '%s\n' "$path changes the build or checks; running --all."; exec "$0" --all ;;
+  esac
+done
+
+if [ -z "$rust$swift" ]; then
+  printf '%s\n' 'Nothing to check: no code changed from origin/main. Run with --all for every check.'
+  exit 0
+fi
+if [ -n "$rust" ]; then
+  step fmt cargo fmt --all --check
+  step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
+fi
+if [ "$core_lib" = all ]; then
+  step core-unit cargo test -p sitta-core --lib --locked -- --skip $serial
+elif [ -n "$core_lib" ]; then
+  step core-unit cargo test -p sitta-core --lib --locked -- --skip $serial $core_lib
+fi
+for name in $(printf '%s\n' $core_tests | sort -u); do
+  step "core-$name" cargo test -p sitta-core --test "$name" --locked
+done
+case " $core_lib " in
+  ' all ' | *' codex::'*) step serial-test serial_tests ;;
+esac
+[ -z "$desktop" ] || step desktop-tests cargo test -p sitta-desktop --all-targets --locked
+[ -z "$swift" ] || step macos ./scripts/test-macos.sh
