@@ -548,6 +548,13 @@ pub struct PublishedPullRequest {
     pub state: String,
     pub head_commit: String,
     pub base: String,
+    /// Present only when the observed command output carried it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additions: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletions: Option<u64>,
 }
 
 /// A provider-observed native command result, separate from model prose.

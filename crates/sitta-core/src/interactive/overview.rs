@@ -34,7 +34,17 @@ pub struct TaskStatus {
     pub reason: Option<TaskStatusReason>,
     pub detail: Option<String>,
     pub resets_ms: Option<i64>,
-    pub pull_request_url: Option<String>,
+}
+/// A PR the task opened, as last observed from its own command output.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TaskPullRequest {
+    pub number: u64,
+    pub url: String,
+    /// open, merged or closed at the last observation, not necessarily now.
+    pub state: String,
+    pub title: Option<String>,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct TaskListItem {
@@ -49,6 +59,8 @@ pub struct TaskListItem {
     pub crew: Option<CrewRef>,
     pub prepared: bool,
     pub status: Option<TaskStatus>,
+    /// Oldest first, one per PR URL.
+    pub pull_requests: Vec<TaskPullRequest>,
     pub last_activity_ms: Option<i64>,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -88,8 +100,7 @@ struct Saved {
     active: bool,
     owner: bool,
     limit: bool,
-    pr_state: Option<String>,
-    pr_url: Option<String>,
+    pr_open: bool,
 }
 fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
     use TaskStatusKind as K;
@@ -136,7 +147,7 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
     } else if saved.state == TaskState::Completed {
         (
             K::Done,
-            Some(if saved.pr_state.as_deref() == Some("open") {
+            Some(if saved.pr_open {
                 R::PullRequestOpen
             } else {
                 R::Completed
@@ -166,7 +177,6 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
         } else {
             None
         },
-        pull_request_url: saved.pr_url.clone(),
     })
 }
 
@@ -219,7 +229,8 @@ impl TaskRuntime {
             json_type(o.data,'$.active') IS NOT NULL AND json_type(o.data,'$.active')!='null',
             EXISTS(SELECT 1 FROM leases WHERE task_id=t.id) OR EXISTS(SELECT 1 FROM command_leases WHERE task_id=t.id),
             EXISTS(SELECT 1 FROM task_limits WHERE task_id=t.id),
-            json_extract(o.data,'$.pull_request.pr.state'),json_extract(o.data,'$.pull_request.pr.url'),substr(t.request,1,180),
+            EXISTS(SELECT 1 FROM json_each(o.data,'$.pull_requests') WHERE json_extract(value,'$.state')='open'),
+            json_extract(o.data,'$.pull_requests'),substr(t.request,1,180),
             CASE WHEN ?1 IS NULL THEN 1 ELSE instr(lower(t.request||' '||coalesce(json_extract(o.data,'$.title'),'')),?1)>0 END,
             json_extract(o.data,'$.title')
             FROM tasks t LEFT JOIN orchestrations o ON o.task_id=t.id
@@ -236,9 +247,9 @@ impl TaskRuntime {
                     active: r.get(5)?,
                     owner: r.get(6)?,
                     limit: r.get(7)?,
-                    pr_state: r.get(8)?,
-                    pr_url: r.get(9)?,
+                    pr_open: r.get(8)?,
                 },
+                r.get::<_, Option<String>>(9)?,
                 r.get::<_, String>(10)?,
                 r.get::<_, bool>(11)?,
                 r.get::<_, Option<String>>(12)?,
@@ -248,7 +259,7 @@ impl TaskRuntime {
         let mut response_needed = 0;
         let mut notification_tasks = Vec::new();
         for row in rows {
-            let (id, state, mut saved, request, matches, title) = row?;
+            let (id, state, mut saved, pull_requests, request, matches, title) = row?;
             saved.state = crate::store::decode(state)?;
             let status = status(&saved, live.get(&id));
             response_needed += usize::from(
@@ -302,6 +313,21 @@ impl TaskRuntime {
                 crew: task.crew,
                 prepared: saved.prepared,
                 status,
+                // Parsed only for the page; the badge scan above needs just pr_open.
+                pull_requests: pull_requests
+                    .map(|raw| serde_json::from_str::<Vec<PullRequestObservation>>(&raw))
+                    .transpose()?
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|o| TaskPullRequest {
+                        number: o.pr.number,
+                        url: o.pr.url,
+                        state: o.pr.state,
+                        title: o.pr.title,
+                        additions: o.pr.additions,
+                        deletions: o.pr.deletions,
+                    })
+                    .collect(),
                 last_activity_ms: journal
                     .max(audit)
                     .max(live.get(&id).and_then(|s| s.changed_ms)),
@@ -411,8 +437,7 @@ mod tests {
             active: false,
             owner: false,
             limit: false,
-            pr_state: None,
-            pr_url: None,
+            pr_open: false,
         };
         assert!(status(&saved, None).is_none());
         let mut live = Live {
@@ -450,14 +475,45 @@ mod tests {
         saved.active = false;
         saved.state = TaskState::Completed;
         assert_eq!(status(&saved, None).unwrap().reason, Some(R::Completed));
-        saved.pr_state = Some("open".into());
-        saved.pr_url = Some("https://example.test/pr/1".into());
+        saved.pr_open = true;
         assert_eq!(
             status(&saved, None).unwrap().reason,
             Some(R::PullRequestOpen)
         );
-        saved.pr_state = Some("merged".into());
+        saved.pr_open = false;
         assert_eq!(status(&saved, None).unwrap().reason, Some(R::Completed));
+    }
+
+    #[test]
+    fn rows_carry_every_observed_pull_request_oldest_first() -> Result<()> {
+        let (_root, original, _) = super::super::tests::fixture()?;
+        let pr = |number: u64, state: &str| {
+            serde_json::json!({"tool_id":number,"attempt_id":1,"observed_ms":number,"number":number,
+                "url":format!("https://github.com/example/repo/pull/{number}"),"state":state,
+                "head_commit":"a".repeat(40),"base":"main"})
+        };
+        original.store.db.execute(
+            "UPDATE orchestrations SET data=json_set(data,'$.pull_requests',json(?2)) WHERE task_id=?1",
+            rusqlite::params![
+                original.task_id,
+                serde_json::json!([pr(1, "merged"), pr(2, "open")]).to_string()
+            ],
+        )?;
+        let app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
+        let row = app
+            .overview(None, 50)?
+            .tasks
+            .into_iter()
+            .find(|t| t.id == original.task_id)
+            .unwrap();
+        assert_eq!(
+            row.pull_requests
+                .iter()
+                .map(|pr| (pr.number, pr.state.as_str(), pr.title.is_none()))
+                .collect::<Vec<_>>(),
+            [(1, "merged", true), (2, "open", true)]
+        );
+        Ok(())
     }
 
     #[test]

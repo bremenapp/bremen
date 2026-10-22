@@ -97,7 +97,8 @@ pub struct Workflow {
     #[serde(default)]
     pub calls: Vec<RoleCall>,
     #[serde(default)]
-    pub pull_request: Option<PullRequestObservation>,
+    /// One entry per PR URL in first-observed order; each holds its latest observation.
+    pub pull_requests: Vec<PullRequestObservation>,
 }
 fn question_choices_text(options: &[QuestionOption]) -> String {
     options
