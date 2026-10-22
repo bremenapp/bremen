@@ -36,7 +36,7 @@ struct OnboardingScreen: View {
                 .opacity(ready ? 1 : 0.35)
             }
             .buttonStyle(.tactile(.solid, radius: 8)).disabled(!ready)
-            .help(ready ? "" : "Connect a provider and choose the Lead's model to start")
+            .tip(ready ? "" : "Connect a provider and choose the Lead's model to start")
           }
         }
         .frame(maxWidth: 680, alignment: .leading)

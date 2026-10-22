@@ -55,36 +55,26 @@ struct Sidebar: View {
   }
   static let railWidth: CGFloat = 84
 
-  // Settings in the top row, beside the sidebar toggle. A storage problem marks it.
-  private var settingsButton: some View {
-    FootButton(
-      symbol: "gearshape", label: "Settings",
-      help: model.storage?.error == nil ? "Settings, ⌘," : "Settings, ⌘,\n" + model.storageHelp,
-      selected: settingsOpen, alert: model.storage?.error != nil
+  // Settings at the foot of the sidebar. A storage problem marks it.
+  private var settingsRow: some View {
+    NavRow(
+      symbol: "gearshape", title: "Settings", key: "⌘,", selected: settingsOpen,
+      alert: model.storage?.error != nil
     ) {
       if settingsOpen { closeSettings() } else { openSettings(.providers) }
     }
+    .tip(model.storage?.error == nil ? "" : model.storageHelp)
+    .accessibilityLabel(model.storage?.error == nil ? "Settings" : "Settings, storage check failed")
+    .padding(.horizontal, 8).padding(.vertical, 8)
+    .overlay(alignment: .top) { Rectangle().fill(Palette.rule).frame(height: 1).padding(.horizontal, 10) }
   }
 
-  // Search beside settings; the field opens under New task.
+  // Search in the top row; the field opens under New task.
   private var searchButton: some View {
     FootButton(symbol: "magnifyingglass", label: "Search", help: "Search, ⌘K", selected: searching) {
       if settingsOpen { closeSettings() }
       if searching { endSearch() } else { startSearch() }
     }
-  }
-
-  // The settings list that replaces the tasks while settings are open.
-  private var settingsNav: some View {
-    VStack(alignment: .leading, spacing: 1) {
-      NavRow(symbol: "chevron.left", title: "Back", action: closeSettings)
-      Rectangle().fill(Palette.rule).frame(height: 1).padding(.horizontal, 10).padding(.vertical, 6)
-      ForEach(SettingsPage.allCases, id: \.self) { page in
-        NavRow(symbol: page.symbol, title: page.title, selected: settingsPage == page) { openSettings(page) }
-      }
-      Spacer(minLength: 0)
-    }
-    .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 8)
   }
 
   private var full: some View {
@@ -93,101 +83,97 @@ struct Sidebar: View {
         if fullScreen {
           SidebarToggle(hidden: false, toggle: toggle)
           searchButton
-          settingsButton
           Spacer()
         } else {
           Spacer()  // traffic lights on the left
           searchButton
-          settingsButton
           SidebarToggle(hidden: false, toggle: toggle)
         }
       }
       .padding(.horizontal, 10).frame(height: Toolbar.height)
       .background(TitlebarBackground())
-      if settingsOpen {
-        settingsNav
-      } else {
-        VStack(alignment: .leading, spacing: 1) {
-          NavRow(symbol: "plus", title: "New task", key: "⌘N", action: newTask)
-            .disabled(!model.opened || model.closing)
-          if searching { searchField }
-        }
-        // Typing settles briefly before the store is searched.
-        .task(id: query) {
-          if !query.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
-          guard !Task.isCancelled else { return }
-          model.searchTasks(query)
-        }
-        .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 6)
-        if !model.activeUsage.isEmpty {
-          Button {
-            usageOpen.toggle()
-          } label: {
-            UsageMeters(model: model).contentShape(Rectangle())
-          }
-          .buttonStyle(.tactile(.row, radius: 10))
-          .hoverCard(isPresented: $usageOpen) {
-            UsagePopover(model: model) {
-              usageOpen = false
-              openSettings(.providers)
-            }
-          }
-          .padding(.horizontal, 8).padding(.top, 4)
-        }
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 1) {
-            ForEach(projects, id: \.self) { project in
-              let tasks = rows.filter { $0.project == project }
-              ProjectHeader(
-                path: project, name: model.projectName(project), count: tasks.count, folded: folded(project),
-                fold: { toggleFold(project) }, newTask: { newTaskIn(project) },
-                rename: { model.renameProject(project, to: $0) },
-                hide: { model.setProjectHidden(project, true) }
-              )
-              .disabled(model.closing || model.busy)
-              ForEach(folded(project) ? [] : tasks) { task in
-                TaskRowView(
-                  task: task, selected: model.selected == task.id, unread: unread(task),
-                  live: model.selected == task.id ? running : nil, pullRequests: model.pullRequests(task), selection: selection
-                ) {
-                  markSeen(task)
-                  opened()
-                  model.openTask(task.id, prepare: !task.prepared)
-                }
-                .disabled(model.busy || model.closing)
-              }
-            }
-            if !chats.isEmpty {
-              ProjectHeader(
-                path: nil, name: "Chats", count: chats.count, folded: folded(Self.chatsKey),
-                fold: { toggleFold(Self.chatsKey) }, newTask: newChat
-              )
-              .disabled(model.closing || model.busy)
-              ForEach(folded(Self.chatsKey) ? [] : chats) { task in
-                TaskRowView(
-                  task: task, selected: model.selected == task.id, unread: unread(task),
-                  live: model.selected == task.id ? running : nil, selection: selection
-                ) {
-                  markSeen(task)
-                  opened()
-                  model.openTask(task.id, prepare: !task.prepared)
-                }
-                .disabled(model.busy || model.closing)
-              }
-            }
-            hiddenRow
-            olderRow
-            if searching && model.search?.loading == false && rows.isEmpty {
-              Text("No tasks match ‘\(query)’")
-                .font(Typeface.text(12)).foregroundStyle(Palette.fog)
-                .padding(.horizontal, 18).padding(.top, 12)
-            }
-          }
-          // The selection slides to the row the user picked.
-          .animation(reduceMotion ? nil : Motion.spring, value: model.selected)
-          .padding(.bottom, 8)
-        }
+      VStack(alignment: .leading, spacing: 1) {
+        NavRow(symbol: "plus", title: "New task", key: "⌘N", action: newTask)
+          .disabled(!model.opened || model.closing)
+        if searching { searchField }
       }
+      // Typing settles briefly before the store is searched.
+      .task(id: query) {
+        if !query.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
+        guard !Task.isCancelled else { return }
+        model.searchTasks(query)
+      }
+      .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 6)
+      if !model.activeUsage.isEmpty {
+        Button {
+          usageOpen.toggle()
+        } label: {
+          UsageMeters(model: model).contentShape(Rectangle())
+        }
+        .buttonStyle(.tactile(.row, radius: 10))
+        .hoverCard(isPresented: $usageOpen) {
+          UsagePopover(model: model) {
+            usageOpen = false
+            openSettings(.providers)
+          }
+        }
+        .padding(.horizontal, 8).padding(.top, 4)
+      }
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 1) {
+          ForEach(projects, id: \.self) { project in
+            let tasks = rows.filter { $0.project == project }
+            ProjectHeader(
+              path: project, name: model.projectName(project), count: tasks.count, folded: folded(project),
+              fold: { toggleFold(project) }, newTask: { newTaskIn(project) },
+              rename: { model.renameProject(project, to: $0) },
+              hide: { model.setProjectHidden(project, true) }
+            )
+            .disabled(model.closing || model.busy)
+            ForEach(folded(project) ? [] : tasks) { task in
+              TaskRowView(
+                task: task, selected: model.selected == task.id, unread: unread(task),
+                live: model.selected == task.id ? running : nil, pullRequests: model.pullRequests(task), selection: selection
+              ) {
+                markSeen(task)
+                opened()
+                model.openTask(task.id, prepare: !task.prepared)
+              }
+              .disabled(model.busy || model.closing)
+            }
+          }
+          if !chats.isEmpty {
+            ProjectHeader(
+              path: nil, name: "Chats", count: chats.count, folded: folded(Self.chatsKey),
+              fold: { toggleFold(Self.chatsKey) }, newTask: newChat
+            )
+            .disabled(model.closing || model.busy)
+            ForEach(folded(Self.chatsKey) ? [] : chats) { task in
+              TaskRowView(
+                task: task, selected: model.selected == task.id, unread: unread(task),
+                live: model.selected == task.id ? running : nil, selection: selection
+              ) {
+                markSeen(task)
+                opened()
+                model.openTask(task.id, prepare: !task.prepared)
+              }
+              .disabled(model.busy || model.closing)
+            }
+          }
+          hiddenRow
+          olderRow
+          if searching && model.search?.loading == false && rows.isEmpty {
+            Text("No tasks match ‘\(query)’")
+              .font(Typeface.text(12)).foregroundStyle(Palette.fog)
+              .padding(.horizontal, 18).padding(.top, 12)
+          }
+        }
+        // The selection slides to the row the user picked.
+        .animation(reduceMotion ? nil : Motion.spring, value: model.selected)
+        .padding(.bottom, 8)
+      }
+      .frame(maxHeight: .infinity)
+      settingsRow
     }
   }
 
@@ -202,12 +188,13 @@ struct Sidebar: View {
       RailButton(symbol: "plus", label: "New task", key: "⌘N", action: newTask)
         .disabled(!model.opened || model.closing)
       RailButton(symbol: "magnifyingglass", label: "Search", key: "⌘K", action: search)
-      RailButton(symbol: "gearshape", label: "Settings", key: "⌘,", selected: settingsOpen) {
-        if settingsOpen { closeSettings() } else { openSettings(.providers) }
-      }
       if !model.activeUsage.isEmpty { railUsage.padding(.top, 8) }
       // Status marks alone can't tell tasks apart; the full sidebar and ⌘K do that.
       Spacer(minLength: 0)
+      RailButton(symbol: "gearshape", label: "Settings", key: "⌘,", selected: settingsOpen) {
+        if settingsOpen { closeSettings() } else { openSettings(.providers) }
+      }
+      .padding(.bottom, 10)
     }
     .frame(maxWidth: .infinity)
   }
@@ -264,7 +251,7 @@ struct Sidebar: View {
         Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 18, height: 18)
       }
       .buttonStyle(.tactile(.ghost)).foregroundStyle(Palette.fog)
-      .help("Close search").accessibilityLabel("Close search")
+      .tip("Close search").accessibilityLabel("Close search")
     }
     .padding(.horizontal, 10).frame(height: 30)
     .background(RoundedRectangle(cornerRadius: 7).fill(Palette.sheet))
@@ -329,14 +316,13 @@ struct Sidebar: View {
   // One quiet row brings a hidden project back.
   @ViewBuilder private var hiddenRow: some View {
     if !hiddenProjects.isEmpty && !searching {
-      Menu {
-        ForEach(hiddenProjects, id: \.self) { project in
-          Button("Show \(model.projectName(project))") { model.setProjectHidden(project, false) }
-        }
+      Chooser(width: 240) {
+        [ChoiceSection(title: "Show again", choices: hiddenProjects.map { project in
+          Choice(id: project, title: model.projectName(project)) { model.setProjectHidden(project, false) }
+        })]
       } label: {
         Text("\(hiddenProjects.count) hidden projects").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
       }
-      .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
       .padding(.horizontal, 18).padding(.top, 14)
       .disabled(model.busy || model.closing)
     }
@@ -383,11 +369,15 @@ private struct NavRow: View {
   let title: String
   var key: String? = nil
   var selected = false
+  var alert = false
   let action: () -> Void
   var body: some View {
     Button(action: action) {
       HStack(spacing: 10) {
         Image(systemName: symbol).font(.system(size: 13)).frame(width: 15)
+          .overlay(alignment: .topTrailing) {
+            if alert { Circle().fill(Palette.red).frame(width: 6, height: 6).offset(x: 3, y: -2) }
+          }
         Text(title).font(Typeface.text(13, selected ? .semibold : .regular))
         Spacer()
         if let key { Text(key).font(Typeface.text(11.5)).foregroundStyle(Palette.fog) }
@@ -406,7 +396,6 @@ private struct FootButton: View {
   let label: String
   let help: String
   var selected = false
-  var alert = false
   let action: () -> Void
   var body: some View {
     Button(action: action) {
@@ -414,14 +403,11 @@ private struct FootButton: View {
         .foregroundStyle(selected ? Palette.black : Palette.fog)
         .frame(width: 28, height: 28)
         .background { if selected { RoundedRectangle(cornerRadius: 7).fill(Palette.sheet).elevation(.card) } }
-        .overlay(alignment: .topTrailing) {
-          if alert { Circle().fill(Palette.red).frame(width: 6, height: 6).offset(x: -5, y: 5) }
-        }
         .contentShape(Rectangle())
     }
     .buttonStyle(.tactile(.ghost, radius: 7))
-    .help(help)
-    .accessibilityLabel(alert ? "\(label), storage check failed" : label)
+    .tip(help)
+    .accessibilityLabel(label)
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
 }
@@ -800,11 +786,39 @@ extension AppModel {
   }
 }
 
+struct AccountWindow {
+  let window: String
+  let label: String
+  let used: Double?
+  // The saved cap; a model's own window has none.
+  let cap: Double?
+}
+
 extension AppModel {
   // Windows every model shares, shortest first: 5h above 7d.
   func sharedWindows(_ usage: ProviderUsage) -> [ProviderUsage.Window] {
     usage.windows.filter { $0.scope == nil && ($0.duration_minutes ?? 0) > 0 }
       .sorted { ($0.duration_minutes ?? 0) < ($1.duration_minutes ?? 0) }
+  }
+  // Every window of one account, for every screen that lists them: the shared
+  // windows shortest first, then a model's own (Fable 7d), then any saved cap
+  // whose window has no reading yet.
+  func accountWindows(provider: String, account: String) -> [AccountWindow] {
+    let usage = activeUsage.first { $0.provider == provider && $0.account == account }
+    let caps = (home?.policy.windows ?? []).filter {
+      $0.provider == provider && ($0.account == nil || $0.account == account)
+    }
+    let read = usage.map { sharedWindows($0) + $0.windows.filter { $0.scope != nil && $0.used_percent != nil } } ?? []
+    return read.map { window in
+      AccountWindow(
+        window: window.window, label: UsageWindowLabel.text(window), used: window.used_percent,
+        cap: caps.first { $0.window == window.window }?.percent)
+    }
+      + caps.filter { cap in !read.contains { $0.window == cap.window } }.map { cap in
+        AccountWindow(
+          window: cap.window, label: UsageWindowLabel.text(minutes: cap.duration_minutes, fallback: cap.window),
+          used: nil, cap: cap.percent)
+      }
   }
   // At its saved cap, or used up.
   func over(_ usage: ProviderUsage, _ window: ProviderUsage.Window) -> Bool {
@@ -847,12 +861,12 @@ private struct UsageMeters: View {
     }
     .padding(.horizontal, 10).padding(.vertical, 8)
   }
-  // "5h 32": the window in fog, the percentage in ink, red over the cap.
+  // "5h 32%": the window in fog, the percentage in ink, red over the cap.
   private func figure(_ window: ProviderUsage.Window, over: Bool) -> some View {
     HStack(spacing: 3) {
       Text(UsageWindowLabel.text(minutes: window.duration_minutes, fallback: window.window))
         .foregroundStyle(Palette.fog)
-      Text(window.used_percent.map { "\(Int($0.rounded()))" } ?? "–").rolling(window.used_percent)
+      Text(window.used_percent.map { "\(Int($0.rounded()))%" } ?? "–").rolling(window.used_percent)
         .foregroundStyle(over ? Palette.red : Palette.ink)
     }
     .font(Typeface.text(11)).monospacedDigit()
@@ -997,7 +1011,7 @@ private struct UsagePopover: View {
           Text(window.resets_ms.map { "Resets in \(Countdown.text($0, now: now))" } ?? "")
             .font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.fog)
             .frame(width: 104, alignment: .trailing)
-            .help(window.resets_ms.map { "Resets \(Stamp.time($0))" } ?? "")
+            .tip(window.resets_ms.map { "Resets \(Stamp.time($0))" } ?? "")
         }
         .padding(.leading, 14)
         .opacity(UsageAge.stale(window.observed_ms) ? 0.45 : 1)
@@ -1111,20 +1125,8 @@ struct TaskHeader: View {
         Image(systemName: "ellipsis").font(.system(size: 13)).frame(width: 28, height: 28)
       }
       .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-      .foregroundStyle(Palette.fog).help("Task menu").accessibilityLabel("Task menu")
+      .foregroundStyle(Palette.fog).tip("Task menu").accessibilityLabel("Task menu")
       Spacer(minLength: 8)
-      if let pullRequest {
-        Link(destination: pullRequest) {
-          HStack(spacing: 5) {
-            Image(systemName: "arrow.triangle.pull").font(.system(size: 11))
-            Text(pullRequest.lastPathComponent.isEmpty ? "PR" : "#\(pullRequest.lastPathComponent)")
-              .font(Typeface.text(11.5)).monospacedDigit()
-          }
-          .foregroundStyle(Palette.black).padding(.horizontal, 9).frame(height: 28)
-          .background(RoundedRectangle(cornerRadius: 8).fill(Palette.soft))
-        }
-        .help("Open PR on GitHub")
-      }
       // Open, the panel's header holds the B in the same window corner.
       if !paneOpen {
         PaneDoor(open: false) {
@@ -1137,11 +1139,6 @@ struct TaskHeader: View {
   private var titleText: some View {
     Text(title).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black).lineLimit(1)
   }
-  // The pull request the sidebar row names.
-  private var pullRequest: URL? {
-    model.taskRows.first { $0.id == model.selected }.flatMap(model.pullRequests)?.lead.flatMap { URL(string: $0.url) }
-  }
-
 }
 
 // MARK: Composer and cards
@@ -1199,15 +1196,15 @@ struct Composer: View {
       if runnable && !sendable {
         Button { model.action(.run) } label: { round("play.fill", size: 11, on: model.canAct) }
           .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(.return, modifiers: .command)
-          .disabled(!model.canAct).help("Run the saved task, ⌘↩").accessibilityLabel("Run")
+          .disabled(!model.canAct).tip("Run the saved task, ⌘↩").accessibilityLabel("Run")
       } else if stoppable && !sendable {
         Button { model.action(.cancel) } label: { round("stop.fill", size: 10, on: true) }
           .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(".", modifiers: .command)
-          .disabled(!model.canAct).help("Stop, ⌘.").accessibilityLabel("Stop")
+          .disabled(!model.canAct).tip("Stop, ⌘.").accessibilityLabel("Stop")
       } else {
         Button(action: model.sendMessage) { round("arrow.up", size: 13, on: sendable) }
           .buttonStyle(.tactile(.solid, radius: 15)).keyboardShortcut(.return, modifiers: .command)
-          .disabled(!sendable).help("↩ to send, ⇧↩ for a new line").accessibilityLabel("Send")
+          .disabled(!sendable).tip("↩ to send, ⇧↩ for a new line").accessibilityLabel("Send")
       }
     }
     .padding(.leading, 12).padding(.trailing, 9).padding(.vertical, 9)
@@ -1317,7 +1314,7 @@ private struct OptionRow: View {
     .buttonStyle(.plain)
     .onHover { hover = $0 }
     .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
-    .help("Answer \"\(option.label)\", ⌘\(index)")
+    .tip("Answer \"\(option.label)\", ⌘\(index)")
     .accessibilityLabel(option.label + (option.recommended ? ", recommended" : ""))
     .accessibilityHint(option.description)
   }
@@ -1383,11 +1380,11 @@ private struct QueueTray: View {
           } label: {
             Image(systemName: "pencil").font(.system(size: 11)).frame(width: 22, height: 18)
           }
-          .help("Edit").accessibilityLabel("Edit queued message")
+          .tip("Edit").accessibilityLabel("Edit queued message")
           Button { model.deleteQueued(item) } label: {
             Image(systemName: "xmark").font(.system(size: 10, weight: .medium)).frame(width: 22, height: 18)
           }
-          .help("Remove from queue").accessibilityLabel("Remove queued message")
+          .tip("Remove from queue").accessibilityLabel("Remove queued message")
         }
         .buttonStyle(.tactile(.ghost, radius: 6)).foregroundStyle(Palette.fog)
         .opacity(hovered == item.id ? 1 : 0)
@@ -1485,7 +1482,7 @@ private struct StopCard: View {
       HStack(alignment: .firstTextBaseline, spacing: 8) {
         Text("Stop check").font(Typeface.text(11.5, .medium)).foregroundStyle(Palette.fog)
         Text("Check that the previous run stopped").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
-          .help("Files a run still writes could mix with the next one.")
+          .tip("Files a run still writes could mix with the next one.")
       }
       if showDetail, let detail {
         // Short details take their own height; long ones scroll.

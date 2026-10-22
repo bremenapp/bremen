@@ -1,6 +1,6 @@
 import SwiftUI
 
-// The trash, the last entry of the settings list. Rows carry only what the host reports: the request, when it was
+// The trash, the last section of the settings page. Rows carry only what the host reports: the request, when it was
 // deleted, when it expires and whether cleanup is running.
 struct TrashScreen: View {
   @ObservedObject var model: AppModel
@@ -10,33 +10,13 @@ struct TrashScreen: View {
   static let policy =
     "After 30 days, Bremen removes the history and the worktrees it created. Your project folders and pushed branches stay. Restoring doesn't rerun a task."
 
+  // A section of the settings page; the page scrolls, so this does not.
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      ScreenBar {
-        Text("Trash").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
-        if !rows.isEmpty {
-          Text("\(rows.count)\(model.trash?.tasks.count == 50 ? "+" : "")").font(Typeface.text(12.5))
-            .monospacedDigit().foregroundStyle(Palette.fog)
-        }
-        Image(systemName: "info.circle").font(.system(size: 11)).foregroundStyle(Palette.fog)
-          .tip(Self.policy).accessibilityLabel(Self.policy)
-      }
-      content
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    .background(Palette.sheet)
-    .onAppear {
-      now = Date()
-      model.refreshTrash()
-    }
-  }
-
-  private var content: some View {
-    VStack(alignment: .leading, spacing: 0) {
       if model.trash == nil {
-        Spinner(size: 12).frame(maxWidth: .infinity, maxHeight: .infinity)
+        Spinner(size: 12).frame(maxWidth: .infinity).padding(.vertical, 16)
       } else if rows.isEmpty {
-        empty
+        Text("Trash is empty").font(Typeface.text(12.5)).foregroundStyle(Palette.fog).frame(height: 44)
       } else {
         table
       }
@@ -45,38 +25,34 @@ struct TrashScreen: View {
           .padding(.top, 8)
       }
     }
-    .frame(maxWidth: 760, alignment: .leading)
-    .padding(.horizontal, 32).padding(.top, 6).padding(.bottom, 20)
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .onAppear {
+      now = Date()
+      model.refreshTrash()
+    }
   }
 
-  private var empty: some View {
-    VStack(spacing: 10) {
-      Image(systemName: "trash").font(.system(size: 28, weight: .light)).foregroundStyle(Palette.fog)
-        .accessibilityHidden(true)
-      Text("Trash is empty").font(Typeface.text(13)).foregroundStyle(Palette.fog)
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  // "12", or "50+" when only the newest page is loaded.
+  static func count(_ trash: TrashReply?) -> String? {
+    guard let tasks = trash?.tasks, !tasks.isEmpty else { return nil }
+    return "\(tasks.count)\(tasks.count == 50 ? "+" : "")"
   }
 
   private var table: some View {
-    ScrollView {
-      VStack(spacing: 0) {
-        HStack(spacing: 12) {
-          Text("Task").frame(maxWidth: .infinity, alignment: .leading)
-          Text("Deleted").frame(width: 96, alignment: .leading)
-          Text("Remaining").frame(width: 72, alignment: .trailing)
-          Color.clear.frame(width: 80)
-        }
-        .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-        .padding(.horizontal, 8).frame(height: 30)
-        .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
-        .padding(.bottom, 4)
-        ForEach(rows) { row in TrashRow(model: model, row: row, now: now) }
-        if model.trash?.tasks.count == 50, let last = rows.last {
-          SoftButton(title: "Show older tasks") { model.refreshTrash(before: last.task.id) }
-            .padding(.top, 12)
-        }
+    VStack(spacing: 0) {
+      HStack(spacing: 12) {
+        Text("Task").frame(maxWidth: .infinity, alignment: .leading)
+        Text("Deleted").frame(width: 96, alignment: .leading)
+        Text("Remaining").frame(width: 72, alignment: .trailing)
+        Color.clear.frame(width: 80)
+      }
+      .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+      .padding(.horizontal, 8).frame(height: 30)
+      .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
+      .padding(.bottom, 4)
+      ForEach(rows) { row in TrashRow(model: model, row: row, now: now) }
+      if model.trash?.tasks.count == 50, let last = rows.last {
+        SoftButton(title: "Show older tasks") { model.refreshTrash(before: last.task.id) }
+          .padding(.top, 12)
       }
     }
   }
@@ -100,7 +76,7 @@ private struct TrashRow: View {
       Text(row.task.request.taskTitle)
         .font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black).lineLimit(1)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .help(row.task.request)
+        .tip(row.task.request)
       Text(Stamp.day.string(from: Date(timeIntervalSince1970: Double(row.deleted_ms) / 1000)))
         .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
         .frame(width: 96, alignment: .leading)
