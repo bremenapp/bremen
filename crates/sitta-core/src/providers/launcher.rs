@@ -50,9 +50,15 @@ fn login_shell() -> PathBuf {
 }
 
 fn shell_path(shell: &Path, limit: Duration) -> Option<OsString> {
-    let mut child = Command::new(shell)
+    let mut command = Command::new(shell);
+    command
         .args(["-i", "-l", "-c"])
-        .arg(format!("echo {MARKER}; /usr/bin/printenv PATH"))
+        .arg(format!("echo {MARKER}; /usr/bin/printenv PATH"));
+    probe_path(&mut command, limit)
+}
+
+fn probe_path(command: &mut Command, limit: Duration) -> Option<OsString> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -177,7 +183,8 @@ mod path_tests {
             "shell",
             "echo welcome; echo __BREMEN_PATH__; echo /opt/tools/bin:/usr/bin",
         );
-        let resolved = shell_path(&shell, Duration::from_secs(5)).unwrap();
+        let resolved =
+            probe_path(Command::new("/bin/sh").arg(&shell), Duration::from_secs(5)).unwrap();
         assert_eq!(resolved, "/opt/tools/bin:/usr/bin");
         assert_eq!(
             merged(&resolved, OsStr::new("/usr/bin:/bin")),
@@ -193,14 +200,34 @@ mod path_tests {
         let shell = script(
             dir.path(),
             "shell",
-            "sleep 30 & echo __BREMEN_PATH__; echo /opt/tools/bin",
+            r#"(
+                : > "$0.ready"
+                while [ ! -f "$0.release" ]; do /bin/sleep 0.01; done
+                : > "$0.ended"
+            ) &
+            while [ ! -f "$0.ready" ]; do /bin/sleep 0.01; done
+            echo __BREMEN_PATH__; echo /opt/tools/bin"#,
         );
-        let started = Instant::now();
-        assert_eq!(
-            shell_path(&shell, Duration::from_secs(5)).unwrap(),
-            "/opt/tools/bin"
+        let resolved = probe_path(Command::new("/bin/sh").arg(&shell), Duration::from_secs(5));
+        // The helper still holds stdout open. Waiting for EOF would return no
+        // path at the deadline, irrespective of how busy the machine is.
+        let held_open =
+            shell.with_extension("ready").exists() && !shell.with_extension("ended").exists();
+        // Release the fixture before asserting, including a failed observation.
+        fs::write(shell.with_extension("release"), "").unwrap();
+        let cleanup = Instant::now() + Duration::from_secs(60);
+        while !shell.with_extension("ended").exists() && Instant::now() < cleanup {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            shell.with_extension("ended").exists(),
+            "helper did not exit"
         );
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(
+            held_open,
+            "helper must hold the pipe until after the answer"
+        );
+        assert_eq!(resolved.as_deref(), Some(OsStr::new("/opt/tools/bin")));
     }
 
     #[test]
@@ -208,9 +235,18 @@ mod path_tests {
         let dir = tempfile::tempdir().unwrap();
         let hang = script(dir.path(), "hang", "sleep 30");
         let started = Instant::now();
-        assert_eq!(shell_path(&hang, Duration::from_millis(300)), None);
+        assert_eq!(
+            probe_path(
+                Command::new("/bin/sh").arg(&hang),
+                Duration::from_millis(300)
+            ),
+            None
+        );
         assert!(started.elapsed() < Duration::from_secs(5));
         let fail = script(dir.path(), "fail", "echo nothing; exit 1");
-        assert_eq!(shell_path(&fail, Duration::from_secs(5)), None);
+        assert_eq!(
+            probe_path(Command::new("/bin/sh").arg(&fail), Duration::from_secs(5)),
+            None
+        );
     }
 }
