@@ -423,6 +423,14 @@ private struct UsageStrip: View {
               if entry.tokens.incomplete { Text("· partly unreported") }
             }
           }
+          if let calls = report.calls, calls.total > 0 {
+            HStack(spacing: 5) {
+              Text(Self.plural(calls.total, "call") + (calls.incomplete ? "+" : ""))
+                .rolling(Double(calls.total))
+              if calls.repairs > 0 { Text("· " + Self.plural(calls.repairs, "repair")) }
+            }
+            .fixedSize().layoutPriority(1)
+          }
         }
         .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
         .padding(.horizontal, 6).frame(height: 22).contentShape(Rectangle())
@@ -432,6 +440,15 @@ private struct UsageStrip: View {
       .popover(isPresented: $open, arrowEdge: .top) {
         VStack(alignment: .leading, spacing: 12) {
           Text("External service charges are not included.").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+          if let calls = report.calls, calls.total > 0 {
+            HStack(spacing: 14) {
+              UsageRow.pair("Calls", "\(calls.total)\(calls.incomplete ? " + unreported" : "")")
+              UsageRow.pair("Lead", "\(calls.lead)")
+              UsageRow.pair("Workers", "\(calls.worker)")
+              UsageRow.pair("Repairs", "\(calls.repairs)")
+              UsageRow.pair("Resumed", "\(Int((Double(calls.resumed) / Double(calls.total) * 100).rounded()))%")
+            }
+          }
           ForEach(report.rows) { row in
             UsageRow(row: row, account: model.taskAccountLabel(row.id.assigned), roleName: { model.roleLabel($0).name })
           }
@@ -443,6 +460,7 @@ private struct UsageStrip: View {
       .accessibilityLabel("Task usage")
     }
   }
+  static func plural(_ count: UInt64, _ noun: String) -> String { "\(count) \(noun)\(count == 1 ? "" : "s")" }
   // 418K, 1.2M: the strip only needs the size; the detail has exact counts.
   static func short(_ value: Int64?) -> String {
     value.map { $0.formatted(.number.notation(.compactName).precision(.significantDigits(1...3))) } ?? "–"
@@ -463,14 +481,15 @@ private struct UsageRow: View {
         if let account { Text("· \(account)").font(Typeface.text(11.5)).foregroundStyle(Palette.fog) }
         if row.incomplete { CutTag(text: "Incomplete") }
         Spacer(minLength: 8)
-        pair("Calls", row.callsLabel)
-        pair("Input", TaskUsageReport.count(row.input))
-        pair("Output", TaskUsageReport.count(row.output))
+        Self.pair("Calls", row.callsLabel)
+        Self.pair("Input", TaskUsageReport.count(row.input))
+        Self.pair("Output", TaskUsageReport.count(row.output))
       }
       // Cache, cost and context at a glance; the lines below keep the detail.
       HStack(spacing: 14) {
-        if let rate = row.cacheRate { pair("Cached", "\(Int((rate * 100).rounded()))%") }
-        if let cost = row.cost { pair("Cost", cost.short) }
+        if let rate = row.cacheRate { Self.pair("Cached", "\(Int((rate * 100).rounded()))%") }
+        if let cost = row.cost { Self.pair("Cost", cost.short) }
+        if row.repairs > 0 { Self.pair("Repairs", "\(row.repairs)") }
         if let context = row.context {
           HStack(spacing: 6) {
             Text("Context").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
@@ -512,7 +531,7 @@ private struct UsageRow: View {
       .font(Typeface.text(11.5)).foregroundStyle(Palette.fog).padding(.leading, 14)
     }
   }
-  private func pair(_ label: String, _ value: String) -> some View {
+  static func pair(_ label: String, _ value: String) -> some View {
     HStack(spacing: 4) {
       Text(label).font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
       Text(value).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.black)
