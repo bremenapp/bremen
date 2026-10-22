@@ -77,19 +77,11 @@ fn shell_path(shell: &Path, limit: Duration) -> Option<OsString> {
             break Some(path);
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        match received.recv_timeout(left.min(Duration::from_millis(50))) {
+        // EOF closes the channel after queued bytes have been read. Checking
+        // child exit with try_recv here could consume and discard the answer.
+        match received.recv_timeout(left) {
             Ok(chunk) => out.extend(chunk),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => {
-                if matches!(child.try_wait(), Ok(Some(_))) && received.try_recv().is_err() {
-                    // Exited without the line, and nothing more is coming soon.
-                    std::thread::sleep(Duration::from_millis(50));
-                    match received.try_recv() {
-                        Ok(chunk) => out.extend(chunk),
-                        Err(_) => break parsed(&out),
-                    }
-                }
-            }
-            _ => break None,
+            Err(_) => break None,
         }
     };
     // Only the shell: a new process group would escape the supervision of a
@@ -176,7 +168,8 @@ mod path_tests {
             "shell",
             "echo welcome; echo __BREMEN_PATH__; echo /opt/tools/bin:/usr/bin",
         );
-        let resolved = shell_path(&shell, Duration::from_secs(5)).unwrap();
+        // This checks the reply, not process scheduling latency under a loaded suite.
+        let resolved = shell_path(&shell, Duration::from_secs(30)).unwrap();
         assert_eq!(resolved, "/opt/tools/bin:/usr/bin");
         assert_eq!(
             merged(&resolved, OsStr::new("/usr/bin:/bin")),
@@ -192,14 +185,15 @@ mod path_tests {
         let shell = script(
             dir.path(),
             "shell",
-            "sleep 30 & echo __BREMEN_PATH__; echo /opt/tools/bin",
+            r#"(sleep 60; : > "${0%/*}/helper-finished") & echo __BREMEN_PATH__; echo /opt/tools/bin"#,
         );
-        let started = Instant::now();
         assert_eq!(
-            shell_path(&shell, Duration::from_secs(5)).unwrap(),
+            shell_path(&shell, Duration::from_secs(30)).unwrap(),
             "/opt/tools/bin"
         );
-        assert!(started.elapsed() < Duration::from_secs(2));
+        // The answer must arrive before the pipe-holding helper finishes;
+        // process startup latency is not part of this contract.
+        assert!(!dir.path().join("helper-finished").exists());
     }
 
     #[test]
