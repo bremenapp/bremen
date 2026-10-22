@@ -136,7 +136,7 @@ struct TaskPane: View {
           .frame(width: 26, height: 26).contentShape(Rectangle())
       }
       .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
-      .help("Full diff").accessibilityLabel("Full diff")
+      .tip("Full diff").accessibilityLabel("Full diff")
     }
   }
 
@@ -274,17 +274,6 @@ struct ChangesPane: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 2) {
         if let changes {
-          if let branch = changes.location.branch {
-            HStack(spacing: 6) {
-              Image(systemName: "arrow.triangle.branch").font(.system(size: 10))
-              Text(branch + (changes.location.base_branch.map { " → \($0)" } ?? ""))
-                .lineLimit(1).truncationMode(.middle)
-            }
-            .font(Typeface.mono(11)).foregroundStyle(Palette.fog)
-            .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Palette.paper))
-            .padding(.bottom, 6)
-          }
           if !changes.baseline_available {
             Text("No saved starting point to compare against.")
               .font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.bottom, 6)
@@ -355,7 +344,7 @@ private struct FileRow: View {
         .background(RoundedRectangle(cornerRadius: 8).fill(open ? Palette.selection : .clear))
         .contentShape(Rectangle())
       }
-      .buttonStyle(.tactile(.row, radius: 8)).help(file.display_path)
+      .buttonStyle(.tactile(.row, radius: 8)).tip(file.display_path)
       if open {
         Group {
           if let patch = file.patch, !file.patch_omitted {

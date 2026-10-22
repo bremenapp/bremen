@@ -35,6 +35,8 @@ Run on macOS. The script checks Rust formatting, Clippy, Rust tests, and the nat
 
 The adapters validate CLI versions at connection and execution time. Before supporting another version, verify authentication, model metadata, tool permissions, billing limits, cancellation, shutdown and session resume, then update the adapter and run the full checks.
 
+Each linked worktree keeps its own `target/` and `.build/`, about 1.3–5 GB. `./scripts/clean-worktrees.sh` removes them from worktrees whose work reached `main` (HEAD in `origin/main` or a merged PR) and keeps the source and uncommitted changes; `--dry-run` only lists them.
+
 ## Code and documents
 
 - [`crates/sitta-core/src`](crates/sitta-core/src): task storage, roles (`roles.rs`) and crews (`crews.rs`: saved crews, ad-hoc compositions and the pinned crew revision a task runs with), orchestration, verification, process ownership, and the provider adapters `codex`, `claude` and `antigravity` (the Antigravity CLI; its stored provider key stays `gemini`).

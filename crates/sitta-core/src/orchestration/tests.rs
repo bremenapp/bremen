@@ -376,7 +376,7 @@ impl CompletedCheck {
         let attempt_id = finish_fixture_model(&mut store, &mut flow, &request)?;
         let plan = TaskPlan {
             responsibilities: vec![RoleResponsibility {
-                requires_review: true,
+                requires_review: false,
                 role: "orchestrator".into(),
                 scope: "inspect fixture".into(),
                 acceptance: "unchanged files".into(),
@@ -1388,6 +1388,24 @@ fn completed_followup_cannot_bypass_review_after_a_failed_native_tool() -> Resul
     let id = f.flow.task_id;
     f.store
         .complete_workflow(&mut f.flow, storage::Evidence::Commands(&[f.command]))?;
+    // Lead's work requires review, and the verification role reviewed it.
+    let lead = f.store.report(id)?.attempts[0].attempt.id;
+    f.store.db.execute(
+        "INSERT INTO attempts(task_id,data) SELECT task_id,json_set(data,'$.assignment.role','verification') FROM attempts WHERE id=?1",
+        [lead],
+    )?;
+    let reviewer = f.store.db.last_insert_rowid();
+    f.store.db.execute(
+        "UPDATE attempts SET data=json_set(data,'$.id',?1) WHERE id=?1",
+        [reviewer],
+    )?;
+    f.store.db.execute(
+        "UPDATE task_plans SET data=json_set(data,
+            '$.plan.responsibilities[0].requires_review',json('true'),
+            '$.evidence[#]',json_set(json_extract(data,'$.evidence[0]'),'$.role','verification','$.attempt_id',?2))
+         WHERE task_id=?1",
+        [id, reviewer],
+    )?;
     f.store
         .send_message(id, "check", "Check the completed result")?;
     f.store.apply_pending_messages(&mut f.flow)?;

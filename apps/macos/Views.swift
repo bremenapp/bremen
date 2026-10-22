@@ -186,7 +186,7 @@ struct WorkspaceView: View {
     newTask = true
     settingsOpen = false
   }
-  // Settings take over the sidebar with their own list; Back returns to the tasks.
+  // Settings open as one page beside the tasks; a link names the section to show.
   private func openSettings(_ page: SettingsPage) {
     settingsPage = page
     settingsOpen = true
@@ -213,11 +213,7 @@ struct WorkspaceView: View {
 
   @ViewBuilder private var screen: some View {
     if settingsOpen && !newTask {
-      switch settingsPage {
-      case .providers, .notifications: SettingsScreen(model: model, page: settingsPage).onPaper()
-      case .roles: RolesCrewsScreen(model: model).onPaper()
-      case .trash: TrashScreen(model: model).onPaper()
-      }
+      SettingsScreen(model: model, page: settingsPage).onPaper()
     } else if newTask || model.selected == nil {
       NewTaskScreen(model: model, connect: { openSettings(.providers) }, editCrews: { openSettings(.roles) }) {
         newTask = false
@@ -241,6 +237,7 @@ struct WorkspaceView: View {
             items: model.trunk, inspect: model.inspect,
             account: { attempt in model.taskAccountLabel(attempt: attempt) },
             effort: { role, name in model.taskEffort(role: role, model: name) }, column: column(id),
+            margin: margin(id),
             earlier: model.historyHasPrevious && model.firstSequence > 1
               ? { model.history(before: model.firstSequence) } : nil,
             earliest: model.firstSequence)
@@ -273,7 +270,8 @@ struct WorkspaceView: View {
             UsageStrip(model: model)
           }
           .frame(maxWidth: column(id))
-          .padding(EdgeInsets(top: 8, leading: 24, bottom: 14, trailing: 24))
+          .padding(EdgeInsets(top: 8, leading: margin(id), bottom: 14, trailing: margin(id)))
+          .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minWidth: Self.column, maxWidth: .infinity)
         .onPaper(clip: false)
@@ -287,13 +285,15 @@ struct WorkspaceView: View {
     }
   }
 
-  // The centre's width decides the column: the window less the sidebar, pane and margins.
-  private func column(_ id: Int64) -> CGFloat {
+  // The centre's width decides the column and its margins: the window less the sidebar and pane.
+  private func center(_ id: Int64) -> CGFloat {
     let side = sidebarShown ? 256 : Sidebar.railWidth
     let pane: CGFloat =
       paneBinding(id).wrappedValue ? ReviewPane.shown(paneWidth, reading: reading(id)) + Elevation.margin : 0
-    return TrunkView.column(for: width - side - pane - Elevation.margin - 48)
+    return width - side - pane - Elevation.margin
   }
+  private func column(_ id: Int64) -> CGFloat { TrunkView.column(for: center(id)) }
+  private func margin(_ id: Int64) -> CGFloat { TrunkView.margin(for: center(id)) }
   // An open file widens the pane only while the conversation keeps its minimum column.
   private func reading(_ id: Int64) -> Bool {
     guard pane.tiles.contains(where: { $0.tab == .files && model.previews[$0.id] != nil }) else { return false }
@@ -393,7 +393,7 @@ private struct ErrorLine: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       if opensSettings { FolderAccessButton() }
       Button(action: close) { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
-        .buttonStyle(.tactile(.ghost)).help("Close")
+        .buttonStyle(.tactile(.ghost)).tip("Close")
     }
     .foregroundStyle(tone)
   }
@@ -428,7 +428,7 @@ private struct UsageStrip: View {
         .padding(.horizontal, 6).frame(height: 22).contentShape(Rectangle())
       }
       .buttonStyle(.tactile(.ghost, radius: 6))
-      .help("Tokens this task used. Click for each role")
+      .tip("Tokens this task used. Click for each role")
       .popover(isPresented: $open, arrowEdge: .top) {
         VStack(alignment: .leading, spacing: 12) {
           Text("External service charges are not included.").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)

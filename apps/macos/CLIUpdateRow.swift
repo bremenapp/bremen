@@ -49,7 +49,7 @@ struct CLIUpdateRow: View {
             }
           }
           .disabled(model.busy || blocked != nil)
-          .help(blocked ?? "Review the update command.")
+          .tip(blocked ?? "Review the update command.")
         }
       }
       if let error = health?.required_error {

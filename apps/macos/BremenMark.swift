@@ -72,12 +72,16 @@ struct BremenBadge: View {
 
 // The new task screen's mark (the canvas's assemble and scatter motion boards).
 // Its parts come together, 80ms apart, when the screen appears. A click throws
-// them apart by different amounts and they regroup in four beats. Nothing else
-// moves it, and Reduce Motion keeps it still.
+// them apart by different amounts and they regroup in four beats. While the
+// screen sits idle it stirs on its own about every 8 seconds, more gently; any
+// change to `activity` (typing) or the window going to the back restarts the
+// wait. Reduce Motion keeps it still.
 struct AssemblingMark: View {
   // Sending carries the mark to the corner of the conversation being made.
   static let flight = "new-task-mark"
+  static let idle: Duration = .seconds(8)
   var size: CGFloat = 52
+  var activity = ""
 
   private struct Place: Equatable {
     var x: CGFloat = 0
@@ -91,6 +95,7 @@ struct AssemblingMark: View {
     Place(x: -12, y: 13, angle: 9, shown: false), Place(x: 17, y: 12, angle: -10, shown: false),
   ]
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.controlActiveState) private var active
 
   var body: some View {
     let scale = size / 64
@@ -106,18 +111,27 @@ struct AssemblingMark: View {
     }
     .frame(width: size, height: size)
     .contentShape(Rectangle())
-    .onTapGesture(perform: scatter)
+    .onTapGesture { scatter() }
     .onAppear { regroup(step: 0.08) }
+    .task(id: [activity.hashValue, active == .key ? 1 : 0, reduceMotion ? 1 : 0]) {
+      guard active == .key, !reduceMotion else { return }
+      while !Task.isCancelled {
+        try? await Task.sleep(for: Self.idle)
+        if !Task.isCancelled { scatter(gentle: true) }
+      }
+    }
     .accessibilityHidden(true)
   }
 
-  private func scatter() {
+  private func scatter(gentle: Bool = false) {
     guard !reduceMotion else { return }
+    let reach: CGFloat = gentle ? 0.45 : 1
     withAnimation(.easeOut(duration: Motion.quick)) {
       places = (0..<4).map { _ in
         Place(
-          x: .random(in: 9...22) * (Bool.random() ? 1 : -1), y: .random(in: 7...18) * (Bool.random() ? 1 : -1),
-          angle: .random(in: 12...32) * (Bool.random() ? 1 : -1))
+          x: .random(in: 9...22) * reach * (Bool.random() ? 1 : -1),
+          y: .random(in: 7...18) * reach * (Bool.random() ? 1 : -1),
+          angle: .random(in: 12...32) * reach * (Bool.random() ? 1 : -1))
       }
     }
     // The scattered places must draw before the parts head back.

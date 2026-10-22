@@ -416,28 +416,31 @@ pub(crate) fn ensure_complete(db: &Connection, task: &Task, revision: &str) -> R
         );
     }
     for duty in &current.plan.responsibilities {
-        let result = current
-            .evidence
-            .iter()
-            .find(|r| r.role == duty.role)
-            .ok_or_else(|| {
-                Rejected::new(
-                    Issue::UnfinishedRole,
-                    format!("responsibility is unfinished: {}", duty.role),
-                )
-            })?;
+        if !current.evidence.iter().any(|r| r.role == duty.role) {
+            return Err(Rejected::new(
+                Issue::UnfinishedRole,
+                format!("responsibility is unfinished: {}", duty.role),
+            )
+            .into());
+        }
         if duty.requires_review {
-            let source = attempt(db, result.attempt_id)?;
-            if result.purpose != Some(Purpose::Review) {
+            // Another role reviews the responsibility's final result; a role
+            // never reviews its own work.
+            let Some(result) = current
+                .evidence
+                .iter()
+                .find(|r| r.role != duty.role && r.purpose == Some(Purpose::Review))
+            else {
                 return Err(Rejected::new(
                     Issue::UnfinishedRole,
                     format!(
-                        "responsibility requires review-purpose evidence: {}",
+                        "responsibility requires an independent review by another role: {}",
                         duty.role
                     ),
                 )
                 .into());
-            }
+            };
+            let source = attempt(db, result.attempt_id)?;
             ensure!(source.assignment.purpose == Some(Purpose::Review)
                 && !source.assignment.writes_workspace
                 && source.outcome == Some(Outcome::Succeeded)

@@ -4,7 +4,7 @@ use std::{
     ffi::{CStr, OsStr, OsString},
     fs,
     io::Read,
-    os::unix::{ffi::OsStrExt, fs::PermissionsExt, process::CommandExt},
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::OnceLock,
@@ -56,7 +56,6 @@ fn shell_path(shell: &Path, limit: Duration) -> Option<OsString> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .process_group(0)
         .spawn()
         .ok()?;
     let mut stdout = child.stdout.take()?;
@@ -93,8 +92,9 @@ fn shell_path(shell: &Path, limit: Duration) -> Option<OsString> {
             _ => break None,
         }
     };
-    // The shell's group, so its helpers do not linger.
-    unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+    // Only the shell: a new process group would escape the supervision of a
+    // check that runs this code, and helpers can't hold the answer back.
+    let _ = child.kill();
     let _ = child.wait();
     found
 }

@@ -192,7 +192,7 @@ struct LimitCard: View {
             ProviderMark(provider: capability.model.provider, size: 7)
             Text(capability.model.model).font(Typeface.text(12)).monospacedDigit()
               .foregroundStyle(pick == .other(capability.model) ? Palette.black : Palette.ink)
-            if let account = ModelMenuItems.accountLabel(capability.model, in: question.models) {
+            if let account = ModelChoices.accountLabel(capability.model, in: question.models) {
               Text("· \(account)").font(Typeface.text(12)).foregroundStyle(Palette.fog)
             }
             Spacer()
@@ -212,8 +212,10 @@ struct LimitCard: View {
       if let chosen = chosenOther, case .levels(let values) = chosen.effort {
         HStack(spacing: 8) {
           Text("effort").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.black)
-          Menu {
-            ForEach(values, id: \.self) { value in Button(value) { effort = .level(value) } }
+          Chooser(width: 180) {
+            [ChoiceSection(choices: values.map { value in
+              Choice(id: value, title: value, selected: effort == .level(value)) { effort = .level(value) }
+            })]
           } label: {
             HStack(spacing: 6) {
               Text(EffortText.text(effort) ?? "Choose").font(Typeface.text(12)).monospacedDigit()
@@ -225,7 +227,7 @@ struct LimitCard: View {
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
             .contentShape(Rectangle())
           }
-          .menuStyle(.button).buttonStyle(.tactile).menuIndicator(.hidden).fixedSize()
+          .fixedSize()
           if effort == nil {
             Text("Choose an effort this model supports").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
           }

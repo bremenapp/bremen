@@ -182,14 +182,17 @@ struct SlidingSegments<Value: Hashable>: View {
   }
 }
 
-// A usage cap as a booster gauge (the Cap slider board): the filled part runs
-// with brand chevrons and the value sits in the knob. At 100% the cap is gone
-// and the knob burns. Drags stretch the knob; reaching the end ignites it once.
+// A usage cap as a booster gauge (the Cap slider board) over the window's
+// usage: the track is the sidebar's usage cells in the provider's color, red
+// past the cap, and the cap sits in the knob. At 100% the cap is gone: the
+// knob burns and brass chevrons run through the unused rest of the track.
+// Drags stretch the knob; reaching the end ignites it once.
 struct CapSlider: View {
   @Binding var value: Double
   var range: ClosedRange<Double> = 1...100
-  // The window's current usage, marked under the track.
+  // The window's current usage, filled along the track.
   var now: Double? = nil
+  var tint: Color = Palette.ink
   let label: String
   let commit: () -> Void
   @State private var dragging = false
@@ -209,13 +212,13 @@ struct CapSlider: View {
       let x = width * fraction(of: value)
       let knob: CGFloat = free ? 92 : 54
       ZStack(alignment: .leading) {
-        Capsule().fill(Palette.rule).frame(height: 4)
-        Chevrons(phase: free ? 0 : CGFloat(value * 2), free: free, flowing: free && !reduceMotion)
-          .frame(width: max(0, x), height: free ? 8 : 6)
-        if let now {
-          Image(systemName: "triangle.fill").font(.system(size: 6)).foregroundStyle(Palette.fog)
-            .offset(x: width * fraction(of: min(max(now, range.lowerBound), range.upperBound)) - 3, y: 13)
-            .help("Now \(Int(now.rounded()))%")
+        UsageGauge(
+          strands: [UsageGauge.Strand(value: now, cap: free ? nil : value, over: (now ?? 0) >= value)],
+          tint: tint, cells: 40, height: 6)
+        if free {
+          let used = width * CGFloat(min(max((now ?? 0) / 100, 0), 1))
+          Chevrons(phase: 0, free: true, flowing: !reduceMotion)
+            .frame(width: max(0, width - used), height: 8).offset(x: used)
         }
         Knob(text: free ? "No cap" : "\(Int(value))%", free: free, focused: focused)
           .frame(width: knob, height: 24)
@@ -260,7 +263,8 @@ struct CapSlider: View {
     }
     .accessibilityElement()
     .accessibilityLabel(label)
-    .accessibilityValue(free ? "No cap" : "\(Int(value))%")
+    .accessibilityValue(
+      (free ? "No cap" : "Cap \(Int(value))%") + (now.map { ", \(Int($0.rounded()))% used" } ?? ""))
     .accessibilityAdjustableAction { direction in
       _ = step(direction == .increment ? 1 : -1)
     }
@@ -296,9 +300,8 @@ struct CapSlider: View {
   }
 }
 
-// The filled track: an ink bar with light chevrons, faint at the start, brass
-// once free. The chevrons slide with the value while capped and run at 46pt/s
-// once free.
+// The fuel past the usage once the cap is gone: a brass bar with chevrons
+// running at 46pt/s, faint at the start.
 private struct Chevrons: NSViewRepresentable {
   let phase: CGFloat
   let free: Bool
@@ -797,7 +800,7 @@ struct DetailCard: View {
         Button(action: close) {
           Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink)
         }
-        .buttonStyle(.tactile(.ghost)).keyboardShortcut(.cancelAction).help("Close")
+        .buttonStyle(.tactile(.ghost)).keyboardShortcut(.cancelAction).tip("Close")
       }
       .padding(.horizontal, 18).frame(height: 48)
       Rectangle().fill(Palette.rule).frame(height: 1)
@@ -863,94 +866,6 @@ extension View {
   }
 }
 
-// Models grouped by provider and account, each marked with the provider's
-// color. A provider with several accounts gets one section per account, so a
-// choice names both the model and the account it runs on.
-struct ModelMenuItems: View {
-  let capabilities: [ModelCapability]
-  var checked: ModelIdentity? = nil
-  let choose: (ModelCapability) -> Void
-
-  private struct Group: Identifiable {
-    let provider: String
-    let account: String
-    let title: String
-    let items: [ModelCapability]
-    var id: String { provider + "/" + account }
-  }
-
-  private var groups: [Group] {
-    var keys: [(String, String)] = []
-    for capability in capabilities
-    where !keys.contains(where: { $0 == (capability.model.provider, capability.model.account) }) {
-      keys.append((capability.model.provider, capability.model.account))
-    }
-    let rank = ["anthropic": 0, "openai": 1, "google": 2]
-    keys.sort { (rank[$0.0] ?? 9, $0.1) < (rank[$1.0] ?? 9, $1.1) }
-    return keys.map { provider, account in
-      let items = capabilities.filter { $0.model.provider == provider && $0.model.account == account }
-      let several = keys.filter { $0.0 == provider }.count > 1
-      let label = items.first?.account_label ?? "Default"
-      let name = ProviderName.text(provider)
-      return Group(provider: provider, account: account, title: several ? "\(name) · \(label)" : name, items: items)
-    }
-  }
-
-  var body: some View {
-    ForEach(groups) { group in
-      Section(group.title) {
-        ForEach(group.items, id: \.model) { capability in
-          Toggle(
-            isOn: Binding(get: { checked == capability.model }, set: { _ in choose(capability) })
-          ) {
-            Label { Text(capability.model.model) } icon: { ProviderDot.image(group.provider) }
-          }
-        }
-      }
-    }
-  }
-
-  // The account a model runs on, when its provider has more than one.
-  static func accountLabel(_ model: ModelIdentity, in capabilities: [ModelCapability]) -> String? {
-    let accounts = Set(capabilities.filter { $0.model.provider == model.provider }.map(\.model.account))
-    guard accounts.count > 1 else { return nil }
-    return capabilities.first { $0.model == model }?.account_label ?? "Default"
-  }
-}
-
-// A colored dot as a non-template image; menus otherwise draw icons in one tone.
-@MainActor enum ProviderDot {
-  private static var cache: [String: NSImage] = [:]
-  static func image(_ provider: String) -> Image {
-    if let image = cache[provider] { return Image(nsImage: image) }
-    let colors = ProviderMark.multicolor(provider)
-      ? Palette.google.map { NSColor($0) } : [NSColor(Palette.provider(provider))]
-    let image = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
-      let dot = rect.insetBy(dx: 2.5, dy: 2.5)
-      let center = NSPoint(x: dot.midX, y: dot.midY)
-      for (index, color) in colors.enumerated() {
-        color.setFill()
-        let path = NSBezierPath()
-        if colors.count == 1 {
-          path.appendOval(in: dot)
-        } else {
-          let start = 90 - CGFloat(index) * 360 / CGFloat(colors.count)
-          path.move(to: center)
-          path.appendArc(
-            withCenter: center, radius: dot.width / 2, startAngle: start,
-            endAngle: start - 360 / CGFloat(colors.count), clockwise: true)
-          path.close()
-        }
-        path.fill()
-      }
-      return true
-    }
-    image.isTemplate = false
-    cache[provider] = image
-    return Image(nsImage: image)
-  }
-}
-
 // A provider's dot: one color, or Google's four for Antigravity.
 struct ProviderMark: View {
   let provider: String
@@ -996,7 +911,7 @@ struct UsageRefreshButton: View {
     }
     .buttonStyle(.tactile(.ghost, radius: 6)).foregroundStyle(Palette.fog)
     .disabled(reading || usages.isEmpty)
-    .help("Check usage now")
+    .tip("Check usage now")
     .accessibilityLabel(reading ? "Checking usage" : "Check usage now")
   }
 }

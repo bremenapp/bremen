@@ -35,7 +35,7 @@ struct ElicitationCard: View {
           Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 22, height: 22)
         }
         .buttonStyle(.tactile(.ghost, radius: 6)).foregroundStyle(Palette.fog)
-        .help("Dismiss without answering").accessibilityLabel("Dismiss")
+        .tip("Dismiss without answering").accessibilityLabel("Dismiss")
       }
       let message = params["message"].text
       if !message.isEmpty {
