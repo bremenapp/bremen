@@ -223,16 +223,7 @@ struct WorkspaceView: View {
         VStack(spacing: 0) {
           TaskHeader(
             model: model, paneOpen: paneBinding(id), title: title(id), project: project(id)
-          ) {
-            guard let task = model.taskRows.first(where: { $0.id == id }) else { return }
-            modal.confirm(
-              title: "Move the task to Trash?",
-              message: model.isChat(id)
-                ? "A running chat stops. It can be restored for 30 days."
-                : "A running task stops. History and Bremen's worktrees can be restored for 30 days; your project folder stays as it is.",
-              action: "Move to Trash"
-            ) { model.trashTask(task.id) }
-          }
+          ) { modal.confirmTrash(id, model: model) }
           TrunkView(
             items: model.trunk, inspect: model.inspect,
             account: { attempt in model.taskAccountLabel(attempt: attempt) },

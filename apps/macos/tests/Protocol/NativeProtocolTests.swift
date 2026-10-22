@@ -754,6 +754,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.DefaultTeam(id: home.default_team.id)),
       requestJSON(NativeRequests.Trash()), requestJSON(NativeRequests.TrashTask(task_id: id)),
       requestJSON(NativeRequests.RestoreTask(task_id: id)),
+      requestJSON(NativeRequests.DeleteTrashed(task_id: id)), requestJSON(NativeRequests.DeleteTrashed()),
       requestJSON(
         NativeRequests.Reference(
           task_id: id, session: snapshot.session, reference: .init(kind: .message, id: 1))),

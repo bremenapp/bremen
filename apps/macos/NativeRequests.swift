@@ -362,6 +362,12 @@ enum NativeRequests {
     typealias Reply = HomeReply
     let task_id: Int64
   }
+  // Deletes a trashed task now, or every one with no task_id.
+  struct DeleteTrashed: NativeRequest {
+    static let operation = "delete_trashed"
+    typealias Reply = TrashReply
+    var task_id: Int64? = nil
+  }
   struct Reference: NativeRequest {
     static let operation = "reference"
     typealias Reply = String

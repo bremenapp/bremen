@@ -24,6 +24,7 @@ enum SettingsPage: String, CaseIterable {
 // heading stays at the top while its section scrolls; the bar jumps to one.
 struct SettingsScreen: View {
   @ObservedObject var model: AppModel
+  @EnvironmentObject private var modal: ModalCenter
   // The section a link asked for; the page scrolls there.
   var page: SettingsPage = .providers
   @State private var target: SettingsPage?
@@ -65,6 +66,20 @@ struct SettingsScreen: View {
               TrashScreen(model: model)
             } header: {
               SectionHeading(title: SettingsPage.trash.title, count: TrashScreen.count(model.trash)) {
+                if model.trash?.tasks.contains(where: { !$0.removing }) == true {
+                  Button {
+                    modal.confirm(
+                      title: "Empty Trash?",
+                      message: "Every task in Trash is deleted now, with its history and the worktrees Bremen created. "
+                        + TrashScreen.kept,
+                      action: "Empty Trash"
+                    ) { model.deleteTrashed() }
+                  } label: {
+                    Text("Empty Trash").font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.fog)
+                      .padding(.horizontal, 10).frame(height: 28).contentShape(Rectangle())
+                  }
+                  .buttonStyle(.tactile(.ghost, radius: 7)).disabled(model.busy || model.closing)
+                }
                 Image(systemName: "info.circle").font(.system(size: 11)).foregroundStyle(Palette.fog)
                   .tip(TrashScreen.policy).accessibilityLabel(TrashScreen.policy)
               }

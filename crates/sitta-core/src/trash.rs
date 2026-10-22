@@ -116,6 +116,21 @@ impl Store {
         Ok(())
     }
 
+    /// Delete now instead of after the recovery period: bring the expiry
+    /// forward so the next maintenance pass purges it. `None` empties Trash.
+    /// An expired task can no longer be restored.
+    pub fn expire_trashed(&mut self, task_id: Option<i64>) -> Result<()> {
+        let changed = self.db.execute(
+            "UPDATE task_trash SET expires_ms=min(expires_ms,?2) WHERE (?1 IS NULL OR task_id=?1) AND purging=0",
+            params![task_id, now()?],
+        )?;
+        ensure!(
+            task_id.is_none() || changed == 1,
+            "This task is not in Trash or is already being removed"
+        );
+        Ok(())
+    }
+
     /// Retry incomplete purges after a crash. Mark before filesystem work so
     /// restore can never race deletion. A failed cleanup keeps all database data.
     #[cfg(target_os = "macos")]
@@ -351,6 +366,36 @@ mod tests {
         expire(&store, task.id);
         store.purge_task(task.id).unwrap();
         assert!(store.trashed_tasks(None, 50).unwrap().is_empty());
+        assert!(task.workspace.join("user.txt").exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn deleting_from_trash_expires_now_and_cannot_be_restored() {
+        let (_root, mut store, task) = fixture();
+        let other = store.create_task("other", &task.workspace).unwrap();
+        let active = store.create_task("active", &task.workspace).unwrap();
+        assert!(
+            store.expire_trashed(Some(active.id)).is_err(),
+            "Only a trashed task"
+        );
+        store.trash_task(task.id).unwrap();
+        store.trash_task(other.id).unwrap();
+        store.expire_trashed(Some(task.id)).unwrap();
+        assert!(store.restore_task(task.id).is_err());
+        assert_eq!(store.purge_expired_tasks().unwrap(), Vec::<String>::new());
+        let left: Vec<_> = store
+            .trashed_tasks(None, 50)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.task.id)
+            .collect();
+        assert_eq!(left, [other.id], "Only the deleted task is purged");
+        assert!(store.expire_trashed(Some(task.id)).is_err());
+        store.expire_trashed(None).unwrap();
+        store.purge_expired_tasks().unwrap();
+        assert!(store.trashed_tasks(None, 50).unwrap().is_empty());
+        assert!(store.task(active.id).is_ok());
         assert!(task.workspace.join("user.txt").exists());
     }
 
