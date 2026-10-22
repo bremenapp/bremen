@@ -128,6 +128,7 @@ fn response(p: &Project, host: &AppHost, action: flow::Action) -> Result<()> {
                 .iter()
                 .filter(|r| r.required || r.id == workflow.source.role)
                 .map(|r| RoleResponsibility {
+                    function: None,
                     next: Some(NextStep::Complete),
                     checks: vec![],
                     purpose: None,
@@ -744,6 +745,7 @@ fn native_contract_matches_swift() -> Result<()> {
     let work = AssignedWork {
         plan_revision: 1,
         responsibility: RoleResponsibility {
+            function: None,
             next: Some(NextStep::Complete),
             checks: vec![],
             purpose: None,

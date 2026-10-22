@@ -377,6 +377,7 @@ impl CompletedCheck {
         let plan = TaskPlan {
             finish: Default::default(),
             responsibilities: vec![RoleResponsibility {
+                function: None,
                 next: Some(NextStep::Complete),
                 checks: vec![],
                 purpose: None,

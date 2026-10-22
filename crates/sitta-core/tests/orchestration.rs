@@ -315,6 +315,7 @@ fn decision(p: &Project, action: flow::Action) -> String {
             .iter()
             .filter(|r| r.required || r.id == active.role)
             .map(|r| RoleResponsibility {
+                function: None,
                 next: Some(NextStep::Complete),
                 checks: vec![],
                 purpose: reviews.contains(&r.id).then_some(Purpose::Review),

@@ -116,7 +116,7 @@ pub(super) fn after_result(
         let mut request = ModelRequest::configured(
             crew,
             next,
-            None,
+            target.function.as_deref(),
             format!(
                 "{}\nCompletion criteria: {}",
                 target.scope, target.acceptance

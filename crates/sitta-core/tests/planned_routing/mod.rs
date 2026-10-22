@@ -11,6 +11,20 @@ fn boot(
     flow::ModelRequest,
     flow::ModelRequest,
 )> {
+    boot_with_function(finish, checks, false)
+}
+
+fn boot_with_function(
+    finish: PlanFinish,
+    checks: bool,
+    reviewer_function: bool,
+) -> Result<(
+    Project,
+    Models,
+    flow::ModelRequest,
+    flow::ModelRequest,
+    flow::ModelRequest,
+)> {
     let mut p = Project::new()?;
     let models = setup(&mut p, &[Provider::Codex])?;
     let lead = request(
@@ -31,6 +45,24 @@ fn boot(
         "verification",
         Purpose::Review,
     );
+    if reviewer_function {
+        let crew = p.store.default_crew()?;
+        let mut config = crew.config;
+        config.functions.push(CrewFunction {
+            id: "focused-review".into(),
+            name: "Focused review".into(),
+            instructions: "Inspect the greeting API's compatibility with existing callers.".into(),
+            execution: Some(ExecutionOverrides::default()),
+        });
+        let role = config
+            .roles
+            .iter_mut()
+            .find(|r| r.id == reviewer.role)
+            .unwrap();
+        role.definition = None;
+        role.functions.push("focused-review".into());
+        p.store.update_crew(crew.reference, config)?;
+    }
     start(&mut p, lead.clone(), &[worker.clone(), reviewer.clone()])?;
     let mut first: serde_json::Value = serde_json::from_str(&decision(
         &p,
@@ -48,6 +80,9 @@ fn boot(
         };
         if checks && duty["role"] == "implementation" {
             duty["checks"] = json!([check()]);
+        }
+        if reviewer_function && duty["role"] == "verification" {
+            duty["function"] = json!("focused-review");
         }
     }
     response(&p, Provider::Codex, &first.to_string(), None)?;
@@ -124,6 +159,50 @@ fn checks_chain_to_independent_review_and_selected_final_owner() -> Result<()> {
 }
 
 #[test]
+fn automatic_handoffs_keep_the_planned_function_execution_and_instructions() -> Result<()> {
+    let (mut p, models, _, _, reviewer) =
+        boot_with_function(PlanFinish::ReviewerReport, false, true)?;
+    let proposal = decision(&p, complete());
+    model(&mut p, &models, &proposal, Some(GOOD))?;
+    let flow::Action::Model { request } = p.store.workflow(p.task.id)?.unwrap().action else {
+        unreachable!()
+    };
+    assert_eq!(request.role, "verification");
+    assert_eq!(request.function.as_deref(), Some("focused-review"));
+    assert_eq!(request.model, reviewer.model);
+    assert_eq!(request.effort, reviewer.effort);
+    assert_eq!(request.purpose, Purpose::Review);
+    p.reopen()?;
+    let proposal = decision(&p, complete());
+    model(&mut p, &models, &proposal, None)?;
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Completed
+    );
+    let report = p.store.report(p.task.id)?;
+    assert_eq!(report.attempts.len(), 3);
+    assert_eq!(
+        (report.calls.lead, report.calls.worker, report.calls.repairs),
+        (1, 2, 0)
+    );
+    assert_eq!(
+        report.attempts[2]
+            .attempt
+            .assignment
+            .crew
+            .as_ref()
+            .unwrap()
+            .function
+            .as_deref(),
+        Some("focused-review")
+    );
+    let inputs = fs::read_to_string(p.root.path().join("codex/native-turns"))?;
+    assert!(inputs.contains("Inspect the greeting API's compatibility with existing callers."));
+    assert!(exception_kinds(&p)?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn unmet_checks_questions_concerns_review_objections_and_disagreements_escalate() -> Result<()> {
     for case in [
         "unmet_check",
@@ -173,6 +252,28 @@ fn unmet_checks_questions_concerns_review_objections_and_disagreements_escalate(
             .decision_repair
             .is_none());
     }
+    Ok(())
+}
+
+#[test]
+fn an_explicit_lead_request_preserves_completed_work_without_advancing_the_plan() -> Result<()> {
+    let (mut p, models, mut lead, _, _) = boot(PlanFinish::Lead, false)?;
+    lead.instructions = "The assigned API fix is complete, but a related authentication issue is outside this scope. Decide whether to expand the plan.".into();
+    let proposal = decision(&p, flow::Action::Model { request: lead });
+    model(&mut p, &models, &proposal, Some(GOOD))?;
+    assert_eq!(next_role(&p), "orchestrator");
+    assert_eq!(exception_kinds(&p)?, ["role_escalation"]);
+    assert!(p
+        .store
+        .task_plan(p.task.id)?
+        .unwrap()
+        .evidence
+        .iter()
+        .any(|e| e.role == "implementation"));
+    let saved = p.store.workflow(p.task.id)?.unwrap();
+    assert!(saved.feedback.contains("authentication issue"));
+    assert!(saved.decision_repair.is_none());
+    assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
     Ok(())
 }
 

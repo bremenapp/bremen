@@ -19,6 +19,9 @@ pub struct RoleResponsibility {
     /// The lead chooses permissions for automatic dispatch, never the worker.
     #[serde(default)]
     pub purpose: Option<Purpose>,
+    /// Existing crew function selected by Lead for automatic dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
     #[serde(default)]
     pub requires_review: bool,
     pub role: String,
@@ -142,6 +145,13 @@ impl TaskPlan {
         let mut roles = HashSet::new();
         for duty in &self.responsibilities {
             crew.role(&duty.role)?;
+            if let Some(function) = duty.function.as_deref() {
+                ensure!(
+                    function != LEAD_CONVERSATION_FUNCTION,
+                    "a responsibility cannot use the prose-only Lead conversation"
+                );
+                crew.execution_preferences(&duty.role, Some(function))?;
+            }
             ensure!(
                 duty.next.is_some(),
                 "each responsibility requires a next role or complete"
@@ -706,6 +716,7 @@ mod tests {
             functions: vec![],
         });
         let duty = |role: &str| RoleResponsibility {
+            function: None,
             next: Some(NextStep::Complete),
             checks: vec![],
             purpose: None,
@@ -734,6 +745,23 @@ mod tests {
         assert!(plan.validate(&crew).is_err());
         plan.responsibilities.push(duty("compatibility"));
         plan.validate(&crew)?;
+        let mut function_plan = plan.clone();
+        function_plan.responsibilities[1].function = Some("inspect".into());
+        assert!(function_plan.validate(&crew).is_err());
+        crew.functions.push(CrewFunction {
+            id: "inspect".into(),
+            name: "Inspect".into(),
+            instructions: "Inspect existing callers".into(),
+            execution: None,
+        });
+        crew.roles
+            .last_mut()
+            .unwrap()
+            .functions
+            .push("inspect".into());
+        assert!(function_plan.validate(&crew).is_err());
+        crew.functions[0].execution = Some(ExecutionOverrides::default());
+        function_plan.validate(&crew)?;
         let mut invalid = plan.clone();
         invalid.responsibilities[0].next = None;
         assert!(invalid.validate(&crew).is_err());

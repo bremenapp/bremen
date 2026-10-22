@@ -466,11 +466,7 @@ impl Store {
             let exception = match &decision.action {
                 _ if concern => Some("role_question_or_concern"),
                 Action::Ask { .. } => Some("role_question"),
-                Action::Model { request }
-                    if request.role == lead && decision.contribution.is_none() =>
-                {
-                    Some("role_escalation")
-                }
+                Action::Model { request } if request.role == lead => Some("role_escalation"),
                 Action::Model { request }
                     if request.role != owner.assignment.role && decision.contribution.is_none() =>
                 {
