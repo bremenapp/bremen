@@ -245,31 +245,41 @@ pub(super) fn display_windows(value: &Value, at: i64) -> Vec<UsageWindow> {
         .into_iter()
         .flatten()
         .flat_map(|group| {
+            // Each group limits one model family, so neither is shared by every
+            // model. The scope names the family; Gemini matches the model IDs.
+            let scope = match group["name"].as_str() {
+                Some("Gemini Models") => Some("Gemini"),
+                Some("Claude and GPT models") => Some("Claude & GPT"),
+                _ => None,
+            };
             group["buckets"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|meter| {
+                .filter_map(move |meter| {
                     let id = meter.get("id").and_then(Value::as_str)?;
                     let reset = meter
                         .get("reset_time")
                         .and_then(Value::as_str)
                         .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
                         .and_then(|t| (t.unix_timestamp_nanos() / 1_000_000).try_into().ok());
-                    Some(UsageWindow::observed(
-                        "antigravity-cli",
-                        id.into(),
-                        match meter.get("window").and_then(Value::as_str) {
-                            Some("weekly") => Some(10080),
-                            _ => None,
-                        },
-                        meter
-                            .get("remaining_fraction")
-                            .and_then(Value::as_f64)
-                            .map(|n| (1.0 - n) * 100.0),
-                        reset,
-                        at,
-                    ))
+                    Some(
+                        UsageWindow::observed(
+                            "antigravity-cli",
+                            id.into(),
+                            match meter.get("window").and_then(Value::as_str) {
+                                Some("weekly") => Some(10080),
+                                _ => None,
+                            },
+                            meter
+                                .get("remaining_fraction")
+                                .and_then(Value::as_f64)
+                                .map(|n| (1.0 - n) * 100.0),
+                            reset,
+                            at,
+                        )
+                        .scoped(scope),
+                    )
                 })
         })
         .collect()
