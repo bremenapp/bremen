@@ -113,10 +113,6 @@ pub(super) fn contract_replies() -> Result<BTreeMap<String, Value>> {
     definition.effort = Some("low".into());
     definition.speed = Speed::Fast;
     definition.instructions = "Keep these instructions".into();
-    definition.conversation = Some(ConversationModel {
-        model: host.settings.catalog[1].model.clone(),
-        effort: "low".into(),
-    });
     let before = host
         .store
         .update_role(lead.reference, definition, &host.settings.catalog)?;
@@ -143,10 +139,6 @@ pub(super) fn contract_replies() -> Result<BTreeMap<String, Value>> {
     assert_eq!(
         after.definition.instructions,
         before.definition.instructions
-    );
-    assert_eq!(
-        after.definition.conversation,
-        before.definition.conversation
     );
     assert_eq!(after.definition.functions, before.definition.functions);
     assert_eq!(
@@ -344,7 +336,6 @@ fn connection_and_first_open_fill_only_empty_roles_without_model_turns() -> Resu
         .iter()
         .filter(|r| matches!(r.definition.name.as_str(), "Lead" | "Implementation"))
         .all(|r| r.definition.effort == Some(Effort::from("low"))));
-    assert!(filled.iter().all(|r| r.definition.conversation.is_none()));
     assert!(!fixture
         .executable
         .parent()

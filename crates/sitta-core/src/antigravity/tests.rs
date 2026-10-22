@@ -53,6 +53,7 @@ fn model_defined_effort_rejects_a_separate_level_before_launch() {
     a.selection.as_mut().unwrap().effort = Effort::Level("high".into());
     let quota = protocol::quota("fixture", &quota_value(0.9), now().unwrap()).unwrap();
     let discovery = AntigravityDiscovery {
+        role_tools: false,
         unverified: Vec::new(),
         model_catalog: crate::providers::Provider::Antigravity.model_catalog(),
         cli_version: CLI_VERSION.into(),
@@ -88,6 +89,7 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
         let mut a = assignment();
         a.model.model = "gemini-3.8-flash-low".into();
         let discovery = AntigravityDiscovery {
+            role_tools: false,
             unverified: Vec::new(),
             model_catalog: crate::providers::Provider::Antigravity.model_catalog(),
             cli_version: CLI_VERSION.into(),
@@ -412,6 +414,7 @@ impl SessionFixture {
             .unwrap();
         let socket = root.path().join("g");
         let session = AntigravityAttempt {
+            tools: None,
             running: Some(running),
             wire,
             profile: Profile::new(Path::new("/bin/bash")).unwrap(),
@@ -484,7 +487,7 @@ impl SessionFixture {
         anyhow::bail!("fixture did not complete")
     }
     fn result(turns: u64, usage: bool) -> Value {
-        let mut v = json!({"event":"result","result":{"conversation_id":"fixture-session","status":"SUCCESS","num_turns":turns,"json_schema":protocol::schema(),"structured_output":{"actions":[],"summary":"done"}}});
+        let mut v = json!({"event":"result","result":{"conversation_id":"fixture-session","status":"SUCCESS","num_turns":turns,"response":"done"}});
         if usage {
             v["result"]["usage"] = json!({"input_tokens":10*turns,"cache_read_tokens":20*turns,"output_tokens":5*turns,"thinking_tokens":turns,"total_tokens":15*turns});
         }

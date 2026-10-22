@@ -52,13 +52,6 @@ impl Provider {
         let (provider, product) = self.identity();
         model.provider == provider && model.product == product
     }
-    pub(crate) fn tool_instructions(self) -> &'static str {
-        match self {
-            Self::Codex => crate::codex::tool_instructions(),
-            Self::Claude => crate::claude::tool_instructions(),
-            Self::Antigravity => crate::antigravity::tool_instructions(),
-        }
-    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -462,6 +455,44 @@ impl Event {
     }
 }
 impl NativeSession {
+    pub(crate) fn before_role_result(&mut self, store: &mut Store) -> Result<()> {
+        match self {
+            Self::Codex(run) => run.before_role_result(store),
+            Self::Claude(run) => run.before_role_result(store),
+            Self::Antigravity(run) => run.before_role_result(store),
+        }
+    }
+
+    pub(crate) fn take_role_call(
+        &mut self,
+        store: &Store,
+    ) -> Result<Option<crate::role_tools::Call>> {
+        match self {
+            Self::Codex(run) if run.message_boundary_ready(store)? => {
+                Ok(run.tools.pending.pop_front())
+            }
+            Self::Claude(run) if run.role_boundary_ready() => Ok(run.tools.pending.pop_front()),
+            Self::Antigravity(run) => run.take_role_call(),
+            _ => Ok(None),
+        }
+    }
+    pub(crate) fn role_result(
+        &mut self,
+        receipt: &serde_json::Value,
+        text: &str,
+        success: bool,
+    ) -> Result<()> {
+        match self {
+            Self::Codex(run) => run.tool_result(receipt, text, success),
+            Self::Claude(run) => run.tool_result(receipt, text, success),
+            Self::Antigravity(run) => run
+                .tools
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("This CLI cannot lead"))?
+                .respond(receipt, text, success),
+        }
+    }
+
     /// The connection reopened an earlier attempt's conversation of this execution.
     pub fn resumed(&self) -> bool {
         match self {
@@ -609,13 +640,6 @@ impl NativeSession {
             Self::Antigravity(s) => &s.state().deferred_turns,
         }
     }
-    pub fn protocol_failed(&self) -> bool {
-        match self {
-            Self::Codex(s) => s.state().protocol_failed,
-            Self::Claude(s) => s.state().protocol_failed,
-            Self::Antigravity(s) => s.state().protocol_failed,
-        }
-    }
     pub fn attempt_id(&self) -> i64 {
         match self {
             Self::Codex(s) => s.state().attempt_id,
@@ -628,13 +652,6 @@ impl NativeSession {
             Self::Codex(s) => s.settle_native(store),
             Self::Claude(s) => s.settle_native(store),
             Self::Antigravity(s) => s.settle_native(store),
-        }
-    }
-    pub fn defer(&mut self, store: &mut Store) -> Result<()> {
-        match self {
-            Self::Codex(s) => s.defer_native_stop(store),
-            Self::Claude(s) => s.defer_native_stop(store),
-            Self::Antigravity(s) => s.defer_native_stop(store),
         }
     }
     pub fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {

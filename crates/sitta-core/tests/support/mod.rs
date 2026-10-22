@@ -468,6 +468,13 @@ impl Project {
                     fixture_cache::compiled(&executable, include_str!("antigravity.c"))?;
                 }
             }
+            fs::write(
+                root.join("crew_fixture.py"),
+                include_str!("crew_fixture.py"),
+            )?;
+            if provider == Provider::Antigravity {
+                symlink(&self.db, root.join("tasks.sqlite"))?;
+            }
             fs::write(root.join("cli_update.py"), include_str!("cli_update.py"))?;
             fs::write(root.join("mode"), "handoff")?;
         }

@@ -392,9 +392,6 @@ impl Store {
         );
         tx.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,reply_to,question,context_bytes,status,delivery) VALUES(?1,?2,?3,?4,?5,?6,?7,'pending','pending')", params![task_id,client_id,now()?,text,reply_to,question,context_bytes as i64])?;
         let id = tx.last_insert_rowid();
-        // Display-only state is invalidated atomically with accepted user intent.
-        // Do not change the action revision while a worker settles its current turn.
-        tx.execute("UPDATE orchestrations SET data=json_set(data,'$.next_instruction',NULL) WHERE task_id=?1", [task_id])?;
         audit(
             &tx,
             task_id,

@@ -40,7 +40,7 @@ pub struct TaskStatus {
 pub struct TaskListItem {
     pub id: i64,
     pub request: String,
-    /// Lead's name for the task; None until Lead's first decision sets it.
+    /// A historical model title, otherwise the UI uses the request's first line.
     pub title: Option<String>,
     pub workspace: std::path::PathBuf,
     pub project: std::path::PathBuf,
@@ -86,8 +86,6 @@ struct Saved {
     action: Option<String>,
     question: Option<String>,
     active: bool,
-    repair: bool,
-    repair_reason: Option<String>,
     owner: bool,
     limit: bool,
     pr_state: Option<String>,
@@ -130,12 +128,6 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
         )
     } else if saved.limit {
         (K::ResponseNeeded, Some(R::Limit), None)
-    } else if saved.repair {
-        (
-            K::ResponseNeeded,
-            Some(R::Question),
-            saved.repair_reason.clone(),
-        )
     } else if saved.action.as_deref() == Some("ask")
         && !saved.active
         && matches!(saved.state, TaskState::Ready | TaskState::Waiting)
@@ -225,10 +217,9 @@ impl TaskRuntime {
         let mut scan = tx.prepare("SELECT t.id,t.state,o.task_id,
             json_extract(o.data,'$.action.kind'),json_extract(o.data,'$.action.question'),
             json_type(o.data,'$.active') IS NOT NULL AND json_type(o.data,'$.active')!='null',
-            coalesce(json_extract(o.data,'$.decision_repair.repeated'),0),json_extract(o.data,'$.decision_repair.reason'),
             EXISTS(SELECT 1 FROM leases WHERE task_id=t.id) OR EXISTS(SELECT 1 FROM command_leases WHERE task_id=t.id),
             EXISTS(SELECT 1 FROM task_limits WHERE task_id=t.id),
-            json_extract(o.data,'$.pull_request.state'),json_extract(o.data,'$.pull_request.url'),substr(t.request,1,180),
+            json_extract(o.data,'$.pull_request.pr.state'),json_extract(o.data,'$.pull_request.pr.url'),substr(t.request,1,180),
             CASE WHEN ?1 IS NULL THEN 1 ELSE instr(lower(t.request||' '||coalesce(json_extract(o.data,'$.title'),'')),?1)>0 END,
             json_extract(o.data,'$.title')
             FROM tasks t LEFT JOIN orchestrations o ON o.task_id=t.id
@@ -243,16 +234,14 @@ impl TaskRuntime {
                     action: r.get(3)?,
                     question: r.get(4)?,
                     active: r.get(5)?,
-                    repair: r.get(6)?,
-                    repair_reason: r.get(7)?,
-                    owner: r.get(8)?,
-                    limit: r.get(9)?,
-                    pr_state: r.get(10)?,
-                    pr_url: r.get(11)?,
+                    owner: r.get(6)?,
+                    limit: r.get(7)?,
+                    pr_state: r.get(8)?,
+                    pr_url: r.get(9)?,
                 },
-                r.get::<_, String>(12)?,
-                r.get::<_, bool>(13)?,
-                r.get::<_, Option<String>>(14)?,
+                r.get::<_, String>(10)?,
+                r.get::<_, bool>(11)?,
+                r.get::<_, Option<String>>(12)?,
             ))
         })?;
         let mut tasks = Vec::new();
@@ -420,8 +409,6 @@ mod tests {
             action: None,
             question: None,
             active: false,
-            repair: false,
-            repair_reason: None,
             owner: false,
             limit: false,
             pr_state: None,

@@ -113,61 +113,16 @@ fn wait(host: &AppHost, predicate: impl Fn(&Snapshot) -> bool) -> Result<Snapsho
         std::thread::sleep(Duration::from_millis(10));
     }
 }
-fn response(p: &Project, host: &AppHost, action: flow::Action) -> Result<()> {
-    let workflow = host.store.workflow(p.task.id)?.unwrap();
-    let crew = host.store.crew_revision(workflow.crew)?;
-    let plan = host
-        .store
-        .task_plan(p.task.id)?
-        .is_none()
-        .then(|| TaskPlan {
-            responsibilities: crew
-                .config
-                .roles
-                .iter()
-                .filter(|r| r.required || r.id == workflow.source.role)
-                .map(|r| RoleResponsibility {
-                    requires_review: false,
-                    role: r.id.clone(),
-                    scope: "Inspect the temporary project".into(),
-                    acceptance: "The local fixture completes".into(),
-                })
-                .collect(),
-            omitted: crew
-                .config
-                .roles
-                .iter()
-                .filter(|r| !r.required && r.id != workflow.source.role)
-                .map(|r| OmittedRole {
-                    role: r.id.clone(),
-                    reason: "Unneeded for this fixture".into(),
-                })
-                .collect(),
-            reason: "Local app host test".into(),
-        });
-    let text = serde_json::to_string(&flow::Decision {
-        next_instruction: None,
-        notes: vec![],
-        pull_request: None,
-        title: None,
-        response: Some("로컬 앱 실행 확인".into()),
-        plan,
-        contribution: Some(Assessment {
-            summary: "Inspected fixture".into(),
-            evidence: "The temporary project was inspected".into(),
-            limitations: vec![],
-        }),
-        progress: Progress {
-            completed: vec!["inspected".into()],
-            remaining: vec![],
-            constraints: vec![],
-        },
-        action,
-    })?;
+fn response(p: &Project, _host: &AppHost, action: flow::Action) -> Result<()> {
+    let (text, finish) = match action {
+        flow::Action::Ask { question } => (question, false),
+        flow::Action::Complete => ("로컬 앱 실행 확인".into(), true),
+        _ => anyhow::bail!("Unexpected fixture action"),
+    };
     p.mode(FixtureProvider::Codex, "workflow")?;
     fs::write(
         p.root.path().join("codex/workflow.json"),
-        serde_json::to_vec(&json!({"text":text,"write":null}))?,
+        serde_json::to_vec(&json!({"text":text,"finish":finish}))?,
     )?;
     Ok(())
 }
@@ -175,17 +130,7 @@ fn response(p: &Project, host: &AppHost, action: flow::Action) -> Result<()> {
 /// it ends. The fixture keeps reading the protocol while the command runs, so
 /// cancellation terminates it.
 fn command(p: &Project, host: &AppHost, code: &str) -> Result<()> {
-    response(
-        p,
-        host,
-        flow::Action::Complete {
-            assessment: Assessment {
-                summary: "Fixture command finished".into(),
-                evidence: "The approved command ran".into(),
-                limitations: vec![],
-            },
-        },
-    )?;
+    response(p, host, flow::Action::Complete)?;
     let path = p.root.path().join("codex/workflow.json");
     let mut payload: Value = serde_json::from_slice(&fs::read(&path)?)?;
     payload["native_commands"] = json!([["/usr/bin/python3", "-c", code]]);
@@ -700,17 +645,7 @@ fn native_contract_matches_swift() -> Result<()> {
     fs::remove_file(p.workspace.join("baseline-fixture"))?;
     // A completed turn records the task plan and evidence that the state
     // fixture shows beside the next turn's pending native approval.
-    response(
-        &p,
-        &host,
-        flow::Action::Complete {
-            assessment: Assessment {
-                summary: "Fixture planned".into(),
-                evidence: "The plan was recorded".into(),
-                limitations: vec![],
-            },
-        },
-    )?;
+    response(&p, &host, flow::Action::Complete)?;
     run(&mut host)?;
     wait(&host, |s| !s.running)?;
     command(&p, &host, "print('must not execute without approval')")?;
@@ -732,58 +667,8 @@ fn native_contract_matches_swift() -> Result<()> {
         serde_json::to_value(usage_contract_replies()?)?,
     );
     use sitta_core::timeline::{
-        AssignedWork, AttemptChapter, AttemptEndReason, MessageDelivery, MessageDeliveryState,
-        RoleHandoff, TimelinePayload, TimelineSource, ToolActivity, ToolKind, ToolMetadata,
-        ToolTarget,
-    };
-    let work = AssignedWork {
-        plan_revision: 1,
-        responsibility: RoleResponsibility {
-            role: "review".into(),
-            scope: "Inspect changes".into(),
-            acceptance: "Recorded evidence".into(),
-            requires_review: true,
-        },
-    };
-    let assessment = Assessment {
-        summary: "Reviewed".into(),
-        evidence: "Inspected changed files".into(),
-        limitations: vec!["No live CLI run".into()],
-    };
-    let shared_notes = vec![
-        flow::SharedNote {
-            id: 7,
-            attempt_id: 42,
-            role: "review".into(),
-            note: flow::WorkNote::Fact {
-                text: "The file contains a greeting".into(),
-                references: vec!["api.py:1".into()],
-            },
-        },
-        flow::SharedNote {
-            id: 8,
-            attempt_id: 42,
-            role: "review".into(),
-            note: flow::WorkNote::Question {
-                text: "Should empty names be rejected?".into(),
-                target: "implementation".into(),
-            },
-        },
-        flow::SharedNote {
-            id: 9,
-            attempt_id: 42,
-            role: "review".into(),
-            note: flow::WorkNote::Concern {
-                text: "Empty names need a decision".into(),
-            },
-        },
-    ];
-    replies.insert("shared_notes".into(), serde_json::to_value(&shared_notes)?);
-    let handoff = RoleHandoff {
-        note_refs: vec![7, 8],
-        from: "review".into(),
-        to: "implementation".into(),
-        reason: "Apply findings".into(),
+        AttemptChapter, AttemptEndReason, MessageDelivery, MessageDeliveryState, TimelinePayload,
+        TimelineSource, ToolActivity, ToolKind, ToolMetadata, ToolTarget,
     };
     replies.insert(
         "chapter".into(),
@@ -798,25 +683,22 @@ fn native_contract_matches_swift() -> Result<()> {
             },
             role_name: Some("Review".into()),
             role_symbol: Some(RoleSymbol::Eye),
-            planned_work: Some(work.clone()),
+            instructions: Some("Inspect changes".into()),
+            parent_attempt: Some(41),
             started_ms: 100,
             ended_ms: Some(200),
             end_reason: Some(AttemptEndReason::Completed),
-            assessment: Some(assessment.clone()),
-            handoff: Some(handoff.clone()),
         })?,
     );
     replies.insert(
         "payloads".into(),
         serde_json::to_value(vec![
             TimelinePayload::Assignment {
-                planned_work: Some(work),
+                instructions: Some("Inspect changes".into()),
             },
             TimelinePayload::Transition {
                 end_reason: AttemptEndReason::ChecksFailedReturn,
-                assessment: Some(assessment),
-                handoff: Some(handoff),
-                planned_work: None,
+                instructions: None,
             },
             TimelinePayload::MessageDelivery { ids: vec![7] },
             TimelinePayload::Tool {
@@ -934,7 +816,7 @@ fn native_contract_matches_swift() -> Result<()> {
     let created_role = host.dispatch(Request::CreateRole {
         definition: RoleDefinition {
             requires_computer_use: false,
-            conversation: None,
+
             speed: Default::default(),
             symbol: RoleSymbol::Sparkles,
             effort: Some(Effort::Level("low".into())),
@@ -1264,28 +1146,11 @@ fn native_contract_matches_swift() -> Result<()> {
     limit_host.dispatch(Request::Shutdown {})?;
     for with_options in [false, true] {
         let (question_project, mut question_host) = fixture()?;
-        let options = if with_options {
-            vec![
-                flow::QuestionOption {
-                    label: "Revise".into(),
-                    description: "Update the result.".into(),
-                    recommended: false,
-                },
-                flow::QuestionOption {
-                    label: "Inspect".into(),
-                    description: "Review the result.".into(),
-                    recommended: true,
-                },
-            ]
-        } else {
-            vec![]
-        };
         response(
             &question_project,
             &question_host,
             flow::Action::Ask {
                 question: "다음에 무엇을 할까요?".into(),
-                options,
             },
         )?;
         run(&mut question_host)?;
@@ -1301,7 +1166,6 @@ fn native_contract_matches_swift() -> Result<()> {
         );
         question_host.dispatch(Request::Shutdown {})?;
     }
-    replies.extend(conversation_contract_replies()?);
     replies.extend(recommendations::contract_replies()?);
     replies.extend(accounts::contract()?);
     let path = p.root.path().join("native-contract.json");
@@ -1954,54 +1818,6 @@ fn a_new_limit_question_rejects_only_unreceived_unbound_messages() -> Result<()>
 }
 
 #[test]
-fn a_committed_answer_retries_once_after_the_response_snapshot_fails() -> Result<()> {
-    let (p, mut host) = fixture()?;
-    p.mode(FixtureProvider::Codex, "quota-high")?;
-    run(&mut host)?;
-    let question = wait(&host, |s| {
-        s.waiting_until.is_some() && s.limit_question.is_some()
-    })?;
-    let db = rusqlite::Connection::open(&p.db)?;
-    // Fail the host's post-action snapshot, after the receipt and stop decision
-    // commit. The execution gate does not read this display plan on that path.
-    db.execute_batch("CREATE TRIGGER fail_answer_snapshot AFTER INSERT ON user_messages BEGIN INSERT OR REPLACE INTO task_plans(task_id,data) VALUES(NEW.task_id,'{'); END;")?;
-    let reply = || Action::Message {
-        session: question.session.clone(),
-        message_id: "answer-with-lost-response".into(),
-        text: "멈추기".into(),
-        reply_to: Some(question.workflow_revision),
-    };
-    let error = apply(&mut host, reply()).unwrap_err();
-    assert!(!error.is::<StaleMessageQuestion>());
-    assert_eq!(host.store.user_messages(p.task.id, 0, 100)?.len(), 1);
-    assert!(host.store.limit_question(p.task.id)?.is_none());
-    assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
-    db.execute_batch("DROP TRIGGER fail_answer_snapshot; DELETE FROM task_plans;")?;
-    assert!(snapshot(&host)?.question.is_none());
-    apply(&mut host, reply())?;
-    assert_eq!(host.store.user_messages(p.task.id, 0, 100)?.len(), 1);
-    assert!(host.store.report(p.task.id)?.attempts.is_empty());
-    // The answer stopped the task in its own transaction; the waiting worker
-    // observes that and exits on its own schedule.
-    wait(&host, |s| !s.running)?;
-
-    let stale = apply(
-        &mut host,
-        Action::Message {
-            session: question.session,
-            message_id: "unreceived-answer".into(),
-            text: "멈추기".into(),
-            reply_to: Some(question.workflow_revision),
-        },
-    )
-    .unwrap_err();
-    assert!(stale.is::<StaleMessageQuestion>());
-    assert_eq!(host.store.user_messages(p.task.id, 0, 100)?.len(), 1);
-    host.dispatch(Request::Shutdown {})?;
-    Ok(())
-}
-
-#[test]
 fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<()> {
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
@@ -2009,17 +1825,7 @@ fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<(
     wait(&host, |s| {
         s.waiting_until.is_some() && s.limit_question.is_some()
     })?;
-    response(
-        &p,
-        &host,
-        flow::Action::Complete {
-            assessment: Assessment {
-                summary: "Done".into(),
-                evidence: "Observed fixture".into(),
-                limitations: vec![],
-            },
-        },
-    )?;
+    response(&p, &host, flow::Action::Complete)?;
     // Pause the automatic wait as closing the app does, then let the reset
     // pass; dispatch must still use fresh admission.
     host.runtime.end_limit_waits()?;
@@ -2092,7 +1898,7 @@ fn host_lead_binding(role: RoleRef) -> RoleBinding {
 fn create_host_role(host: &mut AppHost, name: &str) -> Result<RoleRevision> {
     let definition = RoleDefinition {
         requires_computer_use: false,
-        conversation: None,
+
         speed: Default::default(),
         symbol: RoleSymbol::Sparkles,
         effort: Some(Effort::Level("low".into())),
@@ -2423,13 +2229,12 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
 }
 
 #[test]
-fn task_view_exposes_current_native_steps_and_durable_responsibilities() -> Result<()> {
+fn task_view_exposes_only_current_native_steps() -> Result<()> {
     let (p, mut host) = fixture()?;
     response(
         &p,
         &host,
         flow::Action::Ask {
-            options: Vec::new(),
             question: "Inspect the saved plan".into(),
         },
     )?;
@@ -2458,17 +2263,8 @@ fn task_view_exposes_current_native_steps_and_durable_responsibilities() -> Resu
     fs::write(p.root.path().join("codex/turn-release"), "")?;
     let done = wait(&host, |s| !s.running && s.question.is_some())?;
     assert!(done.native_plan.is_none());
-    let responsibilities = done.task_plan.unwrap();
-    assert_eq!(
-        responsibilities.plan.responsibilities[0].role,
-        "orchestrator"
-    );
-    assert_eq!(responsibilities.evidence.len(), 1);
     let reopened = host.dispatch(Request::OpenTask { task_id: p.task.id })?;
-    assert_eq!(
-        reopened["control"]["task_plan"]["revision"],
-        responsibilities.revision
-    );
+    assert!(reopened["control"].get("task_plan").is_none());
     assert!(reopened["control"]["native_plan"].is_null());
     host.dispatch(Request::Shutdown {})?;
     Ok(())
@@ -2490,7 +2286,6 @@ fn structured_continue_uses_task_grant_with_live_desktop_policy() -> Result<()> 
         &p,
         &host,
         flow::Action::Ask {
-            options: Vec::new(),
             question: "Finished under task exception".into(),
         },
     )?;
@@ -2739,7 +2534,7 @@ fn saved_computer_use_role(host: &mut AppHost) -> Result<RoleRevision> {
     host.store.create_role(
         RoleDefinition {
             requires_computer_use: true,
-            conversation: None,
+
             symbol: RoleSymbol::Cursor,
             model: Some(host.settings.catalog[0].model.clone()),
             effort: Some("high".into()),
@@ -2892,6 +2687,7 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
             stop: None,
             reason: "Historical fixture".into(),
             previous_attempt: None,
+            parent_attempt: None,
             previous_seq: None,
             input_checkpoint: None,
         };
@@ -3313,7 +3109,6 @@ fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Resu
         assert!(host
             .dispatch(Request::CreateRole {
                 definition: RoleDefinition {
-                    conversation: None,
                     name: "Fast worker".into(),
                     ..definition.clone()
                 }
@@ -4831,7 +4626,6 @@ fn no_cap_uses_100_and_preserves_credit_policy() -> Result<()> {
         &p,
         &host,
         flow::Action::Ask {
-            options: Vec::new(),
             question: "Above saved cap".into(),
         },
     )?;
@@ -4864,57 +4658,6 @@ fn no_cap_uses_100_and_preserves_credit_policy() -> Result<()> {
 }
 
 // These real host replies are also decoded by the Swift contract checker.
-fn conversation_contract_replies() -> Result<BTreeMap<String, Value>> {
-    let (_p, mut host) = fixture()?;
-    let lead = configured_host_lead(&mut host)?;
-    let mut replies = BTreeMap::new();
-    let crew = host.store.create_crew_from_roles(
-        "Replies",
-        &[host_lead_binding(lead.reference)],
-        None,
-        &host.settings.catalog,
-    )?;
-    replies.insert("conversation_unset".into(), crew.display_value()?);
-    let mut definition = lead.definition.clone();
-    definition.conversation = Some(ConversationModel {
-        model: host.settings.catalog[0].model.clone(),
-        effort: "low".into(),
-    });
-    let changed = host
-        .store
-        .update_role(lead.reference, definition, &host.settings.catalog)?;
-    let current = host
-        .store
-        .saved_crews()?
-        .into_iter()
-        .find(|t| t.reference.id == crew.reference.id)
-        .unwrap();
-    replies.insert("conversation_role".into(), serde_json::to_value(&changed)?);
-    replies.insert("conversation_set".into(), current.display_value()?);
-    let restored =
-        host.store
-            .update_role(changed.reference, lead.definition, &host.settings.catalog)?;
-    let current = host
-        .store
-        .saved_crews()?
-        .into_iter()
-        .find(|t| t.reference.id == crew.reference.id)
-        .unwrap();
-    assert!(current.config.roles[0].conversation.is_none());
-    replies.insert(
-        "conversation_restored_role".into(),
-        serde_json::to_value(restored)?,
-    );
-    replies.insert("conversation_cleared".into(), current.display_value()?);
-    host.dispatch(Request::Shutdown {})?;
-    Ok(replies)
-}
-
-#[test]
-fn role_conversation_native_requests_update_and_restore() -> Result<()> {
-    conversation_contract_replies()?;
-    Ok(())
-}
 
 #[test]
 fn reconnection_reports_new_models_without_granting_permissions() -> Result<()> {

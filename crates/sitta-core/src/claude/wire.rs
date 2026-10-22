@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::{
     ops::{Deref, DerefMut},
     process::{ChildStderr, ChildStdin, ChildStdout},
-    time::Instant,
+    time::{Duration, Instant},
 };
 pub(super) struct Wire {
     lines: JsonLines,
@@ -89,6 +89,77 @@ pub(super) fn metadata(wire: &mut Wire, value: Value) -> Result<()> {
         value.get("type").and_then(Value::as_str) == Some("control_request"),
         "An unexpected event arrived on the Claude metadata connection"
     );
+    if tool_metadata(wire, &value, &[])? {
+        return Ok(());
+    }
     wire.deny(super::protocol::text(&value, "request_id")?)?;
     anyhow::bail!("Claude requested tool execution during metadata discovery");
+}
+
+/// SDK MCP is served by the existing control connection; no child server.
+pub(super) fn tool_reply(wire: &mut Wire, value: &Value, result: Value) -> Result<()> {
+    let id = super::protocol::text(value, "request_id")?;
+    let message = &value["request"]["message"];
+    wire.reply(
+        id,
+        if let Some(id) = message.get("id") {
+            json!({"mcp_response":{"jsonrpc":"2.0","id":id,"result":result}})
+        } else {
+            json!({})
+        },
+    )
+}
+pub(super) fn tool_metadata(wire: &mut Wire, value: &Value, specs: &[Value]) -> Result<bool> {
+    let request = &value["request"];
+    if request["subtype"] != "mcp_message" || request["server_name"] != crate::role_tools::SERVER {
+        return Ok(false);
+    }
+    let message = &request["message"];
+    let Some(result) = crate::role_tools::metadata(message, specs) else {
+        return Ok(false);
+    };
+    tool_reply(wire, value, result)?;
+    Ok(true)
+}
+/// SDK registration may not appear in mcp_status yet, including on resume.
+/// Service its MCP requests until it connects, fails, or the wait expires.
+pub(super) fn wait_tools(initial: &Value, refresh: impl FnMut() -> Result<Value>) -> Result<()> {
+    wait_tools_until(initial, refresh, Instant::now() + RPC_WAIT)
+}
+
+fn wait_tools_until(
+    initial: &Value,
+    mut refresh: impl FnMut() -> Result<Value>,
+    deadline: Instant,
+) -> Result<()> {
+    let mut status = initial.clone();
+    loop {
+        let servers = status["mcpServers"]
+            .as_array()
+            .context("Claude MCP status is unavailable")?;
+        let server = servers.iter().find(|server| {
+            server["name"] == crate::role_tools::SERVER && server["source"] == "sdk"
+        });
+        let last = match server {
+            None => "not listed",
+            Some(server) => match server["status"].as_str() {
+                Some("connected") => return Ok(()),
+                Some("pending") => "pending",
+                state => anyhow::bail!(
+                    "Claude crew tools server is unavailable (status: {:?})",
+                    state
+                        .unwrap_or("unknown")
+                        .chars()
+                        .take(64)
+                        .collect::<String>()
+                ),
+            },
+        };
+        ensure!(
+            Instant::now() < deadline,
+            "Claude did not connect the Sitta crew tools before the connection deadline (last state: {last})"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        status = refresh()?;
+    }
 }

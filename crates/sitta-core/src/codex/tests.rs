@@ -186,7 +186,13 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
         // front of Sitta's task rules.
         let rules =
             crate::orchestration::session_instructions(&p.store, &p.store.attempt(p.attempt.id)?)?;
-        assert!(rules.starts_with("Execute the Sitta task"));
+        assert!(rules.contains(
+            &p.store
+                .task_crew_revision(p.attempt.task_id)?
+                .config
+                .role(&p.attempt.assignment.role)?
+                .instructions
+        ));
         assert_eq!(session.session_instruction_bytes(), rules.len() as u64);
         assert_eq!(
             serde_json::from_slice::<Value>(&fs::read(&effective)?)?,

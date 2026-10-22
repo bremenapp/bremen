@@ -138,7 +138,7 @@ int main(int argc, char **argv) {
         execv(args[0], args);
         return 2;
     }
-    if (!schema) return 2;
+    if (!schema) schema = "null";
     sigset_t mask;
     sigemptyset(&mask); sigaddset(&mask, SIGINT);
     if (sigprocmask(SIG_BLOCK, &mask, NULL)) return 2;

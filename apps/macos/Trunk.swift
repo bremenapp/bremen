@@ -45,25 +45,6 @@ struct FileTouch: Equatable {
   var name: String { (path as NSString).lastPathComponent }
 }
 
-// One shared note as the trunk shows it. Notes are model claims, never checks or
-// assessments. `passed` only means a Lead handoff referenced the question; the
-// host does not report whether it was answered, so neither does the trunk.
-struct NoteLine: Equatable, Identifiable {
-  let id: Int64
-  let kind: SharedWorkNote.Note.Kind
-  let text: String
-  let references: [String]
-  var target: String? = nil
-  var targetSymbol: RoleSymbol? = nil
-  var passed = false
-  init(_ raw: SharedWorkNote) {
-    id = raw.id
-    kind = raw.note.kind
-    text = raw.note.text
-    references = raw.note.references ?? []
-  }
-}
-
 // The model that wrote a piece of Lead prose, named only when a conversation
 // model may have written the user-facing text.
 struct ProseAuthor: Equatable {
@@ -84,7 +65,7 @@ enum TrunkBlock: Equatable, Identifiable {
   case error(id: String, text: String)
   case files(id: String, files: [FileTouch])
   case check(TimelineCheck)
-  case notes(id: String, lines: [NoteLine])
+  case roleCall(id: String, role: String, instructions: String)
   // A stretch of thinking, commands and output with no prose between, as one line.
   indirect case work(id: String, steps: [TrunkBlock])
 
@@ -92,7 +73,7 @@ enum TrunkBlock: Equatable, Identifiable {
     switch self {
     case .prose(let id, _, _, _, _), .thinking(let id, _, _, _), .tools(let id, _),
       .modelChange(let id, _), .status(let id, _), .output(let id, _, _), .error(let id, _),
-      .files(let id, _), .notes(let id, _), .work(let id, _):
+      .files(let id, _), .roleCall(let id, _, _), .work(let id, _):
       id
     case .check(let check): "check-\(check.command_id)"
     }
@@ -147,12 +128,6 @@ struct TrunkBranch: Equatable {
   let blocks: [TrunkBlock]
   // What the running attempt is doing now, from its latest running tool.
   var liveLabel: String?
-  var notes: [NoteLine] {
-    blocks.flatMap { block -> [NoteLine] in
-      if case .notes(_, let lines) = block { return lines }
-      return []
-    }
-  }
   // Expanded by default when something needs a look: work in progress, a failed
   // check or an error. The rest fold to one line.
   var foldedByDefault: Bool {
@@ -176,16 +151,7 @@ struct TrunkLead: Equatable {
   let kind: Kind
   let startedMs: Int64?
   let endedMs: Int64?
-  // A Lead handoff: why, and to which role.
-  let handoff: RoleHandoff?
-  let handoffName: String?
-  let handoffSymbol: RoleSymbol?
-  // The handoff target is working now.
-  var handoffLive = false
-  // Shared notes the Lead put into this handoff: questions to address, or facts
-  // and concerns it chose to pass on.
-  var handoffNotes: [NoteLine] = []
-  let assessment: TaskPlanState.Evidence.Assessment?
+  var segmentID = ""
   let blocks: [TrunkBlock]
   let live: Bool
 }
@@ -201,7 +167,7 @@ enum TrunkItem: Equatable, Identifiable {
   case question(id: String, text: String, author: ProseAuthor? = nil)
 
   var isFinalLead: Bool {
-    if case .lead(let lead) = self { return lead.kind == .final && lead.assessment != nil }
+    if case .lead(let lead) = self { return lead.kind == .final }
     return false
   }
 
@@ -210,7 +176,7 @@ enum TrunkItem: Equatable, Identifiable {
     case .gap(let id, _), .user(let id, _, _), .notice(let id, _), .problem(let id, _),
       .question(let id, _, _):
       id
-    case .lead(let lead): "lead-\(lead.attemptID)"
+    case .lead(let lead): "lead-\(lead.attemptID)-\(lead.segmentID)"
     case .branch(let branch): "branch-\(branch.attemptID)"
     }
   }
@@ -236,19 +202,25 @@ enum TrunkBuilder {
       }
     }
     var seen = Set<Int64>()
-    let lastLeadAttempt = input.leadRole.flatMap { input.chapterIndex?.lastWork[$0] }
+    let rootLeads = input.chapters.values.filter { isLead($0, input) }
+    let lastLeadAttempt = rootLeads.max { $0.attempt_id < $1.attempt_id }?.attempt_id
+    var finalRows: [Int64: String] = [:]
+    for segment in segments {
+      if let attempt = segment.attempt, let row = segment.rows.last { finalRows[attempt] = row.id }
+    }
     for segment in segments {
       guard let attempt = segment.attempt, let chapter = input.chapters[attempt] else {
         items += segment.rows.compactMap { trunkLevel($0, input) }
         continue
       }
-      if seen.contains(attempt) {
+      if seen.contains(attempt) && !isLead(chapter, input) {
         // A later run of an attempt already shown (interleaved Sitta rows) joins it.
         merge(segment.rows, into: &items, attempt: attempt, input: input)
         continue
       }
-      seen.insert(attempt)
-      items.append(section(chapter, rows: segment.rows, input: input, lastLead: lastLeadAttempt))
+      let firstSegment = seen.insert(attempt).inserted
+      items.append(section(chapter, rows: segment.rows, input: input, lastLead: lastLeadAttempt,
+        firstSegment: firstSegment, finalSegment: segment.rows.last?.id == finalRows[attempt]))
     }
     // The running attempt may not have produced a row yet.
     for chapter in input.chapters.values.sorted(by: { $0.started_ms < $1.started_ms })
@@ -267,7 +239,7 @@ enum TrunkBuilder {
 
   static func isLead(_ chapter: AttemptChapter, _ input: TrunkInput) -> Bool {
     guard let lead = input.leadRole else { return false }
-    return chapter.source.role == lead
+    return chapter.source.role == lead && chapter.parent_attempt == nil
   }
 
   private static func isConversation(_ chapter: AttemptChapter) -> Bool {
@@ -299,7 +271,8 @@ enum TrunkBuilder {
   }
 
   private static func section(
-    _ chapter: AttemptChapter, rows: [EventRow], input: TrunkInput, lastLead: Int64?
+    _ chapter: AttemptChapter, rows: [EventRow], input: TrunkInput, lastLead: Int64?,
+    firstSegment: Bool = true, finalSegment: Bool = true
   ) -> TrunkItem {
     let checks = input.checks.values.filter { $0.after_attempt_id == chapter.attempt_id }
       .sorted { $0.started_ms < $1.started_ms }
@@ -308,30 +281,22 @@ enum TrunkBuilder {
       let firstLead = input.chapterIndex?.first[chapter.source.role]
       let kind: TrunkLead.Kind =
         isConversation(chapter) ? .conversation :
-        chapter.end_reason == .completed && chapter.attempt_id == lastLead && chapter.handoff == nil
-        ? .final : chapter.attempt_id == firstLead ? .plan : .check
-      let target = chapter.handoff.flatMap { handoff in
-        input.chapterIndex?.roles[handoff.to]
-      }
+        chapter.end_reason == .completed && chapter.attempt_id == lastLead && finalSegment
+        ? .final : chapter.attempt_id == firstLead && firstSegment ? .plan : .check
       return .lead(
         TrunkLead(
           attemptID: chapter.attempt_id, model: chapter.source.model, provider: chapter.source.provider,
           kind: kind, startedMs: chapter.started_ms,
-          endedMs: chapter.ended_ms, handoff: chapter.handoff,
-          handoffName: target?.roleName ?? chapter.handoff?.to, handoffSymbol: target?.roleSymbol,
-          handoffLive: input.running && nextChapter(after: chapter, input)?.ended == false
-            && nextChapter(after: chapter, input)?.role == chapter.handoff?.to,
-          handoffNotes: handoffNotes(chapter.handoff, input),
-          assessment: chapter.assessment,
+          endedMs: chapter.ended_ms, segmentID: rows.first?.id ?? "pending",
           blocks: attribute(
-            blocks(rows, checks: checks, ended: chapter.ended_ms != nil, note: { noteLine($0, input) }),
+            blocks(rows, checks: checks, ended: chapter.ended_ms != nil),
             keep: keepsAuthor(kind, input)),
           live: live))
     }
     return .branch(
       TrunkBranch(
         attemptID: chapter.attempt_id,
-        title: chapter.planned_work?.responsibility.scope ?? chapter.role_name
+        title: chapter.instructions ?? chapter.role_name
           ?? chapter.source.role,
         role: chapter.role_name ?? chapter.source.role,
         symbol: chapter.role_symbol ?? .sparkles,
@@ -339,37 +304,12 @@ enum TrunkBuilder {
         state: live ? .now : .done,
         startedMs: chapter.started_ms, endedMs: chapter.ended_ms,
         endReason: chapter.end_reason,
-        summary: chapter.assessment?.summary ?? endLabel(chapter.end_reason),
+        summary: endLabel(chapter.end_reason),
         redo: input.chapterIndex?.redo[chapter.attempt_id] ?? 0,
         blocks: attribute(
-          blocks(rows, checks: checks, ended: chapter.ended_ms != nil, note: { noteLine($0, input) }),
+          blocks(rows, checks: checks, ended: chapter.ended_ms != nil),
           keep: false),
         liveLabel: live ? liveLabel(rows) : nil))
-  }
-
-  // Who a question is for and whether a later Lead handoff carried it. Target IDs
-  // resolve through the task's own attempts; unknown IDs stay as given.
-  static func noteLine(_ raw: SharedWorkNote, _ input: TrunkInput) -> NoteLine {
-    var line = NoteLine(raw)
-    guard raw.note.kind == .question, let target = raw.note.target else { return line }
-    let attempt = input.chapterIndex?.roles[target]
-    line.target = attempt?.roleName ?? target
-    line.targetSymbol = attempt?.roleSymbol ?? (target == input.leadRole ? .compass : nil)
-    line.passed = input.chapterIndex?.passedNotes.contains(raw.id) == true
-    return line
-  }
-
-  private static func handoffNotes(_ handoff: RoleHandoff?, _ input: TrunkInput) -> [NoteLine] {
-    guard let refs = handoff?.note_refs, !refs.isEmpty else { return [] }
-    let notes = input.rows.flatMap(\.notes)
-    return refs.compactMap { id in notes.first { $0.id == id }.map(NoteLine.init) }
-  }
-
-  // The attempt that started right after this one, which a Lead handoff starts.
-  private static func nextChapter(after chapter: AttemptChapter, _ input: TrunkInput)
-    -> ChapterSummary?
-  {
-    input.chapterIndex?.next[chapter.attempt_id]
   }
 
   private static func merge(
@@ -389,13 +329,9 @@ enum TrunkBuilder {
         TrunkLead(
           attemptID: lead.attemptID, model: lead.model, provider: lead.provider, kind: lead.kind,
           startedMs: lead.startedMs,
-          endedMs: lead.endedMs, handoff: lead.handoff, handoffName: lead.handoffName,
-          handoffSymbol: lead.handoffSymbol, handoffLive: lead.handoffLive,
-          handoffNotes: lead.handoffNotes,
-          assessment: lead.assessment,
+          endedMs: lead.endedMs, segmentID: lead.segmentID,
           blocks: attribute(
-            blocks(rows, checks: checks, ended: lead.endedMs != nil, before: previous,
-              note: { noteLine($0, input) }),
+            blocks(rows, checks: checks, ended: lead.endedMs != nil, before: previous),
             keep: keepsAuthor(lead.kind, input)),
           live: lead.live))
     case .branch(let b):
@@ -406,8 +342,7 @@ enum TrunkBuilder {
       }
       let merged = attribute(
         blocks(
-          rows, checks: checks, ended: b.endedMs != nil, before: previous,
-          note: { noteLine($0, input) }),
+          rows, checks: checks, ended: b.endedMs != nil, before: previous),
         keep: false)
       items[index] = .branch(
         TrunkBranch(
@@ -424,8 +359,7 @@ enum TrunkBuilder {
   // Running tools are left to the live line, and an ended chapter's file chips
   // replace its edit counts.
   static func blocks(
-    _ rows: [EventRow], checks: [TimelineCheck], ended: Bool, before: [TrunkBlock] = [],
-    note: (SharedWorkNote) -> NoteLine = { NoteLine($0) }
+    _ rows: [EventRow], checks: [TimelineCheck], ended: Bool, before: [TrunkBlock] = []
   ) -> [TrunkBlock] {
     var out = before
     var files: [FileTouch] = []
@@ -475,6 +409,11 @@ enum TrunkBuilder {
         }
         continue
       }
+      if case .roleCall(let role, let instructions) = row.payload {
+        flushTools()
+        out.append(.roleCall(id: row.id, role: role, instructions: instructions))
+        continue
+      }
       switch row.kind {
       case "thinking":
         flushTools()
@@ -487,11 +426,6 @@ enum TrunkBuilder {
         out.append(.output(id: row.id, text: row.text, streaming: row.status == .streaming))
       case "explanation", "answer", "response", "result":
         flushTools()
-        // A notes entry carries its notes; its text is only the host's caption.
-        if !row.notes.isEmpty {
-          out.append(.notes(id: row.id, lines: row.notes.map(note)))
-          continue
-        }
         guard !row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
         out.append(
           .prose(

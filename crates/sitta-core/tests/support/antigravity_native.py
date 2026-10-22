@@ -35,9 +35,22 @@ if '-p' in sys.argv and arg('-p') == '/hooks':
     emit({'status': 'SUCCESS', 'num_turns': 0, 'command': {'name': 'hooks', 'data': {'hooks': hooks}}})
     sys.exit(0)
 
+def mcp(method, params=None):
+    import urllib.request
+    config=json.loads((root/'config/mcp_config.json').read_text())
+    url=config['mcpServers']['sitta_crew']['serverUrl']
+    data=json.dumps({'jsonrpc':'2.0','id':1,'method':method,'params':params or {}}).encode()
+    request=urllib.request.Request(url,data=data,headers={'Content-Type':'application/json'})
+    return json.load(urllib.request.urlopen(request,timeout=120))['result']
+if '-p' in sys.argv and arg('-p')=='/mcp':
+    if mode()!='no-crew-tools':
+        mcp('initialize',{'protocolVersion':'2024-11-05'});mcp('tools/list')
+    emit({'status':'SUCCESS','num_turns':0,'command':{'name':'mcp','data':{}}})
+    sys.exit(0)
+
 assert '--dangerously-skip-permissions' not in sys.argv
 assert '--agent' not in sys.argv
-schema = json.loads(arg('--json-schema'))
+schema = json.loads(arg('--json-schema')) if '--json-schema' in sys.argv else None
 interrupted = False
 signal.signal(signal.SIGINT, lambda *_: globals().__setitem__('interrupted', True))
 session = arg('--conversation') if '--conversation' in sys.argv else str(uuid.uuid4())
@@ -96,7 +109,11 @@ def tool(name, args):
     output = ''
     if allowed:
         try:
-            if name == 'write_to_file': Path(args['TargetFile']).write_text(args['CodeContent'])
+            if name.startswith('mcp_sitta_crew_'):
+                result=mcp('tools/call',{'name':name.removeprefix('mcp_sitta_crew_'),'arguments':args})
+                sys.path.insert(0,str(base));import crew_fixture
+                crew_fixture.record(base,result);output=json.dumps(result)
+            elif name == 'write_to_file': Path(args['TargetFile']).write_text(args['CodeContent'])
             elif name == 'view_file': output = Path(args['AbsolutePath']).read_text()
             elif name == 'read_url_content':
                 import urllib.request
@@ -195,6 +212,11 @@ for line in sys.stdin:
         (root / 'quota-high').touch()
     if m in ('hold', 'limited'):
         while not interrupted: time.sleep(.01)
+    elif m == 'crew-tools':
+        sys.path.insert(0,str(base));import crew_fixture
+        crew_plan=crew_fixture.plan(base)
+        for call in crew_plan.get('calls',[]):tool('mcp_sitta_crew_'+call['name'],call.get('arguments',{}))
+        if crew_plan.get('write'):tool('write_to_file',{'TargetFile':str(workspace/crew_plan['write']['path']),'CodeContent':crew_plan['write']['content'],'Overwrite':True})
     elif m == 'workflow':
         command_file = base / 'workflow-native-command'
         sequence = base / 'workflow-native.json'
@@ -227,15 +249,16 @@ for line in sys.stdin:
         tool('write_to_file', {'TargetFile': str(workspace / 'result.txt'), 'CodeContent': ((workspace / 'result.txt').read_text() if (workspace / 'result.txt').exists() else '') + '|antigravity' if m == 'handoff' else '한' * 600 if m == 'native-long-write' else str(turn), 'Overwrite': True})
     summary_file = base / 'workflow-summary.json'
     summary = row['summary'] if m == 'workflow' and row is not None else json.loads(summary_file.read_text()) if m == 'workflow' and summary_file.exists() else 'fixture'
+    if m=='crew-tools':summary=crew_plan['text']
     if m in ('native-path', 'native-read-path'): summary = path_result
     if m == 'workflow': tool('finish', {'actions': [], 'summary': summary})
     if m not in ('native-no-stop', 'native-child-no-stop'):
         # File-only handoff holds explicitly report idle after interruption.
         # Command/workflow fixtures retain their missing-stop failure behavior.
-        hook({'executionNum': 1 if m == 'native-stop-execution' else 0, 'fullyIdle': m != 'native-busy' and deferred_child is None, 'terminationReason': 'TERMINAL_STEP_TYPE' if deferred_child else 'NO_TOOL_CALL', 'error': ''}, drain_after_interrupt=m in ('hold', 'limited'))
+        hook({'executionNum': 1 if m == 'native-stop-execution' else 0, 'fullyIdle': m != 'native-busy' and deferred_child is None, 'terminationReason': 'TERMINAL_STEP_TYPE' if deferred_child else 'NO_TOOL_CALL', 'error': ''}, drain_after_interrupt=m in ('hold', 'limited', 'crew-tools'))
     step_index += 1
     conversation_file.write_text(json.dumps({'turns': total_turns, 'step_index': step_index, 'cwd': str(Path.cwd()), 'history': history}))
-    result = {'conversation_id': session, 'status': 'INTERRUPTED' if interrupted else 'SUCCESS', 'num_turns': total_turns, 'json_schema': schema, 'structured_output': {'actions': [], 'summary': summary}}
+    result = {'conversation_id': session, 'status': 'INTERRUPTED' if interrupted else 'SUCCESS', 'num_turns': total_turns, 'json_schema': schema, 'response': summary}
     if m not in ('no-usage', 'hold'):
         result['usage'] = {'input_tokens': total_turns * 100, 'output_tokens': total_turns * 10, 'thinking_tokens': 0, 'cache_read_tokens': 0, 'total_tokens': total_turns * 110}
     emit({'event': 'result', 'result': result})

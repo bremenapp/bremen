@@ -23,15 +23,13 @@ pub(crate) fn audit(
             | "stop_requested"
             | "stop_reconciled"
             | "completed"
+            | "task_finished"
             | "user_cancelled"
             | "user_resumed"
             | "command_admitted"
             | "command_ended"
             | "command_process_transition"
             | "command_stop_requested"
-            | "decision_accepted"
-            | "conversation_response"
-            | "decision_rejected"
             | "agent_tool"
             | "workspace_reconciled"
             | "pull_request_observed"
@@ -116,12 +114,6 @@ pub(crate) fn audit(
                 e.detail.push_str(&format!(
                     "\nheld by the conversation: {}",
                     input.omitted.join(" · ")
-                ));
-            }
-            if input.notes.held > 0 || input.notes.selected > 0 {
-                e.detail.push_str(&format!(
-                    "\nshared notes: sent {} of {} held · {} selected · {} bytes",
-                    input.notes.sent, input.notes.held, input.notes.selected, input.notes.bytes
                 ));
             }
             e
@@ -232,6 +224,14 @@ pub(crate) fn audit(
                 },
             )
         }
+        "task_finished" => {
+            let mut e = entry(TimelineKind::Result, "Task complete");
+            e.payload = Some(TimelinePayload::Transition {
+                end_reason: AttemptEndReason::Completed,
+                instructions: None,
+            });
+            e
+        }
         "completed" => {
             let mut e = entry(TimelineKind::Result, "Task complete");
             e.reference = Some(TimelineReference::Verification(
@@ -309,70 +309,6 @@ pub(crate) fn audit(
             e.reference = Some(TimelineReference::Tool(run.id));
             e
         }
-        "decision_rejected" => {
-            let mut e = entry(
-                TimelineKind::Error,
-                if raw["repeated"].as_bool() == Some(true) {
-                    "Repeated response error · awaiting follow-up"
-                } else {
-                    "Response repair requested · same assigned model continues"
-                },
-            );
-            e.detail = raw["reason"].as_str().unwrap_or_default().into();
-            e
-        }
-        "conversation_response" => {
-            let mut e = if let Some(question) = raw["question"].as_str() {
-                entry(TimelineKind::Waiting, question)
-            } else {
-                entry(TimelineKind::Handoff, "Lead conversation written")
-            };
-            if let Some(failure) = raw["failure"].as_str() {
-                e.detail = format!("Used the Lead's original response because the conversation call failed: {failure}");
-            }
-            e
-        }
-        "decision_accepted" => {
-            let action = &raw["action"];
-            match action["kind"].as_str() {
-                Some("model") => {
-                    let mut e = entry(
-                        TimelineKind::Handoff,
-                        if raw["continuing"].as_bool() == Some(true) {
-                            "The same agent continues"
-                        } else {
-                            "Handoff to the next role"
-                        },
-                    );
-                    e.detail = format!(
-                        "{} · {}",
-                        action["request"]["role"].as_str().unwrap_or_default(),
-                        action["request"]["reason"].as_str().unwrap_or_default()
-                    );
-                    e
-                }
-                Some("ask") => entry(
-                    TimelineKind::Waiting,
-                    if raw["response_pending"] == true {
-                        "Writing the user question"
-                    } else {
-                        action["question"]
-                            .as_str()
-                            .unwrap_or("Awaiting user response")
-                    },
-                ),
-                Some("reply") => entry(
-                    TimelineKind::Handoff,
-                    "Accepted response for completed results",
-                ),
-                Some("check") => entry(TimelineKind::Handoff, "Accepted check execution request"),
-                Some("complete") => entry(
-                    TimelineKind::Handoff,
-                    "Accepted completion assessment · awaiting final state confirmation",
-                ),
-                _ => anyhow::bail!("unknown accepted timeline action"),
-            }
-        }
         _ => unreachable!(),
     };
     if let Some(id) = attempt_id {
@@ -381,133 +317,15 @@ pub(crate) fn audit(
     if let Some(s) = &e.source {
         if kind == "admitted" {
             e.payload = Some(TimelinePayload::Assignment {
-                planned_work: presentation::assigned(db, task_id, &s.role)?,
-            });
-        } else if kind == "decision_accepted" {
-            let action = &raw["action"];
-            // Same-conversation continuation supersedes its contribution in
-            // task_plan; presentation must not revive discarded evidence.
-            let assessment = raw
-                .get("contribution")
-                .filter(|_| raw["continuing"] != true)
-                .filter(|v| !v.is_null())
-                .or_else(|| action.get("assessment"))
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()?;
-            let end_reason = if action["kind"] == "ask" {
-                AttemptEndReason::AwaitingResponse
-            } else if assessment.is_some() {
-                AttemptEndReason::Completed
-            } else {
-                AttemptEndReason::Continuing
-            };
-            let handoff =
-                (action["kind"] == "model" && raw["continuing"] != true).then(|| RoleHandoff {
-                    note_refs: serde_json::from_value(action["request"]["note_refs"].clone())
-                        .unwrap_or_default(),
-                    from: s.role.clone(),
-                    to: action["request"]["role"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .into(),
-                    reason: action["request"]["reason"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .into(),
-                });
-            e.payload = Some(TimelinePayload::Transition {
-                end_reason,
-                assessment,
-                handoff,
-                planned_work: presentation::assigned(db, task_id, &s.role)?,
+                instructions: presentation::assigned(db, task_id, &s.role)?,
             });
         } else if kind == "quota_stop" {
             e.payload = Some(TimelinePayload::Transition {
                 end_reason: AttemptEndReason::AwaitingResponse,
-                assessment: None,
-                handoff: None,
-                planned_work: presentation::assigned(db, task_id, &s.role)?,
-            });
-        } else if kind == "decision_rejected" {
-            e.payload = Some(TimelinePayload::Transition {
-                end_reason: if raw["repeated"] == true {
-                    AttemptEndReason::AwaitingResponse
-                } else {
-                    AttemptEndReason::Error
-                },
-                assessment: None,
-                handoff: None,
-                planned_work: presentation::assigned(db, task_id, &s.role)?,
+                instructions: presentation::assigned(db, task_id, &s.role)?,
             });
         }
     }
-    let response_source = e.source.clone();
     append(db, task_id, e)?;
-    if (kind == "decision_accepted" && raw["response_pending"] != true)
-        || kind == "conversation_response"
-    {
-        let legacy_answer = if raw["action"]["kind"] == "complete"
-            && raw.get("response").is_none_or(Value::is_null)
-        {
-            let assessment: Assessment =
-                serde_json::from_value(raw["action"]["assessment"].clone())?;
-            Some(format!(
-                "{}\n\n{}{}",
-                assessment.summary,
-                assessment.evidence,
-                if assessment.limitations.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        "\n\nUnverified scope: {}",
-                        assessment.limitations.join("; ")
-                    )
-                }
-            ))
-        } else {
-            None
-        };
-        if let Some(response) = raw
-            .get("response")
-            .and_then(Value::as_str)
-            .or(legacy_answer.as_deref())
-            .filter(|s| !s.trim().is_empty())
-        {
-            // Split the response without clipping it. The common block identity
-            // lets readers reconstruct a long answer as one display item.
-            let seq: i64 = db.query_row(
-                "SELECT seq FROM timeline_heads WHERE task_id=?1",
-                [task_id],
-                |r| r.get(0),
-            )?;
-            let mut remaining = response;
-            let mut operation = crate::content::ContentOperation::Replace;
-            loop {
-                let (part, more) = clip(remaining, TEXT_LIMIT);
-                remaining = &remaining[part.len()..];
-                let mut answer = entry(TimelineKind::Answer, part);
-                answer.source = response_source.clone();
-                answer.stream = Some(TimelineStream {
-                    started_ms: None,
-                    ended_ms: None,
-                    turn_id: format!("decision-{seq}"),
-                    item_id: "response".into(),
-                    part: 0,
-                    operation,
-                    status: if more {
-                        crate::content::ContentStatus::Streaming
-                    } else {
-                        crate::content::ContentStatus::Complete
-                    },
-                });
-                append(db, task_id, answer)?;
-                if !more {
-                    break;
-                }
-                operation = crate::content::ContentOperation::Append;
-            }
-        }
-    }
     Ok(())
 }

@@ -126,6 +126,17 @@ fn clipped(text: &str) -> String {
 }
 
 impl ClaudeAttempt {
+    pub(crate) fn role_boundary_ready(&self) -> bool {
+        self.native.tools.values().all(|tool| {
+            tool.permission == Some(false)
+                || tool
+                    .name
+                    .strip_prefix("mcp__sitta_crew__")
+                    .is_some_and(|name| self.tools.contains(name))
+        }) && self.native.background.is_empty()
+            && self.native.unlinked_tasks.is_empty()
+    }
+
     pub(super) fn refresh_native_quota(&mut self, store: &mut Store) -> Result<bool> {
         if self.state.turn_status != Some(TurnStatus::Running)
             || self.state.protocol_failed
@@ -244,7 +255,11 @@ impl ClaudeAttempt {
                 "Agent" | "Task" => Some(self.subagent_tool(input)),
                 _ => None,
             };
-            if tool.is_none() {
+            if tool.is_none()
+                && !name
+                    .strip_prefix("mcp__sitta_crew__")
+                    .is_some_and(|name| self.tools.contains(name))
+            {
                 store.observe_native_tool(
                     self.state.attempt_id,
                     self.state.turn_id.as_deref().unwrap_or_default(),
@@ -332,6 +347,23 @@ impl ClaudeAttempt {
                 && self.native.approvals.len() < 64,
             "The Claude approval request changed or was duplicated"
         );
+        if tool
+            .name
+            .strip_prefix("mcp__sitta_crew__")
+            .is_some_and(|name| self.tools.contains(name))
+        {
+            let attempt = store.attempt(self.state.attempt_id)?;
+            let allow = tool.parent.is_none()
+                && attempt.stop_requested.is_none()
+                && store.pending_messages(attempt.task_id)? == 0;
+            let response = if allow {
+                json!({"behavior":"allow","updatedInput":tool.input,"toolUseID":key})
+            } else {
+                json!({"behavior":"deny","message":"Only the active lead can call crew tools","toolUseID":key})
+            };
+            self.native.tools.get_mut(key).unwrap().permission = Some(allow);
+            return self.wire.reply(id, response);
+        }
         let request = ClaudeApproval {
             identity: crate::identity::fresh()?,
             request_id: id.into(),
@@ -617,7 +649,12 @@ impl ClaudeAttempt {
                     self.retire_child(&id);
                 }
             }
-            if tool.run.is_none() {
+            if tool.run.is_none()
+                && !tool
+                    .name
+                    .strip_prefix("mcp__sitta_crew__")
+                    .is_some_and(|name| self.tools.contains(name))
+            {
                 let status = if tool.permission == Some(false) {
                     AgentToolStatus::Declined
                 } else if failed {

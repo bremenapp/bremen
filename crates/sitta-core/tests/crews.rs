@@ -612,7 +612,7 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
         .create_role(
             RoleDefinition {
                 requires_computer_use: false,
-                conversation: None,
+
                 speed: Default::default(),
                 symbol: RoleSymbol::Sparkles,
                 effort: Some(Effort::Level("low".into())),
@@ -793,7 +793,7 @@ fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definiti
         .create_role(
             RoleDefinition {
                 requires_computer_use: false,
-                conversation: None,
+
                 speed: Default::default(),
                 symbol: RoleSymbol::Sparkles,
                 effort: Some(Effort::Level("low".into())),
@@ -868,7 +868,7 @@ fn user_role(store: &mut Store, name: &str, selected: &str) -> RoleRevision {
         .create_role(
             RoleDefinition {
                 requires_computer_use: false,
-                conversation: None,
+
                 speed: Default::default(),
                 symbol: RoleSymbol::Sparkles,
                 effort: Some(if selected == "b" {
@@ -1614,58 +1614,13 @@ fn saved_explore_general_crews_and_tasks_are_not_converted() {
         .all(|r| r.definition.name != "Architecture" && r.definition.name != "Design"));
 }
 
-#[test]
-fn conversation_settings_are_lead_only_supported_and_pinned_in_old_tasks() {
-    let mut p = Project::new();
-    let lead = p
-        .store
-        .roles()
-        .unwrap()
-        .into_iter()
-        .find(|r| r.definition.name == "Lead")
-        .unwrap();
-    let task = p.task("before-conversation", None);
-    let before = p.store.task_crew_revision(task.id).unwrap();
-    let mut definition = lead.definition;
-    definition.conversation = Some(ConversationModel {
-        model: model("a"),
-        effort: "unsupported".into(),
-    });
-    assert!(p
-        .store
-        .update_role(lead.reference, definition.clone(), &catalog())
-        .is_err());
-    definition.conversation.as_mut().unwrap().effort = "high".into();
-    let lead = p
-        .store
-        .update_role(lead.reference, definition.clone(), &catalog())
-        .unwrap();
-    assert_eq!(
-        p.store.default_crew().unwrap().config.roles[0].conversation,
-        definition.conversation
-    );
-    assert_eq!(p.store.task_crew_revision(task.id).unwrap(), before);
-    definition.name = "Other".into();
-    definition.model = Some(model("a"));
-    definition.effort = Some("high".into());
-    assert!(p.store.create_role(definition, &catalog()).is_err());
-    let mut definition = lead.definition;
-    definition.conversation = None;
-    p.store
-        .update_role(lead.reference, definition, &catalog())
-        .unwrap();
-    assert!(p.store.default_crew().unwrap().config.roles[0]
-        .conversation
-        .is_none());
-}
-
 // Model a role saved before Computer Use was removed from the starter list.
 fn saved_computer_use_role(store: &mut Store) -> RoleRevision {
     store
         .create_role(
             RoleDefinition {
                 requires_computer_use: true,
-                conversation: None,
+
                 symbol: RoleSymbol::Cursor,
                 model: Some(model("a")),
                 effort: Some("high".into()),

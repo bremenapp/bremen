@@ -1,6 +1,6 @@
 //! Provider-observed tools, separate from host-supervised commands and model prose.
 use crate::store::*;
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
@@ -94,53 +94,6 @@ pub(crate) fn observe_files(root: &std::path::Path, paths: &[String]) -> Vec<Obs
 }
 
 impl Store {
-    /// Bounded handoff context. Full records remain available through agent_tools.
-    pub(crate) fn recent_agent_tools(&self, task_id: i64) -> Result<Vec<AgentToolRun>> {
-        let after: i64 = self.db.query_row(
-            "SELECT coalesce((SELECT id FROM agent_tools WHERE task_id=?1 ORDER BY id DESC LIMIT 1 OFFSET 4),0)",
-            [task_id], |r| r.get(0),
-        )?;
-        let mut runs = self.agent_tools(task_id, after, 4)?;
-        for run in &mut runs {
-            run.display = None;
-            match &mut run.tool {
-                AgentTool::Command {
-                    command,
-                    output,
-                    output_truncated,
-                    ..
-                } => {
-                    *command = command.chars().take(4096).collect();
-                    if let Some(text) = output {
-                        let clipped: String = text.chars().take(4096).collect();
-                        *output_truncated |= clipped.len() < text.len();
-                        *text = clipped;
-                    }
-                }
-                AgentTool::FileChange { paths } => {
-                    paths.truncate(16);
-                    for path in paths {
-                        *path = path.chars().take(1024).collect();
-                    }
-                }
-                AgentTool::Subagent {
-                    prompt,
-                    result,
-                    result_truncated,
-                    ..
-                } => {
-                    *prompt = prompt.chars().take(4096).collect();
-                    if let Some(text) = result {
-                        let clipped: String = text.chars().take(4096).collect();
-                        *result_truncated |= clipped.len() < text.len();
-                        *text = clipped;
-                    }
-                }
-            }
-        }
-        Ok(runs)
-    }
-
     /// Read a bounded page of provider tools in execution order. Pass the last
     /// returned ID as `after`; a tool's status may change until its attempt ends.
     pub fn agent_tools(&self, task_id: i64, after: i64, limit: usize) -> Result<Vec<AgentToolRun>> {
@@ -320,13 +273,4 @@ impl Store {
         })
         .collect()
     }
-}
-
-pub(crate) fn last_tool(db: &rusqlite::Connection, task_id: i64) -> Result<Option<i64>> {
-    db.query_row(
-        "SELECT max(id) FROM agent_tools WHERE task_id=?1",
-        [task_id],
-        |r| r.get(0),
-    )
-    .context("read last agent tool")
 }

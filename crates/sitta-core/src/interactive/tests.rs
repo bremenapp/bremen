@@ -354,6 +354,7 @@ fn interrupted_native_plan_is_hidden_until_a_real_worker_is_attached() -> Result
         stop: None,
         reason: "Interrupted display fixture".into(),
         previous_attempt: None,
+        parent_attempt: None,
         previous_seq: None,
         input_checkpoint: None,
     };
@@ -396,59 +397,6 @@ fn interrupted_native_plan_is_hidden_until_a_real_worker_is_attached() -> Result
     );
     view.execution.shared.state.lock().unwrap().running = false;
     app.shutdown()?;
-    Ok(())
-}
-
-#[test]
-fn next_instruction_is_hidden_during_execution_questions_and_cleanup() -> Result<()> {
-    let (_root, mut c, mut flow) = fixture()?;
-    flow["action"] = json!({"kind":"reply"});
-    flow["next_instruction"] = json!("다음 지시");
-    c.store.db.execute(
-        "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
-        params![c.task_id, flow.to_string()],
-    )?;
-    crate::store::state(&c.store.db, c.task_id, TaskState::Completed)?;
-    assert_eq!(c.snapshot()?.next_instruction.as_deref(), Some("다음 지시"));
-    for mode in 0..6 {
-        {
-            let mut state = c.execution.shared.state.lock().unwrap();
-            match mode {
-                0 => state.running = true,
-                1 => state.cancelling = true,
-                2 => state.recovering = true,
-                3 => {
-                    state.pending = Some(Prompt {
-                        id: 1,
-                        kind: "agent_stop",
-                        detail: json!({}),
-                    })
-                }
-                4 => state.waiting_until = Some(i64::MAX),
-                _ => state.closed = true,
-            }
-        }
-        assert!(c.snapshot()?.next_instruction.is_none(), "mode {mode}");
-        *c.execution.shared.state.lock().unwrap() = State::default();
-    }
-    for state in [
-        TaskState::Ready,
-        TaskState::Waiting,
-        TaskState::Running,
-        TaskState::Blocked,
-        TaskState::Interrupted,
-    ] {
-        crate::store::state(&c.store.db, c.task_id, state)?;
-        assert!(c.snapshot()?.next_instruction.is_none());
-    }
-    crate::store::state(&c.store.db, c.task_id, TaskState::Completed)?;
-    c.store.send_message(c.task_id, "new", "계속해 줘")?;
-    assert!(c.snapshot()?.next_instruction.is_none());
-    crate::messages::cancel_outstanding(&c.store.db, c.task_id)?;
-    assert!(
-        c.snapshot()?.next_instruction.is_none(),
-        "cancelling a pending message cannot restore an old suggestion"
-    );
     Ok(())
 }
 
@@ -519,52 +467,6 @@ fn pending_message_edits_and_deletion_are_atomic_and_refresh_history() -> Result
     assert_eq!(
         controller.store.user_messages(id, message, 10)?[0].text,
         "delivered"
-    );
-    Ok(())
-}
-
-#[test]
-fn question_options_follow_question_visibility_and_keep_free_form_reply_guards() -> Result<()> {
-    let (_root, mut c, mut flow) = fixture()?;
-    assert!(c.snapshot()?.question_options.is_empty()); // Historical record without options.
-    flow["action"]["options"] = json!([
-        {"label":"Inspect","description":"Review the result.","recommended":true},
-        {"label":"Revise","description":"Update the result."}
-    ]);
-    c.store.db.execute(
-        "UPDATE orchestrations SET data=?2 WHERE task_id=?1",
-        params![c.task_id, flow.to_string()],
-    )?;
-    let shown = c.snapshot()?;
-    assert_eq!(shown.question_options.len(), 2);
-    c.execution.shared.state.lock().unwrap().running = true;
-    let hidden = c.snapshot()?;
-    assert!(hidden.question.is_none() && hidden.question_options.is_empty());
-    c.execution.shared.state.lock().unwrap().running = false;
-    crate::store::state(&c.store.db, c.task_id, TaskState::Blocked)?;
-    let hidden = c.snapshot()?;
-    assert!(hidden.question.is_none() && hidden.question_options.is_empty());
-    crate::store::state(&c.store.db, c.task_id, TaskState::Ready)?;
-    assert!(c
-        .store
-        .send_message_at(
-            c.task_id,
-            "stale-choice",
-            "Inspect",
-            Some(shown.workflow_revision + 1)
-        )
-        .unwrap_err()
-        .is::<crate::StaleMessageQuestion>());
-    assert!(c.store.user_messages(c.task_id, 0, 10)?.is_empty());
-    c.store.send_message_at(
-        c.task_id,
-        "custom-reply",
-        "다른 방법으로 진행해 줘",
-        Some(shown.workflow_revision),
-    )?;
-    assert_eq!(
-        c.store.user_messages(c.task_id, 0, 10)?[0].text,
-        "다른 방법으로 진행해 줘"
     );
     Ok(())
 }

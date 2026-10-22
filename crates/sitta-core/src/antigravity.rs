@@ -148,6 +148,7 @@ pub struct AntigravityDiscovery {
     /// account, so this stays empty; the field keeps the connection evidence
     /// shape identical across providers.
     pub(crate) unverified: Vec<String>,
+    pub(crate) role_tools: bool,
     pub account: String,
     pub models: Vec<String>,
     pub model_catalog: crate::providers::ModelCatalogDiagnostics,
@@ -268,7 +269,18 @@ impl AntigravityDiscovery {
             "stream initialization and process exit",
             profile.verify_stream(&models[0], &account),
         )?;
+        let role_tools = check
+            .prefer(
+                crate::role_tools::CAPABILITY,
+                (|| {
+                    let server = crate::role_tools::http::Server::bind(vec![])?;
+                    profile.role_server(&server)?;
+                    profile.verify_role_server(&server, &account)
+                })(),
+            )
+            .is_some();
         Ok(Self {
+            role_tools,
             unverified: check.unverified(),
             cli_version: check.version,
             executable: executable.canonicalize()?,
@@ -290,6 +302,7 @@ pub struct AntigravityAttempt {
     native: native::NativeState,
     usage_baseline: Option<Usage>,
     session_instruction_bytes: u64,
+    pub(crate) tools: Option<crate::role_tools::http::Server>,
 }
 impl AntigravityAttempt {
     pub fn state(&self) -> &AntigravityState {
@@ -311,6 +324,11 @@ impl AntigravityAttempt {
         let rules = isolation::rule_file(&crate::orchestration::session_instructions(
             store, &attempt,
         )?);
+        let tool_specs = crate::role_tools::Tools::for_attempt(store, &attempt)?;
+        ensure!(
+            !tool_specs.enabled() || discovery.role_tools,
+            "This CLI cannot lead"
+        );
         let assignment = attempt.assignment;
         assignment.selected_effort(&discovery.capabilities())?;
         ensure!(
@@ -355,6 +373,14 @@ impl AntigravityAttempt {
             &discovery.account,
             Some(&rules),
         )?;
+        let tools = if tool_specs.enabled() {
+            let server = crate::role_tools::http::Server::bind(tool_specs.specs)?;
+            profile.role_server(&server)?;
+            profile.verify_role_server(&server, &discovery.account)?;
+            Some(server)
+        } else {
+            None
+        };
         profile.protect_other_profiles(&session::directory(store))?;
         let mut native = native::NativeState::new(bridge);
         native.last_started = previous.as_ref().and_then(|s| s.last_tool_step);
@@ -369,8 +395,6 @@ impl AntigravityAttempt {
             "stream-json".into(),
             "--print-timeout".into(),
             "0".into(),
-            "--json-schema".into(),
-            serde_json::to_string(&protocol::schema())?,
             "-p".into(),
             "".into(),
         ];
@@ -424,6 +448,7 @@ impl AntigravityAttempt {
             usage_baseline: previous.as_ref().and_then(|s| s.conversation_usage.clone()),
             native,
             session_instruction_bytes: rules.len() as u64,
+            tools,
         };
         store.save_provider_state(id, &this.state)?;
         let deadline = Instant::now() + RPC_WAIT;
@@ -450,7 +475,7 @@ impl AntigravityAttempt {
                                 == Some(this.assignment.model.model.as_str())
                             && v.pointer("/init/cwd").and_then(Value::as_str)
                                 == this.profile.cwd.to_str()
-                            && v.pointer("/init/json_schema") == Some(&protocol::schema()),
+                            && v.pointer("/init/json_schema").is_none_or(Value::is_null),
                         "Antigravity did not apply the execution settings"
                     );
                     this.state.session_id = text(&v, "conversation_id")?.into();
@@ -752,25 +777,11 @@ impl AntigravityAttempt {
                 TurnStatus::Failed
             },
         );
-        let mut summary = String::new();
-        if status == "SUCCESS" && !stopping {
-            ensure!(
-                v.get("json_schema") == Some(&protocol::schema()),
-                "The Antigravity response schema changed"
-            );
-            let proposal: protocol::Proposal = serde_json::from_value(
-                v.get("structured_output")
-                    .context("The Antigravity file request is missing")?
-                    .clone(),
-            )?;
-            // The structured response keeps the verified schema; a native run
-            // never proposes proxied file actions.
-            ensure!(
-                proposal.actions.is_empty(),
-                "A native Antigravity response contains a proxied file request"
-            );
-            summary = proposal.summary;
-        }
+        let summary = if status == "SUCCESS" && !stopping {
+            text(v, "response")?.to_owned()
+        } else {
+            String::new()
+        };
         self.emit(AntigravityEvent::Turn {
             number: self.state.turns_started,
             status: self.state.turn_status.unwrap(),
@@ -907,8 +918,3 @@ impl AntigravityAttempt {
 }
 #[cfg(test)]
 mod tests;
-
-/// Instructions for the native tools enabled by this adapter.
-pub(crate) fn tool_instructions() -> &'static str {
-    "Use the platform's native tools, skills, plugins, MCP servers and delegation when useful for the assigned role. Follow the platform's permission policy and the user's instructions. Keep the selected main model, effort and speed; the platform manages internal helper models. Read-only roles must not modify files. Record actual checks in your evidence; use a Check action for a separate host-supervised check when useful. Helper findings do not count as another crew role's contribution."
-}

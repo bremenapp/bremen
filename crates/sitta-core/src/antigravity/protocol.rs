@@ -351,32 +351,6 @@ pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<AntigravityQuot
         unsupported: None,
     })
 }
-pub(super) fn schema() -> Value {
-    json!({"type":"object","properties":{
-        "actions":{"type":"array","maxItems":16,"items":{"type":"object","properties":{
-            "name":{"type":"string","enum":["sitta_read_file","sitta_write_file"]},"path":{"type":"string"},
-            "content":{"type":["string","null"]},"expected_sha256":{"type":["string","null"]}},
-            "required":["name","path","content","expected_sha256"],"additionalProperties":false}},
-        "summary":{"type":"string"},
-        "progress":{"type":"string","description":"Optional user-facing update for a file-action proposal, without control JSON or tool arguments."}},
-        "required":["actions","summary"],"additionalProperties":false})
-}
-/// The verified structured response. `progress` stays in the schema for the
-/// pinned CLI contract and is not read.
-#[derive(Clone, Debug, Deserialize)]
-pub(super) struct Proposal {
-    pub actions: Vec<Action>,
-    pub summary: String,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Action {
-    pub name: String,
-    pub path: String,
-    pub content: Option<String>,
-    pub expected_sha256: Option<String>,
-}
-
 pub(super) fn usage(session: &str, model: &str, v: &Value) -> Result<Option<Usage>> {
     let Some(v) = v.get("usage") else {
         return Ok(None);

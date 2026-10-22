@@ -53,17 +53,7 @@ struct RolesCrewsScreen: View {
         RoleLine(
           model: model, role: role, speed: showsSpeed, nameWidth: Self.nameWidth, edit: { openEditor(role) },
           delete: { confirmDeleteRole(role) })
-        if isLead(role) {
-          RepliesLine(
-            capabilities: model.crews?.models ?? [], value: role.definition.conversation,
-            following: role.definition.conversation == nil, lead: role.definition.model,
-            nameWidth: Self.nameWidth, disabled: model.busy
-          ) { next in
-            var definition = role.definition
-            definition.conversation = next
-            model.updateRole(role, definition)
-          }
-        }
+
       }
       Button { openEditor(nil) } label: {
         Label("New role", systemImage: "plus").font(Typeface.text(13))
@@ -76,7 +66,7 @@ struct RolesCrewsScreen: View {
     }
   }
 
-  // Rows line up with the role columns by height: 40 per role, 30 for Replies.
+  // Crew membership rows align with each role.
   private var crewColumns: some View {
     ScrollView(.horizontal) {
       VStack(alignment: .leading, spacing: 0) {
@@ -87,7 +77,6 @@ struct RolesCrewsScreen: View {
         .frame(height: Self.headHeight, alignment: .bottom)
         ForEach(roles) { role in
           HStack(spacing: 0) { ForEach(teams) { team in membership(role, in: team) } }
-          if isLead(role) { Color.clear.frame(width: 1, height: 30) }
         }
       }
     }
@@ -358,17 +347,7 @@ struct RoleTable: View {
         RoleLine(
           model: model, role: role, speed: speed, edit: edit.map { open in { open(role) } },
           delete: delete.map { confirm in { confirm(role) } })
-        if edit != nil, role.reference.id == model.leadRoleReference?.id {
-          RepliesLine(
-            capabilities: model.crews?.models ?? [], value: role.definition.conversation,
-            following: role.definition.conversation == nil, lead: role.definition.model,
-            disabled: model.busy
-          ) { next in
-            var definition = role.definition
-            definition.conversation = next
-            model.updateRole(role, definition)
-          }
-        }
+
       }
     }
   }
@@ -789,7 +768,6 @@ private struct RoleEditor: View {
         capabilities: capabilities, model: $draft.model, effort: $draft.effort,
         speed: role == nil ? $speed : $draft.speed,
         recommended: role.flatMap { model.recommendedPick(for: $0.definition.name) })
-      if lead { ConversationField(capabilities: capabilities, value: $draft.conversation) }
       if role == nil, !model.savedTeams.isEmpty { joinList }
       HStack(spacing: 8) {
         if let role, !lead {
@@ -998,118 +976,6 @@ struct ExecutionFields: View {
       Text("—").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
         .padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading).frame(height: 32)
         .boxed().opacity(0.5)
-    }
-  }
-}
-
-// The Lead's optional writer for user-facing text. Empty means the Lead writes.
-private struct ConversationField: View {
-  let capabilities: [ModelCapability]
-  @Binding var value: ConversationModel?
-
-  var body: some View {
-    Field(label: "Replies", tip: RepliesLine.tip) {
-      Chooser(width: 300, filterPrompt: "Filter models") {
-        [ChoiceSection(choices: [Choice(id: "lead", title: "Same as Lead", selected: value == nil) { value = nil }])]
-          + ModelChoices.sections(capabilities, checked: value?.model) { capability in
-            value = ConversationModel(model: capability.model, effort: RepliesLine.effort(capability))
-          }
-      } label: {
-        HStack(spacing: 8) {
-          if let value {
-            ProviderMark(provider: value.model.provider, size: 8)
-            Text(value.model.model).font(Typeface.text(12.5)).foregroundStyle(Palette.black)
-            if let effort = EffortText.text(value.effort) { Tag(text: effort) }
-          } else {
-            Text("Same as Lead").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
-          }
-          Spacer(minLength: 4)
-          Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.fog)
-        }
-        .padding(.horizontal, 10).frame(height: 32).boxed()
-      }
-    }
-  }
-}
-
-// The Lead's Replies model, as a row under the Lead: it is not a role, has no
-// branch and never runs on its own. Empty means the Lead writes its own
-// replies and no call is added, shown as the Lead's model, faded.
-private struct RepliesLine: View {
-  static let tip = "Writes only questions and replies from the Lead's decisions. A separate model adds one call per message."
-  let capabilities: [ModelCapability]
-  let value: ConversationModel?
-  let following: Bool
-  let lead: ModelIdentity?
-  var nameWidth: CGFloat? = nil
-  let disabled: Bool
-  let commit: (ConversationModel?) -> Void
-
-  var body: some View {
-    HStack(spacing: 0) {
-      Color.clear.frame(width: TableHead.mark, height: 30)
-      HStack(spacing: 6) {
-        Image(systemName: "bubble.left").font(.system(size: 11))
-        Text("Replies").font(Typeface.text(12.5))
-      }
-      .foregroundStyle(Palette.fog).padding(.leading, 8)
-      .nameColumn(nameWidth.map { 8 + $0 }).tip(Self.tip)
-      modelMenu.frame(width: ModelCells.modelWidth, alignment: .leading)
-      effortCell.frame(width: ModelCells.tuneWidth, alignment: .leading)
-      Color.clear.frame(width: 28 + 8)
-    }
-    .padding(.horizontal, 8).frame(height: 30)
-    .disabled(disabled)
-    .accessibilityElement(children: .contain)
-  }
-
-  private var modelMenu: some View {
-    Chooser(width: 300, style: .tactile(.ghost, radius: 7), filterPrompt: "Filter models") {
-      [ChoiceSection(choices: [Choice(id: "lead", title: "Same as Lead", selected: following) { commit(nil) }])]
-        + ModelChoices.sections(capabilities, checked: following ? nil : value?.model) { capability in
-          commit(ConversationModel(model: capability.model, effort: Self.effort(capability)))
-        }
-    } label: {
-      Cell {
-        if let value {
-          ProviderMark(provider: value.model.provider, size: 6)
-          Text(value.model.model).foregroundStyle(following ? Palette.fog : Palette.black)
-            .lineLimit(1).truncationMode(.middle)
-        } else if let lead {
-          ProviderMark(provider: lead.provider, size: 6).opacity(0.4)
-          Text(lead.model).foregroundStyle(Palette.fog).lineLimit(1).truncationMode(.middle)
-        } else {
-          Text("Same as Lead").foregroundStyle(Palette.fog)
-        }
-      }
-    }
-    .fixedSize()
-    .accessibilityLabel("Replies model")
-    .accessibilityValue(value?.model.model ?? "Same as Lead")
-  }
-
-  @ViewBuilder private var effortCell: some View {
-    if let value, case .levels(let levels)? = capabilities.first(where: { $0.model == value.model })?.effort {
-      Chooser(width: 200, style: .tactile(.ghost, radius: 7)) {
-        [ChoiceSection(choices: levels.map { level in
-          Choice(id: level, title: level, selected: value.effort == .level(level)) {
-            commit(ConversationModel(model: value.model, effort: .level(level)))
-          }
-        })]
-      } label: {
-        Cell { Text(EffortText.text(value.effort) ?? "").foregroundStyle(following ? Palette.fog : Palette.black) }
-      }
-      .fixedSize().accessibilityLabel("Replies effort")
-    } else {
-      Color.clear.frame(height: 1)
-    }
-  }
-
-  // Replies start at medium where the model offers effort levels.
-  static func effort(_ capability: ModelCapability) -> Effort {
-    switch capability.effort {
-    case .modelDefined: .modelDefined
-    case .levels(let values): .level(values.contains("medium") ? "medium" : values.first ?? "medium")
     }
   }
 }

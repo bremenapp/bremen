@@ -238,6 +238,7 @@ pub struct CodexDiscovery {
     pub(crate) unverified: Vec<String>,
     /// New threads carry the hidden desktop source only when the schema declares it.
     pub(crate) hidden_threads: bool,
+    pub(crate) role_tools: bool,
     executable: PathBuf,
     codex_home: runtime::Home,
     profile: Option<PathBuf>,
@@ -546,6 +547,7 @@ impl CodexDiscovery {
             cli_version,
             unverified: Vec::new(),
             hidden_threads: schema.hidden_threads,
+            role_tools: schema.role_tools,
             executable: executable.into(),
             codex_home: check.require("runtime home identity", runtime::home(&initialized))?,
             profile: profile.map(Path::to_path_buf),
@@ -593,9 +595,18 @@ pub struct CodexAttempt {
     message_background_items: HashSet<String>,
     commentary_items: HashSet<String>,
     session_instruction_bytes: u64,
+    pub(crate) tools: crate::role_tools::Tools,
 }
 
 impl CodexAttempt {
+    pub(crate) fn before_role_result(&mut self, store: &mut Store) -> Result<()> {
+        self.refresh_quota(store)
+    }
+
+    pub(crate) fn tool_result(&mut self, receipt: &Value, text: &str, success: bool) -> Result<()> {
+        self.wire.send(&json!({"id":receipt,"result":{"success":success,"contentItems":[{"type":"inputText","text":text}]}}))
+    }
+
     pub fn saved(store: &Store, id: i64) -> Result<Option<CodexState>> {
         store.provider_state(id)
     }
@@ -611,6 +622,11 @@ impl CodexAttempt {
     /// a fresh AgentStop receipt before another writer can own the workspace.
     pub fn connect_native(store: &mut Store, id: i64, discovery: &CodexDiscovery) -> Result<Self> {
         let attempt = store.attempt(id)?;
+        let tools = crate::role_tools::Tools::for_attempt(store, &attempt)?;
+        ensure!(
+            !tools.enabled() || discovery.role_tools,
+            "This CLI cannot lead"
+        );
         let mut previous_thread = native::previous_thread(store, &attempt)?;
         ensure!(
             attempt.assignment.model.provider == "openai"
@@ -695,6 +711,7 @@ impl CodexAttempt {
             message_background_items: HashSet::new(),
             commentary_items: HashSet::new(),
             session_instruction_bytes: 0,
+            tools,
         };
         store.save_provider_state(id, &this.state)?;
         let initialized = initialize(&mut this.wire)?;
@@ -818,6 +835,9 @@ impl CodexAttempt {
         params["allowProviderModelFallback"] = json!(false);
         params["environments"] =
             json!([{"environmentId":"local","cwd":workspace,"runtimeWorkspaceRoots":[workspace]}]);
+        if self.tools.enabled() {
+            params["dynamicTools"] = json!(self.tools.specs);
+        }
         if self.state.hidden_thread {
             params["threadSource"] = json!(HIDDEN_THREAD_SOURCE);
         }
@@ -1054,10 +1074,30 @@ impl CodexAttempt {
             return self.native_approval(store, value);
         }
         if value.get("method").and_then(Value::as_str) == Some("item/tool/call") {
-            self.wire.send(&json!({"id":value["id"],"result":{"success":false,"contentItems":[{"type":"inputText","text":"This client-provided tool has no handler in the Sitta connection. Other platform tools remain available."}]}}))?;
-            return self.emit(CodexEvent::RequestDenied {
-                method: "item/tool/call".into(),
-            });
+            let params = &value["params"];
+            let accepted = (|| -> Result<()> {
+                ensure!(
+                    params["threadId"].as_str() == self.state.thread_id.as_deref()
+                        && params["turnId"].as_str() == self.state.turn_id.as_deref()
+                        && self.state.turn_status == Some(TurnStatus::Running)
+                        && self.state.isolation_verified
+                        && !self.state.protocol_failed
+                        && store
+                            .attempt(self.state.attempt_id)?
+                            .stop_requested
+                            .is_none(),
+                    "The tool call does not belong to the active lead turn"
+                );
+                self.tools.enqueue(
+                    value["id"].clone(),
+                    text(params, "tool")?,
+                    &params["arguments"],
+                )
+            })();
+            if let Err(error) = accepted {
+                self.tool_result(&value["id"], &error.to_string(), false)?;
+            }
+            return Ok(());
         }
         if value["method"] == "serverRequest/resolved" {
             let params = &value["params"];
@@ -1389,6 +1429,15 @@ impl CodexAttempt {
                     }
                     let item = params.get("item").context("missing Codex item")?;
                     let id = text(item, "id")?;
+                    // Crew calls wait for this host. They are not concurrent
+                    // platform writers; RoleCall records their child execution.
+                    if item["type"] == "dynamicToolCall"
+                        && item["tool"]
+                            .as_str()
+                            .is_some_and(|name| self.tools.contains(name))
+                    {
+                        return Ok(());
+                    }
                     if matches!(text(item, "type")?, "reasoning" | "agentMessage")
                         && self.state.turn_status != Some(TurnStatus::Running)
                     {
@@ -1748,11 +1797,6 @@ impl CodexAttempt {
 
 #[cfg(test)]
 mod tests;
-
-/// Instructions for the native tools enabled by this adapter.
-pub(crate) fn tool_instructions() -> &'static str {
-    "Use Codex's native file, search and command tools to inspect, implement and test within your role and workspace. Ordinary tool calls do not need another orchestration decision. Record actual checks in your final evidence; a Check action is available when a separate host-supervised check is useful. Delegation and external integrations are not yet connected."
-}
 
 /// Project only the saved plan fields; historical provider states remain intact.
 pub(crate) fn saved_native_plan(attempt: &Attempt, raw: &str) -> Result<Option<NativePlan>> {

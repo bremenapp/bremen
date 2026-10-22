@@ -20,8 +20,11 @@ if 'generate-json-schema' in sys.argv:
  fields=['approvalPolicy','approvalsReviewer','permissions','model','modelProvider','runtimeWorkspaceRoots']
  requests=schema(['account/read','account/rateLimits/read','model/list','config/read','server/diagnostics','thread/start','thread/resume','turn/start','turn/interrupt','thread/read','thread/backgroundTerminals/list','thread/backgroundTerminals/clean'], {'ThreadStartParams':fields+['allowProviderModelFallback','threadSource','ephemeral'], 'ThreadResumeParams':fields, 'TurnStartParams':['permissions','approvalsReviewer','serviceTierForTurn']})
  approvals=schema(['item/commandExecution/requestApproval','item/fileChange/requestApproval','item/permissions/requestApproval'])
+ if fixture_mode != 'no-crew-tools':
+  requests['definitions']['ThreadStartParams']['properties']['dynamicTools']={'type':'array'}
+  approvals['oneOf'].append({'properties':{'method':{'enum':['item/tool/call']}}})
  events=schema(['turn/completed','item/started','item/completed','thread/tokenUsage/updated','account/rateLimits/updated'])
- if fixture_mode=='missing-approval-protocol': approvals['oneOf'].pop()
+ if fixture_mode=='missing-approval-protocol': approvals['oneOf'] = [v for v in approvals['oneOf'] if v['properties']['method']['enum'] != ['item/permissions/requestApproval']]
  if fixture_mode=='missing-stop-protocol': requests['oneOf'].pop()
  if fixture_mode=='missing-hidden-protocol': del requests['definitions']['ThreadStartParams']['properties']['threadSource']
  if fixture_mode=='missing-fallback-protocol': del requests['definitions']['ThreadStartParams']['properties']['allowProviderModelFallback']
@@ -185,7 +188,21 @@ def native_permission(plan, item, method):
         return False
     return True
 
+crew_pending=[]
+crew_call=None
+def next_crew_call():
+    global crew_call
+    if not crew_pending:
+        usage(count*100)
+        notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':final_answer,'phase':'final_answer'}})
+        complete('completed');return
+    crew_call=crew_pending.pop(0)
+    name=crew_call['name'];args=crew_call.get('arguments',{})
+    notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'dynamicToolCall','id':'crew-request','tool':name}})
+    send({'id':'crew-request','method':'item/tool/call','params':{'threadId':thread_id,'turnId':turn,'callId':'crew-request','tool':name,'arguments':args}})
+
 def native_work(plan):
+    global crew_pending
     for item in plan.get('platform_items', []):
         if item.get('tool') == 'spawnAgent':
             for child in item.get('receiverThreadIds', []): child_status[child] = 'active'
@@ -275,6 +292,8 @@ def native_work(plan):
     if plan.get('wait_before_complete'):
         (root/'turn-ready').touch()
         while not (root/'turn-release').exists(): time.sleep(.002)
+    if plan.get('finish'):
+        crew_pending=[{'name':'sitta_finish'}];next_crew_call();return
     if mode() != 'no-usage': usage(count*100)
     if plan.get('text') is not None:
         notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'answer-'+turn,'text':plan['text'],'phase':'final_answer'}})
@@ -303,6 +322,11 @@ mcp_disabled = 'mcp_servers.fixture.enabled=false' in sys.argv
 for line in sys.stdin:
     message = json.loads(line)
     if 'method' not in message:
+        if message.get('id') == 'crew-request':
+            import crew_fixture
+            crew_fixture.record(root, message['result'])
+            notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'dynamicToolCall','id':'crew-request','tool':crew_call['name']}})
+            next_crew_call();continue
         if message.get('id') == 'file-request':
             (root/'file-result').write_text(json.dumps(message['result']))
             notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'dynamicToolCall','id':'file-request','tool':'sitta_write_file'}})
@@ -391,7 +415,7 @@ for line in sys.stdin:
         (root/'effective-developer-instructions').write_text(json.dumps(instructions))
         selected_profile = permissions.get(p.get('permissions'), {})
         thread_sandbox = ('workspace-write' if selected_profile.get('extends') == ':workspace' else 'read-only') if selected_profile else p.get('sandbox', 'workspace-write')
-        native = 'dynamicTools' not in p
+        native = True
         if native:
             ledger = root/'native-threads.json'
             threads = json.loads(ledger.read_text()) if ledger.exists() else {}
@@ -432,6 +456,13 @@ for line in sys.stdin:
             sys.exit(0)
         if mode() == 'start-reply-first': continue
         if mode() == 'terminal-interrupt-race': complete('completed'); continue
+        if mode() == 'crew-tools':
+            import crew_fixture
+            plan=crew_fixture.plan(root);final_answer=plan['text']
+            if 'calls' in plan:
+                crew_pending=list(plan['calls']);next_crew_call()
+            else:native_work(plan)
+            continue
         if mode() == 'workflow':
             plan = json.loads((root/'workflow.json').read_text())
             if isinstance(plan, list):

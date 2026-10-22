@@ -52,16 +52,10 @@ struct RoleFunction: Codable, Equatable, Sendable {
   var calls_model: Bool
 }
 
-struct ConversationModel: Codable, Equatable, Sendable {
-  var model: ModelIdentity
-  var effort: Effort
-}
-
 struct RoleDefinition: Codable, Equatable, Sendable {
   // Internal tool requirement, preserved through edits, not a user permission.
   // Missing on historical roles means false.
   var requires_computer_use: Bool? = nil
-  var conversation: ConversationModel? = nil
   var speed: Speed = .standard
   var model: ModelIdentity?
   var effort: Effort? = nil
@@ -348,9 +342,6 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
       let definition: RoleReference?
       let name: String
       let instructions: String
-      // Task snapshots pin the Lead role’s Replies value at creation; nil adds
-      // no call. Crews omit it and use the role definition. Decisions stay with Lead.
-      let conversation: ConversationModel?
       // Same core tool blocker as RoleRevision.tool_unavailability. Display the
       // reason verbatim; do not infer it from requires_computer_use. Recomputed
       // on read even for pinned historical tasks; nil only means no tool blocker,
@@ -510,51 +501,6 @@ struct NativePlan: Codable, Equatable, Sendable {
   let steps: [Step]
 }
 
-struct TaskPlanState: Codable, Equatable, Sendable {
-  struct Plan: Codable, Equatable, Sendable {
-    struct Responsibility: Codable, Equatable, Sendable {
-      let role: String
-      let scope: String
-      let acceptance: String
-      let requires_review: Bool
-    }
-    struct OmittedRole: Codable, Equatable, Sendable {
-      let role: String
-      let reason: String
-    }
-    let responsibilities: [Responsibility]
-    let omitted: [OmittedRole]
-    let reason: String
-  }
-  struct Evidence: Codable, Equatable, Sendable {
-    struct Assessment: Codable, Equatable, Sendable {
-      let summary: String
-      let evidence: String
-      let limitations: [String]
-    }
-    let role: String
-    let attempt_id: Int64
-    let workspace_revision: String
-    let last_command: Int64?
-    let last_tool: Int64?
-    let assessment: Assessment
-    let purpose: CallPurpose?
-  }
-  let team: ExecutionReference
-  let revision: Int64
-  let plan: Plan
-  // Attributed role observations; presence alone does not prove semantic sufficiency.
-  let evidence: [Evidence]
-}
-
-// Lead chooses these in its existing question response. Labels and descriptions
-// are English UI text; question and user/model bodies keep their original language.
-struct QuestionOption: Codable, Equatable, Sendable {
-  let label: String
-  let description: String
-  let recommended: Bool
-}
-
 // Revisions identify accepted actions. Display evidence cannot authorize execution.
 // Store-backed fields share a read transaction; runtime state comes from the live worker.
 struct ControlSnapshot: Codable, Equatable, Sendable {
@@ -571,26 +517,8 @@ struct ControlSnapshot: Codable, Equatable, Sendable {
   @RequiredNullable var status: String?
   let can_run: Bool
   let can_cancel: Bool
-  // Optional instruction the user could send next, written by Lead or its configured
-  // conversation model in the existing response. Null except after completion or
-  // a completed follow-up reply, while no execution, question, limit or cleanup is
-  // pending. Sending a message or starting another execution clears it. It is not
-  // a user message, timeline entry or authorization; accepting/sending belongs to UI.
-  // Core collapses whitespace/newlines, strips controls and caps at 160 Unicode
-  // scalar values (not Swift grapheme clusters). No suggestion is JSON null.
-  @RequiredNullable var next_instruction: String? = nil
-  // A structured limit_question takes precedence and leaves question nil.
   @RequiredNullable var question: String?
-  // 2–4 choices, or an empty list when choices do not fit. At most one is
-  // recommended, always first; recommendation is not a default selection.
-  // Older responses may omit this field (nil means no choices). No choices are
-  // exposed while question is nil, including execution, limits and recovery.
-  // Send the selected label as text through TaskAction.message with the
-  // displayed workflow_revision as reply_to, exactly like a typed answer.
-  // Keep free-form input available. Rendering and selection belong to the UI.
-  var question_options: [QuestionOption]? = nil
   @RequiredNullable var limit_question: LimitQuestion?
-  @RequiredNullable var task_plan: TaskPlanState? = nil
   @RequiredNullable var native_plan: NativePlan? = nil
   @RequiredNullable var waiting_until: Int64?
   let pending_messages: UInt64
@@ -638,24 +566,7 @@ struct TimelineStream: Codable, Equatable, Sendable {
   let operation: Operation
   let status: Status
 }
-// Optional public model claims. Missing notes on older entries means no notes;
-// they are never completion, check, or review evidence.
-struct SharedWorkNote: Codable, Equatable, Sendable {
-  struct Note: Codable, Equatable, Sendable {
-    enum Kind: String, Codable, Sendable { case fact, question, concern }
-    let kind: Kind
-    let text: String
-    // Facts carry source references; questions carry a team role ID (including Lead).
-    let references: [String]?
-    let target: String?
-  }
-  let id: Int64
-  let attempt_id: Int64
-  let role: String
-  let note: Note
-}
 struct TimelineEntry: Codable, Equatable, Sendable {
-  let notes: [SharedWorkNote]?
   let payload: TimelinePayload?
   let seq: Int64
   let at_ms: Int64
@@ -763,12 +674,11 @@ struct AccountLabel: Codable, Equatable, Sendable {
 // task snapshots retain their historical models and never appear in this list.
 enum AccountUse: Codable, Equatable, Sendable {
   case roleModel(role: RoleReference, name: String, model: ModelIdentity)
-  case roleConversation(role: RoleReference, name: String, model: ModelIdentity)
   private enum Key: String, CodingKey {
     case kind, role, name, model
   }
   private enum Kind: String, Codable {
-    case roleModel = "role_model", roleConversation = "role_conversation"
+    case roleModel = "role_model"
   }
   init(from decoder: Decoder) throws {
     let fields = try decoder.container(keyedBy: Key.self)
@@ -777,16 +687,13 @@ enum AccountUse: Codable, Equatable, Sendable {
     case .roleModel:
       self = .roleModel(role: try fields.decode(RoleReference.self, forKey: .role),
                         name: try fields.decode(String.self, forKey: .name), model: model)
-    case .roleConversation:
-      self = .roleConversation(role: try fields.decode(RoleReference.self, forKey: .role),
-                               name: try fields.decode(String.self, forKey: .name), model: model)
     }
   }
   func encode(to encoder: Encoder) throws {
     var fields = encoder.container(keyedBy: Key.self)
     switch self {
-    case .roleModel(let role, let name, let model), .roleConversation(let role, let name, let model):
-      let kind: Kind = if case .roleModel = self { .roleModel } else { .roleConversation }
+    case .roleModel(let role, let name, let model):
+      let kind: Kind = .roleModel
       try fields.encode(kind, forKey: .kind)
       try fields.encode(role, forKey: .role)
       try fields.encode(name, forKey: .name)
@@ -1284,23 +1191,10 @@ struct CurrentFolderChangesReply: Decodable, Sendable {
 
 // Screen facts are observations. They never authorize execution or replace the
 // revisioned actions in ControlSnapshot.
-struct AssignedWork: Codable, Equatable, Sendable {
-  let plan_revision: Int64
-  let responsibility: TaskPlanState.Plan.Responsibility
-}
-// completed requires an attributed assessment. A successful handoff without that
-// assessment is continuing; a provider exit code alone does not certify completion.
+// Completion is the lead's accepted finish tool followed by its final response.
 enum AttemptEndReason: String, Codable, Sendable {
   case completed, continuing, checksFailedReturn = "checks_failed_return"
   case awaitingResponse = "awaiting_response", cancelled, error
-}
-struct RoleHandoff: Codable, Equatable, Sendable {
-  // Lead-selected note IDs. Question IDs link this handoff to the questions it
-  // should address; the link does not establish that they have been answered.
-  let note_refs: [Int64]?
-  let from: String
-  let to: String
-  let reason: String
 }
 struct ToolMetadata: Codable, Equatable, Sendable {
   enum Kind: String, Codable, Sendable { case read, modify, search, command, other }
@@ -1325,16 +1219,17 @@ struct ToolActivity: Codable, Equatable, Sendable {
   let metadata: ToolMetadata
 }
 enum TimelinePayload: Codable, Equatable, Sendable {
-  case assignment(AssignedWork?)
-  case transition(AttemptEndReason, TaskPlanState.Evidence.Assessment?, RoleHandoff?, AssignedWork?)
+  case assignment(String?)
+  case transition(AttemptEndReason, String?)
+  case roleCall(String, String)
   case messageDelivery([Int64])
   case tool(ToolActivity)
   // Stable event identity; display text may change independently.
   case taskModelChanged, taskRequested, taskResumed
   private enum Key: String, CodingKey {
-    case kind, planned_work, end_reason, assessment, handoff, ids, activity
+    case kind, instructions, end_reason, role, ids, activity
   }
-  private enum Kind: String, Codable { case assignment, transition, message_delivery, tool, task_model_changed, task_requested, task_resumed }
+  private enum Kind: String, Codable { case assignment, transition, role_call, message_delivery, tool, task_model_changed, task_requested, task_resumed }
   init(from decoder: Decoder) throws {
     let fields = try decoder.container(keyedBy: Key.self)
     switch try fields.decode(Kind.self, forKey: .kind) {
@@ -1345,13 +1240,13 @@ enum TimelinePayload: Codable, Equatable, Sendable {
     case .task_model_changed:
       self = .taskModelChanged
     case .assignment:
-      self = .assignment(try fields.decodeIfPresent(AssignedWork.self, forKey: .planned_work))
+      self = .assignment(try fields.decodeIfPresent(String.self, forKey: .instructions))
     case .transition:
       self = .transition(
         try fields.decode(AttemptEndReason.self, forKey: .end_reason),
-        try fields.decodeIfPresent(TaskPlanState.Evidence.Assessment.self, forKey: .assessment),
-        try fields.decodeIfPresent(RoleHandoff.self, forKey: .handoff),
-        try fields.decodeIfPresent(AssignedWork.self, forKey: .planned_work))
+        try fields.decodeIfPresent(String.self, forKey: .instructions))
+    case .role_call:
+      self = .roleCall(try fields.decode(String.self, forKey: .role), try fields.decode(String.self, forKey: .instructions))
     case .message_delivery:
       self = .messageDelivery(try fields.decode([Int64].self, forKey: .ids))
     case .tool:
@@ -1369,13 +1264,15 @@ enum TimelinePayload: Codable, Equatable, Sendable {
       try fields.encode(Kind.task_model_changed, forKey: .kind)
     case .assignment(let work):
       try fields.encode(Kind.assignment, forKey: .kind)
-      try fields.encode(work, forKey: .planned_work)
-    case .transition(let reason, let assessment, let handoff, let work):
+      try fields.encode(work, forKey: .instructions)
+    case .transition(let reason, let instructions):
       try fields.encode(Kind.transition, forKey: .kind)
       try fields.encode(reason, forKey: .end_reason)
-      try fields.encode(assessment, forKey: .assessment)
-      try fields.encode(handoff, forKey: .handoff)
-      try fields.encode(work, forKey: .planned_work)
+      try fields.encode(instructions, forKey: .instructions)
+    case .roleCall(let role, let instructions):
+      try fields.encode(Kind.role_call, forKey: .kind)
+      try fields.encode(role, forKey: .role)
+      try fields.encode(instructions, forKey: .instructions)
     case .messageDelivery(let ids):
       try fields.encode(Kind.message_delivery, forKey: .kind)
       try fields.encode(ids, forKey: .ids)
@@ -1390,13 +1287,12 @@ struct AttemptChapter: Codable, Equatable, Sendable {
   let source: TimelineSource
   let role_name: String?
   let role_symbol: RoleSymbol?
-  // Captured at admission or an accepted decision; later plans do not rewrite it.
-  let planned_work: AssignedWork?
+  // The exact plain instructions sent by the lead; parent identifies a nested role session.
+  let instructions: String?
+  let parent_attempt: Int64?
   let started_ms: Int64
   let ended_ms: Int64?
   let end_reason: AttemptEndReason?
-  let assessment: TaskPlanState.Evidence.Assessment?
-  let handoff: RoleHandoff?
 }
 struct TimelineCheck: Codable, Equatable, Sendable {
   enum State: String, Codable, Sendable { case running, passed, failed, cancelled }

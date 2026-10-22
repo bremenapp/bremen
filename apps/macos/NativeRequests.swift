@@ -317,7 +317,7 @@ enum NativeRequests {
   }
   // Applies model and effort to the named role definitions. No crew reference.
   // Capture role definitions before applying; restore with UpdateRole using the
-  // returned role revisions. Speed, instructions and Replies stay unchanged.
+  // returned role revisions. Speed and instructions stay unchanged.
   struct ApplyRoleRecommendations: NativeRequest {
     static let operation = "apply_role_recommendations"
     typealias Reply = RolesReply

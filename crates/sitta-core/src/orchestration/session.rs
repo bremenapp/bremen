@@ -11,8 +11,28 @@ pub(super) struct Session {
     cleanup: Option<(String, Vec<String>)>,
     pending_terminal: Option<Terminal>,
     waiting_for_message_boundary: bool,
+    role_calls_ready: bool,
 }
 impl Session {
+    pub fn before_role_result(&mut self, store: &mut Store) -> Result<()> {
+        self.run.before_role_result(store)
+    }
+    pub fn take_role_call(&mut self, store: &Store) -> Result<Option<crate::role_tools::Call>> {
+        if self.role_calls_ready {
+            self.run.take_role_call(store)
+        } else {
+            Ok(None)
+        }
+    }
+    pub fn role_result(
+        &mut self,
+        receipt: &serde_json::Value,
+        text: &str,
+        success: bool,
+    ) -> Result<()> {
+        self.run.role_result(receipt, text, success)
+    }
+
     pub fn connect(discovery: &Discovery, store: &mut Store, id: i64) -> Result<Self> {
         Ok(Self {
             run: discovery.connect(store, id)?,
@@ -22,6 +42,7 @@ impl Session {
             cleanup: None,
             pending_terminal: None,
             waiting_for_message_boundary: false,
+            role_calls_ready: false,
         })
     }
     pub fn turns_started(&self) -> u64 {
@@ -47,6 +68,9 @@ impl Session {
         // Approvals must not overtake cancellation, quota or terminal observations.
         let had_answer = self.answer.is_some();
         let (event, idle) = self.run.poll(store, wait, had_answer)?;
+        // Drain ready events before handing the workspace to a role. A native
+        // tool queued beside the crew call must retain its execution boundary.
+        self.role_calls_ready = idle && self.answer.is_none();
         if let Some(event) = &event {
             observe(
                 store,
@@ -88,8 +112,6 @@ impl Session {
                     self.handoff_requested = true;
                     self.message_handoff_requested = true;
                     self.answer = Some((request.clone(), ApprovalDecision::Cancel.into()));
-                } else if super::conversation::is_assignment(&attempt.assignment) {
-                    self.answer = Some((request.clone(), ApprovalDecision::Decline.into()));
                 } else if self.answer.is_none() {
                     self.answer = host
                         .approval_response(&request)?
@@ -172,38 +194,8 @@ impl Session {
         Ok((text, self.pending_terminal.take()))
     }
 
-    pub fn message_handoff_requested(&self) -> bool {
-        self.message_handoff_requested
-    }
-
     pub fn settled(&self) -> bool {
         self.run.settled()
-    }
-    pub fn between_turns(&self) -> bool {
-        self.settled()
-            || (!self.run.protocol_failed()
-                && self
-                    .run
-                    .turn_id()
-                    .is_some_and(|t| self.run.deferred_turns().iter().any(|d| d == t)))
-    }
-    pub fn check_turn(&mut self, store: &mut Store) -> Result<()> {
-        if self.settled() {
-            return Ok(());
-        }
-        self.run.settle_native(store).map(drop)
-    }
-    pub fn can_continue(&self) -> bool {
-        match &self.run {
-            NativeSession::Antigravity(run) => run.native_turn_quiet(),
-            _ => true,
-        }
-    }
-    pub fn defer(&mut self, store: &mut Store) -> Result<()> {
-        if self.settled() {
-            return Ok(());
-        }
-        self.run.defer(store)
     }
     pub fn settle(&mut self, store: &mut Store, _host: &mut impl Host) -> Result<()> {
         if self.settled() || self.run.turn_id().is_none() {
@@ -224,13 +216,6 @@ impl Session {
     }
     pub fn interrupt(&mut self, store: &mut Store) -> Result<()> {
         self.run.interrupt(store, Outcome::Cancelled)
-    }
-    /// An unsent continuation closes for handoff, while a real user cancellation
-    /// remains sticky and still prevents a new cleanup prompt.
-    pub fn request_handoff(&mut self, store: &mut Store) -> Result<()> {
-        store.request_stop(self.run.attempt_id(), Outcome::Fallback)?;
-        self.handoff_requested = true;
-        Ok(())
     }
     pub fn close(&mut self, store: &mut Store, _host: &mut impl Host) -> Result<StopEvidence> {
         let Some((turn, turns)) = self.cleanup.as_ref() else {

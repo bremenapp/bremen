@@ -249,6 +249,18 @@ impl Store {
             tx.execute("DELETE FROM workspace_texts WHERE hash=?1 AND NOT EXISTS(SELECT 1 FROM workspace_files WHERE text_hash=?1)", [hash])?;
         }
         tx.execute("DELETE FROM workspace_baselines WHERE task_id=?1", [id])?;
+        // Old development databases may still contain retired orchestration
+        // tables. Delete only this trashed task's rows before their FK targets.
+        for table in ["shared_notes", "task_plans"] {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+                [table],
+                |row| row.get(0),
+            )?;
+            if exists {
+                tx.execute(&format!("DELETE FROM {table} WHERE task_id=?1"), [id])?;
+            }
+        }
         // Order follows foreign keys; shared crews and provider observations stay.
         for table in [
             "agent_tools",
@@ -256,10 +268,8 @@ impl Store {
             "commands",
             "verifications",
             "checkpoints",
-            "shared_notes",
             "attempts",
             "orchestrations",
-            "task_plans",
             "user_messages",
             "timeline_entries",
             "timeline_heads",
@@ -321,6 +331,27 @@ mod tests {
         store
             .create_chat_task_notified("chat", &crew, |_| {})
             .unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn expired_task_removes_legacy_note_and_plan_rows() {
+        let (_root, mut store, task) = fixture();
+        store.db.execute_batch("CREATE TABLE shared_notes(task_id INTEGER REFERENCES tasks(id),data TEXT); CREATE TABLE task_plans(task_id INTEGER REFERENCES tasks(id),data TEXT);").unwrap();
+        for table in ["shared_notes", "task_plans"] {
+            store
+                .db
+                .execute(
+                    &format!("INSERT INTO {table}(task_id,data) VALUES(?1,'old record')"),
+                    [task.id],
+                )
+                .unwrap();
+        }
+        store.trash_task(task.id).unwrap();
+        expire(&store, task.id);
+        store.purge_task(task.id).unwrap();
+        assert!(store.trashed_tasks(None, 50).unwrap().is_empty());
+        assert!(task.workspace.join("user.txt").exists());
     }
 
     #[cfg(target_os = "macos")]

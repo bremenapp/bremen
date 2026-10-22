@@ -27,7 +27,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     for key in [
       "session", "revision", "workflow_revision", "running", "cancelling", "recovering",
       "recovery", "recovery_detail", "pending", "status", "can_run", "can_cancel", "question", "pending_messages",
-      "limit_question", "waiting_until", "task_plan", "native_plan",
+      "limit_question", "waiting_until", "native_plan",
     ] {
       try rejects(ControlSnapshot.self, changing(control, key, to: nil))
     }
@@ -260,22 +260,13 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     }
     let chapter = try decode(AttemptChapter.self, "chapter")
     precondition(chapter.attempt_id == 42 && chapter.role_symbol == .eye && chapter.end_reason == .completed)
-    precondition(chapter.planned_work?.responsibility.requires_review == true && chapter.handoff?.to == "implementation")
-    precondition(chapter.handoff?.note_refs == [7, 8])
-    let sharedNotes = try decode([SharedWorkNote].self, "shared_notes")
-    precondition(sharedNotes.map(\.id) == [7, 8, 9])
-    precondition(sharedNotes[0].attempt_id == 42 && sharedNotes[0].role == "review")
-    precondition(sharedNotes[0].note.kind == .fact && sharedNotes[0].note.references == ["api.py:1"])
-    precondition(sharedNotes[1].note.kind == .question && sharedNotes[1].note.target == "implementation")
-    precondition(sharedNotes[2].note.kind == .concern)
-    let oldHandoff = try JSONDecoder().decode(RoleHandoff.self, from: Data(#"{"from":"review","to":"implementation","reason":"Inspect"}"#.utf8))
-    precondition(oldHandoff.note_refs == nil)
+    precondition(chapter.instructions == "Inspect changes" && chapter.parent_attempt == 41)
     let payloads = try decode([TimelinePayload].self, "payloads")
     precondition(payloads.count == 4)
-    guard case .transition(.checksFailedReturn, _, let handoff, _) = payloads[1], handoff?.from == "review",
+    guard case .transition(.checksFailedReturn, _) = payloads[1],
       case .messageDelivery(let ids) = payloads[2], ids == [7], case .tool(let activity) = payloads[3],
       activity.metadata.kind == .read && activity.metadata.targets[0].additions == nil
-    else { preconditionFailure("Structured timeline contract changed") }
+    else { preconditionFailure("Timeline contract changed") }
     let receipt = try decode(MessageDelivery.self, "receipt")
     precondition(receipt.state == .delivered && receipt.attempt_id == 42)
     precondition(receipt.text == "Pending instruction" && !receipt.editable && !receipt.deleted)
@@ -623,28 +614,8 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(ApprovalPrompt.cleanupDescription(.null) == "Command: unknown\nDirectory: unknown")
     let question = try decode(ControlSnapshot.self, "question_control")
     precondition(question.question == "다음에 무엇을 할까요?")
-    precondition(question.question_options == [])
-    let choices = try decode(ControlSnapshot.self, "options_control")
-    precondition(choices.question == question.question)
-    precondition(choices.question_options == [
-      QuestionOption(label: "Inspect", description: "Review the result.", recommended: true),
-      QuestionOption(label: "Revise", description: "Update the result.", recommended: false)])
-    let oldQuestion = try NativeResponse<ControlSnapshot>.decode(responseData(
-      changing(fixtures["options_control"]!, "question_options", to: nil)))
-    precondition(oldQuestion.question == question.question && oldQuestion.question_options == nil)
-    let noRecommendation = changing(fixtures["options_control"]!["question_options"].items[0], "recommended", to: .bool(false))
-    let neutral = try NativeResponse<ControlSnapshot>.decode(responseData(changing(
-      fixtures["options_control"]!, "question_options", to: .array([
-        noRecommendation, fixtures["options_control"]!["question_options"].items[1]]))))
-    precondition(neutral.question_options!.allSatisfy { !$0.recommended })
-    for key in ["label", "description", "recommended"] {
-      let invalid = changing(fixtures["options_control"]!["question_options"].items[0], key, to: nil)
-      try rejects(ControlSnapshot.self, changing(fixtures["options_control"]!, "question_options", to: .array([invalid])))
-    }
-    try rejects(ControlSnapshot.self, changing(fixtures["options_control"]!, "question_options", to: .string("Inspect")))
     let limit = try decode(ControlSnapshot.self, "limit_control")
     precondition(limit.limit_question!.resets_ms > 0 && limit.question == nil)
-    precondition(limit.question_options == [])
     precondition(!roles.models.isEmpty && roles.roles.contains { $0.id == updatedRole.id })
     precondition(teams.contains { $0.id == createdTeam.id })
     precondition(updatedRole.reference.revision > createdRole.reference.revision)
@@ -663,16 +634,11 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(createdTeam.config.roles[0].execution == nil)
     precondition(inheritedTeam.config.roles[0].definition == updatedRole.reference)
     precondition(updatedRole.definition.effort == .level("low"))
-    let conversationRole = try decode(RoleRevision.self, "conversation_role")
-    let restoredConversationRole = try decode(RoleRevision.self, "conversation_restored_role")
-    precondition(conversationRole.definition.conversation?.effort == .level("low"))
-    precondition(restoredConversationRole.definition.conversation == nil)
     let recommendationApplied = try decode(RolesReply.self, "recommendation_applied")
     let recommendationRestored = try decode(RoleRevision.self, "recommendation_restored")
     precondition(recommendationApplied.roles.count == 1)
     precondition(recommendationApplied.roles[0].reference.id == recommendationRestored.id)
     precondition(recommendationApplied.roles[0].definition.speed == recommendationRestored.definition.speed)
-    precondition(recommendationApplied.roles[0].definition.conversation == recommendationRestored.definition.conversation)
     let recommendationHome = try decode(HomeReply.self, "recommendation_home")
     precondition(recommendationHome.recommendations?.roles.filter { !$0.candidates.isEmpty }.count == 7)
     let taskExecution = try decode(ExecutionSnapshot.self, "task_execution")
@@ -689,8 +655,6 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(runtimeTeam.config.effort(for: runtimeTeam.config.roles[0]) == .level("low"))
     precondition(limit.limit_question!.effort == .level("high"))
     precondition(limit.limit_question!.can_continue && limit.limit_question!.window != nil)
-    precondition(state.control.task_plan!.plan.responsibilities.count > 0)
-    precondition(state.control.task_plan!.evidence[0].assessment.evidence.count > 0)
     let nativePlan = try decode(NativePlan.self, "native_plan")
     precondition(nativePlan.steps[0].status == .inProgress && nativePlan.attempt_id == 42)
     let badStep = changing(fixtures["native_plan"]!["steps"].items[0], "status", to: .string("unknown"))
@@ -705,16 +669,11 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     try rejects(ControlSnapshot.self, changing(fixtures["limit_control"]!, "limit_question", to: .object([:])))
     let id = view.timeline.task.id
     let snapshot = state.control
-    precondition(snapshot.next_instruction == nil)
-    let suggested = try JSONDecoder().decode(ControlSnapshot.self, from: JSONEncoder().encode(
-      changing(fixtures["limit_control"]!, "next_instruction", to: .string("다음 변경을 검토해 줘"))))
-    precondition(suggested.next_instruction == "다음 변경을 검토해 줘")
-    try rejects(ControlSnapshot.self, changing(fixtures["limit_control"]!, "next_instruction", to: nil))
     let prompt = snapshot.pending!
     let requests: [JSON] = try [
       requestJSON(NativeRequests.Action(task_id: id, action: .message(
-        session: choices.session, id: "option-reply", text: choices.question_options![0].label,
-        reply: choices.workflow_revision))),
+        session: question.session, id: "option-reply", text: "Inspect",
+        reply: question.workflow_revision))),
       requestJSON(NativeRequests.Open(directory: "/tmp/fixture")),
       requestJSON(NativeRequests.Home()), requestJSON(NativeRequests.Storage()),
       requestJSON(NativeRequests.RenameProject(project: project, name: "계약 프로젝트")),

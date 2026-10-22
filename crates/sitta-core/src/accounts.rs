@@ -21,11 +21,6 @@ pub enum AccountUse {
         name: String,
         model: ModelId,
     },
-    RoleConversation {
-        role: RoleRef,
-        name: String,
-        model: ModelId,
-    },
 }
 
 fn matches(model: &ModelId, provider: &str, account: &str) -> bool {
@@ -48,9 +43,7 @@ impl CrewConfig {
                     })
                     .map(|id| Some(id.as_str())),
             );
-            if role.conversation.is_some() && self.orchestrator.as_deref() == Some(&role.id) {
-                functions.push(Some(LEAD_CONVERSATION_FUNCTION));
-            }
+
             for function in functions {
                 if let Preference::Fixed(model) =
                     self.execution_preferences(&role.id, function)?.model
@@ -78,19 +71,6 @@ fn uses(db: &Connection, provider: &str, account: &str) -> Result<Vec<AccountUse
             uses.push(AccountUse::RoleModel {
                 role: role.reference,
                 name: role.definition.name.clone(),
-                model: model.clone(),
-            });
-        }
-        if let Some(model) = role
-            .definition
-            .conversation
-            .as_ref()
-            .map(|c| &c.model)
-            .filter(belongs)
-        {
-            uses.push(AccountUse::RoleConversation {
-                role: role.reference,
-                name: role.definition.name,
                 model: model.clone(),
             });
         }
@@ -184,14 +164,7 @@ impl Store {
             {
                 role.definition.model = None;
             }
-            if role
-                .definition
-                .conversation
-                .as_ref()
-                .is_some_and(|c| matches(&c.model, provider, account))
-            {
-                role.definition.conversation = None;
-            }
+
             if role.definition == before {
                 continue;
             }

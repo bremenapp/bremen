@@ -221,23 +221,6 @@ impl RunningCommand {
         store.command(self.id)
     }
 
-    pub(crate) fn observed_stop(
-        &mut self,
-        store: &mut Store,
-        _run: &CommandRun,
-    ) -> Result<Option<CommandStop>> {
-        if self.stdout.reader.is_some()
-            || self.stderr.reader.is_some()
-            || (self.process.record().exit_code.is_none()
-                && self.process.record().exit_signal.is_none())
-            || !self.process.cleanup_owned(store)?
-        {
-            return Ok(None);
-        }
-        Ok(Some(CommandStop { scope: StopScope::OwnedProcesses, command_id: Some(self.id), external_writers_stopped: false,
-            detail: "Command output reached EOF and Bremen-owned processes stopped. Remote service and application effects are outside this receipt.".into() }))
-    }
-
     fn finish_inner(&mut self, store: &mut Store, external: CommandStop) -> Result<CommandRun> {
         self.settle(store)?;
         let record = self.process.record();

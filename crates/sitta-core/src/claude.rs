@@ -232,7 +232,7 @@ fn metadata_wire(spec: ProcessCommand, workspace: &Path) -> Result<(MetadataProc
 fn initialize(wire: &mut Wire) -> Result<Value> {
     wire.call(
         "initialize",
-        json!({"sdkMcpServers":[],"hooks":{}}),
+        json!({"sdkMcpServers":[crate::role_tools::SERVER],"hooks":{}}),
         wire::metadata,
     )
 }
@@ -477,6 +477,7 @@ fn probe_fast_model(
 #[derive(Clone, Debug)]
 pub struct ClaudeDiscovery {
     pub(crate) cli_version: String,
+    pub(crate) role_tools: bool,
     /// Optional checks this connection could not confirm; see `CLICompatibility`.
     pub(crate) unverified: Vec<String>,
     executable: PathBuf,
@@ -603,7 +604,7 @@ impl ClaudeDiscovery {
             "subscription account and control initialization",
             wire.call(
                 "initialize",
-                json!({"sdkMcpServers":[],"hooks":{}}),
+                json!({"sdkMcpServers":[crate::role_tools::SERVER],"hooks":{}}),
                 wire::metadata,
             ),
         )?;
@@ -673,10 +674,13 @@ impl ClaudeDiscovery {
         // Whether the probe's empty MCP configuration was honoured and whether
         // the skill catalog is readable inform the screen; execution keeps the
         // user's integrations and verifies its own MCP state when it connects.
-        if let Some(mcp) = check.prefer(
+        if let Some(mut mcp) = check.prefer(
             "external tool isolation",
             wire.call("mcp_status", json!({}), wire::metadata),
         ) {
+            if let Some(servers) = mcp["mcpServers"].as_array_mut() {
+                servers.retain(|s| s["name"] != crate::role_tools::SERVER);
+            }
             check.prefer("external tool isolation", validate_mcp(&mcp));
         }
         if let Some(skills) = check.prefer(
@@ -727,6 +731,17 @@ impl ClaudeDiscovery {
                 Err(anyhow::anyhow!("incomplete billing evidence"))
             },
         )?;
+        let role_tools = check
+            .prefer(
+                crate::role_tools::CAPABILITY,
+                wire.call("mcp_status", json!({}), wire::metadata)
+                    .and_then(|status| {
+                        wire::wait_tools(&status, || {
+                            wire.call("mcp_status", json!({}), wire::metadata)
+                        })
+                    }),
+            )
+            .is_some();
         check.require("metadata process termination", _guard.stop())?;
         drop(wire);
         let mut fast_models = BTreeMap::new();
@@ -762,6 +777,7 @@ impl ClaudeDiscovery {
             }
         }
         let mut discovery = Self {
+            role_tools,
             cli_version: check.version.clone(),
             unverified: Vec::new(),
             fast_models,
@@ -812,8 +828,28 @@ pub struct ClaudeAttempt {
     /// The latest request's model and prompt size, cache included.
     last_prompt: Option<(String, i64)>,
     session_instruction_bytes: u64,
+    pub(crate) tools: crate::role_tools::Tools,
 }
 impl ClaudeAttempt {
+    pub(crate) fn before_role_result(&mut self, store: &mut Store) -> Result<()> {
+        store.refresh_policy(
+            store.attempt(self.state.attempt_id)?.task_id,
+            &mut self.policy,
+        )?;
+        self.refresh_quota_observation(store)?;
+        self.state
+            .quota
+            .authorize(&self.assignment, &self.policy, now()?)
+    }
+
+    pub(crate) fn tool_result(&mut self, receipt: &Value, text: &str, success: bool) -> Result<()> {
+        wire::tool_reply(
+            &mut self.wire,
+            receipt,
+            crate::role_tools::result(text, success),
+        )
+    }
+
     pub fn session_instruction_bytes(&self) -> u64 {
         self.session_instruction_bytes
     }
@@ -826,6 +862,8 @@ impl ClaudeAttempt {
     /// Native development tools; every tool requires a host permission reply.
     pub fn connect_native(store: &mut Store, id: i64, d: &ClaudeDiscovery) -> Result<Self> {
         let attempt = store.attempt(id)?;
+        let tools = crate::role_tools::Tools::for_attempt(store, &attempt)?;
+        ensure!(!tools.enabled() || d.role_tools, "This CLI cannot lead");
         let previous = session::previous(store, &attempt, &d.cli_version)?;
         let a = &attempt.assignment;
         ensure!(
@@ -943,11 +981,15 @@ impl ClaudeAttempt {
             requests: Default::default(),
             last_prompt: None,
             session_instruction_bytes: addition.len() as u64,
+            tools,
         };
         store.save_provider_state(id, &this.state)?;
         this.refresh(store)?;
         let m = this.rpc(store, "mcp_status", json!({}))?;
         native::validate_mcp(&m)?;
+        if this.tools.enabled() {
+            wire::wait_tools(&m, || this.rpc(store, "mcp_status", json!({})))?;
+        }
         this.state.isolation_verified = true;
         store.save_provider_state(id, &this.state)?;
         Ok(this)
@@ -993,7 +1035,7 @@ impl ClaudeAttempt {
             .authorize(&self.assignment, &self.policy, now()?)
     }
     fn refresh_observation(&mut self, store: &mut Store) -> Result<()> {
-        let params = json!({"sdkMcpServers":[],"hooks":{}});
+        let params = json!({"sdkMcpServers":if self.tools.enabled() { vec![crate::role_tools::SERVER] } else { vec![] },"hooks":{}});
         let init = self.rpc(store, "initialize", params)?;
         ensure!(
             protocol::account(&init)?.0 == self.state.account,
@@ -1510,6 +1552,52 @@ impl ClaudeAttempt {
         let r = v
             .get("request")
             .context("The Claude control request is missing")?;
+        if self.tools.enabled()
+            && r["subtype"] == "mcp_message"
+            && r["server_name"] == crate::role_tools::SERVER
+        {
+            let mut specs = self.tools.specs.clone();
+            for spec in &mut specs {
+                spec["_meta"] = json!({"anthropic/alwaysLoad":true});
+            }
+            if wire::tool_metadata(&mut self.wire, &v, &specs)? {
+                return Ok(());
+            }
+            let accepted = (|| -> Result<()> {
+                ensure!(
+                    r["message"]["method"] == "tools/call",
+                    "Unknown crew MCP request"
+                );
+                ensure!(
+                    self.state.turn_status == Some(TurnStatus::Running)
+                        && self.state.isolation_verified
+                        && !self.state.protocol_failed
+                        && store
+                            .attempt(self.state.attempt_id)?
+                            .stop_requested
+                            .is_none(),
+                    "The tool call does not belong to the active lead turn"
+                );
+                let params = &r["message"]["params"];
+                let name = text(params, "name")?;
+                let native_name = format!("mcp__{}__{name}", crate::role_tools::SERVER);
+                ensure!(
+                    self.native
+                        .tools
+                        .values()
+                        .any(|tool| tool.name == native_name
+                            && tool.parent.is_none()
+                            && tool.permission != Some(false)
+                            && tool.input == params["arguments"]),
+                    "The tool call has no matching lead request"
+                );
+                self.tools.enqueue(v.clone(), name, &params["arguments"])
+            })();
+            if let Err(error) = accepted {
+                self.tool_result(&v, &error.to_string(), false)?;
+            }
+            return Ok(());
+        }
         if r.get("subtype").and_then(Value::as_str) == Some("can_use_tool") {
             return self.native_permission(store, &id, r);
         }
@@ -1744,8 +1832,3 @@ impl ClaudeAttempt {
 }
 #[cfg(test)]
 mod tests;
-
-/// Instructions for the native tools enabled by this adapter.
-pub(crate) fn tool_instructions() -> &'static str {
-    "Use the platform's native tools, skills, plugins, MCP servers and delegation when useful for the assigned role. Follow the platform's permission policy and the user's instructions. Keep the selected main model, effort and speed; the platform manages internal helper models. Read-only roles must not modify files. Record actual checks in your evidence; use a Check action for a separate host-supervised check when useful. Helper findings do not count as another crew role's contribution."
-}

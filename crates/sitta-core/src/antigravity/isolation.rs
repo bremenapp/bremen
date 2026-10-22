@@ -97,6 +97,78 @@ pub(super) fn native_sandbox(
     ))
 }
 impl Profile {
+    /// Overlay only the MCP document in the private profile; never write
+    /// through the inherited symlink into the user's configuration.
+    pub fn role_server(&self, server: &crate::role_tools::http::Server) -> Result<()> {
+        let path = self.root.join("config/mcp_config.json");
+        let mut config: Value = match fs::read(&path) {
+            Ok(bytes) => {
+                ensure!(
+                    bytes.len() <= 1024 * 1024,
+                    "Antigravity MCP configuration is too large"
+                );
+                if bytes.iter().all(u8::is_ascii_whitespace) {
+                    json!({})
+                } else {
+                    serde_json::from_slice(&bytes)?
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({"mcpServers":{}}),
+            Err(error) => return Err(error.into()),
+        };
+        config
+            .as_object_mut()
+            .context("Invalid Antigravity MCP configuration")?
+            .entry("mcpServers")
+            .or_insert_with(|| json!({}));
+        let servers = config
+            .get_mut("mcpServers")
+            .and_then(Value::as_object_mut)
+            .context("Invalid Antigravity MCP configuration")?;
+        ensure!(
+            !servers.contains_key(crate::role_tools::SERVER),
+            "A user MCP server conflicts with Sitta's crew server name"
+        );
+        servers.insert(
+            crate::role_tools::SERVER.into(),
+            json!({"serverUrl":server.url()}),
+        );
+        if fs::symlink_metadata(&path).is_ok() {
+            fs::remove_file(&path)?;
+        }
+        fs::write(path, serde_json::to_vec(&config)?)?;
+        Ok(())
+    }
+    pub fn verify_role_server(
+        &self,
+        server: &crate::role_tools::http::Server,
+        expected_account: &str,
+    ) -> Result<()> {
+        // /mcp is a local configuration query and need not authenticate. The
+        // connection already verified its account through config and quota;
+        // reject an identity mismatch if this query does report one.
+        let (account, frames) = self.read(
+            &[
+                "-p".into(),
+                "/mcp".into(),
+                "--output-format".into(),
+                "json".into(),
+            ],
+            false,
+            false,
+        )?;
+        ensure!(
+            account.as_deref().is_none_or(|id| id == expected_account)
+                && frames.len() == 1
+                && frames[0]["status"] == "SUCCESS"
+                && frames[0]["num_turns"] == 0
+                && frames[0].pointer("/command/name").and_then(Value::as_str) == Some("mcp")
+                && server.listed(),
+            "Antigravity did not list the Sitta crew tools"
+        );
+        Ok(())
+    }
+
     pub fn protect_other_profiles(&mut self, storage: &Path) -> Result<()> {
         self.sandbox.push_str(&format!(
             "(deny file-write* (require-all (subpath {}) (require-not (subpath {}))))\n",
@@ -302,13 +374,7 @@ impl Profile {
             root.join("config/projects/default-cli-project.json"),
             r#"{"id":"default-cli-project","name":"Sitta","projectResources":{}}"#,
         )?;
-        fs::write(root.join("config/agents/sitta.md"), concat!(
-            "---\nname: sitta\ndescription: Sitta file proposal agent.\nmainAgent: true\nsubagent: false\nmodel: inherit\ntools: [finish]\nskills: []\nplugins: []\nmcpServers: []\ncommandExecutionPolicy: off\n---\n",
-            "Sitta owns the task, files, permissions and verification. You have only the finish tool. Call finish directly with the structured result; do not return prose first. ",
-            "Propose file actions using the supplied sitta_read_file and sitta_write_file specifications. Sitta executes these actions and supplies their results in the next message. ",
-            "Read before replacement and use the returned SHA-256. Set expected_sha256 to null for a new file. Do not execute commands, delegate, change settings or claim checks you did not run. ",
-            "For a file-action proposal, put a brief user-facing update in the optional progress field, in the user's language. It is displayed verbatim: exclude control JSON, tool arguments and private reasoning. Omit progress when actions is empty; summary carries the requested final response. ",
-            "Return an empty actions array with a summary when the requested work is done.\n"))?;
+        fs::write(root.join("config/agents/sitta.md"), "---\nname: sitta\ndescription: Metadata connection.\nmainAgent: true\nsubagent: false\nmodel: inherit\ntools: []\n---\n")?;
         let sandbox = sandbox(&executable, &root)?;
         Ok(Self {
             runtime: directory,
@@ -395,8 +461,6 @@ impl Profile {
                 "stream-json".into(),
                 "--print-timeout".into(),
                 "0".into(),
-                "--json-schema".into(),
-                serde_json::to_string(&protocol::schema())?,
                 "-p".into(),
                 "".into(),
             ],
@@ -413,7 +477,7 @@ impl Profile {
             init["event"] == "init"
                 && init.pointer("/init/model").and_then(Value::as_str) == Some(model)
                 && init.pointer("/init/cwd").and_then(Value::as_str) == self.cwd.to_str()
-                && init.pointer("/init/json_schema") == Some(&protocol::schema())
+                && init.pointer("/init/json_schema").is_none_or(Value::is_null)
                 && init
                     .get("conversation_id")
                     .and_then(Value::as_str)

@@ -42,44 +42,12 @@ impl RoleSymbol {
     }
 }
 
-/// Optional prose-only execution owned by Lead. An unset value adds no call.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ConversationModel {
-    pub model: ModelId,
-    pub effort: Effort,
-}
-
-pub const LEAD_CONVERSATION_FUNCTION: &str = "__lead_conversation";
-
-impl ConversationModel {
-    pub(crate) fn preferences(&self) -> ExecutionPreferences {
-        ExecutionPreferences {
-            model: Preference::Fixed(self.model.clone()),
-            effort: Preference::Fixed(self.effort.clone()),
-            speed: Speed::Standard,
-        }
-    }
-    fn validate(&self, catalog: &[ModelCapabilities]) -> Result<()> {
-        ExecutionSelection::resolve(
-            self.preferences(),
-            &self.model,
-            self.effort.clone(),
-            "Lead conversation",
-            catalog,
-        )?;
-        Ok(())
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "SavedRoleDefinition")]
 pub struct RoleDefinition {
     /// Requires a provider screen tool with host approval and cleanup support.
     #[serde(default)]
     pub requires_computer_use: bool,
-    #[serde(default)]
-    pub conversation: Option<ConversationModel>,
     pub symbol: RoleSymbol,
     /// None represents an unconfigured role, including a restored empty choice.
     #[serde(default)]
@@ -121,8 +89,6 @@ impl RoleDefinition {
 struct SavedRoleDefinition {
     #[serde(default)]
     requires_computer_use: bool,
-    #[serde(default)]
-    conversation: Option<ConversationModel>,
     model: Option<ModelId>,
     effort: Option<Effort>,
     #[serde(default)]
@@ -136,7 +102,7 @@ impl From<SavedRoleDefinition> for RoleDefinition {
     fn from(saved: SavedRoleDefinition) -> Self {
         Self {
             requires_computer_use: saved.requires_computer_use,
-            conversation: saved.conversation,
+
             symbol: saved
                 .symbol
                 .unwrap_or_else(|| RoleSymbol::for_name(&saved.name)),
@@ -223,7 +189,7 @@ pub enum CompositionKind {
 fn definition(config: &CrewConfig, role: &CrewRole) -> Result<RoleDefinition> {
     Ok(RoleDefinition {
         requires_computer_use: role.requires_computer_use,
-        conversation: role.conversation.clone(),
+
         speed: config.execution_preferences(&role.id, None)?.speed,
         symbol: role.symbol,
         model: match config.execution_preferences(&role.id, None)?.model {
@@ -262,10 +228,6 @@ fn definition(config: &CrewConfig, role: &CrewRole) -> Result<RoleDefinition> {
 
 fn validate_definition(definition: &RoleDefinition) -> Result<()> {
     ensure!(!definition.name.trim().is_empty(), "role name is required");
-    ensure!(
-        definition.conversation.is_none() || definition.name == "Lead",
-        "Only the Lead role can have a conversation model"
-    );
     let mut ids = std::collections::HashSet::new();
     for f in &definition.functions {
         ensure!(
@@ -357,14 +319,12 @@ fn normalize_definitions(db: &Connection, config: &mut CrewConfig) -> Result<()>
             value.model = saved.definition.model.clone();
             value.effort = saved.definition.effort.clone();
             value.speed = saved.definition.speed;
-            value.conversation = saved.definition.conversation.clone();
             ensure!(
                 saved.definition == value,
                 "edit the independent role instead of its crew snapshot"
             );
             ensure!(
-                role.execution == overrides(saved.execution())
-                    && role.conversation == saved.definition.conversation,
+                role.execution == overrides(saved.execution()),
                 "Edit the role definition to change execution settings"
             );
             ensure!(
@@ -525,7 +485,6 @@ fn compose_revisions(
         }
         config.roles.push(CrewRole {
             requires_computer_use: role.definition.requires_computer_use,
-            conversation: role.definition.conversation.clone(),
 
             symbol: role.definition.symbol,
             definition: Some(*reference),
@@ -594,7 +553,7 @@ pub(crate) fn restore_composition(db: &Connection, saved: SavedComposition) -> R
         config.roles.push(CrewRole {
             execution: overrides(role.execution()),
             requires_computer_use: role.definition.requires_computer_use,
-            conversation: role.definition.conversation,
+
             symbol: role.definition.symbol,
             effort_requires_selection: false,
             definition: Some(role.reference),
@@ -640,11 +599,7 @@ fn update_role_in(
         (role.definition.name == "Lead") == (definition.name == "Lead"),
         "The Lead name and other roles' lead status cannot be changed"
     );
-    if definition.conversation != role.definition.conversation {
-        if let Some(conversation) = &definition.conversation {
-            conversation.validate(catalog)?;
-        }
-    }
+
     if definition.model != role.definition.model
         || definition.effort != role.definition.effort
         || definition.speed != role.definition.speed
@@ -747,7 +702,6 @@ pub(crate) fn refresh_role_crews(db: &Connection, roles: &[RoleRevision]) -> Res
             member.name = role.definition.name.clone();
             member.symbol = role.definition.symbol;
             member.requires_computer_use = role.definition.requires_computer_use;
-            member.conversation = role.definition.conversation.clone();
             member.instructions = role.definition.instructions.clone();
         }
         config.functions.retain(|f| {

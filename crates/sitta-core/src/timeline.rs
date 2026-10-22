@@ -80,9 +80,7 @@ pub struct TimelineStream {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TimelineEntry {
-    /// Public model claims, separate from verification and assessment.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub notes: Vec<crate::SharedNote>,
+    /// Structured event facts from Sitta and the provider stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<TimelinePayload>,
     pub seq: i64,
@@ -137,7 +135,6 @@ pub(crate) fn clip(value: &str, limit: usize) -> (String, bool) {
 }
 pub(crate) fn entry(kind: TimelineKind, text: impl Into<String>) -> TimelineEntry {
     TimelineEntry {
-        notes: vec![],
         seq: 0,
         payload: None,
         stream: None,

@@ -157,10 +157,6 @@ impl Store {
         Ok(())
     }
     fn capture_content(&mut self, a: &Attempt, content: &ContentEvent) -> Result<()> {
-        // Prose is published once its strict response envelope is accepted.
-        if crate::orchestration::conversation::is_assignment(&a.assignment) {
-            return Ok(());
-        }
         ensure!(
             !content.turn_id.is_empty()
                 && content.turn_id.len() <= 1024
@@ -173,6 +169,7 @@ impl Store {
         let kind = match content.kind {
             ContentKind::Thinking => TimelineKind::Thinking,
             ContentKind::Commentary => TimelineKind::Explanation,
+            ContentKind::Output if crate::role_tools::is_lead(self, a)? => TimelineKind::Answer,
             ContentKind::Output => TimelineKind::Output,
         };
         let identity =
@@ -339,6 +336,29 @@ impl Store {
                 }
                 self.observe_timeline(*task_id, e)?;
             }
+            Activity::Assigned(attempt) if attempt.parent_attempt.is_some() => {
+                let mut e = entry(TimelineKind::Task, "Role session started");
+                e.source = Some(source(&self.db, attempt.id)?);
+                e.payload = Some(TimelinePayload::Assignment {
+                    instructions: presentation::assigned(
+                        &self.db,
+                        attempt.task_id,
+                        &attempt.assignment.role,
+                    )?,
+                });
+                self.observe_timeline(attempt.task_id, e)?;
+            }
+            Activity::RoleCall { parent, request } => {
+                let mut e = entry(TimelineKind::Handoff, &request.role);
+                e.detail = request.instructions.clone();
+                e.source = Some(source(&self.db, parent.id)?);
+                e.payload = Some(TimelinePayload::RoleCall {
+                    role: request.role.clone(),
+                    instructions: request.instructions.clone(),
+                    purpose: request.purpose,
+                });
+                self.observe_timeline(parent.task_id, e)?;
+            }
             Activity::Provider { attempt: a, event } => {
                 use crate::codex::CodexEvent as C;
                 match event {
@@ -479,8 +499,7 @@ impl Store {
                             )?;
                         }
                     }
-                    // Raw messages may contain Decision JSON. The validated
-                    // response field is published only in its commit transaction.
+                    // Content events already carry the text and its native lifecycle.
                     ProviderEvent::Codex(
                         C::Message { .. }
                         | C::ReasoningSummaryDelta { .. }

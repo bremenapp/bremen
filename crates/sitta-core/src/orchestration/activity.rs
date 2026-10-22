@@ -4,8 +4,7 @@ use super::*;
 /// durable event log and cannot authorize execution or certify task completion.
 /// Attempt references identify the admitted assignment; they are not refreshed
 /// snapshots of mutable execution state. Observe lifecycle events and evidence.
-/// Provider text may include partial control JSON; render by message type and
-/// phase instead of treating every text fragment as a user-facing answer.
+/// Provider text is rendered by its native message type and phase.
 #[derive(Debug)]
 pub enum Activity<'a> {
     Preparing {
@@ -22,15 +21,10 @@ pub enum Activity<'a> {
         attempt: &'a Attempt,
         evidence: &'a StopEvidence,
     },
-    /// Emitted only after the decision's state transaction commits.
-    Decision {
-        task_id: i64,
-        attempt_id: i64,
-        action: &'a Action,
-        continuing: bool,
+    RoleCall {
+        parent: &'a Attempt,
+        request: &'a ModelRequest,
     },
-    CheckStarted(&'a CommandRun),
-    CheckFinished(&'a CommandRun),
     Status {
         task_id: i64,
         status: &'a Status,
