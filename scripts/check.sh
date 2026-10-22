@@ -45,12 +45,9 @@ step() {
   fi
 }
 
-# Run these alone after the rest: the runtime handshake asserts a real deadline
-# with host cleanup, and the PATH probe uses real shell startup. Its answer must
-# arrive before the pipe-holding helper finishes. Keep both separate from the
-# loaded parallel run.
-serial='codex::runtime::tests::handshake_is_bounded_and_reaps_the_host_on_success_and_failure
-providers::launcher::path_tests::a_helper_holding_the_pipe_does_not_delay_the_answer'
+# The runtime handshake asserts a real deadline with host cleanup. Run it
+# after the parallel tests to keep host startup from competing with them.
+serial='codex::runtime::tests::handshake_is_bounded_and_reaps_the_host_on_success_and_failure'
 skip=
 for name in $serial; do skip="$skip --skip $name"; done
 serial_tests() {
