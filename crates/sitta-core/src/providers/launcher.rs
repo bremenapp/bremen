@@ -58,10 +58,18 @@ fn shell_path(shell: &Path, limit: Duration) -> Option<OsString> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let mut stdout = child.stdout.take()?;
+    let found = path_from_output(child.stdout.take()?, limit);
+    // Only the shell: a new process group would escape the supervision of a
+    // check that runs this code, and helpers can't hold the answer back.
+    let _ = child.kill();
+    let _ = child.wait();
+    found
+}
+
+fn path_from_output(mut stdout: impl Read + Send + 'static, limit: Duration) -> Option<OsString> {
     // A startup file may leave a helper holding the pipe after the shell
     // exits, so the answer is taken as soon as its line arrives.
-    let (sent, received) = std::sync::mpsc::channel();
+    let (sent, received) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut chunk = [0; 8192];
         while let Ok(n) = stdout.read(&mut chunk) {
@@ -72,31 +80,21 @@ fn shell_path(shell: &Path, limit: Duration) -> Option<OsString> {
     });
     let deadline = Instant::now() + limit;
     let mut out = Vec::new();
-    let found = loop {
+    loop {
         if let Some(path) = parsed(&out) {
             break Some(path);
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        match received.recv_timeout(left.min(Duration::from_millis(50))) {
-            Ok(chunk) => out.extend(chunk),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => {
-                if matches!(child.try_wait(), Ok(Some(_))) && received.try_recv().is_err() {
-                    // Exited without the line, and nothing more is coming soon.
-                    std::thread::sleep(Duration::from_millis(50));
-                    match received.try_recv() {
-                        Ok(chunk) => out.extend(chunk),
-                        Err(_) => break parsed(&out),
-                    }
-                }
-            }
-            _ => break None,
+        if left.is_zero() {
+            break None;
         }
-    };
-    // Only the shell: a new process group would escape the supervision of a
-    // check that runs this code, and helpers can't hold the answer back.
-    let _ = child.kill();
-    let _ = child.wait();
-    found
+        // EOF closes the channel after queued bytes have been read. Checking
+        // child exit with try_recv here could consume and discard the answer.
+        match received.recv_timeout(left) {
+            Ok(chunk) => out.extend(chunk),
+            Err(_) => break None,
+        }
+    }
 }
 
 /// The line after the marker, when every entry in it is an absolute path.
@@ -176,7 +174,8 @@ mod path_tests {
             "shell",
             "echo welcome; echo __BREMEN_PATH__; echo /opt/tools/bin:/usr/bin",
         );
-        let resolved = shell_path(&shell, Duration::from_secs(5)).unwrap();
+        // This checks the reply, not process scheduling latency under a loaded suite.
+        let resolved = shell_path(&shell, Duration::from_secs(30)).unwrap();
         assert_eq!(resolved, "/opt/tools/bin:/usr/bin");
         assert_eq!(
             merged(&resolved, OsStr::new("/usr/bin:/bin")),
@@ -187,19 +186,17 @@ mod path_tests {
     }
 
     #[test]
-    fn a_helper_holding_the_pipe_does_not_delay_the_answer() {
-        let dir = tempfile::tempdir().unwrap();
-        let shell = script(
-            dir.path(),
-            "shell",
-            "sleep 30 & echo __BREMEN_PATH__; echo /opt/tools/bin",
-        );
-        let started = Instant::now();
-        assert_eq!(
-            shell_path(&shell, Duration::from_secs(5)).unwrap(),
-            "/opt/tools/bin"
-        );
-        assert!(started.elapsed() < Duration::from_secs(2));
+    fn an_open_output_pipe_does_not_delay_the_answer() {
+        use std::{io::Write, os::unix::net::UnixStream};
+
+        let (mut writer, reader) = UnixStream::pair().unwrap();
+        writer
+            .write_all(b"__BREMEN_PATH__\n/opt/tools/bin\n")
+            .unwrap();
+        // Keeping the writer open withholds EOF, as a startup helper would.
+        let resolved = path_from_output(reader, Duration::from_secs(30));
+        drop(writer);
+        assert_eq!(resolved, Some("/opt/tools/bin".into()));
     }
 
     #[test]
