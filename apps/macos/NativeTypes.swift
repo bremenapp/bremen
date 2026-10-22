@@ -635,13 +635,16 @@ struct TaskRow: Decodable, Equatable, Sendable, Identifiable {
   @RequiredNullable var title: String?
   let prepared: Bool
   let state: String
+  // Oldest first, one per PR URL.
+  let pull_requests: [TaskPullRequest]
   // Latest sitta_title value, else the request's first line as a muted provisional title.
   var name: String { title ?? request.taskTitle }
 }
-// A pull request a task opened, for its sidebar row. The status carries one URL
-// today; state, title and the diff size come with the core's per-task list.
-struct TaskPullRequest: Equatable, Sendable {
-  enum State: String, Sendable { case open, merged, closed }
+// A pull request a task opened, for its sidebar row, as Sitta last saw it in the
+// task's own command output. The state is that observation's, not necessarily the
+// current one; title and the diff size are nil when the output did not carry them.
+struct TaskPullRequest: Decodable, Equatable, Sendable {
+  enum State: String, Decodable, Sendable { case open, merged, closed }
   let number: Int
   let url: String
   let state: State?
@@ -1397,7 +1400,6 @@ struct TaskStatus: Codable, Equatable, Sendable {
   let reason: Reason?
   let detail: String?
   let resets_ms: Int64?
-  let pull_request_url: String?
 }
 // Saved display observations, including unsupported scopes. Sparse updates retain
 // other windows and their timestamps. Missing values stay nil. Admission uses

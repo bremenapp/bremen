@@ -71,11 +71,12 @@ stop_tests() {
 rust_tests() {
   cargo test --workspace --all-targets --locked --no-run --message-format=json-render-diagnostics \
     > "$logs/build.json" || return 1
-  sed -n 's#.*"manifest_path":"\([^"]*\)/Cargo.toml".*"executable":"\([^"]*\)".*#\1 \2#p' \
+  # Tab-separated: worktrees can live under paths with spaces (Application Support).
+  sed -n 's#.*"manifest_path":"\([^"]*\)/Cargo.toml".*"executable":"\([^"]*\)".*#\1\t\2#p' \
     "$logs/build.json" > "$logs/tests.txt"
   [ -s "$logs/tests.txt" ] || { printf '%s\n' 'No test binaries were built.'; return 1; }
   out="$PWD/$logs"
-  while read -r dir exe; do
+  while IFS="$(printf '\t')" read -r dir exe; do
     bin=${exe##*/}
     bin=${bin%-*}
     (cd "$dir" && "$exe" --exact $skip > "$out/test-$bin.log" 2>&1 || : > "$out/test-$bin.failed") &

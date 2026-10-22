@@ -2,76 +2,86 @@
 //! Git/gh execution belongs to the lead's native tools.
 use crate::{store::*, *};
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 
-/// Display the latest complete PR object observed in this task's native command
-/// results. No prose is parsed and this does not authorize publication.
+/// Record every complete PR object observed in this task's native command
+/// results since the last refresh, one entry per URL. No prose is parsed and
+/// this does not authorize publication.
 pub(crate) fn refresh_observation(
     db: &Connection,
     flow: &mut crate::orchestration::Workflow,
     attempt_id: i64,
 ) -> Result<()> {
-    let latest: Option<(i64, String)> = db.query_row(
-        "SELECT id,json_extract(json_extract(data,'$.tool.Command.output'),'$.url') FROM agent_tools
-         WHERE task_id=?1 AND json_extract(data,'$.status')='Completed'
+    // Tool ids only grow, so outputs already recorded are never read or
+    // re-stamped again.
+    let seen = flow
+        .pull_requests
+        .iter()
+        .map(|o| o.tool_id)
+        .max()
+        .unwrap_or(0);
+    let mut stmt = db.prepare(
+        "SELECT id,json_extract(data,'$.tool.Command.output') FROM agent_tools
+         WHERE task_id=?1 AND id>?2 AND json_extract(data,'$.status')='Completed'
          AND (json_extract(data,'$.tool.Command.exit_code') IS NULL OR json_extract(data,'$.tool.Command.exit_code')=0)
          AND json_extract(data,'$.tool.Command.output_truncated')=0
          AND CASE WHEN json_valid(json_extract(data,'$.tool.Command.output'))
              THEN json_extract(json_extract(data,'$.tool.Command.output'),'$.url') END IS NOT NULL
-         ORDER BY id DESC LIMIT 1", [flow.task_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-    if latest.as_ref().is_some_and(|(tool_id, _)| {
-        flow.pull_request
-            .as_ref()
-            .is_some_and(|old| old.tool_id == *tool_id)
-    }) {
+         ORDER BY id",
+    )?;
+    let rows = stmt
+        .query_map(params![flow.task_id, seen], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if rows.is_empty() {
         return Ok(());
     }
-    if let Some((_, url)) = latest {
-        // An unrelated JSON object is not a PR observation. Its command still
-        // remains in the timeline with its original result.
-        let _ = accept_observation(db, flow, attempt_id, Some(&url));
+    let owner = attempt(db, attempt_id)?;
+    let crew = crate::limits::effective_execution(db, flow.task_id)?;
+    if owner.task_id != flow.task_id
+        || crew.config.orchestrator.as_deref() != Some(owner.assignment.role.as_str())
+    {
+        // Only the lead attaches PR observations.
+        return Ok(());
+    }
+    // An unrelated JSON object is not a PR observation. Its command still
+    // remains in the timeline with its original result. Only the newest valid
+    // output per URL in this batch is audited, as before.
+    let mut fresh = Vec::new();
+    for (tool_id, raw) in rows {
+        if let Ok(value) = observation(attempt_id, tool_id, &raw) {
+            merge(&mut fresh, value);
+        }
+    }
+    for value in fresh {
+        audit(
+            db,
+            flow.task_id,
+            Some(attempt_id),
+            "pull_request_observed",
+            &value,
+        )?;
+        merge(&mut flow.pull_requests, value);
     }
     Ok(())
 }
 
-/// Attach only a full, completed provider-observed command result selected
-/// by the lead. It does not authorize execution or certify remote CI/completion.
-pub(crate) fn accept_observation(
-    db: &Connection,
-    flow: &mut crate::orchestration::Workflow,
-    attempt_id: i64,
-    url: Option<&str>,
-) -> Result<()> {
-    let Some(url) = url else {
-        return Ok(());
-    };
-    let owner = attempt(db, attempt_id)?;
-    let crew = crate::limits::effective_execution(db, flow.task_id)?;
-    ensure!(
-        owner.task_id == flow.task_id
-            && crew.config.orchestrator.as_deref() == Some(owner.assignment.role.as_str()),
-        "only the lead can attach a PR observation"
-    );
-    // Query this task's tool records from any role, since the role that opened
-    // the PR usually checked it; never search prose or parse shell text.
-    // Claude/Antigravity may omit the exit code. A returned PR object is display
-    // evidence only; accepting it never turns unknown exit status into success.
-    let row: Option<(i64, String)> = db
-        .query_row(
-            "SELECT id,json_extract(data,'$.tool.Command.output') FROM agent_tools
-         WHERE task_id=?1 AND json_extract(data,'$.status')='Completed'
-         AND (json_extract(data,'$.tool.Command.exit_code') IS NULL OR json_extract(data,'$.tool.Command.exit_code')=0)
-         AND json_extract(data,'$.tool.Command.output_truncated')=0
-         AND CASE WHEN json_valid(json_extract(data,'$.tool.Command.output'))
-             THEN json_extract(json_extract(data,'$.tool.Command.output'),'$.url') END=?2
-         ORDER BY id DESC LIMIT 1",
-            params![flow.task_id, url],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let (tool_id, raw) = row.context(
-        "PR URL needs a complete native command JSON result without a reported error from this task",
-    )?;
+/// Same URL, same PR: replace it in place so it keeps its creation order.
+fn merge(list: &mut Vec<PullRequestObservation>, value: PullRequestObservation) {
+    match list.iter_mut().find(|o| o.pr.url == value.pr.url) {
+        Some(old) => *old = value,
+        None => list.push(value),
+    }
+}
+
+/// Accept only a full, completed provider-observed command result. It does not
+/// authorize execution or certify remote CI/completion.
+fn observation(attempt_id: i64, tool_id: i64, raw: &str) -> Result<PullRequestObservation> {
+    // The rows come from this task's tool records from any role, since the role
+    // that opened the PR usually checked it; never search prose or parse shell
+    // text. Claude/Antigravity may omit the exit code. A returned PR object is
+    // display evidence only; accepting it never turns unknown exit status into success.
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Observed {
@@ -80,8 +90,14 @@ pub(crate) fn accept_observation(
         state: String,
         head_ref_oid: String,
         base_ref_name: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        additions: Option<u64>,
+        #[serde(default)]
+        deletions: Option<u64>,
     }
-    let observed: Observed = serde_json::from_str(&raw)?;
+    let observed: Observed = serde_json::from_str(raw)?;
     let parts: Vec<_> = observed
         .url
         .strip_prefix("https://")
@@ -110,7 +126,7 @@ pub(crate) fn accept_observation(
             && !observed.base_ref_name.trim().is_empty(),
         "incomplete observed PR state"
     );
-    let value = PullRequestObservation {
+    Ok(PullRequestObservation {
         tool_id,
         attempt_id,
         observed_ms: now()?,
@@ -120,15 +136,12 @@ pub(crate) fn accept_observation(
             state,
             head_commit: observed.head_ref_oid,
             base: observed.base_ref_name,
+            title: observed
+                .title
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty()),
+            additions: observed.additions,
+            deletions: observed.deletions,
         },
-    };
-    audit(
-        db,
-        flow.task_id,
-        Some(attempt_id),
-        "pull_request_observed",
-        &value,
-    )?;
-    flow.pull_request = Some(value);
-    Ok(())
+    })
 }

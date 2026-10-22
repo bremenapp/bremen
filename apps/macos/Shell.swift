@@ -624,7 +624,7 @@ struct PullRequestCard: View {
   let pullRequests: TaskPullRequests
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      ForEach(pullRequests.all.reversed(), id: \.number) { pullRequest($0) }
+      ForEach(pullRequests.all.reversed(), id: \.url) { pullRequest($0) }
     }
     .padding(14).frame(width: 280, alignment: .leading)
   }
@@ -728,12 +728,9 @@ extension ProviderUsage {
 }
 
 extension AppModel {
-  // The row's pull requests: the status's one until the core sends the list.
+  // The row's pull requests; none means no mark.
   func pullRequests(_ task: TaskRow) -> TaskPullRequests? {
-    guard let url = task.status?.pull_request_url,
-      let number = url.split(separator: "/").last.flatMap({ Int($0) })
-    else { return nil }
-    return TaskPullRequests(all: [TaskPullRequest(number: number, url: url, state: nil)])
+    task.pull_requests.isEmpty ? nil : TaskPullRequests(all: task.pull_requests)
   }
   // The name a project goes by: the user's, else its folder's.
   func projectName(_ path: String) -> String {

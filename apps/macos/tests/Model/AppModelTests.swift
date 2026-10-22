@@ -178,6 +178,7 @@ final class FakeNative: NativeCalling {
     checkTaskAccountLabels()
     checkSpeedLines()
     checkOlderTaskPages()
+    try checkTaskPullRequests()
     checkQuestionAnswer()
     checkTaskAlerts()
     checkNotificationPreferences()
@@ -517,9 +518,9 @@ private func checkTaskAlerts() {
     fixtureDecode(TaskNotificationState.self, fixtureJSON(#"{"id":\#(id),"request":"Task \#(id)\nmore","title":null,"status":\#(status)}"#))
   }
   let running = "null"
-  let question = #"{"kind":"response_needed","reason":"question","detail":"Keep the label?","resets_ms":null,"pull_request_url":null}"#
-  let done = #"{"kind":"done","reason":"completed","detail":null,"resets_ms":null,"pull_request_url":null}"#
-  let error = #"{"kind":"stopped","reason":"error","detail":null,"resets_ms":null,"pull_request_url":null}"#
+  let question = #"{"kind":"response_needed","reason":"question","detail":"Keep the label?","resets_ms":null}"#
+  let done = #"{"kind":"done","reason":"completed","detail":null,"resets_ms":null}"#
+  let error = #"{"kind":"stopped","reason":"error","detail":null,"resets_ms":null}"#
   let defaults = NotificationPreferences(response_needed: .sound, completed: .silent, failed: .silent)
   var alerts = TaskAlerts()
   func update(_ rows: [TaskNotificationState], _ preferences: NotificationPreferences? = nil,
@@ -558,8 +559,8 @@ private func checkTaskAlerts() {
   _ = update([row(1, running)])
   precondition(update([row(1, question)]).count == 1)
   // Waiting for a usage reset notifies, and so does continuing after it.
-  let waiting = #"{"kind":"waiting","reason":"reset","detail":null,"resets_ms":1893456000000,"pull_request_url":null}"#
-  let resumed = #"{"kind":"running","reason":null,"detail":null,"resets_ms":null,"pull_request_url":null}"#
+  let waiting = #"{"kind":"waiting","reason":"reset","detail":null,"resets_ms":1893456000000}"#
+  let resumed = #"{"kind":"running","reason":null,"detail":null,"resets_ms":null}"#
   _ = update([row(4, running)])
   precondition(update([row(4, waiting)]).first?.body.hasPrefix("Reached a usage limit. Continues after") == true)
   precondition(update([row(4, resumed)]).first?.body == "Continued after the usage reset")
@@ -600,13 +601,31 @@ private func checkQuestionAnswer() {
   precondition(model.draft == "Unsent thought")
 }
 
+// The row names one PR: open over merged over closed, the newest within a state.
+@MainActor
+private func checkTaskPullRequests() throws {
+  let model = AppModel(native: FakeNative())
+  func row(_ prs: String) throws -> TaskRow {
+    try JSONDecoder().decode(TaskRow.self, from: Data(#"{"id":1,"request":"Split","state":"Completed","prepared":true,"workspace":"/tmp","project":"/tmp","status":null,"title":null,"last_activity_ms":null,"pull_requests":[\#(prs)]}"#.utf8))
+  }
+  func pr(_ number: Int, _ state: String) -> String {
+    #"{"number":\#(number),"url":"https://github.com/o/r/pull/\#(number)","state":"\#(state)","title":null,"additions":null,"deletions":null}"#
+  }
+  let none = try row("")
+  precondition(model.pullRequests(none) == nil)
+  let split = model.pullRequests(try row([pr(1, "merged"), pr(2, "open"), pr(3, "open")].joined(separator: ",")))
+  precondition(split?.lead?.number == 3 && split?.all.count == 3 && split?.hasCard == true)
+  let followUp = model.pullRequests(try row([pr(4, "closed"), pr(5, "merged")].joined(separator: ",")))
+  precondition(followUp?.lead?.number == 5)
+}
+
 @MainActor
 private func checkOlderTaskPages() {
   let native = FakeNative()
   let model = AppModel(native: native)
   func row(_ id: Int, chat: Bool = false) -> JSON {
     let path = chat ? "/data/chats/task-\(id)" : "/dev/app"
-    return fixtureJSON(#"{"id":\#(id),"request":"Task \#(id)","state":"Ready","prepared":true,"workspace":"\#(path)","project":"\#(path)","status":null,"title":null,"last_activity_ms":null}"#)
+    return fixtureJSON(#"{"id":\#(id),"request":"Task \#(id)","state":"Ready","prepared":true,"workspace":"\#(path)","project":"\#(path)","status":null,"title":null,"last_activity_ms":null,"pull_requests":[]}"#)
   }
   func page(_ ids: ClosedRange<Int>, chats: [Int] = [], next: Int?) -> JSON {
     guard case .object(var fields) = fixtureHome(tasks: ids.reversed().map { row($0) }) else { preconditionFailure() }
@@ -969,7 +988,7 @@ private func checkGlobalRefresh() async throws {
   native.reply("detach", .object(["detached": .bool(true)]))
   precondition(native.changeHandler != nil)
 
-  guard case .object(var changed) = fixtureHome(tasks: [fixtureJSON(#"{"id":2,"request":"Background task","state":"Waiting","prepared":true,"workspace":"/tmp","project":"/tmp","status":{"kind":"response_needed","reason":"question"},"title":null,"last_activity_ms":12}"#)]) else { preconditionFailure() }
+  guard case .object(var changed) = fixtureHome(tasks: [fixtureJSON(#"{"id":2,"request":"Background task","state":"Waiting","prepared":true,"workspace":"/tmp","project":"/tmp","status":{"kind":"response_needed","reason":"question"},"title":null,"last_activity_ms":12,"pull_requests":[]}"#)]) else { preconditionFailure() }
   changed["response_needed"] = .integer(3)
   changed["usage"] = fixtureJSON(#"[{"provider":"openai","account":"a","plan":"pro","windows":[{"product":"codex","window":"300m","duration_minutes":300,"used_percent":81,"resets_ms":100,"observed_ms":12}]}]"#)
   changed["connection"] = fixtureJSON(#"{"provider":"codex","stage":"connected","stages":["checking_login","connected"],"inheritance":[]}"#)
@@ -1406,7 +1425,7 @@ private func checkCreateTaskDrafts() {
   guard case .object(var chatHome) = home else { preconditionFailure() }
   chatHome["projects"] = .array([.string("/dev/app")])
   chatHome["chats"] = .array([
-    fixtureJSON(#"{"id":5,"request":"Quick question","state":"Ready","prepared":true,"workspace":"/data/chats/task-5","project":"/data/chats/task-5","status":null,"title":null,"last_activity_ms":null}"#)
+    fixtureJSON(#"{"id":5,"request":"Quick question","state":"Ready","prepared":true,"workspace":"/data/chats/task-5","project":"/data/chats/task-5","status":null,"title":null,"last_activity_ms":null,"pull_requests":[]}"#)
   ])
   model.selectNoFolder()
   model.refreshHome()
@@ -1549,7 +1568,7 @@ private func checkTrashWhileDetached() {
   native.reply(
     "restore_task",
     fixtureHome(tasks: [
-      fixtureJSON(#"{"id":1,"request":"Restored","state":"Ready","prepared":true,"workspace":"/tmp","project":"/tmp","status":null,"title":null,"last_activity_ms":null}"#)
+      fixtureJSON(#"{"id":1,"request":"Restored","state":"Ready","prepared":true,"workspace":"/tmp","project":"/tmp","status":null,"title":null,"last_activity_ms":null,"pull_requests":[]}"#)
     ]))
   precondition(
     model.selected == nil && !native.pending.contains { $0.request["op"].text == "action" })

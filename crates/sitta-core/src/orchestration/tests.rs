@@ -378,36 +378,99 @@ fn fresh_lead_receives_saved_fetch_fallback_without_repeating_it() -> Result<()>
 }
 
 #[test]
-fn repeated_pr_observations_refresh_state_without_repeating_the_same_tool() -> Result<()> {
+fn pr_observations_keep_one_entry_per_url_without_restamping_the_same_tool() -> Result<()> {
     let mut f = Fixture::new()?;
     let parent = f.parent()?;
-    for state in ["OPEN", "MERGED"] {
+    let record = |f: &mut Fixture, item: &str, pr: serde_json::Value| -> Result<i64> {
         let mut run = f.store.record_agent_tool(AgentToolRun {
             display: None,
             id: 0,
             attempt_id: parent.id,
             turn_id: "fixture".into(),
-            item_id: state.into(),
+            item_id: item.into(),
             status: AgentToolStatus::Running,
             tool: AgentTool::Command {
                 command: "gh pr view --json url,number,state,headRefOid,baseRefName".into(),
-                directory: f.store.task(f.flow.task_id)?.workspace.display().to_string(),
+                directory: f
+                    .store
+                    .task(f.flow.task_id)?
+                    .workspace
+                    .display()
+                    .to_string(),
                 exit_code: Some(0),
-                output: Some(json!({"url":"https://github.com/example/repo/pull/1","number":1,"state":state,"headRefOid":"a".repeat(40),"baseRefName":"main"}).to_string()),
+                output: Some(pr.to_string()),
                 output_truncated: false,
             },
         })?;
         run.status = AgentToolStatus::Completed;
-        let run = f.store.record_agent_tool(run)?;
+        Ok(f.store.record_agent_tool(run)?.id)
+    };
+    let observe = |f: &mut Fixture, item: &str, pr: serde_json::Value| -> Result<i64> {
+        let id = record(f, item, pr)?;
         crate::publication::refresh_observation(&f.store.db, &mut f.flow, parent.id)?;
-        let observation = f.flow.pull_request.clone().unwrap();
-        assert_eq!(observation.pr.state, state.to_ascii_lowercase());
-        assert_eq!(observation.tool_id, run.id);
-        crate::publication::refresh_observation(&f.store.db, &mut f.flow, parent.id)?;
-        assert_eq!(
-            f.flow.pull_request.as_ref().unwrap().observed_ms,
-            observation.observed_ms
-        );
-    }
+        Ok(id)
+    };
+    let pr = |number: u64, state: &str| {
+        json!({"url":format!("https://github.com/example/repo/pull/{number}"),"number":number,
+            "state":state,"headRefOid":"a".repeat(40),"baseRefName":"main"})
+    };
+    let first = observe(&mut f, "first", pr(1, "OPEN"))?;
+    let stamped = f.flow.pull_requests[0].observed_ms;
+    // The same output seen again keeps its observation time.
+    crate::publication::refresh_observation(&f.store.db, &mut f.flow, parent.id)?;
+    assert_eq!(f.flow.pull_requests.len(), 1);
+    assert_eq!(f.flow.pull_requests[0].observed_ms, stamped);
+    assert_eq!(f.flow.pull_requests[0].tool_id, first);
+
+    // A follow-up PR is added after the first.
+    observe(&mut f, "second", pr(2, "OPEN"))?;
+    // The first PR seen again under its URL is updated in place, details included.
+    let mut merged = pr(1, "MERGED");
+    merged["title"] = json!("Split the change");
+    merged["additions"] = json!(12);
+    merged["deletions"] = json!(3);
+    let again = observe(&mut f, "again", merged)?;
+    let seen: Vec<_> = f
+        .flow
+        .pull_requests
+        .iter()
+        .map(|o| (o.pr.number, o.pr.state.as_str(), o.tool_id))
+        .collect();
+    assert_eq!(seen[0], (1, "merged", again));
+    assert_eq!(seen[1].0, 2);
+    assert_eq!(seen.len(), 2);
+    let details = &f.flow.pull_requests[0].pr;
+    assert_eq!(
+        (
+            details.title.as_deref(),
+            details.additions,
+            details.deletions
+        ),
+        (Some("Split the change"), Some(12), Some(3))
+    );
+
+    // Within one refresh, outputs that are not PRs never hide or abort valid
+    // ones, and a URL keeps the place where it was first seen.
+    record(&mut f, "numeric", json!({"url":42}))?;
+    record(&mut f, "third", pr(3, "OPEN"))?;
+    record(
+        &mut f,
+        "partial",
+        json!({"url":"https://github.com/example/repo/pull/3"}),
+    )?;
+    record(&mut f, "fourth", pr(4, "OPEN"))?;
+    let last = record(&mut f, "third again", pr(3, "CLOSED"))?;
+    crate::publication::refresh_observation(&f.store.db, &mut f.flow, parent.id)?;
+    let seen: Vec<_> = f
+        .flow
+        .pull_requests
+        .iter()
+        .map(|o| (o.pr.number, o.pr.state.as_str()))
+        .collect();
+    assert_eq!(
+        seen,
+        [(1, "merged"), (2, "open"), (3, "closed"), (4, "open")]
+    );
+    assert_eq!(f.flow.pull_requests[2].tool_id, last);
     Ok(())
 }

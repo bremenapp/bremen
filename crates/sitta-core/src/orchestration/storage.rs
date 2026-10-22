@@ -186,7 +186,7 @@ impl Store {
             consumed_user_message: None,
             orchestration_request: Some(bootstrap),
             calls: vec![],
-            pull_request: None,
+            pull_requests: vec![],
             title: None,
             question_options: vec![],
             next_instruction: None,
