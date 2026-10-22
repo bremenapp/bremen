@@ -206,6 +206,23 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(speedReport.rows[0].speedObservations[0].reason == "credits exhausted")
     precondition(speedReport.rows[0].speedObservations[0].estimated_cost == nil)
     precondition(row.id.speed == .standard && row.speedObservations.isEmpty)
+    // Same-reading observations merge across a row's attempts; a reason or a confirmed Fast cost keeps its own line.
+    func observed(_ id: Int64, _ observations: String) -> JSON {
+      changing(changing(speedAttempt, "attempt", to: changing(speedAttempt["attempt"], "id", to: .integer(id))),
+        "speed_observations", to: fixtureJSON(observations))
+    }
+    let standard = #"{"source_id":"s","model":"actual-model","applied":"standard","reason":null,"billing":null,"estimated_cost":null}"#
+    let unreported = #"{"source_id":"u","model":null,"applied":"standard","reason":null,"billing":null,"estimated_cost":null}"#
+    let fast = #"{"source_id":"f","model":"actual-model","applied":"fast","reason":null,"billing":"claude_usage_credits","estimated_cost":{"currency":"USD","micros":120000,"basis":"Estimated"}}"#
+    let mergedReport = fixtureDecode(TaskUsageReport.self, changing(reportJSON, "attempts", to: .array([
+      observed(1, "[\(standard),\(standard),\(fast)]"),
+      observed(2, #"[\#(unreported),\#(fast),{"source_id":"r","model":null,"applied":"standard","reason":"credits exhausted","billing":null,"estimated_cost":null}]"#),
+    ])))
+    precondition(mergedReport.rows.count == 1 && mergedReport.rows[0].speedObservations.count == 6)
+    let lines = mergedReport.rows[0].speedLines
+    precondition(lines.map(\.requests) == [3, 1, 1, 1])
+    precondition(lines.map(\.observation.applied) == [.standard, .fast, .fast, .standard])
+    precondition(lines[1].observation.estimated_cost?.micros == 120000 && lines[3].observation.reason == "credits exhausted")
     try rejects(TaskUsageReport.AttemptUsage.self, changing(attemptJSON[0], "submitted_turns", to: nil))
     // Recorded inputs and repairs add up per row; attempts without records keep the row unmeasured.
     precondition(row.sentBytes == 30 && row.sentTurns == 3 && row.repairs == 1)
