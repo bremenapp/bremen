@@ -136,8 +136,27 @@ fn review_is_optional_and_required_is_only_a_tool_description() -> Result<()> {
     let mut f = Fixture::new()?;
     let crew = f.store.task_crew_revision(f.flow.task_id)?;
     let specs = crate::role_tools::specs(&crew.config);
-    assert_eq!(specs.len(), crew.config.roles.len() + 3);
-    for (role, spec) in crew.config.roles.iter().zip(&specs) {
+    let lead = crew.config.orchestrator.as_deref().unwrap();
+    let roles: Vec<_> = crew.config.roles.iter().filter(|r| r.id != lead).collect();
+    assert!(
+        roles.len() < crew.config.roles.len(),
+        "The fixture crew has a lead"
+    );
+    assert_eq!(
+        specs.len(),
+        roles.len() + 3,
+        "The lead is not its own role tool"
+    );
+    let lead_tool =
+        crate::role_tools::name(crew.config.roles.iter().position(|r| r.id == lead).unwrap());
+    assert!(specs.iter().all(|s| s["name"] != lead_tool.as_str()));
+    let call = crate::role_tools::Call {
+        receipt: json!(1),
+        name: lead_tool,
+        arguments: json!({"instructions":"Do the whole task", "purpose":"work"}),
+    };
+    assert!(role_request(&crew, &f.flow, &call).is_err());
+    for (role, spec) in roles.into_iter().zip(&specs) {
         assert_eq!(
             spec["description"]
                 .as_str()
