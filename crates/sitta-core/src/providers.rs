@@ -469,9 +469,22 @@ impl NativeSession {
     ) -> Result<Option<crate::role_tools::Call>> {
         match self {
             Self::Codex(run) => run.take_role_call(store),
-            Self::Claude(run) if run.role_boundary_ready() => Ok(run.tools.pending.pop_front()),
+            // Only a role session waits for the lead's native tools. Claude runs
+            // a batch's tools in order, so holding the lead's own title, ask or
+            // finish behind a later tool in the same batch would never resolve.
+            Self::Claude(run) => {
+                let lead_tool = run
+                    .tools
+                    .pending
+                    .front()
+                    .is_some_and(|call| !call.name.starts_with("sitta_role_"));
+                Ok(if lead_tool || run.role_boundary_ready() {
+                    run.tools.pending.pop_front()
+                } else {
+                    None
+                })
+            }
             Self::Antigravity(run) => run.take_role_call(store),
-            _ => Ok(None),
         }
     }
     pub(crate) fn role_result(
