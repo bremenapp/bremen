@@ -2931,10 +2931,16 @@ fn independent_native_reviewers_preserve_evidence_but_failed_checks_invalidate_i
             p.reopen()?;
             assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Completed);
         } else {
-            assert!(
-                matches!(status, flow::Status::Paused(ref reason) if reason.contains("later native agent tools require renewed review")),
-                "{status:?}"
-            );
+            assert_eq!(status, flow::Status::Advanced);
+            assert!(p
+                .store
+                .workflow(p.task.id)?
+                .unwrap()
+                .decision_repair
+                .is_some_and(|repair| repair
+                    .reason
+                    .contains("later native agent tools require renewed review")));
+            assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
         }
     }
     Ok(())
