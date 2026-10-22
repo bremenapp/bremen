@@ -90,9 +90,16 @@ def reply(i, v):
             (root/'approval-tail-ready').touch()
             while not (root/'approval-tail-release').exists(): time.sleep(.001)
             os.write(sys.stdout.fileno(), tail[9:].encode())
+        elif kind == 'eof':
+            # Hold the store's write lock so the host saves this quota only
+            # after the close; write and close are separate syscalls.
+            db = sqlite3.connect(os.path.realpath(root/'tasks.sqlite'), isolation_level=None)
+            db.execute('BEGIN IMMEDIATE')
+            os.write(sys.stdout.fileno(), (json.dumps(response)+'\n').encode())
+            os.close(sys.stdout.fileno())
+            db.execute('ROLLBACK')
         else:
-            os.write(sys.stdout.fileno(), (json.dumps(response)+'\n'+('' if kind == 'eof' else tail)).encode())
-            if kind == 'eof': os.close(sys.stdout.fileno())
+            os.write(sys.stdout.fileno(), (json.dumps(response)+'\n'+tail).encode())
     else: send(response)
 def notify(method, params): send({'method':method, 'params':params})
 def usage(n, tid=None):
