@@ -118,17 +118,19 @@ pub fn authorize(
         assignment.billing == Billing::Subscription,
         "API budget reservation is not implemented; paid execution is blocked"
     );
-    if assignment.model.provider == "anthropic"
-        && assignment.model.product == "claude-code"
-        && assignment
-            .selection
-            .as_ref()
-            .is_some_and(|s| s.preferences.speed == crate::Speed::Fast)
-    {
-        ensure!(
-            policy.allows_credits(Provider::Claude, &assignment.model.account),
-            "Claude Fast requires permission to use additional credits"
-        );
+    if let Some(provider) = Provider::for_model(&assignment.model) {
+        if provider.properties().credits == crate::providers::CreditRoute::Fast
+            && assignment
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.preferences.speed == crate::Speed::Fast)
+        {
+            ensure!(
+                policy.allows_credits(provider, &assignment.model.account),
+                "{} Fast requires permission to use additional credits",
+                provider.properties().display_name
+            );
+        }
     }
     ensure!(!assignment.role.trim().is_empty(), "role is required");
     ensure!(
@@ -240,6 +242,91 @@ pub fn authorize(
 mod tests {
     use super::*;
     use crate::{ExecutionPreferences, ExecutionSelection, Preference};
+
+    #[test]
+    fn fast_credit_admission_preserves_each_provider_and_account_boundary() {
+        for (provider, requires_credits) in [
+            (Provider::Codex, false),
+            (Provider::Claude, true),
+            (Provider::Antigravity, false),
+        ] {
+            let (vendor, product) = provider.identity();
+            let model = ModelId {
+                provider: vendor.into(),
+                product: product.into(),
+                account: "a".into(),
+                model: "m".into(),
+            };
+            let mut policy = Policy {
+                revision: "r".into(),
+                account_credits: Default::default(),
+                models: vec![ModelPolicy {
+                    model: model.clone(),
+                    allow_workspace_write: false,
+                    limits: vec![QuotaLimit {
+                        continue_until_reset: None,
+                        window: "window".into(),
+                        max_percent: 90.,
+                        max_age_ms: 60000,
+                    }],
+                }],
+            };
+            let mut assignment = Assignment {
+                model: model.clone(),
+                role: "work".into(),
+                crew: None,
+                purpose: None,
+                billing: Billing::Subscription,
+                writes_workspace: false,
+                selection: Some(ExecutionSelection {
+                    preferences: ExecutionPreferences {
+                        model: Preference::Fixed(model),
+                        effort: Preference::Fixed(crate::Effort::ModelDefined),
+                        speed: crate::Speed::Fast,
+                    },
+                    effort: crate::Effort::ModelDefined,
+                    reason: "test".into(),
+                }),
+            };
+            let observation = QuotaObservation {
+                bucket: Bucket {
+                    provider: vendor.into(),
+                    product: product.into(),
+                    account: "a".into(),
+                    window: "window".into(),
+                },
+                used_percent: 10.,
+                observed_ms: 1000,
+                resets_ms: 9000,
+                window_not_started: false,
+            };
+            policy.set_credits(provider, "other", true);
+            let result = authorize(
+                &policy,
+                &assignment,
+                std::slice::from_ref(&observation),
+                2000,
+            );
+            assert_eq!(result.is_err(), requires_credits);
+            if requires_credits {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "Claude Fast requires permission to use additional credits"
+                );
+            }
+            policy.set_credits(provider, "a", true);
+            assert!(authorize(
+                &policy,
+                &assignment,
+                std::slice::from_ref(&observation),
+                2000
+            )
+            .is_ok());
+            policy.set_credits(provider, "a", false);
+            assignment.selection.as_mut().unwrap().preferences.speed = crate::Speed::Standard;
+            assert!(authorize(&policy, &assignment, &[observation], 2000).is_ok());
+        }
+    }
 
     #[test]
     fn a_reached_ceiling_reports_its_window_and_reset() {

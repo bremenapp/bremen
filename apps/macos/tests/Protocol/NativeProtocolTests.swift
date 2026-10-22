@@ -522,7 +522,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(cancelledHome.clients[0].cli_version == "0.159.2")
     precondition(cancelledHome.clients[0].compatibility?.status == .testedVersion)
     precondition(!failedHome.policy.allowsCredits(provider: "codex", account: "unknown"))
-    precondition(!failedHome.policy.allowsCredits(provider: "gemini", account: "unknown"))
+    precondition(!failedHome.policy.allowsCredits(provider: "antigravity", account: "unknown"))
     let creditHome = try decode(HomeReply.self, "account_credits")
     let accounts = creditHome.policy.account_credits!["codex"]!
     precondition(accounts.count == 2 && accounts.values.filter { $0 }.count == 1)
@@ -533,7 +533,17 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let legacyPolicy = try JSONDecoder().decode(PolicyReply.self,
       from: Data(#"{"revision":"old","models":[],"windows":[]}"#.utf8))
     precondition(!legacyPolicy.allowsCredits(provider: "codex", account: "first"))
-    precondition(home.connections?.count == 3)
+    precondition(home.connections?.map(\.provider) == ["codex", "claude", "antigravity"])
+    precondition(home.connections?.map(\.usage_provider) == ["openai", "anthropic", "google"])
+    precondition(home.connections?.map(\.display_name) == ["Codex", "Claude", "Antigravity"])
+    precondition(home.connections?.map(\.brand_key) == ["openai", "anthropic", "google"])
+    precondition(home.connections?.map(\.model_menu_order) == [1, 0, 2])
+    precondition(home.connections?.map(\.multiple_accounts) == [true, true, false])
+    precondition(home.connections?.map(\.credits_tooltip) == [
+      "Allows speeds that use credits outside your plan",
+      "Fast uses usage credits outside your plan. Your Anthropic account sets the budget; costs shown are estimates",
+      "Allows your personal AI credits",
+    ])
     precondition(home.connections?.first?.inheritance.count == 6)
     precondition(home.connections!.flatMap(\.inheritance).filter { $0.state == .isolated }.allSatisfy { $0.reason != nil })
     let view = try decode(TaskViewReply.self, "view")
@@ -819,7 +829,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.VerifyCLIConnection(provider: "codex")),
       requestJSON(NativeRequests.SetAccountCredits(provider: "codex", account: "second", allowed: true)),
       requestJSON(NativeRequests.SetAccountCredits(provider: "claude", account: "second", allowed: true)),
-      requestJSON(NativeRequests.SetAccountCredits(provider: "gemini", account: "second", allowed: false)),
+      requestJSON(NativeRequests.SetAccountCredits(provider: "antigravity", account: "second", allowed: false)),
       requestJSON(NativeRequests.Detach()), requestJSON(NativeRequests.CheckShutdown()), requestJSON(NativeRequests.Shutdown()),
     ]
     FileHandle.standardOutput.write(try JSONEncoder().encode(requests))

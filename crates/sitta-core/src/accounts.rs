@@ -212,11 +212,9 @@ impl Store {
         }
         crate::roles::refresh_role_crews(&tx, &revisions)?;
         // Provider snapshots are current account evidence, not attempt history.
-        let snapshot_provider = if provider == "google" {
-            "google:antigravity-cli"
-        } else {
-            provider
-        };
+        let snapshot_provider = crate::providers::Provider::for_usage_provider(provider)
+            .map(|p| p.usage_snapshot_key())
+            .unwrap_or_else(|| provider.into());
         tx.execute(
             "DELETE FROM provider_snapshots WHERE provider=?1 AND account=?2",
             params![snapshot_provider, account],

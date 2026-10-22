@@ -514,7 +514,7 @@ private struct UsageRow: View {
         if let reported = row.id.reportedModel, reported != row.id.assigned.model {
           Text("Assigned \(row.id.assigned.model)")
         }
-        Text("\(ProviderName.text(row.id.assigned.provider)) \(row.id.assigned.product), \(row.id.billing.label), effort \(row.effortLabel)")
+        Text("\(ProviderDirectory.name(row.id.assigned.provider)) \(row.id.assigned.product), \(row.id.billing.label), effort \(row.effortLabel)")
         Text("Requested speed \(row.id.speed?.label ?? "not reported")")
         if let bytes = row.sentBytes {
           Text("Bremen sent \(bytes.formatted()) bytes in \(row.sentTurns) \(row.sentTurns == 1 ? "turn" : "turns")")

@@ -397,7 +397,7 @@ impl AppHost {
                 fs::metadata(&config_path)?.len() <= 1024 * 1024,
                 "The app settings file is too large"
             );
-            let mut value: Value = serde_json::from_slice(&fs::read(config_path)?)?;
+            let mut value: Value = serde_json::from_slice(&fs::read(&config_path)?)?;
             // Retire rollback metadata without rewriting saved clients or tasks.
             let legacy_clients = value
                 .as_object_mut()
@@ -410,12 +410,9 @@ impl AppHost {
                 .context("Invalid credit settings")?;
             let has_account_credits = policy.contains_key("account_credits");
             let mut removed_legacy = false;
-            for (provider, field) in [
-                (Provider::Codex, "allow_codex_credits"),
-                (Provider::Claude, "allow_claude_credits"),
-                (Provider::Antigravity, "allow_gemini_credits"),
-            ] {
-                if let Some(value) = policy.remove(field) {
+            for provider in Provider::ALL {
+                let field = provider.credit_setting_key();
+                if let Some(value) = policy.remove(&field) {
                     removed_legacy = true;
                     let allowed: bool = serde_json::from_value(value)?;
                     if !has_account_credits {
@@ -424,7 +421,9 @@ impl AppHost {
                 }
             }
             (
-                serde_json::from_value(value)?,
+                serde_json::from_value(value).with_context(|| {
+                    format!("Invalid app settings in {}", config_path.display())
+                })?,
                 legacy_clients || removed_legacy || !has_account_credits,
             )
         } else {
@@ -588,7 +587,7 @@ impl AppHost {
             .filter(|(path, _)| !self.internal_workspace(path))
             .collect();
         let mut cli_updates_blocked = serde_json::Map::new();
-        for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
+        for provider in Provider::ALL {
             if let Some(reason) = self.cli_update_blocked(provider) {
                 cli_updates_blocked.insert(
                     serde_json::to_value(provider)?.as_str().unwrap().into(),
@@ -608,8 +607,14 @@ impl AppHost {
             "project_preferences": project_preferences,
             "policy": policy,
             "directory": self.directory, "closing": self.closing,
-            "connections": ([Provider::Codex, Provider::Claude, Provider::Antigravity].map(|provider| json!({
+            "connections": (Provider::ALL.map(|provider| json!({
                 "provider": provider,
+                "usage_provider": provider.identity().0,
+                "display_name": provider.properties().display_name,
+                "brand_key": provider.properties().brand_key,
+                "model_menu_order": provider.properties().model_menu_order,
+                "multiple_accounts": provider.properties().multiple_accounts,
+                "credits_tooltip": provider.properties().credits.tooltip(),
                 "executable": self.settings.runtime.clients.iter().find(|c| c.provider == provider).map(|c| &c.executable),
                 "inheritance": provider.inheritance(),
             }))),
@@ -858,7 +863,7 @@ impl AppHost {
                     "This account is already registered. Sign in with a different account."
                 );
                 ensure!(
-                    client.provider != Provider::Antigravity,
+                    client.provider.properties().multiple_accounts,
                     "This provider does not support multiple registered accounts"
                 );
             }
@@ -1062,7 +1067,7 @@ impl AppHost {
         profile: Option<PathBuf>,
     ) -> Result<Value> {
         ensure!(
-            matches!(provider, Provider::Codex | Provider::Claude),
+            provider.properties().multiple_accounts,
             "GPT and Claude support adding accounts"
         );
         self.runtime.end_limit_waits()?;
@@ -1273,35 +1278,9 @@ impl AppHost {
             "The account has duplicate connections"
         );
         let mut next = self.settings.clone();
-        if !allowed && provider == Provider::Codex {
-            self.store
-                .revoke_codex_credit_speeds(&mut next.catalog, account)?;
-        } else if !allowed && provider == Provider::Claude {
-            // Revoking spending permission must work while the CLI is offline.
-            // Retain advertised support, but make every Fast choice unavailable.
-            for capability in next
-                .catalog
-                .iter_mut()
-                .filter(|c| c.model.provider == "anthropic" && c.model.account == account)
-            {
-                let advertised = capability.speeds.contains(&Speed::Fast)
-                    || capability
-                        .unavailable_speeds
-                        .iter()
-                        .any(|s| s.value == Speed::Fast);
-                capability.speeds.retain(|s| *s != Speed::Fast);
-                capability
-                    .unavailable_speeds
-                    .retain(|s| s.value != Speed::Fast);
-                if advertised {
-                    capability.unavailable_speeds.push(UnavailableSpeed {
-                        value: Speed::Fast,
-                        reason: SpeedUnavailableReason::CreditsNotAllowed,
-                        provider_reason: None,
-                    });
-                }
-            }
-        } else if allowed {
+        if !allowed {
+            provider.revoke_credit_speeds(&self.store, &mut next.catalog, account)?;
+        } else {
             ensure!(
                 !self.connection.login_active(),
                 "Finish signing in before changing credit settings"

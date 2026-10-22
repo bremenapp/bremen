@@ -207,7 +207,7 @@ Claude 실제 실행 검증에는 이미 설치된 2.1.286을 사용했다. Anti
 
 - **Codex 0.159.0·0.159.2:** [공식 Computer Use 문서](https://learn.chatgpt.com/docs/computer-use)는 데스크톱 앱의 플러그인과 앱 접근 승인을 설명한다. Sitta의 `app-server --listen stdio://` 연결은 `computer_use`·`browser_use`·`browser_use_external`을 끈다. 플래그가 있다는 사실만으로 해당 연결에서 화면 도구와 Sitta의 승인이 작동한다고 볼 수 없어 현재 경로는 지원하지 않는다.
 - **Claude Code 2.1.286:** [공식 CLI Computer Use 문서](https://code.claude.com/docs/en/computer-use)는 대화형 세션이 필요하며 `-p`에서는 사용할 수 없다고 명시한다. [Chrome 연동](https://code.claude.com/docs/en/chrome)은 별도 브라우저 확장·연결·사이트 승인을 사용한다. Sitta는 print/stream-json과 `--no-chrome`을 사용하며 이 경로의 화면 도구 승인은 지원하지 않는다.
-- **Gemini / Antigravity CLI 1.2.14:** [브라우저 문서](https://www.antigravity.google/docs/ide/browser)는 Chrome 조작을 설명하지만 [headless 문서](https://www.antigravity.google/docs/cli/headless/)와 함께 보아도 Sitta의 gate에서 화면 동작별 승인·종료까지 보장하는 경로는 확인되지 않았다. Computer Use 역할은 호출 전 도구 지원 판정으로 차단한다. 제공사 전체의 미지원으로 일반화하지 않는다.
+- **Antigravity CLI 1.2.14:** [브라우저 문서](https://www.antigravity.google/docs/ide/browser)는 Chrome 조작을 설명하지만 [headless 문서](https://www.antigravity.google/docs/cli/headless/)와 함께 보아도 Sitta의 gate에서 화면 동작별 승인·종료까지 보장하는 경로는 확인되지 않았다. Computer Use 역할은 호출 전 도구 지원 판정으로 차단한다. 제공사 전체의 미지원으로 일반화하지 않는다.
 
 이번 확인은 문서·코드 조사와 로컬 계약 테스트다. 구독 모델 호출, 실제 화면 조작·스크린샷, 외부 앱 부작용의 종료 확인은 검증하지 않았다. 새 CLI 버전이나 제공사 앱의 기능을 현재 Sitta 연결의 지원으로 간주하지 않으며, 화면 도구를 열려면 기존 승인·종료 계약과 함께 검증해야 한다.
 
@@ -304,7 +304,13 @@ SQLite는 WAL 모드에서 여러 연결의 읽기·쓰기와 체크포인트를
 
 저장소 스키마는 `user_version` 2 하나다(2026-10-19 `prompt_inputs` 추가로 1에서 올림). 릴리즈 전이라 마이그레이션 사슬을 두지 않고 모든 테이블·인덱스·트리거와 기본 역할·크루를 첫 열기에서 한 번에 만든다. 이전 개발 빌드가 만든 `tasks.sqlite`(v1, v3~v36)는 열지 않고 삭제 뒤 다시 시작하라는 오류를 낸다. 저장 데이터 호환용 코드도 함께 제거했다: 역할에 고정 권한을 두던 `legacy_roles` 계약과 역할 종류, 워크플로 계약 1·2를 3으로 올리던 Lead 재채택 경로, 퇴역한 `publish` 액션과 고정 게시 실행 기록, 과거 작업에만 남아 있던 호스트의 검사 명령 승인 프롬프트, 앱 설정의 `project_modes`. 첫 번째 릴리즈 뒤의 스키마 변경은 새 마이그레이션을 추가해야 한다.
 
-2026-10-19에 코어의 식별자를 제품 용어에 맞췄다. 저장 팀은 코드에서 크루(`crews.rs`의 `CrewRef`·`CrewRevision`·`CrewConfig`·`CrewSelection::Saved`)이고, Gemini 모듈·타입은 실제 대상인 Antigravity CLI(`antigravity.rs`, `Provider::Antigravity`)로 바꿨다. 저장 데이터와 Swift 계약은 그대로다: 테이블 `teams`·`team_revisions`·`team_default`·`team_roles`·`task_teams`, 저장 JSON과 와이어의 `team`·`saved_team`·`default_team`·`teams`, 요청 이름 `teams`·`delete_team`·`copy_team`·`default_team`·`create_role_team`·`update_role_team`, 제공사 키 `gemini`와 설정 `allow_gemini_credits`, 세션 폴더 `tasks.sqlite.gemini`, 사용량 구간 `gemini-weekly`, 승인 종류 `gemini_approval`은 이전 이름을 유지하며 마이그레이션을 추가하지 않았다. 화면 문구는 이미 Antigravity였고 모델 ID(`gemini-*`)는 Google의 실제 이름이다.
+저장 팀은 코드에서 크루(`crews.rs`의 `CrewRef`·`CrewRevision`·`CrewConfig`·`CrewSelection::Saved`)로 부른다. 테이블 `teams`·`team_revisions`·`team_default`·`team_roles`·`task_teams`, 저장 JSON과 와이어의 `team`·`saved_team`·`default_team`·`teams`, 관련 요청 이름은 유지한다.
+
+Antigravity의 CLI 제공사 키는 저장 JSON·호스트 응답·Swift 모두 `antigravity`이며, 예전 제공사 단위 크레딧 필드를 읽는 키는 `allow_antigravity_credits`다. 릴리즈 전이므로 `gemini` 값을 변환하는 마이그레이션이나 serde 별칭은 추가하지 않았다. `Policy`의 알 수 없는 필드인 `allow_gemini_credits`는 무시되고, 계정별 허용값이 없으면 크레딧 사용은 기본값 false다.
+
+저장된 클라이언트에 `provider: "gemini"`가 있으면 `AppHost::open`이 `settings.json`을 역직렬화하는 단계에서 앱 시작이 거절된다. 개발 중인 설치에서는 Bremen을 종료한 뒤 오류에 표시된 `settings.json`의 `runtime.clients[*].provider` 값을 `antigravity`로 바꾼다. 모델 ID(`gemini-3.8-flash-*`)와 사용량 구간 ID(`gemini-weekly`)는 그대로 둔다. `account_credits`의 `gemini` 키도 같은 단계에서 거절되며, 오류에는 설정 파일 경로와 원래 역직렬화 오류가 표시된다. 파일을 자동으로 다시 쓰지 않으며, 로컬 호스트 테스트로 오류 응답과 파일 보존을 확인한다. 기존 DB의 작업·사용량에 쓰는 `google` / `antigravity-cli` 식별자, 세션 폴더 `tasks.sqlite.gemini`와 승인 종류 `gemini_approval`도 유지한다.
+
+네 번째 플랫폼 추가 시 공통 이벤트 모델과 열거형 dispatch의 trait 전환을 함께 재검토하고, 같은 CLI 하네스에 다른 모델 공급사를 연결할 때는 `Provider`의 성질을 하네스 성질과 공급사 성질로 나누는 방안도 재검토한다.
 
 Claude·Antigravity의 텍스트 조각과 상태 변경이 없는 알림은 세션·이벤트 검증 뒤 제공사 상태를 다시 저장하지 않는다. 도구·사용량·종료·프로토콜 오류처럼 실행 근거를 바꾸는 경계의 저장은 유지한다. 같은 값의 SQL 갱신이 실제 WAL 쓰기를 늘린다고 단정하지 않으며, 이 변경의 효과는 중복 직렬화와 쓰기 트랜잭션 감소다.
 

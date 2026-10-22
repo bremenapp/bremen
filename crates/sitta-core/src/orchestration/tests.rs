@@ -1970,3 +1970,18 @@ fn resumed_conversations_receive_only_changed_pieces() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn decision_delivery_channel_preserves_each_providers_session_rules() -> Result<()> {
+    let crew = CrewConfig::new("Decision channel")?;
+    let instruction = "Put the entire final decision JSON in structured_output.summary with actions empty; use ordinary file-action continuations first when needed.";
+    for (provider, structured) in [
+        (Provider::Codex, false),
+        (Provider::Claude, false),
+        (Provider::Antigravity, true),
+    ] {
+        let rules = prompt::session_rules(provider, "lead", &crew);
+        assert_eq!(rules.contains(instruction), structured);
+    }
+    Ok(())
+}

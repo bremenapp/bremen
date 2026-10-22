@@ -516,11 +516,7 @@ fn resolve(
         // companion resources relative to the launcher or its installation.
         return Ok(path.to_path_buf());
     }
-    let name = match provider {
-        Provider::Codex => "codex",
-        Provider::Claude => "claude",
-        Provider::Antigravity => "agy",
-    };
+    let name = provider.properties().executable;
     let mut candidates: Vec<PathBuf> = path
         .map(std::env::split_paths)
         .into_iter()
@@ -740,43 +736,43 @@ pathlib.Path('signin-started').touch()
         let known = home.join(".local/bin");
         fs::create_dir(&bin)?;
         fs::create_dir_all(&known)?;
-        for directory in [&bin, &known] {
-            fs::write(directory.join("codex"), "#!/bin/sh\nexit 0\n")?;
-            fs::set_permissions(directory.join("codex"), fs::Permissions::from_mode(0o700))?;
-        }
-        assert_eq!(
-            resolve(Provider::Codex, None, Some(bin.as_os_str()), Some(&home))?,
-            bin.join("codex")
-        );
-        assert_eq!(
-            resolve(
-                Provider::Codex,
-                Some(&known.join("codex")),
+        for (provider, name) in [
+            (Provider::Codex, "codex"),
+            (Provider::Claude, "claude"),
+            (Provider::Antigravity, "agy"),
+        ] {
+            for directory in [&bin, &known] {
+                fs::write(directory.join(name), "#!/bin/sh\nexit 0\n")?;
+                fs::set_permissions(directory.join(name), fs::Permissions::from_mode(0o700))?;
+            }
+            assert_eq!(
+                resolve(provider, None, Some(bin.as_os_str()), Some(&home))?,
+                bin.join(name)
+            );
+            assert_eq!(
+                resolve(
+                    provider,
+                    Some(&known.join(name)),
+                    Some(bin.as_os_str()),
+                    Some(&home)
+                )?,
+                known.join(name)
+            );
+            assert_eq!(
+                resolve(provider, None, None, Some(&home))?,
+                known.join(name)
+            );
+            assert!(resolve(
+                provider,
+                Some(&home.join("missing")),
                 Some(bin.as_os_str()),
                 Some(&home)
-            )?,
-            known.join("codex")
-        );
-        assert_eq!(
-            resolve(Provider::Codex, None, None, Some(&home))?,
-            known.join("codex")
-        );
-        assert!(resolve(
-            Provider::Codex,
-            Some(&home.join("missing")),
-            Some(bin.as_os_str()),
-            Some(&home)
-        )
-        .is_err());
-        fs::set_permissions(known.join("codex"), fs::Permissions::from_mode(0o600))?;
-        assert!(resolve(
-            Provider::Codex,
-            Some(&known.join("codex")),
-            None,
-            Some(&home)
-        )
-        .is_err());
-        assert!(resolve(Provider::Codex, Some(Path::new("codex")), None, Some(&home)).is_err());
+            )
+            .is_err());
+            fs::set_permissions(known.join(name), fs::Permissions::from_mode(0o600))?;
+            assert!(resolve(provider, Some(&known.join(name)), None, Some(&home)).is_err());
+            assert!(resolve(provider, Some(Path::new(name)), None, Some(&home)).is_err());
+        }
         Ok(())
     }
     #[test]

@@ -61,11 +61,11 @@ pub(crate) fn saved_usage(key: &str, account: String, raw: &str) -> Result<Optio
         #[serde(default)]
         display_windows: Option<Vec<UsageWindow>>,
     }
-    let provider = match key {
-        "openai" => Provider::Codex,
-        "anthropic" => Provider::Claude,
-        "google:antigravity-cli" => Provider::Antigravity,
-        _ => return Ok(None),
+    let Some(provider) = Provider::ALL
+        .into_iter()
+        .find(|p| p.usage_snapshot_key() == key)
+    else {
+        return Ok(None);
     };
     let saved: Display = serde_json::from_str(raw)?;
     let mut windows = saved.display_windows.unwrap_or_else(|| {
@@ -78,16 +78,19 @@ pub(crate) fn saved_usage(key: &str, account: String, raw: &str) -> Result<Optio
     // Codex persists slot names so sparse updates can replace the right meter.
     // The screen joins supported meters to policy and limit-question window IDs.
     // Normalize only this projection; keep unknown durations and products intact.
-    if matches!(provider, Provider::Codex) {
+    if provider.properties().duration_slot_windows {
         for index in 0..windows.len() {
             let window = &windows[index];
-            if window.product == "codex"
+            if window.product == provider.identity().1
                 && matches!(window.window.as_str(), "primary" | "secondary")
             {
                 if let Some(minutes) = window.duration_minutes.filter(|n| *n > 0) {
                     if windows
                         .iter()
-                        .filter(|w| w.product == "codex" && w.duration_minutes == Some(minutes))
+                        .filter(|w| {
+                            w.product == provider.identity().1
+                                && w.duration_minutes == Some(minutes)
+                        })
                         .count()
                         == 1
                     {
