@@ -46,4 +46,4 @@ jobs:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run the local checks
-        run: ./scripts/check.sh
+        run: ./scripts/check.sh --all

@@ -5,7 +5,7 @@ use tempfile::TempDir;
 // A protocol peer, not a model substitute. It exercises the product adapter's
 // framing, admission, storage and cleanup through actual child-process pipes.
 const SERVER: &str = include_str!("../../tests/support/codex.py");
-use crate::test_support::codex_runtime as runtime_fixture;
+use crate::test_support::{codex_runtime as runtime_fixture, fixture_cache};
 
 #[test]
 fn node_launcher_connects_and_executes_with_gui_path() -> Result<()> {
@@ -109,7 +109,7 @@ fn selected_account_home_preserves_instructions_and_saved_grants() -> Result<()>
  (root/'selected-home-visible').touch()
 thread_id = 'fixture-thread'"#,
         );
-        fs::write(&p.discovery.executable, server)?;
+        fixture_cache::replace(&p.discovery.executable, &server)?;
         let mut discovery = CodexDiscovery::read_with_profile(
             &mut p.store,
             &p.discovery.executable,
@@ -325,9 +325,8 @@ impl Project {
     fn with_speed(mode: &str, effort: &str, speed: Speed) -> Self {
         let root = tempfile::tempdir().unwrap();
         let executable = root.path().join("codex-fixture");
-        fs::write(&executable, SERVER).unwrap();
+        fixture_cache::script(&executable, SERVER).unwrap();
         runtime_fixture::install(root.path()).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(root.path().join("mode"), mode).unwrap();
         let workspace = root.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
