@@ -168,7 +168,7 @@ struct TaskPane: View {
     ZStack(alignment: .top) {
       Group {
         switch tile.tab {
-        case .changes: ChangesPane(changes: model.changes)
+        case .changes: ChangesPane(changes: model.changes, error: model.changesError)
         case .files: FilesPane(model: model, tile: tile.id).id(model.selected)
         }
       }
@@ -268,11 +268,19 @@ struct TaskPane: View {
 
 struct ChangesPane: View {
   let changes: WorkspaceChanges?
+  // A failed read keeps the last list and says so in one line; the reason is its tip.
+  var error: String? = nil
   @State private var open: Set<String> = []
 
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 2) {
+        if let error {
+          Label("Couldn't refresh", systemImage: "exclamationmark.circle")
+            .font(Typeface.text(12)).foregroundStyle(Palette.fog)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 4).padding(.bottom, 6).tip(error)
+        }
         if let changes {
           if !changes.baseline_available {
             Text("No saved starting point to compare against.")
