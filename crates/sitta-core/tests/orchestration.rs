@@ -216,7 +216,9 @@ fn setup(p: &mut Project, providers: &[Provider]) -> Result<Models> {
                         continue_until_reset: None,
                         window: o.bucket.window.clone(),
                         max_percent: 80.,
-                        max_age_ms: 60_000,
+                        // Fixed fixture usage must outlive multi-provider scenarios
+                        // on a loaded host. Freshness tests set their own deadline.
+                        max_age_ms: 600_000,
                     })
                     .collect(),
             });
