@@ -325,6 +325,21 @@ fn native_unapproved_results_and_unfinished_tools_cannot_certify_cleanup() {
         s.start_turn(&mut p.store, "write").unwrap();
         let r = approval(&mut s, &mut p.store);
         if kind == "progress" {
+            let progress = |id: &str, parent: &str| {
+                json!({"session_id":s.state.session_id,"tool_use_id":id,"parent_tool_use_id":parent,
+                    "tool_name":"Write","elapsed_time_seconds":30})
+            };
+            // A heartbeat of the running tool is only elapsed time.
+            s.native_progress(&progress("tool-1-heartbeat-0", "tool-1"))
+                .unwrap();
+            for (id, parent) in [
+                ("untracked-heartbeat-0", "untracked"),
+                ("tool-1-heartbeat-0", "other"),
+                ("tool-1-heartbeat-", "tool-1"),
+                ("tool-1-heartbeat-x", "tool-1"),
+            ] {
+                assert!(s.native_progress(&progress(id, parent)).is_err(), "{id}");
+            }
             assert!(s
                 .native_progress(
                     &json!({"session_id":s.state.session_id,"tool_use_id":"untracked"})
