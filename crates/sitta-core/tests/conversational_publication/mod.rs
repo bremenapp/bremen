@@ -282,7 +282,7 @@ fn lead_native_delivery(force_uncertain: bool) -> Result<()> {
         return Ok(());
     }
     // A follow-up PR joins the list; observing the first again updates its entry.
-    let second = "https://github.com/fixture/project/pull/2";
+    let second = "https://github.com/fixture/other/pull/1";
     let observe = |url: &str, number: u64, state: &str, extra: serde_json::Value| {
         let mut observed = json!({"url":url,"number":number,"state":state,"headRefOid":"b".repeat(40),"baseRefName":"main"});
         observed
@@ -299,7 +299,7 @@ fn lead_native_delivery(force_uncertain: bool) -> Result<()> {
         serde_json::to_vec(&json!([
             observe(
                 second,
-                2,
+                1,
                 "OPEN",
                 json!({"title":"Split the docs","additions":12,"deletions":3})
             ),
@@ -325,7 +325,7 @@ fn lead_native_delivery(force_uncertain: bool) -> Result<()> {
             .collect::<Vec<_>>(),
         [
             (1, "merged", None, None),
-            (2, "open", Some("Split the docs"), Some(12))
+            (1, "open", Some("Split the docs"), Some(12))
         ]
     );
     Ok(())

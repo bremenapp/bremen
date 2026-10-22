@@ -86,7 +86,12 @@ pub(crate) fn accept_observation(
     let value = PullRequestObservation {
         tool_id,
         attempt_id,
-        observed_ms: now()?,
+        // Reattaching a saved tool result is not a fresh GitHub observation.
+        observed_ms: flow
+            .pull_requests
+            .iter()
+            .find(|saved| saved.tool_id == tool_id)
+            .map_or_else(now, |saved| Ok(saved.observed_ms))?,
         pr: PublishedPullRequest {
             number: observed.number,
             url: observed.url,
@@ -109,7 +114,7 @@ pub(crate) fn accept_observation(
     match flow
         .pull_requests
         .iter_mut()
-        .find(|saved| saved.pr.number == value.pr.number)
+        .find(|saved| saved.pr.url == value.pr.url)
     {
         Some(saved) => *saved = value,
         None => flow.pull_requests.push(value),

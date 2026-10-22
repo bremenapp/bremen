@@ -441,6 +441,22 @@ private func checkTaskPullRequests() {
   precondition(model.pullRequests(row([pr(1, "closed"), pr(2, "merged")]))?.lead?.number == 2)
   precondition(rows.all[0].title == nil && rows.all[0].additions == nil)
   precondition(model.pullRequests(row([pr(1, "open", observed: 1893456000001), pr(2, "open")]))?.lead?.number == 1)
+  let otherRepository = pr(1, "open").replacingOccurrences(of: "github.com/o/r/", with: "github.com/o/other/")
+  let sameNumbers = model.pullRequests(row([pr(1, "open"), otherRepository]))!
+  precondition(sameNumbers.all.count == 2 && Set(sameNumbers.all.map(\.url)).count == 2)
+
+  func date(_ year: Int, _ month: Int, _ day: Int) -> Date {
+    Calendar.current.date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
+  }
+  let now = date(2030, 6, 10)
+  func stamp(_ year: Int, _ month: Int, _ day: Int) -> String {
+    Stamp.observation(Int64(date(year, month, day).timeIntervalSince1970 * 1000), now: now)
+  }
+  precondition(stamp(2030, 6, 10) == "12:00")
+  precondition(stamp(2030, 6, 9) == "Jun 9 12:00")
+  precondition(stamp(2030, 6, 2) == "Jun 2 12:00")
+  precondition(stamp(2029, 6, 9) == "2029 Jun 9 12:00")
+
 }
 
 // A request written with markdown sections is named by its first line of prose.

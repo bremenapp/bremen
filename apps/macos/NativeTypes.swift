@@ -714,7 +714,9 @@ struct TaskRow: Decodable, Equatable, Sendable, Identifiable {
 }
 // A pull request a task opened, for its sidebar row, oldest first. state is the
 // value the lead last observed at observed_ms, not a live GitHub state; the
-// listing never asks GitHub again. Title and diff size are nil unless that
+// listing never asks GitHub again. Reattaching the same tool result preserves
+// observed_ms; a new tool result can update it. URLs identify PRs across repositories.
+// Title and diff size are nil unless that
 // observation carried them.
 struct TaskPullRequest: Decodable, Equatable, Sendable {
   enum State: String, Decodable, Sendable { case open, merged, closed }

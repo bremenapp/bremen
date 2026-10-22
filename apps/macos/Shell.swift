@@ -635,7 +635,7 @@ struct PullRequestCard: View {
       .font(Typeface.text(12.5))
       HStack(spacing: 6) {
         // The last observed state, never presented as live.
-        Text("\(pr.state.rawValue.capitalized) as of \(Stamp.time(pr.observed_ms))").foregroundStyle(Palette.fog)
+        Text("\(pr.state.rawValue.capitalized) as of \(Stamp.observation(pr.observed_ms))").foregroundStyle(Palette.fog)
         if let added = pr.additions { Text("+\(added)").foregroundStyle(Palette.added) }
         if let deleted = pr.deletions { Text("−\(deleted)").foregroundStyle(Palette.red) }
       }
@@ -724,6 +724,16 @@ extension ProviderUsage {
   private static let today = formatter("HH:mm")
   private static let week = formatter("E HH:mm")
   static let day = formatter("MMM d")
+  private static let observedDay = formatter("MMM d HH:mm")
+  private static let observedYear = formatter("yyyy MMM d HH:mm")
+
+  static func observation(_ ms: Int64, now: Date = Date()) -> String {
+    let date = Date(timeIntervalSince1970: Double(ms) / 1000)
+    let calendar = Calendar.current
+    if calendar.isDate(date, inSameDayAs: now) { return today.string(from: date) }
+    return (calendar.component(.year, from: date) == calendar.component(.year, from: now)
+      ? observedDay : observedYear).string(from: date)
+  }
 
   static func time(_ ms: Int64) -> String {
     let date = Date(timeIntervalSince1970: Double(ms) / 1000)

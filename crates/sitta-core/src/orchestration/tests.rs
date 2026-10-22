@@ -1444,6 +1444,70 @@ fn pr_observation_requires_complete_error_free_output_from_this_task() -> Result
 }
 
 #[test]
+fn pr_reusing_a_tool_preserves_time_and_equal_numbers_in_other_repositories_survive() -> Result<()>
+{
+    let mut f = CompletedCheck::new()?;
+    let lead = f.store.report(f.flow.task_id)?.attempts[0].attempt.id;
+    let first = "https://github.com/fixture/project/pull/42";
+    let other = "https://github.com/fixture/other/pull/42";
+    let output = |url: &str, state: &str| {
+        json!({"url":url,"number":42,"state":state,
+        "headRefOid":"a".repeat(40),"baseRefName":"main"})
+        .to_string()
+    };
+    let tool = observed_pr_tool(
+        &f,
+        lead,
+        AgentToolStatus::Completed,
+        Some(0),
+        false,
+        &output(first, "OPEN"),
+    )?;
+    crate::publication::accept_observation(&f.store.db, &mut f.flow, lead, Some(first))?;
+    // Model a saved observation from long before this attachment, without a timing sleep.
+    f.flow.pull_requests[0].observed_ms = 1;
+    crate::publication::accept_observation(&f.store.db, &mut f.flow, lead, Some(first))?;
+    assert_eq!(f.flow.pull_requests[0].tool_id, tool);
+    assert_eq!(f.flow.pull_requests[0].observed_ms, 1);
+    let replay_time: i64 = f.store.db.query_row(
+        "SELECT json_extract(data,'$.observed_ms') FROM events WHERE task_id=?1 AND kind='pull_request_observed' ORDER BY id DESC LIMIT 1",
+        [f.flow.task_id], |r| r.get(0))?;
+    assert_eq!(replay_time, 1, "audit retains the observation time too");
+    observed_pr_tool(
+        &f,
+        lead,
+        AgentToolStatus::Completed,
+        Some(0),
+        false,
+        &output(other, "OPEN"),
+    )?;
+    crate::publication::accept_observation(&f.store.db, &mut f.flow, lead, Some(other))?;
+    assert_eq!(f.flow.pull_requests.len(), 2);
+    assert_eq!(f.flow.pull_requests[0].pr.url, first);
+    assert_eq!(f.flow.pull_requests[1].pr.url, other);
+    observed_pr_tool(
+        &f,
+        lead,
+        AgentToolStatus::Completed,
+        Some(0),
+        false,
+        &output(first, "MERGED"),
+    )?;
+    crate::publication::accept_observation(&f.store.db, &mut f.flow, lead, Some(first))?;
+    assert_eq!(f.flow.pull_requests.len(), 2);
+    assert_eq!(f.flow.pull_requests[0].pr.state, "merged");
+    assert!(f.flow.pull_requests[0].observed_ms > 1);
+    assert_eq!(f.flow.pull_requests[1].pr.state, "open");
+    let count: i64 = f.store.db.query_row(
+        "SELECT count(*) FROM events WHERE task_id=?1 AND kind='pull_request_observed'",
+        [f.flow.task_id],
+        |r| r.get(0),
+    )?;
+    assert_eq!(count, 4, "each attachment still leaves an audit event");
+    Ok(())
+}
+
+#[test]
 fn completed_followup_cannot_bypass_review_after_a_failed_native_tool() -> Result<()> {
     let mut f = CompletedCheck::new()?;
     let id = f.flow.task_id;
