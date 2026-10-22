@@ -162,6 +162,7 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
     for mode in [
         "normal",
         "legacy",
+        "archived",
         "missing-thread-source",
         "ephemeral-native",
     ] {
@@ -225,6 +226,16 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
         );
         let requests = fs::read_to_string(p.root.path().join("thread-requests"))?;
         let last: Value = serde_json::from_str(requests.lines().last().unwrap())?;
+        if mode == "archived" {
+            // An archived conversation can't resume; the role starts a new one.
+            assert_eq!(last["method"], "thread/start");
+            let mut session = connected?;
+            assert_ne!(session.state.thread_id, thread);
+            assert!(!session.state.resumed && session.state.usage_baseline.is_none());
+            assert!(session.state.hidden_thread);
+            session.abort(&mut p.store, Outcome::Cancelled)?;
+            continue;
+        }
         assert_eq!(last["method"], "thread/resume");
         assert_eq!(last["thread"], serde_json::to_value(&thread)?);
         assert_eq!(
