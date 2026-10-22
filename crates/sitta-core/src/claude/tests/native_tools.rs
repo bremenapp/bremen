@@ -1060,3 +1060,32 @@ fn platform_preapproved_tools_complete_without_a_duplicate_host_prompt() {
         assert!(!stop.external_writers_stopped);
     }
 }
+
+#[test]
+fn lead_tools_do_not_wait_behind_a_native_tool_of_the_same_batch() {
+    let mut p = Project::new();
+    let mut s = connect(&mut p);
+    s.start_turn(&mut p.store, "write").unwrap();
+    approval(&mut s, &mut p.store);
+    assert!(!s.role_boundary_ready());
+    let call = |name: &str| crate::role_tools::Call {
+        receipt: json!(name),
+        name: name.into(),
+        arguments: json!({}),
+    };
+    s.tools.pending.push_back(call(crate::role_tools::TITLE));
+    s.tools.pending.push_back(call("sitta_role_1"));
+    let mut session = crate::providers::NativeSession::Claude(Box::new(s));
+    assert_eq!(
+        session.take_role_call(&mut p.store).unwrap().unwrap().name,
+        crate::role_tools::TITLE
+    );
+    assert!(
+        session.take_role_call(&mut p.store).unwrap().is_none(),
+        "A role session still waits for the native tool"
+    );
+    let crate::providers::NativeSession::Claude(s) = &mut session else {
+        unreachable!()
+    };
+    s.abort(&mut p.store, Outcome::Failed).unwrap();
+}
