@@ -175,6 +175,7 @@ final class FakeNative: NativeCalling {
     checkAccountRenameAndRemoval()
     checkAccountCredits()
     checkTaskAccountLabels()
+    checkSpeedLines()
     checkOlderTaskPages()
     checkQuestionOptionAnswer()
     checkTaskAlerts()
@@ -642,6 +643,24 @@ private func checkTaskAccountLabels() {
   // One account needs no name.
   model.report = report([attempt(1, "a", "Work")])
   precondition(model.taskAccountLabel(attempt: 1) == nil)
+}
+
+@MainActor
+private func checkSpeedLines() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.openTask(1)
+  // A Lead conversation that repeats Standard across attempts reads as one counted line.
+  func attempt(_ id: Int, _ count: Int) -> String {
+    let standard = #"{"source_id":"s","model":"m","applied":"standard","reason":null,"billing":null,"estimated_cost":null}"#
+    return #"{"submitted_turns":1,"speed_observations":[\#(Array(repeating: standard, count: count).joined(separator: ","))],"attempt":{"id":\#(id),"assignment":{"role":"orchestrator","model":{"provider":"anthropic","account":"a","product":"claude-code","model":"m"},"billing":"Subscription","selection":null},"ended_ms":1,"outcome":null,"stop":null},"usage":[]}"#
+  }
+  native.reply("open_task", view("one", report: fixtureJSON(#"{"attempts":[\#(attempt(1, 46)),\#(attempt(2, 4))],"tokens":[]}"#)))
+  let lines = model.report?.rows.first?.speedLines
+  precondition(lines?.count == 1 && lines?.first?.requests == 50 && lines?.first?.observation.applied == .standard)
 }
 
 @MainActor

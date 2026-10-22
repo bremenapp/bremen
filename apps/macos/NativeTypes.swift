@@ -1763,6 +1763,27 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
     var incomplete = false
     var meters: [Meter] = []
     var speedObservations: [SpeedObservation] = []
+    // Observations that read the same make one line with a count, in first-seen
+    // order across the row's attempts. Source and reported model are already the
+    // row's. A confirmed Fast cost is per request, so each costed one keeps its line.
+    struct SpeedLine: Equatable, Sendable {
+      let observation: SpeedObservation
+      var requests = 1
+    }
+    var speedLines: [SpeedLine] {
+      var lines: [SpeedLine] = []
+      for observation in speedObservations {
+        if observation.estimated_cost == nil, let index = lines.firstIndex(where: {
+          $0.observation.estimated_cost == nil && $0.observation.applied == observation.applied
+            && $0.observation.reason == observation.reason && $0.observation.billing == observation.billing
+        }) {
+          lines[index].requests += 1
+        } else {
+          lines.append(SpeedLine(observation: observation))
+        }
+      }
+      return lines
+    }
     // Bytes Sitta sent across the row's recorded turns; nil until one is recorded.
     var sentBytes: UInt64?
     var sentTurns = 0

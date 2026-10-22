@@ -404,6 +404,7 @@ private struct ErrorLine: View {
 private struct UsageStrip: View {
   @ObservedObject var model: AppModel
   @State private var open = false
+  @State private var detailHeight: CGFloat = 560
   var body: some View {
     if let report = model.report, !report.tokens.isEmpty {
       Button { open.toggle() } label: {
@@ -430,13 +431,18 @@ private struct UsageStrip: View {
       .buttonStyle(.tactile(.ghost, radius: 6))
       .help("Tokens this task used. Click for each role")
       .popover(isPresented: $open, arrowEdge: .top) {
-        VStack(alignment: .leading, spacing: 12) {
-          Text("External service charges are not included.").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-          ForEach(report.rows) { row in
-            UsageRow(row: row, account: model.taskAccountLabel(row.id.assigned), roleName: { model.roleLabel($0).name })
+        // A long task scrolls past the cap; a short one keeps its own height.
+        ScrollView {
+          VStack(alignment: .leading, spacing: 12) {
+            Text("External service charges are not included.").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+            ForEach(report.rows) { row in
+              UsageRow(row: row, account: model.taskAccountLabel(row.id.assigned), roleName: { model.roleLabel($0).name })
+            }
           }
+          .textSelection(.enabled).padding(16).frame(width: 480, alignment: .leading)
+          .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { detailHeight = $0 }
         }
-        .textSelection(.enabled).padding(16).frame(width: 480, alignment: .leading)
+        .frame(width: 480, height: min(detailHeight, 560))
       }
       .padding(.leading, 6)
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -495,8 +501,10 @@ private struct UsageRow: View {
           Text("Bremen sent \(bytes.formatted()) bytes in \(row.sentTurns) \(row.sentTurns == 1 ? "turn" : "turns")")
         }
         if row.speedObservations.isEmpty { Text("Applied speed can't be confirmed") }
-        ForEach(Array(row.speedObservations.enumerated()), id: \.offset) { _, observation in
-          Text("Applied speed \(observation.applied?.label ?? "unconfirmed")" + (observation.reason.map { ", \($0)" } ?? ""))
+        ForEach(Array(row.speedLines.enumerated()), id: \.offset) { _, line in
+          let observation = line.observation
+          Text("Applied speed \(observation.applied?.label ?? "unconfirmed")" + (line.requests > 1 ? " ×\(line.requests)" : "")
+            + (observation.reason.map { ", \($0)" } ?? ""))
           if let cost = observation.estimated_cost {
             Text("Claude usage credits, confirmed Fast cost \(cost.label)")
           } else if observation.billing == "claude_usage_credits" {
