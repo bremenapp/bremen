@@ -76,8 +76,26 @@ impl Wire {
         Ok(false)
     }
 }
+/// The saved conversation was archived outside Bremen, so it cannot resume.
+#[derive(Debug)]
+pub(super) struct ArchivedThread;
+impl std::fmt::Display for ArchivedThread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the saved Codex conversation is archived")
+    }
+}
+impl std::error::Error for ArchivedThread {}
+
 pub(super) fn response(value: Value, method: &str) -> Result<Value> {
     if let Some(error) = value.get("error") {
+        if method == "thread/resume"
+            && error
+                .get("message")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.contains("is archived"))
+        {
+            return Err(ArchivedThread.into());
+        }
         bail!(
             "Codex {method} failed (RPC code {})",
             error.get("code").and_then(Value::as_i64).unwrap_or(0)

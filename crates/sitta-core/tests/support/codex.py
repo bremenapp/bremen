@@ -278,14 +278,17 @@ final_answer = "done"
 features = {}
 permissions = {}
 for argument in sys.argv:
-    match = re.fullmatch(r'permissions\.([^.]+)\.(.+)=(.+)', argument)
+    match = re.fullmatch(r'permissions\.([^.=]+)\.([^=]+)=(.+)', argument)
     if not match: continue
     name, key, value = match.groups()
     permission_profile = permissions.setdefault(name, {})
     if key == 'extends': permission_profile[key] = json.loads(value)
     elif key == 'network.enabled': permission_profile['network'] = {'enabled':json.loads(value)}
-    elif key.startswith('filesystem.'):
-        permission_profile.setdefault('filesystem', {})[json.loads(key[len('filesystem.'):])] = json.loads(value)
+    elif key == 'filesystem':
+        permission_profile['filesystem'] = {json.loads(k): json.loads(v) for k, v in re.findall(r'("(?:[^"\\]|\\.)*")=("[^"]*")', value)}
+    elif key.startswith('filesystem'):
+        # Codex splits a dotted -c key at every dot, so a path can't be a key.
+        print('Error: filesystem path must be absolute', file=sys.stderr); sys.exit(1)
 for i, arg in enumerate(sys.argv[:-1]):
     if arg == '--disable': features[sys.argv[i+1]] = False
     if arg == '--enable': features[sys.argv[i+1]] = True
@@ -363,6 +366,10 @@ for line in sys.stdin:
         elif mode() == 'agents-null': config['agents']['enabled'] = None
         elif mode() == 'agents-invalid': config['agents']['enabled'] = 'false'
         reply(i, {'config':config})
+    elif method == 'thread/resume' and mode() == 'archived':
+        assert 'allowProviderModelFallback' not in p
+        assert 'environments' not in p
+        send({'id':i,'error':{'code':-32600,'message':'session '+p['threadId']+' is archived. Run `codex unarchive '+p['threadId']+'` to unarchive it first.'}})
     elif method in ['thread/start', 'thread/resume']:
         if method == 'thread/resume':
             assert 'allowProviderModelFallback' not in p
