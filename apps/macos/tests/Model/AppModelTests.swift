@@ -591,6 +591,13 @@ private func checkQuestionAnswer() {
   precondition(action["text"].text == "Change it" && action["reply_to"] == .integer(7))
   native.reply("action", .object(fields))
   precondition(model.draft.isEmpty)
+  let option = QuestionOption(label: "Keep", description: "Keep the current label", recommended: true)
+  model.draft = "Unsent thought"
+  model.answer(option)
+  let choice = native.request("action")["action"]
+  precondition(choice["text"].text == option.label && choice["reply_to"] == .integer(7))
+  native.reply("action", .object(fields))
+  precondition(model.draft == "Unsent thought")
 }
 
 @MainActor

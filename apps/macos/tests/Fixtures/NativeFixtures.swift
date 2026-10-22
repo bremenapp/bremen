@@ -44,7 +44,7 @@ func fixtureControl(_ session: String) -> JSON {
     "recovery": .null, "recovery_detail": .null, "pending": .null, "status": .null,
     "can_run": .bool(true), "can_cancel": .bool(false), "question": .null,
     "native_plan": .null, "limit_question": .null, "waiting_until": .null,
-    "pending_messages": .integer(0),
+    "pending_messages": .integer(0), "question_options": .array([]), "next_instruction": .null,
   ])
 }
 func fixtureEntry(_ seq: Int, text: String = "saved") -> JSON {

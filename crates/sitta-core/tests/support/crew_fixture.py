@@ -15,3 +15,9 @@ def plan(base):
 def record(base, result):
     with (base / 'crew-results').open('a') as stream:
         stream.write(json.dumps(result) + '\n')
+
+
+def record_input(base, plan, text):
+    if not plan.get('record_input'): return
+    with (base / 'crew-inputs').open('a') as stream:
+        stream.write(json.dumps(text) + '\n')

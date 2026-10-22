@@ -217,7 +217,7 @@ for line in sys.stdin:
   if mode()=='native-command':native_tool('Bash',{'command':(root/'native-command').read_text()});continue
   if mode()=='crew-tools':
    import crew_fixture
-   plan=crew_fixture.plan(root);final_answer=plan['text']
+   plan=crew_fixture.plan(root);final_answer=plan['text'];crew_fixture.record_input(root,plan,m['message']['content'])
    if 'calls' in plan:
     crew_pending=list(plan['calls'])
     if plan.get('command'):native_tool('Bash',{'command':plan['command']})

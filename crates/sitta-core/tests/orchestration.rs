@@ -508,6 +508,129 @@ fn succeeded(which: Provider, result: &serde_json::Value) -> bool {
 }
 
 #[test]
+fn lead_tools_save_titles_ask_choices_and_offer_a_next_instruction() -> Result<()> {
+    use sitta_core::interactive::{RuntimeConfig, TaskRuntime};
+    for which in PROVIDERS {
+        let mut p = Project::new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        let mut runtime = TaskRuntime::new(
+            &p.db,
+            RuntimeConfig {
+                clients: vec![],
+                policy: models.policy.clone(),
+            },
+        )?;
+        let view = runtime.open_task(p.task.id)?;
+        assert!(runtime.overview(None, 10)?.tasks[0].title.is_none());
+        script(
+            &p,
+            which,
+            json!({"orchestrator":[
+                {"calls":[
+                    {"name":"sitta_title","arguments":{"title":"인사 함수 수정"}},
+                    {"name":"sitta_title","arguments":{"title":42}},
+                    {"name":"sitta_ask","arguments":{"question":"Bad index","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}],"recommended":2}},
+                    {"name":"sitta_finish","arguments":{"suggestion":"Two\nlines"}},
+                    {"name":"sitta_ask","arguments":{"question":"어느 쪽을 바꿀까요?","options":[{"label":"Keep","description":"Keep the current behavior"},{"label":"Trim","description":"Trim surrounding whitespace"}],"recommended":1}}
+                ],"text":"The tool question takes precedence"},
+                {"calls":[
+                    {"name":"sitta_title","arguments":{"title":"공백 처리 수정"}},
+                    {"name":"sitta_finish","arguments":{"suggestion":"Add a regression test"}}
+                ],"record_input":true,"text":"Completed after your choice"},
+                {"calls":[{"name":"sitta_finish","arguments":{}}],"text":"Completed without a suggestion"},
+                {"calls":[{"name":"sitta_finish","arguments":{"suggestion":"  "}}],"text":"Completed with an empty suggestion"}
+            ]}),
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::AwaitingInput("어느 쪽을 바꿀까요?".into()),
+            "{which:?}"
+        );
+        let question = view.snapshot()?;
+        assert_eq!(question.question.as_deref(), Some("어느 쪽을 바꿀까요?"));
+        assert_eq!(
+            question
+                .question_options
+                .iter()
+                .map(|o| o.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Trim", "Keep"]
+        );
+        assert!(
+            question.question_options[0].recommended && !question.question_options[1].recommended
+        );
+        assert_eq!(
+            question.question_options[0].description,
+            "Trim surrounding whitespace"
+        );
+        assert!(question.next_instruction.is_none());
+        assert_eq!(
+            runtime.overview(None, 10)?.tasks[0].title.as_deref(),
+            Some("인사 함수 수정")
+        );
+        assert_eq!(
+            p.store.report(p.task.id)?.attempts.len(),
+            1,
+            "No repair turn or worker"
+        );
+        let replies = results(&p, which)?;
+        assert_eq!(
+            replies
+                .iter()
+                .map(|r| succeeded(which, r))
+                .collect::<Vec<_>>(),
+            [true, false, false, false, true],
+            "{which:?}: {replies:?}"
+        );
+        p.reopen()?;
+        p.store.send_message_at(
+            p.task.id,
+            "choice",
+            &question.question_options[0].label,
+            Some(question.workflow_revision),
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed,
+            "{which:?}"
+        );
+        let complete = view.snapshot()?;
+        assert!(complete.question.is_none() && complete.question_options.is_empty());
+        assert_eq!(
+            complete.next_instruction.as_deref(),
+            Some("Add a regression test")
+        );
+        assert_eq!(
+            runtime.overview(None, 10)?.tasks[0].title.as_deref(),
+            Some("공백 처리 수정")
+        );
+        let inputs = fs::read_to_string(p.root.path().join(which.name()).join("crew-inputs"))?;
+        assert!(
+            inputs.lines().last().unwrap().contains("Trim"),
+            "The selected label reaches the native lead: {which:?}"
+        );
+        p.store
+            .send_message(p.task.id, "followup", "Continue without a suggestion")?;
+        assert!(view.snapshot()?.next_instruction.is_none());
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        assert!(view.snapshot()?.next_instruction.is_none());
+        p.store
+            .send_message(p.task.id, "empty", "Finish with an empty suggestion")?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        assert!(view.snapshot()?.next_instruction.is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn role_tools_round_trip_review_guards_and_reuse_work_sessions() -> Result<()> {
     for which in PROVIDERS {
         let mut p = Project::new()?;

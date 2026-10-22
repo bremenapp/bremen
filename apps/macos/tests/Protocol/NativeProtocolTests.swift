@@ -27,7 +27,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     for key in [
       "session", "revision", "workflow_revision", "running", "cancelling", "recovering",
       "recovery", "recovery_detail", "pending", "status", "can_run", "can_cancel", "question", "pending_messages",
-      "limit_question", "waiting_until", "native_plan",
+      "limit_question", "waiting_until", "native_plan", "question_options", "next_instruction",
     ] {
       try rejects(ControlSnapshot.self, changing(control, key, to: nil))
     }
@@ -614,6 +614,15 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(ApprovalPrompt.cleanupDescription(.null) == "Command: unknown\nDirectory: unknown")
     let question = try decode(ControlSnapshot.self, "question_control")
     precondition(question.question == "다음에 무엇을 할까요?")
+    precondition(question.question_options.isEmpty && question.next_instruction == nil)
+    let options = try decode(ControlSnapshot.self, "options_control")
+    precondition(options.question == question.question && options.next_instruction == nil)
+    precondition(options.question_options.map(\.label) == ["Inspect", "Wait"])
+    precondition(options.question_options.map(\.recommended) == [true, false])
+    precondition(options.question_options[0].description == "Inspect the current changes")
+    let suggestion = try decode(ControlSnapshot.self, "suggestion_control")
+    precondition(suggestion.next_instruction == "Review the changes")
+    precondition(suggestion.question == nil && suggestion.question_options.isEmpty)
     let limit = try decode(ControlSnapshot.self, "limit_control")
     precondition(limit.limit_question!.resets_ms > 0 && limit.question == nil)
     precondition(!roles.models.isEmpty && roles.roles.contains { $0.id == updatedRole.id })
@@ -672,8 +681,8 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let prompt = snapshot.pending!
     let requests: [JSON] = try [
       requestJSON(NativeRequests.Action(task_id: id, action: .message(
-        session: question.session, id: "option-reply", text: "Inspect",
-        reply: question.workflow_revision))),
+        session: options.session, id: "option-reply", text: options.question_options[0].label,
+        reply: options.workflow_revision))),
       requestJSON(NativeRequests.Open(directory: "/tmp/fixture")),
       requestJSON(NativeRequests.Home()), requestJSON(NativeRequests.Storage()),
       requestJSON(NativeRequests.RenameProject(project: project, name: "계약 프로젝트")),

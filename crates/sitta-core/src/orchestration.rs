@@ -64,6 +64,13 @@ pub struct RoleCall {
     pub review_revision: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: String,
+    pub recommended: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Workflow {
     pub task_id: i64,
@@ -79,6 +86,10 @@ pub struct Workflow {
     pub last_response: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
+    pub question_options: Vec<QuestionOption>,
+    #[serde(default)]
+    pub next_instruction: Option<String>,
     #[serde(default)]
     pub consumed_user_message: Option<i64>,
     #[serde(default)]
@@ -373,6 +384,8 @@ pub fn advance_at(
     flow.action = Action::Model {
         request: request.clone(),
     };
+    flow.question_options.clear();
+    flow.next_instruction = None;
     store.claim_workflow(&mut flow)?;
     let result = Runner {
         clients,
@@ -388,6 +401,15 @@ pub fn advance_at(
                 Status::Interrupted
             } else if store.apply_pending_messages(&mut flow)? {
                 Status::Advanced
+            } else if let Some(question) = result.question {
+                flow.last_response = Some(question.clone());
+                flow.consumed_user_message = flow.user_message;
+                flow.feedback.clear();
+                flow.action = Action::Ask {
+                    question: question.clone(),
+                };
+                store.save_workflow(&mut flow)?;
+                Status::AwaitingInput(question)
             } else if result.terminal != Terminal::Completed {
                 store.save_workflow(&mut flow)?;
                 Status::Paused("The lead response was interrupted".into())
@@ -445,6 +467,7 @@ struct RunResult {
     terminal: Terminal,
     text: String,
     finished: bool,
+    question: Option<String>,
 }
 struct Runner<'a, H> {
     clients: &'a [Client],
@@ -654,9 +677,11 @@ impl<H: Host> Runner<'_, H> {
         store.record_prompt_input(id, &input)?;
         let mut text = String::new();
         let mut finished = false;
+        let mut question = None;
         let mut stopping = false;
         loop {
-            if !stopping && self.host.cancelled(Active::Model(id))? {
+            if (!stopping || question.is_some()) && self.host.cancelled(Active::Model(id))? {
+                question = None;
                 session.interrupt(store)?;
                 stopping = true;
             }
@@ -673,6 +698,7 @@ impl<H: Host> Runner<'_, H> {
                     terminal,
                     text,
                     finished,
+                    question,
                 });
             }
             if let Some(call) = session.take_role_call(store)? {
@@ -686,17 +712,62 @@ impl<H: Host> Runner<'_, H> {
                     )?;
                     continue;
                 }
+                if call.name == crate::role_tools::TITLE {
+                    let result = (|| -> Result<()> {
+                        let title: crate::role_tools::Title =
+                            serde_json::from_value(call.arguments)?;
+                        ensure!(
+                            !title.title.trim().is_empty(),
+                            "The title must not be empty"
+                        );
+                        let mut next = flow.clone();
+                        next.title = Some(title.title.trim().to_owned());
+                        store.save_workflow(&mut next)?;
+                        *flow = next;
+                        Ok(())
+                    })();
+                    let success = result.is_ok();
+                    let message = result
+                        .err()
+                        .map(|e| e.to_string())
+                        .unwrap_or_else(|| "Task title saved.".into());
+                    session.role_result(&call.receipt, &message, success)?;
+                    continue;
+                }
+                if call.name == crate::role_tools::ASK {
+                    let result = serde_json::from_value::<crate::role_tools::Ask>(call.arguments)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|ask| ask.choices());
+                    let (text, choices) = match result {
+                        Ok(question) => question,
+                        Err(error) => {
+                            session.role_result(&call.receipt, &error.to_string(), false)?;
+                            continue;
+                        }
+                    };
+                    flow.question_options = choices;
+                    flow.next_instruction = None;
+                    flow.action = Action::Ask {
+                        question: text.clone(),
+                    };
+                    store.save_workflow(flow)?;
+                    session.role_result(&call.receipt, "Waiting for the user's answer.", true)?;
+                    session.pause_for_question(store)?;
+                    question = Some(text);
+                    finished = false;
+                    stopping = true;
+                    continue;
+                }
                 if call.name == crate::role_tools::FINISH {
                     let result = (|| {
-                        ensure!(
-                            call.arguments
-                                .as_object()
-                                .is_some_and(|args| args.is_empty()),
-                            "The finish tool takes no arguments"
-                        );
-                        finish_guard(store, flow)
+                        let finish: crate::role_tools::Finish =
+                            serde_json::from_value(call.arguments)?;
+                        let suggestion = finish.suggestion()?;
+                        finish_guard(store, flow)?;
+                        Ok::<_, anyhow::Error>(suggestion)
                     })();
                     finished = result.is_ok();
+                    flow.next_instruction = result.as_ref().ok().cloned().flatten();
                     let message = result.err().map(|e| e.to_string()).unwrap_or_else(|| {
                         "Task finished. Give the user your final response.".into()
                     });
@@ -704,6 +775,7 @@ impl<H: Host> Runner<'_, H> {
                     continue;
                 }
                 finished = false;
+                flow.next_instruction = None;
                 let crew = store.task_crew_revision(flow.task_id)?;
                 let request = role_request(&crew, flow, &call);
                 let report = match request {

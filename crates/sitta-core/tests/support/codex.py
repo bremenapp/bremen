@@ -460,7 +460,7 @@ for line in sys.stdin:
         if mode() == 'terminal-interrupt-race': complete('completed'); continue
         if mode() == 'crew-tools':
             import crew_fixture
-            plan=crew_fixture.plan(root);final_answer=plan['text']
+            plan=crew_fixture.plan(root);final_answer=plan['text'];crew_fixture.record_input(root,plan,p['input'])
             if plan.get('command'):
                 native_work({'native_commands':[['/bin/sh','-c',plan['command']]],'calls':plan.get('calls',[])})
             elif 'calls' in plan:
