@@ -56,12 +56,74 @@ fn config_directory(spec: &ProcessCommand, workspace: &Path) -> Result<PathBuf> 
 
 fn quoted(path: &Path) -> Result<String> {
     let path = resolved(path)?;
+    literal(&path)
+}
+
+fn literal(path: &Path) -> Result<String> {
     let path = path.to_str().context("Invalid Claude sandbox path")?;
     ensure!(
         !path.chars().any(char::is_control),
         "Invalid Claude sandbox path"
     );
     Ok(serde_json::to_string(path)?)
+}
+
+// A run must not replace an allowed root (or one of its aliases) with a link
+// that a later run would resolve into a broader write grant. Ancestors must
+// also stay in place, including when a prepared directory is renamed over one.
+fn protect_roots(profile: &mut String, roots: &[PathBuf]) -> Result<()> {
+    let mut pending = roots.to_vec();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut protected = std::collections::BTreeMap::<PathBuf, bool>::new();
+    while let Some(path) = pending.pop() {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        for (index, ancestor) in path.ancestors().enumerate() {
+            protected
+                .entry(ancestor.to_path_buf())
+                .and_modify(|parent| *parent |= index > 0)
+                .or_insert(index > 0);
+            match std::fs::read_link(ancestor) {
+                Ok(target) => {
+                    let target = if target.is_absolute() {
+                        target
+                    } else {
+                        ancestor
+                            .parent()
+                            .context("Invalid sandbox alias")?
+                            .join(target)
+                    };
+                    let suffix = path.strip_prefix(ancestor)?;
+                    pending.push(if suffix.as_os_str().is_empty() {
+                        target
+                    } else {
+                        target.join(suffix)
+                    });
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput
+                    ) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let canonical = resolved(&path)?;
+        if canonical != path {
+            pending.push(canonical);
+        }
+    }
+    for (path, parent) in protected {
+        let path = literal(&path)?;
+        profile.push_str(&format!(
+            "(deny file-write* (require-all (literal {path}) (vnode-type SYMLINK)))"
+        ));
+        if parent {
+            profile.push_str(&format!("(deny file-write-unlink (literal {path}))"));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn check_nested_sandbox(
@@ -105,10 +167,9 @@ pub(super) fn writer(
     let mut profile = format!("(version 1)(allow default){SIGNALS}(deny file-write*)");
     // Claude stores sessions, debug logs and profile state in its selected config directory.
     let config = config_directory(spec, workspace)?;
-    for directory in [workspace, &config, &path]
-        .into_iter()
-        .chain(git_metadata.iter().map(PathBuf::as_path))
-    {
+    let mut roots = vec![workspace.to_path_buf(), config, path.clone()];
+    roots.extend_from_slice(git_metadata);
+    for directory in &roots {
         profile.push_str(&format!(
             "(allow file-write* (subpath {}))",
             quoted(directory)?
@@ -116,7 +177,10 @@ pub(super) fn writer(
     }
     let home = home(spec)?;
     // Claude 2.1.305 atomically updates ~/.claude.json using a sibling lock directory and temporary file.
-    let global = resolved(&home.join(".claude.json"))?;
+    let global_path = home.join(".claude.json");
+    let global = resolved(&global_path)?;
+    // Lock ownership uses the logical HOME filename even when the settings file is a symlink.
+    let global_lock = home.join(".claude.json.lock");
     let global_text = global.to_str().context("Invalid Claude settings path")?;
     ensure!(
         !global_text.chars().any(char::is_control),
@@ -132,8 +196,9 @@ pub(super) fn writer(
     }
     profile.push_str(&format!(
         "(allow file-write* (literal {}) (subpath {}) (regex #\"^{escaped}\\.tmp\\.[0-9]+\\.[0-9a-f]+$\"))",
-        quoted(&global)?, quoted(&PathBuf::from(format!("{global_text}.lock")))?,
+        quoted(&global)?, quoted(&global_lock)?,
     ));
+    roots.extend([global_path, global_lock]);
     // Claude 2.1.305 records native-install version locks here even with its updater disabled.
     let state = spec
         .env
@@ -142,15 +207,45 @@ pub(super) fn writer(
         .or_else(|| std::env::var_os("XDG_STATE_HOME"))
         .map(PathBuf::from)
         .unwrap_or(home.join(".local/state"));
+    let locks = workspace.join(state).join("claude/locks");
     profile.push_str(&format!(
         "(allow file-write* (subpath {}))",
-        quoted(&state.join("claude/locks"))?
+        quoted(&locks)?
     ));
     // Claude 2.1.305 writes per-project MCP and error logs in this macOS CLI cache.
+    let cache = home.join("Library/Caches/claude-cli-nodejs");
     profile.push_str(&format!(
         "(allow file-write* (subpath {}))",
-        quoted(&home.join("Library/Caches/claude-cli-nodejs"))?
+        quoted(&cache)?
     ));
+    roots.extend([locks, cache]);
+    // Existing ancestors cannot be swapped for a prepared directory containing new aliases.
+    for root in &roots {
+        std::fs::create_dir_all(root.parent().context("Invalid Claude sandbox root")?)?;
+    }
+    // Git's location files determine future metadata grants; normal index, ref,
+    // object and configuration writes do not need to change these pointers.
+    let marker = workspace.join(".git");
+    if marker.try_exists()? {
+        profile.push_str(&format!(
+            "(deny file-write* (literal {}))",
+            quoted(&marker)?
+        ));
+        roots.push(marker);
+    }
+    for directory in git_metadata {
+        profile.push_str(&format!(
+            "(deny file-write* (literal {}))",
+            quoted(directory)?
+        ));
+        let common = directory.join("commondir");
+        profile.push_str(&format!(
+            "(deny file-write* (literal {}))",
+            quoted(&common)?
+        ));
+        roots.push(common);
+    }
+    protect_roots(&mut profile, &roots)?;
     // Shell streams and pseudoterminals need device writes.
     profile.push_str("(allow file-write* (subpath \"/dev\"))");
     contain(spec, profile);
@@ -378,7 +473,8 @@ mod tests {
         ]);
         assert!(output(&spec).status.success());
         spec.args.truncate(3);
-        spec.args.extend(["-C".into(), workspace.into_os_string()]);
+        spec.args
+            .extend(["-C".into(), workspace.clone().into_os_string()]);
         spec.args.extend(
             [
                 "-c",
@@ -401,6 +497,17 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&committed.stderr)
         );
+        for pointer in [workspace.join(".git"), metadata[0].join("commondir")] {
+            spec.args.truncate(2);
+            spec.args.extend([
+                "/bin/sh".into(),
+                "-c".into(),
+                "printf changed > \"$1\"".into(),
+                "probe".into(),
+                pointer.into_os_string(),
+            ]);
+            assert!(!output(&spec).status.success());
+        }
         spec.args.truncate(2);
         spec.args.extend([
             "/bin/sh".into(),
@@ -411,6 +518,90 @@ mod tests {
         ]);
         assert!(!output(&spec).status.success());
         assert_eq!(fs::read_to_string(source.join("file"))?, "source");
+        Ok(())
+    }
+
+    #[test]
+    fn persistent_roots_cannot_be_retargeted_between_runs() -> Result<()> {
+        use std::{fs, os::unix::fs::symlink};
+        let root = tempfile::tempdir()?;
+        let workspace = root.path().join("workspace");
+        let home = root.path().join("home");
+        let parent = workspace.join("profiles");
+        let config = parent.join("selected");
+        fs::create_dir_all(&config)?;
+        fs::create_dir_all(&home)?;
+        let alias = workspace.join("alias");
+        let middle = workspace.join("middle");
+        symlink(&middle, &alias)?;
+        symlink(&config, &middle)?;
+        let mut spec = ProcessCommand::new("/bin/sh");
+        spec.env
+            .insert("HOME".into(), home.clone().into_os_string());
+        spec.env
+            .insert("CLAUDE_CONFIG_DIR".into(), alias.into_os_string());
+        let _runtime = writer(&mut spec, &workspace, &[])?;
+        let scripts = [
+            "mv \"$1/profiles/selected\" \"$1/saved\" && ln -s \"$2\" \"$1/profiles/selected\"",
+            "mv \"$1/profiles\" \"$1/old-profiles\"",
+            "mkdir \"$1/prepared\" && ln -s \"$2\" \"$1/prepared/selected\" && mv \"$1/profiles\" \"$1/old-profiles\" && mv \"$1/prepared\" \"$1/profiles\"",
+            "rm \"$1/middle\" && ln -s \"$2\" \"$1/middle\"",
+            "ln -s \"$2/outside\" \"$2/.claude.json\"",
+        ];
+        for script in scripts {
+            spec.args.truncate(3);
+            spec.args.extend([
+                "-c".into(),
+                script.into(),
+                "probe".into(),
+                workspace.clone().into_os_string(),
+                home.clone().into_os_string(),
+            ]);
+            assert!(!output(&spec).status.success(), "{script}");
+            // The root itself may be recreated as a directory after a normal move.
+            fs::create_dir_all(&config)?;
+        }
+        let mut next = ProcessCommand::new("/bin/sh");
+        next.env = spec.env.clone();
+        let _next_runtime = writer(&mut next, &workspace, &[])?;
+        next.args.extend([
+            "-c".into(),
+            "printf forbidden > \"$1/outside\"".into(),
+            "probe".into(),
+            home.into_os_string(),
+        ]);
+        assert!(!output(&next).status.success());
+        Ok(())
+    }
+
+    #[test]
+    fn linked_global_settings_keep_their_logical_lock_and_atomic_save() -> Result<()> {
+        use std::{fs, os::unix::fs::symlink};
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("home");
+        let workspace = root.path().join("workspace");
+        fs::create_dir_all(&home)?;
+        fs::create_dir_all(&workspace)?;
+        let target = root.path().join("settings.json");
+        fs::write(&target, "original")?;
+        symlink(&target, home.join(".claude.json"))?;
+        let mut spec = ProcessCommand::new("/bin/sh");
+        spec.env
+            .insert("HOME".into(), home.clone().into_os_string());
+        let _runtime = writer(&mut spec, &workspace, &[])?;
+        spec.args.extend([
+            "-c".into(),
+            "mkdir \"$HOME/.claude.json.lock\" && printf saved > \"$1.tmp.123.abcd\" && mv \"$1.tmp.123.abcd\" \"$1\" && rmdir \"$HOME/.claude.json.lock\"".into(),
+            "probe".into(), target.clone().into_os_string(),
+        ]);
+        let result = output(&spec);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(fs::read_to_string(home.join(".claude.json"))?, "saved");
+        assert_eq!(fs::read_link(home.join(".claude.json"))?, target);
         Ok(())
     }
 

@@ -41,6 +41,40 @@ struct Project {
 }
 
 #[test]
+fn current_subfolder_uses_its_owning_repository_metadata() -> Result<()> {
+    let mut p = Project::new();
+    let managed = p.create();
+    let linked = p.store.task(managed.id)?.workspace;
+    for repository in [&p.source, &linked] {
+        let folder = repository.join("subfolder");
+        fs::create_dir(&folder)?;
+        let task = p.store.create_task("current subfolder", &folder)?;
+        let directories = p.store.git_write_directories(task.id)?;
+        assert_eq!(directories.len(), 2);
+        assert_eq!(
+            directories[1].canonicalize()?,
+            p.source.join(".git").canonicalize()?
+        );
+        let expected = if repository == &linked {
+            p.store
+                .git_workspace(managed.id)?
+                .unwrap()
+                .worktree
+                .unwrap()
+                .git_directory
+        } else {
+            p.source.join(".git")
+        };
+        assert_eq!(directories[0].canonicalize()?, expected.canonicalize()?);
+    }
+    let folder = p.root.path().join("not-a-repository");
+    fs::create_dir(&folder)?;
+    let task = p.store.create_task("plain folder", &folder)?;
+    assert!(p.store.git_write_directories(task.id)?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn git_task_preserves_initial_account_name_after_rename_and_removal() -> Result<()> {
     let mut p = Project::new();
     let model = ModelId {

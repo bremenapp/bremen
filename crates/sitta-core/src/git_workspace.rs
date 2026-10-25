@@ -1051,18 +1051,25 @@ impl Store {
             return Ok(vec![worktree.git_directory, worktree.common_directory]);
         }
         let workspace = self.task(task_id)?.workspace;
-        if !workspace.join(".git").try_exists()? {
-            return Ok(Vec::new());
+        let mut repository = None;
+        for parent in workspace.ancestors() {
+            if parent.join(".git").try_exists()? {
+                repository = Some(parent);
+                break;
+            }
         }
+        let Some(repository) = repository else {
+            return Ok(Vec::new());
+        };
         let lock = Lock::at(&self.path.with_extension("git-lock"))?;
         ["--absolute-git-dir", "--git-common-dir"]
             .into_iter()
             .map(|flag| {
                 output_path(
-                    &workspace,
+                    repository,
                     &metadata_in(
                         &lock,
-                        &workspace,
+                        repository,
                         GitContext::CurrentFolder,
                         &["rev-parse", flag],
                     )?,
