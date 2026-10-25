@@ -1015,6 +1015,9 @@ fn a_workspace_change_after_finish_pauses_without_leaving_a_closed_execution_act
 
 #[test]
 fn claude_lead_and_work_role_preserve_workspace_and_user_settings_boundaries() -> Result<()> {
+    if !sitta_core::supervisor::seatbelt_applies() {
+        return Ok(());
+    }
     let mut p = Project::new()?;
     let models = setup(&mut p, &[Provider::Claude])?;
     let profile = models.clients[0].profile.as_ref().unwrap();

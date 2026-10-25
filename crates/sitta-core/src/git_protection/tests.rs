@@ -304,16 +304,25 @@ fn managed(provider: &str) -> Result<()> {
 }
 #[test]
 fn claude_preserves_other_git_state() -> Result<()> {
+    if !crate::supervisor::seatbelt_applies() {
+        return Ok(());
+    }
     managed("claude")
 }
 #[test]
 fn antigravity_preserves_other_git_state() -> Result<()> {
+    if !crate::supervisor::seatbelt_applies() {
+        return Ok(());
+    }
     managed("antigravity")
 }
 // Codex itself is exercised when installed; CI keeps the configuration contract
 // tests and runs this CLI check only on hosts that have the supported executable.
 #[test]
 fn codex_preserves_other_git_state() -> Result<()> {
+    if !crate::supervisor::seatbelt_applies() {
+        return Ok(());
+    }
     if Command::new("codex").arg("--version").output().is_err() {
         return Ok(());
     }
@@ -322,6 +331,9 @@ fn codex_preserves_other_git_state() -> Result<()> {
 
 #[test]
 fn current_folder_keeps_local_git_writable_and_remote_hook() -> Result<()> {
+    if !crate::supervisor::seatbelt_applies() {
+        return Ok(());
+    }
     for provider in ["claude", "antigravity", "codex"] {
         if provider == "codex" && Command::new("codex").arg("--version").output().is_err() {
             continue;
@@ -337,6 +349,9 @@ fn current_folder_keeps_local_git_writable_and_remote_hook() -> Result<()> {
 
 #[test]
 fn hook_bypass_and_packed_task_ref_have_explicit_limits() -> Result<()> {
+    if !crate::supervisor::seatbelt_applies() {
+        return Ok(());
+    }
     let f = Fixture::new(true, true)?;
     let branch = f
         .store

@@ -174,6 +174,9 @@ fn native_commands_cannot_release_the_workspace_without_a_matching_writer_receip
 
 #[test]
 fn native_read_only_assignment_denies_edits_and_sandboxes_shell_writes() {
+    if !crate::supervisor::seatbelt_applies() {
+        return;
+    }
     for shell in [false, true] {
         let mut p = Project::with_access("low", false);
         if shell {
@@ -242,13 +245,18 @@ fn native_selected_profile_keeps_model_defined_effort_and_read_only_shell() {
         panic!("missing command output");
     };
     assert!(output.contains(profile.to_str().unwrap()));
-    assert!(output.contains("Operation not permitted"));
-    assert!(!profile.join("forbidden").exists());
+    if crate::supervisor::seatbelt_applies() {
+        assert!(output.contains("Operation not permitted"));
+        assert!(!profile.join("forbidden").exists());
+    }
     assert!(s.close(&mut p.store).unwrap().confirmed());
 }
 
 #[test]
 fn native_read_only_shell_reads_and_blocks_external_writes() {
+    if !crate::supervisor::seatbelt_applies() {
+        return;
+    }
     let mut p = Project::with_access("low", false);
     p.mode("native-command");
     let external = p.root.path().join("external.txt");

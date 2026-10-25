@@ -186,6 +186,9 @@ mod tests {
 
     #[test]
     fn readonly_profile_preserves_saved_rules_and_instructions() -> Result<()> {
+        if !crate::supervisor::seatbelt_applies() {
+            return Ok(());
+        }
         let directory = tempfile::tempdir()?;
         let root = directory.path().canonicalize()?;
         let workspace = root.join("workspace");

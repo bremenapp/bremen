@@ -55,6 +55,28 @@ fn signal_name(signal: i32) -> &'static str {
 /// started. A role's `pkill -f` once stopped the user's other apps.
 pub(crate) const SIGNALS: &str = "(deny signal)(allow signal (target same-sandbox))";
 
+/// Seatbelt cannot apply any profile inside one that carries SIGNALS, which
+/// agents' own sandboxes do. A check run inside one swaps in a launcher that
+/// skips the profile; release builds have no such path.
+pub(crate) fn sandbox_exec() -> PathBuf {
+    #[cfg(feature = "unconfined-tests")]
+    if let Some(path) = std::env::var_os("SITTA_TEST_SANDBOX_EXEC") {
+        return path.into();
+    }
+    "/usr/bin/sandbox-exec".into()
+}
+
+/// False when a test run cannot apply Seatbelt profiles; tests that assert
+/// containment return early then.
+#[doc(hidden)]
+pub fn seatbelt_applies() -> bool {
+    #[cfg(feature = "unconfined-tests")]
+    if std::env::var_os("SITTA_TEST_SANDBOX_EXEC").is_some() {
+        return false;
+    }
+    true
+}
+
 #[derive(Clone, Debug)]
 pub struct ProcessCommand {
     pub program: PathBuf,

@@ -12,9 +12,9 @@ esac
 # Package.swift links target/$profile/libsitta_desktop.a for the matching configuration.
 # SwiftPM does not track that library as a link input, so remove an app older
 # than it to make swift build relink without recompiling Swift.
-bin="$(swift build -c "$profile" --show-bin-path)"
+bin="$(swift build ${SITTA_SWIFT_FLAGS-} -c "$profile" --show-bin-path)"
 if [ "target/$profile/libsitta_desktop.a" -nt "$bin/SittaApp" ]; then rm -f "$bin/SittaApp"; fi
-swift build -c "$profile" --product SittaApp
+swift build ${SITTA_SWIFT_FLAGS-} -c "$profile" --product SittaApp
 app="target/macos/$profile/Bremen.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp apps/macos/Info.plist "$app/Contents/Info.plist"

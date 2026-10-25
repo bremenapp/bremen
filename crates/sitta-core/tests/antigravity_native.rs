@@ -174,6 +174,9 @@ fn provider_policy_denial_does_not_write() -> Result<()> {
 
 #[test]
 fn read_only_roles_preserve_the_filesystem_boundary() -> Result<()> {
+    if !sitta_core::supervisor::seatbelt_applies() {
+        return Ok(());
+    }
     for mode in ["native-readonly", "native-read-path"] {
         let mut p = Project::new()?;
         p.fixture(Provider::Antigravity)?;
@@ -509,6 +512,9 @@ fn native_truncated_stream_retains_full_hook_arguments_and_file_content() -> Res
 
 #[test]
 fn durable_profile_writes_cannot_replace_settings_socket_or_other_profiles() -> Result<()> {
+    if !sitta_core::supervisor::seatbelt_applies() {
+        return Ok(());
+    }
     let mut p = Project::new()?;
     let mut s = connect(&mut p, "native-command")?;
     let profile = p.antigravity_profile(s.state());

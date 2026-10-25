@@ -19,5 +19,10 @@ tempfile = "3"
 serde_yaml_ng = "0.10"
 time = { version = "0.3", default-features = false, features = ["parsing"] }
 
+[features]
+# Test builds only: see supervisor::sandbox_exec.
+unconfined-tests = []
+
 [dev-dependencies]
+sitta-core = { path = ".", features = ["unconfined-tests"] }
 tempfile = "3"

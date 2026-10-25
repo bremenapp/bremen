@@ -350,6 +350,9 @@ fn saved_permission_denials_are_read_from_the_observed_headless_frames() {
 }
 #[test]
 fn sandbox_blocks_workspace_and_settings_writes_and_child_commands() {
+    if !crate::supervisor::seatbelt_applies() {
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let private = root.join("private");
@@ -756,6 +759,9 @@ fn an_unsupported_window_without_reset_blocks_only_its_read() {
 }
 #[test]
 fn native_os_profile_keeps_hook_settings_socket_and_other_workspaces_immutable() {
+    if !crate::supervisor::seatbelt_applies() {
+        return;
+    }
     for writes in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();
@@ -1131,6 +1137,9 @@ fn screen_partial_antigravity_observations_survive_strict_errors_without_changin
 
 #[test]
 fn native_worktree_git_writes_keep_source_files_and_read_only_calls_protected() -> Result<()> {
+    if !crate::supervisor::seatbelt_applies() {
+        return Ok(());
+    }
     let root = tempfile::tempdir()?;
     let root = root.path().canonicalize()?;
     let source = root.join("source");

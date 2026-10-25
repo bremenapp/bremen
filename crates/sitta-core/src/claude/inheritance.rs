@@ -8,7 +8,7 @@ use crate::supervisor::SIGNALS;
 // nest, so Claude's whole run is wrapped instead.
 
 fn contain(spec: &mut ProcessCommand, profile: String) {
-    let program = std::mem::replace(&mut spec.program, "/usr/bin/sandbox-exec".into());
+    let program = std::mem::replace(&mut spec.program, crate::supervisor::sandbox_exec());
     let args = std::mem::take(&mut spec.args);
     spec.args = vec!["-p".into(), profile.into(), program.into_os_string()];
     spec.args.extend(args);
@@ -308,6 +308,9 @@ mod tests {
 
     #[test]
     fn runs_signal_only_their_own_processes() {
+        if !crate::supervisor::seatbelt_applies() {
+            return;
+        }
         for read_only_run in [false, true] {
             let mut outside = std::process::Command::new("/bin/sleep")
                 .arg("30")
@@ -349,6 +352,9 @@ mod tests {
 
     #[test]
     fn file_writes_stay_in_the_workspace_cli_state_and_this_runs_temp_directory() -> Result<()> {
+        if !crate::supervisor::seatbelt_applies() {
+            return Ok(());
+        }
         use std::{fs, os::unix::fs::symlink};
         let root = tempfile::tempdir()?;
         // Exercise JSON and regex quoting, plus a symlinked configuration directory.
@@ -439,6 +445,9 @@ mod tests {
 
     #[test]
     fn user_settings_stay_read_only_through_links_and_atomic_replacement() -> Result<()> {
+        if !crate::supervisor::seatbelt_applies() {
+            return Ok(());
+        }
         use std::{fs, os::unix::fs::symlink};
         let root = tempfile::tempdir()?;
         let workspace = root.path().join("workspace");
@@ -519,6 +528,9 @@ mod tests {
 
     #[test]
     fn linked_worktree_can_commit_without_writing_source_files() -> Result<()> {
+        if !crate::supervisor::seatbelt_applies() {
+            return Ok(());
+        }
         use std::fs;
         let root = tempfile::tempdir()?;
         let source = root.path().join("source");
@@ -625,6 +637,9 @@ mod tests {
 
     #[test]
     fn persistent_roots_cannot_be_retargeted_between_runs() -> Result<()> {
+        if !crate::supervisor::seatbelt_applies() {
+            return Ok(());
+        }
         use std::{fs, os::unix::fs::symlink};
         let root = tempfile::tempdir()?;
         let workspace = root.path().join("workspace");

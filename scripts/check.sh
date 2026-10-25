@@ -13,6 +13,10 @@ set -eu
 #
 # Each step prints one line; a failed step prints its log tail. Full logs are
 # in target/check/.
+#
+# Inside an agent's sandbox, Seatbelt cannot apply the providers' profiles, so
+# the tests that assert containment are skipped. The run then passes only when
+# no containment code changed; otherwise run --all outside the sandbox.
 
 cd "$(dirname "$0")/.."
 
@@ -30,6 +34,37 @@ export MACOSX_DEPLOYMENT_TARGET=26.0
 logs=target/check
 rm -rf "$logs"
 mkdir -p "$logs"
+base=$(git merge-base HEAD origin/main 2> /dev/null || git merge-base HEAD main)
+changed=$({ git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u)
+
+nested=
+if ! /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true 2> /dev/null; then
+  nested=1
+  # Test builds read this launcher in place of sandbox-exec; see supervisor::sandbox_exec.
+  printf '#!/bin/sh\nshift 2\nexec "$@"\n' > "$logs/sandbox-exec"
+  chmod +x "$logs/sandbox-exec"
+  export SITTA_TEST_SANDBOX_EXEC="$PWD/$logs/sandbox-exec"
+  # SwiftPM compiles Package.swift in its own sandbox; the macOS scripts pass this on.
+  export SITTA_SWIFT_FLAGS=--disable-sandbox
+  printf '%s\n' 'Seatbelt cannot nest in this sandbox; skipping the containment tests.'
+fi
+finish() {
+  [ -n "$nested" ] || exit 0
+  touched=
+  for path in $changed; do
+    case $path in
+      crates/sitta-core/src/antigravity/isolation.rs | crates/sitta-core/src/git_protection.rs) touched="$touched $path" ;;
+      *.rs) ! grep -qs seatbelt_applies "$path" || touched="$touched $path" ;;
+    esac
+  done
+  if [ -n "$touched" ]; then
+    printf '%s\n' 'Containment code changed, and its tests cannot run in this sandbox:' $touched \
+      'Run scripts/check.sh --all outside the sandbox.'
+    exit 1
+  fi
+  printf '%s\n' 'Partial pass: the containment tests were skipped, and no containment code changed.'
+  exit 0
+}
 n=0
 step() {
   name=$1; shift
@@ -98,7 +133,9 @@ if [ -n "$all" ]; then
   lock="$(git rev-parse --git-common-dir)/sitta-check.lock"
   until mkdir "$lock" 2> /dev/null; do
     owner=$(cat "$lock/pid" 2> /dev/null || :)
-    if [ -n "$owner" ] && ! kill -0 "$owner" 2> /dev/null; then rm -rf "$lock"; continue; fi
+    [ -d "$lock" ] || { printf '%s\n' "Cannot create $lock"; exit 1; }
+    # kill -0 fails for live processes outside a sandbox, so ask ps.
+    if [ -n "$owner" ] && ! ps -p "$owner" > /dev/null 2>&1; then rm -rf "$lock"; continue; fi
     [ -n "${waiting-}" ] || { waiting=1; printf '%s\n' "Waiting for the full check in $(cat "$lock/dir" 2> /dev/null || :)"; }
     sleep 5
   done
@@ -112,11 +149,9 @@ if [ -n "$all" ]; then
   step rust-tests rust_tests
   step serial-tests serial_tests
   step macos ./scripts/test-macos.sh
-  exit 0
+  finish
 fi
 
-base=$(git merge-base HEAD origin/main 2> /dev/null || git merge-base HEAD main)
-changed=$({ git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u)
 rust= swift= core_lib= core_tests= desktop=
 for path in $changed; do
   case $path in
@@ -169,3 +204,4 @@ for filter in $core_lib; do
 done
 [ -z "$desktop" ] || step desktop-tests cargo test -p sitta-desktop --all-targets --locked
 [ -z "$swift" ] || step macos ./scripts/test-macos.sh
+finish

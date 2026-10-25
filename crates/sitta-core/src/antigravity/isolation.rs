@@ -380,7 +380,7 @@ impl Profile {
         })
     }
     pub fn command(&self, args: &[String]) -> ProcessCommand {
-        let mut command = ProcessCommand::new("/usr/bin/sandbox-exec");
+        let mut command = ProcessCommand::new(crate::supervisor::sandbox_exec());
         command.args = vec![
             "-p".into(),
             self.sandbox.clone().into(),
