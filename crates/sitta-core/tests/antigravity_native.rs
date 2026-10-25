@@ -215,6 +215,56 @@ fn native_command_records_actual_output_without_an_invented_exit_code() -> Resul
     Ok(())
 }
 
+fn report(s: &mut AntigravityAttempt, store: &mut Store) -> Result<String> {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        ensure!(Instant::now() < end, "no terminal result");
+        if let Some(AntigravityEvent::Turn { summary, .. }) =
+            s.next_event(store, Duration::from_millis(20))?
+        {
+            return Ok(summary);
+        }
+    }
+}
+
+#[test]
+fn a_saved_permission_denial_is_reported_instead_of_an_empty_success() -> Result<()> {
+    let denial = "Antigravity denied a command outside the saved permissions: `touch marker.txt`. \
+                  Allow it in Antigravity's permissions or change the approach.";
+    for (mode, expected) in [
+        ("native-permission-deny", denial.to_owned()),
+        (
+            "native-permission-deny-text",
+            format!("fixture\n\n{denial}"),
+        ),
+        ("native-command", "fixture".to_owned()),
+    ] {
+        let mut p = Project::new()?;
+        p.fixture(Provider::Antigravity)?;
+        fs::write(
+            p.root.path().join("antigravity/native-command"),
+            "touch marker.txt",
+        )?;
+        let mut s = connect(&mut p, mode)?;
+        s.start_turn(&mut p.store, "run fixture")?;
+        assert_eq!(report(&mut s, &mut p.store)?, expected, "{mode}");
+        let runs = settle(&mut s, &mut p.store)?;
+        let denied = mode != "native-command";
+        assert_eq!(
+            runs[0].status,
+            if denied {
+                AgentToolStatus::Declined
+            } else {
+                AgentToolStatus::Completed
+            },
+            "{mode}"
+        );
+        assert_eq!(p.workspace.join("marker.txt").exists(), !denied, "{mode}");
+        assert!(s.close(&mut p.store)?.confirmed());
+    }
+    Ok(())
+}
+
 #[test]
 fn inconsistent_results_or_missing_terminal_evidence_keep_the_lease() -> Result<()> {
     for mode in [
