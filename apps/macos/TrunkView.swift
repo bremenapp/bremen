@@ -942,19 +942,13 @@ private struct WorkLine: View {
       sum.declined += t.declined
     }
   }
-  private var seconds: Int {
-    steps.reduce(0) { sum, step in
-      if case .thinking(_, let s, _, _) = step { return sum + (s ?? 0) }
-      return sum
-    }
-  }
   var body: some View {
     let tally = tally
     HStack(spacing: 12) {
       HStack(spacing: 6) {
         Chevron(open: open)
+        // No time here: thinking seconds are not the time worked, and the header shows the elapsed time.
         Text(live ? "Working" : "Worked")
-        if seconds > 0 { Text(Self.duration(seconds)).font(Typeface.text(11.5)).monospacedDigit() }
       }
       if tally.read > 0 { ToolChip(count: tally.read, label: "read") }
       if tally.modified > 0 { ToolChip(count: tally.modified, label: "edited") }
@@ -963,9 +957,6 @@ private struct WorkLine: View {
       if tally.declined > 0 { ToolChip(count: tally.declined, label: "denied", tone: Palette.fog) }
     }
     .font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
-  }
-  static func duration(_ seconds: Int) -> String {
-    seconds < 60 ? "\(seconds)s" : "\(seconds / 60)m \(seconds % 60)s"
   }
 }
 
