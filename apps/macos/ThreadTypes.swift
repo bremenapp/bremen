@@ -173,4 +173,3 @@ enum Clock {
     return "\(seconds / 3600)h \(seconds % 3600 / 60)m"
   }
 }
-
