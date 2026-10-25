@@ -1177,19 +1177,6 @@ struct Composer: View {
         }
         .padding(.bottom, 8)
       }
-      if let suggestion {
-        Button { model.draft = suggestion; focused = true } label: {
-          HStack(spacing: 8) {
-            Text(suggestion).lineLimit(1).truncationMode(.tail)
-            Spacer(minLength: 4)
-            Text("Tab").font(Typeface.mono(10.5))
-          }
-          .font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
-          .padding(.horizontal, 12).padding(.bottom, 8)
-        }
-        .buttonStyle(.plain).disabled(!model.canAct)
-        .accessibilityHint("Fill in the next message")
-      }
       field(replying: replying)
     }
   }
@@ -1197,7 +1184,17 @@ struct Composer: View {
   private func field(replying: Bool) -> some View {
     HStack(alignment: .bottom, spacing: 6) {
       ZStack(alignment: .topLeading) {
-        if model.draft.isEmpty {
+        // The Lead's suggested next message takes the placeholder's place; Tab fills it in.
+        if let suggestion {
+          HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(suggestion).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
+            Text("Tab").font(Typeface.mono(10.5)).padding(.horizontal, 4)
+              .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.rule))
+          }
+          .font(Typeface.text(13.5)).foregroundStyle(Palette.fog)
+          .padding(.leading, EditorInset.leading).padding(.top, 1).allowsHitTesting(false)
+        } else if model.draft.isEmpty {
           Text(placeholder).font(Typeface.text(13.5)).foregroundStyle(Palette.fog)
             .padding(.leading, EditorInset.leading).padding(.top, 1).allowsHitTesting(false)
         }
@@ -1208,6 +1205,7 @@ struct Composer: View {
           .sendsOnReturn($model.draft) { if sendable { model.sendMessage() } }
           .acceptsSuggestion(model.canAct ? suggestion : nil, into: $model.draft)
           .accessibilityLabel(replying ? "Reply to the Lead" : "Message")
+          .accessibilityHint(suggestion.map { "Suggested: \($0). Press Tab to fill it in." } ?? "")
 
       }
       .padding(.vertical, 5)
