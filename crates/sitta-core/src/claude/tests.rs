@@ -11,6 +11,20 @@ fn install(root: &std::path::Path, exe: &std::path::Path, script: &str) -> Resul
     )?;
     Ok(())
 }
+fn fixture_discovery(
+    store: &mut Store,
+    executable: &Path,
+    workspace: &Path,
+) -> Result<ClaudeDiscovery> {
+    ClaudeDiscovery::read_with_profile(
+        store,
+        executable,
+        workspace,
+        false,
+        executable.parent(),
+        &mut |_| {},
+    )
+}
 struct Project {
     root: TempDir,
     store: Store,
@@ -46,9 +60,15 @@ impl Project {
         let workspace = root.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
         let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
-        let discovery =
-            ClaudeDiscovery::read_with_credits(&mut store, &exe, &workspace, allow_credits)
-                .unwrap();
+        let discovery = ClaudeDiscovery::read_with_profile(
+            &mut store,
+            &exe,
+            &workspace,
+            allow_credits,
+            Some(root.path()),
+            &mut |_| {},
+        )
+        .unwrap();
         let crew = store.default_crew().unwrap();
         let mut config = crew.config;
         for role in &mut config.roles {
@@ -396,8 +416,7 @@ fn quota_events_stop_the_turn_and_the_next_read_is_the_usage() {
     assert!(s.close(&mut p.store).unwrap().confirmed());
     p.mode("");
     let mut reopened = Store::open(&p.store.path).unwrap();
-    let d =
-        ClaudeDiscovery::read(&mut reopened, &p.discovery.executable, &p.task.workspace).unwrap();
+    let d = fixture_discovery(&mut reopened, &p.discovery.executable, &p.task.workspace).unwrap();
     assert_eq!(d.quota.observations[0].used_percent, 10.);
     d.quota
         .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
@@ -775,8 +794,8 @@ fn a_fresh_connection_read_replaces_saved_reset_and_overage_state() {
             q.overage.as_mut().unwrap().disabled = false;
         }
         merge_quota(&mut p.store, &p.discovery.account, q, false).unwrap();
-        let d = ClaudeDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace)
-            .unwrap();
+        let d =
+            fixture_discovery(&mut p.store, &p.discovery.executable, &p.task.workspace).unwrap();
         d.quota
             .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
             .unwrap();
@@ -1522,7 +1541,7 @@ fn additional_models_are_disabled_per_call_without_changing_user_settings() {
     let original = br#"{"advisorModel":"opus","ultracode":true}"#;
     fs::write(&settings, original).unwrap();
     let discovery =
-        ClaudeDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace).unwrap();
+        fixture_discovery(&mut p.store, &p.discovery.executable, &p.task.workspace).unwrap();
     p.mode("workflow");
     fs::write(p.root.path().join("workflow.json"), r#"{"text":"done"}"#).unwrap();
     let mut session =
@@ -1553,7 +1572,7 @@ fn metadata_isolation_does_not_turn_auxiliary_models_into_a_native_ban() {
     for mode in ["advisor-still-enabled", "ultracode-still-enabled"] {
         let mut p = Project::new();
         p.mode(mode);
-        let error = ClaudeDiscovery::read(&mut p.store, &p.discovery.executable, &p.task.workspace)
+        let error = fixture_discovery(&mut p.store, &p.discovery.executable, &p.task.workspace)
             .unwrap_err();
         assert!(
             error.to_string().contains("settings isolation"),
@@ -2219,4 +2238,20 @@ fn the_latest_usage_read_replaces_older_ones() {
     let mut unknown = old;
     unknown.block_reason = Some("a Claude rate limit event reported status unknown".into());
     assert!(!fresh.merge(Some(unknown), at).blocked);
+}
+
+#[test]
+fn connection_reports_the_selected_profiles_nested_sandbox_without_changing_it() -> Result<()> {
+    let mut p = Project::new();
+    let settings = p.root.path().join("settings.json");
+    let original = r#"{"sandbox":{"enabled":true},"permissions":{"defaultMode":"auto"}}"#;
+    fs::write(&settings, original)?;
+    let discovery = fixture_discovery(&mut p.store, &p.discovery.executable, &p.task.workspace)?;
+    assert!(discovery
+        .unverified
+        .iter()
+        .any(|value| value == "Claude Code sandbox enabled"));
+    assert_eq!(fs::read_to_string(settings)?, original);
+    assert!(!p.root.path().join("submitted").exists());
+    Ok(())
 }

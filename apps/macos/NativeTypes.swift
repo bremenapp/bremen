@@ -784,7 +784,11 @@ struct ProviderConnectionInfo: Decodable, Sendable, Identifiable {
 // tested_versions is an explicit list, not a promise about intervening releases.
 // unverified names optional capabilities the connection could not confirm (for
 // example hidden Codex desktop threads or Claude hook isolation during checks);
-// the account connected and the feature stays off or unconfirmed. Required
+// the account connected and the feature stays off or unconfirmed.
+// "Claude Code sandbox enabled" means the selected user profile enables Claude's
+// command sandbox: the settings caveat asks the user to turn it off because it
+// cannot nest inside Bremen's sandbox. "Claude Code sandbox setting" means the
+// setting could not be read. Neither caveat changes the user's settings. Required
 // checks (billing, approval, termination, account, models) never appear here:
 // their failure is a connection error instead.
 // A failure includes the installed version when readable and a one-sentence

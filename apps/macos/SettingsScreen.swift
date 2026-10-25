@@ -276,7 +276,7 @@ private extension ClientConfiguration {
 }
 
 // One account: its name, plan and CLI, then its caps or its sign-in progress.
-private struct AccountRow: View {
+struct AccountRow: View {
   @ObservedObject var model: AppModel
   let client: ClientConfiguration
   let progress: CLIConnectionProgress?
@@ -328,7 +328,12 @@ private struct AccountRow: View {
           + (tested.isEmpty ? "" : " Tested: \(tested)."))
     }
     if compatibility.unverified.contains("Crew tools") { lines.append("This CLI cannot lead") }
-    let other = compatibility.unverified.filter { $0 != "Crew tools" }
+    if compatibility.unverified.contains("Claude Code sandbox enabled") {
+      lines.append("Claude Code's own sandbox is on. Bremen runs Claude in its own sandbox, so turn it off in Claude Code settings.")
+    }
+    let other = compatibility.unverified.filter {
+      $0 != "Crew tools" && $0 != "Claude Code sandbox enabled"
+    }
     if !other.isEmpty {
       lines.append("Connected without confirming: \(other.joined(separator: ", ")).")
     }

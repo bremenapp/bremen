@@ -114,7 +114,7 @@ def tool(name, args):
             if name.startswith('mcp_sitta_crew_'):
                 result=mcp('tools/call',{'name':name.removeprefix('mcp_sitta_crew_'),'arguments':args})
                 sys.path.insert(0,str(base));import crew_fixture
-                crew_fixture.record(base,result);output=json.dumps(result)
+                crew_fixture.record(root,result);output=json.dumps(result)
             elif name == 'write_to_file': Path(args['TargetFile']).write_text(args['CodeContent'])
             elif name == 'view_file': output = Path(args['AbsolutePath']).read_text()
             elif name == 'read_url_content':
@@ -216,7 +216,7 @@ for line in sys.stdin:
         while not interrupted: time.sleep(.01)
     elif m == 'crew-tools':
         sys.path.insert(0,str(base));import crew_fixture
-        crew_plan=crew_fixture.plan(base);crew_fixture.record_input(base,crew_plan,message)
+        crew_plan=crew_fixture.plan(base);crew_fixture.record_input(root,crew_plan,message)
         if crew_plan.get('command'):tool('run_command',{'CommandLine':crew_plan['command'],'Cwd':str(workspace),'WaitMsBeforeAsync':5000})
         for call in crew_plan.get('calls',[]):tool('mcp_sitta_crew_'+call['name'],call.get('arguments',{}))
         if crew_plan.get('write'):tool('write_to_file',{'TargetFile':str(workspace/crew_plan['write']['path']),'CodeContent':crew_plan['write']['content'],'Overwrite':True})

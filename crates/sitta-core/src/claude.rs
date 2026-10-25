@@ -130,6 +130,9 @@ fn command(
     Ok(s)
 }
 fn apply_profile(spec: &mut ProcessCommand, profile: Option<&Path>) {
+    let profile = profile
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from));
     if let Some(profile) = profile {
         spec.env_remove.retain(|key| key != "CLAUDE_CONFIG_DIR");
         spec.env
@@ -585,6 +588,7 @@ impl ClaudeDiscovery {
             spec.clone(),
             workspace,
         )?;
+        inheritance::check_nested_sandbox(&check, &spec, workspace);
         configure_speed(&mut spec, allow_credits)?;
         // Exercise the native approval transport without loading user hooks or
         // integrations during model-free discovery.
@@ -820,7 +824,7 @@ pub struct ClaudeAttempt {
     seen_requests: VecDeque<String>,
     display: display::DisplayState,
     native: native::NativeState,
-    _runtime: Option<tempfile::TempDir>,
+    _runtime: tempfile::TempDir,
     usage_baseline: Vec<Usage>,
     /// Usage each API request of the current turn reported, by message id,
     /// as model and [input, cache read, cache creation, output].
@@ -915,10 +919,11 @@ impl ClaudeAttempt {
         )?);
         native::configure(&mut spec, &addition)?;
         let runtime = if a.writes_workspace {
-            inheritance::writer(&mut spec);
-            None
+            let workspace = store.task(attempt.task_id)?.workspace;
+            let git_metadata = store.git_write_directories(attempt.task_id)?;
+            inheritance::writer(&mut spec, &workspace, &git_metadata)?
         } else {
-            Some(inheritance::read_only(&mut spec)?)
+            inheritance::read_only(&mut spec)?
         };
         let session_persisted = a.writes_workspace;
         if session_persisted {

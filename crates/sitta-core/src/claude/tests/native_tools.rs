@@ -516,7 +516,7 @@ pub(super) fn live_native_fixture_with_sample(
     fs::write(workspace.join("sample.txt"), sample).unwrap();
     let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
     let executable = PathBuf::from(std::env::var_os("SITTA_CLAUDE_BIN").unwrap());
-    let d = ClaudeDiscovery::read(&mut store, &executable, &workspace).unwrap();
+    let d = fixture_discovery(&mut store, &executable, &workspace).unwrap();
     for observation in &d.quota.observations {
         eprintln!(
             "native fixture quota {}: {}%",
@@ -895,7 +895,7 @@ fn live_native_subscription_continues_and_resumes_saved_context() {
     drop(store);
     let mut store = Store::open(&path).unwrap();
     let executable = PathBuf::from(std::env::var_os("SITTA_CLAUDE_BIN").unwrap());
-    let discovery = ClaudeDiscovery::read(&mut store, &executable, &workspace).unwrap();
+    let discovery = fixture_discovery(&mut store, &executable, &workspace).unwrap();
     let attempt = store
         .start_attempt(
             prior.task_id,

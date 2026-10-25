@@ -35,6 +35,8 @@ quota_epoch=int((root/'quota-epoch').read_text())
 resumed='--resume' in sys.argv
 session=sys.argv[sys.argv.index('--resume')+1] if resumed else (sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'metadata')
 persistent=session!='metadata' and '--no-session-persistence' not in sys.argv
+# A writer's session evidence survives in its selected CLI profile; read-only evidence stays temporary.
+if persistent and profile:state=profile
 saved=state/('session-'+session)
 if resumed and not saved.exists():sys.exit(1)
 if session!='metadata':

@@ -65,11 +65,11 @@ pub(super) fn native_sandbox(
     root: &Path,
     workspace: &Path,
     writes: bool,
-    git_metadata: Option<&Path>,
+    git_metadata: &[PathBuf],
 ) -> Result<String> {
     let write_workspace = if writes {
         let mut allowed = format!("(allow file-write* (subpath {}))", quoted(workspace)?);
-        if let Some(path) = git_metadata {
+        for path in git_metadata {
             allowed.push_str(&format!(
                 "\n(allow file-write* (subpath {}))",
                 quoted(path)?
@@ -177,7 +177,7 @@ impl Profile {
         &mut self,
         workspace: &Path,
         writes: bool,
-        git_metadata: Option<&Path>,
+        git_metadata: &[PathBuf],
         expected_account: &str,
         rules: Option<&str>,
     ) -> Result<super::bridge::Bridge> {
@@ -220,15 +220,7 @@ impl Profile {
             self.root.join("config/hooks.json"),
             serde_json::to_vec(&hooks)?,
         )?;
-        self.sandbox = if writes {
-            format!(
-                "(version 1)(allow default)(deny file-write* (subpath {}) (literal {}))",
-                quoted(&self.root.join("config"))?,
-                quoted(&self.root.join("antigravity-cli/settings.json"))?
-            )
-        } else {
-            native_sandbox(&self.root, &workspace, false, git_metadata)?
-        };
+        self.sandbox = native_sandbox(&self.root, &workspace, writes, git_metadata)?;
         self.sandbox.push_str(&format!(
             "(deny file-write* (literal {}) (literal {}))\n",
             quoted(&socket)?,
