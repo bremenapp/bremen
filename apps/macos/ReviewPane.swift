@@ -58,18 +58,18 @@ struct PaneDoor: View {
 
 struct TaskPane: View {
   static let tabFlight = "pane-tab"
-  @ObservedObject var model: AppModel
+  let model: AppModel
   @Binding var layout: PaneLayout
   // The size each tile had when last drawn, so a menu split knows its room.
   @Binding var tileSizes: [Int: CGSize]
-  @Binding var width: Double
+  @AppStorage("paneWidth") private var width = Double(ReviewPane.defaultWidth)
   // Whether an open file may widen the panel, and how wide it may grow; the window decides.
   let reading: Bool
   let room: CGFloat
   // Expanded, the panel takes the conversation's place too.
   @Binding var expanded: Bool
   let close: () -> Void
-  @State private var dragStart: Double?
+  @State private var drag = PaneWidthDrag()
   // The other tabs follow the selected one in, a beat apart.
   @State private var settled = false
   @State private var forward = true
@@ -152,7 +152,7 @@ struct TaskPane: View {
     }
   }
 
-  private var shownWidth: CGFloat { ReviewPane.shown(width, reading: reading, room: room) }
+  private var shownWidth: CGFloat { ReviewPane.shown(drag.width ?? width, reading: reading, room: room) }
 
   private var grow: some View {
     Button {
@@ -252,11 +252,9 @@ struct TaskPane: View {
       .gesture(
         DragGesture(minimumDistance: 1, coordinateSpace: .global)
           .onChanged { value in
-            let start = dragStart ?? width
-            dragStart = start
-            width = Double(ReviewPane.clamp(start - value.translation.width, room: room))
+            drag.update(saved: width, translation: value.translation.width, room: room)
           }
-          .onEnded { _ in dragStart = nil }
+          .onEnded { _ in drag.finish { width = $0 } }
       )
       .offset(x: -4)
       .accessibilityHidden(true)
@@ -503,5 +501,20 @@ struct DiffView: View {
         line.kind == .added ? Palette.added.opacity(0.12)
           : line.kind == .removed ? Palette.red.opacity(0.10) : Color.clear)
     }
+  }
+}
+
+// Transient drag state never writes preferences; one completed gesture commits once.
+struct PaneWidthDrag {
+  private var start: Double?
+  private(set) var width: Double?
+  mutating func update(saved: Double, translation: CGFloat, room: CGFloat) {
+    if start == nil { start = saved }
+    width = Double(ReviewPane.clamp(start! - translation, room: room))
+  }
+  mutating func finish(save: (Double) -> Void) {
+    if let width { save(width) }
+    start = nil
+    width = nil
   }
 }

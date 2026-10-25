@@ -1,5 +1,8 @@
 import Darwin
 import Foundation
+import Observation
+import SwiftUI
+import AppKit
 
 @testable import NativeFixtures
 @testable import Sitta
@@ -121,6 +124,8 @@ final class FakeNative: NativeCalling {
     precondition(AppModel.relative("/wx/a.ts", in: "/w") == nil)
   }
   @MainActor static func main() async throws {
+    checkObservationAndRowState()
+    checkPaneDragStorage()
     let nestedSandbox = CLICompatibility(
       status: .testedVersion, tested_versions: ["2.1.305"],
       unverified: ["Claude Code sandbox enabled"])
@@ -246,12 +251,10 @@ private func checkNotificationNavigation() async throws {
   precondition(native.request("open_task")["task_id"].int == 100)
   native.reply("open_task", view("hundred"))
   // Same-task clicks still emit selection so another screen can close.
-  var selections = 0
-  let observation = model.$selected.sink { if $0 == 100 { selections += 1 } }
+  let revision = model.selectionRevision
   model.openNotificationTask(100)
-  precondition(selections == 2)
+  precondition(model.selectionRevision == revision + 1)
   native.reply("open_task", view("hundred-again"))
-  withExtendedLifetime(observation) {}
   // A click must wait for chained writes, such as adding a new role to a team.
   let teamJSON = fixtureJSON(#"""
     {"reference":{"id":1,"revision":1},"config":{"name":"T","instructions":"",
@@ -889,14 +892,14 @@ private func checkInvalidReplyPreservesState() {
   good = .object(fields)
   native.reply("open_task", good)
   let control = model.control
-  let events = model.events
+  let events = model.timeline.rows
   model.draft = "keep my input"
   model.poll()
   fields["control"] = fixtureControl("must-not-apply")
   fields["timeline"] = .object(["entries": .array([])])
   native.reply("poll", .object(fields))
   precondition(!model.connected && !model.canAct && model.error != nil)
-  precondition(model.control == control && model.events == events && model.lastSequence == 1)
+  precondition(model.control == control && model.timeline.rows == events && model.lastSequence == 1)
   precondition(model.draft == "keep my input")
   model.action(.run)
   model.sendMessage()
@@ -1071,7 +1074,7 @@ private func checkRefreshRecovery() async throws {
   precondition(native.request("open_task")["task_id"] == .integer(1))
   native.reply("open_task", view("renewed"))
   precondition(model.connected && model.control?.session == "renewed")
-  precondition(model.lastSequence == 1 && model.events.first?.text == "Saved progress")
+  precondition(model.lastSequence == 1 && model.timeline.rows.first?.text == "Saved progress")
   precondition(model.draft == "Preserve this message")
   precondition(native.sentCount("action") == 1 && native.sentCount("prepare_task") == 0)
   try await waitForRequest(native, "poll")
@@ -1151,7 +1154,7 @@ private func checkAuxiliaryReadRecovery() async throws {
   native.reply("diff", diff)
   precondition(model.taskCrew?.name == "Recovered crew" && model.roleLabel("writing").name == "Writing")
   precondition(model.changes?.files.first?.display_path == "a")
-  precondition(model.lastSequence == 1 && model.events.first?.text == "Preserved progress")
+  precondition(model.lastSequence == 1 && model.timeline.rows.first?.text == "Preserved progress")
   precondition(native.sentCount("action") == 0 && native.sentCount("open_task") == 1)
   try await Task.sleep(for: .milliseconds(200))
   precondition(native.count("task_execution") == 0 && native.count("diff") == 0)
@@ -1340,15 +1343,15 @@ private func checkHistoryBoundary() {
   let entries = (501...600).map { fixtureEntry($0) }
   model.history(before: 601)
   native.reply("history", fixturePage(entries, seq: 600, hasMore: true))
-  precondition(model.events.count == 100 && model.historyHasPrevious && model.firstSequence == 501)
+  precondition(model.timeline.rows.count == 100 && model.historyHasPrevious && model.firstSequence == 501)
   model.history(before: 501)
   native.reply("history", fixturePage((401...500).map { fixtureEntry($0) }, seq: 500, hasMore: true))
-  precondition(model.events.count == 200 && model.firstSequence == 401)
-  precondition(model.events.first?.lastSequence == 401 && model.events.last?.lastSequence == 600)
+  precondition(model.timeline.rows.count == 200 && model.firstSequence == 401)
+  precondition(model.timeline.rows.first?.lastSequence == 401 && model.timeline.rows.last?.lastSequence == 600)
   // The start of the history ends the scroll.
   model.history(before: 401)
   native.reply("history", fixturePage(seq: 400, omitted: 400))
-  precondition(model.events.count == 200 && !model.historyHasPrevious)
+  precondition(model.timeline.rows.count == 200 && !model.historyHasPrevious)
   model.detached()
   native.reply("detach", .object(["detached": .bool(true)]))
 }
@@ -1784,4 +1787,97 @@ private func checkProviderMetadata() {
   precondition(Palette.providerColors("claude").count == 1)
   precondition(Palette.providerColors("codex").count == 1)
   precondition(Palette.providerColors("antigravity").count == 4)
+}
+
+private final class Invalidations: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value = 0
+  var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+  func increment() { lock.lock(); defer { lock.unlock() }; value += 1 }
+}
+
+private struct BodyProbe: View {
+  let count: Invalidations
+  let render: @MainActor () -> AnyView
+  var body: some View { count.increment(); return render() }
+}
+
+@MainActor private func checkObservationAndRowState() {
+  let windowModel = AppModel(native: FakeNative())
+  windowModel.selected = 1
+  let window = Invalidations()
+  withObservationTracking {
+    _ = WorkspaceView(model: windowModel, modal: ModalCenter()).body
+  } onChange: { window.increment() }
+  windowModel.draft = "Typing"
+  windowModel.home = fixtureDecode(HomeReply.self, fixtureHome())
+  precondition(window.count == 0, "Typing and home refreshes must not invalidate the window body")
+
+  let model = AppModel(native: FakeNative())
+  let thread = Invalidations()
+  withObservationTracking { _ = TaskThread(model: model).body } onChange: { thread.increment() }
+  model.draft = "Typing"
+  model.draft += " another character"
+  precondition(thread.count == 0, "Draft must not invalidate the actual thread body")
+  model.firstSequence = 2
+  precondition(thread.count == 1, "The thread still observes its own history boundary")
+
+  let state = model.trunkState.row("branch-1")
+  state.expanded = true
+  state.opened.insert("work-1")
+  state.instructionOpen = true
+  state.arrivalConsumed = true
+  let first = TrunkEntry(value: .notice(id: "branch-1", text: "Before"), revision: 1,
+    firstRevision: 0, markdown: [:], summary: nil, summaryText: nil)
+  let next = TrunkEntry(value: .notice(id: "branch-1", text: "After"), revision: 2,
+    firstRevision: 0, markdown: [:], summary: nil, summaryText: nil)
+  func row(_ entry: TrunkEntry) -> TrunkRow {
+    TrunkRow(entry: entry, state: model.trunkState.row(entry.id), inspect: { _ in },
+      account: nil, effort: nil, lastUser: false, from: nil, decision: nil)
+  }
+  let before = row(first)
+  let after = row(next)
+  precondition(before != after && after == row(next))
+  precondition(before.state === after.state && after.state.expanded == true)
+  precondition(after.state.opened == ["work-1"] && after.state.instructionOpen && after.state.arrivalConsumed)
+  let renderedRow = Invalidations()
+  withObservationTracking { _ = after.body } onChange: { renderedRow.increment() }
+  model.draft += "."
+  precondition(renderedRow.count == 0, "Typing must not invalidate a thread row")
+  // Exercise SwiftUI's actual dependency registration as well as its read set.
+  _ = NSApplication.shared
+  let threadBodies = Invalidations(), rowBodies = Invalidations()
+  let host = NSHostingView(rootView: VStack {
+    BodyProbe(count: threadBodies) { AnyView(TaskThread(model: model).body) }
+    BodyProbe(count: rowBodies) { AnyView(after.body) }
+  })
+  host.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+  host.layoutSubtreeIfNeeded()
+  RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+  host.layoutSubtreeIfNeeded()
+  let threads = threadBodies.count, rows = rowBodies.count
+  precondition(threads > 0 && rows > 0)
+  model.draft += " More typing"
+  RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+  host.layoutSubtreeIfNeeded()
+  precondition(threadBodies.count == threads && rowBodies.count == rows,
+    "SwiftUI must not re-evaluate thread or row bodies for draft edits")
+  withExtendedLifetime(host) {}
+
+}
+
+@MainActor private func checkPaneDragStorage() {
+  let name = "sitta-pane-drag-\(UUID())"
+  let defaults = UserDefaults(suiteName: name)!
+  defer { defaults.removePersistentDomain(forName: name) }
+  let stored = AppStorage(wrappedValue: 320.0, "paneWidth", store: defaults)
+  var drag = PaneWidthDrag()
+  var writes = 0
+  for pixel in 1...40 { drag.update(saved: stored.wrappedValue, translation: CGFloat(-pixel), room: 600) }
+  precondition(stored.wrappedValue == 320 && defaults.object(forKey: "paneWidth") == nil)
+  precondition(drag.width == 360)
+  drag.finish { writes += 1; stored.wrappedValue = $0 }
+  precondition(stored.wrappedValue == 360 && writes == 1 && drag.width == nil)
+  drag.finish { writes += 1; stored.wrappedValue = $0 }
+  precondition(writes == 1)
 }

@@ -6,8 +6,8 @@ import SwiftUI
 // MARK: Sidebar
 
 struct Sidebar: View {
-  @ObservedObject var model: AppModel
-  @EnvironmentObject private var modal: ModalCenter
+  let model: AppModel
+  @Environment(ModalCenter.self) private var modal
   var settingsOpen = false
   var settingsPage: SettingsPage = .providers
   // Set by ⌘K, which lives on the window so it works while the sidebar is hidden.
@@ -335,7 +335,7 @@ struct Sidebar: View {
   // The open task's running role and what it is doing, from its trunk.
   private var running: (symbol: RoleSymbol, text: String)? {
     for item in model.trunk.reversed() {
-      if case .branch(let branch) = item, branch.state == .now, let label = branch.liveLabel {
+      if case .branch(let branch) = item.value, branch.state == .now, let label = branch.liveLabel {
         return (branch.symbol, label)
       }
     }
@@ -843,7 +843,7 @@ extension AppModel {
 // Each provider's shared windows as strands of one gauge, 5h over 7d, and a
 // model's own window, such as Fable's weekly allowance, on a line below.
 private struct UsageMeters: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   var body: some View {
     VStack(alignment: .leading, spacing: 9) {
       Text("Usage").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog)
@@ -962,7 +962,7 @@ enum Countdown {
 
 // Every observed window per provider, with the saved ceiling and time to reset.
 private struct UsagePopover: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let openLimits: () -> Void
   var body: some View {
     TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -1115,7 +1115,7 @@ struct SidebarToggle: View {
 }
 
 struct TaskHeader: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   @Binding var paneOpen: Bool
   let title: String
   let project: String
@@ -1158,7 +1158,7 @@ struct TaskHeader: View {
 
 // Only the message: who works on the task and where lives in the task pane.
 struct Composer: View {
-  @ObservedObject var model: AppModel
+  @Bindable var model: AppModel
   @FocusState private var focused: Bool
   var body: some View {
     let question = model.control?.question?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1260,7 +1260,7 @@ struct Composer: View {
 // Follow-ups waiting for the running turn. Until the core delivers one, it can
 // be edited in place or dropped; the core decides when that stops being possible.
 private struct QueueTray: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   @State private var hovered: Int64?
   @State private var editing: Int64?
   @State private var text = ""
@@ -1357,7 +1357,7 @@ private struct QueueTray: View {
 // A request that needs the user's answer before work continues: a stop
 // confirmation the host could not verify, or a historical approval.
 struct ResponseCard: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   // True once this task's first snapshot has been drawn; a card that is already
   // there when a task opens appears without motion.
   @State private var settled = false

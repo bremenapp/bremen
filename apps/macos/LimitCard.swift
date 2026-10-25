@@ -6,7 +6,7 @@ import SwiftUI
 // continue once usage is back, switch account or model, or continue to 100% at
 // a Sitta cap. The composer's stop button stops the task.
 struct LimitCard: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let question: LimitQuestion
 
   private enum Pick: Equatable {

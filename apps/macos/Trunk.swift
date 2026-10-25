@@ -261,6 +261,68 @@ enum TrunkBuilder {
     return items
   }
 
+  // A chapter owns all its runs, even when another role's rows interleave.
+  // Lead runs remain separate slots in journal order; branches merge at their first slot.
+  enum Unit: Hashable {
+    case gap, row(Int), chapter(Int64), question
+  }
+  struct Plan {
+    var slots: [(Unit, Int)] = []
+    var runs: [Int64: [[Int]]] = [:]
+    var lastLead: Int64?
+  }
+  static func plan(_ input: TrunkInput) -> Plan {
+    var plan = Plan()
+    plan.lastLead = input.chapters.values.filter { isLead($0, input) }.map(\.attempt_id).max()
+    if input.historyGap { plan.slots.append((.gap, 0)) }
+    var previous: Int64?
+    for (i, row) in input.rows.enumerated() {
+      guard let id = row.attemptID, let chapter = input.chapters[id] else {
+        plan.slots.append((.row(i), 0)); previous = nil; continue
+      }
+      if previous == id {
+        let last = plan.runs[id]!.count - 1
+        plan.runs[id]![last].append(i)
+      } else {
+        let offset = plan.runs[id, default: []].count
+        plan.runs[id, default: []].append([i])
+        if offset == 0 || isLead(chapter, input) { plan.slots.append((.chapter(id), offset)) }
+      }
+      previous = id
+    }
+    for chapter in input.chapters.values.sorted(by: { $0.started_ms < $1.started_ms })
+    where plan.runs[chapter.attempt_id] == nil && chapter.ended_ms == nil {
+      plan.runs[chapter.attempt_id] = [[]]
+      plan.slots.append((.chapter(chapter.attempt_id), 0))
+    }
+    // Keep a slot even while there is no question, so it can change independently.
+    plan.slots.append((.question, 0))
+    return plan
+  }
+  static func items(_ unit: Unit, plan: Plan, input: TrunkInput) -> [TrunkItem] {
+    switch unit {
+    case .gap: return [.gap(id: "gap", text: "Some earlier history isn't shown")]
+    case .row(let index): return trunkLevel(input.rows[index], input).map { [$0] } ?? []
+    case .question:
+      guard let question = input.question, !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+      let asked = input.rows.last { $0.kind == "waiting" && $0.text == question && $0.attemptID != nil }
+      return [.question(id: "question", text: question, author: hasConversation(input) ? asked.flatMap(author) : nil)]
+    case .chapter(let id):
+      guard let chapter = input.chapters[id], let runs = plan.runs[id] else { return [] }
+      var out: [TrunkItem] = []
+      for (index, run) in runs.enumerated() {
+        let rows = run.map { input.rows[$0] }
+        if index > 0 && !isLead(chapter, input) {
+          merge(rows, into: &out, attempt: id, input: input)
+        } else {
+          out.append(section(chapter, rows: rows, input: input, lastLead: plan.lastLead,
+            firstSegment: index == 0, finalSegment: index == runs.count - 1))
+        }
+      }
+      return out
+    }
+  }
+
   static func isLead(_ chapter: AttemptChapter, _ input: TrunkInput) -> Bool {
     guard let lead = input.leadRole else { return false }
     return chapter.source.role == lead && chapter.parent_attempt == nil

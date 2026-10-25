@@ -23,8 +23,8 @@ enum SettingsPage: String, CaseIterable {
 // Settings are one page: Providers, Roles & crews, Notifications, Trash. Each
 // heading stays at the top while its section scrolls; the bar jumps to one.
 struct SettingsScreen: View {
-  @ObservedObject var model: AppModel
-  @EnvironmentObject private var modal: ModalCenter
+  let model: AppModel
+  @Environment(ModalCenter.self) private var modal
   // The section a link asked for; the page scrolls there.
   var page: SettingsPage = .providers
   @State private var target: SettingsPage?
@@ -134,7 +134,7 @@ extension SectionHeading where Trailing == EmptyView {
 // Each provider's CLI, found on this Mac and signed in with the user's own
 // login. Additional accounts use separate profiles when the host supports them.
 struct ProvidersList: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       ForEach(model.home?.connections ?? []) { connection in ProviderCard(model: model, connection: connection) }
@@ -146,7 +146,7 @@ struct ProvidersList: View {
 }
 
 private struct ProviderCard: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let connection: ProviderConnectionInfo
   private var provider: String { connection.provider }
   @State private var adding = false
@@ -277,11 +277,11 @@ private extension ClientConfiguration {
 
 // One account: its name, plan and CLI, then its caps or its sign-in progress.
 struct AccountRow: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let client: ClientConfiguration
   let progress: CLIConnectionProgress?
   let busyElsewhere: Bool
-  @EnvironmentObject private var modal: ModalCenter
+  @Environment(ModalCenter.self) private var modal
   @State private var details = false
   @State private var renaming = false
   @State private var draft = ""
@@ -531,7 +531,7 @@ struct AccountRow: View {
 // model's own window such as Fable 7d shows here too. A window with a saved cap
 // gets the cap slider; one without, its usage alone.
 private struct AccountCaps: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let provider: String
   let account: String
 
@@ -554,7 +554,7 @@ private struct AccountCaps: View {
 }
 
 private struct CapRow: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let provider: String
   let account: String
   let entry: AccountWindow
@@ -618,7 +618,7 @@ struct PlanBadge: View {
 
 // Which CLI settings run as the user set them and which Sitta keeps apart, with the reason.
 private struct InheritanceList: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let provider: String
   var body: some View {
     let items = model.home?.connections?.first { $0.provider == provider }?.inheritance ?? []
@@ -721,7 +721,7 @@ private enum InheritanceName {
 // Off by default for each account. On, that account's CLI may use credits
 // outside the subscription; API keys stay blocked and limits still apply.
 private struct CreditsSwitch: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let provider: String
   let account: String
   let label: String
@@ -749,7 +749,7 @@ private struct CreditsSwitch: View {
 // How each kind of task change reaches the user. The tasks on screen in an
 // active window never notify; macOS can still turn all of them off.
 private struct NotificationSettings: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let preferences: NotificationPreferences
   @State private var blocked = false
   private typealias Delivery = NotificationPreferences.Delivery

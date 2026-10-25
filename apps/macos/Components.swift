@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 
 // Modal cards and segmented choices drawn in the canvas style instead of the
@@ -8,8 +9,9 @@ import SwiftUI
 // Any screen presents through the environment, so a card is never clipped to
 // the panel that asked for it.
 @MainActor
-final class ModalCenter: ObservableObject {
-  @Published fileprivate var card: AnyView?
+@Observable
+final class ModalCenter {
+  fileprivate var card: AnyView?
   private var onDismiss: (() -> Void)?
 
   func present<Card: View>(onDismiss: (() -> Void)? = nil, @ViewBuilder _ card: () -> Card) {
@@ -59,12 +61,12 @@ extension View {
   // Hosts the window's modal card over a dimmed backdrop. Clicking the
   // backdrop or pressing Escape dismisses it.
   func modalHost(_ center: ModalCenter) -> some View {
-    modifier(ModalHost(center: center)).environmentObject(center)
+    modifier(ModalHost(center: center)).environment(center)
   }
 }
 
 private struct ModalHost: ViewModifier {
-  @ObservedObject var center: ModalCenter
+  var center: ModalCenter
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func body(content: Content) -> some View {
@@ -902,7 +904,7 @@ struct ProviderMark: View {
 // Reads the shown accounts' usage again now. While any of them is being read
 // it turns into the progress arc.
 struct UsageRefreshButton: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let usages: [ProviderUsage]
   private var reading: Bool {
     usages.contains { model.refreshingUsage.contains(UsageAccount(provider: $0.provider, account: $0.account)) }
@@ -927,17 +929,16 @@ struct UsageRefreshButton: View {
 
 // Headings, lists, quotes, code fences and paragraphs with inline styling.
 // Model replies keep their line breaks; documents join wrapped lines.
-struct MarkdownText: View {
-  let text: String
-  var size: CGFloat = 13
-  var lineSpacing: CGFloat = 3
-  var keepLines = false
-
-  private enum Block: Hashable {
+struct ParsedMarkdown: Equatable {
+  enum Block: Hashable {
     case heading(Int, String), item(String, String), quote(String), code(String), paragraph(String)
   }
-
-  private var blocks: [Block] {
+  let blocks: [Block]
+  let inline: [String: AttributedString]
+  static func inline(_ text: String) -> AttributedString {
+    (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+  }
+  init(_ text: String, keepLines: Bool = false) {
     var out: [Block] = []
     var paragraph: [String] = []
     var code: [String]?
@@ -981,24 +982,37 @@ struct MarkdownText: View {
     }
     if let lines = code { out.append(.code(lines.joined(separator: "\n"))) }
     endParagraph()
-    return out
+    blocks = out
+    var parsed: [String: AttributedString] = [:]
+    for block in out {
+      switch block {
+      case .heading(_, let text), .item(_, let text), .quote(let text), .paragraph(let text):
+        if parsed[text] == nil { parsed[text] = Self.inline(text) }
+      case .code: break
+      }
+    }
+    inline = parsed
   }
 
+}
+
+struct MarkdownText: View {
+  let text: String
+  var size: CGFloat = 13
+  var lineSpacing: CGFloat = 3
+  var keepLines = false
+  var parsed: ParsedMarkdown? = nil
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in view(block) }
+      let document = parsed ?? ParsedMarkdown(text, keepLines: keepLines)
+      ForEach(Array(document.blocks.enumerated()), id: \.offset) { _, block in view(block, document: document) }
     }
     .lineSpacing(lineSpacing)
     .frame(maxWidth: .infinity, alignment: .leading)
   }
 
-  private func inline(_ text: String) -> Text {
-    let styled = try? AttributedString(
-      markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-    return Text(styled ?? AttributedString(text))
-  }
-
-  @ViewBuilder private func view(_ block: Block) -> some View {
+  @ViewBuilder private func view(_ block: ParsedMarkdown.Block, document: ParsedMarkdown) -> some View {
+    let inline: (String) -> Text = { Text(document.inline[$0] ?? AttributedString($0)) }
     switch block {
     case .heading(let level, let text):
       inline(text).font(Typeface.text(size + (level == 1 ? 5 : level == 2 ? 2 : 0.5), .semibold))

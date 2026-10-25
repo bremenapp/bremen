@@ -99,6 +99,7 @@ private func checkToolPhrases() {
 
 @main struct TrunkTests {
   static func main() {
+    checkIncrementalProjection()
     checkRetainedWindowFacts()
     checkToolPhrases()
     checkLongQuestionIsShownOnce()
@@ -280,4 +281,96 @@ private func checkRetainedWindowFacts() {
   history.apply(page([row(1, attempt: 1, role: "worker", kind: "answer", text: "saved")],
     seq: 1, chapters: [fixtureJSON(String(data: try! JSONEncoder().encode(allChapters[1]!), encoding: .utf8)!) ]))
   precondition(history.chapters[1]?.instructions == "worker scope")
+}
+
+private func projectionInput(_ timeline: inout TimelineModel, lead: String = "lead", running: Bool = true,
+  question: String? = nil) -> TrunkInput {
+  TrunkInput(task: timeline.task, rows: timeline.rows, chapters: timeline.chapters, checks: timeline.checks,
+    messages: timeline.messages, chapterIndex: timeline.chapterIndex(), leadRole: lead,
+    historyGap: timeline.historyGap, running: running, question: question)
+}
+
+private func checkIncrementalProjection() {
+  var timeline = TimelineModel()
+  var projection = TrunkProjection()
+  func compare(lead: String = "lead", running: Bool = true, question: String? = nil, history: Bool = false) {
+    let input = projectionInput(&timeline, lead: lead, running: running, question: question)
+    let changes = timeline.takeChanges()
+    _ = projection.update(input, changes: changes, history: history)
+    precondition(projection.entries.map(\.value) == TrunkBuilder.items(input), "Incremental order/content diverged")
+  }
+  timeline.apply(page([
+    row(1, attempt: nil, kind: "task", detail: "Request", payload: #"{"kind":"task_requested"}"#),
+    row(2, attempt: 1, role: "lead", kind: "answer", text: "Plan"),
+    row(3, attempt: 2, kind: "answer", text: "**Report**"),
+    row(4, attempt: 1, role: "lead", kind: "answer", text: "Done"),
+  ], seq: 4, chapters: [
+    chapter(1, role: "lead", name: "Lead", symbol: "compass", started: 1),
+    chapter(2, role: "implementation", name: "Implementation", symbol: "code", started: 2),
+  ]))
+  compare()
+  let initial = projection.entries
+  precondition(initial.allSatisfy { $0.firstRevision == 0 })
+  timeline.apply(page([row(5, attempt: 2, kind: "thinking", text: "More work")], seq: 5))
+  compare()
+  let unchanged = projection.entries.filter { $0.id != "branch-2" }
+  precondition(unchanged == initial.filter { $0.id != "branch-2" }, "Unchanged chapters keep revisions")
+  precondition(projection.entries.first { $0.id == "branch-2" }!.revision > initial.first { $0.id == "branch-2" }!.revision)
+  precondition(projection.entries.first { $0.id == "branch-2" }!.summary == ParsedMarkdown.inline("**Report**"))
+  let stable = projection.entries
+  compare()
+  precondition(projection.entries == stable)
+  compare(running: false, question: "Done")
+  compare(running: true)
+  timeline.apply(page([row(6, attempt: 3, kind: "answer", text: "New role")], seq: 6,
+    chapters: [chapter(3, role: "implementation", name: "Implementation", symbol: "code", started: 3)]))
+  compare()
+  precondition(projection.entries.first { $0.id == "branch-3" }!.firstRevision > 0)
+
+  // Replay the recorded journal in small pages, including replacement/appending
+  // streams, repeated tool identities, interleaved roles and eviction at 200 rows.
+  let recording = recordedTask4()
+  precondition(recording.entries.count == 586 && recording.chapters.count == 8)
+  timeline = TimelineModel(); projection = TrunkProjection()
+  for entry in recording.entries {
+    let chapters = recording.chapters.filter { $0.started_ms <= entry.at_ms }.map { chapter in
+      let ended = chapter.ended_ms.flatMap { $0 <= entry.at_ms ? $0 : nil }
+      return AttemptChapter(attempt_id: chapter.attempt_id, source: chapter.source,
+        role_name: chapter.role_name, role_symbol: chapter.role_symbol, instructions: chapter.instructions,
+        parent_attempt: chapter.parent_attempt, started_ms: chapter.started_ms,
+        ended_ms: ended, end_reason: ended == nil ? nil : chapter.end_reason)
+    }
+    let page = TimelinePage(chapters: chapters, checks: recording.checks, messages: recording.messages,
+      cursor: TimelineCursor(journal: recording.cursor.journal, task_id: 4, seq: entry.seq), entries: [entry],
+      has_more: true, omitted_through: nil, prior_history_unavailable: false,
+      capture_unfinished: true, task: recording.task)
+    timeline.apply(page)
+    compare(lead: "role-1")
+  }
+  // Metadata can close a pending, rowless chapter while its running check
+  // still keeps it in Timeline. Its empty section must disappear.
+  timeline = TimelineModel(); projection = TrunkProjection()
+  guard case .object(var runningCheck) = check(1, after: 9, state: "running") else { fatalError() }
+  runningCheck["ended_ms"] = .null
+  timeline.apply(page([], seq: 0, chapters: [chapter(9, role: "implementation", name: "Work", symbol: "code", started: 1)],
+    checks: [.object(runningCheck)]))
+  compare()
+  precondition(projection.entries.count == 1)
+  timeline.apply(page([], seq: 0, chapters: [chapter(9, role: "implementation", name: "Work", symbol: "code", started: 1,
+    ended: 5, reason: "completed")]))
+  compare()
+  precondition(projection.entries.isEmpty)
+  // A full saved history is loaded backwards. Once joined, all 586 entries
+  // participate in the same projection, with stream identities merged at page edges.
+  timeline = TimelineModel(); projection = TrunkProjection()
+  for start in stride(from: 500, through: 0, by: -100) {
+    let entries = Array(recording.entries[start..<min(start + 100, recording.entries.count)])
+    let page = TimelinePage(chapters: recording.chapters, checks: recording.checks, messages: recording.messages,
+      cursor: recording.cursor, entries: entries, has_more: false, omitted_through: nil,
+      prior_history_unavailable: false, capture_unfinished: false, task: recording.task)
+    if start == 500 { timeline.apply(page) } else { timeline.prepend(page) }
+    compare(lead: "role-1", running: false, history: true)
+  }
+  precondition(timeline.rows.count > 200)
+  precondition(projection.entries.allSatisfy { $0.firstRevision == 0 }, "Earlier history is never a live arrival")
 }
