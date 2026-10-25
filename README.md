@@ -11,7 +11,18 @@ Use macOS 14 or later, Swift 6 or later, and the [pinned Rust toolchain](rust-to
 open target/macos/debug/Bremen.app
 ```
 
-Omit `--debug` for a release build at `target/macos/release/Bremen.app`. The script builds the Rust core with `cargo build -p sitta-desktop`, builds the Swift package declared in [Package.swift](Package.swift) with `swift build`, and assembles the bundle with a local ad hoc signature. `swift build` recompiles only the changed Swift files, but it does not notice a rebuilt Rust library, so after a Rust change run the script, which removes executables older than the library to force a relink.
+Omit `--debug` for a release build at `target/macos/release/Bremen.app`. The script builds the Rust core with `cargo build -p sitta-desktop`, builds the Swift package declared in [Package.swift](Package.swift) with `swift build`, and assembles and signs the bundle. `swift build` recompiles only the changed Swift files, but it does not notice a rebuilt Rust library, so after a Rust change run the script, which removes executables older than the library to force a relink.
+
+macOS ties folder access to the app's code signature. The script signs with the `BREMEN_SIGN_IDENTITY` code signing identity (default `Bremen Dev`) when the keychain has it, so access you allow once survives rebuilds; otherwise it signs ad hoc, and macOS asks again after each build. After switching identities, macOS asks once more. To create a local self-signed identity once (keep the key out of the repository):
+
+```sh
+openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 3650 -subj "/CN=Bremen Dev" -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
+openssl pkcs12 -export -legacy -inkey key.pem -in cert.pem -name "Bremen Dev" -passout pass:bremen -out bremen-dev.p12
+security import bremen-dev.p12 -k ~/Library/Keychains/login.keychain-db -P bremen -T /usr/bin/codesign
+security set-key-partition-list -S apple-tool:,apple:,codesign: -s -l "Bremen Dev" ~/Library/Keychains/login.keychain-db
+security add-trusted-cert -r trustRoot -p codeSign -k ~/Library/Keychains/login.keychain-db cert.pem
+rm key.pem bremen-dev.p12
+```
 
 Sitta connects to an existing, signed-in Codex, Claude Code, or Antigravity CLI. It searches PATH and known installation locations or accepts an explicit executable path. Connection checks verify CLI capabilities without model calls: a missing required capability (billing, approval, termination, account, models) refuses the connection, and a missing optional one connects while the settings screen names what was not confirmed.
 
