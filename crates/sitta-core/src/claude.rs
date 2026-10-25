@@ -915,6 +915,7 @@ impl ClaudeAttempt {
         )?);
         native::configure(&mut spec, &addition)?;
         let runtime = if a.writes_workspace {
+            inheritance::writer(&mut spec);
             None
         } else {
             Some(inheritance::read_only(&mut spec)?)
