@@ -305,10 +305,12 @@ struct TimelineModel {
       checks[id] = check
       if let attempt = check.after_attempt_id { pending.attempts.insert(attempt) }
     }
+    var addedMessages: Set<Int64> = []
     for (id, message) in older.messages where messages[id] == nil {
       messages[id] = message
-      pending.opening = true
+      addedMessages.insert(id)
     }
+    changed(rows.filter { $0.reference?.kind == .message && addedMessages.contains($0.reference!.id) })
     cachedChapterIndex = nil
     let shown = Set(rows.map(\.id))
     let added = older.rows.filter { !shown.contains($0.id) }
