@@ -600,6 +600,7 @@ private struct RoleKnot: View {
 // choice comes with a file, the files sit side by side; a click opens one at
 // full size in the panel, and the line under it chooses.
 private struct DecisionView: View {
+  static let headingLength = 120
   let text: String
   let author: ProseAuthor?
   // The role whose report raised the question, when one came right before it.
@@ -627,8 +628,15 @@ private struct DecisionView: View {
   var body: some View {
     TurnCard(mark: "?") {
       VStack(alignment: .leading, spacing: 4) {
-        Text(text).font(Typeface.text(15, .semibold)).foregroundStyle(Palette.black)
-          .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        // A short question is the card's heading; a long one reads as a paragraph, so
+        // ten bold lines do not crowd out the choices.
+        if text.count <= Self.headingLength {
+          Text(text).font(Typeface.text(15, .semibold)).foregroundStyle(Palette.black)
+            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        } else {
+          MarkdownText(text: text, size: 14, lineSpacing: 4).foregroundStyle(Palette.black)
+            .textSelection(.enabled)
+        }
         if let from {
           HStack(spacing: 6) {
             RoleMark(symbol: from.symbol, size: 11, color: Palette.fog)
@@ -1036,8 +1044,9 @@ struct WorkLine: View {
   }
   var body: some View {
     let phrases = Self.tally(steps).phrases
-    HStack(spacing: 8) {
-      Chevron(open: open)
+    // The chevron stays by the first line when the words wrap.
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+      Chevron(open: open).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
       if live {
         // What it does now, lit by the light that marks work under way.
         SweepText(runs: [.init(text: now)], size: 12)
@@ -1062,27 +1071,28 @@ struct WorkLine: View {
 // carries a symbol, the warning, so it is seen before it is read.
 struct PhraseRow: View {
   let phrases: [ToolTally.Phrase]
+  // One run of text, so a narrow column wraps between words instead of cutting each
+  // phrase short; two lines at most.
   var body: some View {
-    HStack(spacing: 4) {
-      ForEach(Array(phrases.enumerated()), id: \.offset) { index, phrase in
-        let tone: Color = switch phrase.tone {
-        case .plain: Palette.fog
-        case .failed: Palette.red
-        case .declined: Palette.faint
-        }
-        // A search after files explored joins them with a comma; other kinds with a dot.
-        if index > 0 { Text(phrase.verb.isEmpty && phrase.tone == .plain ? "," : " ·").foregroundStyle(Palette.faint).padding(.leading, -4) }
-        HStack(spacing: 4) {
-          if phrase.tone == .failed { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9.5)) }
-          (Text(phrase.verb.isEmpty ? "" : phrase.verb + " ") + Text("\(phrase.count)").foregroundColor(phrase.tone == .plain ? Palette.ink : tone)
-            + Text(" " + phrase.noun))
-            .monospacedDigit()
-        }
-        .foregroundStyle(tone)
+    phrases.enumerated().reduce(Text("")) { line, item in
+      let (index, phrase) = item
+      let tone: Color = switch phrase.tone {
+      case .plain: Palette.fog
+      case .failed: Palette.red
+      case .declined: Palette.faint
       }
+      // A search after files explored joins them with a comma; other kinds with a dot.
+      let joint = index == 0 ? Text("") : Text(phrase.verb.isEmpty && phrase.tone == .plain ? ", " : " · ")
+        .foregroundColor(Palette.faint)
+      let warning = phrase.tone == .failed
+        ? Text(Image(systemName: "exclamationmark.triangle.fill")).font(.system(size: 9.5)).foregroundColor(tone) + Text(" ")
+        : Text("")
+      return line + joint + warning
+        + Text(phrase.verb.isEmpty ? "" : phrase.verb + " ").foregroundColor(tone)
+        + Text("\(phrase.count)").foregroundColor(phrase.tone == .plain ? Palette.ink : tone)
+        + Text(" " + phrase.noun).foregroundColor(tone)
     }
-    .lineLimit(1)
-    .accessibilityElement(children: .ignore)
+    .monospacedDigit().lineLimit(2).fixedSize(horizontal: false, vertical: true)
     .accessibilityLabel(phrases.map(\.text).joined(separator: ", "))
   }
 }
