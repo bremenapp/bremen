@@ -30,16 +30,15 @@ struct TrunkView: View {
   @Environment(\.trunkColumn) private var column
   // Loads the page before the first one shown; nil once the start is shown.
   var earlier: (() -> Void)? = nil
-  // The first sequence shown; it moves when an earlier page joins.
-  var earliest: Int64 = 0
+  // Opening pages must finish before user scrolling can request history.
+  var initialLoading = false
+  var historyLoading = false
   var decision: TrunkDecision? = nil
   // Another request for the user (approval, stop check, limit), drawn at the
   // end of the thread in the same card as a question.
   var turn: AnyView? = nil
   nonisolated static func margin(for width: CGFloat) -> CGFloat { min(240, max(28, width * 0.1)) }
   nonisolated static func column(for width: CGFloat) -> CGFloat { min(1100, max(0, width - 2 * margin(for: width))) }
-  // The top of the thread is in or near view, so earlier history should load.
-  @State private var nearTop = false
 
   var body: some View {
     // The trunk starts at the Lead's first node: the request that opens a task
@@ -55,13 +54,8 @@ struct TrunkView: View {
     let rows = LazyVStack(alignment: .leading, spacing: 16) {
       // Long tasks open on their latest page; scrolling near the top loads
       // the page before it, which joins above what is shown.
-      if let earlier {
+      if historyLoading {
         ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 28)
-          .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).maxY > -240 } action: { near in
-            nearTop = near
-            if near { earlier() }
-          }
-          .onDisappear { nearTop = false }
       }
       ForEach(Array(opening)) { item in row(item, lastUser: lastUser) }
       if !rest.isEmpty {
@@ -75,34 +69,37 @@ struct TrunkView: View {
         }
       }
     }
-    ScrollView {
-      Group {
-        if let turn {
-          // Response cards need an eager height to keep the bottom anchor inside
-          // the content. The historical rows retain their lazy layout.
-          VStack(alignment: .leading, spacing: 16) {
-            if !items.isEmpty || earlier != nil { rows }
-            TurnCard(mark: "!") { turn }
-              .fixedSize(horizontal: false, vertical: true)
-              .transition(.opacity.combined(with: .offset(y: 8)))
-              .background(alignment: .topLeading) {
-                Rectangle().fill(Palette.trunk).frame(width: 2)
-                  .padding(.leading, Geometry.trunkX - 1)
-                  .padding(.top, rest.isEmpty ? 0 : -8)
-              }
+    ScrollViewReader { proxy in
+      ScrollView {
+        Group {
+          if let turn {
+            // Response cards need an eager height to keep the bottom anchor inside
+            // the content. The historical rows retain their lazy layout.
+            VStack(alignment: .leading, spacing: 16) {
+              if !items.isEmpty || historyLoading { rows }
+              TurnCard(mark: "!") { turn }
+                .fixedSize(horizontal: false, vertical: true)
+                .transition(.opacity.combined(with: .offset(y: 8)))
+                .background(alignment: .topLeading) {
+                  Rectangle().fill(Palette.trunk).frame(width: 2)
+                    .padding(.leading, Geometry.trunkX - 1)
+                    .padding(.top, rest.isEmpty ? 0 : -8)
+                }
+            }
+          } else {
+            rows
           }
-        } else {
-          rows
         }
+        .frame(maxWidth: column.width, alignment: .leading)
+        .padding(EdgeInsets(top: 16, leading: column.margin, bottom: 16, trailing: column.margin))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(TrunkScrollObserver(initialLoading: initialLoading || items.isEmpty,
+          historyLoading: historyLoading, earlier: earlier,
+          restore: { proxy.scrollTo($0, anchor: .top) }))
       }
-      .frame(maxWidth: column.width, alignment: .leading)
-      .padding(EdgeInsets(top: 16, leading: column.margin, bottom: 16, trailing: column.margin))
-      .frame(maxWidth: .infinity, alignment: .leading)
+      .defaultScrollAnchor(.bottom)
+      .background(Palette.sheet)
     }
-    .defaultScrollAnchor(.bottom)
-    .background(Palette.sheet)
-    // A page that arrives while the top is still in view asks for the next.
-    .onChange(of: earliest) { _, _ in if nearTop { earlier?() } }
   }
 
   private func row(_ entry: TrunkEntry, lastUser: String?) -> some View {
@@ -119,6 +116,8 @@ struct TrunkView: View {
       from: { if case .question = entry.value { return askedAfter(entry.id) }; return nil }(),
       decision: { if case .question = entry.value { return decision }; return nil }())
       .equatable()
+      .background(TrunkRowAnchor(id: entry.id))
+      .id(entry.id)
   }
   private func askedAfter(_ id: String) -> TrunkBranch? {
     var last: TrunkBranch?

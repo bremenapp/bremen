@@ -46,12 +46,33 @@ struct TrunkProjection {
   private var leadRole: String?
   private var running = false
   private var question: String?
+  private var chapterIndex: ChapterIndex?
+  // Keep full construction separate from page insertion. Tests substitute this
+  // pure builder to verify that history never takes the full-construction path.
+  private let buildAll: (TrunkBuilder.Plan, TrunkInput) -> [TrunkBuilder.Unit: [TrunkItem]]
+  init(buildAll: @escaping (TrunkBuilder.Plan, TrunkInput) -> [TrunkBuilder.Unit: [TrunkItem]] = Self.allItems) {
+    self.buildAll = buildAll
+  }
+  static func allItems(_ plan: TrunkBuilder.Plan, _ input: TrunkInput) -> [TrunkBuilder.Unit: [TrunkItem]] {
+    Dictionary(uniqueKeysWithValues: Set(plan.slots.map { $0.0 }).map {
+      ($0, TrunkBuilder.items($0, plan: plan, input: input))
+    })
+  }
+
+  mutating func prepend(_ input: TrunkInput, changes: TimelineModel.Changes) -> [TrunkEntry]? {
+    apply(input, changes: changes, history: true, prepending: true)
+  }
 
   // Returns nil when nothing displayed changed. History belongs to the opening
   // revision even if it arrives after live updates; no wall-clock grace period.
   mutating func update(_ input: TrunkInput, changes: TimelineModel.Changes, history: Bool = false) -> [TrunkEntry]? {
-    let rebuild = plan == nil || changes.structure || leadRole != input.leadRole
-    let replan = rebuild || changes.rowOrder
+    apply(input, changes: changes, history: history, prepending: false)
+  }
+
+  private mutating func apply(_ input: TrunkInput, changes: TimelineModel.Changes, history: Bool,
+    prepending: Bool) -> [TrunkEntry]? {
+    let rebuild = plan == nil || (!prepending && changes.structure) || leadRole != input.leadRole
+    let replan = rebuild || changes.rowOrder || prepending
     let previousLead = plan?.lastLead
     if replan { plan = TrunkBuilder.plan(input) }
     guard let plan else { return nil }
@@ -75,15 +96,34 @@ struct TrunkProjection {
       case .gap: break
       }
     }
+    if prepending, let before = chapterIndex, let after = input.chapterIndex {
+      // Earlier facts can change a later chapter's plan/retry/author label.
+      // Invalidate those dependencies individually, without rebuilding others.
+      for (id, chapter) in input.chapters {
+        if TrunkBuilder.isLead(chapter, input) {
+          let role = chapter.source.role
+          if (before.first[role] == id) != (after.first[role] == id)
+            || before.hasConversation != after.hasConversation { dirty.insert(.chapter(id)) }
+        } else if before.redo[id, default: 0] != after.redo[id, default: 0] {
+          dirty.insert(.chapter(id))
+        }
+      }
+      if before.hasConversation != after.hasConversation { dirty.insert(.question) }
+    }
+    chapterIndex = input.chapterIndex
     leadRole = input.leadRole; running = input.running; question = input.question
     guard !dirty.isEmpty else { return nil }
     if replan { units = units.filter { all.contains($0.key) } }
     dirty.formIntersection(all)
     var sameSlots = !replan
-    for unit in dirty {
-      let next = TrunkBuilder.items(unit, plan: plan, input: input)
-      if next.count != units[unit]?.count { sameSlots = false }
-      units[unit] = next
+    if rebuild {
+      units = buildAll(plan, input)
+    } else {
+      for unit in dirty {
+        let next = TrunkBuilder.items(unit, plan: plan, input: input)
+        if next.count != units[unit]?.count { sameSlots = false }
+        units[unit] = next
+      }
     }
     revision &+= 1
     let opening = entries.isEmpty || history

@@ -7,7 +7,7 @@ import SwiftUI
 final class AppModel {
   var trash: TrashReply?
   var storage: StorageStatus?
-  @ObservationIgnored private var historyLoading = false
+  private(set) var historyLoading = false
   var historyHasPrevious = true
   var firstSequence: Int64 = 0
   var lastSequence: Int64 = 0
@@ -59,7 +59,7 @@ final class AppModel {
   private(set) var trunk: [TrunkEntry] = []
   var trunkState = TrunkState()
   @ObservationIgnored private var projection = TrunkProjection()
-  @ObservationIgnored private var initialTrunkPages = true
+  private(set) var initialTrunkPages = true
   // Right pane: where the task works and what it changed. Changes reload only
   // when a chapter ends or the task opens, not on every poll.
   private(set) var workspace: WorkspaceLocation?
@@ -491,6 +491,7 @@ final class AppModel {
     guard !busy && !closing else { return }
     if let selected { drafts[selected] = draft }
     historyHasPrevious = true
+    historyLoading = false
     firstSequence = 0
     lastSequence = 0
     selected = id
@@ -555,7 +556,7 @@ final class AppModel {
     if let value, report != value { report = value }
     reportRevision = revision
   }
-  private func rebuildTrunk(history: Bool = false) {
+  private func updateTrunk(addingHistory: Bool = false) {
     guard executionKnown == selected else {
       if !trunk.isEmpty { trunk = [] }
       if !queued.isEmpty { queued = [] }
@@ -576,7 +577,10 @@ final class AppModel {
     input.historyGap = timeline.historyGap
     input.running = control?.running ?? false
     input.question = control?.question
-    let items = projection.update(input, changes: timeline.takeChanges(), history: history || initialTrunkPages)
+    let changes = timeline.takeChanges()
+    let items = addingHistory
+      ? projection.prepend(input, changes: changes)
+      : projection.update(input, changes: changes, history: initialTrunkPages)
     // In an open thread, a message the Lead just received moves from the tray
     // into the thread and a newly queued one rises into the tray. Other
     // refreshes, including opening a task, do not animate.
@@ -720,7 +724,7 @@ final class AppModel {
       self.executionRefresh.finish(success: result.isSuccess)
       self.executionKnown = id
       guard case .success(let snapshot) = result else {
-        self.rebuildTrunk()
+        self.updateTrunk()
         return
       }
       self.executionLoaded = id
@@ -737,7 +741,7 @@ final class AppModel {
       self.executionMembers = Dictionary(
         snapshot.config.roles.map { ($0.id, (name: $0.name, symbol: $0.symbol)) },
         uniquingKeysWith: { first, _ in first })
-      self.rebuildTrunk()
+      self.updateTrunk()
     }
   }
   // An answer that clears the question flies from its option into the thread.
@@ -758,7 +762,7 @@ final class AppModel {
     if firstSequence == 0 { firstSequence = page.entries.first?.seq ?? 0 }
     lastSequence = page.entries.last?.seq ?? lastSequence
     timeline.apply(page)
-    rebuildTrunk()
+    updateTrunk()
     if !page.has_more { initialTrunkPages = false }
     if let selected { loadExecution(selected, session: value.control.session) }
     if workspace != value.workspace { workspace = value.workspace }
@@ -1200,6 +1204,7 @@ final class AppModel {
     if let selected { drafts[selected] = draft }
     generation += 1
     historyHasPrevious = true
+    historyLoading = false
     firstSequence = 0
     lastSequence = 0
     selected = value.task_id
@@ -1505,14 +1510,15 @@ final class AppModel {
   // Earlier history joins the top of the thread as the user scrolls up to it.
   // A read, so it runs beside other requests instead of waiting for them.
   func history(before: Int64) {
-    guard opened && !closing && !historyLoading, let selected, let control else { return }
+    guard opened && !closing && !initialTrunkPages && !historyLoading, let selected, let control else { return }
     historyLoading = true
     let epoch = generation
     native.call(NativeRequests.History(task_id: selected, session: control.session, before: before)) {
       [weak self] result in
       guard let self else { return }
+      guard self.generation == epoch else { return }
       self.historyLoading = false
-      guard self.generation == epoch && !self.closing else { return }
+      guard !self.closing else { return }
       switch result {
       case .success(let page):
         guard !page.entries.isEmpty else {
@@ -1520,7 +1526,7 @@ final class AppModel {
           return
         }
         self.timeline.prepend(page)
-        self.rebuildTrunk(history: true)
+        self.updateTrunk(addingHistory: true)
         self.firstSequence = page.entries.first?.seq ?? self.firstSequence
         self.historyHasPrevious = self.firstSequence > max(1, (page.omitted_through ?? 0) + 1)
       case .failure(let failure): self.failed(failure)

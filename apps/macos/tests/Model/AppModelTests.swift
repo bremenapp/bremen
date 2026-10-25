@@ -124,6 +124,8 @@ final class FakeNative: NativeCalling {
     precondition(AppModel.relative("/wx/a.ts", in: "/w") == nil)
   }
   @MainActor static func main() async throws {
+    checkTrunkScrolling()
+    if CommandLine.arguments.contains("--scroll") { return }
     checkObservationAndRowState()
     checkPaneDragStorage()
     let nestedSandbox = CLICompatibility(

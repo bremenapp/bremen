@@ -403,7 +403,7 @@ private struct TaskConversation: View {
     GeometryReader { proxy in
       VStack(spacing: 0) {
         TaskHeading(model: model, id: id, paneOpen: $paneOpen, trash: trash)
-        TaskThread(model: model).id(id)
+        TaskThread(model: model)
         TaskComposer(model: model, id: id)
       }
       .environment(\.trunkColumn, TrunkColumn(proxy.size.width))
@@ -432,11 +432,13 @@ struct TaskThread: View {
       effort: { model.taskEffort(role: $0, model: $1) },
       earlier: model.historyHasPrevious && model.firstSequence > 1
         ? { model.history(before: model.firstSequence) } : nil,
-      earliest: model.firstSequence,
+      initialLoading: model.initialTrunkPages,
+      historyLoading: model.historyLoading,
       decision: model.control?.question_options.isEmpty == false
         ? TrunkDecision(options: model.control?.question_options ?? [], root: model.workspace?.path,
           enabled: model.canAct, choose: model.answer) : nil,
       turn: ResponseCard.shows(model) ? AnyView(ResponseCard(model: model)) : nil)
+      .id(model.selected)
   }
 }
 

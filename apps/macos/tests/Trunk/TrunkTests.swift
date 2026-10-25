@@ -298,7 +298,8 @@ private func checkIncrementalProjection() {
   func compare(lead: String = "lead", running: Bool = true, question: String? = nil, history: Bool = false) {
     let input = projectionInput(&timeline, lead: lead, running: running, question: question)
     let changes = timeline.takeChanges()
-    _ = projection.update(input, changes: changes, history: history)
+    if history { _ = projection.prepend(input, changes: changes) }
+    else { _ = projection.update(input, changes: changes) }
     precondition(projection.entries.map(\.value) == TrunkBuilder.items(input), "Incremental order/content diverged")
   }
   timeline.apply(page([
@@ -362,6 +363,37 @@ private func checkIncrementalProjection() {
     ended: 5, reason: "completed")]))
   compare()
   precondition(projection.entries.isEmpty)
+  // The host returns chapter facts for the requested page. In the recording,
+  // the third older page introduces chapter 7, which used to invalidate all
+  // cached chapters. Count calls to the full builder, not just changed values.
+  var fullRebuilds = 0
+  timeline = TimelineModel()
+  projection = TrunkProjection(buildAll: { plan, input in
+    fullRebuilds += 1
+    return TrunkProjection.allItems(plan, input)
+  })
+  var insertedPages = 0
+  for start in [500, 400, 300, 200] {
+    let entries = Array(recording.entries[start..<min(start + 100, recording.entries.count)])
+    let attempts = Set(entries.compactMap { $0.source?.attempt_id })
+    let page = TimelinePage(chapters: recording.chapters.filter { attempts.contains($0.attempt_id) },
+      checks: recording.checks, messages: recording.messages, cursor: recording.cursor, entries: entries,
+      has_more: false, omitted_through: nil, prior_history_unavailable: false,
+      capture_unfinished: false, task: recording.task)
+    if start == 500 {
+      timeline.apply(page)
+      compare(lead: "role-1", running: false)
+      precondition(fullRebuilds == 1, "The initial projection exercises the full builder")
+      fullRebuilds = 0
+    } else {
+      timeline.prepend(page)
+      compare(lead: "role-1", running: false, history: true)
+      insertedPages += 1
+    }
+  }
+  precondition(insertedPages == 3 && fullRebuilds == 0,
+    "Three earlier pages from the 586-entry recording must cause zero full rebuilds")
+
   // A full saved history is loaded backwards. Once joined, all 586 entries
   // participate in the same projection, with stream identities merged at page edges.
   timeline = TimelineModel(); projection = TrunkProjection()
