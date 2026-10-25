@@ -313,6 +313,42 @@ fn cumulative_tokens_include_cache_without_double_counting_reasoning() {
     assert!(protocol::usage("s", "m", &v).is_err());
 }
 #[test]
+fn saved_permission_denials_are_read_from_the_observed_headless_frames() {
+    // CLI 1.4.7, reproduced against a local fake model endpoint (#294).
+    let step = json!({"conversation_id":"c","step_index":2,"state":"ERROR","step_type":"tool","tool_name":"run_command","duration_seconds":0.406874,"tool_info":{"name":"run_command","parameters":{"CommandLine":"touch marker.txt"},"error":{"type":"TOOL_ERROR","message":"permission check failed for command \"touch marker.txt\": user denied permission to run command:\ntouch marker.txt\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action."}}});
+    let result = json!({"conversation_id":"c","status":"SUCCESS","response":"","duration_seconds":0.489608,"num_turns":1,"usage":{"input_tokens":1,"output_tokens":1,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":2},"denied_actions":[{"action":"command","display_name":"RunCommand"}]});
+    assert!(protocol::permission_denied(&step));
+    let mut failed = step.clone();
+    failed["tool_info"]["error"]["message"] = "tool call denied by pre-tool hook".into();
+    assert!(!protocol::permission_denied(&failed));
+    let actions = protocol::denied_actions(&result).unwrap();
+    assert_eq!(actions, ["command"]);
+    assert_eq!(
+        protocol::denial_report(&actions, &["touch marker.txt".into()]).unwrap(),
+        "Antigravity denied a command outside the saved permissions: `touch marker.txt`. \
+         Allow it in Antigravity's permissions or change the approach."
+    );
+    assert_eq!(
+        protocol::denial_report(&actions, &[]).unwrap(),
+        "Antigravity denied a command outside the saved permissions. \
+         Allow it in Antigravity's permissions or change the approach."
+    );
+    assert_eq!(
+        protocol::denial_report(
+            &["command".into(), "write_file".into(), "command".into()],
+            &["a".into(), "b".into()]
+        )
+        .unwrap(),
+        "Antigravity denied commands and a `write_file` action outside the saved permissions: \
+         `a`, `b`. Allow it in Antigravity's permissions or change the approach."
+    );
+    assert!(protocol::denied_actions(&json!({"response":"x"}))
+        .unwrap()
+        .is_empty());
+    assert!(protocol::denial_report(&[], &["a".into()]).is_none());
+    assert!(protocol::denied_actions(&json!({"denied_actions":[{}]})).is_err());
+}
+#[test]
 fn sandbox_blocks_workspace_and_settings_writes_and_child_commands() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();

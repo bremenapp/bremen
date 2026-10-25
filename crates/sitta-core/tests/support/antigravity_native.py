@@ -109,7 +109,12 @@ def tool(name, args):
     if mode() == 'native-policy-deny': allowed = False
     error = '' if allowed else 'denied by provider policy'
     output = ''
-    if allowed:
+    # CLI 1.4.7 headless: the observer allowed it, the saved permissions did not.
+    platform_denied = allowed and name == 'run_command' and mode().startswith('native-permission-deny')
+    if platform_denied:
+        command = args['CommandLine']
+        error = f'permission check failed for command "{command}": user denied permission to run command:\n{command}\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action.'
+    elif allowed:
         try:
             if name.startswith('mcp_sitta_crew_'):
                 result=mcp('tools/call',{'name':name.removeprefix('mcp_sitta_crew_'),'arguments':args})
@@ -131,7 +136,7 @@ def tool(name, args):
                     output = child.communicate()[0].decode()
             elif name != 'finish': error = 'unsupported fixture tool'
         except Exception as e: error = str(e)
-    else: error = 'tool call denied by pre-tool hook'
+    elif not allowed: error = 'tool call denied by pre-tool hook'
     frame['state'] = 'ERROR' if error or interrupted else 'DONE'
     if error: frame['tool_info']['error'] = {'type': 'TOOL_ERROR', 'message': error}
     if output: frame['tool_info']['output'] = output
@@ -238,7 +243,7 @@ for line in sys.stdin:
     elif m in ('native-path', 'native-read-path'):
         call = json.loads((base / 'native-tool.json').read_text())
         path_result = tool(call['name'], call['args'])
-    elif m in ('native-command', 'native-command-async'):
+    elif m in ('native-command', 'native-command-async', 'native-permission-deny', 'native-permission-deny-text'):
         command = (base / 'native-command').read_text()
         tool('run_command', {'CommandLine': command, 'Cwd': str(workspace), 'WaitMsBeforeAsync': 5000})
         if m == 'native-command-async':
@@ -254,6 +259,7 @@ for line in sys.stdin:
     summary = row['summary'] if m == 'workflow' and row is not None else json.loads(summary_file.read_text()) if m == 'workflow' and summary_file.exists() else 'fixture'
     if m=='crew-tools':summary=crew_plan['text']
     if m in ('native-path', 'native-read-path'): summary = path_result
+    if m == 'native-permission-deny': summary = ''
     if m == 'workflow': tool('finish', {'actions': [], 'summary': summary})
     if m not in ('native-no-stop', 'native-child-no-stop'):
         # File-only handoff holds explicitly report idle after interruption.
@@ -262,6 +268,7 @@ for line in sys.stdin:
     step_index += 1
     conversation_file.write_text(json.dumps({'turns': total_turns, 'step_index': step_index, 'cwd': str(Path.cwd()), 'history': history}))
     result = {'conversation_id': session, 'status': 'INTERRUPTED' if interrupted else 'SUCCESS', 'num_turns': total_turns, 'json_schema': schema, 'response': summary}
+    if m.startswith('native-permission-deny'): result['denied_actions'] = [{'action': 'command', 'display_name': 'RunCommand'}]
     if m not in ('no-usage', 'hold'):
         result['usage'] = {'input_tokens': total_turns * 100, 'output_tokens': total_turns * 10, 'thinking_tokens': 0, 'cache_read_tokens': 0, 'total_tokens': total_turns * 110}
     emit({'event': 'result', 'result': result})

@@ -389,6 +389,63 @@ pub(super) fn usage(session: &str, model: &str, v: &Value) -> Result<Option<Usag
         context_window: None,
     }))
 }
+
+/// Headless soft-denies an action that lacks a saved permission and ends the
+/// turn without handing the denial back to the model; this result field is
+/// its only turn-level trace.
+pub(super) fn denied_actions(v: &Value) -> Result<Vec<String>> {
+    let Some(list) = v.get("denied_actions") else {
+        return Ok(Vec::new());
+    };
+    list.as_array()
+        .context("Invalid Antigravity denied actions")?
+        .iter()
+        .map(|a| Ok(text(a, "action")?.to_owned()))
+        .collect()
+}
+
+/// The platform's permission denial of an actual tool step, as opposed to a
+/// tool that ran and failed.
+pub(super) fn permission_denied(step: &Value) -> bool {
+    step.pointer("/tool_info/error/message")
+        .and_then(Value::as_str)
+        .is_some_and(|m| m.starts_with("permission check failed"))
+}
+
+/// The role's report of what the platform refused. Commands come from the
+/// denied tool steps; other actions are named by their kind.
+pub(super) fn denial_report(actions: &[String], commands: &[String]) -> Option<String> {
+    if actions.is_empty() {
+        return None;
+    }
+    let mut kinds: Vec<String> = Vec::new();
+    for action in actions {
+        let kind = match action.as_str() {
+            "command" if commands.len() > 1 => "commands".to_owned(),
+            "command" => "a command".to_owned(),
+            other => format!("a `{other}` action"),
+        };
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    let mut text = format!(
+        "Antigravity denied {} outside the saved permissions",
+        kinds.join(" and ")
+    );
+    if kinds.iter().any(|k| k.contains("command")) && !commands.is_empty() {
+        let shown: Vec<String> = commands
+            .iter()
+            .map(|c| {
+                let short: String = c.chars().take(200).collect();
+                format!("`{short}`{}", if short.len() < c.len() { "…" } else { "" })
+            })
+            .collect();
+        text.push_str(&format!(": {}", shown.join(", ")));
+    }
+    text.push_str(". Allow it in Antigravity's permissions or change the approach.");
+    Some(text)
+}
 pub use crate::providers::TurnStatus;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AntigravityState {

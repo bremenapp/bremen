@@ -771,8 +771,20 @@ impl AntigravityAttempt {
                 TurnStatus::Failed
             },
         );
+        let denied = protocol::denied_actions(v)?;
         let summary = if status == "SUCCESS" && !stopping {
-            text(v, "response")?.to_owned()
+            match protocol::denial_report(&denied, &self.native.denied_commands) {
+                // A soft-denied turn ends with an empty response.
+                Some(denial) => match v["response"]
+                    .as_str()
+                    .context("Missing Antigravity field: response")?
+                    .trim_end()
+                {
+                    "" => denial,
+                    response => format!("{response}\n\n{denial}"),
+                },
+                None => text(v, "response")?.to_owned(),
+            }
         } else {
             String::new()
         };
