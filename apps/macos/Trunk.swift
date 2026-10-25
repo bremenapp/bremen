@@ -128,18 +128,6 @@ struct TrunkBranch: Equatable {
   let blocks: [TrunkBlock]
   // What the running attempt is doing now, from its latest running tool.
   var liveLabel: String?
-  // Expanded by default when something needs a look: work in progress, a failed
-  // check or an error. The rest fold to one line.
-  var foldedByDefault: Bool {
-    guard state == .done else { return false }
-    return !blocks.contains {
-      switch $0 {
-      case .check(let check): check.state == .failed
-      case .error: true
-      default: false
-      }
-    }
-  }
 }
 
 struct TrunkLead: Equatable {

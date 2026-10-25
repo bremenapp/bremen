@@ -1,14 +1,22 @@
+import QuickLookThumbnailing
 import SwiftUI
 
-// Center panel: the Lead is a thick ink trunk at x = 12; other roles branch out
-// at x = 43 and return. Geometry follows the canvas.
+// Center panel: the Lead's trunk at x = 12 carries the work. Every role call is
+// a knot on it with the role's mark, so reading the knots shows how far a task
+// has come. Geometry follows the canvas (boards 58–63).
 private enum Geometry {
   static let trunkX: CGFloat = 12
-  static let leadInset: CGFloat = 36
-  static let branchX: CGFloat = 43
-  static let branchInset: CGFloat = 66
-  // Role nodes sit quietly on the lines; the text beside them carries the weight.
-  static let node: CGFloat = 20
+  static let leadInset: CGFloat = 40
+  static let node: CGFloat = 24
+}
+
+// The open question's choices, drawn as a card in the thread.
+struct TrunkDecision {
+  let options: [QuestionOption]
+  // The task's workspace, which previews are relative to.
+  let root: String?
+  let enabled: Bool
+  let choose: (QuestionOption) -> Void
 }
 
 struct TrunkView: View {
@@ -28,6 +36,7 @@ struct TrunkView: View {
   var earlier: (() -> Void)? = nil
   // The first sequence shown; it moves when an earlier page joins.
   var earliest: Int64 = 0
+  var decision: TrunkDecision? = nil
   static func margin(for width: CGFloat) -> CGFloat { min(240, max(28, width * 0.1)) }
   static func column(for width: CGFloat) -> CGFloat { min(1100, max(0, width - 2 * margin(for: width))) }
   @State private var toggled: Set<String> = []
@@ -66,8 +75,8 @@ struct TrunkView: View {
             ForEach(Array(rest)) { item in row(item, lastUser: lastUser) }
           }
           .background(alignment: .topLeading) {
-            Rectangle().fill(Palette.branch).frame(width: 1.5)
-              .padding(.leading, Geometry.trunkX - 0.75)
+            Rectangle().fill(Palette.trunk).frame(width: 2)
+              .padding(.leading, Geometry.trunkX - 1)
           }
         }
       }
@@ -117,25 +126,26 @@ struct TrunkView: View {
         Text(text).font(Typeface.text(12.5)).foregroundStyle(Palette.red).textSelection(.enabled)
       }
     case .question(_, let text, let author):
-      TrunkKnot(fill: Palette.Turn.fill, edge: Palette.Turn.edge, alignTop: true) {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-          Text("Question").font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
-          VStack(alignment: .leading, spacing: 4) {
-            Text(text).font(Typeface.text(13)).foregroundStyle(Palette.black)
-              .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-            if let author { AuthorLine(author: author) }
-          }
-        }
-      }
+      DecisionView(text: text, author: author, from: askedAfter(item.id), decision: decision)
     case .lead(let lead):
       LeadView(
         lead: lead, inspect: inspect, expanded: binding(item.id, default: lead.kind != .check),
         account: account(lead.attemptID), effort: effort(nil, lead.model))
     case .branch(let branch):
       BranchView(
-        branch: branch, inspect: inspect, expanded: binding(item.id, default: !branch.foldedByDefault),
+        branch: branch, inspect: inspect, expanded: binding(item.id, default: false),
         arrived: arrived(item.id), account: account(branch.attemptID), effort: effort(branch.role, branch.model))
     }
+  }
+
+  // The role whose report came right before the question, which raised it.
+  private func askedAfter(_ id: String) -> TrunkBranch? {
+    var last: TrunkBranch?
+    for item in items {
+      if item.id == id { return last }
+      if case .branch(let branch) = item { last = branch }
+    }
+    return nil
   }
 
   private func binding(_ id: String, default open: Bool) -> Binding<Bool> {
@@ -166,12 +176,12 @@ private struct TrunkKnot<Content: View>: View {
   }
 }
 
-// The Lead's mark on the trunk: a thin ring, so the lines stay behind the text.
+// The Lead's mark on the trunk, drawn with the trunk's own weight.
 private struct LeadNode: View {
   var body: some View {
     Circle().fill(Palette.sheet)
-      .overlay(Circle().strokeBorder(Palette.branch, lineWidth: 1.2))
-      .overlay(RoleMark(symbol: .compass, size: 11, color: Palette.ink))
+      .overlay(Circle().strokeBorder(Palette.trunk, lineWidth: 2))
+      .overlay(RoleMark(symbol: .compass, size: 12, color: Palette.ink))
       .frame(width: Geometry.node, height: Geometry.node)
   }
 }
@@ -219,7 +229,7 @@ private struct LeadView: View {
       }
       .padding(.leading, Geometry.leadInset)
       .overlay(alignment: .topLeading) {
-        LeadNode().offset(x: Geometry.trunkX - Geometry.node / 2, y: 4)
+        LeadNode().offset(x: Geometry.trunkX - Geometry.node / 2, y: 2)
       }
     }
   }
@@ -229,22 +239,27 @@ private struct LeadView: View {
   }
 }
 
+// A role call: its knot on the trunk, the role with the model and effort it ran
+// on, the Lead's instructions under the name, then its work. A working role
+// shows its latest steps as they happen; a finished one keeps two lines of its
+// report and the files it changed, with every step one click away.
 private struct BranchView: View {
   let branch: TrunkBranch
   let inspect: (TimelineReference) -> Void
   @Binding var expanded: Bool
-  // Started while the user was watching: the branch grows out of the trunk.
+  // Started while the user was watching: the knot grows onto the trunk.
   var arrived = false
   var account: String? = nil
   var effort: Effort? = nil
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var grown: CGFloat = 1
-  @State private var returned: CGFloat = 1
 
   private var now: Bool { branch.state == .now }
-  // Output is arriving right now: the only time the "now" ring loops.
+  private var failed: Bool { branch.endReason == .error }
+  private var steps: [TrunkBlock] { branch.blocks.steps }
+  // Output is arriving right now: the only time the ring turns.
   private var streaming: Bool {
-    now && branch.blocks.steps.contains { block in
+    now && steps.contains { block in
       switch block {
       case .prose(_, _, let streaming, _, _), .thinking(_, _, _, let streaming), .output(_, _, let streaming):
         streaming
@@ -252,48 +267,80 @@ private struct BranchView: View {
       }
     }
   }
+  private var files: [FileTouch] {
+    var seen: [String: Int] = [:]
+    var out: [FileTouch] = []
+    for case .files(_, let touched) in steps {
+      for file in touched {
+        if let i = seen[file.path] { out[i] = file } else {
+          seen[file.path] = out.count
+          out.append(file)
+        }
+      }
+    }
+    return out
+  }
+  // The report's opening lines: the last prose the role wrote.
+  private var result: String? {
+    for case .prose(_, let text, _, _, _) in steps.reversed() {
+      let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+        .trimmingCharacters(in: .whitespaces)
+      if !flat.isEmpty { return flat }
+    }
+    return nil
+  }
+  // Failed checks and errors stay in view even while the steps are folded.
+  private var problems: [TrunkBlock] {
+    steps.filter { block in
+      switch block {
+      case .check(let check): check.state == .failed
+      case .error: true
+      default: false
+      }
+    }
+  }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Button {
-        withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
-      } label: {
-        header.contentShape(Rectangle())
-      }.buttonStyle(.tactile)
-        .accessibilityLabel("\(branch.role), \(branch.title)")
-        .accessibilityHint(expanded ? "Collapse" : "Expand")
-      if expanded {
-        BlockList(blocks: branch.blocks, inspect: inspect, live: now, spine: now ? .now : .done)
-        if now, let label = branch.liveLabel {
-          LiveLine(text: label)
+    VStack(alignment: .leading, spacing: 5) {
+      header
+      if branch.title != branch.role { InstructionLine(text: branch.title) }
+      if now {
+        ActivityLines(steps: steps, live: true).padding(.top, 2)
+      } else {
+        if let result {
+          MarkdownLine(text: result).padding(.top, 2)
+        } else if let summary = branch.summary {
+          Text(summary).font(Typeface.text(13.5)).foregroundStyle(failed ? Palette.red : Palette.fog)
         }
-      } else if let summary = branch.summary {
-        // The summary and its chevron open the branch too.
+        if !problems.isEmpty && !expanded {
+          BlockList(blocks: problems, inspect: inspect, live: false).padding(.top, 4)
+        }
+        if !files.isEmpty { FlowChips(files: files).padding(.top, 4) }
+      }
+      if !steps.isEmpty {
         Button {
           withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
         } label: {
-          FoldLine(text: summary, problem: branch.endReason == .error)
-            .contentShape(Rectangle())
-        }.buttonStyle(.tactile)
-      }
-    }
-    .padding(.leading, Geometry.branchInset)
-    .padding(.bottom, now ? 0 : 16)
-    .opacity(arrived && grown < 1 ? 0 : 1)
-    .background(alignment: .topLeading) {
-      ZStack(alignment: .topLeading) {
-        BranchLines(part: .out, open: now).trim(from: 0, to: grown)
-          .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-        if !now {
-          BranchLines(part: .back, open: false).trim(from: 0, to: returned)
-            .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+          HStack(spacing: 6) {
+            Chevron(open: expanded)
+            Text("\(steps.count) \(steps.count == 1 ? "step" : "steps")").monospacedDigit()
+          }
+          .font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 22).contentShape(Rectangle())
         }
+        .buttonStyle(.tactile)
+        .accessibilityLabel(expanded ? "Hide \(branch.role)'s steps" : "Show \(branch.role)'s steps")
       }
-      .foregroundStyle(Palette.branch)
-      .animation(reduceMotion ? nil : Motion.ease, value: now)
+      if expanded {
+        BlockList(blocks: branch.blocks, inspect: inspect, live: now)
+          .padding(.leading, 14).padding(.top, 2)
+          .overlay(alignment: .leading) { Rectangle().fill(Palette.branch).frame(width: 1) }
+      }
     }
+    .padding(.leading, Geometry.leadInset)
+    .opacity(arrived && grown < 1 ? 0 : 1)
     .overlay(alignment: .topLeading) {
-      mark.offset(x: Geometry.branchX - Geometry.node / 2, y: 3)
+      RoleKnot(symbol: branch.symbol, tone: failed ? .failed : now ? .now : .done, turning: streaming)
+        .offset(x: Geometry.trunkX - Geometry.node / 2, y: 1)
         .scaleEffect(arrived && grown < 1 ? 0.3 : 1, anchor: .center)
     }
     .onAppear {
@@ -301,76 +348,409 @@ private struct BranchView: View {
       grown = 0
       withAnimation(.timingCurve(0.2, 0.8, 0.2, 1, duration: Motion.slow)) { grown = 1 }
     }
-    // Finishing while on screen draws the line back to the trunk.
-    .onChange(of: branch.state) { old, new in
-      guard old == .now, new != .now, !reduceMotion else { return }
-      returned = 0
-      withAnimation(.timingCurve(0.2, 0.8, 0.2, 1, duration: Motion.slow).delay(0.05)) { returned = 1 }
-    }
   }
 
   private var header: some View {
     HStack(spacing: 8) {
-      // The role is the title, followed by the model and effort it ran on.
-      Text(branch.role)
-        .font(Typeface.text(expanded ? 14 : 13.5, expanded ? .semibold : .medium))
-        .foregroundStyle(expanded ? Palette.black : Palette.ink)
-        .fixedSize()
+      Text(branch.role).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black).fixedSize()
       RunModel(model: branch.model, provider: branch.provider, effort: effort, account: account)
       if branch.redo > 0 {
         Label("Retry \(branch.redo)", systemImage: "arrow.clockwise").labelStyle(.titleAndIcon)
           .font(Typeface.text(11)).foregroundStyle(Palette.fog).fixedSize()
       }
       Spacer(minLength: 10)
+      if !now { Changed(files: files) }
       Elapsed(start: branch.startedMs, end: branch.endedMs, live: now)
-    }.frame(minHeight: 26)
-  }
-
-  private var mark: some View {
-    // The working role reads in text color with its turning arc; the rest stay gray.
-    Circle().fill(Palette.sheet)
-      .overlay(Circle().strokeBorder(Palette.branch, lineWidth: 1.2))
-      .overlay(RoleMark(symbol: branch.symbol, size: 11, color: now ? Palette.ink : Palette.fog))
-      .frame(width: Geometry.node, height: Geometry.node)
-      .background { if streaming && !reduceMotion { NowRing() } }
-      .animation(reduceMotion ? nil : Motion.spring, value: branch.state)
+    }
+    .frame(minHeight: 26)
+    .accessibilityElement(children: .combine)
   }
 }
 
-// The branch drawn as two strokes so each can grow: out of the trunk and down
-// the spine, then the return elbow back into the trunk.
-private struct BranchLines: Shape {
-  enum Part { case out, back }
-  let part: Part
-  // A working branch runs to the bottom; a finished one leaves room for the return.
-  let open: Bool
+// The total lines a role changed, from the files it reported.
+private struct Changed: View {
+  let files: [FileTouch]
+  var body: some View {
+    let add = files.compactMap(\.additions).reduce(0, +)
+    let del = files.compactMap(\.deletions).reduce(0, +)
+    HStack(spacing: 6) {
+      if add > 0 { Text("+\(add)").foregroundStyle(Palette.added) }
+      if del > 0 { Text("−\(del)").foregroundStyle(Palette.red) }
+    }
+    .font(Typeface.text(12)).monospacedDigit()
+  }
+}
+
+// What the Lead asked the role to do, hanging off its name.
+private struct InstructionLine: View {
+  let text: String
+  @State private var open = false
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 7) {
+      Elbow().stroke(Palette.branch, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+        .frame(width: 9, height: 9).offset(y: -2)
+      Text(text).font(Typeface.text(13)).foregroundStyle(Palette.ink.opacity(0.85))
+        .lineLimit(open ? nil : 2).textSelection(.enabled)
+        .onTapGesture { open.toggle() }
+    }
+  }
+}
+
+// The bend from a role's name down to what it was asked.
+private struct Elbow: Shape {
   func path(in rect: CGRect) -> Path {
     var p = Path()
-    let trunk = Geometry.trunkX
-    let x = Geometry.branchX
-    let bottom = rect.maxY
-    switch part {
-    case .out:
-      p.move(to: CGPoint(x: trunk, y: -12))
-      p.addQuadCurve(to: CGPoint(x: trunk + 14, y: 13), control: CGPoint(x: trunk, y: 13))
-      p.addLine(to: CGPoint(x: x - 13, y: 13))
-      p.move(to: CGPoint(x: x, y: 27))
-      p.addLine(to: CGPoint(x: x, y: open ? bottom : bottom - 14))
-    case .back:
-      p.move(to: CGPoint(x: x, y: bottom - 14))
-      p.addQuadCurve(to: CGPoint(x: x - 14, y: bottom), control: CGPoint(x: x, y: bottom))
-      p.addLine(to: CGPoint(x: trunk, y: bottom))
-    }
+    p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+    p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - 4))
+    p.addQuadCurve(to: CGPoint(x: rect.minX + 4, y: rect.maxY), control: CGPoint(x: rect.minX, y: rect.maxY))
+    p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
     return p
   }
 }
 
+// Markdown read as one plain paragraph, cut at two lines.
+private struct MarkdownLine: View {
+  let text: String
+  var body: some View {
+    let plain = (try? AttributedString(
+      markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+    Text(plain).font(Typeface.text(13.5)).lineSpacing(3).foregroundStyle(Palette.ink)
+      .lineLimit(2).textSelection(.enabled).frame(maxWidth: 640, alignment: .leading)
+  }
+}
+
+// A working role's latest steps, one line each, newest last with a brass caret.
+private struct ActivityLines: View {
+  let steps: [TrunkBlock]
+  let live: Bool
+  private struct Line: Identifiable {
+    let id: String
+    let verb: String
+    let text: String
+    var mono = false
+    var tone = Palette.fog
+    var additions: UInt64? = nil
+    var deletions: UInt64? = nil
+  }
+  private var lines: [Line] {
+    var out: [Line] = []
+    for step in steps {
+      switch step {
+      case .thinking(let id, _, let text, let streaming):
+        let first = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        out.append(Line(id: id, verb: streaming ? "Thinking" : "Thought", text: first))
+      case .tools(let id, let tally):
+        for record in tally.records {
+          out.append(Line(id: id + record.id, verb: "Ran", text: record.command ?? "a command", mono: true))
+        }
+        if tally.read > 0 { out.append(Line(id: id + "-read", verb: "Read", text: Self.files(tally.read))) }
+        if tally.failed > 0 {
+          out.append(Line(id: id + "-failed", verb: "Failed", text: Self.count(tally.failed, "step"), tone: Palette.red))
+        }
+      case .files(let id, let files):
+        for file in files {
+          out.append(Line(id: id + file.path, verb: "Edited", text: file.path, mono: true,
+                          additions: file.additions, deletions: file.deletions))
+        }
+      case .output(let id, let text, _):
+        out.append(Line(id: id, verb: "Output", text: Self.count(text.split(whereSeparator: \.isNewline).count, "line")))
+      case .prose(let id, let text, _, _, _):
+        let first = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        out.append(Line(id: id, verb: "Wrote", text: first))
+      case .check(let check):
+        out.append(Line(id: "check-\(check.command_id)", verb: "Checked",
+                        text: ([check.command.program] + check.command.args).joined(separator: " "), mono: true,
+                        tone: check.state == .failed ? Palette.red : Palette.fog))
+      case .error(let id, let text):
+        out.append(Line(id: id, verb: "Error", text: text.split(whereSeparator: \.isNewline).first.map(String.init) ?? "",
+                        tone: Palette.red))
+      case .status(let id, let text), .modelChange(let id, let text):
+        out.append(Line(id: id, verb: "", text: text))
+      case .roleCall, .work: break
+      }
+    }
+    return Array(out.suffix(5))
+  }
+  static func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
+  static func files(_ n: Int) -> String { count(n, "file") }
+
+  var body: some View {
+    let lines = lines
+    VStack(alignment: .leading, spacing: 4) {
+      ForEach(lines) { line in
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          if !line.verb.isEmpty {
+            Text(line.verb).font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+          }
+          Text(line.text).font(line.mono ? Typeface.mono(11.5) : Typeface.text(12.5))
+            .foregroundStyle(line.tone).lineLimit(1).truncationMode(.middle)
+          if let add = line.additions, add > 0 { Text("+\(add)").font(Typeface.mono(11.5)).foregroundStyle(Palette.added) }
+          if let del = line.deletions, del > 0 { Text("−\(del)").font(Typeface.mono(11.5)).foregroundStyle(Palette.red) }
+          if live && line.id == lines.last?.id {
+            RoundedRectangle(cornerRadius: 1).fill(Palette.brass).frame(width: 6, height: 13)
+              .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
+          }
+        }
+      }
+      if lines.isEmpty && live {
+        HStack(spacing: 8) {
+          Text("Starting").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+          RoundedRectangle(cornerRadius: 1).fill(Palette.brass).frame(width: 6, height: 13)
+        }
+      }
+    }
+    .padding(.leading, 13)
+    .overlay(alignment: .leading) { Rectangle().fill(Palette.branch).frame(width: 1) }
+    .animation(Motion.ease, value: lines.map(\.id))
+  }
+}
+
+// A role's knot on the trunk: ink when done, brass while it works, red when it failed.
+private struct RoleKnot: View {
+  enum Tone { case done, now, failed }
+  let symbol: RoleSymbol
+  let tone: Tone
+  var turning = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  private var color: Color {
+    switch tone {
+    case .done: Palette.ink
+    case .now: Palette.brass
+    case .failed: Palette.red
+    }
+  }
+  var body: some View {
+    Circle().fill(Palette.sheet)
+      .overlay(Circle().strokeBorder(color, lineWidth: 1.5))
+      .overlay(RoleMark(symbol: symbol, size: 12, color: color))
+      .frame(width: Geometry.node, height: Geometry.node)
+      .background {
+        if tone == .now {
+          Circle().fill(Palette.brass.opacity(0.14)).frame(width: Geometry.node + 8, height: Geometry.node + 8)
+        }
+      }
+      .overlay { if turning && !reduceMotion { NowRing() } }
+      .animation(reduceMotion ? nil : Motion.spring, value: tone)
+  }
+}
+
+// The user's turn: an amber knot and the question with its choices. When a
+// choice comes with a file, the files sit side by side; a click opens one at
+// full size in the panel, and the line under it chooses.
+private struct DecisionView: View {
+  let text: String
+  let author: ProseAuthor?
+  // The role whose report raised the question, when one came right before it.
+  let from: TrunkBranch?
+  let decision: TrunkDecision?
+  private var options: [QuestionOption] { decision?.options ?? [] }
+  private var previews: Bool { options.contains { $0.preview != nil } }
+  @State private var width: CGFloat = 600
+  // All in one row when they fit at 120pt or more, four as two by two; otherwise
+  // one per row, so a row never ends with a lone choice.
+  private var columns: Int {
+    let fit = Int((width + 12) / 132)
+    if options.count <= min(3, fit) { return options.count }
+    if options.count == 4 && fit >= 2 { return 2 }
+    return 1
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Your turn").font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black).frame(minHeight: 26)
+      VStack(alignment: .leading, spacing: 4) {
+        Text(text).font(Typeface.text(15, .semibold)).foregroundStyle(Palette.black)
+          .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        if let from {
+          HStack(spacing: 6) {
+            RoleMark(symbol: from.symbol, size: 11, color: Palette.fog)
+            Text("From \(from.role)'s report")
+          }.font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+        }
+        if let author { AuthorLine(author: author) }
+        if let decision, !options.isEmpty {
+          Group {
+            if previews {
+              LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: columns),
+                        alignment: .leading, spacing: 14) {
+                ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+                  PreviewChoice(index: index + 1, option: option, decision: decision, row: columns == 1)
+                }
+              }
+            } else {
+              VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+                  TextChoice(index: index + 1, option: option, decision: decision)
+                }
+              }
+            }
+          }
+          .padding(.top, 8)
+          .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        }
+      }
+      .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(RoundedRectangle(cornerRadius: 12).fill(Palette.sheet))
+      .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.Turn.edge, lineWidth: 1.5))
+    }
+    .padding(.leading, Geometry.leadInset)
+    .overlay(alignment: .topLeading) {
+      Circle().fill(Palette.Turn.fill).overlay(Circle().strokeBorder(Palette.Turn.edge, lineWidth: 1.5))
+        .overlay(Text("?").font(Typeface.text(13, .bold)).foregroundStyle(Palette.onBrass))
+        .frame(width: Geometry.node, height: Geometry.node)
+        .offset(x: Geometry.trunkX - Geometry.node / 2, y: 1)
+    }
+  }
+}
+
+private struct ChoiceNumber: View {
+  let index: Int
+  let recommended: Bool
+  var body: some View {
+    Text("\(index)").font(Typeface.mono(11)).frame(width: 20, height: 20)
+      .foregroundStyle(recommended ? Palette.onBrass : Palette.fog)
+      .background(RoundedRectangle(cornerRadius: 6).fill(recommended ? Palette.brassFill : Palette.soft))
+  }
+}
+
+private struct TextChoice: View {
+  let index: Int
+  let option: QuestionOption
+  let decision: TrunkDecision
+  @State private var hover = false
+  var body: some View {
+    Button { decision.choose(option) } label: {
+      HStack(alignment: .top, spacing: 10) {
+        ChoiceNumber(index: index, recommended: option.recommended)
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 8) {
+            Text(option.label).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
+            if option.recommended {
+              Text("Recommended").font(Typeface.text(11, .medium)).foregroundStyle(Palette.brass)
+            }
+          }
+          if !option.description.isEmpty {
+            Text(option.description).font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, 10).padding(.vertical, 8)
+      .background(RoundedRectangle(cornerRadius: 8).fill(
+        hover ? Palette.selection : option.recommended ? Palette.brassFill.opacity(0.16) : .clear))
+      .contentShape(RoundedRectangle(cornerRadius: 8))
+    }
+    .buttonStyle(.plain).disabled(!decision.enabled)
+    .onHover { hover = $0 }
+    .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
+    .flight(UserBubble.flight(option.label))
+    .accessibilityHint("Choose, ⌘\(index)")
+  }
+}
+
+private struct PreviewChoice: View {
+  let index: Int
+  let option: QuestionOption
+  let decision: TrunkDecision
+  // One per row in a narrow column: a small file beside the words.
+  var row = false
+  @Environment(\.openFile) private var openFile
+  @State private var hover = false
+  @State private var frame: CGRect?
+  var body: some View {
+    let layout = row ? AnyLayout(HStackLayout(alignment: .top, spacing: 10)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 7))
+    layout {
+      Button {
+        if let path = option.preview { openFile?(FileTouch(path: path), frame) }
+      } label: {
+        PreviewThumbnail(url: url)
+          .aspectRatio(4 / 3, contentMode: .fit)
+          .clipShape(RoundedRectangle(cornerRadius: 8))
+          .overlay(
+            RoundedRectangle(cornerRadius: 8).strokeBorder(
+              option.recommended ? Palette.brassFill : Palette.rule, lineWidth: option.recommended ? 2 : 1))
+          .overlay(alignment: .topLeading) {
+            if option.recommended {
+              Text("Recommended").font(Typeface.text(11, .medium)).foregroundStyle(Palette.onBrass).fixedSize()
+                .padding(.horizontal, 6).frame(height: 18)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Palette.brassFill)).padding(6)
+            }
+          }
+          .overlay(alignment: .topTrailing) {
+            if hover && option.preview != nil {
+              Text("Open").font(Typeface.text(11)).foregroundStyle(Palette.ink)
+                .padding(.horizontal, 6).frame(height: 18)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Palette.sheet.opacity(0.92)))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Palette.rule)).padding(6)
+            }
+          }
+          .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+          .frame(width: row ? 104 : nil)
+      }
+      .buttonStyle(.plain).disabled(option.preview == nil || openFile == nil)
+      .onHover { hover = $0 }
+      .tip(option.preview ?? option.label)
+      .accessibilityLabel("Open the file for \(option.label)")
+      Button { decision.choose(option) } label: {
+        VStack(alignment: .leading, spacing: 3) {
+          HStack(spacing: 7) {
+            ChoiceNumber(index: index, recommended: option.recommended)
+            Text(option.label).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black).lineLimit(2)
+          }
+          if !option.description.isEmpty {
+            Text(option.description).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          if let path = option.preview {
+            Text(path).font(Typeface.mono(11)).foregroundStyle(Palette.fog).lineLimit(1).truncationMode(.middle)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+      }
+      .buttonStyle(.tactile).disabled(!decision.enabled)
+      .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
+      .flight(UserBubble.flight(option.label))
+      .accessibilityLabel("Choose \(option.label)").accessibilityHint("⌘\(index)")
+    }
+  }
+  private var url: URL? {
+    guard let root = decision.root, let path = option.preview else { return nil }
+    return URL(fileURLWithPath: root).appendingPathComponent(path)
+  }
+}
+
+// The system's own thumbnail of a file: images, web pages, Markdown and patches alike.
+private struct PreviewThumbnail: View {
+  let url: URL?
+  @Environment(\.displayScale) private var scale
+  @State private var image: NSImage?
+  var body: some View {
+    ZStack {
+      Palette.paper
+      if let image {
+        Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+      } else {
+        Image(systemName: "doc").font(.system(size: 18)).foregroundStyle(Palette.fog)
+      }
+    }
+    .task(id: url) {
+      image = nil
+      guard let url else { return }
+      let request = QLThumbnailGenerator.Request(
+        fileAt: url, size: CGSize(width: 480, height: 360), scale: scale, representationTypes: .thumbnail)
+      if let thumbnail = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request) {
+        image = thumbnail.nsImage
+      }
+    }
+  }
+}
+
 private struct BlockList: View {
-  enum Spine { case none, now, done }
   let blocks: [TrunkBlock]
   let inspect: (TimelineReference) -> Void
   let live: Bool
-  var spine: Spine = .none
   // Folded blocks the user opened: thinking and command output.
   @State private var opened: Set<String> = []
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -379,24 +759,11 @@ private struct BlockList: View {
     VStack(alignment: .leading, spacing: 12) {
       ForEach(blocks) { block in
         view(block).frame(maxWidth: .infinity, alignment: .leading)
-          .overlay(alignment: .topLeading) {
-            dot
-          }
           .transition(.opacity.combined(with: .offset(y: 6)))
       }
     }
     // Blocks that arrive while a role works ease in; history does not move.
     .animation(live && !reduceMotion ? Motion.ease : nil, value: blocks.map(\.id))
-  }
-
-  // Each block sits on the branch spine as a small node.
-  @ViewBuilder private var dot: some View {
-    switch spine {
-    case .none: EmptyView()
-    case .now, .done:
-      Circle().fill(Palette.branch).frame(width: 5, height: 5)
-        .offset(x: Geometry.branchX - Geometry.branchInset - 2.5, y: 7)
-    }
   }
 
   private func lineCount(_ text: String) -> String {
@@ -489,12 +856,9 @@ private struct BlockList: View {
       FlowChips(files: files)
     case .check(let check):
       CheckBlock(check: check)
-    case .roleCall(_, let role, let instructions):
-      DisclosureGroup {
-        Text(instructions).textSelection(.enabled)
-      } label: {
-        Text("\(role) · \(instructions)").lineLimit(1)
-      }.font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+    case .roleCall:
+      // The role's own knot carries the instructions, under its name.
+      EmptyView()
 
     case .work(let id, let steps):
       let open = opened.contains(id)
@@ -848,21 +1212,9 @@ private struct Elapsed: View {
 // An arc that turns around a role mark while output streams.
 private struct NowRing: View {
   var body: some View {
-    TurningArc(length: 0.3, lineWidth: 1.5, period: 1, color: Palette.ink, moving: true)
+    TurningArc(length: 0.3, lineWidth: 1.5, period: 1, color: Palette.brass, moving: true)
       .frame(width: Geometry.node + 8, height: Geometry.node + 8)
       .allowsHitTesting(false)
-  }
-}
-
-private struct LiveLine: View {
-  let text: String
-  var body: some View {
-    // The pulsing node sits on the branch spine; the text aligns with the blocks.
-    Text(text).font(Typeface.text(12)).foregroundStyle(Palette.fog)
-      .overlay(alignment: .leading) {
-        Spinner(size: 8, pulse: true)
-          .offset(x: Geometry.branchX - Geometry.branchInset - 4)
-      }
   }
 }
 

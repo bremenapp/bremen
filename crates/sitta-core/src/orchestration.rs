@@ -69,6 +69,9 @@ pub struct QuestionOption {
     pub label: String,
     pub description: String,
     pub recommended: bool,
+    /// A workspace-relative file that shows this choice, checked when asked.
+    #[serde(default)]
+    pub preview: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -759,7 +762,7 @@ impl<H: Host> Runner<'_, H> {
                 if call.name == crate::role_tools::ASK {
                     let result = serde_json::from_value::<crate::role_tools::Ask>(call.arguments)
                         .map_err(anyhow::Error::from)
-                        .and_then(|ask| ask.choices());
+                        .and_then(|ask| ask.choices(&store.task(flow.task_id)?.workspace));
                     let (text, choices) = match result {
                         Ok(question) => question,
                         Err(error) => {

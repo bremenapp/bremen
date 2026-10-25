@@ -505,6 +505,8 @@ struct QuestionOption: Codable, Equatable, Sendable {
   let label: String
   let description: String
   let recommended: Bool
+  // A workspace-relative file that shows this choice; the host checked it exists.
+  var preview: String? = nil
 }
 
 // Revisions identify accepted actions. Display evidence cannot authorize execution.

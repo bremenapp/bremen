@@ -87,7 +87,8 @@ pub(crate) fn specs(crew: &CrewConfig) -> Vec<Value> {
         "inputSchema":{"type":"object","properties":{
             "question":{"type":"string","minLength":1},
             "options":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"object",
-                "properties":{"label":{"type":"string","minLength":1},"description":{"type":"string"}},
+                "properties":{"label":{"type":"string","minLength":1},"description":{"type":"string"},
+                    "preview":{"type":"string","description":"Workspace-relative path of a file that shows this choice (image, HTML, Markdown or patch), when seeing it helps the user decide"}},
                 "required":["label","description"],"additionalProperties":false}},
             "recommended":{"type":"integer","minimum":0,"maximum":3}},
             "required":["question","options"],"additionalProperties":false}}));
@@ -122,10 +123,16 @@ pub(crate) struct Ask {
 pub(crate) struct Choice {
     label: String,
     description: String,
+    #[serde(default)]
+    preview: Option<String>,
 }
 
 impl Ask {
-    pub fn choices(self) -> Result<(String, Vec<crate::orchestration::QuestionOption>)> {
+    /// Previews must be existing files inside the task's workspace.
+    pub fn choices(
+        self,
+        workspace: &std::path::Path,
+    ) -> Result<(String, Vec<crate::orchestration::QuestionOption>)> {
         ensure!(
             !self.question.trim().is_empty(),
             "The question must not be empty"
@@ -142,6 +149,9 @@ impl Ask {
             self.options.iter().all(|o| !o.label.trim().is_empty()),
             "Choice labels must not be empty"
         );
+        for preview in self.options.iter().filter_map(|o| o.preview.as_deref()) {
+            preview_file(workspace, preview)?;
+        }
         let mut choices: Vec<_> = self
             .options
             .into_iter()
@@ -150,6 +160,7 @@ impl Ask {
                 label: o.label,
                 description: o.description,
                 recommended: self.recommended == Some(i),
+                preview: o.preview,
             })
             .collect();
         if let Some(i) = self.recommended {
@@ -158,6 +169,24 @@ impl Ask {
         }
         Ok((self.question, choices))
     }
+}
+
+fn preview_file(workspace: &std::path::Path, preview: &str) -> Result<()> {
+    let relative = std::path::Path::new(preview);
+    ensure!(
+        relative
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_))),
+        "A preview must be a path inside the workspace: {preview}"
+    );
+    // A link must not lead the preview out of the workspace.
+    let file = workspace.join(relative).canonicalize();
+    ensure!(
+        file.as_ref()
+            .is_ok_and(|f| f.is_file() && workspace.canonicalize().is_ok_and(|w| f.starts_with(w))),
+        "The preview file does not exist in the workspace: {preview}"
+    );
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -193,4 +222,38 @@ pub(crate) fn metadata(message: &Value, specs: &[Value]) -> Option<Value> {
         "notifications/initialized" | "notifications/cancelled" | "ping" => json!({}),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn previews_must_be_files_inside_the_workspace() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let workspace = root.path().join("project");
+        std::fs::create_dir_all(workspace.join("design"))?;
+        std::fs::write(workspace.join("design/a.html"), "<p>a</p>")?;
+        std::fs::write(root.path().join("outside.png"), "x")?;
+        std::os::unix::fs::symlink(root.path().join("outside.png"), workspace.join("link.png"))?;
+        let ask = |preview: &str| -> Ask {
+            serde_json::from_value(json!({"question":"Which?","options":[
+                {"label":"A","description":"a","preview":preview},
+                {"label":"B","description":"b"}],"recommended":1}))
+            .unwrap()
+        };
+        let (_, choices) = ask("design/a.html").choices(&workspace)?;
+        assert_eq!(choices[1].preview.as_deref(), Some("design/a.html"));
+        assert!(choices[0].recommended && choices[0].preview.is_none());
+        for bad in [
+            "../outside.png",
+            "/etc/hosts",
+            "link.png",
+            "design",
+            "missing.png",
+        ] {
+            assert!(ask(bad).choices(&workspace).is_err(), "{bad}");
+        }
+        Ok(())
+    }
 }
