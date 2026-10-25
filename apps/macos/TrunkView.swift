@@ -20,18 +20,14 @@ struct TrunkDecision {
 }
 
 struct TrunkView: View {
-  let items: [TrunkItem]
+  let items: [TrunkEntry]
+  let state: TrunkState
   let inspect: (TimelineReference) -> Void
   // The saved account name for an attempt, when the provider has several.
   var account: (Int64) -> String? = { _ in nil }
   // The effort a role ran at, by role name (nil for the Lead) and model, when the crew pins it.
   var effort: (String?, String) -> Effort? = { _, _ in nil }
-  // The trunk and the message box share one column. Its side margins grow
-  // with the centre (a tenth of it each, 28–240pt), so the trunk keeps its
-  // place on the left at any size; the column stops at 1100pt for reading,
-  // and a wider centre leaves the rest on the right.
-  var column: CGFloat = 720
-  var margin: CGFloat = 28
+  @Environment(\.trunkColumn) private var column
   // Loads the page before the first one shown; nil once the start is shown.
   var earlier: (() -> Void)? = nil
   // The first sequence shown; it moves when an earlier page joins.
@@ -40,74 +36,144 @@ struct TrunkView: View {
   // Another request for the user (approval, stop check, limit), drawn at the
   // end of the thread in the same card as a question.
   var turn: AnyView? = nil
-  static func margin(for width: CGFloat) -> CGFloat { min(240, max(28, width * 0.1)) }
-  static func column(for width: CGFloat) -> CGFloat { min(1100, max(0, width - 2 * margin(for: width))) }
-  @State private var toggled: Set<String> = []
+  nonisolated static func margin(for width: CGFloat) -> CGFloat { min(240, max(28, width * 0.1)) }
+  nonisolated static func column(for width: CGFloat) -> CGFloat { min(1100, max(0, width - 2 * margin(for: width))) }
   // The top of the thread is in or near view, so earlier history should load.
   @State private var nearTop = false
-  // Items already shown when the task opened, including history pages that
-  // arrive just after it. Only items added later animate in.
-  @State private var known: Set<String> = []
-  @State private var baselineUntil: Date?
 
   var body: some View {
     // The trunk starts at the Lead's first node: the request that opens a task
     // sits above it, and a task with only that request draws no line yet.
     let opening = items.prefix { item in
-      switch item {
+      switch item.value {
       case .user, .gap: true
       default: false
       }
     }
     let rest = items.dropFirst(opening.count)
-    let lastUser = items.last { if case .user = $0 { true } else { false } }?.id
-    ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
-        // Long tasks open on their latest page; scrolling near the top loads
-        // the page before it, which joins above what is shown.
-        if let earlier {
-          ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 28)
-            .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).maxY > -240 } action: { near in
-              nearTop = near
-              if near { earlier() }
-            }
+    let lastUser = items.last { if case .user = $0.value { true } else { false } }?.id
+    let rows = LazyVStack(alignment: .leading, spacing: 16) {
+      // Long tasks open on their latest page; scrolling near the top loads
+      // the page before it, which joins above what is shown.
+      if let earlier {
+        ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 28)
+          .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).maxY > -240 } action: { near in
+            nearTop = near
+            if near { earlier() }
+          }
+          .onDisappear { nearTop = false }
+      }
+      ForEach(Array(opening)) { item in row(item, lastUser: lastUser) }
+      if !rest.isEmpty {
+        LazyVStack(alignment: .leading, spacing: 16) {
+          ForEach(Array(rest)) { item in row(item, lastUser: lastUser) }
         }
-        ForEach(Array(opening)) { item in row(item, lastUser: lastUser) }
-        if !rest.isEmpty || turn != nil {
-          VStack(alignment: .leading, spacing: 16) {
-            ForEach(Array(rest)) { item in row(item, lastUser: lastUser) }
-            if let turn {
-              TurnCard(mark: "!") { turn }.transition(.opacity.combined(with: .offset(y: 8)))
-            }
-          }
-          .background(alignment: .topLeading) {
-            Rectangle().fill(Palette.trunk).frame(width: 2)
-              .padding(.leading, Geometry.trunkX - 1)
-          }
+        .background(alignment: .topLeading) {
+          Rectangle().fill(Palette.trunk).frame(width: 2)
+            .padding(.leading, Geometry.trunkX - 1)
+            .padding(.bottom, turn == nil ? 0 : -8)
         }
       }
-      .frame(maxWidth: column, alignment: .leading)
-      .padding(EdgeInsets(top: 16, leading: margin, bottom: 16, trailing: margin))
+    }
+    ScrollView {
+      Group {
+        if let turn {
+          // Response cards need an eager height to keep the bottom anchor inside
+          // the content. The historical rows retain their lazy layout.
+          VStack(alignment: .leading, spacing: 16) {
+            if !items.isEmpty || earlier != nil { rows }
+            TurnCard(mark: "!") { turn }
+              .fixedSize(horizontal: false, vertical: true)
+              .transition(.opacity.combined(with: .offset(y: 8)))
+              .background(alignment: .topLeading) {
+                Rectangle().fill(Palette.trunk).frame(width: 2)
+                  .padding(.leading, Geometry.trunkX - 1)
+                  .padding(.top, rest.isEmpty ? 0 : -8)
+              }
+          }
+        } else {
+          rows
+        }
+      }
+      .frame(maxWidth: column.width, alignment: .leading)
+      .padding(EdgeInsets(top: 16, leading: column.margin, bottom: 16, trailing: column.margin))
       .frame(maxWidth: .infinity, alignment: .leading)
     }
     .defaultScrollAnchor(.bottom)
     .background(Palette.sheet)
     // A page that arrives while the top is still in view asks for the next.
     .onChange(of: earliest) { _, _ in if nearTop { earlier?() } }
-    .onChange(of: items.map(\.id), initial: true) { _, ids in
-      guard !ids.isEmpty else { return }
-      let now = Date()
-      if baselineUntil == nil { baselineUntil = now.addingTimeInterval(1) }
-      if let until = baselineUntil, now < until { known.formUnion(ids) }
+  }
+
+  private func row(_ entry: TrunkEntry, lastUser: String?) -> some View {
+    let attempt: Int64?
+    let role: String?
+    let name: String
+    switch entry.value {
+    case .lead(let lead): attempt = lead.attemptID; role = nil; name = lead.model
+    case .branch(let branch): attempt = branch.attemptID; role = branch.role; name = branch.model
+    default: attempt = nil; role = nil; name = ""
     }
+    return TrunkRow(entry: entry, state: state.row(entry.id), inspect: inspect,
+      account: attempt.flatMap(account), effort: effort(role, name), lastUser: lastUser == entry.id,
+      from: { if case .question = entry.value { return askedAfter(entry.id) }; return nil }(),
+      decision: { if case .question = entry.value { return decision }; return nil }())
+      .equatable()
   }
-
-  private func arrived(_ id: String) -> Bool {
-    guard let until = baselineUntil else { return false }
-    return Date() >= until && !known.contains(id)
+  private func askedAfter(_ id: String) -> TrunkBranch? {
+    var last: TrunkBranch?
+    for item in items {
+      if item.id == id { return last }
+      if case .branch(let branch) = item.value { last = branch }
+    }
+    return nil
   }
+}
 
-  @ViewBuilder private func row(_ item: TrunkItem, lastUser: String?) -> some View {
+struct TrunkColumn: Equatable {
+  var width: CGFloat = 720
+  var margin: CGFloat = 28
+  init() {}
+  init(_ available: CGFloat) {
+    margin = TrunkView.margin(for: available)
+    width = TrunkView.column(for: available)
+  }
+}
+private struct TrunkColumnKey: EnvironmentKey { static let defaultValue = TrunkColumn() }
+private struct TrunkRowStateKey: EnvironmentKey { static let defaultValue: TrunkRowState? = nil }
+private struct TrunkMarkdownKey: EnvironmentKey { static let defaultValue: [String: ParsedMarkdown] = [:] }
+extension EnvironmentValues {
+  var trunkColumn: TrunkColumn {
+    get { self[TrunkColumnKey.self] } set { self[TrunkColumnKey.self] = newValue }
+  }
+  var trunkRowState: TrunkRowState? {
+    get { self[TrunkRowStateKey.self] } set { self[TrunkRowStateKey.self] = newValue }
+  }
+  var trunkMarkdown: [String: ParsedMarkdown] {
+    get { self[TrunkMarkdownKey.self] } set { self[TrunkMarkdownKey.self] = newValue }
+  }
+}
+
+struct TrunkRow: View, Equatable {
+  let entry: TrunkEntry
+  let state: TrunkRowState
+  let inspect: (TimelineReference) -> Void
+  let account: String?
+  let effort: Effort?
+  let lastUser: Bool
+  let from: TrunkBranch?
+  let decision: TrunkDecision?
+  nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.entry == rhs.entry && lhs.state === rhs.state && lhs.account == rhs.account
+      && lhs.effort == rhs.effort && lhs.lastUser == rhs.lastUser && lhs.from == rhs.from
+      && lhs.decision?.options == rhs.decision?.options && lhs.decision?.root == rhs.decision?.root
+      && lhs.decision?.enabled == rhs.decision?.enabled
+  }
+  var body: some View {
+    row.environment(\.trunkRowState, state).environment(\.trunkMarkdown, entry.markdown)
+  }
+  @ViewBuilder private var row: some View {
+    let item = entry.value
     switch item {
     case .gap(_, let text):
       HStack(spacing: 8) {
@@ -122,7 +188,7 @@ struct TrunkView: View {
       )
       .padding(.leading, Geometry.leadInset)
     case .user(let id, let text, let delivery):
-      UserBubble(text: text, delivery: delivery, flight: id == lastUser ? UserBubble.flight(text) : "bubble-" + id)
+      UserBubble(text: text, delivery: delivery, flight: lastUser ? UserBubble.flight(text) : "bubble-" + id)
     case .notice(_, let text):
       TrunkKnot(fill: Palette.sheet, edge: Palette.fog) {
         Text(text).font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
@@ -132,34 +198,20 @@ struct TrunkView: View {
         Text(text).font(Typeface.text(12.5)).foregroundStyle(Palette.red).textSelection(.enabled)
       }
     case .question(_, let text, let author):
-      DecisionView(text: text, author: author, from: askedAfter(item.id), decision: decision)
+      DecisionView(text: text, author: author, from: from, decision: decision)
     case .lead(let lead):
       LeadView(
         lead: lead, inspect: inspect, expanded: binding(item.id, default: lead.kind != .check),
-        account: account(lead.attemptID), effort: effort(nil, lead.model))
+        account: account, effort: effort)
     case .branch(let branch):
       BranchView(
         branch: branch, inspect: inspect, expanded: binding(item.id, default: false),
-        arrived: arrived(item.id), account: account(branch.attemptID), effort: effort(branch.role, branch.model))
+        arrived: entry.firstRevision > 0, state: state, summary: entry.summary, account: account, effort: effort)
     }
-  }
-
-  // The role whose report came right before the question, which raised it.
-  private func askedAfter(_ id: String) -> TrunkBranch? {
-    var last: TrunkBranch?
-    for item in items {
-      if item.id == id { return last }
-      if case .branch(let branch) = item { last = branch }
-    }
-    return nil
   }
 
   private func binding(_ id: String, default open: Bool) -> Binding<Bool> {
-    Binding(
-      get: { toggled.contains(id) ? !open : open },
-      set: { value in
-        if value == open { toggled.remove(id) } else { toggled.insert(id) }
-      })
+    Binding(get: { state.expanded ?? open }, set: { state.expanded = $0 })
   }
 }
 
@@ -255,6 +307,8 @@ private struct BranchView: View {
   @Binding var expanded: Bool
   // Started while the user was watching: the knot grows onto the trunk.
   var arrived = false
+  let state: TrunkRowState
+  let summary: AttributedString?
   var account: String? = nil
   var effort: Effort? = nil
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -286,15 +340,6 @@ private struct BranchView: View {
     }
     return out
   }
-  // The report's opening lines: the last prose the role wrote.
-  private var result: String? {
-    for case .prose(_, let text, _, _, _) in steps.reversed() {
-      let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ")
-        .trimmingCharacters(in: .whitespaces)
-      if !flat.isEmpty { return flat }
-    }
-    return nil
-  }
   // Failed checks and errors stay in view even while the steps are folded.
   private var problems: [TrunkBlock] {
     steps.filter { block in
@@ -313,8 +358,8 @@ private struct BranchView: View {
       if now {
         ActivityLines(steps: steps, live: true).padding(.top, 2)
       } else {
-        if let result {
-          MarkdownLine(text: result).padding(.top, 2)
+        if let summary {
+          MarkdownLine(plain: summary).padding(.top, 2)
         } else if let summary = branch.summary {
           Text(summary).font(Typeface.text(13.5)).foregroundStyle(failed ? Palette.red : Palette.fog)
         }
@@ -347,7 +392,9 @@ private struct BranchView: View {
         .scaleEffect(arrived && grown < 1 ? 0.3 : 1, anchor: .center)
     }
     .onAppear {
-      guard arrived, !reduceMotion else { return }
+      guard arrived, !state.arrivalConsumed else { return }
+      state.arrivalConsumed = true
+      guard !reduceMotion else { return }
       grown = 0
       withAnimation(.timingCurve(0.2, 0.8, 0.2, 1, duration: Motion.slow)) { grown = 1 }
     }
@@ -387,14 +434,15 @@ private struct Changed: View {
 // What the Lead asked the role to do, hanging off its name.
 private struct InstructionLine: View {
   let text: String
-  @State private var open = false
+  @Environment(\.trunkRowState) private var state
+  private var open: Bool { state?.instructionOpen ?? false }
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 7) {
       Elbow().stroke(Palette.branch, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
         .frame(width: 9, height: 9).offset(y: -2)
       Text(text).font(Typeface.text(13)).foregroundStyle(Palette.ink.opacity(0.85))
         .lineLimit(open ? nil : 2).textSelection(.enabled)
-        .onTapGesture { open.toggle() }
+        .onTapGesture { state?.instructionOpen.toggle() }
     }
   }
 }
@@ -413,10 +461,8 @@ private struct Elbow: Shape {
 
 // Markdown read as one plain paragraph, cut at two lines.
 private struct MarkdownLine: View {
-  let text: String
+  let plain: AttributedString
   var body: some View {
-    let plain = (try? AttributedString(
-      markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
     Text(plain).font(Typeface.text(13.5)).lineSpacing(3).foregroundStyle(Palette.ink)
       .lineLimit(2).textSelection(.enabled).frame(maxWidth: 640, alignment: .leading)
   }
@@ -559,7 +605,11 @@ private struct DecisionView: View {
   @State private var width: CGFloat = 600
   // Looking is not answering: a click selects (and opens the file), and only
   // Choose sends. The layout can reflow under the pointer when the panel opens.
-  @State private var selected: Int?
+  @Environment(\.trunkRowState) private var rowState
+  private var selected: Int? {
+    get { rowState?.selectedChoice }
+    nonmutating set { rowState?.selectedChoice = newValue }
+  }
   // All in one row when they fit at 120pt or more, four as two by two; otherwise
   // one per row, so a row never ends with a lone choice.
   private var columns: Int {
@@ -805,7 +855,12 @@ private struct BlockList: View {
   // What the running attempt is doing now, for its latest work line.
   var liveLabel: String? = nil
   // Folded blocks the user opened: thinking and command output.
-  @State private var opened: Set<String> = []
+  @Environment(\.trunkRowState) private var state
+  @Environment(\.trunkMarkdown) private var markdown
+  private var opened: Set<String> {
+    get { state?.opened ?? [] }
+    nonmutating set { state?.opened = newValue }
+  }
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
@@ -829,7 +884,8 @@ private struct BlockList: View {
     case .prose(_, let text, let streaming, let interrupted, let author):
       VStack(alignment: .leading, spacing: 6) {
         // The caret follows the last streamed character.
-        MarkdownText(text: streaming && live ? text + " ▍" : text, size: 14, lineSpacing: 5, keepLines: true)
+        MarkdownText(text: streaming && live ? text + " ▍" : text, size: 14, lineSpacing: 5, keepLines: true,
+          parsed: markdown[streaming && live ? text + " ▍" : text])
           .textSelection(.enabled)
         if let author { AuthorLine(author: author) }
         if interrupted { CutTag(text: "Cut off") }
@@ -850,8 +906,8 @@ private struct BlockList: View {
             .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
         }
       }
-    case .tools(_, let tally):
-      CommandTools(tally: tally)
+    case .tools(let id, let tally):
+      CommandTools(id: id, tally: tally)
     case .modelChange(_, let text):
       HStack(spacing: 6) {
         Image(systemName: "arrow.left.arrow.right").font(.system(size: 11))
@@ -1095,7 +1151,14 @@ private struct CheckBlock: View {
   // A check that fails on screen flushes red once; its edge stays, and its
   // output opens on Show log.
   @State private var flush = 0.0
-  @State private var log = false
+  @Environment(\.trunkRowState) private var rowState
+  private var log: Bool {
+    get { rowState?.opened.contains("check-log-\(check.command_id)") == true }
+    nonmutating set {
+      if newValue { rowState?.opened.insert("check-log-\(check.command_id)") }
+      else { rowState?.opened.remove("check-log-\(check.command_id)") }
+    }
+  }
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -1313,8 +1376,15 @@ struct Chevron: View {
 }
 
 private struct CommandTools: View {
+  let id: String
   let tally: ToolTally
-  @State private var expanded = false
+  @Environment(\.trunkRowState) private var rowState
+  private var expanded: Bool {
+    get { rowState?.opened.contains(id) == true }
+    nonmutating set {
+      if newValue { rowState?.opened.insert(id) } else { rowState?.opened.remove(id) }
+    }
+  }
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       Button { expanded.toggle() } label: {

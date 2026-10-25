@@ -261,6 +261,72 @@ enum TrunkBuilder {
     return items
   }
 
+  // A chapter owns all its runs, even when another role's rows interleave.
+  // Lead runs remain separate slots in journal order; branches merge at their first slot.
+  enum Unit: Hashable {
+    case gap, row(String), chapter(Int64), question
+  }
+  struct Plan {
+    var slots: [(Unit, Int)] = []
+    var runs: [Int64: [[Int]]] = [:]
+    var openingRows: [String: Int] = [:]
+    var lastLead: Int64?
+  }
+  static func plan(_ input: TrunkInput) -> Plan {
+    var plan = Plan()
+    plan.lastLead = input.chapters.values.filter { isLead($0, input) }.map(\.attempt_id).max()
+    if input.historyGap { plan.slots.append((.gap, 0)) }
+    var previous: Int64?
+    for (i, row) in input.rows.enumerated() {
+      guard let id = row.attemptID, let chapter = input.chapters[id] else {
+        plan.openingRows[row.id] = i
+        plan.slots.append((.row(row.id), 0)); previous = nil; continue
+      }
+      if previous == id {
+        let last = plan.runs[id]!.count - 1
+        plan.runs[id]![last].append(i)
+      } else {
+        let offset = plan.runs[id, default: []].count
+        plan.runs[id, default: []].append([i])
+        if offset == 0 || isLead(chapter, input) { plan.slots.append((.chapter(id), offset)) }
+      }
+      previous = id
+    }
+    for chapter in input.chapters.values.sorted(by: { $0.started_ms < $1.started_ms })
+    where plan.runs[chapter.attempt_id] == nil && chapter.ended_ms == nil {
+      plan.runs[chapter.attempt_id] = [[]]
+      plan.slots.append((.chapter(chapter.attempt_id), 0))
+    }
+    // Keep a slot even while there is no question, so it can change independently.
+    plan.slots.append((.question, 0))
+    return plan
+  }
+  static func items(_ unit: Unit, plan: Plan, input: TrunkInput) -> [TrunkItem] {
+    switch unit {
+    case .gap: return [.gap(id: "gap", text: "Some earlier history isn't shown")]
+    case .row(let id):
+      guard let index = plan.openingRows[id] else { return [] }
+      return trunkLevel(input.rows[index], input).map { [$0] } ?? []
+    case .question:
+      guard let question = input.question, !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+      let asked = input.rows.last { $0.kind == "waiting" && $0.text == question && $0.attemptID != nil }
+      return [.question(id: "question", text: question, author: hasConversation(input) ? asked.flatMap(author) : nil)]
+    case .chapter(let id):
+      guard let chapter = input.chapters[id], let runs = plan.runs[id] else { return [] }
+      var out: [TrunkItem] = []
+      for (index, run) in runs.enumerated() {
+        let rows = run.map { input.rows[$0] }
+        if index > 0 && !isLead(chapter, input) {
+          merge(rows, into: &out, attempt: id, input: input)
+        } else {
+          out.append(section(chapter, rows: rows, input: input, lastLead: plan.lastLead,
+            firstSegment: index == 0, finalSegment: index == runs.count - 1))
+        }
+      }
+      return out
+    }
+  }
+
   static func isLead(_ chapter: AttemptChapter, _ input: TrunkInput) -> Bool {
     guard let lead = input.leadRole else { return false }
     return chapter.source.role == lead && chapter.parent_attempt == nil
@@ -360,43 +426,25 @@ enum TrunkBuilder {
   private static func merge(
     _ rows: [EventRow], into items: inout [TrunkItem], attempt: Int64, input: TrunkInput
   ) {
-    guard let index = items.lastIndex(where: { $0.id.hasSuffix("-\(attempt)") }) else { return }
+    guard let index = items.lastIndex(where: {
+      if case .branch(let branch) = $0 { return branch.attemptID == attempt }
+      return false
+    }), case .branch(let branch) = items[index] else { return }
     let checks = input.checks.values.filter { $0.after_attempt_id == attempt }
       .sorted { $0.started_ms < $1.started_ms }
-    switch items[index] {
-    case .lead(let lead):
-      let previous = lead.blocks.filter {
-        if case .check = $0 { return false }
-        if case .files = $0 { return false }
-        return true
-      }
-      items[index] = .lead(
-        TrunkLead(
-          attemptID: lead.attemptID, model: lead.model, provider: lead.provider, kind: lead.kind,
-          startedMs: lead.startedMs,
-          endedMs: lead.endedMs, segmentID: lead.segmentID,
-          blocks: attribute(
-            blocks(rows, checks: checks, ended: lead.endedMs != nil, before: previous),
-            keep: keepsAuthor(lead.kind, input)),
-          live: lead.live))
-    case .branch(let b):
-      let previous = b.blocks.filter {
-        if case .check = $0 { return false }
-        if case .files = $0 { return false }
-        return true
-      }
-      let merged = attribute(
-        blocks(
-          rows, checks: checks, ended: b.endedMs != nil, before: previous),
-        keep: false)
-      items[index] = .branch(
-        TrunkBranch(
-          attemptID: b.attemptID, title: b.title, role: b.role, symbol: b.symbol, model: b.model,
-          provider: b.provider, state: b.state, startedMs: b.startedMs, endedMs: b.endedMs,
-          endReason: b.endReason, summary: b.summary, redo: b.redo, blocks: merged,
-          liveLabel: b.state == .now ? liveLabel(rows) ?? b.liveLabel : nil))
-    default: break
+    let previous = branch.blocks.filter {
+      if case .check = $0 { return false }
+      if case .files = $0 { return false }
+      return true
     }
+    let merged = attribute(
+      blocks(rows, checks: checks, ended: branch.endedMs != nil, before: previous), keep: false)
+    items[index] = .branch(
+      TrunkBranch(
+        attemptID: branch.attemptID, title: branch.title, role: branch.role, symbol: branch.symbol, model: branch.model,
+        provider: branch.provider, state: branch.state, startedMs: branch.startedMs, endedMs: branch.endedMs,
+        endReason: branch.endReason, summary: branch.summary, redo: branch.redo, blocks: merged,
+        liveLabel: branch.state == .now ? liveLabel(rows) ?? branch.liveLabel : nil))
   }
 
   // Ordered blocks of one attempt. Consecutive tool rows fold into one tally;

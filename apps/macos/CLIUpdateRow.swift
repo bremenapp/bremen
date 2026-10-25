@@ -4,10 +4,10 @@ import SwiftUI
 // Shared by a saved account and a failed first connection. All decisions about
 // versions, commands and active work come from the native host.
 struct CLIUpdateRow: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let recovery: CLIRecovery
   var health: CLIHealth? = nil
-  @EnvironmentObject private var modal: ModalCenter
+  @Environment(ModalCenter.self) private var modal
 
   private var progress: CLIUpdateProgress? {
     model.home?.cli_update.flatMap {
@@ -99,7 +99,7 @@ struct CLIUpdateRow: View {
 }
 
 struct CLIUpdateConfirmation: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let plan: CLIUpdatePlan
   let close: () -> Void
 

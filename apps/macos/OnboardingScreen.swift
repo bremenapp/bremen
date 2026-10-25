@@ -4,7 +4,7 @@ import SwiftUI
 // welcome, then the default crew's role models and Get started. Shown only
 // while no provider was connected when the app opened.
 struct OnboardingScreen: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let done: () -> Void
 
   private var ready: Bool {
@@ -73,7 +73,7 @@ struct OnboardingScreen: View {
 // Each role's default model, effort and speed: the default crew first, then the
 // remaining roles behind a disclosure. Later changes happen on the crew screen.
 private struct RoleModels: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   @State private var more = false
 
   private var defaultTeam: ExecutionSnapshot? {

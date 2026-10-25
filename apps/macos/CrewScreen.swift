@@ -16,8 +16,8 @@ let pickerSymbols: [RoleSymbol] = [
 // checked in its column. The Lead belongs to every crew. The role columns stay
 // put and the crew columns scroll sideways once they outgrow the page.
 struct RolesCrewsScreen: View {
-  @ObservedObject var model: AppModel
-  @EnvironmentObject private var modal: ModalCenter
+  let model: AppModel
+  @Environment(ModalCenter.self) private var modal
   static let crewWidth: CGFloat = 88
   static let nameWidth: CGFloat = 150
   private static let headHeight: CGFloat = 48
@@ -207,8 +207,8 @@ struct RolesCrewsScreen: View {
 // Names a new or copied crew.
 // Opens the recommended models card; it sits at the end of the Roles & crews heading.
 struct RecommendationsButton: View {
-  @ObservedObject var model: AppModel
-  @EnvironmentObject private var modal: ModalCenter
+  let model: AppModel
+  @Environment(ModalCenter.self) private var modal
   var body: some View {
     if model.recommendations != nil {
       Button {
@@ -333,7 +333,7 @@ private extension View {
 
 // A role's own defaults: on the role list and on first run.
 struct RoleTable: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let roles: [RoleRevision]
   var speed = true
   // Opens the role editor and confirms a deletion; without them the table only changes models.
@@ -354,7 +354,7 @@ struct RoleTable: View {
 }
 
 private struct RoleLine: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let role: RoleRevision
   let speed: Bool
   var nameWidth: CGFloat? = nil
@@ -658,7 +658,7 @@ private struct Tag: View {
 // Confirms a crew deletion. Deleting the default with several crews left asks
 // which one becomes the default; the host never chooses among several.
 private struct DeleteCrewDialog: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let team: ExecutionSnapshot
   let others: [ExecutionSnapshot]
   let isDefault: Bool
@@ -725,8 +725,8 @@ private struct DeleteCrewDialog: View {
 // A role's name, symbol and instructions in a modal card. Models are chosen in
 // the tables, except for a new role, which needs one before it can be made.
 private struct RoleEditor: View {
-  @ObservedObject var model: AppModel
-  @EnvironmentObject private var modal: ModalCenter
+  let model: AppModel
+  @Environment(ModalCenter.self) private var modal
   let role: RoleRevision?
   let lead: Bool
   // Crews a new role joins; starts with the crew it was added from.
@@ -1049,7 +1049,7 @@ enum StarterSymbol {
 }
 
 private struct RecommendationsCard: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let close: () -> Void
   // Every role the table recommends, in its order (the Recommended models
   // board). A default role the user doesn't have shows too, with Add in place

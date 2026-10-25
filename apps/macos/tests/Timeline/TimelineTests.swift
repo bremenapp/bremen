@@ -28,6 +28,7 @@ func page(_ entries: [JSON], seq: Int, capturing: Bool = true, state: String = "
 }
 @main struct TimelineTests {
   static func main() throws {
+    checkRowIndexAfterWindowChanges()
     // IDs must not pass through Double and lose precision.
     let id = json("9007199254740993")
     precondition(id.int == 9_007_199_254_740_993)
@@ -68,4 +69,23 @@ func page(_ entries: [JSON], seq: Int, capturing: Bool = true, state: String = "
     precondition(history.rows.allSatisfy { !$0.truncated })
     print("Native timeline checks passed")
   }
+}
+
+private func checkRowIndexAfterWindowChanges() {
+  var timeline = TimelineModel()
+  timeline.apply(page([entry(1, "start", ""), entry(2, "append", "old")], seq: 2))
+  timeline.apply(page((3...205).map { fixtureEntry($0, text: "row-\($0)") }, seq: 205))
+  precondition(timeline.rows.count == 200 && timeline.rows.first?.id == "event-6")
+  timeline.apply(page([entry(206, "append", "new")], seq: 206))
+  precondition(timeline.rows.last?.text == "new" && timeline.rows.last?.partial == true)
+  let earlier = page([fixtureEntry(1), fixtureEntry(2)], seq: 2)
+  timeline.prepend(earlier)
+  timeline.apply(page([entry(207, "append", " tail")], seq: 207))
+  precondition(timeline.rows.last?.text == "new tail")
+  let pruned = fixtureDecode(TimelinePage.self, fixturePage([entry(208, "replace", "replacement")],
+    seq: 208, omitted: 150, capturing: true, state: "Running"))
+  timeline.apply(pruned)
+  precondition(timeline.rows.last?.text == "replacement")
+  precondition(timeline.rows.dropLast().allSatisfy { $0.lastSequence > 150 })
+  precondition(Set(timeline.rows.map(\.id)).count == timeline.rows.count)
 }

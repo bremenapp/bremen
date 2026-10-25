@@ -1,5 +1,5 @@
 import AppKit
-import Combine
+import Observation
 import SwiftUI
 
 @MainActor
@@ -12,7 +12,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
   // The user chose to stop running work in the quit dialog.
   private var quitConfirmed = false
   private var quitDialog = false
-  private var badge: AnyCancellable?
   private let notifier = TaskNotifier()
   private var appearance: NSKeyValueObservation?
   private var closeNoticeShown: Bool {
@@ -32,16 +31,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     // The Dock badge counts tasks waiting for the user, and a task that starts
     // waiting, finishes or fails posts a notification.
-    badge = model.$home.sink { [weak self] home in
+    observeHome()
+  }
+  private func observeHome() {
+    withObservationTracking {
+      let home = model.home
       let count = home?.response_needed ?? 0
       NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
-      guard let self, let home else { return }
-      self.notifier.observe(
-        home.notification_tasks, preferences: home.notifications,
-        showing: self.window?.isVisible == true && self.window?.isMiniaturized == false
-          ? self.model.displayedTask : nil)
+      if let home {
+        notifier.observe(
+          home.notification_tasks, preferences: home.notifications,
+          showing: window?.isVisible == true && window?.isMiniaturized == false
+            ? model.displayedTask : nil)
+      }
+    } onChange: { [weak self] in
+      Task { @MainActor [weak self] in self?.observeHome() }
     }
   }
+
   @objc func showWindow() {
     if let window {
       window.makeKeyAndOrderFront(nil)
