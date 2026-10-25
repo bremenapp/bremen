@@ -83,7 +83,7 @@ pub(crate) fn specs(crew: &CrewConfig) -> Vec<Value> {
     specs.push(json!({"name":TITLE,"description":"Name the task once in the request's language, a few words, before other tool calls.",
         "inputSchema":{"type":"object","properties":{"title":{"type":"string","minLength":1}},
             "required":["title"],"additionalProperties":false}}));
-    specs.push(json!({"name":ASK,"description":"End this turn to ask the user a question with two to four choices, optionally recommending one by its zero-based index.",
+    specs.push(json!({"name":ASK,"description":"End this turn to ask the user a question with two to four choices, optionally recommending one by its zero-based index. Ask, here or in prose when choices do not fit, only when material ambiguity blocks the work or the choice depends on the user's taste or priorities, such as visual design, naming or a hard-to-reverse direction; otherwise decide from the evidence and continue.",
         "inputSchema":{"type":"object","properties":{
             "question":{"type":"string","minLength":1},
             "options":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"object",

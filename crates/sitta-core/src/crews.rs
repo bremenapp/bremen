@@ -207,7 +207,7 @@ impl CrewConfig {
             orchestrator: Some("orchestrator".into()),
             preferences: ExecutionPreferences::default(),
             roles: [
-                ("orchestrator", "Lead", "Plan the next action from the request, saved progress and evidence. Ask only when material ambiguity blocks the work. Answer simple questions yourself; give reading, commands and edits to the crew's roles and decide from their results."),
+                ("orchestrator", "Lead", "Plan the next action from the request, saved progress and evidence. Answer simple questions yourself; give reading, commands and edits to the crew's roles and decide from their results."),
                 ("architecture", "Architecture", "Investigate the relevant code, documents and history, then choose the structure and approach from the request and evidence. Use read-only subagents within this role when they help the investigation."),
                 ("implementation", "Implementation", "Implement the requested change and respond to verification failures."),
                 ("verification", "Verification", "Independently inspect the changes and propose checks grounded in the requested outcome."),
