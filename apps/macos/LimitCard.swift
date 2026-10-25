@@ -64,8 +64,7 @@ struct LimitCard: View {
       }
       footer
     }
-    .background(RoundedRectangle(cornerRadius: 16).fill(Palette.soft))
-    .clipShape(RoundedRectangle(cornerRadius: 16))
+    .padding(-14)
     .onChange(of: question) { _, _ in
       pick = nil
       effort = nil

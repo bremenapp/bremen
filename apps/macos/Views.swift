@@ -236,7 +236,8 @@ struct WorkspaceView: View {
               ? TrunkDecision(
                 options: model.control?.question_options ?? [], root: model.workspace?.path,
                 enabled: model.canAct, choose: model.answer)
-              : nil)
+              : nil,
+            turn: ResponseCard.shows(model) ? AnyView(ResponseCard(model: model)) : nil)
             .id(id)
             .environment(\.openFile) { file, from in
               withAnimation(reduceMotion ? nil : Motion.ease) {
@@ -261,7 +262,6 @@ struct WorkspaceView: View {
             if let notice = model.startNotices[id] {
               ErrorLine(text: notice, tone: Palette.fog) { model.startNotices[id] = nil }
             }
-            ResponseCard(model: model)
             Composer(model: model)
             UsageStrip(model: model)
           }

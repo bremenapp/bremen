@@ -1371,6 +1371,12 @@ struct ResponseCard: View {
     .onChange(of: model.control?.session, initial: true) { _, session in settled = session != nil }
   }
 
+  // Whether something waits for the user, so the thread draws its turn card.
+  static func shows(_ model: AppModel) -> Bool {
+    guard let control = model.control else { return false }
+    return control.pending != nil || (control.recovery != nil && control.running != true) || control.limit_question != nil
+  }
+
   private var cardKey: String {
     if let prompt = model.control?.pending { return "pending-\(prompt.id)" }
     if model.control?.recovery != nil && model.control?.running != true { return "recovery" }
@@ -1389,7 +1395,7 @@ struct ResponseCard: View {
           unknown: { model.action(.respond(false)) }, enabled: model.canAct)
       } else {
         ApprovalCard(
-          kind: prompt.kind, detail: prompt.detail.pretty,
+          kind: prompt.kind, reason: ApprovalCard.reason(prompt.detail), detail: ApprovalCard.action(prompt.detail),
           allow: { model.action(.respond(true)) }, decline: { model.action(.respond(false)) },
           enabled: model.canAct)
       }
@@ -1414,11 +1420,8 @@ private struct StopCard: View {
   @State private var showDetail = true
   var body: some View {
     VStack(alignment: .leading, spacing: 9) {
-      HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Text("Stop check").font(Typeface.text(11.5, .medium)).foregroundStyle(Palette.fog)
-        Text("Check that the previous run stopped").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
-          .tip("Files a run still writes could mix with the next one.")
-      }
+      Text("Check that the previous run stopped").font(Typeface.text(15, .semibold)).foregroundStyle(Palette.black)
+        .tip("Files a run still writes could mix with the next one.")
       if showDetail, let detail {
         // Short details take their own height; long ones scroll.
         Group {
@@ -1429,7 +1432,7 @@ private struct StopCard: View {
           }
         }
         .padding(8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.sheet))
+        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.paper))
       }
       HStack(spacing: 6) {
         Button("It stopped", action: confirm).buttonStyle(CardButton(primary: true))
@@ -1442,8 +1445,6 @@ private struct StopCard: View {
       }
       .disabled(!enabled)
     }
-    .padding(14)
-    .background(RoundedRectangle(cornerRadius: 16).fill(Palette.soft))
   }
   private func commands(_ detail: String) -> some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -1459,19 +1460,36 @@ private struct StopCard: View {
 
 private struct ApprovalCard: View {
   let kind: String
+  let reason: String?
   let detail: String
+  // What the provider asks to do: a command and its folder, or a file, when the
+  // request names one; otherwise the raw request.
+  static func action(_ d: JSON) -> String {
+    let params = d["params"], input = d["input"]
+    let command = [params["command"].text, input["command"].text].first { !$0.isEmpty }
+    if let command {
+      let folder = params["cwd"].text
+      return folder.isEmpty ? command : command + "\nin " + folder
+    }
+    let file = [input["file_path"].text, params["path"].text].first { !$0.isEmpty }
+    return file ?? d.pretty
+  }
+  static func reason(_ d: JSON) -> String? {
+    [d["params"]["reason"].text, d["input"]["description"].text].first { !$0.isEmpty }
+  }
   let allow: () -> Void
   let decline: () -> Void
   let enabled: Bool
   var body: some View {
     HStack(alignment: .top, spacing: 12) {
       VStack(alignment: .leading, spacing: 6) {
-        Text("Permission request").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
+        Text("Allow this action?").font(Typeface.text(15, .semibold)).foregroundStyle(Palette.black)
+        if let reason { Text(reason).font(Typeface.text(12.5)).foregroundStyle(Palette.fog) }
         Text(detail).font(Typeface.mono(11.5)).foregroundStyle(Palette.ink).lineLimit(4)
           .textSelection(.enabled)
           .padding(.horizontal, 8).padding(.vertical, 6)
           .frame(maxWidth: .infinity, alignment: .leading)
-          .background(RoundedRectangle(cornerRadius: 8).fill(Palette.sheet))
+          .background(RoundedRectangle(cornerRadius: 8).fill(Palette.paper))
       }
       Spacer(minLength: 8)
       HStack(spacing: 6) {
@@ -1479,8 +1497,6 @@ private struct ApprovalCard: View {
         Button("Deny", action: decline).buttonStyle(CardButton(primary: false))
       }.disabled(!enabled)
     }
-    .padding(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 12))
-    .background(RoundedRectangle(cornerRadius: 16).fill(Palette.soft))
   }
 }
 

@@ -74,8 +74,6 @@ struct ElicitationCard: View {
       }
     }
     .disabled(!enabled)
-    .padding(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 12))
-    .background(RoundedRectangle(cornerRadius: 16).fill(Palette.soft))
   }
 
   private func binding(_ name: String) -> Binding<ElicitationField.Value?> {

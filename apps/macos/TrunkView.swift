@@ -37,6 +37,9 @@ struct TrunkView: View {
   // The first sequence shown; it moves when an earlier page joins.
   var earliest: Int64 = 0
   var decision: TrunkDecision? = nil
+  // Another request for the user (approval, stop check, limit), drawn at the
+  // end of the thread in the same card as a question.
+  var turn: AnyView? = nil
   static func margin(for width: CGFloat) -> CGFloat { min(240, max(28, width * 0.1)) }
   static func column(for width: CGFloat) -> CGFloat { min(1100, max(0, width - 2 * margin(for: width))) }
   @State private var toggled: Set<String> = []
@@ -70,9 +73,12 @@ struct TrunkView: View {
             }
         }
         ForEach(Array(opening)) { item in row(item, lastUser: lastUser) }
-        if !rest.isEmpty {
+        if !rest.isEmpty || turn != nil {
           VStack(alignment: .leading, spacing: 16) {
             ForEach(Array(rest)) { item in row(item, lastUser: lastUser) }
+            if let turn {
+              TurnCard(mark: "!") { turn }.transition(.opacity.combined(with: .offset(y: 8)))
+            }
           }
           .background(alignment: .topLeading) {
             Rectangle().fill(Palette.trunk).frame(width: 2)
@@ -556,8 +562,7 @@ private struct DecisionView: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text("Your turn").font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black).frame(minHeight: 26)
+    TurnCard(mark: "?") {
       VStack(alignment: .leading, spacing: 4) {
         Text(text).font(Typeface.text(15, .semibold)).foregroundStyle(Palette.black)
           .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -589,15 +594,28 @@ private struct DecisionView: View {
           .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         }
       }
-      .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .background(RoundedRectangle(cornerRadius: 12).fill(Palette.sheet))
-      .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.Turn.edge, lineWidth: 1.5))
+    }
+  }
+}
+
+// Everything that waits for the user looks the same: an amber knot, "Your
+// turn", and the only bordered card in the thread.
+struct TurnCard<Content: View>: View {
+  let mark: String
+  @ViewBuilder let content: Content
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Your turn").font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black).frame(minHeight: 26)
+      content
+        .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Palette.sheet))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.Turn.edge, lineWidth: 1.5))
     }
     .padding(.leading, Geometry.leadInset)
     .overlay(alignment: .topLeading) {
       Circle().fill(Palette.Turn.fill).overlay(Circle().strokeBorder(Palette.Turn.edge, lineWidth: 1.5))
-        .overlay(Text("?").font(Typeface.text(13, .bold)).foregroundStyle(Palette.onBrass))
+        .overlay(Text(mark).font(Typeface.text(13, .bold)).foregroundStyle(Palette.onBrass))
         .frame(width: Geometry.node, height: Geometry.node)
         .offset(x: Geometry.trunkX - Geometry.node / 2, y: 1)
     }
