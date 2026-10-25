@@ -167,6 +167,12 @@ struct Sidebar: View {
           }
           hiddenRow
           olderRow
+          // Once Home answers with nothing, the list says so in the no-match line's voice.
+          if !searching && model.home != nil && model.creation?.active != true && model.taskRows.isEmpty {
+            Text("No tasks yet")
+              .font(Typeface.text(12)).foregroundStyle(Palette.fog)
+              .padding(.horizontal, 18).padding(.top, 12)
+          }
           if searching && model.search?.loading == false && rows.isEmpty {
             Text("No tasks match ‘\(query)’")
               .font(Typeface.text(12)).foregroundStyle(Palette.fog)
