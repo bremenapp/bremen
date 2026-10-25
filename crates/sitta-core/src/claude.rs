@@ -918,10 +918,20 @@ impl ClaudeAttempt {
             store, &attempt,
         )?);
         native::configure(&mut spec, &addition)?;
+        let git = crate::git_protection::GitProtection::prepare(store, attempt.task_id)?;
+        if let Some(git) = &git {
+            git.environment(&mut spec)?;
+        }
         let runtime = if a.writes_workspace {
             let workspace = store.task(attempt.task_id)?.workspace;
             let git_metadata = store.git_write_directories(attempt.task_id)?;
-            inheritance::writer(&mut spec, &workspace, &git_metadata)?
+            let runtime = inheritance::writer(&mut spec, &workspace, &git_metadata)?;
+            if let Some(git) = &git {
+                let mut profile = spec.args[1].to_string_lossy().into_owned();
+                profile.push_str(&git.seatbelt()?);
+                spec.args[1] = profile.into();
+            }
+            runtime
         } else {
             inheritance::read_only(&mut spec)?
         };
@@ -1840,3 +1850,12 @@ impl ClaudeAttempt {
 }
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) fn git_fixture_command(
+    spec: &mut ProcessCommand,
+    workspace: &Path,
+    metadata: &[PathBuf],
+) -> Result<tempfile::TempDir> {
+    inheritance::writer(spec, workspace, metadata)
+}

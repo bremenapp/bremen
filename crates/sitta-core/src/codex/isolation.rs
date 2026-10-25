@@ -48,6 +48,7 @@ impl NativePolicy {
         workspace: &Path,
         home: &Path,
         writes: bool,
+        git: Option<&crate::git_protection::GitProtection>,
     ) -> Result<Self> {
         let name = format!("sitta-{}", crate::identity::fresh()?);
         let parent = if writes { ":workspace" } else { ":read-only" };
@@ -58,9 +59,17 @@ impl NativePolicy {
                 filesystem.insert(format!("{}{suffix}", database.display()), json!("deny"));
             }
         }
+        if let Some(git) = git.filter(|_| writes) {
+            for (path, access) in git.filesystem() {
+                filesystem.insert(path.to_string_lossy().into_owned(), json!(access));
+            }
+        }
         // A denied read is preserved by Codex even after an approved command
         // fails in its sandbox. Without it, untrusted may retry unsandboxed.
-        let mut profile = json!({"extends":parent,"network":{"enabled":false}});
+        let mut profile = json!({"extends":parent});
+        if !writes {
+            profile["network"] = json!({"enabled":false});
+        }
         if !filesystem.is_empty() {
             profile["filesystem"] = json!(filesystem);
         }
@@ -76,16 +85,18 @@ impl NativePolicy {
             )
             .into(),
         ]);
-        spec.args.extend([
-            "-c".into(),
-            format!("permissions.{name}.network.enabled=false").into(),
-        ]);
+        if !writes {
+            spec.args.extend([
+                "-c".into(),
+                format!("permissions.{name}.network.enabled=false").into(),
+            ]);
+        }
         // One inline table: Codex splits a dotted -c key at every dot, so a
         // path such as tasks.sqlite can't be part of the key.
         if !filesystem.is_empty() {
             let mut entries = Vec::new();
-            for path in filesystem.keys() {
-                entries.push(format!("{}=\"deny\"", quoted(Path::new(path))?));
+            for (path, access) in &filesystem {
+                entries.push(format!("{}={access}", quoted(Path::new(path))?));
             }
             spec.args.extend([
                 "-c".into(),
@@ -165,7 +176,7 @@ mod tests {
         std::os::unix::fs::symlink(&original, &config)?;
         let store = Store::open(&root.join("control.db"))?;
         let mut spec = ProcessCommand::new("codex");
-        let policy = NativePolicy::apply(&mut spec, &store, &workspace, &root, false)?;
+        let policy = NativePolicy::apply(&mut spec, &store, &workspace, &root, false, None)?;
         policy.verify_bindings()?;
         fs::remove_file(&config)?;
         std::os::unix::fs::symlink(&replacement, &config)?;
@@ -190,7 +201,7 @@ mod tests {
         fs::write(workspace.join("AGENTS.md"), "inherited instructions")?;
         let store = Store::open(&root.join("control.db"))?;
         let mut spec = ProcessCommand::new("/usr/bin/python3");
-        let policy = NativePolicy::apply(&mut spec, &store, &workspace, &root, false)?;
+        let policy = NativePolicy::apply(&mut spec, &store, &workspace, &root, false, None)?;
         policy.verify(&json!({"permissions":{&policy.name:policy.profile}}))?;
         let output = Command::new(&spec.program)
             .args(["-c", r#"

@@ -20,6 +20,7 @@ pub(super) struct Profile {
     pub cwd: PathBuf,
     executable: PathBuf,
     sandbox: String,
+    git_environment: std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString>,
     pub(super) native: bool,
     pub(super) allow_credits: bool,
 }
@@ -177,7 +178,7 @@ impl Profile {
         &mut self,
         workspace: &Path,
         writes: bool,
-        git_metadata: &[PathBuf],
+        git: Option<&crate::git_protection::GitProtection>,
         expected_account: &str,
         rules: Option<&str>,
     ) -> Result<super::bridge::Bridge> {
@@ -220,7 +221,18 @@ impl Profile {
             self.root.join("config/hooks.json"),
             serde_json::to_vec(&hooks)?,
         )?;
-        self.sandbox = native_sandbox(&self.root, &workspace, writes, git_metadata)?;
+        self.sandbox = native_sandbox(
+            &self.root,
+            &workspace,
+            writes,
+            git.map_or(&[], |g| g.metadata.as_slice()),
+        )?;
+        if let Some(git) = git {
+            self.sandbox.push_str(&git.seatbelt()?);
+            let mut spec = ProcessCommand::new(&self.executable);
+            git.environment(&mut spec)?;
+            self.git_environment = spec.env;
+        }
         self.sandbox.push_str(&format!(
             "(deny file-write* (literal {}) (literal {}))\n",
             quoted(&socket)?,
@@ -357,6 +369,7 @@ impl Profile {
         fs::write(root.join("config/agents/sitta.md"), "---\nname: sitta\ndescription: Metadata connection.\nmainAgent: true\nsubagent: false\nmodel: inherit\ntools: []\n---\n")?;
         let sandbox = sandbox(&executable, &root)?;
         Ok(Self {
+            git_environment: Default::default(),
             runtime: directory,
             root,
             cwd,
@@ -418,6 +431,7 @@ impl Profile {
                 .env
                 .insert("TMPDIR".into(), self.root.join("tmp").into_os_string());
         }
+        command.env.extend(self.git_environment.clone());
         command
     }
     pub fn version(&self) -> Result<String> {

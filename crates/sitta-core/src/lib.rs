@@ -36,6 +36,8 @@ mod crews;
 pub mod diagnostics;
 pub mod folder_access;
 #[cfg(target_os = "macos")]
+mod git_protection;
+#[cfg(target_os = "macos")]
 mod git_workspace;
 #[cfg(target_os = "macos")]
 pub use git_workspace::{GitCreationControl, GitCreationPhase, GitCreationSnapshot, GitStart};
