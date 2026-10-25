@@ -26,6 +26,7 @@ struct CommandRecord: Equatable, Identifiable {
   let directory: String?
   let reference: TimelineReference?
   var running = false
+  var failed = false
 }
 
 // What a stretch of tools did. Files are counted once each, by path; a read or
@@ -53,21 +54,28 @@ struct ToolTally: Equatable {
   }
 
   enum Tone: Equatable { case plain, failed, declined }
+  // What the tools did in words, the count standing out: "Explored 2 files", "Ran 1 command".
+  // Reads and searches are exploring; edits and commands are what changed something.
   struct Phrase: Equatable {
-    let text: String
+    var verb = ""
+    let count: Int
+    let noun: String
     var tone = Tone.plain
+    var text: String { (verb.isEmpty ? "" : verb + " ") + "\(count) \(noun)" }
   }
-  // Verb, count and noun, in the order the work usually goes.
   var phrases: [Phrase] {
     var out: [Phrase] = []
-    if !read.isEmpty { out.append(Phrase(text: "Read " + Self.count(read.count, "file"))) }
-    if searches > 0 { out.append(Phrase(text: "Searched " + Self.count(searches, "time"))) }
-    if !modified.isEmpty { out.append(Phrase(text: "Edited " + Self.count(modified.count, "file"))) }
-    if commands > 0 { out.append(Phrase(text: "Ran " + Self.count(commands, "command"))) }
-    if failed > 0 { out.append(Phrase(text: "\(failed) failed", tone: .failed)) }
-    if declined > 0 { out.append(Phrase(text: "\(declined) denied", tone: .declined)) }
+    if !read.isEmpty { out.append(Phrase(verb: "Explored", count: read.count, noun: Self.noun(read.count, "file"))) }
+    if searches > 0 {
+      out.append(Phrase(verb: read.isEmpty ? "Explored" : "", count: searches, noun: Self.noun(searches, "search", "searches")))
+    }
+    if !modified.isEmpty { out.append(Phrase(verb: "Edited", count: modified.count, noun: Self.noun(modified.count, "file"))) }
+    if commands > 0 { out.append(Phrase(verb: "Ran", count: commands, noun: Self.noun(commands, "command"))) }
+    if failed > 0 { out.append(Phrase(count: failed, noun: "failed", tone: .failed)) }
+    if declined > 0 { out.append(Phrase(count: declined, noun: "denied", tone: .declined)) }
     return out
   }
+  static func noun(_ n: Int, _ one: String, _ many: String? = nil) -> String { n == 1 ? one : many ?? one + "s" }
   static func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
 }
 
@@ -468,7 +476,7 @@ enum TrunkBuilder {
         if activity.metadata.kind == .command || activity.metadata.command != nil {
           tally.records.append(CommandRecord(id: key, command: activity.metadata.command,
             directory: activity.metadata.working_directory, reference: references[key],
-            running: activity.status == .running))
+            running: activity.status == .running, failed: activity.status == .failed))
         }
         let paths = activity.metadata.targets.isEmpty ? [key] : activity.metadata.targets.map(\.path)
         switch activity.status {
@@ -645,10 +653,13 @@ enum TrunkBuilder {
   }
 }
 
+// Elapsed time with its units, "45s", "2m 50s", "1h 4m", so it never reads as a clock time.
 enum Clock {
   static func format(_ ms: Int64) -> String {
     let seconds = max(0, ms / 1000)
-    return "\(seconds / 60):" + String(format: "%02d", seconds % 60)
+    if seconds < 60 { return "\(seconds)s" }
+    if seconds < 3600 { return "\(seconds / 60)m \(seconds % 60)s" }
+    return "\(seconds / 3600)h \(seconds % 3600 / 60)m"
   }
 }
 

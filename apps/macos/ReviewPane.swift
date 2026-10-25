@@ -143,12 +143,10 @@ struct TaskPane: View {
     slot(.files, "Files") { EmptyView() }
     Spacer(minLength: 4)
     if layout.focusedTab == .changes, !facts.files.isEmpty {
-      Button(action: model.diff) {
-        Image(systemName: "plus.forwardslash.minus").font(.system(size: 11))
-          .frame(width: 26, height: 26).contentShape(Rectangle())
-      }
-      .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
-      .tip("Full diff").accessibilityLabel("Full diff")
+      Button("Diff", action: model.diff)
+        .font(Typeface.text(12, .medium)).padding(.horizontal, 8).frame(height: 26)
+        .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.ink)
+        .tip("Every change in one view")
     }
   }
 
@@ -331,8 +329,9 @@ struct ChangesPane: View {
   }
 }
 
-// The mark is the role whose finished attempt the core proved wrote the file
-// as it is now. Outside edits, deletions and older records have none.
+// The letter is the file's Git status. The tooltip names the role whose finished
+// attempt the core proved wrote the file as it is now; outside edits, deletions and
+// older records have none.
 private struct FileRow: View {
   let file: FileChange
   let open: Bool
@@ -347,6 +346,15 @@ private struct FileRow: View {
     case (nil, _): return "Author unknown"
     }
   }
+  private var status: (letter: String, word: String, color: Color) {
+    switch file.status {
+    case .added: ("A", "Added", Palette.added)
+    case .deleted: ("D", "Deleted", Palette.red)
+    case .modified: ("M", "Modified", Palette.fog)
+    case .typeChanged: ("T", "Type changed", Palette.fog)
+    case .modeChanged: ("M", "Permissions changed", Palette.fog)
+    }
+  }
   private var folder: String {
     let dir = (file.display_path as NSString).deletingLastPathComponent
     return dir.isEmpty ? "" : dir + "/"
@@ -355,15 +363,10 @@ private struct FileRow: View {
     VStack(alignment: .leading, spacing: 0) {
       Button(action: toggle) {
         HStack(spacing: 8) {
-          Group {
-            if let symbol = file.last_role?.symbol {
-              RoleMark(symbol: symbol, size: 12, color: Palette.ink)
-            } else {
-              Circle().fill(Palette.fog).frame(width: 3, height: 3)
-            }
-          }
-          .frame(width: 16)
-          .tip(authorTip)
+          // The Git status letter, as Git tools show it; who changed it is in the tooltip.
+          Text(status.letter).font(Typeface.mono(11, .semibold)).foregroundStyle(status.color)
+            .frame(width: 16)
+            .tip([status.word, authorTip].filter { !$0.isEmpty }.joined(separator: ". "))
           (Text(folder).foregroundColor(Palette.fog)
             + Text((file.display_path as NSString).lastPathComponent)
             .foregroundColor(file.status == .deleted ? Palette.fog : Palette.black))

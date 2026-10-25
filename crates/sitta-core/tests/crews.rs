@@ -1183,7 +1183,7 @@ fn symbols_survive_role_edits_and_legacy_snapshots_without_rewriting_history() {
         ("Architecture", RoleSymbol::Layers),
         ("Implementation", RoleSymbol::Code),
         ("Verification", RoleSymbol::ShieldCheck),
-        ("Design", RoleSymbol::Eye),
+        ("Design", RoleSymbol::Brush),
         ("Writing", RoleSymbol::Pen),
         ("Diagram", RoleSymbol::Nodes),
     ] {

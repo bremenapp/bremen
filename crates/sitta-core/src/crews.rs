@@ -224,7 +224,7 @@ impl CrewConfig {
                 symbol: match name {
                     "Architecture" => RoleSymbol::Layers,
                     "Computer Use" => RoleSymbol::Cursor,
-                    "Design" => RoleSymbol::Eye,
+                    "Design" => RoleSymbol::Brush,
                     "Writing" => RoleSymbol::Pen,
                     "Diagram" => RoleSymbol::Nodes,
                     _ => RoleSymbol::for_name(name),

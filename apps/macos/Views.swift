@@ -483,48 +483,40 @@ private struct ErrorLine: View {
 
 // What the task has used so far, quiet under the message box. Provider token
 // units differ, so totals stay per provider; each role's detail opens above.
-private struct UsageStrip: View {
+struct UsageStrip: View {
   let model: AppModel
+  @State private var card = false
   @State private var open = false
   @State private var detailHeight: CGFloat = 560
   var body: some View {
     if let report = model.report, !report.tokens.isEmpty {
-      Button { open.toggle() } label: {
-        // One row per provider, its figures in aligned columns; calls cover the whole task.
-        VStack(alignment: .leading, spacing: 3) {
-        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 3) {
+      Button { card.toggle() } label: {
+        // This task's tokens, not the plan usage in the sidebar: per provider a dot, the
+        // tokens it used and a ring for its fullest conversation. The card has the rest.
+        HStack(spacing: 14) {
           ForEach(report.tokens, id: \.provider) { entry in
-            let meters = report.meters(provider: entry.provider)
-            GridRow {
-              HStack(spacing: 6) {
-                ProviderMark(provider: entry.provider, size: 6)
-                Text(ProviderDirectory.name(entry.provider)).foregroundStyle(Palette.ink)
-              }
-              Text("\(Self.short(entry.tokens.input_tokens)) in")
-                .rolling(entry.tokens.input_tokens.map(Double.init)).gridColumnAlignment(.trailing)
-              Text(TaskUsageReport.cacheRate(meters).map { "\(Int(($0 * 100).rounded()))% cached" } ?? "")
-                .gridColumnAlignment(.trailing)
-              Text("\(Self.short(entry.tokens.output_tokens)) out")
-                .rolling(entry.tokens.output_tokens.map(Double.init)).gridColumnAlignment(.trailing)
-              Text(TaskUsageReport.cost(meters)?.short ?? "").foregroundStyle(Palette.ink)
-                .gridColumnAlignment(.trailing)
-              if entry.tokens.incomplete {
-                Image(systemName: "questionmark.circle").font(.system(size: 10)).foregroundStyle(Palette.faint)
-                  .tip("Some calls did not report tokens")
-              }
+            // The same figure for every provider, the tokens it used, which every provider
+            // reports; cost, which only some report, is in the card.
+            let headline = "\(Self.short(Self.total(entry.tokens))) tokens"
+            HStack(spacing: 5) {
+              ProviderMark(provider: entry.provider, size: 6)
+              Text(headline).foregroundStyle(Palette.ink)
+              ContextRing(fill: Self.context(report, entry.provider)?.value)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(ProviderDirectory.name(entry.provider)), \(headline)")
           }
         }
-        if let calls = report.calls, calls.total > 0 {
-          Text(Self.plural(calls.total, "call") + (calls.incomplete ? "+" : ""))
-            .rolling(Double(calls.total)).foregroundStyle(Palette.faint)
-        }
-        }
-        .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
-        .padding(.horizontal, 6).padding(.vertical, 4).contentShape(Rectangle())
+        .font(Typeface.text(11.5)).monospacedDigit()
+        .padding(.horizontal, 6).frame(height: 22).contentShape(Rectangle())
       }
       .buttonStyle(.tactile(.ghost, radius: 6))
-      .tip("Tokens this task used. Click for each role")
+      .hoverCard(isPresented: $card) {
+        TaskUsageCard(report: report, model: model) {
+          card = false
+          open = true
+        }
+      }
       .popover(isPresented: $open, arrowEdge: .top) {
         // A long task scrolls past the cap; a short one keeps its own height.
         ScrollView {
@@ -553,10 +545,125 @@ private struct UsageStrip: View {
       .accessibilityLabel("Task usage")
     }
   }
+  // Input and output together: what the provider spent on this task.
+  static func total(_ tokens: TaskUsageReport.Tokens) -> Int64? {
+    guard let input = tokens.input_tokens else { return tokens.output_tokens }
+    return input + (tokens.output_tokens ?? 0)
+  }
+  // The provider's fullest conversation at its latest request, and whose it is.
+  // A provider that reports no context window has none.
+  static func context(_ report: TaskUsageReport, _ provider: String) -> (value: Double, role: String)? {
+    report.rows.filter { $0.id.assigned.provider == provider }
+      .compactMap { row in row.context.map { ($0, row.id.role) } }
+      .max { $0.0 < $1.0 }
+  }
   static func plural(_ count: UInt64, _ noun: String) -> String { "\(count) \(noun)\(count == 1 ? "" : "s")" }
   // 418K, 1.2M: the strip only needs the size; the detail has exact counts.
   static func short(_ value: Int64?) -> String {
     value.map { $0.formatted(.number.notation(.compactName).precision(.significantDigits(1...3))) } ?? "–"
+  }
+}
+
+// How full a conversation's context window is: a progress ring on a full track, as in
+// other coding apps; red from 90%. The track tells it apart from the turning arc.
+// Every provider has the ring; one that reports no context window, or has not
+// answered yet, shows it dashed and empty, so the row reads the same everywhere.
+private struct ContextRing: View {
+  let fill: Double?
+  var size: CGFloat = 12
+  var body: some View {
+    let label = fill.map { "Context \(Int(($0 * 100).rounded()))% full" } ?? "Context not reported"
+    ZStack {
+      if let fill {
+        Circle().stroke(Palette.branch, lineWidth: 2.5)
+        Circle().trim(from: 0, to: min(fill, 1))
+          .stroke(fill >= 0.9 ? Palette.red : Palette.ink, style: StrokeStyle(lineWidth: 2.5, lineCap: .butt))
+          .rotationEffect(.degrees(-90))
+      } else {
+        Circle().stroke(Palette.faint, style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+      }
+    }
+    .frame(width: size, height: size)
+    .tip(label)
+    .accessibilityLabel(label)
+  }
+}
+
+// The task's usage at a glance: per provider what it cost, its tokens, how full its
+// fullest conversation is, and the roles that ran on it. Full report keeps every fact.
+private struct TaskUsageCard: View {
+  let report: TaskUsageReport
+  let model: AppModel
+  let full: () -> Void
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(report.tokens, id: \.provider) { entry in
+        provider(entry)
+        Divider().overlay(Palette.rule)
+      }
+      HStack(spacing: 10) {
+        if let calls = report.calls, calls.total > 0 {
+          Text(UsageStrip.plural(calls.total, "call") + (calls.incomplete ? "+" : ""))
+            .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
+        }
+        Spacer()
+        Button("Full report", action: full).buttonStyle(.tactile(.ghost))
+          .font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink).focusEffectDisabled()
+      }
+      .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 6)
+    }
+    .frame(width: 340)
+    .background(Palette.sheet)
+  }
+
+  private func provider(_ entry: TaskUsageReport.ProviderTokens) -> some View {
+    let meters = report.meters(provider: entry.provider)
+    let rows = report.rows.filter { $0.id.assigned.provider == entry.provider }
+    return VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 7) {
+        ProviderMark(provider: entry.provider, size: 7)
+        Text(ProviderDirectory.name(entry.provider)).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
+        Spacer()
+        if let cost = TaskUsageReport.cost(meters) {
+          Text(cost.short).font(Typeface.text(12.5, .semibold)).monospacedDigit().foregroundStyle(Palette.black)
+        }
+      }
+      HStack(spacing: 14) {
+        figure(UsageStrip.short(entry.tokens.input_tokens), "in")
+        if let rate = TaskUsageReport.cacheRate(meters) { figure("\(Int((rate * 100).rounded()))%", "cached") }
+        figure(UsageStrip.short(entry.tokens.output_tokens), "out")
+        if entry.tokens.incomplete { Text("Some calls unreported").foregroundStyle(Palette.faint) }
+      }
+      .font(Typeface.text(11.5)).monospacedDigit()
+      if let context = UsageStrip.context(report, entry.provider) {
+        HStack(spacing: 10) {
+          Text("Context").font(Typeface.text(11.5)).foregroundStyle(Palette.ink).frame(width: 52, alignment: .leading)
+          UsageGauge(strands: [.init(value: context.value * 100, cap: nil, over: context.value >= 0.9)],
+                     tint: context.value >= 0.9 ? Palette.red : Palette.ink, cells: 16, height: 6)
+          Text("\(Int((context.value * 100).rounded()))%").font(Typeface.text(11.5)).monospacedDigit()
+            .foregroundStyle(context.value >= 0.9 ? Palette.red : Palette.black).frame(width: 36, alignment: .trailing)
+          Text(model.roleLabel(context.role).name).font(Typeface.text(11.5)).foregroundStyle(Palette.fog).lineLimit(1)
+        }
+      }
+      // The roles that ran on this provider, the most tokens first.
+      VStack(alignment: .leading, spacing: 4) {
+        ForEach(rows.sorted { ($0.input ?? 0) > ($1.input ?? 0) }) { row in
+          HStack(spacing: 8) {
+            Text(model.roleLabel(row.id.role).name).foregroundStyle(Palette.ink).lineLimit(1)
+            Text(row.id.reportedModel ?? row.id.assigned.model).foregroundStyle(Palette.fog).lineLimit(1)
+            Spacer(minLength: 8)
+            Text(UsageStrip.short(row.input)).foregroundStyle(Palette.ink) + Text(" in").foregroundColor(Palette.fog)
+          }
+          .font(Typeface.text(11.5)).monospacedDigit()
+        }
+      }
+      .padding(.top, 2)
+    }
+    .padding(.horizontal, 14).padding(.vertical, 12)
+  }
+
+  private func figure(_ value: String, _ unit: String) -> some View {
+    Text(value).foregroundColor(Palette.ink) + Text(" " + unit).foregroundColor(Palette.fog)
   }
 }
 

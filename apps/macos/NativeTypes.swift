@@ -34,7 +34,7 @@ struct RoleReference: Codable, Equatable, Sendable {
 }
 
 enum RoleSymbol: String, Codable, CaseIterable, Sendable {
-  case compass, code, sparkles, pen, eye, flask, book, bug, layers, nodes, cursor
+  case compass, code, sparkles, pen, brush, eye, flask, book, bug, layers, nodes, cursor
   case magnifyingGlass = "magnifying_glass"
   case shieldCheck = "shield_check"
 }

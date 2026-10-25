@@ -372,7 +372,7 @@ private struct BranchView: View {
           withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
         } label: {
           // The same line as any folded work, over every step, report included.
-          WorkLine(steps: steps, open: expanded, live: false).contentShape(Rectangle())
+          WorkLine(steps: steps, open: expanded, live: false, counts: !now).contentShape(Rectangle())
         }
         .buttonStyle(.tactile)
         .accessibilityLabel(expanded ? "Hide \(branch.role)'s steps" : "Show \(branch.role)'s steps")
@@ -535,24 +535,30 @@ private struct ActivityLines: View {
     VStack(alignment: .leading, spacing: 4) {
       ForEach(lines) { line in
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-          if !line.verb.isEmpty {
-            Text(line.verb).font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+          // A failure warns; the step under way is lit by the light passing over it.
+          if line.tone == Palette.red {
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9.5)).foregroundStyle(Palette.red)
           }
-          Text(line.text).font(line.mono ? Typeface.mono(11.5) : Typeface.text(12.5))
-            .foregroundStyle(line.tone).lineLimit(1).truncationMode(.middle)
+          if live && line.id == lines.last?.id {
+            SweepText(runs: [
+              .init(text: line.verb.isEmpty ? "" : line.verb + "  ", color: Palette.ink),
+              .init(text: line.text, mono: line.mono, color: line.tone),
+            ])
+          } else {
+            if !line.verb.isEmpty {
+              Text(line.verb).font(Typeface.text(12.5)).foregroundStyle(line.tone == Palette.red ? Palette.red : Palette.ink)
+            }
+            Text(line.text).font(line.mono ? Typeface.mono(11.5) : Typeface.text(12.5))
+              .foregroundStyle(line.tone).lineLimit(1).truncationMode(.middle)
+          }
           if let add = line.additions, add > 0 { Text("+\(add)").font(Typeface.mono(11.5)).foregroundStyle(Palette.added) }
           if let del = line.deletions, del > 0 { Text("−\(del)").font(Typeface.mono(11.5)).foregroundStyle(Palette.red) }
-          if live && line.id == lines.last?.id {
-            RoundedRectangle(cornerRadius: 1).fill(Palette.brass).frame(width: 6, height: 13)
-              .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
-          }
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(line.verb.isEmpty ? line.text : "\(line.verb) \(line.text)")
       }
       if lines.isEmpty && live {
-        HStack(spacing: 8) {
-          Text("Starting").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
-          RoundedRectangle(cornerRadius: 1).fill(Palette.brass).frame(width: 6, height: 13)
-        }
+        SweepText(runs: [.init(text: "Starting")])
       }
     }
     .padding(.leading, 13)
@@ -976,6 +982,19 @@ private struct BlockList: View {
         } label: {
           WorkLine(steps: steps, open: open, live: live && block.id == blocks.last?.id, label: liveLabel)
         }.buttonStyle(.tactile)
+        // Reading folds away; the commands it ran stay in sight, the latest three.
+        if !open {
+          let commands = WorkLine.tally(steps).records.filter { !$0.running }.suffix(3)
+          if !commands.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+              ForEach(Array(commands)) { record in
+                Text(record.command ?? "a command").font(Typeface.mono(11.5)).lineLimit(1).truncationMode(.middle)
+                  .foregroundStyle(record.failed ? Palette.red : Palette.fog)
+              }
+            }
+            .padding(.leading, 15).padding(.top, -4)
+          }
+        }
         if open {
           VStack(alignment: .leading, spacing: 8) {
             ForEach(steps) { step in AnyView(view(step)) }
@@ -1017,43 +1036,54 @@ struct WorkLine: View {
   }
   var body: some View {
     let phrases = Self.tally(steps).phrases
-    HStack(spacing: 10) {
-      HStack(spacing: 6) {
-        Chevron(open: open)
-        if live {
-          // What it does now leads, with the caret a working role's latest step has.
-          Text(now).foregroundStyle(Palette.ink).lineLimit(1)
-          RoundedRectangle(cornerRadius: 1).fill(Palette.brass).frame(width: 6, height: 13)
-        }
-      }
-      .layoutPriority(1)
-      if phrases.isEmpty {
-        if !live { Text(thought).monospacedDigit() }
+    HStack(spacing: 8) {
+      Chevron(open: open)
+      if live {
+        // What it does now, lit by the light that marks work under way.
+        SweepText(runs: [.init(text: now)], size: 12)
+      } else if !counts {
+        Text("All steps")
+      } else if phrases.isEmpty {
+        Text(thought).monospacedDigit()
       } else {
         PhraseRow(phrases: phrases)
       }
     }
     .font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
   }
+  // A working role's own lines already say what it did; its toggle only opens every step.
+  var counts = true
   static func duration(_ seconds: Int) -> String {
     seconds < 60 ? "\(seconds)s" : "\(seconds / 60)m \(seconds % 60)s"
   }
 }
 
-// "Read 3 files, Ran 6 commands": what the tools did, failures in red.
+// "Explored 2 files, 1 search · Ran 1 command": words in grey, counts in ink. Only a failure
+// carries a symbol, the warning, so it is seen before it is read.
 struct PhraseRow: View {
   let phrases: [ToolTally.Phrase]
   var body: some View {
-    phrases.enumerated().reduce(Text("")) { line, item in
-      let (index, phrase) = item
-      let tone: Color = switch phrase.tone {
-      case .plain: Palette.fog
-      case .failed: Palette.red
-      case .declined: Palette.faint
+    HStack(spacing: 4) {
+      ForEach(Array(phrases.enumerated()), id: \.offset) { index, phrase in
+        let tone: Color = switch phrase.tone {
+        case .plain: Palette.fog
+        case .failed: Palette.red
+        case .declined: Palette.faint
+        }
+        // A search after files explored joins them with a comma; other kinds with a dot.
+        if index > 0 { Text(phrase.verb.isEmpty && phrase.tone == .plain ? "," : " ·").foregroundStyle(Palette.faint).padding(.leading, -4) }
+        HStack(spacing: 4) {
+          if phrase.tone == .failed { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9.5)) }
+          (Text(phrase.verb.isEmpty ? "" : phrase.verb + " ") + Text("\(phrase.count)").foregroundColor(phrase.tone == .plain ? Palette.ink : tone)
+            + Text(" " + phrase.noun))
+            .monospacedDigit()
+        }
+        .foregroundStyle(tone)
       }
-      return line + Text(index == 0 ? "" : ", ") + Text(phrase.text).foregroundColor(tone)
     }
-    .monospacedDigit().lineLimit(1).truncationMode(.tail)
+    .lineLimit(1)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(phrases.map(\.text).joined(separator: ", "))
   }
 }
 

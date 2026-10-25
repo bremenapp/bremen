@@ -783,6 +783,7 @@ fn native_contract_matches_swift() -> Result<()> {
             RoleSymbol::ShieldCheck,
             RoleSymbol::Sparkles,
             RoleSymbol::Pen,
+            RoleSymbol::Brush,
             RoleSymbol::Eye,
             RoleSymbol::Flask,
             RoleSymbol::Book,

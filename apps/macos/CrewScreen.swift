@@ -7,7 +7,7 @@ private typealias Member = ExecutionSnapshot.Configuration.Member
 
 // Glyph order in the symbol picker: the default roles first, then the rest.
 let pickerSymbols: [RoleSymbol] = [
-  .compass, .layers, .code, .shieldCheck, .cursor, .eye, .pen,
+  .compass, .layers, .code, .shieldCheck, .cursor, .brush, .eye, .pen,
   .nodes, .magnifyingGlass, .sparkles, .flask, .book, .bug,
 ]
 
@@ -1040,7 +1040,7 @@ enum StarterSymbol {
     case "architecture": .layers
     case "implementation": .code
     case "verification": .shieldCheck
-    case "design": .eye
+    case "design": .brush
     case "writing": .pen
     case "diagram": .nodes
     default: .sparkles
