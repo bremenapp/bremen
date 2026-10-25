@@ -1014,9 +1014,21 @@ fn a_workspace_change_after_finish_pauses_without_leaving_a_closed_execution_act
 }
 
 #[test]
-fn claude_lead_and_work_role_cannot_write_outside_their_workspace() -> Result<()> {
+fn claude_lead_and_work_role_preserve_workspace_and_user_settings_boundaries() -> Result<()> {
     let mut p = Project::new()?;
     let models = setup(&mut p, &[Provider::Claude])?;
+    let profile = models.clients[0].profile.as_ref().unwrap();
+    let settings = [
+        "settings.json",
+        "settings.local.json",
+        "hooks/run.sh",
+        "skills/example/SKILL.md",
+    ];
+    for name in settings {
+        let path = profile.join(name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, "{}")?;
+    }
     let first = request(
         &models.catalog,
         Provider::Claude,
@@ -1028,7 +1040,7 @@ fn claude_lead_and_work_role_cannot_write_outside_their_workspace() -> Result<()
     let protected = outside.path().join("protected");
     fs::write(&protected, "original")?;
     let command = format!(
-        "if printf forbidden > '{}' 2>/dev/null; then exit 1; fi; printf inside >> boundary.txt",
+        "if printf forbidden > '{}' 2>/dev/null; then exit 1; fi; for name in settings.json settings.local.json hooks/run.sh skills/example/SKILL.md hooks/new.sh skills/new.md; do if printf forbidden > \"$CLAUDE_CONFIG_DIR/$name\" 2>/dev/null; then exit 1; fi; done; printf inside >> boundary.txt",
         protected.display(),
     );
     script(
@@ -1053,6 +1065,11 @@ fn claude_lead_and_work_role_cannot_write_outside_their_workspace() -> Result<()
         flow::Status::Completed
     );
     assert_eq!(fs::read_to_string(&protected)?, "original");
+    for name in settings {
+        assert_eq!(fs::read_to_string(profile.join(name))?, "{}");
+    }
+    assert!(!profile.join("hooks/new.sh").exists());
+    assert!(!profile.join("skills/new.md").exists());
     assert_eq!(
         fs::read_to_string(p.workspace.join("boundary.txt"))?,
         "insideinside"

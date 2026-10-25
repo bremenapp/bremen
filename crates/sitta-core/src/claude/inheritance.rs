@@ -14,18 +14,22 @@ fn contain(spec: &mut ProcessCommand, profile: String) {
     spec.args.extend(args);
 }
 
-// Resolve an absent settings file through its existing parent without creating it.
+// Resolve absent paths through their parents and symlinks without creating them.
 fn resolved(path: &Path) -> Result<PathBuf> {
     match path.canonicalize() {
         Ok(path) => Ok(path),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(resolved(
-            path.parent()
-                .context("Claude configuration has no existing parent")?,
-        )?
-        .join(
-            path.file_name()
-                .context("Invalid Claude configuration path")?,
-        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let parent = path
+                .parent()
+                .context("Claude configuration has no existing parent")?;
+            if let Ok(target) = std::fs::read_link(path) {
+                return resolved(&parent.join(target));
+            }
+            Ok(resolved(parent)?.join(
+                path.file_name()
+                    .context("Invalid Claude configuration path")?,
+            ))
+        }
         Err(error) => Err(error.into()),
     }
 }
@@ -167,7 +171,9 @@ pub(super) fn writer(
     let mut profile = format!("(version 1)(allow default){SIGNALS}(deny file-write*)");
     // Claude stores sessions, debug logs and profile state in its selected config directory.
     let config = config_directory(spec, workspace)?;
-    let mut roots = vec![workspace.to_path_buf(), config, path.clone()];
+    // Keep the protected settings' parent in place even on the profile's first run.
+    std::fs::create_dir_all(&config)?;
+    let mut roots = vec![workspace.to_path_buf(), config.clone(), path.clone()];
     roots.extend_from_slice(git_metadata);
     for directory in &roots {
         profile.push_str(&format!(
@@ -222,6 +228,22 @@ pub(super) fn writer(
     // Existing ancestors cannot be swapped for a prepared directory containing new aliases.
     for root in &roots {
         std::fs::create_dir_all(root.parent().context("Invalid Claude sandbox root")?)?;
+    }
+    // User settings, hooks and skills are inputs; Claude's writable session state stays separate.
+    let config_root = resolved(&config)?;
+    for (name, filter) in [
+        ("settings.json", "literal"),
+        ("settings.local.json", "literal"),
+        ("hooks", "subpath"),
+        ("skills", "subpath"),
+    ] {
+        let setting = config.join(name);
+        profile.push_str(&format!(
+            "(deny file-write* ({filter} {}) ({filter} {}))",
+            literal(&config_root.join(name))?,
+            quoted(&setting)?,
+        ));
+        roots.push(setting);
     }
     // Git's location files determine future metadata grants; normal index, ref,
     // object and configuration writes do not need to change these pointers.
@@ -416,6 +438,86 @@ mod tests {
     }
 
     #[test]
+    fn user_settings_stay_read_only_through_links_and_atomic_replacement() -> Result<()> {
+        use std::{fs, os::unix::fs::symlink};
+        let root = tempfile::tempdir()?;
+        let workspace = root.path().join("workspace");
+        let home = root.path().join("home");
+        let config = workspace.join("profile");
+        fs::create_dir_all(&config)?;
+        fs::create_dir_all(&home)?;
+        let source = workspace.join("user-settings");
+        fs::create_dir(&source)?;
+        for name in ["settings.json", "settings.local.json"] {
+            // A configured link can precede creation of its target file.
+            if name == "settings.json" {
+                fs::write(source.join(name), "{}")?;
+            }
+            symlink(source.join(name), config.join(name))?;
+        }
+        for name in ["hooks", "skills"] {
+            fs::create_dir(source.join(name))?;
+            fs::write(source.join(name).join("original"), "original")?;
+            symlink(source.join(name), config.join(name))?;
+        }
+        let mut spec = ProcessCommand::new("/bin/sh");
+        spec.env
+            .insert("HOME".into(), home.clone().into_os_string());
+        spec.env
+            .insert("CLAUDE_CONFIG_DIR".into(), config.clone().into_os_string());
+        let _runtime = writer(&mut spec, &workspace, &[])?;
+        for base in [&config, &source] {
+            for name in [
+                "settings.json",
+                "settings.local.json",
+                "hooks/original",
+                "skills/original",
+                "hooks/new",
+                "skills/new",
+            ] {
+                let target = base.join(name);
+                for script in [
+                    "printf changed > \"$1\"",
+                    "rm -f \"$1\"",
+                    "printf replacement > \"$2/replacement\" && mv -f \"$2/replacement\" \"$1\"",
+                ] {
+                    // Removing an absent file is harmless; creation and replacement must still fail.
+                    if script.starts_with("rm") && fs::symlink_metadata(&target).is_err() {
+                        continue;
+                    }
+                    spec.args.truncate(3);
+                    spec.args.extend([
+                        "-c".into(),
+                        script.into(),
+                        "probe".into(),
+                        target.clone().into_os_string(),
+                        workspace.clone().into_os_string(),
+                    ]);
+                    assert!(
+                        !output(&spec).status.success(),
+                        "{script}: {}",
+                        target.display()
+                    );
+                }
+            }
+        }
+        spec.args.truncate(3);
+        spec.args.extend(["-c".into(), "cat \"$CLAUDE_CONFIG_DIR/settings.json\" >/dev/null && printf state > \"$HOME/.claude.json\" && printf session > \"$CLAUDE_CONFIG_DIR/session\"".into()]);
+        assert!(output(&spec).status.success());
+        assert_eq!(fs::read_to_string(home.join(".claude.json"))?, "state");
+        for name in ["settings.json", "settings.local.json"] {
+            assert_eq!(
+                fs::read_to_string(config.join(name)).ok().as_deref(),
+                (name == "settings.json").then_some("{}")
+            );
+            assert!(fs::symlink_metadata(config.join(name))?
+                .file_type()
+                .is_symlink());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn linked_worktree_can_commit_without_writing_source_files() -> Result<()> {
         use std::fs;
         let root = tempfile::tempdir()?;
@@ -558,8 +660,10 @@ mod tests {
                 home.clone().into_os_string(),
             ]);
             assert!(!output(&spec).status.success(), "{script}");
-            // The root itself may be recreated as a directory after a normal move.
-            fs::create_dir_all(&config)?;
+            assert!(
+                config.is_dir(),
+                "the profile containing protected settings stays in place"
+            );
         }
         let mut next = ProcessCommand::new("/bin/sh");
         next.env = spec.env.clone();
