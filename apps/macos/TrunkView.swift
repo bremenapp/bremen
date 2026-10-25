@@ -21,7 +21,7 @@ struct TrunkDecision {
 
 struct TrunkView: View {
   let items: [TrunkEntry]
-  let state: TrunkState
+  let state: ThreadStore
   let inspect: (TimelineReference) -> Void
   // The saved account name for an attempt, when the provider has several.
   var account: (Int64) -> String? = { _ in nil }
@@ -29,14 +29,38 @@ struct TrunkView: View {
   var effort: (String?, String) -> Effort? = { _, _ in nil }
   @Environment(\.trunkColumn) private var column
   // Loads the page before the first one shown; nil once the start is shown.
-  var earlier: (() -> Void)? = nil
-  // Opening pages must finish before user scrolling can request history.
+  var earlier: ((Int) -> Void)? = nil
+  // Opening must finish before a visibility change can request earlier items.
   var initialLoading = false
   var historyLoading = false
   var decision: TrunkDecision? = nil
   // Another request for the user (approval, stop check, limit), drawn at the
   // end of the thread in the same card as a question.
   var turn: AnyView? = nil
+  @State private var scrollID: String?
+  @State private var visibleFirst: String?
+  @State private var bottomVisible = false
+  @State private var userScrolling = false
+  @State private var filling = true
+  @State private var requestedFirst: String?
+  @State private var restoreFirst: String?
+  @State private var requestedPosition: String?
+  private let bottomID = "thread-bottom"
+
+  private func requestEarlier(automatically: Bool) {
+    guard !initialLoading && !historyLoading, let earlier, let first = items.first?.id,
+      first != requestedFirst else { return }
+    let count = automatically ? min(40, 200 - items.count) : 40
+    guard count > 0 else { return }
+    requestedFirst = first
+    restoreFirst = first
+    requestedPosition = scrollID
+    earlier(count)
+  }
+  private func fillIfNeeded() {
+    guard filling && bottomVisible && visibleFirst == items.first?.id else { return }
+    requestEarlier(automatically: true)
+  }
   nonisolated static func margin(for width: CGFloat) -> CGFloat { min(240, max(28, width * 0.1)) }
   nonisolated static func column(for width: CGFloat) -> CGFloat { min(1100, max(0, width - 2 * margin(for: width))) }
 
@@ -54,7 +78,7 @@ struct TrunkView: View {
     let rows = LazyVStack(alignment: .leading, spacing: 16) {
       // Long tasks open on their latest page; scrolling near the top loads
       // the page before it, which joins above what is shown.
-      if historyLoading {
+      if historyLoading && !filling {
         ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 28)
       }
       ForEach(Array(opening)) { item in row(item, lastUser: lastUser) }
@@ -62,13 +86,14 @@ struct TrunkView: View {
         LazyVStack(alignment: .leading, spacing: 16) {
           ForEach(Array(rest)) { item in row(item, lastUser: lastUser) }
         }
+        .scrollTargetLayout()
         .background(alignment: .topLeading) {
           Rectangle().fill(Palette.trunk).frame(width: 2)
             .padding(.leading, Geometry.trunkX - 1)
             .padding(.bottom, turn == nil ? 0 : -8)
         }
       }
-    }
+    }.scrollTargetLayout()
     ScrollViewReader { proxy in
       ScrollView {
         Group {
@@ -93,11 +118,48 @@ struct TrunkView: View {
         .frame(maxWidth: column.width, alignment: .leading)
         .padding(EdgeInsets(top: 16, leading: column.margin, bottom: 16, trailing: column.margin))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(TrunkScrollObserver(initialLoading: initialLoading || items.isEmpty,
-          historyLoading: historyLoading, earlier: earlier,
-          restore: { proxy.scrollTo($0, anchor: .top) }))
+        .overlay(alignment: .bottom) {
+          Color.clear.frame(height: 1).id(bottomID)
+            .onScrollVisibilityChange(threshold: 1) { visible in
+              bottomVisible = visible
+              fillIfNeeded()
+            }
+        }
       }
       .defaultScrollAnchor(.bottom)
+      .scrollPosition(id: $scrollID, anchor: .bottom)
+      .onChange(of: items.last?.id, initial: true) { before, after in
+        if before == nil || (bottomVisible && ThreadStore.followsNewItem(position: scrollID, previousLast: before)) {
+          scrollID = after
+          proxy.scrollTo(bottomID, anchor: .bottom)
+        }
+      }
+      .onChange(of: items.last?.revision) { _, _ in
+        if bottomVisible && ThreadStore.followsNewItem(position: scrollID, previousLast: items.last?.id) {
+          proxy.scrollTo(bottomID, anchor: .bottom)
+        }
+      }
+      .onChange(of: items.first?.id) { _, first in
+        if let requestedFirst, first != requestedFirst {
+          if let restoreFirst { proxy.scrollTo(restoreFirst, anchor: .top) }
+          self.restoreFirst = nil
+          self.requestedFirst = nil
+          fillIfNeeded()
+        }
+      }
+      .onChange(of: historyLoading) { _, loading in
+        if !loading {
+          if requestedFirst == items.first?.id { restoreFirst = nil; filling = false }
+          fillIfNeeded()
+        }
+      }
+      .onChange(of: scrollID) { _, position in
+        if userScrolling && historyLoading && position != requestedPosition { restoreFirst = nil }
+      }
+      .onScrollPhaseChange { _, phase in
+        userScrolling = phase == .interacting || phase == .decelerating
+        if userScrolling { filling = false }
+      }
       .background(Palette.sheet)
     }
   }
@@ -113,19 +175,25 @@ struct TrunkView: View {
     }
     return TrunkRow(entry: entry, state: state.row(entry.id), inspect: inspect,
       account: attempt.flatMap(account), effort: effort(role, name), lastUser: lastUser == entry.id,
-      from: { if case .question = entry.value { return askedAfter(entry.id) }; return nil }(),
+      from: entry.render.question_from,
       decision: { if case .question = entry.value { return decision }; return nil }())
       .equatable()
-      .background(TrunkRowAnchor(id: entry.id))
+      .overlay(alignment: .top) {
+        if entry.id == items.first?.id {
+          Color.clear.frame(height: 1)
+            .onScrollVisibilityChange(threshold: 1) { visible in
+              if visible {
+                visibleFirst = entry.id
+                if userScrolling { requestEarlier(automatically: false) }
+                else { fillIfNeeded() }
+              } else if visibleFirst == entry.id {
+                visibleFirst = nil
+                if !historyLoading { requestedFirst = nil }
+              }
+            }
+        }
+      }
       .id(entry.id)
-  }
-  private func askedAfter(_ id: String) -> TrunkBranch? {
-    var last: TrunkBranch?
-    for item in items {
-      if item.id == id { return last }
-      if case .branch(let branch) = item.value { last = branch }
-    }
-    return nil
   }
 }
 
@@ -140,8 +208,12 @@ struct TrunkColumn: Equatable {
 }
 private struct TrunkColumnKey: EnvironmentKey { static let defaultValue = TrunkColumn() }
 private struct TrunkRowStateKey: EnvironmentKey { static let defaultValue: TrunkRowState? = nil }
+private struct ThreadRenderKey: EnvironmentKey { static let defaultValue = ThreadRender() }
 private struct TrunkMarkdownKey: EnvironmentKey { static let defaultValue: [String: ParsedMarkdown] = [:] }
 extension EnvironmentValues {
+  var threadRender: ThreadRender {
+    get { self[ThreadRenderKey.self] } set { self[ThreadRenderKey.self] = newValue }
+  }
   var trunkColumn: TrunkColumn {
     get { self[TrunkColumnKey.self] } set { self[TrunkColumnKey.self] = newValue }
   }
@@ -160,7 +232,7 @@ struct TrunkRow: View, Equatable {
   let account: String?
   let effort: Effort?
   let lastUser: Bool
-  let from: TrunkBranch?
+  let from: ThreadQuestionOrigin?
   let decision: TrunkDecision?
   nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.entry == rhs.entry && lhs.state === rhs.state && lhs.account == rhs.account
@@ -169,7 +241,7 @@ struct TrunkRow: View, Equatable {
       && lhs.decision?.enabled == rhs.decision?.enabled
   }
   var body: some View {
-    row.environment(\.trunkRowState, state).environment(\.trunkMarkdown, entry.markdown)
+    row.environment(\.trunkRowState, state).environment(\.trunkMarkdown, entry.markdown).environment(\.threadRender, entry.render)
   }
   @ViewBuilder private var row: some View {
     let item = entry.value
@@ -200,16 +272,16 @@ struct TrunkRow: View, Equatable {
       DecisionView(text: text, author: author, from: from, decision: decision)
     case .lead(let lead):
       LeadView(
-        lead: lead, inspect: inspect, expanded: binding(item.id, default: lead.kind != .check),
+        lead: lead, inspect: inspect, expanded: binding(default: lead.kind != .check),
         account: account, effort: effort)
     case .branch(let branch):
       BranchView(
-        branch: branch, inspect: inspect, expanded: binding(item.id, default: false),
-        arrived: entry.firstRevision > 0, state: state, summary: entry.summary, account: account, effort: effort)
+        branch: branch, inspect: inspect, expanded: binding(default: false),
+        arrived: entry.firstRevision > 0, state: state, summary: entry.summary, render: entry.render, account: account, effort: effort)
     }
   }
 
-  private func binding(_ id: String, default open: Bool) -> Binding<Bool> {
+  private func binding(default open: Bool) -> Binding<Bool> {
     Binding(get: { state.expanded ?? open }, set: { state.expanded = $0 })
   }
 }
@@ -308,6 +380,7 @@ private struct BranchView: View {
   var arrived = false
   let state: TrunkRowState
   let summary: AttributedString?
+  let render: ThreadRender
   var account: String? = nil
   var effort: Effort? = nil
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -316,29 +389,9 @@ private struct BranchView: View {
   private var now: Bool { branch.state == .now }
   private var failed: Bool { branch.endReason == .error }
   private var steps: [TrunkBlock] { branch.blocks.steps }
-  // Output is arriving right now: the only time the ring turns.
-  private var streaming: Bool {
-    now && steps.contains { block in
-      switch block {
-      case .prose(_, _, let streaming, _, _), .thinking(_, _, _, let streaming), .output(_, _, let streaming):
-        streaming
-      default: false
-      }
-    }
-  }
-  private var files: [FileTouch] {
-    var seen: [String: Int] = [:]
-    var out: [FileTouch] = []
-    for case .files(_, let touched) in steps {
-      for file in touched {
-        if let i = seen[file.path] { out[i] = file } else {
-          seen[file.path] = out.count
-          out.append(file)
-        }
-      }
-    }
-    return out
-  }
+  // The host prepares the current activity and changed-file summaries.
+  private var streaming: Bool { now && render.streaming }
+  private var files: [FileTouch] { render.files }
   // Failed checks and errors stay in view even while the steps are folded.
   private var problems: [TrunkBlock] {
     steps.filter { block in
@@ -355,7 +408,7 @@ private struct BranchView: View {
       header
       if branch.title != branch.role { InstructionLine(text: branch.title) }
       if now {
-        ActivityLines(steps: steps, live: true).padding(.top, 2)
+        ActivityLines(lines: render.activity, live: true).padding(.top, 2)
       } else {
         if let summary {
           MarkdownLine(plain: summary).padding(.top, 2)
@@ -372,7 +425,7 @@ private struct BranchView: View {
           withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
         } label: {
           // The same line as any folded work, over every step, report included.
-          WorkLine(steps: steps, open: expanded, live: false, counts: !now).contentShape(Rectangle())
+          WorkLine(summary: render.work["all"] ?? ThreadWorkSummary(), open: expanded, live: false, counts: !now).contentShape(Rectangle())
         }
         .buttonStyle(.tactile)
         .accessibilityLabel(expanded ? "Hide \(branch.role)'s steps" : "Show \(branch.role)'s steps")
@@ -469,87 +522,28 @@ private struct MarkdownLine: View {
 
 // A working role's latest steps, one line each, newest last with a brass caret.
 private struct ActivityLines: View {
-  let steps: [TrunkBlock]
+  let lines: [ThreadActivityLine]
   let live: Bool
-  private struct Line: Identifiable {
-    let id: String
-    let verb: String
-    let text: String
-    var mono = false
-    var tone = Palette.fog
-    var additions: UInt64? = nil
-    var deletions: UInt64? = nil
-  }
-  private var lines: [Line] {
-    var out: [Line] = []
-    for step in steps {
-      switch step {
-      case .thinking(let id, _, let text, let streaming):
-        let first = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-        out.append(Line(id: id, verb: streaming ? "Thinking" : "Thought", text: first))
-      case .tools(let id, let tally):
-        // Edits show as files once the role ends; until then, by path, before a command that may still run.
-        for path in tally.modified.sorted() where !path.contains("\u{0}") {
-          out.append(Line(id: id + path, verb: "Edited", text: path, mono: true))
-        }
-        for record in tally.records {
-          out.append(Line(id: id + record.id, verb: record.running ? "Running" : "Ran", text: record.command ?? "a command",
-                          mono: true))
-        }
-        if !tally.read.isEmpty { out.append(Line(id: id + "-read", verb: "Read", text: Self.files(tally.read.count))) }
-        if tally.searches > 0 {
-          out.append(Line(id: id + "-search", verb: "Searched", text: Self.count(tally.searches, "time")))
-        }
-        if tally.failed > 0 {
-          out.append(Line(id: id + "-failed", verb: "Failed", text: Self.count(tally.failed, "step"), tone: Palette.red))
-        }
-      case .files(let id, let files):
-        for file in files {
-          out.append(Line(id: id + file.path, verb: "Edited", text: file.path, mono: true,
-                          additions: file.additions, deletions: file.deletions))
-        }
-      case .output(let id, let text, _):
-        out.append(Line(id: id, verb: "Output", text: Self.count(text.split(whereSeparator: \.isNewline).count, "line")))
-      case .prose(let id, let text, _, _, _):
-        let first = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-        out.append(Line(id: id, verb: "Wrote", text: first))
-      case .check(let check):
-        out.append(Line(id: "check-\(check.command_id)", verb: "Checked",
-                        text: ([check.command.program] + check.command.args).joined(separator: " "), mono: true,
-                        tone: check.state == .failed ? Palette.red : Palette.fog))
-      case .error(let id, let text):
-        out.append(Line(id: id, verb: "Error", text: text.split(whereSeparator: \.isNewline).first.map(String.init) ?? "",
-                        tone: Palette.red))
-      case .status(let id, let text), .modelChange(let id, let text):
-        out.append(Line(id: id, verb: "", text: text))
-      case .roleCall, .work: break
-      }
-    }
-    return Array(out.suffix(5))
-  }
-  static func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
-  static func files(_ n: Int) -> String { count(n, "file") }
-
   var body: some View {
     let lines = lines
     VStack(alignment: .leading, spacing: 4) {
       ForEach(lines) { line in
         HStack(alignment: .firstTextBaseline, spacing: 8) {
           // A failure warns; the step under way is lit by the light passing over it.
-          if line.tone == Palette.red {
+          if line.failed {
             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9.5)).foregroundStyle(Palette.red)
           }
           if live && line.id == lines.last?.id {
             SweepText(runs: [
               .init(text: line.verb.isEmpty ? "" : line.verb + "  ", color: Palette.ink),
-              .init(text: line.text, mono: line.mono, color: line.tone),
+              .init(text: line.text, mono: line.mono, color: line.failed ? Palette.red : Palette.fog),
             ])
           } else {
             if !line.verb.isEmpty {
-              Text(line.verb).font(Typeface.text(12.5)).foregroundStyle(line.tone == Palette.red ? Palette.red : Palette.ink)
+              Text(line.verb).font(Typeface.text(12.5)).foregroundStyle(line.failed ? Palette.red : Palette.ink)
             }
             Text(line.text).font(line.mono ? Typeface.mono(11.5) : Typeface.text(12.5))
-              .foregroundStyle(line.tone).lineLimit(1).truncationMode(.middle)
+              .foregroundStyle(line.failed ? Palette.red : Palette.fog).lineLimit(1).truncationMode(.middle)
           }
           if let add = line.additions, add > 0 { Text("+\(add)").font(Typeface.mono(11.5)).foregroundStyle(Palette.added) }
           if let del = line.deletions, del > 0 { Text("−\(del)").font(Typeface.mono(11.5)).foregroundStyle(Palette.red) }
@@ -604,7 +598,7 @@ private struct DecisionView: View {
   let text: String
   let author: ProseAuthor?
   // The role whose report raised the question, when one came right before it.
-  let from: TrunkBranch?
+  let from: ThreadQuestionOrigin?
   let decision: TrunkDecision?
   private var options: [QuestionOption] { decision?.options ?? [] }
   private var previews: Bool { options.contains { $0.preview != nil } }
@@ -870,6 +864,7 @@ private struct BlockList: View {
   // Folded blocks the user opened: thinking and command output.
   @Environment(\.trunkRowState) private var state
   @Environment(\.trunkMarkdown) private var markdown
+  @Environment(\.threadRender) private var render
   private var opened: Set<String> {
     get { state?.opened ?? [] }
     nonmutating set { state?.opened = newValue }
@@ -988,11 +983,11 @@ private struct BlockList: View {
         Button {
           if open { opened.remove(id) } else { opened.insert(id) }
         } label: {
-          WorkLine(steps: steps, open: open, live: live && block.id == blocks.last?.id, label: liveLabel)
+          WorkLine(summary: render.work[id] ?? ThreadWorkSummary(), open: open, live: live && block.id == blocks.last?.id, label: liveLabel)
         }.buttonStyle(.tactile)
         // Reading folds away; the commands it ran stay in sight, the latest three.
         if !open {
-          let commands = WorkLine.tally(steps).records.filter { !$0.running }.suffix(3)
+          let commands = render.work[id]?.commands ?? []
           if !commands.isEmpty {
             VStack(alignment: .leading, spacing: 3) {
               ForEach(Array(commands)) { record in
@@ -1017,33 +1012,13 @@ private struct BlockList: View {
 // A work stretch folded to one line: what it did in total, and while it is the
 // latest block of a running attempt, what it is doing now.
 struct WorkLine: View {
-  let steps: [TrunkBlock]
+  let summary: ThreadWorkSummary
   let open: Bool
   let live: Bool
   var label: String? = nil
-  static func tally(_ steps: [TrunkBlock]) -> ToolTally {
-    steps.reduce(into: ToolTally()) { sum, step in
-      if case .tools(_, let t) = step { sum.add(t) }
-    }
-  }
-  // Only a stretch of thinking has no counts; its seconds are then the time it took.
-  private var thought: String {
-    var thinking = false
-    let seconds = steps.reduce(0) { sum, step in
-      guard case .thinking(_, let s, _, _) = step else { return sum }
-      thinking = true
-      return sum + (s ?? 0)
-    }
-    guard thinking else { return "Worked" }
-    return seconds > 0 ? "Thought for \(Self.duration(seconds))" : "Thought"
-  }
-  private var now: String {
-    if let label { return label }
-    if case .thinking(_, _, _, true) = steps.last { return "Thinking" }
-    return "Working"
-  }
+  private var now: String { label ?? summary.now }
   var body: some View {
-    let phrases = Self.tally(steps).phrases
+    let phrases = summary.phrases
     // The chevron stays by the first line when the words wrap.
     HStack(alignment: .firstTextBaseline, spacing: 8) {
       Chevron(open: open).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
@@ -1053,7 +1028,7 @@ struct WorkLine: View {
       } else if !counts {
         Text("All steps")
       } else if phrases.isEmpty {
-        Text(thought).monospacedDigit()
+        Text(summary.thought).monospacedDigit()
       } else {
         PhraseRow(phrases: phrases)
       }
@@ -1417,6 +1392,7 @@ struct Chevron: View {
 private struct CommandTools: View {
   let id: String
   let tally: ToolTally
+  @Environment(\.threadRender) private var render
   @Environment(\.trunkRowState) private var rowState
   private var expanded: Bool {
     get { rowState?.opened.contains(id) == true }
@@ -1429,7 +1405,7 @@ private struct CommandTools: View {
       Button { expanded.toggle() } label: {
         HStack(spacing: 6) {
           if !tally.records.isEmpty { Chevron(open: expanded) }
-          PhraseRow(phrases: tally.phrases)
+          PhraseRow(phrases: render.work[id]?.phrases ?? [])
         }
         .font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
       }.buttonStyle(.tactile).disabled(tally.records.isEmpty)

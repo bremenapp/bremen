@@ -8,9 +8,6 @@ final class AppModel {
   var trash: TrashReply?
   var storage: StorageStatus?
   private(set) var historyLoading = false
-  var historyHasPrevious = true
-  var firstSequence: Int64 = 0
-  var lastSequence: Int64 = 0
   @ObservationIgnored private var taskRefresh = RefreshRead()
   @ObservationIgnored private var homeRefresh = RefreshRead()
   @ObservationIgnored private var storageRefresh = RefreshRead()
@@ -56,10 +53,8 @@ final class AppModel {
   // The workspace reports the task actually on screen, excluding other screens.
   var displayedTask: Int64?
   @ObservationIgnored private var pendingNotificationTask: Int64?
-  private(set) var trunk: [TrunkEntry] = []
-  var trunkState = TrunkState()
-  @ObservationIgnored private var projection = TrunkProjection()
-  private(set) var initialTrunkPages = true
+  var thread = ThreadStore()
+  var trunk: [TrunkEntry] { thread.items }
   // Right pane: where the task works and what it changed. Changes reload only
   // when a chapter ends or the task opens, not on every poll.
   private(set) var workspace: WorkspaceLocation?
@@ -84,16 +79,10 @@ final class AppModel {
   private(set) var arriving: Set<Int> = []
   // Told when the user opens or closes a file, so the panel can remember it.
   @ObservationIgnored var previewsChosen: ((Int64, [Int: FilePreview]) -> Void)?
-  // The Lead's member ID from the task's pinned execution; nil until loaded.
-  @ObservationIgnored private var leadRole: String?
   private var executionMembers: [String: (name: String, symbol: RoleSymbol)] = [:]
   // The open task's crew and Lead model, shown under the message box.
   private(set) var taskCrew: TaskCrew?
   @ObservationIgnored private var executionLoaded: Int64?
-  // The task whose execution snapshot has answered, either way. The trunk waits
-  // for it: without the Lead's role, Lead chapters would draw as branches first
-  // and jump into place when the snapshot arrives.
-  @ObservationIgnored private var executionKnown: Int64?
   var error: String? { didSet { errorOpensSettings = false } }
   // The error is about folder access, which System Settings grants.
   var errorOpensSettings = false
@@ -131,8 +120,6 @@ final class AppModel {
   }
   private let native: any NativeCalling
   init(native: any NativeCalling = NativeClient()) { self.native = native }
-  @ObservationIgnored private var cursor: TimelineCursor?
-  @ObservationIgnored private(set) var timeline = TimelineModel()
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var visible = false
   @ObservationIgnored private var reattachRequested = false
@@ -490,10 +477,7 @@ final class AppModel {
   func openTask(_ id: Int64, prepare: Bool = false) {
     guard !busy && !closing else { return }
     if let selected { drafts[selected] = draft }
-    historyHasPrevious = true
     historyLoading = false
-    firstSequence = 0
-    lastSequence = 0
     selected = id
     selectionRevision &+= 1
     draft = drafts[id] ?? ""
@@ -508,12 +492,7 @@ final class AppModel {
     control = nil
     report = nil
     reportRevision = nil
-    cursor = nil
-    timeline = TimelineModel()
-    projection = TrunkProjection()
-    initialTrunkPages = true
-    trunkState = TrunkState()
-    trunk = []
+    thread = ThreadStore()
     workspace = nil
     changes = nil
     changesError = nil
@@ -522,11 +501,9 @@ final class AppModel {
     filesError = nil
     filesKey = nil
     previews = [:]
-    leadRole = nil
     executionMembers = [:]
     taskCrew = nil
     executionLoaded = nil
-    executionKnown = nil
     let completion: @MainActor @Sendable (Result<TaskViewReply, NativeFailure>) -> Void = {
       [weak self] result in
       guard let self else { return }
@@ -556,47 +533,20 @@ final class AppModel {
     if let value, report != value { report = value }
     reportRevision = revision
   }
-  private func updateTrunk(addingHistory: Bool = false) {
-    guard executionKnown == selected else {
-      if !trunk.isEmpty { trunk = [] }
-      if !queued.isEmpty { queued = [] }
-      return
+  private func applyThread(_ batch: ThreadBatch) {
+    let waiting = batch.queued.map {
+      QueuedMessage(id: $0.message_id, text: $0.text ?? "", editable: $0.editable)
     }
-    let waiting = timeline.rows.compactMap { row -> QueuedMessage? in
-      guard row.kind == "task", let reference = row.reference, reference.kind == .message,
-        let message = timeline.messages[reference.id], message.state == .pending, !message.deleted
-      else { return nil }
-      return QueuedMessage(id: reference.id, text: message.text ?? row.detail, editable: message.editable)
-    }
-    let rows = timeline.rows
-    var input = TrunkInput(
-      task: timeline.task, rows: rows, chapters: timeline.chapters,
-      checks: timeline.checks, messages: timeline.messages)
-    input.chapterIndex = timeline.chapterIndex()
-    input.leadRole = leadRole
-    input.historyGap = timeline.historyGap
-    input.running = control?.running ?? false
-    input.question = control?.question
-    let changes = timeline.takeChanges()
-    let items = addingHistory
-      ? projection.prepend(input, changes: changes)
-      : projection.update(input, changes: changes, history: initialTrunkPages)
-    // In an open thread, a message the Lead just received moves from the tray
-    // into the thread and a newly queued one rises into the tray. Other
-    // refreshes, including opening a task, do not animate.
     let delivered = queued.first.map { first in !waiting.contains { $0.id == first.id } } ?? false
     let motion = trunk.isEmpty ? nil : delivered ? Motion.spring : waiting.count > queued.count ? Motion.ease : nil
     let publish = {
       if waiting != self.queued { self.queued = waiting }
-      if let items {
-        self.trunkState.reconcile(items)
-        self.trunk = items
-      }
+      self.thread.apply(batch, as: self.thread.opened ? .changes : .open)
     }
     if let motion { withAnimation(motion, publish) } else { publish() }
   }
   private var currentChangesKey: String? {
-    selected.map { "\($0)-\(timeline.changesRevision)" }
+    selected.map { "\($0)-\(thread.changesRevision)" }
   }
   private func loadChanges(session: String) {
     guard let selected, let key = currentChangesKey, changesKey != key else {
@@ -722,13 +672,10 @@ final class AppModel {
         return
       }
       self.executionRefresh.finish(success: result.isSuccess)
-      self.executionKnown = id
       guard case .success(let snapshot) = result else {
-        self.updateTrunk()
         return
       }
       self.executionLoaded = id
-      self.leadRole = snapshot.config.orchestrator
       let lead = snapshot.config.roles.first { $0.id == snapshot.config.orchestrator }
       self.taskCrew = TaskCrew(
         name: snapshot.config.composition == .savedTeam ? snapshot.config.name : nil,
@@ -741,7 +688,6 @@ final class AppModel {
       self.executionMembers = Dictionary(
         snapshot.config.roles.map { ($0.id, (name: $0.name, symbol: $0.symbol)) },
         uniquingKeysWith: { first, _ in first })
-      self.updateTrunk()
     }
   }
   // An answer that clears the question flies from its option into the thread.
@@ -757,21 +703,11 @@ final class AppModel {
   private func applyViewNow(_ value: TaskViewReply) {
     applyState(value.control, storage: value.storage)
     applyReport(value.report, revision: value.report_revision)
-    let page = value.timeline
-    cursor = page.cursor
-    if firstSequence == 0 { firstSequence = page.entries.first?.seq ?? 0 }
-    lastSequence = page.entries.last?.seq ?? lastSequence
-    timeline.apply(page)
-    updateTrunk()
-    if !page.has_more { initialTrunkPages = false }
+    applyThread(value.thread)
     if let selected { loadExecution(selected, session: value.control.session) }
     if workspace != value.workspace { workspace = value.workspace }
     loadChanges(session: value.control.session)
     loadFiles(session: value.control.session)
-    if timeline.omitted {
-      firstSequence = timeline.rows.first?.lastSequence ?? firstSequence
-    }
-    if page.has_more { requestRefresh() }
   }
   private func failed(_ failure: NativeFailure) {
     if failure.invalidResponse {
@@ -788,7 +724,7 @@ final class AppModel {
     if let selected, needsReattach || control == nil {
       reconnectTask(selected)
     } else if let selected, let control {
-      readUpdate(NativeRequests.Poll(task_id: selected, session: control.session, cursor: cursor, report_revision: reportRevision))
+      readUpdate(NativeRequests.Poll(task_id: selected, session: control.session, since_revision: thread.headRevision, report_revision: reportRevision))
       {
         $0.applyView($1)
       }
@@ -811,10 +747,10 @@ final class AppModel {
       switch result {
       case .success(let value):
         self.needsReattach = false
-        if self.cursor != nil {
+        if self.thread.opened {
           self.applyState(value.control, storage: value.storage)
           self.applyReport(value.report, revision: value.report_revision)
-          self.taskRefresh.needed = true // Catch up from the saved cursor, including missed pages.
+          self.taskRefresh.needed = true // Catch up from the last applied thread revision.
         } else { self.applyView(value) }
       case .failure(let failure): self.failed(failure)
       }
@@ -859,8 +795,10 @@ final class AppModel {
   }
   func roleLabel(_ id: String) -> (name: String, symbol: RoleSymbol?) {
     if let member = executionMembers[id] { return (member.name, member.symbol) }
-    let attempt = timeline.chapterIndex().roles[id]
-    return (attempt?.roleName ?? id, attempt?.roleSymbol)
+    if let role = thread.entries.values.lazy.compactMap({ $0.render.role }).first(where: { $0.id == id }) {
+      return (role.name ?? id, role.symbol)
+    }
+    return (id, nil)
   }
   func action(_ name: Action) {
     guard canAct, let selected, let control else { return }
@@ -1203,16 +1141,10 @@ final class AppModel {
   ) {
     if let selected { drafts[selected] = draft }
     generation += 1
-    historyHasPrevious = true
     historyLoading = false
-    firstSequence = 0
-    lastSequence = 0
     selected = value.task_id
     draft = ""
-    timeline = TimelineModel()
-    projection = TrunkProjection()
-    initialTrunkPages = true
-    trunkState = TrunkState()
+    thread = ThreadStore()
     workspace = nil
     changes = nil
     changesError = nil
@@ -1221,12 +1153,9 @@ final class AppModel {
     filesError = nil
     filesKey = nil
     previews = [:]
-    leadRole = nil
     executionMembers = [:]
     taskCrew = nil
     executionLoaded = nil
-    executionKnown = nil
-    cursor = nil
     applyView(value.view)
     updateHome(value.home)
     if let failure = value.run_error {
@@ -1509,26 +1438,18 @@ final class AppModel {
   }
   // Earlier history joins the top of the thread as the user scrolls up to it.
   // A read, so it runs beside other requests instead of waiting for them.
-  func history(before: Int64) {
-    guard opened && !closing && !initialTrunkPages && !historyLoading, let selected, let control else { return }
+  func earlier(count: Int = 40) {
+    guard opened && !closing && thread.opened && !historyLoading && thread.hasEarlier,
+      let selected, let before = thread.firstOrdinal else { return }
     historyLoading = true
     let epoch = generation
-    native.call(NativeRequests.History(task_id: selected, session: control.session, before: before)) {
+    native.call(NativeRequests.ThreadEarlier(task_id: selected, before_ordinal: before, count: count)) {
       [weak self] result in
-      guard let self else { return }
-      guard self.generation == epoch else { return }
+      guard let self, self.generation == epoch else { return }
       self.historyLoading = false
       guard !self.closing else { return }
       switch result {
-      case .success(let page):
-        guard !page.entries.isEmpty else {
-          self.historyHasPrevious = false
-          return
-        }
-        self.timeline.prepend(page)
-        self.updateTrunk(addingHistory: true)
-        self.firstSequence = page.entries.first?.seq ?? self.firstSequence
-        self.historyHasPrevious = self.firstSequence > max(1, (page.omitted_through ?? 0) + 1)
+      case .success(let page): self.thread.apply(page, as: .earlier)
       case .failure(let failure): self.failed(failure)
       }
     }

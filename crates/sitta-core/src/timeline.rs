@@ -15,6 +15,8 @@ mod presentation;
 mod projection;
 #[cfg(target_os = "macos")]
 pub(crate) use capture::Capture;
+pub(crate) use presentation::check;
+pub(crate) use presentation::page_facts;
 pub use presentation::*;
 #[cfg(test)]
 mod tests;
@@ -23,12 +25,6 @@ mod tests;
 const TEXT_LIMIT: usize = 8192;
 const DETAIL_LIMIT: usize = 2048;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TimelineCursor {
-    pub journal: String,
-    pub task_id: i64,
-    pub seq: i64,
-}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TimelineSource {
     pub attempt_id: i64,
@@ -113,7 +109,7 @@ pub struct TimelinePage {
     pub checks: Vec<TimelineCheck>,
     #[serde(default)]
     pub messages: Vec<MessageDelivery>,
-    pub cursor: TimelineCursor,
+    pub cursor: i64,
     pub entries: Vec<TimelineEntry>,
     pub has_more: bool,
     /// A cursor predates retained history. Never silently skip expired records.
@@ -196,24 +192,20 @@ pub(crate) fn append(db: &Connection, task_id: i64, mut value: TimelineEntry) ->
         "UPDATE timeline_heads SET seq=?2 WHERE task_id=?1",
         params![task_id, value.seq],
     )?;
+    crate::thread::append(db, task_id, &value)?;
     Ok(())
 }
 
 pub(crate) use projection::audit;
 
-fn page(
-    db: &Connection,
-    task_id: i64,
-    cursor: Option<&TimelineCursor>,
-    limit: usize,
-) -> Result<TimelinePage> {
+fn page(db: &Connection, task_id: i64, cursor: Option<&i64>, limit: usize) -> Result<TimelinePage> {
     read_page(db, task_id, cursor, limit, None)
 }
 
 fn read_page(
     db: &Connection,
     task_id: i64,
-    cursor: Option<&TimelineCursor>,
+    cursor: Option<&i64>,
     limit: usize,
     before: Option<i64>,
 ) -> Result<TimelinePage> {
@@ -243,7 +235,6 @@ fn read_page(
         request_truncated,
         state: task.state,
     };
-    let identity: String = tx.query_row("SELECT identity FROM timeline_meta", [], |r| r.get(0))?;
     let (head, omitted, prior, open): (i64, i64, bool, bool) = tx.query_row(
         "SELECT seq,omitted,prior_history,capture_open FROM timeline_heads WHERE task_id=?1",
         [task_id],
@@ -253,14 +244,10 @@ fn read_page(
     let after = match cursor {
         Some(c) => {
             ensure!(
-                c.journal == identity && c.task_id == task_id,
-                "timeline cursor belongs to another task or store"
+                *c >= 0 && *c <= head,
+                "timeline sequence is outside saved history"
             );
-            ensure!(
-                c.seq >= 0 && c.seq <= head,
-                "timeline cursor is outside saved history"
-            );
-            c.seq
+            *c
         }
         None => {
             if before.is_some() {
@@ -286,11 +273,7 @@ fn read_page(
         chapters,
         checks,
         messages,
-        cursor: TimelineCursor {
-            journal: identity,
-            task_id,
-            seq: next,
-        },
+        cursor: next,
         has_more: next < head,
         entries,
         omitted_through: (after < omitted).then_some(omitted),
@@ -304,7 +287,7 @@ impl Store {
     pub fn timeline(
         &self,
         task_id: i64,
-        cursor: Option<&TimelineCursor>,
+        cursor: Option<&i64>,
         limit: usize,
     ) -> Result<TimelinePage> {
         page(&self.db, task_id, cursor, limit)
@@ -327,12 +310,7 @@ impl TimelineReader {
         );
         Ok(Self { db })
     }
-    pub fn page(
-        &self,
-        task_id: i64,
-        cursor: Option<&TimelineCursor>,
-        limit: usize,
-    ) -> Result<TimelinePage> {
+    pub fn page(&self, task_id: i64, cursor: Option<&i64>, limit: usize) -> Result<TimelinePage> {
         page(&self.db, task_id, cursor, limit)
     }
     /// A bounded window ending before a sequence, or the latest window.

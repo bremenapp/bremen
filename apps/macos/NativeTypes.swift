@@ -551,79 +551,34 @@ struct StorageStatus: Codable, Equatable, Sendable {
   @RequiredNullable var error: String?
 }
 
-struct TimelineCursor: Codable, Equatable, Sendable {
-  let journal: String
-  let task_id: Int64
-  let seq: Int64
+// Rust materializes these display items in the event transaction. IDs survive
+// streaming; ordinal is order within this task, and revision changes with content.
+// They are display identity, never execution authority. Pages count whole items.
+struct ThreadItem: Codable, Sendable {
+  let id: String
+  let ordinal: Int64
+  let revision: UInt64
+  let value: TrunkItem
+  let summary_text: String?
+  var render = ThreadRender()
 }
-struct TimelineSource: Codable, Equatable, Sendable {
-  let attempt_id: Int64
-  let role: String
-  // Distinguishes prose authorship from the Lead's accepted decisions.
-  var function: String? = nil
-  let provider: String
-  let model: String
+// open returns the last requested items (40 in the app). earlier returns items
+// before an exclusive ordinal. changes returns upserts and deleted IDs after an
+// exclusive revision. Only open/changes advance the client's head revision.
+// has_earlier is present on pages and null on deltas; total counts live items.
+struct ThreadBatch: Codable, Sendable {
+  let items: [ThreadItem]
+  let deleted: [String]
+  let total: Int
+  let head_revision: UInt64
+  @RequiredNullable var has_earlier: Bool?
+  let queued: [MessageDelivery]
+  let changes_revision: UInt64
 }
 struct TimelineReference: Codable, Equatable, Sendable {
   enum Kind: String, Codable, Sendable { case message, tool, command, verification }
   let kind: Kind
   let id: Int64
-}
-// Times describe observed boundaries. A completed Antigravity snapshot can have an end
-// without a known start; never invent its elapsed thinking time.
-// Fold by source attempt, turn_id, item_id and part: append extends the block,
-// replace supersedes its text, and end records completion or interruption.
-struct TimelineStream: Codable, Equatable, Sendable {
-  let started_ms: Int64?
-  let ended_ms: Int64?
-  enum Operation: String, Codable, Sendable { case start, append, replace, end }
-  enum Status: String, Codable, Sendable { case streaming, complete, interrupted }
-  let turn_id: String
-  let item_id: String
-  let part: UInt32
-  let operation: Operation
-  let status: Status
-}
-struct TimelineEntry: Codable, Equatable, Sendable {
-  let payload: TimelinePayload?
-  let seq: Int64
-  let at_ms: Int64
-  @RequiredNullable var source: TimelineSource?
-  let kind: String
-  let text: String
-  let detail: String
-  @RequiredNullable var reference: TimelineReference?
-  let truncated: Bool
-  // Rust deliberately omits stream for non-stream entries.
-  let stream: TimelineStream?
-}
-struct TimelineTask: Codable, Equatable, Sendable {
-  let initial_delivery: MessageReceipt?
-  let id: Int64
-  let request: String
-  let request_truncated: Bool
-  let state: String
-}
-// Incremental pages can update chapters/checks without new text. Merge by
-// attempt_id/command_id/message_id; array position is not identity. Absent
-// historical facts stay absent instead of being inferred from the current plan.
-// The Swift thread derives its own content/first-appearance revisions from these
-// pages. They are view identity and animation state, never host cursors or time.
-struct TimelinePage: Codable, Equatable, Sendable {
-  let chapters: [AttemptChapter]
-  let checks: [TimelineCheck]
-  let messages: [MessageDelivery]
-  let cursor: TimelineCursor
-  let entries: [TimelineEntry]
-  let has_more: Bool
-  // The requested cursor predates retained entries; this is a visible history gap.
-  @RequiredNullable var omitted_through: Int64?
-  // The task predates presentation journaling, so earlier progress is unavailable.
-  let prior_history_unavailable: Bool
-  // Capture has no clean end; buffered text may be missing after abnormal exit.
-  // This flag does not establish that a provider is still running.
-  let capture_unfinished: Bool
-  let task: TimelineTask
 }
 
 struct TaskRow: Decodable, Equatable, Sendable, Identifiable {
@@ -1102,7 +1057,7 @@ struct TaskViewReply: Decodable, Sendable {
   let report_revision: Int64?
   let workspace: WorkspaceLocation
   let control: ControlSnapshot
-  let timeline: TimelinePage
+  let thread: ThreadBatch
   let storage: StorageStatus
 }
 struct StateReply: Decodable, Sendable {
@@ -1227,105 +1182,6 @@ enum AttemptEndReason: String, Codable, Sendable {
   case completed, continuing, checksFailedReturn = "checks_failed_return"
   case awaitingResponse = "awaiting_response", cancelled, error
 }
-struct ToolMetadata: Codable, Equatable, Sendable {
-  enum Kind: String, Codable, Sendable { case read, modify, search, command, other }
-  struct Target: Codable, Equatable, Sendable {
-    let path: String
-    // Codex counts complete successful patches; Claude/Antigravity file counts stay nil.
-    let additions: UInt64?
-    let deletions: UInt64?
-  }
-  let kind: Kind
-  let targets: [Target]
-  let working_directory: String?
-  let command: String?
-}
-struct ToolActivity: Codable, Equatable, Sendable {
-  enum Status: String, Codable, Sendable {
-    case running = "Running", completed = "Completed", failed = "Failed", declined = "Declined"
-  }
-  let turn_id: String
-  let item_id: String
-  let status: Status
-  let metadata: ToolMetadata
-}
-enum TimelinePayload: Codable, Equatable, Sendable {
-  case assignment(String?)
-  case transition(AttemptEndReason, String?)
-  // The task's saved role name and the plain instructions for this call.
-  case roleCall(String, String)
-  case messageDelivery([Int64])
-  case tool(ToolActivity)
-  // Stable event identity; display text may change independently.
-  case taskModelChanged, taskRequested, taskResumed
-  private enum Key: String, CodingKey {
-    case kind, instructions, end_reason, role, ids, activity
-  }
-  private enum Kind: String, Codable { case assignment, transition, role_call, message_delivery, tool, task_model_changed, task_requested, task_resumed }
-  init(from decoder: Decoder) throws {
-    let fields = try decoder.container(keyedBy: Key.self)
-    switch try fields.decode(Kind.self, forKey: .kind) {
-    case .task_requested:
-      self = .taskRequested
-    case .task_resumed:
-      self = .taskResumed
-    case .task_model_changed:
-      self = .taskModelChanged
-    case .assignment:
-      self = .assignment(try fields.decodeIfPresent(String.self, forKey: .instructions))
-    case .transition:
-      self = .transition(
-        try fields.decode(AttemptEndReason.self, forKey: .end_reason),
-        try fields.decodeIfPresent(String.self, forKey: .instructions))
-    case .role_call:
-      self = .roleCall(try fields.decode(String.self, forKey: .role), try fields.decode(String.self, forKey: .instructions))
-    case .message_delivery:
-      self = .messageDelivery(try fields.decode([Int64].self, forKey: .ids))
-    case .tool:
-      self = .tool(try fields.decode(ToolActivity.self, forKey: .activity))
-    }
-  }
-  func encode(to encoder: Encoder) throws {
-    var fields = encoder.container(keyedBy: Key.self)
-    switch self {
-    case .taskRequested:
-      try fields.encode(Kind.task_requested, forKey: .kind)
-    case .taskResumed:
-      try fields.encode(Kind.task_resumed, forKey: .kind)
-    case .taskModelChanged:
-      try fields.encode(Kind.task_model_changed, forKey: .kind)
-    case .assignment(let work):
-      try fields.encode(Kind.assignment, forKey: .kind)
-      try fields.encode(work, forKey: .instructions)
-    case .transition(let reason, let instructions):
-      try fields.encode(Kind.transition, forKey: .kind)
-      try fields.encode(reason, forKey: .end_reason)
-      try fields.encode(instructions, forKey: .instructions)
-    case .roleCall(let role, let instructions):
-      try fields.encode(Kind.role_call, forKey: .kind)
-      try fields.encode(role, forKey: .role)
-      try fields.encode(instructions, forKey: .instructions)
-    case .messageDelivery(let ids):
-      try fields.encode(Kind.message_delivery, forKey: .kind)
-      try fields.encode(ids, forKey: .ids)
-    case .tool(let activity):
-      try fields.encode(Kind.tool, forKey: .kind)
-      try fields.encode(activity, forKey: .activity)
-    }
-  }
-}
-struct AttemptChapter: Codable, Equatable, Sendable {
-  let attempt_id: Int64
-  let source: TimelineSource
-  let role_name: String?
-  let role_symbol: RoleSymbol?
-  // The exact plain instructions sent by the lead; parent identifies a nested role session.
-  let instructions: String?
-  let parent_attempt: Int64?
-  let started_ms: Int64
-  let ended_ms: Int64?
-  let end_reason: AttemptEndReason?
-}
 struct TimelineCheck: Codable, Equatable, Sendable {
   enum State: String, Codable, Sendable { case running, passed, failed, cancelled }
   struct Command: Codable, Equatable, Sendable {
@@ -1361,13 +1217,8 @@ struct TimelineCheck: Codable, Equatable, Sendable {
 // delivered after provider start succeeds, handled for a direct core answer, or
 // cancelled. In-flight/uncertain and historical receipts have nil state. A start
 // proven not sent restores only its newly pending receipts; first delivery is retained.
-struct MessageReceipt: Codable, Equatable, Sendable {
-  let state: MessageDelivery.State?
-  let delivered_ms: Int64?
-  let attempt_id: Int64?
-}
-// Uses MessageReceipt semantics. IDs let later pages update earlier follow-ups;
-// the initial request receipt refreshes through TimelineTask on every page.
+// The reply carries queued follow-ups independently of its display-item page.
+// Delivered messages appear through item revisions; queue rows never project prose.
 struct MessageDelivery: Codable, Equatable, Sendable {
   // Authoritative current text for a follow-up; nil in historical snapshots.
   // An edit receipt refreshes the original message. Deleted messages have empty text.

@@ -124,7 +124,6 @@ final class FakeNative: NativeCalling {
     precondition(AppModel.relative("/wx/a.ts", in: "/w") == nil)
   }
   @MainActor static func main() async throws {
-    checkTrunkScrolling()
     if CommandLine.arguments.contains("--scroll") { return }
     checkObservationAndRowState()
     checkPaneDragStorage()
@@ -184,7 +183,7 @@ final class FakeNative: NativeCalling {
     checkLimitAnswer()
     checkUsageAccountSelection()
     checkNewDraft()
-    checkTrunkWaitsForExecution()
+    checkThreadDoesNotWaitForExecution()
     checkQueuedMessageEdits()
     checkCrewDeletion()
     checkCrewChoiceSurvivesEdit()
@@ -200,7 +199,6 @@ final class FakeNative: NativeCalling {
     try await checkNotificationNavigation()
     checkCreateTaskDrafts()
     checkTrashWhileDetached()
-    checkHistoryBoundary()
     checkInvalidReplyPreservesState()
     checkAnswerReceiptAfterQuestionChanges()
     checkUnboundReceiptWhenQuestionAppears()
@@ -479,7 +477,7 @@ private func checkElicitationAnswer() {
 // Lead chapters never draw as branches first. A failed snapshot read still
 // shows the trunk.
 @MainActor
-private func checkTrunkWaitsForExecution() {
+private func checkThreadDoesNotWaitForExecution() {
   let native = FakeNative()
   let model = AppModel(native: native)
   model.shown()
@@ -487,14 +485,13 @@ private func checkTrunkWaitsForExecution() {
   native.reply("open", fixtureHome())
   func opened(_ session: String) -> JSON {
     guard case .object(var fields) = view(session) else { preconditionFailure() }
-    guard case .object(var request) = fixtureEntry(1, text: "Task request") else { preconditionFailure() }
-    request["payload"] = fixtureJSON(#"{"kind":"task_requested"}"#)
-    fields["timeline"] = fixturePage([.object(request)], seq: 1)
+    guard case .object(let request) = fixtureThreadItem(1, text: "Task request") else { preconditionFailure() }
+    fields["thread"] = fixtureThread([.object(request)], seq: 1)
     return .object(fields)
   }
   model.openTask(1)
   native.reply("open_task", opened("t"))
-  precondition(model.trunk.isEmpty)
+  precondition(!model.trunk.isEmpty)
   native.reply("task_execution", fixtureJSON(#"""
     {"reference":{"id":1,"revision":1},"config":{"name":"T","instructions":"",
      "orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],
@@ -503,7 +500,7 @@ private func checkTrunkWaitsForExecution() {
   precondition(!model.trunk.isEmpty)
   model.openTask(2)
   native.reply("open_task", opened("u"))
-  precondition(model.trunk.isEmpty)
+  precondition(!model.trunk.isEmpty)
   native.reply("task_execution", error: "snapshot unavailable")
   precondition(!model.trunk.isEmpty)
 }
@@ -890,18 +887,18 @@ private func checkInvalidReplyPreservesState() {
   model.openTask(1)
   var good = view("one")
   guard case .object(var fields) = good else { preconditionFailure() }
-  fields["timeline"] = fixturePage([fixtureEntry(1)], seq: 1)
+  fields["thread"] = fixtureThread([fixtureThreadItem(1)], seq: 1)
   good = .object(fields)
   native.reply("open_task", good)
   let control = model.control
-  let events = model.timeline.rows
+  let events = model.thread.items
   model.draft = "keep my input"
   model.poll()
   fields["control"] = fixtureControl("must-not-apply")
-  fields["timeline"] = .object(["entries": .array([])])
+  fields["thread"] = .object(["entries": .array([])])
   native.reply("poll", .object(fields))
   precondition(!model.connected && !model.canAct && model.error != nil)
-  precondition(model.control == control && model.timeline.rows == events && model.lastSequence == 1)
+  precondition(model.control == control && model.thread.items == events && model.thread.headRevision == 1)
   precondition(model.draft == "keep my input")
   model.action(.run)
   model.sendMessage()
@@ -1060,7 +1057,7 @@ private func checkRefreshRecovery() async throws {
   native.reply("open", fixtureHome())
   model.openTask(1)
   guard case .object(var initial) = view("old") else { preconditionFailure() }
-  initial["timeline"] = fixturePage([fixtureEntry(1, text: "Saved progress")], seq: 1)
+  initial["thread"] = fixtureThread([fixtureThreadItem(1, text: "Saved progress")], seq: 1)
   native.reply("open_task", .object(initial))
   model.draft = "Preserve this message"
   model.sendMessage()
@@ -1069,14 +1066,14 @@ private func checkRefreshRecovery() async throws {
   model.poll()
   let cursor = native.request("poll")["cursor"]
   native.reply("poll", error: "Reopen the task view")
-  precondition(!model.connected && model.lastSequence == 1)
+  precondition(!model.connected && model.thread.headRevision == 1)
   try await Task.sleep(for: .milliseconds(150))
   precondition(native.count("open_task") == 0)
   try await waitForRequest(native, "open_task")
   precondition(native.request("open_task")["task_id"] == .integer(1))
   native.reply("open_task", view("renewed"))
   precondition(model.connected && model.control?.session == "renewed")
-  precondition(model.lastSequence == 1 && model.timeline.rows.first?.text == "Saved progress")
+  precondition(model.thread.headRevision == 1 && model.thread.items.first?.value == .notice(id: "event-1", text: "Saved progress"))
   precondition(model.draft == "Preserve this message")
   precondition(native.sentCount("action") == 1 && native.sentCount("prepare_task") == 0)
   try await waitForRequest(native, "poll")
@@ -1130,7 +1127,7 @@ private func checkAuxiliaryReadRecovery() async throws {
   native.reply("open", fixtureHome())
   model.openTask(1)
   guard case .object(var initial) = view("auxiliary") else { preconditionFailure() }
-  initial["timeline"] = fixturePage([fixtureEntry(1, text: "Preserved progress")], seq: 1)
+  initial["thread"] = fixtureThread([fixtureThreadItem(1, text: "Preserved progress")], seq: 1)
   native.reply("open_task", .object(initial))
   native.reply("task_execution", error: "Temporary execution snapshot read failure")
   native.reply("diff", error: "The workspace writer has not released its lock")
@@ -1156,7 +1153,7 @@ private func checkAuxiliaryReadRecovery() async throws {
   native.reply("diff", diff)
   precondition(model.taskCrew?.name == "Recovered crew" && model.roleLabel("writing").name == "Writing")
   precondition(model.changes?.files.first?.display_path == "a")
-  precondition(model.lastSequence == 1 && model.timeline.rows.first?.text == "Preserved progress")
+  precondition(model.thread.headRevision == 1 && model.thread.items.first?.value == .notice(id: "event-1", text: "Preserved progress"))
   precondition(native.sentCount("action") == 0 && native.sentCount("open_task") == 1)
   try await Task.sleep(for: .milliseconds(200))
   precondition(native.count("task_execution") == 0 && native.count("diff") == 0)
@@ -1330,32 +1327,6 @@ private func checkShutdownPreflight() async throws {
   }
   native.reply("shutdown_status", fixtureShutdownStatus())
   stopFixture(model, native)
-}
-
-@MainActor
-private func checkHistoryBoundary() {
-  let native = FakeNative()
-  let model = AppModel(native: native)
-  model.shown()
-  model.open()
-  native.reply("open", fixtureHome())
-  model.openTask(1)
-  native.reply("open_task", view("one"))
-  // Earlier pages join above what is shown; the latest rows stay.
-  let entries = (501...600).map { fixtureEntry($0) }
-  model.history(before: 601)
-  native.reply("history", fixturePage(entries, seq: 600, hasMore: true))
-  precondition(model.timeline.rows.count == 100 && model.historyHasPrevious && model.firstSequence == 501)
-  model.history(before: 501)
-  native.reply("history", fixturePage((401...500).map { fixtureEntry($0) }, seq: 500, hasMore: true))
-  precondition(model.timeline.rows.count == 200 && model.firstSequence == 401)
-  precondition(model.timeline.rows.first?.lastSequence == 401 && model.timeline.rows.last?.lastSequence == 600)
-  // The start of the history ends the scroll.
-  model.history(before: 401)
-  native.reply("history", fixturePage(seq: 400, omitted: 400))
-  precondition(model.timeline.rows.count == 200 && !model.historyHasPrevious)
-  model.detached()
-  native.reply("detach", .object(["detached": .bool(true)]))
 }
 
 // Creation runs in the background: the request omits the workspace mode and
@@ -1643,17 +1614,13 @@ private func checkQueuedMessageEdits() {
   model.openTask(1)
   func received(_ text: String, seq: Int64, deleted: Bool = false) -> JSON {
     guard case .object(var fields) = view("messages"),
-      case .object(var row) = fixtureEntry(1, text: "Message"),
-      case .object(var page) = fixturePage([], seq: seq) else { preconditionFailure() }
-    row["detail"] = .string("original")
-    row["reference"] = fixtureJSON(#"{"kind":"message","id":7}"#)
-    page["entries"] = .array(seq == 1 ? [.object(row)] : [])
-    page["messages"] = .array([.object([
-      "message_id": .number(7), "state": .string(deleted ? "cancelled" : "pending"),
-      "text": .string(text), "deleted": .bool(deleted), "editable": .bool(!deleted),
+      case .object(var page) = fixtureThread([], seq: seq) else { preconditionFailure() }
+    page["queued"] = .array(deleted ? [] : [.object([
+      "message_id": .number(7), "state": .string("pending"),
+      "text": .string(text), "deleted": .bool(false), "editable": .bool(true),
       "delivered_ms": .null, "attempt_id": .null
     ])])
-    fields["timeline"] = .object(page)
+    fields["thread"] = .object(page)
     return .object(fields)
   }
   native.reply("open_task", received("original", seq: 1))
@@ -1821,20 +1788,20 @@ private struct BodyProbe: View {
   model.draft = "Typing"
   model.draft += " another character"
   precondition(thread.count == 0, "Draft must not invalidate the actual thread body")
-  model.firstSequence = 2
+  model.thread.apply(fixtureDecode(ThreadBatch.self, fixtureThread([fixtureThreadItem(2)], seq: 2)), as: .open)
   precondition(thread.count == 1, "The thread still observes its own history boundary")
 
-  let state = model.trunkState.row("branch-1")
+  let state = model.thread.row("branch-1")
   state.expanded = true
   state.opened.insert("work-1")
   state.instructionOpen = true
   state.arrivalConsumed = true
-  let first = TrunkEntry(value: .notice(id: "branch-1", text: "Before"), revision: 1,
+  let first = TrunkEntry(id: "branch-1", ordinal: 1, value: .notice(id: "branch-1", text: "Before"), revision: 1,
     firstRevision: 0, markdown: [:], summary: nil, summaryText: nil)
-  let next = TrunkEntry(value: .notice(id: "branch-1", text: "After"), revision: 2,
+  let next = TrunkEntry(id: "branch-1", ordinal: 1, value: .notice(id: "branch-1", text: "After"), revision: 2,
     firstRevision: 0, markdown: [:], summary: nil, summaryText: nil)
   func row(_ entry: TrunkEntry) -> TrunkRow {
-    TrunkRow(entry: entry, state: model.trunkState.row(entry.id), inspect: { _ in },
+    TrunkRow(entry: entry, state: model.thread.row(entry.id), inspect: { _ in },
       account: nil, effort: nil, lastUser: false, from: nil, decision: nil)
   }
   let before = row(first)

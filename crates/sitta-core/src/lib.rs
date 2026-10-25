@@ -70,6 +70,7 @@ mod selection;
 mod store;
 #[cfg(target_os = "macos")]
 pub mod supervisor;
+pub mod thread;
 pub mod timeline;
 pub mod trash;
 mod workspace;

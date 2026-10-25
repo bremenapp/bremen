@@ -4,7 +4,7 @@ Sitta is a local macOS ADE that connects AI coding agents by role and preserves 
 
 ## Build and run
 
-Use macOS 14 or later, Swift 6 or later, and the [pinned Rust toolchain](rust-toolchain.toml).
+Use macOS 15 or later, Swift 6 or later, and the [pinned Rust toolchain](rust-toolchain.toml).
 
 ```sh
 ./scripts/build-macos.sh --debug
@@ -54,6 +54,7 @@ Each linked worktree keeps its own `target/` and `.build/`, about 1.3–5 GB. `.
 - [`crates/sitta-core/src`](crates/sitta-core/src): task storage, roles (`roles.rs`) and crews (`crews.rs`: saved crews, ad-hoc compositions and the pinned crew revision a task runs with), orchestration, verification, process ownership, and the provider adapters `codex`, `claude` and `antigravity`.
 - [`crates/sitta-core/src/providers.rs`](crates/sitta-core/src/providers.rs): provider identity and enum dispatch. [`providers/properties.rs`](crates/sitta-core/src/providers/properties.rs) defines the CLI properties used by account registration, credits, recommendations, usage projection and installation metadata.
 - [`orchestration.rs`](crates/sitta-core/src/orchestration.rs) runs the lead and nested role sessions. `orchestration/prompt.rs` sends plain instructions and saved reports; `storage.rs` persists execution boundaries; `session.rs` preserves approval and shutdown handling; `activity.rs` supplies timeline events. [`role_tools.rs`](crates/sitta-core/src/role_tools.rs) defines crew roles and the lead tools `sitta_title`, `sitta_ask` and `sitta_finish`; `role_tools/http.rs` carries Antigravity's MCP calls. Provider plans remain in `native_plan.rs` as display events.
+- [`thread.rs`](crates/sitta-core/src/thread.rs) and `thread/`: materialized display items, incremental projection, revision deltas and item-count paging. `timeline/` preserves the raw journal for audit and reports. `ThreadStore.swift` applies those display deltas and caches Markdown; `ThreadTypes.swift` decodes them and `TrunkView.swift` renders and scrolls them with SwiftUI.
 - [`crates/sitta-desktop/src`](crates/sitta-desktop/src): app host, settings, and Swift bridge. [`host.rs`](crates/sitta-desktop/src/host.rs) supplies the ordered provider list and presentation metadata; [`connections.rs`](crates/sitta-desktop/src/connections.rs) and [`cli_updates.rs`](crates/sitta-desktop/src/cli_updates.rs) use the shared CLI properties.
 - [`apps/macos`](apps/macos): native screens and app lifecycle, built as the `Sitta` library target. `NativeRequests.swift` defines requests; `NativeTypes.swift` documents response-field semantics. `AppModel.swift` shares host provider metadata with the screens, `Chooser.swift` uses it to group model choices, and `Theme.swift` maps brand keys to colors with a neutral fallback. `App/` holds the entry point, `Bridge/` the C module for the Rust bridge, and `tests/` the native checks. `Fonts/` bundles Geist, Geist Mono and Pretendard under the SIL Open Font License; the build copies them into the app.
 - [`crates/sitta-core/tests`](crates/sitta-core/tests): local protocol peers and opt-in subscription tests of maintained product contracts.
