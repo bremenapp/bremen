@@ -1,0 +1,924 @@
+use super::{projection::*, *};
+use crate::{
+    store::{self, decode, encode},
+    Store, TaskState,
+};
+use anyhow::{ensure, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::de::DeserializeOwned;
+
+// Derived tables have no independent schema version or data migration. A task
+// without a head is populated once from its preserved journal when opened.
+pub(crate) fn install(db: &Connection) -> Result<()> {
+    db.execute_batch("
+        CREATE TABLE IF NOT EXISTS thread_heads(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),revision INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,context TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS thread_rows(task_id INTEGER NOT NULL REFERENCES tasks(id),id TEXT NOT NULL,ordinal INTEGER NOT NULL,attempt_id INTEGER,segment INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(task_id,id)) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS thread_rows_order ON thread_rows(task_id,ordinal);
+        CREATE INDEX IF NOT EXISTS thread_rows_attempt ON thread_rows(task_id,attempt_id,ordinal);
+        CREATE INDEX IF NOT EXISTS thread_rows_streaming ON thread_rows(task_id,attempt_id) WHERE json_extract(data,'$.status')='streaming';
+        CREATE TABLE IF NOT EXISTS thread_facts(task_id INTEGER NOT NULL REFERENCES tasks(id),kind TEXT NOT NULL,id INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(task_id,kind,id)) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS thread_chapter_roles ON thread_facts(task_id,json_extract(data,'$.source.role'),json_extract(data,'$.started_ms'),id) WHERE kind='chapter';
+        CREATE INDEX IF NOT EXISTS thread_conversations ON thread_facts(task_id) WHERE kind='chapter' AND json_extract(data,'$.source.function')='__lead_conversation';
+        CREATE INDEX IF NOT EXISTS thread_check_attempts ON thread_facts(task_id,json_extract(data,'$.after_attempt_id')) WHERE kind='check';
+        CREATE TABLE IF NOT EXISTS thread_items(task_id INTEGER NOT NULL REFERENCES tasks(id),id TEXT NOT NULL,ordinal INTEGER NOT NULL,revision INTEGER NOT NULL,unit TEXT NOT NULL,data TEXT,PRIMARY KEY(task_id,id)) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS thread_items_order ON thread_items(task_id,ordinal) WHERE data IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS thread_items_revision ON thread_items(task_id,revision);
+        CREATE INDEX IF NOT EXISTS thread_items_unit ON thread_items(task_id,unit);
+    ")?;
+    Ok(())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ThreadPage {
+    pub items: Vec<ThreadItem>,
+    pub deleted: Vec<String>,
+    pub total: usize,
+    pub head_revision: i64,
+    pub has_earlier: bool,
+    // Queue and pane invalidation are facts of the whole task, independent of
+    // which display items happened to fit in the requested page.
+    pub queued: Vec<MessageDelivery>,
+    pub changes_revision: i64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ThreadChanges {
+    pub items: Vec<ThreadItem>,
+    pub deleted: Vec<String>,
+    pub total: usize,
+    pub head_revision: i64,
+    pub has_earlier: Option<bool>,
+    pub queued: Vec<MessageDelivery>,
+    pub changes_revision: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ContextFacts {
+    task: TimelineTask,
+    lead_role: Option<String>,
+    running: bool,
+    question: Option<String>,
+    history_gap: bool,
+    changes_revision: i64,
+}
+fn context(db: &Connection, task_id: i64) -> Result<ContextFacts> {
+    let task = store::task(db, task_id)?;
+    let (request, request_truncated) = crate::timeline::clip(&task.request, 8192);
+    let receipt: Option<String> = db.query_row(
+        "SELECT initial_delivery FROM tasks WHERE id=?1",
+        [task_id],
+        |r| r.get(0),
+    )?;
+    let gap = db
+        .query_row(
+            "SELECT prior_history OR omitted>0 FROM timeline_heads WHERE task_id=?1",
+            [task_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    let lead_role = task
+        .crew
+        .map(|reference| crate::crews::revision(db, reference))
+        .transpose()?
+        .and_then(|r| r.config.orchestrator);
+    let running = matches!(task.state, TaskState::Running | TaskState::Stopping);
+    #[cfg(target_os = "macos")]
+    let question = if !running && matches!(task.state, TaskState::Ready | TaskState::Waiting) {
+        let limited: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_limits WHERE task_id=?1)",
+            [task_id],
+            |r| r.get(0),
+        )?;
+        if limited {
+            None
+        } else {
+            crate::orchestration::storage::read(db, task_id)?.and_then(|flow| {
+                if flow.active.is_none() {
+                    if let crate::orchestration::Action::Ask { question } = flow.action {
+                        return Some(question);
+                    }
+                }
+                None
+            })
+        }
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "macos"))]
+    let question = None;
+    Ok(ContextFacts {
+        task: TimelineTask {
+            initial_delivery: receipt.map(decode).transpose()?,
+            id: task_id,
+            request,
+            request_truncated,
+            state: task.state,
+        },
+        lead_role,
+        running,
+        question,
+        history_gap: gap,
+        changes_revision: 0,
+    })
+}
+
+fn saved_context(db: &Connection, task: i64) -> Result<Option<ContextFacts>> {
+    db.query_row(
+        "SELECT context FROM thread_heads WHERE task_id=?1",
+        [task],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()?
+    .map(decode)
+    .transpose()
+}
+fn facts<T: DeserializeOwned>(db: &Connection, task: i64, kind: &str) -> Result<BTreeMap<i64, T>> {
+    db.prepare("SELECT id,data FROM thread_facts WHERE task_id=?1 AND kind=?2 ORDER BY id")?
+        .query_map(params![task, kind], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?
+        .map(|r| {
+            let (id, raw) = r?;
+            Ok((id, decode(raw)?))
+        })
+        .collect()
+}
+fn save_fact(
+    db: &Connection,
+    task: i64,
+    kind: &str,
+    id: i64,
+    value: &impl Serialize,
+) -> Result<bool> {
+    let raw = encode(value)?;
+    Ok(db.execute("INSERT INTO thread_facts(task_id,kind,id,data) VALUES(?1,?2,?3,?4) ON CONFLICT(task_id,kind,id) DO UPDATE SET data=excluded.data WHERE data<>excluded.data", params![task,kind,id,raw])? > 0)
+}
+fn input(db: &Connection, task: i64, context: &ContextFacts) -> Result<Input> {
+    Ok(Input {
+        task: Some(context.task.clone()),
+        chapters: facts(db, task, "chapter")?,
+        checks: facts(db, task, "check")?,
+        messages: facts(db, task, "message")?,
+        lead_role: context.lead_role.clone(),
+        running: context.running,
+        question: context.question.clone(),
+        ..Default::default()
+    })
+}
+// Text fragments need one chapter and its checks. Global chapter relationships
+// come from indexed facts, without decoding every past chapter or message.
+fn stream_input(db: &Connection, task: i64, context: &ContextFacts, attempt: i64) -> Result<Input> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT data FROM thread_facts WHERE task_id=?1 AND kind='chapter' AND id=?2",
+            params![task, attempt],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(chapter) = raw.map(decode::<AttemptChapter>).transpose()? else {
+        return input(db, task, context);
+    };
+    let conversation = db.query_row("SELECT EXISTS(SELECT 1 FROM thread_facts WHERE task_id=?1 AND kind='chapter' AND json_extract(data,'$.source.function')='__lead_conversation')", [task], |r| r.get(0))?;
+    let first = db.query_row("SELECT id FROM thread_facts WHERE task_id=?1 AND kind='chapter' AND json_extract(data,'$.source.role')=?2 ORDER BY json_extract(data,'$.started_ms'),id LIMIT 1", params![task,chapter.source.role], |r| r.get(0)).optional()?;
+    let last_lead = db.query_row("SELECT max(id) FROM thread_facts WHERE task_id=?1 AND kind='chapter' AND json_extract(data,'$.source.role')=?2 AND json_extract(data,'$.parent_attempt') IS NULL", params![task,context.lead_role], |r| r.get(0))?;
+    let redo = if let Some(instructions) = &chapter.instructions {
+        db.query_row("SELECT count(*) FROM thread_facts WHERE task_id=?1 AND kind='chapter' AND json_extract(data,'$.source.role')=?2 AND json_extract(data,'$.started_ms')<?3 AND json_extract(data,'$.instructions')=?4", params![task,chapter.source.role,chapter.started_ms,instructions], |r| r.get::<_, i64>(0))? as usize
+    } else {
+        0
+    };
+    let checks = db.prepare("SELECT id,data FROM thread_facts WHERE task_id=?1 AND kind='check' AND json_extract(data,'$.after_attempt_id')=?2")?
+        .query_map(params![task,attempt], |r| Ok((r.get::<_, i64>(0)?,r.get::<_, String>(1)?)))?
+        .map(|r| {let (id,raw)=r?;Ok((id,decode(raw)?))}).collect::<Result<_>>()?;
+    Ok(Input {
+        summary: Some(ChapterSummary {
+            conversation,
+            first,
+            last_lead,
+            redo,
+        }),
+        task: Some(context.task.clone()),
+        chapters: BTreeMap::from([(attempt, chapter)]),
+        checks,
+        lead_role: context.lead_role.clone(),
+        running: context.running,
+        question: context.question.clone(),
+        ..Default::default()
+    })
+}
+fn row(db: &Connection, task: i64, id: &str) -> Result<Option<Row>> {
+    db.query_row(
+        "SELECT data FROM thread_rows WHERE task_id=?1 AND id=?2",
+        params![task, id],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()?
+    .map(decode)
+    .transpose()
+}
+fn append_row(db: &Connection, task: i64, entry: &TimelineEntry) -> Result<()> {
+    let id = Row::key(entry);
+    let existing = row(db, task, &id)?;
+    let updating = existing.is_some();
+    let mut value = existing.unwrap_or_else(|| Row::new(entry));
+    value.apply(entry);
+    if updating {
+        db.execute(
+            "UPDATE thread_rows SET data=?3 WHERE task_id=?1 AND id=?2",
+            params![task, id, encode(&value)?],
+        )?;
+    } else {
+        let previous: Option<(Option<i64>, i64)> = db.query_row("SELECT attempt_id,segment FROM thread_rows WHERE task_id=?1 ORDER BY ordinal DESC LIMIT 1", [task], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        let segment = previous
+            .filter(|(attempt, _)| attempt.is_some() && *attempt == value.attempt_id)
+            .map_or(entry.seq, |(_, s)| s);
+        db.execute("INSERT INTO thread_rows(task_id,id,ordinal,attempt_id,segment,data) VALUES(?1,?2,?3,?4,?5,?6)", params![task,id,entry.seq,value.attempt_id,segment,encode(&value)?])?;
+    }
+    Ok(())
+}
+fn rows(
+    db: &Connection,
+    task: i64,
+    attempt: Option<i64>,
+    limit: usize,
+) -> Result<Vec<(i64, i64, Row)>> {
+    let mut rows = db.prepare("SELECT ordinal,segment,data FROM thread_rows WHERE task_id=?1 AND attempt_id IS ?2 ORDER BY ordinal DESC LIMIT ?3")?
+        .query_map(params![task,attempt,limit as i64], |r| Ok((r.get::<_, i64>(0)?,r.get::<_, i64>(1)?,r.get::<_, String>(2)?)))?
+        .map(|r| { let (ordinal, segment, raw) = r?; Ok((ordinal, segment, decode(raw)?)) }).collect::<Result<Vec<_>>>()?;
+    rows.reverse();
+    Ok(rows)
+}
+
+struct Update<'a> {
+    db: &'a Connection,
+    task: i64,
+    revision: i64,
+    changed: bool,
+    count_delta: i64,
+}
+impl<'a> Update<'a> {
+    fn new(db: &'a Connection, task: i64) -> Result<Self> {
+        let revision: i64 = db.query_row(
+            "SELECT revision FROM thread_heads WHERE task_id=?1",
+            [task],
+            |r| r.get(0),
+        )?;
+        Ok(Self {
+            db,
+            task,
+            revision: revision
+                .checked_add(1)
+                .context("thread revision overflow")?,
+            changed: false,
+            count_delta: 0,
+        })
+    }
+    fn unit(&mut self, unit: &str, values: Vec<(i64, Item)>) -> Result<()> {
+        let old = self.db.prepare("SELECT id,ordinal,data FROM thread_items WHERE task_id=?1 AND unit=?2 AND data IS NOT NULL")?
+            .query_map(params![self.task,unit], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, String>(2)?))))?
+            .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+        let role = if let Some(attempt) = unit.strip_prefix("chapter-") {
+            let raw: Option<String> = self
+                .db
+                .query_row(
+                    "SELECT data FROM thread_facts WHERE task_id=?1 AND kind='chapter' AND id=?2",
+                    params![self.task, attempt],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            raw.map(decode::<AttemptChapter>)
+                .transpose()?
+                .map(|chapter| ThreadRole {
+                    id: chapter.source.role,
+                    name: chapter.role_name,
+                    symbol: chapter.role_symbol,
+                })
+        } else {
+            None
+        };
+        let mut keep = BTreeSet::new();
+        for (ordinal, value) in values {
+            // A rowless Lead becoming a real segment keeps its item identity.
+            // Its blocks still retain the original journal identities.
+            let id = if matches!(value, Item::Question { .. }) {
+                old.keys()
+                    .next()
+                    .cloned()
+                    .unwrap_or_else(|| format!("question-{}", self.revision))
+            } else if matches!(value, Item::Lead { .. }) {
+                old.iter()
+                    .find(|(_, (o, _))| *o == ordinal)
+                    .map(|(id, _)| id.clone())
+                    .unwrap_or_else(|| value.id())
+            } else {
+                value.id()
+            };
+            keep.insert(id.clone());
+            let mut content = Content::new(value);
+            content.render.role = role.clone();
+            if matches!(content.value, Item::Question { .. }) {
+                let prior: Option<String> = self.db.query_row("SELECT data FROM thread_items WHERE task_id=?1 AND data IS NOT NULL AND json_type(data,'$.value.branch')='object' ORDER BY ordinal DESC LIMIT 1", [self.task], |r| r.get(0)).optional()?;
+                if let Some(Content {
+                    value: Item::Branch { branch },
+                    ..
+                }) = prior.map(decode).transpose()?
+                {
+                    content.render.question_from = Some(QuestionOrigin {
+                        role: branch.role,
+                        symbol: branch.symbol,
+                    });
+                }
+            }
+            let data = encode(&content)?;
+            if old
+                .get(&id)
+                .is_some_and(|(o, d)| *o == ordinal && d == &data)
+            {
+                continue;
+            }
+            if !old.contains_key(&id) {
+                self.count_delta += 1;
+            }
+            self.db.execute("INSERT INTO thread_items(task_id,id,ordinal,revision,unit,data) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(task_id,id) DO UPDATE SET ordinal=excluded.ordinal,revision=excluded.revision,unit=excluded.unit,data=excluded.data", params![self.task,id,ordinal,self.revision,unit,data])?;
+            self.changed = true;
+        }
+        for id in old.keys().filter(|id| !keep.contains(*id)) {
+            self.db.execute(
+                "UPDATE thread_items SET data=NULL,revision=?3 WHERE task_id=?1 AND id=?2",
+                params![self.task, id, self.revision],
+            )?;
+            self.count_delta -= 1;
+            self.changed = true;
+        }
+        Ok(())
+    }
+    fn finish(self, context: &ContextFacts, metadata_changed: bool) -> Result<()> {
+        if self.changed || metadata_changed {
+            if metadata_changed {
+                self.db.execute("UPDATE thread_heads SET revision=?2,total=total+?3,context=?4 WHERE task_id=?1",
+                    params![self.task,self.revision,self.count_delta,encode(context)?])?;
+            } else {
+                self.db.execute(
+                    "UPDATE thread_heads SET revision=?2,total=total+?3 WHERE task_id=?1",
+                    params![self.task, self.revision, self.count_delta],
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn project_chapter(update: &mut Update<'_>, input: &Input, attempt: i64) -> Result<()> {
+    let Some(chapter) = input.chapters.get(&attempt) else {
+        return Ok(());
+    };
+    let limit = if chapter.ended_ms.is_none() && !input.is_lead(chapter) {
+        PROGRESS_ROWS
+    } else {
+        i64::MAX as usize
+    };
+    let rows = rows(update.db, update.task, Some(attempt), limit)?;
+    let mut runs: Vec<(i64, i64, Vec<&Row>)> = vec![];
+    for (ordinal, segment, row) in &rows {
+        if let Some((_, last, rows)) = runs.last_mut() {
+            if last == segment {
+                rows.push(row);
+                continue;
+            }
+        }
+        runs.push((*ordinal, *segment, vec![row]));
+    }
+    let mut values = vec![];
+    for (index, (ordinal, _, rows)) in runs.iter().enumerate() {
+        if index > 0 && !input.is_lead(chapter) {
+            if let Some((_, Item::Branch { branch })) = values.last_mut() {
+                input.merge(branch, rows);
+            }
+        } else {
+            // A bounded running branch stays at its first journal position.
+            let ordinal = if !input.is_lead(chapter) {
+                update.db.query_row(
+                    "SELECT min(ordinal) FROM thread_rows WHERE task_id=?1 AND attempt_id=?2",
+                    params![update.task, attempt],
+                    |r| r.get(0),
+                )?
+            } else {
+                *ordinal
+            };
+            values.push((
+                ordinal,
+                input.section(chapter, rows, index == 0, index == runs.len() - 1),
+            ));
+        }
+    }
+    if rows.is_empty() && chapter.ended_ms.is_none() {
+        let ordinal: i64 = update.db.query_row(
+            "SELECT seq+1 FROM timeline_heads WHERE task_id=?1",
+            [update.task],
+            |r| r.get(0),
+        )?;
+        values.push((ordinal, input.section(chapter, &[], true, true)));
+    }
+    update.unit(&format!("chapter-{attempt}"), values)
+}
+fn project_question(update: &mut Update<'_>, input: &mut Input) -> Result<()> {
+    // A question can cite the most recent matching provider wait, even when its
+    // chapter lies outside the opened page. This lookup stays in the core.
+    input.rows = if let Some(question) = &input.question {
+        update.db.query_row("SELECT data FROM thread_rows WHERE task_id=?1 AND json_extract(data,'$.kind')='waiting' AND json_extract(data,'$.text')=?2 AND attempt_id IS NOT NULL ORDER BY ordinal DESC LIMIT 1", params![update.task,question], |r| r.get::<_, String>(0)).optional()?.map(decode).transpose()?.into_iter().collect()
+    } else {
+        vec![]
+    };
+    update.unit(
+        "question",
+        input
+            .question()
+            .map(|item| (i64::MAX, item))
+            .into_iter()
+            .collect(),
+    )
+}
+
+fn refresh_facts(
+    db: &Connection,
+    task: i64,
+    entries: &[TimelineEntry],
+    context: &mut ContextFacts,
+) -> Result<BTreeSet<i64>> {
+    let (chapters, checks, messages) = crate::timeline::page_facts(db, task, entries)?;
+    let mut dirty = BTreeSet::new();
+    for chapter in chapters {
+        let previous: Option<String> = db
+            .query_row(
+                "SELECT data FROM thread_facts WHERE task_id=?1 AND kind='chapter' AND id=?2",
+                params![task, chapter.attempt_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if save_fact(db, task, "chapter", chapter.attempt_id, &chapter)? {
+            if chapter.ended_ms.is_some()
+                && previous
+                    .map(decode::<AttemptChapter>)
+                    .transpose()?
+                    .is_none_or(|c| c.ended_ms.is_none())
+            {
+                context.changes_revision += 1;
+            }
+            dirty.insert(chapter.attempt_id);
+        }
+    }
+    for check in checks {
+        let previous: Option<String> = db
+            .query_row(
+                "SELECT data FROM thread_facts WHERE task_id=?1 AND kind='check' AND id=?2",
+                params![task, check.command_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let previous = previous.map(decode::<TimelineCheck>).transpose()?;
+        if save_fact(db, task, "check", check.command_id, &check)? {
+            if previous
+                .as_ref()
+                .is_none_or(|c| c.ended_ms != check.ended_ms)
+            {
+                context.changes_revision += 1;
+            }
+            dirty.extend(previous.and_then(|c| c.after_attempt_id));
+            dirty.extend(check.after_attempt_id);
+        }
+    }
+    for message in messages {
+        save_fact(db, task, "message", message.message_id, &message)?;
+    }
+    Ok(dirty)
+}
+
+/// Invoked by timeline::append inside its caller's transaction. Existing tasks
+/// without materialized items are left for the one-time opening backfill.
+pub(crate) fn append(db: &Connection, task: i64, entry: &TimelineEntry) -> Result<()> {
+    let before = saved_context(db, task)?;
+    if before.is_none() && entry.seq != 1 {
+        return Ok(());
+    }
+    let fresh = before.is_none();
+    let mut next = match (&entry.stream, &before) {
+        (Some(_), Some(before)) => before.clone(),
+        _ => context(db, task)?,
+    };
+    next.changes_revision = before.as_ref().map_or(0, |c| c.changes_revision);
+    if fresh {
+        db.execute(
+            "INSERT INTO thread_heads(task_id,context) VALUES(?1,?2)",
+            params![task, encode(&next)?],
+        )?;
+    }
+    append_row(db, task, entry)?;
+    let mut dirty = if entry.stream.is_none() || fresh {
+        refresh_facts(db, task, std::slice::from_ref(entry), &mut next)?
+    } else {
+        BTreeSet::new()
+    };
+    dirty.extend(entry.source.as_ref().map(|s| s.attempt_id));
+    let mut input = match (&entry.stream, &entry.source) {
+        (Some(_), Some(source)) if !fresh => stream_input(db, task, &next, source.attempt_id)?,
+        _ => input(db, task, &next)?,
+    };
+    let mut update = Update::new(db, task)?;
+    if fresh
+        || before.as_ref().is_some_and(|c| {
+            c.lead_role != next.lead_role
+                || c.running != next.running
+                || c.question != next.question
+        })
+    {
+        dirty.extend(input.chapters.keys());
+    }
+    // The latest/first Lead and conversation attribution can change when a
+    // chapter is admitted. These are metadata dependencies, not raw-row scans.
+    if matches!(entry.payload, Some(TimelinePayload::Assignment { .. })) {
+        dirty.extend(
+            input
+                .chapters
+                .values()
+                .filter(|c| input.is_lead(c))
+                .map(|c| c.attempt_id),
+        );
+    }
+    for attempt in dirty {
+        project_chapter(&mut update, &input, attempt)?;
+    }
+    let refresh_opening = fresh
+        || matches!(entry.payload, Some(TimelinePayload::MessageDelivery { .. }))
+        || before
+            .as_ref()
+            .is_some_and(|c| encode(&c.task).ok() != encode(&next.task).ok());
+    if refresh_opening || entry.source.is_none() {
+        let roots = if refresh_opening {
+            rows(db, task, None, i64::MAX as usize)?
+        } else {
+            row(db, task, &Row::key(entry))?
+                .map(|row| (entry.seq, entry.seq, row))
+                .into_iter()
+                .collect()
+        };
+        for (ordinal, _, row) in roots {
+            update.unit(
+                &format!("row-{}", row.id),
+                input
+                    .trunk_level(&row)
+                    .map(|item| (ordinal, item))
+                    .into_iter()
+                    .collect(),
+            )?;
+        }
+    }
+    update.unit(
+        "gap",
+        next.history_gap
+            .then(|| {
+                (
+                    0,
+                    Item::Gap {
+                        id: "gap".into(),
+                        text: "Some earlier history isn't shown".into(),
+                    },
+                )
+            })
+            .into_iter()
+            .collect(),
+    )?;
+    project_question(&mut update, &mut input)?;
+    // Queue receipts may change without producing a visible item.
+    let metadata_changed = fresh
+        || before
+            .as_ref()
+            .is_some_and(|c| encode(c).ok() != encode(&next).ok())
+        || matches!(entry.payload, Some(TimelinePayload::MessageDelivery { .. }))
+        || matches!(entry.reference, Some(TimelineReference::Message(_)));
+    update.finish(&next, metadata_changed)
+}
+
+/// Workflow-only transitions can change the pending question without appending
+/// another journal row. They still publish items in the state transaction.
+pub(crate) fn refresh(db: &Connection, task: i64) -> Result<()> {
+    let Some(before) = saved_context(db, task)? else {
+        return Ok(());
+    };
+    let mut next = context(db, task)?;
+    next.changes_revision = before.changes_revision;
+    if encode(&before)? == encode(&next)? {
+        return Ok(());
+    }
+    recontext(db, task, next)
+}
+
+pub(crate) fn command_output(db: &Connection, task: i64, command: i64) -> Result<()> {
+    let Some(context) = saved_context(db, task)? else {
+        return Ok(());
+    };
+    let Some(check) = crate::timeline::check(db, command)? else {
+        return Ok(());
+    };
+    if !save_fact(db, task, "check", command, &check)? {
+        return Ok(());
+    }
+    let input = input(db, task, &context)?;
+    let mut update = Update::new(db, task)?;
+    if let Some(attempt) = check.after_attempt_id {
+        project_chapter(&mut update, &input, attempt)?;
+    }
+    update.finish(&context, false)
+}
+fn recontext(db: &Connection, task: i64, next: ContextFacts) -> Result<()> {
+    let mut input = input(db, task, &next)?;
+    let mut update = Update::new(db, task)?;
+    for attempt in input.chapters.keys().copied().collect::<Vec<_>>() {
+        project_chapter(&mut update, &input, attempt)?;
+    }
+    for (ordinal, _, row) in rows(db, task, None, i64::MAX as usize)? {
+        update.unit(
+            &format!("row-{}", row.id),
+            input
+                .trunk_level(&row)
+                .map(|item| (ordinal, item))
+                .into_iter()
+                .collect(),
+        )?;
+    }
+    project_question(&mut update, &mut input)?;
+    update.finish(&next, true)
+}
+
+// Runtime liveness alone is not evidence that a captured block ended: a host
+// snapshot can briefly precede its final stream event. Match the journal page's
+// original rule using only the persisted capture boundary and terminal state.
+fn interruption_pending(db: &Connection, task: i64) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM thread_rows r JOIN timeline_heads h ON h.task_id=r.task_id JOIN tasks t ON t.id=r.task_id WHERE r.task_id=?1 AND json_extract(r.data,'$.status')='streaming' AND (h.capture_open=0 OR json_extract(t.state,'$') IN ('Blocked','Interrupted','Completed')))",
+        [task],
+        |r| r.get(0),
+    ).map_err(Into::into)
+}
+fn interrupt_rows(db: &Connection, task: i64) -> Result<BTreeSet<i64>> {
+    if !interruption_pending(db, task)? {
+        return Ok(BTreeSet::new());
+    }
+    let attempts = db.prepare("SELECT DISTINCT attempt_id FROM thread_rows WHERE task_id=?1 AND json_extract(data,'$.status')='streaming' AND attempt_id IS NOT NULL")?
+        .query_map([task], |r| r.get(0))?
+        .collect::<rusqlite::Result<BTreeSet<i64>>>()?;
+    db.execute("UPDATE thread_rows SET data=json_set(data,'$.status','interrupted') WHERE task_id=?1 AND json_extract(data,'$.status')='streaming'", [task])?;
+    Ok(attempts)
+}
+fn interrupt_items(db: &Connection, task: i64) -> Result<()> {
+    let attempts = interrupt_rows(db, task)?;
+    if attempts.is_empty() {
+        return Ok(());
+    }
+    let context = saved_context(db, task)?.context("missing thread context")?;
+    let input = input(db, task, &context)?;
+    let mut update = Update::new(db, task)?;
+    for attempt in attempts {
+        project_chapter(&mut update, &input, attempt)?;
+    }
+    update.finish(&context, false)
+}
+
+fn initialize(db: &Connection, task: i64) -> Result<()> {
+    if saved_context(db, task)?.is_some() {
+        return Ok(());
+    }
+    let mut context = context(db, task)?;
+    db.execute(
+        "INSERT INTO thread_heads(task_id,context) VALUES(?1,?2)",
+        params![task, encode(&context)?],
+    )?;
+    // Read each raw record once. Stream assembly happens before display-item
+    // paging, so a page edge never cuts a role or streaming response in half.
+    let mut query =
+        db.prepare("SELECT data FROM timeline_entries WHERE task_id=?1 ORDER BY seq")?;
+    let entries = query.query_map([task], |r| r.get::<_, String>(0))?;
+    let mut referenced = vec![];
+    for entry in entries {
+        let entry: TimelineEntry = decode(entry?)?;
+        append_row(db, task, &entry)?;
+        if entry.stream.is_none() {
+            referenced.push(entry);
+        }
+    }
+    refresh_facts(db, task, &referenced, &mut context)?;
+    interrupt_rows(db, task)?;
+    recontext(db, task, context.clone())?;
+    if context.history_gap {
+        let mut update = Update::new(db, task)?;
+        update.unit(
+            "gap",
+            vec![(
+                0,
+                Item::Gap {
+                    id: "gap".into(),
+                    text: "Some earlier history isn't shown".into(),
+                },
+            )],
+        )?;
+        update.finish(&context, false)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn replay_fixture(
+    db: &Connection,
+    task: i64,
+    page: &TimelinePage,
+    lead: &str,
+) -> Result<()> {
+    for table in [
+        "thread_items",
+        "thread_rows",
+        "thread_facts",
+        "thread_heads",
+    ] {
+        db.execute(&format!("DELETE FROM {table} WHERE task_id=?1"), [task])?;
+    }
+    let mut task_fact = page.task.clone();
+    task_fact.id = task;
+    let context = ContextFacts {
+        task: task_fact,
+        lead_role: Some(lead.into()),
+        running: false,
+        question: None,
+        history_gap: page.prior_history_unavailable,
+        changes_revision: 0,
+    };
+    db.execute(
+        "INSERT INTO thread_heads(task_id,context) VALUES(?1,?2)",
+        params![task, encode(&context)?],
+    )?;
+    for entry in &page.entries {
+        append_row(db, task, entry)?;
+    }
+    if !page.capture_unfinished {
+        db.execute("UPDATE thread_rows SET data=json_set(data,'$.status','interrupted') WHERE task_id=?1 AND json_extract(data,'$.status')='streaming'", [task])?;
+    }
+    for chapter in &page.chapters {
+        save_fact(db, task, "chapter", chapter.attempt_id, chapter)?;
+    }
+    for check in &page.checks {
+        save_fact(db, task, "check", check.command_id, check)?;
+    }
+    for message in &page.messages {
+        save_fact(db, task, "message", message.message_id, message)?;
+    }
+    recontext(db, task, context)
+}
+
+fn queued(db: &Connection, task: i64) -> Result<Vec<MessageDelivery>> {
+    Ok(facts::<MessageDelivery>(db, task, "message")?
+        .into_values()
+        .filter(|m| m.state == Some(MessageDeliveryState::Pending) && !m.deleted)
+        .collect())
+}
+fn head(db: &Connection, task: i64) -> Result<(i64, usize)> {
+    db.query_row(
+        "SELECT revision,total FROM thread_heads WHERE task_id=?1",
+        [task],
+        |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)),
+    )
+    .map_err(Into::into)
+}
+fn read_page(db: &Connection, task: i64, before: Option<i64>, count: usize) -> Result<ThreadPage> {
+    ensure!(
+        (1..=200).contains(&count),
+        "thread item count must be between 1 and 200"
+    );
+    let (head_revision, total) = head(db, task)?;
+    let mut items = db.prepare("SELECT id,ordinal,revision,data FROM thread_items WHERE task_id=?1 AND data IS NOT NULL AND (?2 IS NULL OR ordinal<?2) ORDER BY ordinal DESC LIMIT ?3")?
+        .query_map(params![task,before,count as i64], |r| Ok((r.get::<_, String>(0)?,r.get::<_, i64>(1)?,r.get::<_, i64>(2)?,r.get::<_, String>(3)?)))?
+        .map(|r| { let (id,ordinal,revision,raw) = r?; Ok(decode::<Content>(raw)?.item(id,ordinal,revision)) }).collect::<Result<Vec<_>>>()?;
+    items.reverse();
+    let has_earlier = if let Some(first) = items.first() {
+        db.query_row("SELECT EXISTS(SELECT 1 FROM thread_items WHERE task_id=?1 AND data IS NOT NULL AND ordinal<?2)", params![task,first.ordinal], |r| r.get(0))?
+    } else {
+        false
+    };
+    Ok(ThreadPage {
+        items,
+        deleted: vec![],
+        total,
+        head_revision,
+        has_earlier,
+        queued: queued(db, task)?,
+        changes_revision: saved_context(db, task)?.unwrap().changes_revision,
+    })
+}
+impl Store {
+    fn settle_thread_streams(&self, task: i64) -> Result<()> {
+        if !interruption_pending(&self.db, task)? {
+            return Ok(());
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        interrupt_items(&tx, task)?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn thread_open(&self, task_id: i64, count: usize) -> Result<ThreadPage> {
+        crate::trash::ensure_active(&self.db, task_id)?;
+        if saved_context(&self.db, task_id)?.is_none() {
+            let tx = rusqlite::Transaction::new_unchecked(
+                &self.db,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
+            initialize(&tx, task_id)?;
+            tx.commit()?;
+        }
+        self.settle_thread_streams(task_id)?;
+        let tx = self.db.unchecked_transaction()?;
+        let page = read_page(&tx, task_id, None, count)?;
+        tx.commit()?;
+        Ok(page)
+    }
+    pub fn thread_earlier(
+        &self,
+        task_id: i64,
+        before_ordinal: i64,
+        count: usize,
+    ) -> Result<ThreadPage> {
+        crate::trash::ensure_active(&self.db, task_id)?;
+        self.settle_thread_streams(task_id)?;
+        let tx = self.db.unchecked_transaction()?;
+        let page = read_page(&tx, task_id, Some(before_ordinal), count)?;
+        tx.commit()?;
+        Ok(page)
+    }
+    pub fn thread_changes(&self, task_id: i64, since_revision: i64) -> Result<ThreadChanges> {
+        crate::trash::ensure_active(&self.db, task_id)?;
+        self.settle_thread_streams(task_id)?;
+        let tx = self.db.unchecked_transaction()?;
+        let (head_revision, total) = head(&tx, task_id)?;
+        ensure!(
+            (0..=head_revision).contains(&since_revision),
+            "thread revision is outside saved history"
+        );
+        let mut items = vec![];
+        let mut deleted = vec![];
+        let mut query = tx.prepare("SELECT id,ordinal,revision,data FROM thread_items WHERE task_id=?1 AND revision>?2 ORDER BY ordinal")?;
+        for row in query.query_map(params![task_id, since_revision], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })? {
+            let (id, ordinal, revision, raw) = row?;
+            if let Some(raw) = raw {
+                items.push(decode::<Content>(raw)?.item(id, ordinal, revision));
+            } else {
+                deleted.push(id);
+            }
+        }
+        drop(query);
+        let changes = ThreadChanges {
+            items,
+            deleted,
+            total,
+            head_revision,
+            has_earlier: None,
+            queued: queued(&tx, task_id)?,
+            changes_revision: saved_context(&tx, task_id)?.unwrap().changes_revision,
+        };
+        tx.commit()?;
+        Ok(changes)
+    }
+    /// Runtime liveness is not recoverable from saved TaskState. The host supplies
+    /// its guarded control snapshot before reading the materialized thread.
+    pub fn thread_runtime(
+        &self,
+        task_id: i64,
+        running: bool,
+        question: Option<&str>,
+    ) -> Result<()> {
+        if saved_context(&self.db, task_id)?
+            .is_some_and(|c| c.running == running && c.question.as_deref() == question)
+            && !interruption_pending(&self.db, task_id)?
+        {
+            return Ok(());
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        initialize(&tx, task_id)?;
+        interrupt_items(&tx, task_id)?;
+        let mut next = saved_context(&tx, task_id)?.unwrap();
+        if next.running != running || next.question.as_deref() != question {
+            next.running = running;
+            next.question = question.map(str::to_owned);
+            recontext(&tx, task_id, next)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}

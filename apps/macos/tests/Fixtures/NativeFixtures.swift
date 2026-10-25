@@ -47,34 +47,27 @@ func fixtureControl(_ session: String) -> JSON {
     "pending_messages": .integer(0), "question_options": .array([]), "next_instruction": .null,
   ])
 }
-func fixtureEntry(_ seq: Int, text: String = "saved") -> JSON {
+func fixtureThreadItem(_ ordinal: Int, text: String = "saved", revision: Int64? = nil) -> JSON {
   .object([
-    "seq": .integer(Int64(seq)), "at_ms": .integer(1), "source": .null,
-    "kind": .string("task"), "text": .string(text), "detail": .string(""),
-    "reference": .null, "truncated": .bool(false),
+    "id": .string("event-\(ordinal)"), "ordinal": .integer(Int64(ordinal)),
+    "revision": .integer(revision ?? Int64(ordinal)),
+    "value": .object(["notice": .object(["id": .string("event-\(ordinal)"), "text": .string(text)])]),
+    "summary_text": .null,
+    "render": fixtureJSON(#"{"activity":[],"work":{},"files":[],"streaming":false,"question_from":null}"#),
   ])
 }
-func fixturePage(
-  _ entries: [JSON] = [], seq: Int64 = 0, hasMore: Bool = false,
-  omitted: Int64? = nil, capturing: Bool = false, state: String = "Ready"
-) -> JSON {
+func fixtureThread(_ items: [JSON] = [], seq: Int64 = 0, hasEarlier: Bool = false, total: Int? = nil) -> JSON {
   .object([
-    "cursor": .object(["journal": .string("journal"), "task_id": .integer(1), "seq": .integer(seq)]
-    ),
-    "chapters": .array([]), "checks": .array([]), "messages": .array([]),
-    "entries": .array(entries), "has_more": .bool(hasMore),
-    "omitted_through": omitted.map(JSON.integer) ?? .null,
-    "prior_history_unavailable": .bool(false), "capture_unfinished": .bool(capturing),
-    "task": .object([
-      "id": .integer(1), "request": .string("Fixture"),
-      "request_truncated": .bool(false), "state": .string(state),
-    ]),
+    "items": .array(items), "deleted": .array([]),
+    "head_revision": .integer(seq), "has_earlier": .bool(hasEarlier),
+    "total": .integer(Int64(total ?? (items.count + (hasEarlier ? 1 : 0)))),
+    "queued": .array([]), "changes_revision": .integer(0),
   ])
 }
 func view(_ session: String, report: JSON = fixtureJSON(#"{"attempts":[],"tokens":[]}"#)) -> JSON {
   .object([
     "workspace": fixtureJSON(#"{"mode":"current","project":"/tmp","path":"/tmp","branch":null,"base_branch":null,"baseline_commit":null}"#),
-    "control": fixtureControl(session), "timeline": fixturePage(), "storage": fixtureStorage(),
+    "control": fixtureControl(session), "thread": fixtureThread(), "storage": fixtureStorage(),
     "report": report,
   ])
 }
@@ -83,12 +76,4 @@ func fixtureUsage(_ input: Int64) -> JSON {
   fixtureJSON("""
     {"attempts":[{"submitted_turns":null,"attempt":{"id":1,"assignment":{"role":"implementation","model":{"provider":"fixture","account":"a","product":"subscription","model":"m"},"billing":"Subscription","selection":null},"ended_ms":null,"outcome":null,"stop":null},"usage":[{"meter":"m","model":"m","input_tokens":\(input),"output_tokens":null,"cached_input_tokens":null,"cache_creation_input_tokens":null,"reasoning_output_tokens":null,"cost":null,"is_final":false}]}],"tokens":[{"provider":"fixture","tokens":{"input_tokens":\(input),"output_tokens":null,"incomplete":true}}]}
     """)
-}
-
-// Recorded task 4: 586 journal entries (542,103 bytes before redaction), eight
-// attempts and six receipts. Text, commands, paths and stream IDs are scrubbed;
-// event ordering, stream operations, tool payloads and attempt relationships remain.
-func recordedTask4() -> TimelinePage {
-  let url = Bundle.module.url(forResource: "RecordedTask4", withExtension: "json")!
-  return try! JSONDecoder().decode(TimelinePage.self, from: Data(contentsOf: url))
 }

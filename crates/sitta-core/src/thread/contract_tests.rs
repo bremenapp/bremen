@@ -1,0 +1,358 @@
+use super::*;
+
+fn assembled(entry: &TimelineEntry) -> Row {
+    let mut row = Row::new(entry);
+    row.apply(entry);
+    row
+}
+
+fn completed(attempt: i64, role: &str, parent: Option<i64>) -> AttemptChapter {
+    let mut chapter = chapter_fixture(attempt, role, parent);
+    chapter.ended_ms = Some(attempt + 100);
+    chapter.end_reason = Some(AttemptEndReason::Completed);
+    chapter
+}
+
+fn check_fixture(id: i64, attempt: i64, running: bool) -> TimelineCheck {
+    serde_json::from_value(serde_json::json!({
+        "command_id":id,"after_attempt_id":attempt,
+        "command":{"program":"pnpm","args":["vitest"],"directory":"."},
+        "working_directory":".","state":if running { "running" } else { "failed" },
+        "counts":null,"started_ms":5000,"ended_ms":if running { None } else { Some(5600) },
+        "duration_ms":if running { None } else { Some(600) },"exit_code":1,
+        "stdout":{"text":"","truncated":false},
+        "stderr":{"text":"retry failed","truncated":false}
+    }))
+    .unwrap()
+}
+
+fn tool_entry(seq: i64, attempt: i64, item: &str, status: &str) -> TimelineEntry {
+    let mut entry = row_fixture(seq, attempt, TimelineKind::Tool, "");
+    entry.payload = Some(
+        serde_json::from_value(serde_json::json!({
+            "kind":"tool","activity":{"turn_id":"t","item_id":item,"status":status,
+            "metadata":{"kind":"modify","targets":[{"path":"api.py","additions":1,"deletions":2}],
+            "working_directory":null,"command":null}}
+        }))
+        .unwrap(),
+    );
+    entry
+}
+
+#[test]
+fn lead_segments_keep_the_worker_instruction_report_and_changed_files_between_them() {
+    let (_root, store, task) = project();
+    let mut page = store.timeline(task, None, 40).unwrap();
+    let mut call = row_fixture(3, 1, TimelineKind::Handoff, "Implementation");
+    call.payload = Some(serde_json::from_value(serde_json::json!({
+        "kind":"role_call","role":"implementation","instructions":"Fix the greeting","purpose":"work"
+    })).unwrap());
+    page.entries.extend([
+        row_fixture(
+            2,
+            1,
+            TimelineKind::Answer,
+            "I will ask the implementation role.",
+        ),
+        call,
+        tool_entry(4, 2, "edit", "Completed"),
+        row_fixture(5, 2, TimelineKind::Answer, "Fixed and checked."),
+        row_fixture(
+            6,
+            1,
+            TimelineKind::Answer,
+            "The greeting now strips whitespace.",
+        ),
+    ]);
+    page.chapters = vec![
+        completed(1, "lead", None),
+        completed(2, "implementation", Some(1)),
+    ];
+    page.chapters[1].instructions = Some("Implementation scope".into());
+    storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
+    let shown = store.thread_open(task, 40).unwrap();
+    assert_eq!(shown.items.len(), 4);
+    let [request, before, worker, after] = shown.items.as_slice() else {
+        panic!()
+    };
+    assert!(matches!(request.value, Item::User { .. }));
+    let (
+        Item::Lead { lead: before_lead },
+        Item::Branch { branch },
+        Item::Lead { lead: after_lead },
+    ) = (&before.value, &worker.value, &after.value)
+    else {
+        panic!()
+    };
+    assert_ne!(before.id, after.id);
+    assert_eq!(before_lead.kind, LeadKind::Plan);
+    assert_eq!(after_lead.kind, LeadKind::Final);
+    assert!(
+        matches!(before_lead.blocks.last(), Some(Block::RoleCall { role, instructions, .. })
+        if role == "implementation" && instructions == "Fix the greeting")
+    );
+    assert_eq!(branch.title, "Implementation scope");
+    assert_eq!(worker.summary_text.as_deref(), Some("Fixed and checked."));
+    assert_eq!(worker.render.files.len(), 1);
+    assert_eq!(worker.render.files[0].path, "api.py");
+    assert_eq!(worker.render.files[0].additions, Some(1));
+    assert_eq!(worker.render.files[0].deletions, Some(2));
+    assert_eq!(
+        prose(std::slice::from_ref(&after.value)),
+        ["The greeting now strips whitespace."]
+    );
+
+    let mut input = Input::default();
+    input.rows.push(assembled(&timeline::entry(
+        TimelineKind::Task,
+        "Task requested",
+    )));
+    assert!(
+        items(&input).is_empty(),
+        "Unknown task events are not user requests"
+    );
+}
+
+#[test]
+fn a_clipped_question_does_not_hide_unrelated_or_unmarked_prose() {
+    let question = format!("{} Which option?", "검토".repeat(BLOCK_BYTES));
+    let other = "Other progress. ".repeat(BLOCK_BYTES);
+    let mut input = Input {
+        lead_role: Some("lead".into()),
+        question: Some(question.clone()),
+        chapters: BTreeMap::from([(1, completed(1, "lead", None))]),
+        rows: ["검토", &other, &question]
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| {
+                assembled(&row_fixture(
+                    i as i64 + 1,
+                    1,
+                    TimelineKind::Explanation,
+                    text,
+                ))
+            })
+            .collect(),
+        ..Default::default()
+    };
+    assert!(input.rows[2].truncated);
+    assert!(input.rows[2].text.len() < BLOCK_BYTES);
+    let retained = vec!["검토".to_owned(), input.rows[1].text.clone()];
+    assert_eq!(prose(&items(&input)), retained);
+    assert_eq!(
+        items(&input)
+            .iter()
+            .filter(|item| matches!(item, Item::Question { text, .. } if text == &question))
+            .count(),
+        1
+    );
+    for (truncated, partial) in [(false, false), (true, true)] {
+        input.rows[2].truncated = truncated;
+        input.rows[2].partial = partial;
+        let mut expected = retained.clone();
+        expected.push(input.rows[2].text.clone());
+        assert_eq!(prose(&items(&input)), expected);
+    }
+}
+
+#[test]
+fn earlier_chapters_still_determine_authors_retries_and_checks_on_a_small_page() {
+    let (_root, mut store, task) = project();
+    let mut page = store.timeline(task, None, 40).unwrap();
+    let mut conversation = completed(2, "lead", Some(1));
+    conversation.source.function = Some("__lead_conversation".into());
+    page.chapters = vec![
+        completed(1, "lead", None),
+        conversation,
+        completed(3, "worker", Some(1)),
+        completed(45, "worker", Some(1)),
+        completed(46, "lead", None),
+    ];
+    page.checks.push(check_fixture(8, 45, false));
+    page.entries.extend([
+        row_fixture(2, 1, TimelineKind::Answer, "Plan"),
+        row_fixture(3, 2, TimelineKind::Answer, "Earlier conversation"),
+        row_fixture(4, 3, TimelineKind::Answer, "Earlier worker"),
+    ]);
+    for seq in 5..45 {
+        let mut notice = timeline::entry(TimelineKind::Waiting, format!("Saved notice {seq}"));
+        notice.seq = seq;
+        page.entries.push(notice);
+    }
+    page.entries
+        .push(row_fixture(45, 45, TimelineKind::Answer, "Worker report"));
+    let mut final_reply = row_fixture(46, 46, TimelineKind::Answer, "Final report");
+    final_reply.stream = Some(TimelineStream {
+        started_ms: Some(46),
+        ended_ms: Some(47),
+        turn_id: "final".into(),
+        item_id: "reply".into(),
+        part: 0,
+        operation: ContentOperation::Replace,
+        status: ContentStatus::Complete,
+    });
+    page.entries.push(final_reply.clone());
+    storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
+    let shown = store.thread_open(task, 2).unwrap();
+    assert!(shown.has_earlier);
+    let Item::Branch { branch } = &shown.items[0].value else {
+        panic!()
+    };
+    assert_eq!(branch.attempt_id, 45);
+    assert_eq!(branch.redo, 1);
+    assert!(matches!(branch.blocks.last(), Some(Block::Check { check }) if check.command_id == 8));
+    let Item::Lead { lead } = &shown.items[1].value else {
+        panic!()
+    };
+    assert_eq!(lead.kind, LeadKind::Final);
+    assert!(
+        matches!(lead.blocks.last(), Some(Block::Prose { author: Some(author), .. })
+        if author.model == "fixture" && author.provider == "openai")
+    );
+
+    // A streamed replacement uses narrow indexed chapter facts, with the same
+    // attribution even though the earlier conversation is outside this page.
+    final_reply.seq = 47;
+    final_reply.text = "Final report updated".into();
+    let tx = store.db.transaction().unwrap();
+    storage::append(&tx, task, &final_reply).unwrap();
+    tx.commit().unwrap();
+    let delta = store.thread_changes(task, shown.head_revision).unwrap();
+    assert_eq!(delta.items.len(), 1);
+    let Item::Lead { lead } = &delta.items[0].value else {
+        panic!()
+    };
+    assert_eq!(lead.kind, LeadKind::Final);
+    assert!(
+        matches!(lead.blocks.last(), Some(Block::Prose { text, author: Some(_), .. })
+        if text == "Final report updated")
+    );
+    let old = store
+        .thread_earlier(task, shown.items[0].ordinal, 200)
+        .unwrap();
+    let first = old
+        .items
+        .iter()
+        .find_map(|item| match &item.value {
+            Item::Lead { lead } if lead.attempt_id == 1 => Some(lead),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(first.kind, LeadKind::Plan);
+}
+
+#[test]
+fn an_ended_rowless_branch_disappears_even_with_a_running_check() {
+    let (_root, store, task) = project();
+    let mut page = store.timeline(task, None, 40).unwrap();
+    page.chapters.push(chapter_fixture(9, "worker", Some(1)));
+    page.checks.push(check_fixture(1, 9, true));
+    storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
+    store.thread_runtime(task, true, None).unwrap();
+    let before = store.thread_open(task, 40).unwrap();
+    let pending = before
+        .items
+        .iter()
+        .find(|item| matches!(item.value, Item::Branch { .. }))
+        .unwrap();
+    let ended = completed(9, "worker", Some(1));
+    store
+        .db
+        .execute(
+            "UPDATE thread_facts SET data=?3 WHERE task_id=?1 AND kind='chapter' AND id=?2",
+            rusqlite::params![task, 9, serde_json::to_string(&ended).unwrap()],
+        )
+        .unwrap();
+    store.thread_runtime(task, false, None).unwrap();
+    let delta = store.thread_changes(task, before.head_revision).unwrap();
+    assert_eq!(delta.deleted.as_slice(), std::slice::from_ref(&pending.id));
+    assert!(!store
+        .thread_open(task, 40)
+        .unwrap()
+        .items
+        .iter()
+        .any(|item| matches!(item.value, Item::Branch { .. })));
+}
+
+#[test]
+fn incremental_streams_and_interleaved_tools_match_the_full_projection() {
+    let (_root, mut store, task) = project();
+    let lead = store.default_crew().unwrap().config.orchestrator.unwrap();
+    let mut page = store.timeline(task, None, 40).unwrap();
+    page.chapters = vec![completed(1, &lead, None), completed(2, "worker", Some(1))];
+    storage::replay_fixture(&store.db, task, &page, &lead).unwrap();
+    store
+        .db
+        .execute(
+            "UPDATE timeline_heads SET capture_open=1 WHERE task_id=?1",
+            [task],
+        )
+        .unwrap();
+    let mut input = Input {
+        task: Some(page.task.clone()),
+        lead_role: Some(lead),
+        chapters: page
+            .chapters
+            .iter()
+            .map(|c| (c.attempt_id, c.clone()))
+            .collect(),
+        rows: page.entries.iter().map(assembled).collect(),
+        ..Default::default()
+    };
+    let mut stream = row_fixture(4, 2, TimelineKind::Thinking, "first part");
+    stream.stream = Some(TimelineStream {
+        started_ms: Some(4),
+        ended_ms: None,
+        turn_id: "t".into(),
+        item_id: "thought".into(),
+        part: 0,
+        operation: ContentOperation::Append,
+        status: ContentStatus::Streaming,
+    });
+    let mut second = stream.clone();
+    second.seq = 6;
+    second.text = "second part".into();
+    second.stream.as_mut().unwrap().part = 1;
+    let mut replacement = stream.clone();
+    replacement.seq = 8;
+    replacement.text = "Complete thought".into();
+    let end = replacement.stream.as_mut().unwrap();
+    end.operation = ContentOperation::Replace;
+    end.status = ContentStatus::Complete;
+    end.ended_ms = Some(14);
+    let entries = [
+        row_fixture(2, 1, TimelineKind::Answer, "Plan"),
+        tool_entry(3, 2, "edit", "Running"),
+        stream,
+        row_fixture(5, 1, TimelineKind::Answer, "Lead progress"),
+        second,
+        tool_entry(7, 2, "edit", "Completed"),
+        replacement,
+        row_fixture(9, 2, TimelineKind::Answer, "**Worker report**"),
+        row_fixture(10, 1, TimelineKind::Answer, "Final reply"),
+    ];
+    for entry in entries {
+        let tx = store.db.transaction().unwrap();
+        storage::append(&tx, task, &entry).unwrap();
+        tx.commit().unwrap();
+        if let Some(row) = input.rows.iter_mut().find(|row| row.id == Row::key(&entry)) {
+            row.apply(&entry);
+        } else {
+            input.rows.push(assembled(&entry));
+        }
+        let expected = items(&input);
+        let actual: Vec<_> = store
+            .thread_open(task, 40)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|i| i.value)
+            .collect();
+        assert_eq!(
+            serde_json::to_value(actual).unwrap(),
+            serde_json::to_value(expected).unwrap(),
+            "incremental projection at event {}",
+            entry.seq
+        );
+    }
+}

@@ -26,7 +26,7 @@ case "${1-}" in
   *) printf '%s\n' 'Usage: scripts/check.sh [--all]' >&2; exit 1 ;;
 esac
 
-export MACOSX_DEPLOYMENT_TARGET=14.0
+export MACOSX_DEPLOYMENT_TARGET=26.0
 logs=target/check
 rm -rf "$logs"
 mkdir -p "$logs"
@@ -139,7 +139,8 @@ for path in $changed; do
         *) core_tests="$core_tests ${file%.rs}" ;;
       esac ;;
     crates/sitta-desktop/*) rust=1 desktop=1 swift=1 ;;
-    apps/macos/* | Package.swift) swift=1 ;;
+    apps/macos/* | Package.swift | scripts/test-macos.sh | scripts/build-macos.sh) swift=1 ;;
+    scripts/check.sh | .github/workflows/core.yml) rust=1 swift=1 ;;
     *) printf '%s\n' "$path changes the build or checks; running --all."; exec "$0" --all ;;
   esac
 done

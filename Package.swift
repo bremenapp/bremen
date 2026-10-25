@@ -11,7 +11,7 @@ let rustTarget = "\(Context.packageDirectory)/target"
 
 let package = Package(
   name: "Sitta",
-  platforms: [.macOS(.v14)],
+  platforms: [.macOS("26.0")],
   targets: [
     // C declarations of the Rust bridge; the module map links libsitta_desktop.
     .systemLibrary(name: "CSittaDesktop", path: "apps/macos/Bridge"),
@@ -36,11 +36,9 @@ let package = Package(
     // Native checks are plain executables that stop on the first failed
     // precondition; scripts/test-macos.sh runs them, and the Rust host test
     // runs NativeProtocolTests with its fixture file.
-    .target(name: "NativeFixtures", dependencies: ["Sitta"], path: "apps/macos/tests/Fixtures", resources: [.copy("RecordedTask4.json")]),
+    .target(name: "NativeFixtures", dependencies: ["Sitta"], path: "apps/macos/tests/Fixtures"),
     .executableTarget(
-      name: "TimelineTests", dependencies: ["Sitta", "NativeFixtures"], path: "apps/macos/tests/Timeline"),
-    .executableTarget(
-      name: "TrunkTests", dependencies: ["Sitta", "NativeFixtures"], path: "apps/macos/tests/Trunk"),
+      name: "ThreadTests", dependencies: ["Sitta", "NativeFixtures"], path: "apps/macos/tests/Thread"),
     .executableTarget(
       name: "NativeProtocolTests", dependencies: ["Sitta", "NativeFixtures"],
       path: "apps/macos/tests/Protocol"),

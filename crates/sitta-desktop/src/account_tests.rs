@@ -420,7 +420,7 @@ fn failed_account_removal_keeps_other_task_stop_controls_available() -> Result<(
     host.dispatch(Request::Poll {
         task_id: p.task.id,
         session: pending.session.clone(),
-        cursor: None,
+        since_revision: None,
         state_only: Some(true),
         report_revision: None,
     })?;

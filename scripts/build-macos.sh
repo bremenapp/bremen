@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] || { printf '%s\n' 'Build the native app on macOS.' >&2; exit 1; }
-export MACOSX_DEPLOYMENT_TARGET=14.0
+export MACOSX_DEPLOYMENT_TARGET=26.0
 profile=release
 case "${1:-}" in
   --debug) profile=debug; cargo build -p sitta-desktop --locked ;;

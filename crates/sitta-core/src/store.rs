@@ -200,7 +200,14 @@ pub(crate) fn audit(
         "INSERT INTO events(task_id,attempt_id,at_ms,kind,data) VALUES(?1,?2,?3,?4,?5)",
         params![task, run, now()?, kind, encode(data)?],
     )?;
-    crate::timeline::audit(db, task, run, kind, data)
+    crate::timeline::audit(db, task, run, kind, data)?;
+    if matches!(
+        kind,
+        "orchestration_updated" | "orchestration_started" | "team_selected"
+    ) {
+        crate::thread::refresh(db, task)?;
+    }
+    Ok(())
 }
 // Managed tasks retain their original comparison boundary even when commands
 // move HEAD or remove paths from the current index.
@@ -614,6 +621,7 @@ impl Store {
                 "The task store uses schema v{version}, which this build does not open. Delete the pre-release store and start again."
             );
         }
+        crate::thread::install(&db)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
         // Opening another connection is not proof that another runtime died.

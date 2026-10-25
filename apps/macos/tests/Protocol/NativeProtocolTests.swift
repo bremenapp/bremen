@@ -41,16 +41,13 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     try rejects(
       ControlSnapshot.self,
       changing(control, "recovery", to: fixtureJSON(#"{"attempt_id":1,"command_id":2}"#)))
-    try rejects(TaskViewReply.self, changing(view("session"), "timeline", to: nil))
+    try rejects(TaskViewReply.self, changing(view("session"), "thread", to: nil))
     try rejects(TaskViewReply.self, changing(view("session"), "report", to: nil))
     try rejects(StateReply.self, changing(view("session"), "report", to: nil))
-    try rejects(
-      TimelinePage.self,
-      changing(fixturePage(), "cursor", to: fixtureJSON(#"{"journal":"j","task_id":1}"#)))
-    try rejects(
-      TimelinePage.self,
-      changing(
-        fixturePage(), "entries", to: .array([changing(fixtureEntry(1), "seq", to: .string("1"))])))
+    for key in ["items", "deleted", "total", "head_revision", "has_earlier", "queued", "changes_revision"] {
+      try rejects(ThreadBatch.self, changing(fixtureThread(), key, to: nil))
+    }
+    try rejects(ThreadBatch.self, changing(fixtureThread(), "head_revision", to: .integer(-1)))
     try rejects(StorageStatus.self, changing(fixtureStorage(), "bytes", to: .string("10")))
     try rejects(ShutdownReply.self, fixtureJSON(#"{"stopped":false}"#))
     try rejects(ShutdownReply.self, .object([:]))
@@ -93,12 +90,12 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       precondition(failure.staleQuestion && !failure.invalidResponse)
     }
     // Unknown additive fields do not break the typed contract. Legitimate nulls
-    // remain distinct from missing fields; non-stream records omit stream.
+    // remain distinct from missing fields.
     _ = try NativeResponse<ControlSnapshot>.decode(
       responseData(changing(control, "future", to: .bool(true))))
-    let page = try NativeResponse<TimelinePage>.decode(
-      responseData(fixturePage([fixtureEntry(1)], seq: 1)))
-    precondition(page.entries[0].stream == nil && page.entries[0].source == nil)
+    let page = try NativeResponse<ThreadBatch>.decode(
+      responseData(fixtureThread([fixtureThreadItem(1)], seq: 1)))
+    precondition(page.items[0].id == "event-1" && page.items[0].ordinal == 1)
     let owner = try JSONDecoder().decode(
       ProcessOwner.self, from: Data(#"{"command_id":9007199254740993}"#.utf8))
     precondition(owner == .command(9_007_199_254_740_993))
@@ -258,15 +255,6 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     for key in ["input_tokens", "output_tokens", "incomplete"] {
       try rejects(TaskUsageReport.Tokens.self, changing(fixtureJSON(#"{"input_tokens":null,"output_tokens":null,"incomplete":true}"#), key, to: nil))
     }
-    let chapter = try decode(AttemptChapter.self, "chapter")
-    precondition(chapter.attempt_id == 42 && chapter.role_symbol == .eye && chapter.end_reason == .completed)
-    precondition(chapter.instructions == "Inspect changes" && chapter.parent_attempt == 41)
-    let payloads = try decode([TimelinePayload].self, "payloads")
-    precondition(payloads.count == 4)
-    guard case .transition(.checksFailedReturn, _) = payloads[1],
-      case .messageDelivery(let ids) = payloads[2], ids == [7], case .tool(let activity) = payloads[3],
-      activity.metadata.kind == .read && activity.metadata.targets[0].additions == nil
-    else { preconditionFailure("Timeline contract changed") }
     let receipt = try decode(MessageDelivery.self, "receipt")
     precondition(receipt.state == .delivered && receipt.attempt_id == 42)
     precondition(receipt.text == "Pending instruction" && !receipt.editable && !receipt.deleted)
@@ -295,11 +283,6 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let knownUsage = try JSONDecoder().decode(ProviderUsage.self, from: Data(#"{"provider":"anthropic","account":"fixture","plan":"pro","windows":[]}"#.utf8))
     precondition(knownUsage.plan == "pro")
     precondition(usage[0].windows.count == 1 && usage[0].windows[0].duration_minutes == 10080 && usage[0].windows[0].resets_ms == nil)
-    let requested = try decode(TimelinePayload.self, "task_requested_payload")
-    precondition(requested == .taskRequested)
-    let resumed = try decode(TimelinePayload.self, "task_resumed_payload")
-    precondition(resumed == .taskResumed)
-    try rejects(TimelinePayload.self, fixtureJSON(#"{"kind":"invented"}"#))
     let changes = try decode(CurrentFolderChangesReply.self, "changes")
     precondition(changes.baseline != nil && !changes.changes.isEmpty)
     try rejects(CurrentFolderChangesReply.self, changing(fixtures["changes"]!, "baseline", to: nil))
@@ -538,13 +521,12 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(home.connections?.first?.inheritance.count == 6)
     precondition(home.connections!.flatMap(\.inheritance).filter { $0.state == .isolated }.allSatisfy { $0.reason != nil })
     let view = try decode(TaskViewReply.self, "view")
-    precondition(view.timeline.task.initial_delivery?.state == .delivered)
-    precondition(view.timeline.task.initial_delivery?.delivered_ms != nil)
+    precondition(!view.thread.items.isEmpty && view.thread.head_revision > 0)
     let state = try decode(StateReply.self, "state")
     let action = try decode(ActionReply.self, "action")
     let created = try decode(CreatedTaskReply.self, "created")
     let trash = try decode(TrashReply.self, "trash")
-    _ = try decode(TimelinePage.self, "history")
+    _ = try decode(ThreadBatch.self, "thread_open")
     _ = try decode(StorageStatus.self, "storage")
     _ = try decode(ConnectionReply.self, "connection")
     _ = try decode(ShutdownReply.self, "shutdown")
@@ -554,8 +536,6 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(info.git == nil)
     try rejects(ProjectInfoReply.self, .object([:]))
     try rejects(CreatedTaskReply.self, changing(fixtures["created"]!, "run_error", to: nil))
-    let stream = try decode(TimelineStream.self, "stream")
-    precondition(stream.status == .complete && stream.started_ms == 100 && stream.ended_ms == 200)
     precondition(!home.tasks.isEmpty && !home.teams.isEmpty && state.control.pending != nil)
     precondition(action.control.running && created.task_id > 0 && !trash.tasks.isEmpty)
     let crews = try decode(CrewsReply.self, "crews")
@@ -632,10 +612,6 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(screenRole.definition.symbol == .cursor)
     precondition(screenRole.definition.requires_computer_use == true)
     precondition(screenRole.tool_unavailability?.contains("Computer Use") == true)
-    let marker = try decode(TimelinePayload.self, "model_change_payload")
-    precondition(marker == .taskModelChanged)
-    let roundTrip = try JSONDecoder().decode(TimelinePayload.self, from: JSONEncoder().encode(marker))
-    precondition(roundTrip == marker)
     let roleSymbols = try decode([RoleSymbol].self, "role_symbols")
     precondition(Set(roleSymbols) == Set(RoleSymbol.allCases))
     precondition(updatedRole.definition.symbol == .eye)
@@ -676,7 +652,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(legacyEffort == .level("high"))
     try rejects(RoleRevision.self, changing(fixtures["created_role"]!, "reference", to: nil))
     try rejects(ControlSnapshot.self, changing(fixtures["limit_control"]!, "limit_question", to: .object([:])))
-    let id = view.timeline.task.id
+    let id = created.task_id
     let snapshot = state.control
     let prompt = snapshot.pending!
     let requests: [JSON] = try [
@@ -694,9 +670,11 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
       requestJSON(NativeRequests.OpenTask(task_id: id)),
       requestJSON(NativeRequests.PrepareTask(task_id: id)),
       requestJSON(
-        NativeRequests.Poll(task_id: id, session: snapshot.session, cursor: view.timeline.cursor)),
+        NativeRequests.Poll(task_id: id, session: snapshot.session, since_revision: view.thread.head_revision)),
       requestJSON(NativeRequests.State(task_id: id, session: snapshot.session)),
-      requestJSON(NativeRequests.History(task_id: id, session: snapshot.session, before: 100)),
+      requestJSON(NativeRequests.ThreadOpen(task_id: id)),
+      requestJSON(NativeRequests.ThreadChanges(task_id: id, since_revision: view.thread.head_revision)),
+      requestJSON(NativeRequests.ThreadEarlier(task_id: id, before_ordinal: 100)),
       requestJSON(
         NativeRequests.Action(
           task_id: id,

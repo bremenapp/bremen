@@ -1,0 +1,606 @@
+use super::{projection::*, *};
+use crate::{content::*, timeline, Store};
+
+#[test]
+fn recorded_586_events_match_swift_items_in_full() {
+    let mut recorded: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/RecordedTask4.json")).unwrap();
+    // The original DB export retained the JSON quotes around the saved state.
+    recorded["task"]["state"] =
+        serde_json::from_str(recorded["task"]["state"].as_str().unwrap()).unwrap();
+    recorded["cursor"] = recorded["cursor"]["seq"].clone();
+    let page: TimelinePage = serde_json::from_value(recorded).unwrap();
+    assert_eq!(page.entries.len(), 586);
+    let mut input = Input {
+        task: Some(page.task.clone()),
+        lead_role: Some("role-1".into()),
+        chapters: page
+            .chapters
+            .iter()
+            .map(|c| (c.attempt_id, c.clone()))
+            .collect(),
+        checks: page
+            .checks
+            .iter()
+            .map(|c| (c.command_id, c.clone()))
+            .collect(),
+        messages: page
+            .messages
+            .iter()
+            .map(|m| (m.message_id, m.clone()))
+            .collect(),
+        ..Default::default()
+    };
+    let mut indices = BTreeMap::new();
+    for event in &page.entries {
+        let next = input.rows.len();
+        let index = *indices.entry(Row::key(event)).or_insert_with(|| {
+            input.rows.push(Row::new(event));
+            next
+        });
+        input.rows[index].apply(event);
+    }
+    for row in &mut input.rows {
+        if row.status == Some(ContentStatus::Streaming) {
+            row.status = Some(ContentStatus::Interrupted);
+        }
+    }
+    assert_eq!(input.rows.len(), 369);
+    let actual = items(&input);
+    let expected: Vec<Item> =
+        serde_json::from_str(include_str!("fixtures/RecordedTask4Items.json")).unwrap();
+    assert_eq!(actual.len(), 20);
+    for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
+        assert_eq!(
+            serde_json::to_value(actual).unwrap(),
+            serde_json::to_value(expected).unwrap(),
+            "item {index}"
+        );
+    }
+    let (_root, store, task) = project();
+    storage::replay_fixture(&store.db, task, &page, "role-1").unwrap();
+    let page = store.thread_open(task, 40).unwrap();
+    assert_eq!(page.total, 20);
+    assert_eq!(page.items.len(), expected.len());
+    assert!(page
+        .items
+        .windows(2)
+        .all(|pair| pair[0].ordinal < pair[1].ordinal));
+    for (index, (actual, expected)) in page.items.iter().zip(&expected).enumerate() {
+        assert_eq!(
+            serde_json::to_value(&actual.value).unwrap(),
+            serde_json::to_value(expected).unwrap(),
+            "stored item {index}"
+        );
+    }
+}
+
+fn project() -> (tempfile::TempDir, Store, i64) {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+    let task = store
+        .create_task("Inspect the actual task history", &workspace)
+        .unwrap();
+    (root, store, task.id)
+}
+
+#[test]
+fn pages_count_display_items_and_deltas_keep_updates_deletions_and_revisions() {
+    let (_root, mut store, task) = project();
+    let opening = store.thread_open(task, 40).unwrap();
+    assert_eq!(opening.total, 1);
+    let tx = store.db.transaction().unwrap();
+    for n in 0..85 {
+        timeline::append(
+            &tx,
+            task,
+            timeline::entry(TimelineKind::Waiting, format!("Notice {n}")),
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    let page = store.thread_open(task, 40).unwrap();
+    assert_eq!(page.items.len(), 40);
+    assert_eq!(page.total, 86);
+    assert!(page.has_earlier);
+    let older = store
+        .thread_earlier(task, page.items[0].ordinal, 40)
+        .unwrap();
+    assert_eq!(older.items.len(), 40);
+    assert!(older.items.last().unwrap().ordinal < page.items[0].ordinal);
+    let first = store
+        .thread_earlier(task, older.items[0].ordinal, 40)
+        .unwrap();
+    assert_eq!(first.items.len(), 6);
+    assert!(!first.has_earlier);
+    let changes = store.thread_changes(task, opening.head_revision).unwrap();
+    assert_eq!(changes.items.len(), 85);
+    assert_eq!(changes.head_revision, page.head_revision);
+    assert!(changes
+        .items
+        .iter()
+        .all(|i| i.revision > opening.head_revision));
+    assert!(store
+        .thread_changes(task, changes.head_revision)
+        .unwrap()
+        .items
+        .is_empty());
+
+    store
+        .thread_runtime(task, false, Some("Choose an approach"))
+        .unwrap();
+    let question = store.thread_changes(task, changes.head_revision).unwrap();
+    let question_id = question.items.last().unwrap().id.clone();
+    assert!(question_id.starts_with("question-"));
+    store
+        .thread_runtime(task, false, Some("Choose the revised approach"))
+        .unwrap();
+    let edited = store.thread_changes(task, question.head_revision).unwrap();
+    assert_eq!(edited.items.last().unwrap().id, question_id);
+    assert!(edited.head_revision > question.head_revision);
+    store.thread_runtime(task, false, None).unwrap();
+    let removed = store.thread_changes(task, edited.head_revision).unwrap();
+    assert_eq!(
+        removed.deleted.as_slice(),
+        std::slice::from_ref(&question_id)
+    );
+    assert!(removed.head_revision > edited.head_revision);
+    assert_eq!(store.thread_open(task, 40).unwrap().total, 86);
+    store
+        .thread_runtime(task, false, Some("A new question"))
+        .unwrap();
+    let coalesced = store.thread_changes(task, edited.head_revision).unwrap();
+    assert_eq!(
+        coalesced.deleted.as_slice(),
+        std::slice::from_ref(&question_id)
+    );
+    assert_ne!(coalesced.items.last().unwrap().id, question_id);
+    assert!(store
+        .thread_changes(task, coalesced.head_revision + 1)
+        .is_err());
+    assert!(store.thread_open(task, 201).is_err());
+    assert!(store.thread_open(task, 0).is_err());
+}
+
+#[test]
+fn item_writes_roll_back_with_the_journal_and_old_tasks_backfill_once() {
+    let (_root, mut store, task) = project();
+    let before = store.thread_open(task, 40).unwrap();
+    {
+        let tx = store.db.transaction().unwrap();
+        timeline::append(
+            &tx,
+            task,
+            timeline::entry(TimelineKind::Waiting, "Rolled back"),
+        )
+        .unwrap();
+    }
+    let after = store.thread_open(task, 40).unwrap();
+    assert_eq!(after.head_revision, before.head_revision);
+    assert_eq!(after.total, before.total);
+    for table in [
+        "thread_items",
+        "thread_rows",
+        "thread_facts",
+        "thread_heads",
+    ] {
+        store
+            .db
+            .execute(&format!("DELETE FROM {table} WHERE task_id=?1"), [task])
+            .unwrap();
+    }
+    let tx = store.db.transaction().unwrap();
+    timeline::append(
+        &tx,
+        task,
+        timeline::entry(TimelineKind::Waiting, "Before opening"),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        store
+            .db
+            .query_row("SELECT count(*) FROM thread_heads", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let first = store.thread_open(task, 40).unwrap();
+    assert_eq!(first.total, 2);
+    let second = store.thread_open(task, 40).unwrap();
+    assert_eq!(first.head_revision, second.head_revision);
+    assert_eq!(
+        serde_json::to_value(first.items).unwrap(),
+        serde_json::to_value(second.items).unwrap()
+    );
+}
+
+fn chapter_fixture(attempt: i64, role: &str, parent: Option<i64>) -> AttemptChapter {
+    serde_json::from_value(serde_json::json!({
+        "attempt_id":attempt,"source":{"attempt_id":attempt,"role":role,"provider":"openai","model":"fixture"},
+        "role_name":role,"role_symbol":"code","instructions":"Fix the greeting","parent_attempt":parent,
+        "started_ms":attempt,"ended_ms":null,"end_reason":null
+    })).unwrap()
+}
+fn row_fixture(seq: i64, attempt: i64, kind: TimelineKind, text: &str) -> TimelineEntry {
+    let mut value = timeline::entry(kind, text);
+    value.seq = seq;
+    value.source = Some(chapter_fixture(attempt, "lead", None).source);
+    value
+}
+fn prose(items: &[Item]) -> Vec<String> {
+    items
+        .iter()
+        .flat_map(|item| match item {
+            Item::Lead { lead } => lead.blocks.as_slice(),
+            _ => &[],
+        })
+        .filter_map(|b| match b {
+            Block::Prose { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+#[test]
+fn questions_preserve_structured_choices_and_do_not_swallow_short_prefixes() {
+    let choices = "- Keep: Keep the current behavior\n- Trim: Trim surrounding whitespace";
+    let long = format!("{} Which option?", "검토".repeat(2000));
+    for (question, saved, truncated) in [
+        (
+            "Which approach?".to_owned(),
+            "Which approach?".to_owned(),
+            false,
+        ),
+        (long.clone(), "검토".repeat(1365), true),
+    ] {
+        let mut event = row_fixture(1, 1, TimelineKind::Response, &saved);
+        event.detail = choices.into();
+        event.truncated = truncated;
+        let mut row = Row::new(&event);
+        row.apply(&event);
+        let mut chapter = chapter_fixture(1, "lead", None);
+        chapter.ended_ms = Some(2);
+        let mut input = Input {
+            rows: vec![row],
+            chapters: BTreeMap::from([(1, chapter)]),
+            lead_role: Some("lead".into()),
+            question: Some(question.clone()),
+            ..Default::default()
+        };
+        let pending = items(&input);
+        assert!(prose(&pending).is_empty());
+        assert_eq!(
+            pending
+                .iter()
+                .filter(|i| matches!(i,Item::Question{text,..} if text == &question))
+                .count(),
+            1
+        );
+        input.question = None;
+        assert_eq!(prose(&items(&input)), [format!("{saved}\n\n{choices}")]);
+        input.question = Some(long.clone());
+        input.rows[0].text = "검토".into();
+        input.rows[0].truncated = true;
+        assert_eq!(prose(&items(&input)), [format!("검토\n\n{choices}")]);
+    }
+    let mut input = Input {
+        lead_role: Some("lead".into()),
+        ..Default::default()
+    };
+    let child = chapter_fixture(2, "lead", Some(1));
+    assert!(!input.is_lead(&child));
+    input.chapters.insert(2, child);
+    assert!(matches!(items(&input).first(), Some(Item::Branch { .. })));
+}
+
+#[test]
+fn streaming_branch_keeps_identity_and_only_publishes_changed_content() {
+    let (_root, mut store, task) = project();
+    let mut page = store.timeline(task, None, 40).unwrap();
+    page.chapters.push(chapter_fixture(2, "worker", Some(1)));
+    storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
+    // This fixture represents a provider capture that is still open.
+    store
+        .db
+        .execute(
+            "UPDATE timeline_heads SET capture_open=1 WHERE task_id=?1",
+            [task],
+        )
+        .unwrap();
+    store.thread_runtime(task, true, None).unwrap();
+    let before = store.thread_open(task, 40).unwrap();
+    let opening = before.items[0].clone();
+    let id = before.items.last().unwrap().id.clone();
+    let mut event = row_fixture(0, 2, TimelineKind::Answer, "Hello");
+    event.stream = Some(TimelineStream {
+        started_ms: Some(1),
+        ended_ms: None,
+        turn_id: "turn".into(),
+        item_id: "reply".into(),
+        part: 0,
+        operation: ContentOperation::Replace,
+        status: ContentStatus::Streaming,
+    });
+    for text in ["Hello", "Hello world", "Hello world"] {
+        event.text = text.into();
+        let tx = store.db.transaction().unwrap();
+        timeline::append(&tx, task, event.clone()).unwrap();
+        tx.commit().unwrap();
+    }
+    let changed = store.thread_changes(task, before.head_revision).unwrap();
+    assert_eq!(changed.items.len(), 1);
+    assert_eq!(changed.items[0].id, id);
+    assert_eq!(changed.items[0].revision, before.head_revision + 2);
+    assert_eq!(
+        store.thread_open(task, 40).unwrap().items[0].revision,
+        opening.revision
+    );
+    // A live branch retains at most the existing 200 progress rows and five compact activity lines.
+    for n in 0..205 {
+        event.kind = TimelineKind::Thinking;
+        event.stream.as_mut().unwrap().item_id = format!("thought-{n}");
+        let tx = store.db.transaction().unwrap();
+        timeline::append(&tx, task, event.clone()).unwrap();
+        tx.commit().unwrap();
+    }
+    let page = store.thread_open(task, 1).unwrap();
+    assert_eq!(page.items[0].id, id);
+    assert!(page.items[0].render.activity.len() <= 5);
+    let Item::Branch { branch } = &page.items[0].value else {
+        panic!()
+    };
+    let count: usize = branch
+        .blocks
+        .iter()
+        .map(|b| match b {
+            Block::Work { steps, .. } => steps.len(),
+            _ => 1,
+        })
+        .sum();
+    assert!(count <= PROGRESS_ROWS);
+}
+
+#[test]
+fn interleaved_roles_merge_without_absorbing_lead_progress() {
+    let mut input = Input {
+        lead_role: Some("lead".into()),
+        running: true,
+        chapters: BTreeMap::from([
+            (7, chapter_fixture(7, "lead", None)),
+            (8, chapter_fixture(8, "worker", Some(7))),
+        ]),
+        ..Default::default()
+    };
+    for (seq, attempt, text) in [
+        (6, 8, "Worker started"),
+        (8, 7, "Lead progress"),
+        (9, 8, "Worker finished"),
+    ] {
+        let event = row_fixture(seq, attempt, TimelineKind::Answer, text);
+        let mut row = Row::new(&event);
+        row.apply(&event);
+        input.rows.push(row);
+    }
+    let result = items(&input);
+    assert_eq!(result.len(), 2);
+    let Item::Branch { branch } = &result[0] else {
+        panic!()
+    };
+    let prose: Vec<_> = branch
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Prose { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prose, ["Worker started", "Worker finished"]);
+    assert_eq!(self::prose(&result), ["Lead progress"]);
+}
+
+#[test]
+fn work_summary_counts_paths_once_and_keeps_failure_tone() {
+    let mut rows = vec![];
+    for (n, (kind, path, status)) in [
+        ("read", "api.py", "Completed"),
+        ("read", "api.py", "Completed"),
+        ("read", "web.py", "Completed"),
+        ("search", "src", "Completed"),
+        ("modify", "api.py", "Completed"),
+        ("command", ".", "Failed"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut event = row_fixture(n as i64 + 1, 2, TimelineKind::Tool, "");
+        event.payload=Some(serde_json::from_value(serde_json::json!({"kind":"tool","activity":{
+            "turn_id":"t","item_id":n.to_string(),"status":status,"metadata":{"kind":kind,
+            "targets":[{"path":path,"additions":null,"deletions":null}],"working_directory":null,"command":null}
+        }})).unwrap());
+        let mut row = Row::new(&event);
+        row.apply(&event);
+        rows.push(row);
+    }
+    let chapter = chapter_fixture(2, "worker", Some(1));
+    let input = Input {
+        chapters: BTreeMap::from([(2, chapter.clone())]),
+        ..Default::default()
+    };
+    let item = input.section(&chapter, &rows.iter().collect::<Vec<_>>(), true, true);
+    let render = RenderFacts::new(&item);
+    let phrases = &render.work["all"].phrases;
+    assert_eq!(
+        phrases
+            .iter()
+            .map(|p| (p.verb.as_str(), p.count, p.noun.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("Explored", 2, "files"),
+            ("", 1, "search"),
+            ("Edited", 1, "file"),
+            ("", 1, "failed")
+        ]
+    );
+    assert!(matches!(phrases.last().unwrap().tone, Tone::Failed));
+}
+#[path = "contract_tests.rs"]
+mod contracts;
+
+fn captured_prose() -> (tempfile::TempDir, Store, i64) {
+    let (root, mut store, task) = project();
+    let attempt: crate::Attempt = serde_json::from_value(serde_json::json!({
+        "id":2,"task_id":task,"assignment":{"model":{"provider":"openai","account":"local","product":"codex","model":"fixture"},"role":"worker","billing":"Subscription","writes_workspace":false},
+        "reason":"Capture regression","started_ms":1,"ended_ms":null,"last_seq":0,
+        "stop_requested":null,"outcome":null,"stop":null,"previous_attempt":null,"previous_seq":null,"input_checkpoint":null
+    })).unwrap();
+    let tx = store.db.transaction().unwrap();
+    tx.execute(
+        "INSERT INTO attempts(id,task_id,data) VALUES(?1,?2,?3)",
+        rusqlite::params![attempt.id, task, serde_json::to_string(&attempt).unwrap()],
+    )
+    .unwrap();
+    crate::store::state(&tx, task, crate::TaskState::Running).unwrap();
+    tx.execute(
+        "UPDATE timeline_heads SET capture_open=1 WHERE task_id=?1",
+        [task],
+    )
+    .unwrap();
+    let mut assigned = row_fixture(0, 2, TimelineKind::Assignment, "Agent assigned");
+    assigned.payload = Some(TimelinePayload::Assignment { instructions: None });
+    timeline::append(&tx, task, assigned).unwrap();
+    let mut event = row_fixture(0, 2, TimelineKind::Answer, "Partial answer");
+    event.stream = Some(TimelineStream {
+        started_ms: Some(1),
+        ended_ms: None,
+        turn_id: "turn".into(),
+        item_id: "reply".into(),
+        part: 0,
+        operation: ContentOperation::Replace,
+        status: ContentStatus::Streaming,
+    });
+    timeline::append(&tx, task, event).unwrap();
+    tx.commit().unwrap();
+    (root, store, task)
+}
+fn captured_prose_state(items: &[ThreadItem]) -> (bool, bool) {
+    items
+        .iter()
+        .find_map(|item| {
+            let blocks = match &item.value {
+                Item::Branch { branch } => &branch.blocks,
+                Item::Lead { lead } => &lead.blocks,
+                _ => return None,
+            };
+            blocks.iter().find_map(|block| match block {
+                Block::Prose {
+                    text,
+                    streaming,
+                    interrupted,
+                    ..
+                } if text == "Partial answer" => Some((*streaming, *interrupted)),
+                _ => None,
+            })
+        })
+        .expect("captured prose")
+}
+
+#[test]
+fn reopened_materialized_streams_publish_interruption_like_backfill() {
+    for (state, capture_open) in [
+        (crate::TaskState::Blocked, true),
+        (crate::TaskState::Interrupted, true),
+        (crate::TaskState::Completed, true),
+        (crate::TaskState::Waiting, false),
+    ] {
+        let (root, mut store, task) = captured_prose();
+        // A runtime snapshot can already be idle before the persisted boundary
+        // changes; repeated runtime values must not skip this normalization.
+        store.thread_runtime(task, false, None).unwrap();
+        let before = store.thread_open(task, 40).unwrap();
+        assert_eq!(captured_prose_state(&before.items), (true, false));
+        let journal: Vec<String> = store
+            .db
+            .prepare("SELECT data FROM timeline_entries WHERE task_id=?1 ORDER BY seq")
+            .unwrap()
+            .query_map([task], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let tx = store.db.transaction().unwrap();
+        crate::store::state(&tx, task, state).unwrap();
+        tx.execute(
+            "UPDATE timeline_heads SET capture_open=?2 WHERE task_id=?1",
+            rusqlite::params![task, capture_open],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        drop(store);
+        let store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+        store.thread_runtime(task, false, None).unwrap();
+        let delta = store.thread_changes(task, before.head_revision).unwrap();
+        assert_eq!(delta.items.len(), 1);
+        assert!(delta.head_revision > before.head_revision);
+        assert_eq!(captured_prose_state(&delta.items), (false, true));
+        assert_eq!(delta.items[0].id, before.items.last().unwrap().id);
+        let reopened = store.thread_open(task, 40).unwrap();
+        assert_eq!(captured_prose_state(&reopened.items), (false, true));
+        assert_eq!(reopened.head_revision, delta.head_revision);
+        assert!(store
+            .thread_changes(task, delta.head_revision)
+            .unwrap()
+            .items
+            .is_empty());
+        let after: Vec<String> = store
+            .db
+            .prepare("SELECT data FROM timeline_entries WHERE task_id=?1 ORDER BY seq")
+            .unwrap()
+            .query_map([task], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(after, journal, "normalization preserves raw evidence");
+        for table in [
+            "thread_items",
+            "thread_rows",
+            "thread_facts",
+            "thread_heads",
+        ] {
+            store
+                .db
+                .execute(&format!("DELETE FROM {table} WHERE task_id=?1"), [task])
+                .unwrap();
+        }
+        let backfilled = store.thread_open(task, 40).unwrap();
+        assert_eq!(captured_prose_state(&backfilled.items), (false, true));
+    }
+}
+
+#[test]
+fn open_capture_remains_streaming_during_waiting_and_runtime_transitions() {
+    let (_root, mut store, task) = captured_prose();
+    let tx = store.db.transaction().unwrap();
+    crate::store::state(&tx, task, crate::TaskState::Waiting).unwrap();
+    tx.commit().unwrap();
+    for (running, question) in [
+        (false, None),
+        (false, Some("Choose an approach")),
+        (true, None),
+    ] {
+        store.thread_runtime(task, running, question).unwrap();
+        let page = store.thread_open(task, 40).unwrap();
+        assert_eq!(captured_prose_state(&page.items), (true, false));
+    }
+    // A closed capture must also settle through the direct page/delta APIs.
+    let before = store.thread_open(task, 40).unwrap();
+    store
+        .db
+        .execute(
+            "UPDATE timeline_heads SET capture_open=0 WHERE task_id=?1",
+            [task],
+        )
+        .unwrap();
+    let delta = store.thread_changes(task, before.head_revision).unwrap();
+    assert_eq!(captured_prose_state(&delta.items), (false, true));
+}

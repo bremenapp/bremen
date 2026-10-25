@@ -32,10 +32,10 @@ jobs:
 
   core:
     needs: quick
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 20
     env:
-      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      MACOSX_DEPLOYMENT_TARGET: '26.0'
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Install pinned Rust toolchain

@@ -427,12 +427,11 @@ private struct TaskHeading: View {
 struct TaskThread: View {
   let model: AppModel
   var body: some View {
-    TrunkView(items: model.trunk, state: model.trunkState, inspect: model.inspect,
+    TrunkView(items: model.trunk, state: model.thread, inspect: model.inspect,
       account: { model.taskAccountLabel(attempt: $0) },
       effort: { model.taskEffort(role: $0, model: $1) },
-      earlier: model.historyHasPrevious && model.firstSequence > 1
-        ? { model.history(before: model.firstSequence) } : nil,
-      initialLoading: model.initialTrunkPages,
+      earlier: model.thread.hasEarlier ? { model.earlier(count: $0) } : nil,
+      initialLoading: !model.thread.opened,
       historyLoading: model.historyLoading,
       decision: model.control?.question_options.isEmpty == false
         ? TrunkDecision(options: model.control?.question_options ?? [], root: model.workspace?.path,

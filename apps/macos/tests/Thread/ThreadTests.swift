@@ -1,0 +1,94 @@
+import Foundation
+@testable import Sitta
+
+private func item(_ ordinal: Int64, revision: UInt64, id: String? = nil, text: String = "Saved") -> ThreadItem {
+  let id = id ?? "item-\(ordinal)"
+  return ThreadItem(id: id, ordinal: ordinal, revision: revision,
+    value: .notice(id: id, text: text), summary_text: nil)
+}
+private func batch(_ items: [ThreadItem], head: UInt64, deleted: [String] = [], earlier: Bool? = nil,
+  total: Int = 20) -> ThreadBatch {
+  ThreadBatch(items: items, deleted: deleted, total: total, head_revision: head,
+    has_earlier: earlier, queued: [], changes_revision: 0)
+}
+
+@main struct ThreadTests {
+  @MainActor static func main() {
+    let store = ThreadStore()
+    store.apply(batch([item(9, revision: 9), item(10, revision: 10)], head: 10, earlier: true), as: .open)
+    precondition(store.order == ["item-9", "item-10"] && store.headRevision == 10)
+    precondition(store.items.allSatisfy { $0.firstRevision == 0 })
+    store.apply(batch([item(9, revision: 11, text: "Updated"), item(11, revision: 11)], head: 11), as: .changes)
+    precondition(store.entries["item-9"]?.value == .notice(id: "item-9", text: "Updated"))
+    precondition(store.entries["item-9"]?.firstRevision == 0 && store.entries["item-11"]?.firstRevision == 11)
+    store.apply(batch([item(7, revision: 7), item(8, revision: 12), item(9, revision: 9)], head: 12, earlier: true), as: .earlier)
+    precondition(store.order == ["item-7", "item-8", "item-9", "item-10", "item-11"])
+    precondition(store.headRevision == 11, "An earlier page must not consume unseen changes at revision 12")
+    precondition(store.entries["item-9"]?.revision == 11 && store.entries["item-8"]?.firstRevision == 0)
+    store.apply(batch([], head: 13, deleted: ["item-9"]), as: .changes)
+    store.apply(batch([item(9, revision: 12)], head: 12, earlier: true), as: .earlier)
+    precondition(store.entries["item-9"] == nil, "A delayed earlier page cannot resurrect a deleted item")
+    store.apply(batch([item(15, revision: 10)], head: 10), as: .changes)
+    precondition(store.entries["item-15"] == nil && store.headRevision == 13)
+
+    let expanding = ThreadStore()
+    expanding.apply(batch([item(9, revision: 9), item(10, revision: 10)], head: 10, earlier: true, total: 3), as: .open)
+    expanding.apply(batch([item(7, revision: 7), item(8, revision: 8)], head: 12, earlier: true, total: 6), as: .earlier)
+    precondition(expanding.hasEarlier && expanding.total == 6 && expanding.headRevision == 10)
+    expanding.apply(batch([], head: 11, total: 3), as: .changes)
+    precondition(expanding.hasEarlier && expanding.total == 6, "A delta older than the page cannot shrink its known total")
+
+    let state = store.row("item-10")
+    state.expanded = true; state.instructionOpen = true; state.opened = ["work"]
+    state.selectedChoice = 2; state.arrivalConsumed = true
+    store.apply(batch([item(10, revision: 14, text: "More")], head: 14), as: .changes)
+    precondition(store.row("item-10") === state && state.expanded == true && state.opened == ["work"])
+    precondition(state.instructionOpen && state.selectedChoice == 2 && state.arrivalConsumed)
+    store.apply(batch([], head: 15, deleted: ["item-10"]), as: .changes)
+    precondition(store.row("item-10") !== state, "Deletion clears question selection and row choices")
+
+    var parses = 0
+    let markdown = ThreadStore(parseMarkdown: { text, keepLines in
+      parses += 1
+      return ParsedMarkdown(text, keepLines: keepLines)
+    })
+    func prose(_ revision: UInt64, _ text: String) -> ThreadItem {
+      ThreadItem(id: "lead-1", ordinal: 1, revision: revision,
+        value: .lead(TrunkLead(attemptID: 1, kind: .final, startedMs: 1, endedMs: 2,
+          blocks: [.prose(id: "prose", text: text, streaming: false, interrupted: false)], live: false)),
+        summary_text: nil)
+    }
+    markdown.apply(batch([prose(1, "**Report**")], head: 1), as: .open)
+    precondition(parses == 1)
+    markdown.apply(batch([prose(1, "Ignored same revision")], head: 1), as: .changes)
+    precondition(parses == 1 && markdown.items[0].markdown["**Report**"] != nil)
+    markdown.apply(batch([prose(2, "**Report**")], head: 2), as: .changes)
+    precondition(parses == 1, "An unchanged body reuses its markdown after metadata changes")
+    markdown.apply(batch([prose(3, "**Revised report**")], head: 3), as: .changes)
+    precondition(parses == 2 && markdown.items[0].markdown.count == 1)
+
+    var questionParses: [Bool] = []
+    let questions = ThreadStore(parseMarkdown: { text, keepLines in
+      questionParses.append(keepLines)
+      return ParsedMarkdown(text, keepLines: keepLines)
+    })
+    func question(_ revision: UInt64, _ text: String) -> ThreadItem {
+      ThreadItem(id: "question", ordinal: .max, revision: revision,
+        value: .question(id: "question", text: text), summary_text: nil)
+    }
+    questions.apply(batch([question(1, "Which option?")], head: 1), as: .open)
+    precondition(questionParses.isEmpty, "Short question headings do not need markdown")
+    let longQuestion = String(repeating: "A paragraph with **emphasis** and a [link](https://example.com).\n\n", count: 3)
+    questions.apply(batch([question(2, longQuestion)], head: 2), as: .changes)
+    precondition(questionParses == [false] && questions.items[0].markdown[longQuestion] != nil,
+      "Long questions retain paragraph markdown, parsed when received")
+    questions.apply(batch([question(2, "Ignored same revision")], head: 2), as: .changes)
+    questions.apply(batch([question(3, longQuestion)], head: 3), as: .changes)
+    precondition(questionParses == [false], "Unchanged questions reuse parsed markdown across revisions")
+
+    precondition(ThreadStore.followsNewItem(position: "last", previousLast: "last"))
+    precondition(!ThreadStore.followsNewItem(position: "earlier", previousLast: "last"))
+    precondition(!ThreadStore.followsNewItem(position: nil, previousLast: "last"))
+    precondition(!ThreadStore.followsNewItem(position: nil, previousLast: nil))
+  }
+}

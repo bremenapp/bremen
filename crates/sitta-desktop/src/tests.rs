@@ -259,7 +259,7 @@ fn project_preferences_preserve_tasks_menu_and_history_across_restart() -> Resul
     let key = project.to_str().unwrap();
     host.settings.projects = vec![project.clone()];
     let before = host.home(None)?;
-    let timeline = host.current(None, None)?["timeline"].clone();
+    let timeline = host.current(None, None)?["thread"].clone();
     let renamed = host.dispatch(serde_json::from_value(json!({
         "op": "rename_project", "project": project, "name": "  내 프로젝트  "
     }))?)?;
@@ -275,7 +275,7 @@ fn project_preferences_preserve_tasks_menu_and_history_across_restart() -> Resul
     for field in ["tasks", "projects", "response_needed"] {
         assert_eq!(hidden[field], before[field]);
     }
-    assert_eq!(host.current(None, None)?["timeline"], timeline);
+    assert_eq!(host.current(None, None)?["thread"], timeline);
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
     host.dispatch(Request::Shutdown {})?;
     drop(host);
@@ -291,7 +291,7 @@ fn project_preferences_preserve_tasks_menu_and_history_across_restart() -> Resul
         hidden["project_preferences"]
     );
     host.dispatch(Request::OpenTask { task_id: p.task.id })?;
-    assert_eq!(host.current(None, None)?["timeline"], timeline);
+    assert_eq!(host.current(None, None)?["thread"], timeline);
     assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
     for name in [Some(" \n\t".into()), None] {
@@ -433,7 +433,7 @@ fn detached_approval_requires_new_session_and_shutdown_stops_hidden_writer() -> 
         .dispatch(Request::Poll {
             task_id: p.task.id,
             session: old.session,
-            cursor: None,
+            since_revision: None,
             state_only: None,
             report_revision: None,
         })
@@ -666,60 +666,7 @@ fn native_contract_matches_swift() -> Result<()> {
         "usage_views".into(),
         serde_json::to_value(usage_contract_replies()?)?,
     );
-    use sitta_core::timeline::{
-        AttemptChapter, AttemptEndReason, MessageDelivery, MessageDeliveryState, TimelinePayload,
-        TimelineSource, ToolActivity, ToolKind, ToolMetadata, ToolTarget,
-    };
-    replies.insert(
-        "chapter".into(),
-        serde_json::to_value(AttemptChapter {
-            attempt_id: 42,
-            source: TimelineSource {
-                attempt_id: 42,
-                function: None,
-                role: "review".into(),
-                provider: "openai".into(),
-                model: "fixture".into(),
-            },
-            role_name: Some("Review".into()),
-            role_symbol: Some(RoleSymbol::Eye),
-            instructions: Some("Inspect changes".into()),
-            parent_attempt: Some(41),
-            started_ms: 100,
-            ended_ms: Some(200),
-            end_reason: Some(AttemptEndReason::Completed),
-        })?,
-    );
-    replies.insert(
-        "payloads".into(),
-        serde_json::to_value(vec![
-            TimelinePayload::Assignment {
-                instructions: Some("Inspect changes".into()),
-            },
-            TimelinePayload::Transition {
-                end_reason: AttemptEndReason::ChecksFailedReturn,
-                instructions: None,
-            },
-            TimelinePayload::MessageDelivery { ids: vec![7] },
-            TimelinePayload::Tool {
-                activity: ToolActivity {
-                    turn_id: "turn".into(),
-                    item_id: "read".into(),
-                    status: AgentToolStatus::Completed,
-                    metadata: ToolMetadata {
-                        kind: ToolKind::Read,
-                        targets: vec![ToolTarget {
-                            path: "file".into(),
-                            additions: None,
-                            deletions: None,
-                        }],
-                        working_directory: None,
-                        command: None,
-                    },
-                },
-            },
-        ])?,
-    );
+    use sitta_core::timeline::{MessageDelivery, MessageDeliveryState};
     replies.insert(
         "receipt".into(),
         serde_json::to_value(MessageDelivery {
@@ -792,22 +739,6 @@ fn native_contract_matches_swift() -> Result<()> {
             RoleSymbol::Nodes,
             RoleSymbol::Cursor,
         ])?,
-    );
-    for (key, payload) in [
-        (
-            "task_requested_payload",
-            sitta_core::timeline::TimelinePayload::TaskRequested,
-        ),
-        (
-            "task_resumed_payload",
-            sitta_core::timeline::TimelinePayload::TaskResumed,
-        ),
-    ] {
-        replies.insert(key.into(), serde_json::to_value(payload)?);
-    }
-    replies.insert(
-        "model_change_payload".into(),
-        serde_json::to_value(sitta_core::timeline::TimelinePayload::TaskModelChanged)?,
     );
     replies.insert(
         "computer_use_role".into(),
@@ -1033,32 +964,19 @@ fn native_contract_matches_swift() -> Result<()> {
         host.dispatch(Request::Poll {
             task_id: p.task.id,
             session: pending.session.clone(),
-            cursor: None,
+            since_revision: None,
             state_only: Some(true),
             report_revision: None,
         })?,
     );
     replies.insert(
-        "history".into(),
-        host.dispatch(Request::History {
+        "thread_open".into(),
+        host.dispatch(Request::ThreadOpen {
             task_id: p.task.id,
-            session: pending.session,
-            before: Some(i64::MAX),
+            count: 40,
         })?,
     );
     replies.insert("storage".into(), host.dispatch(Request::Storage {})?);
-    replies.insert(
-        "stream".into(),
-        serde_json::to_value(sitta_core::timeline::TimelineStream {
-            started_ms: Some(100),
-            ended_ms: Some(200),
-            turn_id: "turn".into(),
-            item_id: "item".into(),
-            part: 0,
-            operation: sitta_core::content::ContentOperation::End,
-            status: sitta_core::content::ContentStatus::Complete,
-        })?,
-    );
     host.dispatch(Request::TrashTask { task_id: p.task.id })?;
     replies.insert(
         "trash".into(),
@@ -1210,7 +1128,16 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 87);
+    assert_eq!(requests.len(), 89);
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::ThreadOpen { count: 40, .. })));
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::ThreadChanges { .. })));
+    assert!(requests
+        .iter()
+        .any(|r| matches!(r, Request::ThreadEarlier { count: 40, .. })));
     assert!(requests
         .iter()
         .any(|r| matches!(r, Request::CheckCliVersions {})));
@@ -1416,7 +1343,7 @@ fn trash_detaches_controllers_and_restore_does_not_execute() -> Result<()> {
         .dispatch(Request::Poll {
             task_id: p.task.id,
             session: old.session,
-            cursor: None,
+            since_revision: None,
             state_only: None,
             report_revision: None,
         })
@@ -2846,7 +2773,7 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
             let polled = host.dispatch(Request::Poll {
                 task_id: p.task.id,
                 session: opened["control"]["session"].as_str().unwrap().into(),
-                cursor: None,
+                since_revision: None,
                 state_only,
                 report_revision: None,
             })?;
@@ -4537,7 +4464,7 @@ fn polls_omit_only_unchanged_reports_and_still_reject_stale_views() -> Result<()
         let response = host.dispatch(Request::Poll {
             task_id: p.task.id,
             session: session.clone(),
-            cursor: None,
+            since_revision: None,
             state_only,
             report_revision: Some(revision),
         })?;
@@ -4553,7 +4480,7 @@ fn polls_omit_only_unchanged_reports_and_still_reject_stale_views() -> Result<()
     let changed = host.dispatch(Request::Poll {
         task_id: p.task.id,
         session: session.clone(),
-        cursor: None,
+        since_revision: None,
         state_only: None,
         report_revision: Some(revision),
     })?;
@@ -4563,7 +4490,7 @@ fn polls_omit_only_unchanged_reports_and_still_reject_stale_views() -> Result<()
         .dispatch(Request::Poll {
             task_id: p.task.id,
             session: "stale view".into(),
-            cursor: None,
+            since_revision: None,
             state_only: Some(true),
             report_revision: changed["report_revision"].as_i64()
         })
@@ -4572,7 +4499,7 @@ fn polls_omit_only_unchanged_reports_and_still_reject_stale_views() -> Result<()
     let legacy = host.dispatch(Request::Poll {
         task_id: p.task.id,
         session,
-        cursor: None,
+        since_revision: None,
         state_only: Some(true),
         report_revision: None,
     })?;
@@ -4917,5 +4844,65 @@ fn home_connections_supply_the_ordered_provider_presentation_contract() -> Resul
         .begin_account_login(Provider::Antigravity, "Another account".into(), None, None)
         .is_err());
     assert!(host.settings.runtime.clients.is_empty());
+    Ok(())
+}
+
+#[test]
+fn thread_contract_pages_updates_deletions_and_monotonic_revisions() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    // Keep this task unselected so the test can supply its runtime facts directly.
+    let task = host.store.create_task("Thread contract", &p.workspace)?.id;
+    let first = host.dispatch(Request::ThreadOpen {
+        task_id: task,
+        count: 1,
+    })?;
+    let revision = first["head_revision"].as_i64().unwrap();
+    assert_eq!(first["total"], 1);
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    host.store
+        .thread_runtime(task, false, Some("First question"))?;
+    let added = host.dispatch(Request::ThreadChanges {
+        task_id: task,
+        since_revision: revision,
+    })?;
+    let question_id = added["items"][0]["id"].clone();
+    let added_revision = added["head_revision"].as_i64().unwrap();
+    assert!(added_revision > revision);
+    assert_eq!(added["total"], 2);
+    let last = host.dispatch(Request::ThreadOpen {
+        task_id: task,
+        count: 1,
+    })?;
+    assert_eq!(last["items"][0]["id"], question_id);
+    assert_eq!(last["has_earlier"], true);
+    let earlier = host.dispatch(Request::ThreadEarlier {
+        task_id: task,
+        before_ordinal: last["items"][0]["ordinal"].as_i64().unwrap(),
+        count: 1,
+    })?;
+    assert_eq!(earlier["items"], first["items"]);
+    assert_eq!(earlier["has_earlier"], false);
+    host.store
+        .thread_runtime(task, false, Some("Revised question"))?;
+    let updated = host.dispatch(Request::ThreadChanges {
+        task_id: task,
+        since_revision: added_revision,
+    })?;
+    let updated_revision = updated["head_revision"].as_i64().unwrap();
+    assert_eq!(updated["items"][0]["id"], question_id);
+    assert!(updated_revision > added_revision);
+    host.store.thread_runtime(task, false, None)?;
+    let removed = host.dispatch(Request::ThreadChanges {
+        task_id: task,
+        since_revision: updated_revision,
+    })?;
+    assert_eq!(removed["deleted"], json!([question_id]));
+    assert!(removed["head_revision"].as_i64().unwrap() > updated_revision);
+    assert_eq!(removed["total"], 1);
+    assert!(
+        serde_json::from_value::<Request>(json!({"op":"history","task_id":task,"count":40}))
+            .is_err()
+    );
+    host.dispatch(Request::Shutdown {})?;
     Ok(())
 }

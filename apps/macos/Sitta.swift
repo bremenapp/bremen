@@ -292,6 +292,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     ] {
       edit.addItem(withTitle: title, action: Selector(selector), keyEquivalent: key)
     }
+    edit.addItem(.separator())
+    let find = NSMenu(title: "Find")
+    for (title, action, key, modifiers): (String, NSTextFinder.Action, String, NSEvent.ModifierFlags) in [
+      ("Find…", .showFindInterface, "f", .command),
+      ("Find Next", .nextMatch, "g", .command),
+      ("Find Previous", .previousMatch, "g", [.command, .shift]),
+      ("Use Selection for Find", .setSearchString, "e", .command),
+    ] {
+      let item = find.addItem(withTitle: title, action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: key)
+      item.tag = action.rawValue
+      item.keyEquivalentModifierMask = modifiers
+    }
+    let findItem = edit.addItem(withTitle: "Find", action: nil, keyEquivalent: "")
+    findItem.submenu = find
     let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
     editItem.submenu = edit
     bar.addItem(editItem)

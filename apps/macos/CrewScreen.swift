@@ -762,6 +762,7 @@ private struct RoleEditor: View {
       Field(label: "Symbol") { symbols }
       Field(label: "Instructions") {
         TextEditor(text: $draft.instructions).font(Typeface.text(13)).scrollContentBackground(.hidden)
+          .editorFind()
           .padding(6).frame(height: 110).boxed()
       }
       ExecutionFields(

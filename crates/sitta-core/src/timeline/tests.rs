@@ -29,7 +29,7 @@ fn replay_cursor_survives_reopen_and_does_not_skip_new_commits() {
     tx.commit().unwrap();
     let third = reader.page(task.id, Some(&second.cursor), 10).unwrap();
     assert_eq!(third.entries.len(), 1);
-    assert_eq!(third.entries[0].seq, second.cursor.seq + 1);
+    assert_eq!(third.entries[0].seq, second.cursor + 1);
     assert!(reader
         .page(task.id, Some(&third.cursor), 10)
         .unwrap()
@@ -37,9 +37,6 @@ fn replay_cursor_survives_reopen_and_does_not_skip_new_commits() {
         .is_empty());
     let other = store.create_task("another task", &task.workspace).unwrap();
     assert!(reader.page(other.id, Some(&third.cursor), 10).is_err());
-    let mut forged = third.cursor;
-    forged.journal = "another database".into();
-    assert!(reader.page(task.id, Some(&forged), 10).is_err());
 }
 #[test]
 fn history_survives_past_the_former_retention_limit() {
@@ -84,7 +81,7 @@ fn history_survives_past_the_former_retention_limit() {
     append(&tx, task.id, entry(TimelineKind::Task, "after retention")).unwrap();
     tx.commit().unwrap();
     let next = store.timeline(task.id, Some(&cursor), 10).unwrap();
-    assert_eq!(next.entries[0].seq, cursor.seq + 1);
+    assert_eq!(next.entries[0].seq, cursor + 1);
 }
 #[test]
 fn journal_failure_rolls_back_the_state_change_and_its_cursor() {
@@ -153,7 +150,7 @@ fn bounded_utf8_records_and_invalid_page_requests() {
     assert!(store.timeline(task.id, None, 0).is_err());
     assert!(store.timeline(task.id, None, 201).is_err());
     let mut cursor = page.cursor;
-    cursor.seq += 1;
+    cursor += 1;
     assert!(store.timeline(task.id, Some(&cursor), 10).is_err());
 }
 #[cfg(target_os = "macos")]
@@ -263,7 +260,7 @@ fn streamed_output_storage_and_replay_bytes_grow_with_new_text() {
         store.end_timeline_turn(task.id).unwrap();
         let stored_bytes: i64 = store.db.query_row(
             "SELECT sum(length(CAST(data AS BLOB))) FROM timeline_entries WHERE task_id=?1 AND seq>?2",
-            params![task.id, cursor.seq], |r| r.get(0),
+            params![task.id, cursor], |r| r.get(0),
         ).unwrap();
         drop(store);
 
@@ -454,7 +451,7 @@ fn snapshots_commit_atomically_and_unfinished_blocks_end_as_interrupted() {
     send(&mut store, ContentOperation::Append, "streamed text").unwrap();
     store.flush_timeline().unwrap();
     let before = store.timeline(task.id, None, 200).unwrap().cursor;
-    store.db.execute_batch(&format!("CREATE TRIGGER fail_snapshot BEFORE INSERT ON timeline_entries WHEN NEW.seq={} BEGIN SELECT RAISE(FAIL,'injected snapshot failure'); END;", before.seq + 2)).unwrap();
+    store.db.execute_batch(&format!("CREATE TRIGGER fail_snapshot BEFORE INSERT ON timeline_entries WHEN NEW.seq={} BEGIN SELECT RAISE(FAIL,'injected snapshot failure'); END;", before + 2)).unwrap();
     let full = "한".repeat(7000);
     assert!(send(&mut store, ContentOperation::Replace, &full).is_err());
     assert_eq!(store.timeline(task.id, None, 200).unwrap().cursor, before);

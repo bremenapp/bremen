@@ -407,6 +407,7 @@ impl Store {
             saved.bytes.drain(..saved.bytes.len() - OUTPUT_LIMIT);
         }
         tx.execute("UPDATE command_output SET bytes=?3,total_bytes=?4,closed=?5 WHERE command_id=?1 AND stream=?2", params![id,stream_name(stream),saved.bytes,saved.total_bytes,closed])?;
+        crate::thread::command_output(&tx, value.task_id, id)?;
         tx.commit()?;
         Ok(())
     }

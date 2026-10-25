@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use sitta_core::{
     interactive::{self, RuntimeConfig, TaskController, TaskListItem, TaskRuntime},
     orchestration::{self as flow, Client, Provider},
-    timeline::{TimelineCursor, TimelineReader, TimelineReference},
+    timeline::{TimelineReader, TimelineReference},
     *,
 };
 use std::{
@@ -65,10 +65,18 @@ pub(super) enum Request {
         task_id: Option<i64>,
     },
     Storage {},
-    History {
+    ThreadOpen {
         task_id: i64,
-        session: String,
-        before: Option<i64>,
+        count: usize,
+    },
+    ThreadChanges {
+        task_id: i64,
+        since_revision: i64,
+    },
+    ThreadEarlier {
+        task_id: i64,
+        before_ordinal: i64,
+        count: usize,
     },
     Connect {
         client: Client,
@@ -239,7 +247,7 @@ pub(super) enum Request {
     Poll {
         task_id: i64,
         session: String,
-        cursor: Option<TimelineCursor>,
+        since_revision: Option<i64>,
         state_only: Option<bool>,
         report_revision: Option<i64>,
     },
@@ -1628,11 +1636,31 @@ impl AppHost {
         })
     }
 
-    fn current(&self, cursor: Option<&TimelineCursor>, known_report: Option<i64>) -> Result<Value> {
+    fn sync_thread(&self, task_id: i64) -> Result<()> {
+        if let Some((selected, controller)) = &self.view {
+            if *selected == task_id {
+                let control = controller.snapshot()?;
+                self.store
+                    .thread_runtime(task_id, control.running, control.question.as_deref())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn current(&self, since_revision: Option<i64>, known_report: Option<i64>) -> Result<Value> {
         let (task_id, controller) = self.view.as_ref().context("Select a task")?;
+        let control = controller.snapshot()?;
+        self.store
+            .thread_runtime(*task_id, control.running, control.question.as_deref())?;
         let (report_revision, report) = self.store.report_update(*task_id, known_report)?;
+        let thread = match since_revision {
+            Some(revision) => serde_json::to_value(self.store.thread_changes(*task_id, revision)?)?,
+            None => serde_json::to_value(self.store.thread_open(*task_id, 40)?)?,
+        };
         Ok(
-            json!({ "control": controller.snapshot()?, "report": report, "report_revision": report_revision, "workspace": self.store.workspace_location(*task_id)?, "storage": self.maintenance.as_ref().map(|m|m.status()), "timeline": match cursor { Some(cursor) => self.reader.page(*task_id, Some(cursor), 100)?, None => self.reader.history(*task_id, None, 100)? } }),
+            json!({ "control": control, "report": report, "report_revision": report_revision,
+            "workspace": self.store.workspace_location(*task_id)?,
+            "storage": self.maintenance.as_ref().map(|m|m.status()), "thread": thread }),
         )
     }
 
@@ -1710,6 +1738,9 @@ impl AppHost {
             request,
             Request::OpenTask { .. }
                 | Request::Poll { .. }
+                | Request::ThreadOpen { .. }
+                | Request::ThreadChanges { .. }
+                | Request::ThreadEarlier { .. }
                 | Request::Detach {}
                 | Request::Action {
                     action: interactive::Action::Cancel { .. }
@@ -1800,16 +1831,30 @@ impl AppHost {
                 }
                 Ok(json!({"tasks": self.store.trashed_tasks(None, 50)?}))
             }
-            Request::History {
-                task_id,
-                session,
-                before,
-            } => {
-                self.check_view(task_id, &session)?;
+            Request::ThreadOpen { task_id, count } => {
+                self.sync_thread(task_id)?;
                 Ok(serde_json::to_value(
-                    self.reader.history(task_id, before, 100)?,
+                    self.store.thread_open(task_id, count)?,
                 )?)
             }
+            Request::ThreadChanges {
+                task_id,
+                since_revision,
+            } => {
+                self.sync_thread(task_id)?;
+                Ok(serde_json::to_value(
+                    self.store.thread_changes(task_id, since_revision)?,
+                )?)
+            }
+            Request::ThreadEarlier {
+                task_id,
+                before_ordinal,
+                count,
+            } => Ok(serde_json::to_value(self.store.thread_earlier(
+                task_id,
+                before_ordinal,
+                count,
+            )?)?),
 
             Request::Connect {
                 client,
@@ -2109,7 +2154,7 @@ impl AppHost {
             Request::Poll {
                 task_id,
                 session,
-                cursor,
+                since_revision,
                 state_only,
                 report_revision,
             } => {
@@ -2121,7 +2166,7 @@ impl AppHost {
                         json!({"control": self.view.as_ref().context("Select a task")?.1.snapshot()?, "report": report, "report_revision": report_revision, "storage": self.maintenance.as_ref().map(|m|m.status())}),
                     )
                 } else {
-                    self.current(cursor.as_ref(), report_revision)
+                    self.current(since_revision, report_revision)
                 }
             }
             Request::Action { task_id, action } => {

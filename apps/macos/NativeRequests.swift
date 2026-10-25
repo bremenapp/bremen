@@ -113,7 +113,7 @@ enum NativeRequests {
     typealias Reply = TaskViewReply
     let task_id: Int64
     let session: String
-    let cursor: TimelineCursor?
+    let since_revision: UInt64?
     var report_revision: Int64? = nil
   }
   struct State: NativeRequest {
@@ -124,12 +124,24 @@ enum NativeRequests {
     let state_only = true
     var report_revision: Int64? = nil
   }
-  struct History: NativeRequest {
-    static let operation = "history"
-    typealias Reply = TimelinePage
+  struct ThreadOpen: NativeRequest {
+    static let operation = "thread_open"
+    typealias Reply = ThreadBatch
     let task_id: Int64
-    let session: String
-    let before: Int64
+    var count = 40
+  }
+  struct ThreadChanges: NativeRequest {
+    static let operation = "thread_changes"
+    typealias Reply = ThreadBatch
+    let task_id: Int64
+    let since_revision: UInt64
+  }
+  struct ThreadEarlier: NativeRequest {
+    static let operation = "thread_earlier"
+    typealias Reply = ThreadBatch
+    let task_id: Int64
+    let before_ordinal: Int64
+    var count = 40
   }
   struct Action: NativeRequest {
     static let operation = "action"

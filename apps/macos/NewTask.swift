@@ -171,6 +171,7 @@ struct NewTaskScreen: View {
             .padding(.leading, EditorInset.leading).allowsHitTesting(false)
         }
         TextEditor(text: $model.newRequest)
+          .editorFind()
           .font(Typeface.text(14)).scrollContentBackground(.hidden).scrollIndicators(.never)
           .frame(minHeight: 44, maxHeight: 180).fixedSize(horizontal: false, vertical: true)
           .focused($focused).accessibilityLabel("New task request")
@@ -881,6 +882,7 @@ private struct NewRoleForm: View {
             .allowsHitTesting(false)
         }
         TextEditor(text: $draft.instructions).font(Typeface.text(12.5)).scrollContentBackground(.hidden)
+          .editorFind()
           .padding(6)
       }
       .frame(height: 64)

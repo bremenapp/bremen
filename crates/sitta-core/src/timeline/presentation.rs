@@ -231,7 +231,7 @@ fn tail(db: &Connection, id: i64, stream: &str) -> Result<CheckOutput> {
         },
     })
 }
-pub(super) fn check(db: &Connection, id: i64) -> Result<Option<TimelineCheck>> {
+pub(crate) fn check(db: &Connection, id: i64) -> Result<Option<TimelineCheck>> {
     let run: CommandRun =
         decode(db.query_row("SELECT data FROM commands WHERE id=?1", [id], |r| r.get(0))?)?;
     let after_attempt_id = match run.after_attempt_id {
@@ -276,7 +276,7 @@ pub(super) fn check(db: &Connection, id: i64) -> Result<Option<TimelineCheck>> {
     }))
 }
 
-pub(super) fn page_facts(
+pub(crate) fn page_facts(
     db: &Connection,
     task: i64,
     entries: &[TimelineEntry],
