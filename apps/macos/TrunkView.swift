@@ -203,10 +203,10 @@ private struct LeadView: View {
     switch lead.kind {
     case .conversation:
       // The writer line under the prose says who wrote it; no extra header.
-      BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live).padding(.leading, Geometry.leadInset)
+      BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live, liveLabel: lead.liveLabel).padding(.leading, Geometry.leadInset)
     case .check:
       // Role calls carry their own collapsed instruction line.
-      BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live).padding(.leading, Geometry.leadInset)
+      BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live, liveLabel: lead.liveLabel).padding(.leading, Geometry.leadInset)
     case .plan, .final:
       VStack(alignment: .leading, spacing: 10) {
         Button {
@@ -230,7 +230,7 @@ private struct LeadView: View {
           }.buttonStyle(.tactile)
         }
         if expanded && !lead.blocks.isEmpty {
-          BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live)
+          BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live, liveLabel: lead.liveLabel)
         }
       }
       .padding(.leading, Geometry.leadInset)
@@ -241,7 +241,7 @@ private struct LeadView: View {
   }
 
   private var reason: String {
-    lead.live ? "Working" : "Lead response"
+    lead.live ? lead.liveLabel ?? "Working" : "Lead response"
   }
 }
 
@@ -327,17 +327,14 @@ private struct BranchView: View {
         Button {
           withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
         } label: {
-          HStack(spacing: 6) {
-            Chevron(open: expanded)
-            Text("\(steps.count) \(steps.count == 1 ? "step" : "steps")").monospacedDigit()
-          }
-          .font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 22).contentShape(Rectangle())
+          // The same line as any folded work, over every step, report included.
+          WorkLine(steps: steps, open: expanded, live: false).contentShape(Rectangle())
         }
         .buttonStyle(.tactile)
         .accessibilityLabel(expanded ? "Hide \(branch.role)'s steps" : "Show \(branch.role)'s steps")
       }
       if expanded {
-        BlockList(blocks: branch.blocks, inspect: inspect, live: now)
+        BlockList(blocks: branch.blocks, inspect: inspect, live: now, liveLabel: branch.liveLabel)
           .padding(.leading, 14).padding(.top, 2)
           .overlay(alignment: .leading) { Rectangle().fill(Palette.branch).frame(width: 1) }
       }
@@ -446,10 +443,18 @@ private struct ActivityLines: View {
         let first = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         out.append(Line(id: id, verb: streaming ? "Thinking" : "Thought", text: first))
       case .tools(let id, let tally):
-        for record in tally.records {
-          out.append(Line(id: id + record.id, verb: "Ran", text: record.command ?? "a command", mono: true))
+        // Edits show as files once the role ends; until then, by path, before a command that may still run.
+        for path in tally.modified.sorted() where !path.contains("\u{0}") {
+          out.append(Line(id: id + path, verb: "Edited", text: path, mono: true))
         }
-        if tally.read > 0 { out.append(Line(id: id + "-read", verb: "Read", text: Self.files(tally.read))) }
+        for record in tally.records {
+          out.append(Line(id: id + record.id, verb: record.running ? "Running" : "Ran", text: record.command ?? "a command",
+                          mono: true))
+        }
+        if !tally.read.isEmpty { out.append(Line(id: id + "-read", verb: "Read", text: Self.files(tally.read.count))) }
+        if tally.searches > 0 {
+          out.append(Line(id: id + "-search", verb: "Searched", text: Self.count(tally.searches, "time")))
+        }
         if tally.failed > 0 {
           out.append(Line(id: id + "-failed", verb: "Failed", text: Self.count(tally.failed, "step"), tone: Palette.red))
         }
@@ -797,6 +802,8 @@ private struct BlockList: View {
   let blocks: [TrunkBlock]
   let inspect: (TimelineReference) -> Void
   let live: Bool
+  // What the running attempt is doing now, for its latest work line.
+  var liveLabel: String? = nil
   // Folded blocks the user opened: thinking and command output.
   @State private var opened: Set<String> = []
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -834,8 +841,8 @@ private struct BlockList: View {
         } label: {
           HStack(spacing: 6) {
             Chevron(open: opened.contains(id) || (streaming && live))
-            Text("Thinking")
-            if let seconds { Text("\(seconds)s").font(Typeface.text(11.5)).monospacedDigit() }
+            Text(streaming && live ? "Thinking" : seconds.map { "Thought for \(WorkLine.duration($0))" } ?? "Thought")
+              .monospacedDigit()
           }.font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
         }.buttonStyle(.tactile)
         if opened.contains(id) || (streaming && live) {
@@ -856,7 +863,7 @@ private struct BlockList: View {
         RoundedRectangle(cornerRadius: 8).strokeBorder(
           Palette.branch, style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
     case .status(_, let text):
-      Text(text).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+      Text(text).font(Typeface.text(11.5)).foregroundStyle(Palette.faint)
     case .output(let id, let text, let streaming):
       VStack(alignment: .leading, spacing: 6) {
         Button {
@@ -912,7 +919,7 @@ private struct BlockList: View {
         Button {
           if open { opened.remove(id) } else { opened.insert(id) }
         } label: {
-          WorkLine(steps: steps, open: open, live: live && block.id == blocks.last?.id)
+          WorkLine(steps: steps, open: open, live: live && block.id == blocks.last?.id, label: liveLabel)
         }.buttonStyle(.tactile)
         if open {
           VStack(alignment: .leading, spacing: 8) {
@@ -926,52 +933,72 @@ private struct BlockList: View {
 }
 
 // A work stretch folded to one line: what it did in total, and while it is the
-// latest block of a running role, that it is still going.
-private struct WorkLine: View {
+// latest block of a running attempt, what it is doing now.
+struct WorkLine: View {
   let steps: [TrunkBlock]
   let open: Bool
   let live: Bool
-  private var tally: ToolTally {
+  var label: String? = nil
+  static func tally(_ steps: [TrunkBlock]) -> ToolTally {
     steps.reduce(into: ToolTally()) { sum, step in
-      guard case .tools(_, let t) = step else { return }
-      sum.records += t.records
-      sum.read += t.read
-      sum.modified += t.modified
-      sum.commands += t.commands
-      sum.failed += t.failed
-      sum.declined += t.declined
+      if case .tools(_, let t) = step { sum.add(t) }
     }
   }
+  // Only a stretch of thinking has no counts; its seconds are then the time it took.
+  private var thought: String {
+    var thinking = false
+    let seconds = steps.reduce(0) { sum, step in
+      guard case .thinking(_, let s, _, _) = step else { return sum }
+      thinking = true
+      return sum + (s ?? 0)
+    }
+    guard thinking else { return "Worked" }
+    return seconds > 0 ? "Thought for \(Self.duration(seconds))" : "Thought"
+  }
+  private var now: String {
+    if let label { return label }
+    if case .thinking(_, _, _, true) = steps.last { return "Thinking" }
+    return "Working"
+  }
   var body: some View {
-    let tally = tally
-    HStack(spacing: 12) {
+    let phrases = Self.tally(steps).phrases
+    HStack(spacing: 10) {
       HStack(spacing: 6) {
         Chevron(open: open)
-        // No time here: thinking seconds are not the time worked, and the header shows the elapsed time.
-        Text(live ? "Working" : "Worked")
+        if live {
+          // What it does now leads, with the caret a working role's latest step has.
+          Text(now).foregroundStyle(Palette.ink).lineLimit(1)
+          RoundedRectangle(cornerRadius: 1).fill(Palette.brass).frame(width: 6, height: 13)
+        }
       }
-      if tally.read > 0 { ToolChip(count: tally.read, label: "read") }
-      if tally.modified > 0 { ToolChip(count: tally.modified, label: "edited") }
-      if tally.commands > 0 { ToolChip(count: tally.commands, label: "run") }
-      if tally.failed > 0 { ToolChip(count: tally.failed, label: "failed", tone: Palette.red) }
-      if tally.declined > 0 { ToolChip(count: tally.declined, label: "denied", tone: Palette.fog) }
+      .layoutPriority(1)
+      if phrases.isEmpty {
+        if !live { Text(thought).monospacedDigit() }
+      } else {
+        PhraseRow(phrases: phrases)
+      }
     }
     .font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
   }
+  static func duration(_ seconds: Int) -> String {
+    seconds < 60 ? "\(seconds)s" : "\(seconds / 60)m \(seconds % 60)s"
+  }
 }
 
-// A count and a word, without an icon: the role marks already use the eye and the pen.
-private struct ToolChip: View {
-  let count: Int
-  let label: String
-  var tone: Color = Palette.ink
+// "Read 3 files, Ran 6 commands": what the tools did, failures in red.
+struct PhraseRow: View {
+  let phrases: [ToolTally.Phrase]
   var body: some View {
-    HStack(spacing: 4) {
-      Text("\(count)").font(Typeface.text(12)).monospacedDigit().foregroundStyle(tone == Palette.ink ? Palette.ink : tone)
-      Text(label).font(Typeface.text(12))
+    phrases.enumerated().reduce(Text("")) { line, item in
+      let (index, phrase) = item
+      let tone: Color = switch phrase.tone {
+      case .plain: Palette.fog
+      case .failed: Palette.red
+      case .declined: Palette.faint
+      }
+      return line + Text(index == 0 ? "" : ", ") + Text(phrase.text).foregroundColor(tone)
     }
-    .foregroundStyle(tone == Palette.ink ? Palette.fog : tone)
-    .frame(height: 22)
+    .monospacedDigit().lineLimit(1).truncationMode(.tail)
   }
 }
 
@@ -1169,7 +1196,7 @@ struct UserBubble: View {
           ).fill(Palette.paper))
         .flight(flight)
       if let delivery {
-        Label(delivery, systemImage: "clock").font(Typeface.text(11)).foregroundStyle(Palette.fog)
+        Label(delivery, systemImage: "clock").font(Typeface.text(11)).foregroundStyle(Palette.faint)
           .labelStyle(.titleAndIcon)
       }
     }
@@ -1291,18 +1318,11 @@ private struct CommandTools: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       Button { expanded.toggle() } label: {
-        HStack(spacing: 12) {
+        HStack(spacing: 6) {
           if !tally.records.isEmpty { Chevron(open: expanded) }
-          if tally.read > 0 { ToolChip(count: tally.read, label: "read") }
-          if tally.modified > 0 { ToolChip(count: tally.modified, label: "edited") }
-          if tally.commands > 0 { ToolChip(count: tally.commands, label: "run") }
-          if tally.failed > 0 {
-            ToolChip(count: tally.failed, label: "failed", tone: Palette.red)
-          }
-          if tally.declined > 0 {
-            ToolChip(count: tally.declined, label: "denied", tone: Palette.fog)
-          }
+          PhraseRow(phrases: tally.phrases)
         }
+        .font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
       }.buttonStyle(.tactile).disabled(tally.records.isEmpty)
         .accessibilityLabel("Show commands")
       // The commands as they ran; where they ran and their raw records stay for

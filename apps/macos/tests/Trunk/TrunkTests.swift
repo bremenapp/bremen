@@ -79,9 +79,28 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
   return TrunkBuilder.items(input)
 }
 
+// A tool line counts files once each and names what it counted.
+private func checkToolPhrases() {
+  let rows = [
+    row(1, attempt: 2, kind: "tool", payload: tool("a", status: "Completed", kind: "read", path: "api.py")),
+    row(2, attempt: 2, kind: "tool", payload: tool("b", status: "Completed", kind: "read", path: "api.py")),
+    row(3, attempt: 2, kind: "tool", payload: tool("c", status: "Completed", kind: "read", path: "web.py")),
+    row(4, attempt: 2, kind: "tool", payload: tool("d", status: "Completed", kind: "search", path: "src")),
+    row(5, attempt: 2, kind: "tool", payload: tool("e", status: "Completed", kind: "modify", path: "api.py")),
+    row(6, attempt: 2, kind: "tool", payload: tool("f", status: "Failed", kind: "command", path: ".")),
+  ]
+  var timeline = TimelineModel()
+  timeline.apply(page(rows, seq: 6))
+  let blocks = TrunkBuilder.blocks(timeline.rows, checks: [], ended: false)
+  let phrases = WorkLine.tally(blocks).phrases
+  precondition(phrases.map(\.text) == ["Read 2 files", "Searched 1 time", "Edited 1 file", "1 failed"], "\(phrases)")
+  precondition(phrases.last?.tone == .failed)
+}
+
 @main struct TrunkTests {
   static func main() {
     checkRetainedWindowFacts()
+    checkToolPhrases()
     checkLongQuestionIsShownOnce()
     checkStructuredQuestionHistory()
     var timeline = TimelineModel()

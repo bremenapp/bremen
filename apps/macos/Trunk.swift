@@ -25,16 +25,50 @@ struct CommandRecord: Equatable, Identifiable {
   let command: String?
   let directory: String?
   let reference: TimelineReference?
+  var running = false
 }
 
+// What a stretch of tools did. Files are counted once each, by path; a read or
+// edit with no reported path counts as its own file.
 struct ToolTally: Equatable {
   var records: [CommandRecord] = []
-  var read = 0
-  var modified = 0
+  var read: Set<String> = []
+  var searches = 0
+  var modified: Set<String> = []
   var commands = 0
   var failed = 0
   var declined = 0
-  var isEmpty: Bool { read + modified + commands + failed + declined == 0 && records.isEmpty }
+  var isEmpty: Bool {
+    read.isEmpty && modified.isEmpty && searches + commands + failed + declined == 0 && records.isEmpty
+  }
+
+  mutating func add(_ other: ToolTally) {
+    records += other.records
+    read.formUnion(other.read)
+    searches += other.searches
+    modified.formUnion(other.modified)
+    commands += other.commands
+    failed += other.failed
+    declined += other.declined
+  }
+
+  enum Tone: Equatable { case plain, failed, declined }
+  struct Phrase: Equatable {
+    let text: String
+    var tone = Tone.plain
+  }
+  // Verb, count and noun, in the order the work usually goes.
+  var phrases: [Phrase] {
+    var out: [Phrase] = []
+    if !read.isEmpty { out.append(Phrase(text: "Read " + Self.count(read.count, "file"))) }
+    if searches > 0 { out.append(Phrase(text: "Searched " + Self.count(searches, "time"))) }
+    if !modified.isEmpty { out.append(Phrase(text: "Edited " + Self.count(modified.count, "file"))) }
+    if commands > 0 { out.append(Phrase(text: "Ran " + Self.count(commands, "command"))) }
+    if failed > 0 { out.append(Phrase(text: "\(failed) failed", tone: .failed)) }
+    if declined > 0 { out.append(Phrase(text: "\(declined) denied", tone: .declined)) }
+    return out
+  }
+  static func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
 }
 
 struct FileTouch: Equatable {
@@ -142,6 +176,8 @@ struct TrunkLead: Equatable {
   var segmentID = ""
   let blocks: [TrunkBlock]
   let live: Bool
+  // What the running Lead is doing now, from its latest running tool.
+  var liveLabel: String?
 }
 
 enum TrunkItem: Equatable, Identifiable {
@@ -285,7 +321,7 @@ enum TrunkBuilder {
           blocks: attribute(
             blocks(rows, checks: checks, ended: chapter.ended_ms != nil),
             keep: keepsAuthor(kind, input)),
-          live: live))
+          live: live, liveLabel: live ? liveLabel(rows) : nil))
     }
     return .branch(
       TrunkBranch(
@@ -383,21 +419,24 @@ enum TrunkBuilder {
         guard let activity = toolItems[key] else { continue }
         if activity.metadata.kind == .command || activity.metadata.command != nil {
           tally.records.append(CommandRecord(id: key, command: activity.metadata.command,
-            directory: activity.metadata.working_directory, reference: references[key]))
+            directory: activity.metadata.working_directory, reference: references[key],
+            running: activity.status == .running))
         }
+        let paths = activity.metadata.targets.isEmpty ? [key] : activity.metadata.targets.map(\.path)
         switch activity.status {
         case .failed: tally.failed += 1
         case .declined: tally.declined += 1
         case .running: continue
         case .completed:
           switch activity.metadata.kind {
-          case .read, .search: tally.read += 1
-          case .modify: tally.modified += 1
+          case .read: tally.read.formUnion(paths)
+          case .search: tally.searches += 1
+          case .modify: tally.modified.formUnion(paths)
           case .command, .other: tally.commands += 1
           }
         }
       }
-      if ended { tally.modified = 0 }
+      if ended { tally.modified = [] }
       if !tally.isEmpty { out.append(.tools(id: id, tally: tally)) }
       toolItems = [:]
       references = [:]
@@ -486,7 +525,11 @@ enum TrunkBuilder {
     case .modify: return name.map { "Writing \($0)" } ?? "Writing a file"
     case .read: return name.map { "Reading \($0)" } ?? "Reading a file"
     case .search: return "Searching"
-    case .command, .other: return "Running a command"
+    case .command, .other:
+      guard let command = activity.metadata.command?.split(whereSeparator: \.isNewline).first else {
+        return "Running a command"
+      }
+      return "Running " + (command.count > 48 ? command.prefix(47) + "…" : String(command))
     }
   }
 
