@@ -15,6 +15,7 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS thread_rows(task_id INTEGER NOT NULL REFERENCES tasks(id),id TEXT NOT NULL,ordinal INTEGER NOT NULL,attempt_id INTEGER,segment INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(task_id,id)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS thread_rows_order ON thread_rows(task_id,ordinal);
         CREATE INDEX IF NOT EXISTS thread_rows_attempt ON thread_rows(task_id,attempt_id,ordinal);
+        CREATE INDEX IF NOT EXISTS thread_rows_streaming ON thread_rows(task_id,attempt_id) WHERE json_extract(data,'$.status')='streaming';
         CREATE TABLE IF NOT EXISTS thread_facts(task_id INTEGER NOT NULL REFERENCES tasks(id),kind TEXT NOT NULL,id INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(task_id,kind,id)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS thread_chapter_roles ON thread_facts(task_id,json_extract(data,'$.source.role'),json_extract(data,'$.started_ms'),id) WHERE kind='chapter';
         CREATE INDEX IF NOT EXISTS thread_conversations ON thread_facts(task_id) WHERE kind='chapter' AND json_extract(data,'$.source.function')='__lead_conversation';
@@ -647,6 +648,40 @@ fn recontext(db: &Connection, task: i64, next: ContextFacts) -> Result<()> {
     update.finish(&next, true)
 }
 
+// Runtime liveness alone is not evidence that a captured block ended: a host
+// snapshot can briefly precede its final stream event. Match the journal page's
+// original rule using only the persisted capture boundary and terminal state.
+fn interruption_pending(db: &Connection, task: i64) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM thread_rows r JOIN timeline_heads h ON h.task_id=r.task_id JOIN tasks t ON t.id=r.task_id WHERE r.task_id=?1 AND json_extract(r.data,'$.status')='streaming' AND (h.capture_open=0 OR json_extract(t.state,'$') IN ('Blocked','Interrupted','Completed')))",
+        [task],
+        |r| r.get(0),
+    ).map_err(Into::into)
+}
+fn interrupt_rows(db: &Connection, task: i64) -> Result<BTreeSet<i64>> {
+    if !interruption_pending(db, task)? {
+        return Ok(BTreeSet::new());
+    }
+    let attempts = db.prepare("SELECT DISTINCT attempt_id FROM thread_rows WHERE task_id=?1 AND json_extract(data,'$.status')='streaming' AND attempt_id IS NOT NULL")?
+        .query_map([task], |r| r.get(0))?
+        .collect::<rusqlite::Result<BTreeSet<i64>>>()?;
+    db.execute("UPDATE thread_rows SET data=json_set(data,'$.status','interrupted') WHERE task_id=?1 AND json_extract(data,'$.status')='streaming'", [task])?;
+    Ok(attempts)
+}
+fn interrupt_items(db: &Connection, task: i64) -> Result<()> {
+    let attempts = interrupt_rows(db, task)?;
+    if attempts.is_empty() {
+        return Ok(());
+    }
+    let context = saved_context(db, task)?.context("missing thread context")?;
+    let input = input(db, task, &context)?;
+    let mut update = Update::new(db, task)?;
+    for attempt in attempts {
+        project_chapter(&mut update, &input, attempt)?;
+    }
+    update.finish(&context, false)
+}
+
 fn initialize(db: &Connection, task: i64) -> Result<()> {
     if saved_context(db, task)?.is_some() {
         return Ok(());
@@ -670,19 +705,7 @@ fn initialize(db: &Connection, task: i64) -> Result<()> {
         }
     }
     refresh_facts(db, task, &referenced, &mut context)?;
-    let capture_open: bool = db.query_row(
-        "SELECT capture_open FROM timeline_heads WHERE task_id=?1",
-        [task],
-        |r| r.get(0),
-    )?;
-    if !capture_open
-        || matches!(
-            context.task.state,
-            TaskState::Blocked | TaskState::Interrupted | TaskState::Completed
-        )
-    {
-        db.execute("UPDATE thread_rows SET data=json_set(data,'$.status','interrupted') WHERE task_id=?1 AND json_extract(data,'$.status')='streaming'", [task])?;
-    }
+    interrupt_rows(db, task)?;
     recontext(db, task, context.clone())?;
     if context.history_gap {
         let mut update = Update::new(db, task)?;
@@ -788,6 +811,18 @@ fn read_page(db: &Connection, task: i64, before: Option<i64>, count: usize) -> R
     })
 }
 impl Store {
+    fn settle_thread_streams(&self, task: i64) -> Result<()> {
+        if !interruption_pending(&self.db, task)? {
+            return Ok(());
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        interrupt_items(&tx, task)?;
+        tx.commit()?;
+        Ok(())
+    }
     pub fn thread_open(&self, task_id: i64, count: usize) -> Result<ThreadPage> {
         crate::trash::ensure_active(&self.db, task_id)?;
         if saved_context(&self.db, task_id)?.is_none() {
@@ -798,6 +833,7 @@ impl Store {
             initialize(&tx, task_id)?;
             tx.commit()?;
         }
+        self.settle_thread_streams(task_id)?;
         let tx = self.db.unchecked_transaction()?;
         let page = read_page(&tx, task_id, None, count)?;
         tx.commit()?;
@@ -810,6 +846,7 @@ impl Store {
         count: usize,
     ) -> Result<ThreadPage> {
         crate::trash::ensure_active(&self.db, task_id)?;
+        self.settle_thread_streams(task_id)?;
         let tx = self.db.unchecked_transaction()?;
         let page = read_page(&tx, task_id, Some(before_ordinal), count)?;
         tx.commit()?;
@@ -817,6 +854,7 @@ impl Store {
     }
     pub fn thread_changes(&self, task_id: i64, since_revision: i64) -> Result<ThreadChanges> {
         crate::trash::ensure_active(&self.db, task_id)?;
+        self.settle_thread_streams(task_id)?;
         let tx = self.db.unchecked_transaction()?;
         let (head_revision, total) = head(&tx, task_id)?;
         ensure!(
@@ -864,6 +902,7 @@ impl Store {
     ) -> Result<()> {
         if saved_context(&self.db, task_id)?
             .is_some_and(|c| c.running == running && c.question.as_deref() == question)
+            && !interruption_pending(&self.db, task_id)?
         {
             return Ok(());
         }
@@ -872,6 +911,7 @@ impl Store {
             rusqlite::TransactionBehavior::Immediate,
         )?;
         initialize(&tx, task_id)?;
+        interrupt_items(&tx, task_id)?;
         let mut next = saved_context(&tx, task_id)?.unwrap();
         if next.running != running || next.question.as_deref() != question {
             next.running = running;

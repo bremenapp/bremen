@@ -48,9 +48,9 @@ private func batch(_ items: [ThreadItem], head: UInt64, deleted: [String] = [], 
     precondition(store.row("item-10") !== state, "Deletion clears question selection and row choices")
 
     var parses = 0
-    let markdown = ThreadStore(parseMarkdown: { text in
+    let markdown = ThreadStore(parseMarkdown: { text, keepLines in
       parses += 1
-      return ParsedMarkdown(text, keepLines: true)
+      return ParsedMarkdown(text, keepLines: keepLines)
     })
     func prose(_ revision: UInt64, _ text: String) -> ThreadItem {
       ThreadItem(id: "lead-1", ordinal: 1, revision: revision,
@@ -66,6 +66,25 @@ private func batch(_ items: [ThreadItem], head: UInt64, deleted: [String] = [], 
     precondition(parses == 1, "An unchanged body reuses its markdown after metadata changes")
     markdown.apply(batch([prose(3, "**Revised report**")], head: 3), as: .changes)
     precondition(parses == 2 && markdown.items[0].markdown.count == 1)
+
+    var questionParses: [Bool] = []
+    let questions = ThreadStore(parseMarkdown: { text, keepLines in
+      questionParses.append(keepLines)
+      return ParsedMarkdown(text, keepLines: keepLines)
+    })
+    func question(_ revision: UInt64, _ text: String) -> ThreadItem {
+      ThreadItem(id: "question", ordinal: .max, revision: revision,
+        value: .question(id: "question", text: text), summary_text: nil)
+    }
+    questions.apply(batch([question(1, "Which option?")], head: 1), as: .open)
+    precondition(questionParses.isEmpty, "Short question headings do not need markdown")
+    let longQuestion = String(repeating: "A paragraph with **emphasis** and a [link](https://example.com).\n\n", count: 3)
+    questions.apply(batch([question(2, longQuestion)], head: 2), as: .changes)
+    precondition(questionParses == [false] && questions.items[0].markdown[longQuestion] != nil,
+      "Long questions retain paragraph markdown, parsed when received")
+    questions.apply(batch([question(2, "Ignored same revision")], head: 2), as: .changes)
+    questions.apply(batch([question(3, longQuestion)], head: 3), as: .changes)
+    precondition(questionParses == [false], "Unchanged questions reuse parsed markdown across revisions")
 
     precondition(ThreadStore.followsNewItem(position: "last", previousLast: "last"))
     precondition(!ThreadStore.followsNewItem(position: "earlier", previousLast: "last"))

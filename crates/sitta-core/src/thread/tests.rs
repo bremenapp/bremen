@@ -301,6 +301,14 @@ fn streaming_branch_keeps_identity_and_only_publishes_changed_content() {
     let mut page = store.timeline(task, None, 40).unwrap();
     page.chapters.push(chapter_fixture(2, "worker", Some(1)));
     storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
+    // This fixture represents a provider capture that is still open.
+    store
+        .db
+        .execute(
+            "UPDATE timeline_heads SET capture_open=1 WHERE task_id=?1",
+            [task],
+        )
+        .unwrap();
     store.thread_runtime(task, true, None).unwrap();
     let before = store.thread_open(task, 40).unwrap();
     let opening = before.items[0].clone();
@@ -436,4 +444,163 @@ fn work_summary_counts_paths_once_and_keeps_failure_tone() {
         ]
     );
     assert!(matches!(phrases.last().unwrap().tone, Tone::Failed));
+}
+#[path = "contract_tests.rs"]
+mod contracts;
+
+fn captured_prose() -> (tempfile::TempDir, Store, i64) {
+    let (root, mut store, task) = project();
+    let attempt: crate::Attempt = serde_json::from_value(serde_json::json!({
+        "id":2,"task_id":task,"assignment":{"model":{"provider":"openai","account":"local","product":"codex","model":"fixture"},"role":"worker","billing":"Subscription","writes_workspace":false},
+        "reason":"Capture regression","started_ms":1,"ended_ms":null,"last_seq":0,
+        "stop_requested":null,"outcome":null,"stop":null,"previous_attempt":null,"previous_seq":null,"input_checkpoint":null
+    })).unwrap();
+    let tx = store.db.transaction().unwrap();
+    tx.execute(
+        "INSERT INTO attempts(id,task_id,data) VALUES(?1,?2,?3)",
+        rusqlite::params![attempt.id, task, serde_json::to_string(&attempt).unwrap()],
+    )
+    .unwrap();
+    crate::store::state(&tx, task, crate::TaskState::Running).unwrap();
+    tx.execute(
+        "UPDATE timeline_heads SET capture_open=1 WHERE task_id=?1",
+        [task],
+    )
+    .unwrap();
+    let mut assigned = row_fixture(0, 2, TimelineKind::Assignment, "Agent assigned");
+    assigned.payload = Some(TimelinePayload::Assignment { instructions: None });
+    timeline::append(&tx, task, assigned).unwrap();
+    let mut event = row_fixture(0, 2, TimelineKind::Answer, "Partial answer");
+    event.stream = Some(TimelineStream {
+        started_ms: Some(1),
+        ended_ms: None,
+        turn_id: "turn".into(),
+        item_id: "reply".into(),
+        part: 0,
+        operation: ContentOperation::Replace,
+        status: ContentStatus::Streaming,
+    });
+    timeline::append(&tx, task, event).unwrap();
+    tx.commit().unwrap();
+    (root, store, task)
+}
+fn captured_prose_state(items: &[ThreadItem]) -> (bool, bool) {
+    items
+        .iter()
+        .find_map(|item| {
+            let blocks = match &item.value {
+                Item::Branch { branch } => &branch.blocks,
+                Item::Lead { lead } => &lead.blocks,
+                _ => return None,
+            };
+            blocks.iter().find_map(|block| match block {
+                Block::Prose {
+                    text,
+                    streaming,
+                    interrupted,
+                    ..
+                } if text == "Partial answer" => Some((*streaming, *interrupted)),
+                _ => None,
+            })
+        })
+        .expect("captured prose")
+}
+
+#[test]
+fn reopened_materialized_streams_publish_interruption_like_backfill() {
+    for (state, capture_open) in [
+        (crate::TaskState::Blocked, true),
+        (crate::TaskState::Interrupted, true),
+        (crate::TaskState::Completed, true),
+        (crate::TaskState::Waiting, false),
+    ] {
+        let (root, mut store, task) = captured_prose();
+        // A runtime snapshot can already be idle before the persisted boundary
+        // changes; repeated runtime values must not skip this normalization.
+        store.thread_runtime(task, false, None).unwrap();
+        let before = store.thread_open(task, 40).unwrap();
+        assert_eq!(captured_prose_state(&before.items), (true, false));
+        let journal: Vec<String> = store
+            .db
+            .prepare("SELECT data FROM timeline_entries WHERE task_id=?1 ORDER BY seq")
+            .unwrap()
+            .query_map([task], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let tx = store.db.transaction().unwrap();
+        crate::store::state(&tx, task, state).unwrap();
+        tx.execute(
+            "UPDATE timeline_heads SET capture_open=?2 WHERE task_id=?1",
+            rusqlite::params![task, capture_open],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        drop(store);
+        let store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+        store.thread_runtime(task, false, None).unwrap();
+        let delta = store.thread_changes(task, before.head_revision).unwrap();
+        assert_eq!(delta.items.len(), 1);
+        assert!(delta.head_revision > before.head_revision);
+        assert_eq!(captured_prose_state(&delta.items), (false, true));
+        assert_eq!(delta.items[0].id, before.items.last().unwrap().id);
+        let reopened = store.thread_open(task, 40).unwrap();
+        assert_eq!(captured_prose_state(&reopened.items), (false, true));
+        assert_eq!(reopened.head_revision, delta.head_revision);
+        assert!(store
+            .thread_changes(task, delta.head_revision)
+            .unwrap()
+            .items
+            .is_empty());
+        let after: Vec<String> = store
+            .db
+            .prepare("SELECT data FROM timeline_entries WHERE task_id=?1 ORDER BY seq")
+            .unwrap()
+            .query_map([task], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(after, journal, "normalization preserves raw evidence");
+        for table in [
+            "thread_items",
+            "thread_rows",
+            "thread_facts",
+            "thread_heads",
+        ] {
+            store
+                .db
+                .execute(&format!("DELETE FROM {table} WHERE task_id=?1"), [task])
+                .unwrap();
+        }
+        let backfilled = store.thread_open(task, 40).unwrap();
+        assert_eq!(captured_prose_state(&backfilled.items), (false, true));
+    }
+}
+
+#[test]
+fn open_capture_remains_streaming_during_waiting_and_runtime_transitions() {
+    let (_root, mut store, task) = captured_prose();
+    let tx = store.db.transaction().unwrap();
+    crate::store::state(&tx, task, crate::TaskState::Waiting).unwrap();
+    tx.commit().unwrap();
+    for (running, question) in [
+        (false, None),
+        (false, Some("Choose an approach")),
+        (true, None),
+    ] {
+        store.thread_runtime(task, running, question).unwrap();
+        let page = store.thread_open(task, 40).unwrap();
+        assert_eq!(captured_prose_state(&page.items), (true, false));
+    }
+    // A closed capture must also settle through the direct page/delta APIs.
+    let before = store.thread_open(task, 40).unwrap();
+    store
+        .db
+        .execute(
+            "UPDATE timeline_heads SET capture_open=0 WHERE task_id=?1",
+            [task],
+        )
+        .unwrap();
+    let delta = store.thread_changes(task, before.head_revision).unwrap();
+    assert_eq!(captured_prose_state(&delta.items), (false, true));
 }

@@ -154,6 +154,7 @@ struct TrunkLead: Codable, Sendable, Equatable {
 }
 
 enum TrunkItem: Codable, Sendable, Equatable {
+  static let questionHeadingLength = 120
   case gap(id: String, text: String)
   case user(id: String, text: String, delivery: String?)
   case lead(TrunkLead)

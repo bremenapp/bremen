@@ -36,8 +36,8 @@ struct TrunkEntry: Identifiable, Equatable {
   private(set) var changesRevision: UInt64 = 0
   @ObservationIgnored private var states: [String: TrunkRowState] = [:]
   @ObservationIgnored private var seen: Set<String> = []
-  @ObservationIgnored private let parseMarkdown: (String) -> ParsedMarkdown
-  init(parseMarkdown: @escaping (String) -> ParsedMarkdown = { ParsedMarkdown($0, keepLines: true) }) {
+  @ObservationIgnored private let parseMarkdown: (String, Bool) -> ParsedMarkdown
+  init(parseMarkdown: @escaping (String, Bool) -> ParsedMarkdown = { ParsedMarkdown($0, keepLines: $1) }) {
     self.parseMarkdown = parseMarkdown
   }
   @ObservationIgnored private var deleted: [String: UInt64] = [:]
@@ -95,7 +95,7 @@ struct TrunkEntry: Identifiable, Equatable {
   static func followsNewItem(position: String?, previousLast: String?) -> Bool {
     previousLast != nil && position == previousLast
   }
-  private static func entry(_ item: ThreadItem, previous old: TrunkEntry?, arrival: UInt64, parse: (String) -> ParsedMarkdown) -> TrunkEntry {
+  private static func entry(_ item: ThreadItem, previous old: TrunkEntry?, arrival: UInt64, parse: (String, Bool) -> ParsedMarkdown) -> TrunkEntry {
     let value = item.value
     var markdown: [String: ParsedMarkdown] = [:]
     let blocks: [TrunkBlock]
@@ -112,7 +112,10 @@ struct TrunkEntry: Identifiable, Equatable {
       default: live = false
       }
       let shown = streaming && live ? text + " ▍" : text
-      markdown[shown] = markdown[shown] ?? old?.markdown[shown] ?? parse(shown)
+      markdown[shown] = markdown[shown] ?? old?.markdown[shown] ?? parse(shown, true)
+    }
+    if case .question(_, let text, _) = value, text.count > TrunkItem.questionHeadingLength {
+      markdown[text] = old?.markdown[text] ?? parse(text, false)
     }
     var summary: AttributedString?
     var summaryText: String?

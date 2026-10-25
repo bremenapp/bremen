@@ -607,7 +607,6 @@ private struct RoleKnot: View {
 // choice comes with a file, the files sit side by side; a click opens one at
 // full size in the panel, and the line under it chooses.
 private struct DecisionView: View {
-  static let headingLength = 120
   let text: String
   let author: ProseAuthor?
   // The role whose report raised the question, when one came right before it.
@@ -619,6 +618,7 @@ private struct DecisionView: View {
   // Looking is not answering: a click selects (and opens the file), and only
   // Choose sends. The layout can reflow under the pointer when the panel opens.
   @Environment(\.trunkRowState) private var rowState
+  @Environment(\.trunkMarkdown) private var markdown
   private var selected: Int? {
     get { rowState?.selectedChoice }
     nonmutating set { rowState?.selectedChoice = newValue }
@@ -637,11 +637,11 @@ private struct DecisionView: View {
       VStack(alignment: .leading, spacing: 4) {
         // A short question is the card's heading; a long one reads as a paragraph, so
         // ten bold lines do not crowd out the choices.
-        if text.count <= Self.headingLength {
+        if text.count <= TrunkItem.questionHeadingLength {
           Text(text).font(Typeface.text(15, .semibold)).foregroundStyle(Palette.black)
             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         } else {
-          MarkdownText(text: text, size: 14, lineSpacing: 4).foregroundStyle(Palette.black)
+          MarkdownText(text: text, size: 14, lineSpacing: 4, parsed: markdown[text]).foregroundStyle(Palette.black)
             .textSelection(.enabled)
         }
         if let from {
