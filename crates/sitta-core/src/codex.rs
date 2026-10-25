@@ -647,17 +647,23 @@ impl CodexAttempt {
         let workspace = store.task(attempt.task_id)?.workspace;
         let mut spec = command(&discovery.executable, false)?;
         apply_profile(&mut spec, discovery.profile.as_deref());
-        let native_policy = (!attempt.assignment.writes_workspace)
-            .then(|| {
-                isolation::NativePolicy::apply(
-                    &mut spec,
-                    store,
-                    &workspace,
-                    &discovery.codex_home.logical,
-                    attempt.assignment.writes_workspace,
-                )
-            })
-            .transpose()?;
+        let git = crate::git_protection::GitProtection::prepare(store, attempt.task_id)?;
+        if let Some(git) = &git {
+            git.environment(&mut spec)?;
+        }
+        let native_policy = (!attempt.assignment.writes_workspace
+            || git.as_ref().is_some_and(|g| g.managed()))
+        .then(|| {
+            isolation::NativePolicy::apply(
+                &mut spec,
+                store,
+                &workspace,
+                &discovery.codex_home.logical,
+                attempt.assignment.writes_workspace,
+                git.as_ref(),
+            )
+        })
+        .transpose()?;
         // Sitta's fixed task rules go to the thread's developer instructions,
         // which Codex renders ahead of the conversation as a developer message.
         let rules = crate::orchestration::session_instructions(store, &attempt)?;
@@ -1824,4 +1830,15 @@ pub(crate) fn saved_native_plan(attempt: &Attempt, raw: &str) -> Result<Option<N
             .map(|(step, status)| protocol::native_plan_step(step, status))
             .collect::<Result<_>>()?,
     }))
+}
+
+#[cfg(test)]
+pub(crate) fn git_fixture_policy(
+    spec: &mut ProcessCommand,
+    store: &Store,
+    workspace: &Path,
+    home: &Path,
+    git: &crate::git_protection::GitProtection,
+) -> Result<String> {
+    Ok(isolation::NativePolicy::apply(spec, store, workspace, home, true, Some(git))?.name)
 }

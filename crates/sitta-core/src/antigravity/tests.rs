@@ -803,7 +803,7 @@ fn rejected_metadata_stream_stops_children_after_leader_exit() -> Result<()> {
     let mut profile = Profile::new(&client.executable)?;
     let (account, _) = profile.metadata("config")?;
     let workspace = profile.cwd.clone();
-    let _bridge = profile.enable_native(&workspace, false, &[], &account, None)?;
+    let _bridge = profile.enable_native(&workspace, false, None, &account, None)?;
     p.mode(Provider::Antigravity, "metadata-orphan")?;
     assert!(profile.verify_stream("gemini-fixture", &account).is_err());
     let pid: i32 = fs::read_to_string(profile.root.join("tmp/metadata-child.pid"))?.parse()?;
