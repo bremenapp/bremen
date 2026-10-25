@@ -552,6 +552,9 @@ private struct DecisionView: View {
   private var options: [QuestionOption] { decision?.options ?? [] }
   private var previews: Bool { options.contains { $0.preview != nil } }
   @State private var width: CGFloat = 600
+  // Looking is not answering: a click selects (and opens the file), and only
+  // Choose sends. The layout can reflow under the pointer when the panel opens.
+  @State private var selected: Int?
   // All in one row when they fit at 120pt or more, four as two by two; otherwise
   // one per row, so a row never ends with a lone choice.
   private var columns: Int {
@@ -579,21 +582,41 @@ private struct DecisionView: View {
               LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: columns),
                         alignment: .leading, spacing: 14) {
                 ForEach(Array(options.enumerated()), id: \.offset) { index, option in
-                  PreviewChoice(index: index + 1, option: option, decision: decision, row: columns == 1)
+                  PreviewChoice(
+                    index: index + 1, option: option, decision: decision, row: columns == 1,
+                    selected: selected == index) { selected = index }
                 }
               }
             } else {
               VStack(alignment: .leading, spacing: 2) {
                 ForEach(Array(options.enumerated()), id: \.offset) { index, option in
-                  TextChoice(index: index + 1, option: option, decision: decision)
+                  TextChoice(index: index + 1, option: option, decision: decision, selected: selected == index) {
+                    selected = index
+                  }
                 }
               }
             }
           }
           .padding(.top, 8)
           .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+          HStack {
+            Spacer(minLength: 0)
+            let choice = selected.flatMap { options.indices.contains($0) ? options[$0] : nil }
+            Button {
+              if let choice { decision.choose(choice) }
+            } label: {
+              Text(choice.map { "Choose \($0.label)" } ?? "Select a choice").font(Typeface.text(12.5, .medium))
+                .lineLimit(1).foregroundStyle(choice == nil ? Palette.fog : Palette.onBrand)
+                .padding(.horizontal, 12).frame(height: 30)
+                .background(RoundedRectangle(cornerRadius: 8).fill(choice == nil ? Palette.soft : Palette.brand))
+            }
+            .buttonStyle(.tactile(.solid, radius: 8)).disabled(choice == nil || !decision.enabled)
+            .flight(choice.map { UserBubble.flight($0.label) } ?? "choose")
+          }
+          .padding(.top, 12)
         }
       }
+      .onChange(of: options) { _, _ in selected = nil }
     }
   }
 }
@@ -636,9 +659,11 @@ private struct TextChoice: View {
   let index: Int
   let option: QuestionOption
   let decision: TrunkDecision
+  let selected: Bool
+  let select: () -> Void
   @State private var hover = false
   var body: some View {
-    Button { decision.choose(option) } label: {
+    Button(action: select) {
       HStack(alignment: .top, spacing: 10) {
         ChoiceNumber(index: index, recommended: option.recommended)
         VStack(alignment: .leading, spacing: 2) {
@@ -657,38 +682,45 @@ private struct TextChoice: View {
       }
       .padding(.horizontal, 10).padding(.vertical, 8)
       .background(RoundedRectangle(cornerRadius: 8).fill(
-        hover ? Palette.selection : option.recommended ? Palette.brassFill.opacity(0.16) : .clear))
+        selected || hover ? Palette.selection : option.recommended ? Palette.brassFill.opacity(0.16) : .clear))
+      .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? Palette.ink : .clear, lineWidth: 1.5))
       .contentShape(RoundedRectangle(cornerRadius: 8))
     }
     .buttonStyle(.plain).disabled(!decision.enabled)
     .onHover { hover = $0 }
     .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
-    .flight(UserBubble.flight(option.label))
-    .accessibilityHint("Choose, ⌘\(index)")
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .accessibilityHint("Select, ⌘\(index)")
   }
 }
 
+// A choice with a file: one target that selects it and opens the file at full
+// size in the panel.
 private struct PreviewChoice: View {
   let index: Int
   let option: QuestionOption
   let decision: TrunkDecision
   // One per row in a narrow column: a small file beside the words.
   var row = false
+  let selected: Bool
+  let select: () -> Void
   @Environment(\.openFile) private var openFile
   @State private var hover = false
   @State private var frame: CGRect?
   var body: some View {
     let layout = row ? AnyLayout(HStackLayout(alignment: .top, spacing: 10)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 7))
-    layout {
-      Button {
-        if let path = option.preview { openFile?(FileTouch(path: path), frame) }
-      } label: {
+    Button {
+      select()
+      if let path = option.preview { openFile?(FileTouch(path: path), frame) }
+    } label: {
+      layout {
         PreviewThumbnail(url: url)
           .aspectRatio(4 / 3, contentMode: .fit)
           .clipShape(RoundedRectangle(cornerRadius: 8))
           .overlay(
             RoundedRectangle(cornerRadius: 8).strokeBorder(
-              option.recommended ? Palette.brassFill : Palette.rule, lineWidth: option.recommended ? 2 : 1))
+              selected ? Palette.ink : option.recommended ? Palette.brassFill : Palette.rule,
+              lineWidth: selected || option.recommended ? 2 : 1))
           .overlay(alignment: .topLeading) {
             if option.recommended {
               Text("Recommended").font(Typeface.text(11, .medium)).foregroundStyle(Palette.onBrass).fixedSize()
@@ -697,7 +729,7 @@ private struct PreviewChoice: View {
             }
           }
           .overlay(alignment: .topTrailing) {
-            if hover && option.preview != nil {
+            if hover && option.preview != nil && !row {
               Text("Open").font(Typeface.text(11)).foregroundStyle(Palette.ink)
                 .padding(.horizontal, 6).frame(height: 18)
                 .background(RoundedRectangle(cornerRadius: 5).fill(Palette.sheet.opacity(0.92)))
@@ -706,12 +738,6 @@ private struct PreviewChoice: View {
           }
           .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
           .frame(width: row ? 104 : nil)
-      }
-      .buttonStyle(.plain).disabled(option.preview == nil || openFile == nil)
-      .onHover { hover = $0 }
-      .tip(option.preview ?? option.label)
-      .accessibilityLabel("Open the file for \(option.label)")
-      Button { decision.choose(option) } label: {
         VStack(alignment: .leading, spacing: 3) {
           HStack(spacing: 7) {
             ChoiceNumber(index: index, recommended: option.recommended)
@@ -725,13 +751,16 @@ private struct PreviewChoice: View {
             Text(path).font(Typeface.mono(11)).foregroundStyle(Palette.fog).lineLimit(1).truncationMode(.middle)
           }
         }
-        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .buttonStyle(.tactile).disabled(!decision.enabled)
-      .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
-      .flight(UserBubble.flight(option.label))
-      .accessibilityLabel("Choose \(option.label)").accessibilityHint("⌘\(index)")
+      .contentShape(Rectangle())
     }
+    .buttonStyle(.plain).disabled(!decision.enabled)
+    .onHover { hover = $0 }
+    .keyboardShortcut(KeyEquivalent(Character("\(index)")), modifiers: .command)
+    .tip(option.preview ?? option.label)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .accessibilityLabel(option.label).accessibilityHint("Select and open the file, ⌘\(index)")
   }
   private var url: URL? {
     guard let root = decision.root, let path = option.preview else { return nil }

@@ -29,6 +29,7 @@ let package = Package(
         .linkedFramework("AppKit"),
         .linkedFramework("SwiftUI"),
         .linkedFramework("Quartz"),
+        .linkedFramework("WebKit"),
         .unsafeFlags(["-Xlinker", "-dead_strip"]),
       ]),
     .executableTarget(name: "SittaApp", dependencies: ["Sitta"], path: "apps/macos/App"),
