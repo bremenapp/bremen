@@ -2,6 +2,7 @@ import AppKit
 import Quartz
 import SwiftUI
 import UniformTypeIdentifiers
+import WebKit
 
 // The panel's Files tab (the canvas's Files boards): the workspace as a tree,
 // and a read-only preview of one file. Changed files are bold with their +/−.
@@ -304,7 +305,7 @@ private struct FilePreviewView: View {
         if let text = content.text, kind.markdown && !source {
           MarkdownPreview(text: text)
         } else if content.text != nil, kind.html && !source {
-          QuickLookView(url: URL(fileURLWithPath: content.absolute_path))
+          WebPreview(url: URL(fileURLWithPath: content.absolute_path), root: model.workspace?.path)
         } else if let text = content.text {
           CodeView(
             text: text, ext: kind.markdown ? "" : kind.ext, changed: addedLines(change?.patch),
@@ -601,6 +602,29 @@ private struct ChoiceBar: View {
   }
   private func step(_ options: [QuestionOption], _ index: Int) {
     if let path = options[index].preview { model.openFile(atPath: path, tile: tile) }
+  }
+}
+
+// A web page from the workspace, drawn the way a browser would. Quick Look's
+// HTML preview stays blank in the app. Pages may read files beside them in the
+// workspace, such as fonts and images; nothing outside it.
+private struct WebPreview: NSViewRepresentable {
+  let url: URL
+  let root: String?
+  func makeNSView(context: Context) -> WKWebView {
+    let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+    load(view)
+    return view
+  }
+  func updateNSView(_ view: WKWebView, context: Context) {
+    if view.url?.standardizedFileURL != url.standardizedFileURL { load(view) }
+  }
+  private func load(_ view: WKWebView) {
+    var access = url.deletingLastPathComponent()
+    if let root, url.standardizedFileURL.path.hasPrefix(URL(fileURLWithPath: root).standardizedFileURL.path + "/") {
+      access = URL(fileURLWithPath: root, isDirectory: true)
+    }
+    view.loadFileURL(url, allowingReadAccessTo: access)
   }
 }
 
