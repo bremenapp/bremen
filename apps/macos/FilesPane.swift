@@ -265,6 +265,7 @@ struct FileKind {
     self.folder = folder
   }
   var markdown: Bool { ["md", "markdown", "mdx"].contains(ext) }
+  var html: Bool { ["html", "htm"].contains(ext) }
   // Code extensions come first: the system reads .ts as an MPEG stream.
   var symbol: String {
     if folder { return "folder" }
@@ -302,6 +303,8 @@ private struct FilePreviewView: View {
       case .loaded(let content):
         if let text = content.text, kind.markdown && !source {
           MarkdownPreview(text: text)
+        } else if content.text != nil, kind.html && !source {
+          QuickLookView(url: URL(fileURLWithPath: content.absolute_path))
         } else if let text = content.text {
           CodeView(
             text: text, ext: kind.markdown ? "" : kind.ext, changed: addedLines(change?.patch),
@@ -310,6 +313,7 @@ private struct FilePreviewView: View {
           QuickLookView(url: URL(fileURLWithPath: content.absolute_path))
         }
       }
+      ChoiceBar(model: model, path: preview.name, tile: tile)
     }
   }
 
@@ -339,7 +343,7 @@ private struct FilePreviewView: View {
         Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: content.size), countStyle: .file))
           .font(Typeface.text(11.5)).foregroundStyle(Palette.fog).monospacedDigit()
       }
-      if kind.markdown, case .loaded(let content) = preview, content.text != nil {
+      if kind.markdown || kind.html, case .loaded(let content) = preview, content.text != nil {
         SlidingSegments(options: [(false, "Preview"), (true, "Source")], selection: $source).fixedSize()
       }
       if case .loaded(let content) = preview {
@@ -564,6 +568,39 @@ private struct MarkdownPreview: View {
       MarkdownText(text: text).padding(16)
     }
     .textSelection(.enabled)
+  }
+}
+
+// Under a file that shows one of the open question's choices: step through
+// the choices with files, and choose this one without going back to the thread.
+private struct ChoiceBar: View {
+  @ObservedObject var model: AppModel
+  let path: String
+  let tile: Int
+  var body: some View {
+    let options = (model.control?.question_options ?? []).filter { $0.preview != nil }
+    if let index = options.firstIndex(where: { AppModel.relative($0.preview!, in: nil) == AppModel.relative(path, in: nil) }) {
+      HStack(spacing: 8) {
+        Button { step(options, index - 1) } label: { Image(systemName: "chevron.left").frame(width: 26, height: 26) }
+          .buttonStyle(.tactile(.ghost, radius: 7)).disabled(index == 0).accessibilityLabel("Previous choice")
+        Button { step(options, index + 1) } label: { Image(systemName: "chevron.right").frame(width: 26, height: 26) }
+          .buttonStyle(.tactile(.ghost, radius: 7)).disabled(index == options.count - 1).accessibilityLabel("Next choice")
+        Text("Choice \(index + 1) of \(options.count)").font(Typeface.text(12)).foregroundStyle(Palette.fog).monospacedDigit()
+        Spacer(minLength: 8)
+        Button { model.answer(options[index]) } label: {
+          Text("Choose \(options[index].label)").font(Typeface.text(12.5, .medium)).lineLimit(1)
+            .foregroundStyle(Palette.onBrand).padding(.horizontal, 12).frame(height: 28)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Palette.brand))
+        }
+        .buttonStyle(.tactile(.solid, radius: 8)).disabled(!model.canAct)
+      }
+      .font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink)
+      .padding(.horizontal, 10).frame(height: 44)
+      .overlay(alignment: .top) { Rectangle().fill(Palette.rule).frame(height: 1) }
+    }
+  }
+  private func step(_ options: [QuestionOption], _ index: Int) {
+    if let path = options[index].preview { model.openFile(atPath: path, tile: tile) }
   }
 }
 

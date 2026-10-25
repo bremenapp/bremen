@@ -231,7 +231,12 @@ struct WorkspaceView: View {
             margin: margin(id),
             earlier: model.historyHasPrevious && model.firstSequence > 1
               ? { model.history(before: model.firstSequence) } : nil,
-            earliest: model.firstSequence)
+            earliest: model.firstSequence,
+            decision: model.control?.question_options.isEmpty == false
+              ? TrunkDecision(
+                options: model.control?.question_options ?? [], root: model.workspace?.path,
+                enabled: model.canAct, choose: model.answer)
+              : nil)
             .id(id)
             .environment(\.openFile) { file, from in
               withAnimation(reduceMotion ? nil : Motion.ease) {

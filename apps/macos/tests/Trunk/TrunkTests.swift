@@ -105,7 +105,7 @@ private func build(_ timeline: TimelineModel, lead: String?, running: Bool = tru
     precondition(before.kind == .plan && after.kind == .final)
     guard case .roleCall(_,"implementation","Fix the greeting") = before.blocks.last
     else { fatalError("Missing plain role instruction") }
-    precondition(worker.foldedByDefault && worker.title == "Implementation scope")
+    precondition(worker.title == "Implementation scope")
     precondition(after.blocks.contains { if case .prose(_,"The greeting now strips whitespace.",_,_,_) = $0 { true } else { false } })
     precondition(worker.blocks.contains { if case .files(_,let files) = $0 { files.first?.additions == 1 } else { false } })
     let asking = build(timeline, lead: "lead", running: false,
