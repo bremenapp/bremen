@@ -86,6 +86,7 @@ pub(super) fn native_sandbox(
 (allow file-write* (subpath {}) (literal "/dev/null") (literal "/dev/stderr") (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))
 {}
 (deny file-write* (subpath {}) (literal {}) (literal {}) (literal {}) (subpath {}))
+{}
 "#,
         quoted(root)?,
         write_workspace,
@@ -93,7 +94,8 @@ pub(super) fn native_sandbox(
         quoted(&root.join("antigravity-cli/settings.json"))?,
         quoted(root)?,
         quoted(&root.join("antigravity-cli"))?,
-        quoted(&root.join("workspace"))?
+        quoted(&root.join("workspace"))?,
+        crate::supervisor::SIGNALS
     ))
 }
 impl Profile {

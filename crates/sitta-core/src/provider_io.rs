@@ -271,6 +271,10 @@ impl JsonLines {
                         &[],
                     )?;
                 }
+                // The CLI exited while this session waited, such as for a role.
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                    return Err(e).context("the provider process had already ended")
+                }
                 Err(e) => return Err(e).context("cannot send provider request"),
             }
         }

@@ -318,6 +318,8 @@ impl Store {
                 status: Status::Paused(reason),
             } => {
                 let mut e = entry(TimelineKind::Error, "Task paused");
+                // The diagnostic log carries the reason too, for reports without the task.
+                crate::diagnostic!("task", "task {task_id} paused: {reason}");
                 // A candidate failure just before already says why; say it once.
                 self.flush_timeline()?;
                 let previous: Option<String> = self

@@ -51,6 +51,10 @@ fn signal_name(signal: i32) -> &'static str {
 
 /// Constructed by trusted execution code, not deserialized from a model response.
 /// The supervisor owns cwd, stdio and pre-exec setup. No shell is added implicitly.
+/// Seatbelt rules that let a provider run signal only the processes it
+/// started. A role's `pkill -f` once stopped the user's other apps.
+pub(crate) const SIGNALS: &str = "(deny signal)(allow signal (target same-sandbox))";
+
 #[derive(Clone, Debug)]
 pub struct ProcessCommand {
     pub program: PathBuf,
