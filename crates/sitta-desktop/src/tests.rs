@@ -1787,7 +1787,7 @@ fn connecting_a_model_refreshes_the_pending_limit_question_without_execution() -
         .is_empty());
     let other = p.fixture(FixtureProvider::Claude)?;
     host.dispatch(Request::Connect {
-        client: Client::new(Provider::Claude, other.executable),
+        client: other.configured(),
         workspace: Some(p.workspace.clone()),
         max_percent: 90.0,
         limits: BTreeMap::new(),
@@ -2207,7 +2207,7 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
     let pinned = host.store.task_crew_revision(p.task.id)?;
     let other = p.fixture(FixtureProvider::Claude)?;
     host.dispatch(Request::Connect {
-        client: Client::new(Provider::Claude, other.executable),
+        client: other.configured(),
         workspace: Some(p.workspace.clone()),
         max_percent: 90.,
         limits: BTreeMap::new(),
@@ -3009,7 +3009,7 @@ fn claude_credit_permission_can_be_revoked_when_the_cli_is_unavailable() -> Resu
         "fast-enabled",
     )?;
     host.dispatch(Request::Connect {
-        client: Client::new(Provider::Claude, client.executable.clone()),
+        client: client.configured(),
         workspace: None,
         max_percent: 80.0,
         limits: BTreeMap::new(),
@@ -3082,7 +3082,7 @@ fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Resu
     let directory = client.executable.parent().unwrap();
     fs::write(directory.join("mode"), "fast-enabled")?;
     host.dispatch(Request::Connect {
-        client: Client::new(Provider::Claude, client.executable.clone()),
+        client: client.configured(),
         workspace: None,
         max_percent: 80.0,
         limits: BTreeMap::new(),

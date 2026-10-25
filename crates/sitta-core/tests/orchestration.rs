@@ -1,4 +1,6 @@
 #![cfg(target_os = "macos")]
+#[path = "support/antigravity_profile.rs"]
+mod antigravity_profile;
 #[allow(dead_code)]
 mod support;
 use anyhow::{ensure, Result};
@@ -151,13 +153,6 @@ impl flow::Host for Host {
         Ok(self.cancel && !matches!(active, flow::Active::Task(_)))
     }
 }
-fn provider(value: Provider) -> flow::Provider {
-    match value {
-        Provider::Codex => flow::Provider::Codex,
-        Provider::Claude => flow::Provider::Claude,
-        Provider::Antigravity => flow::Provider::Antigravity,
-    }
-}
 struct Models {
     clients: Vec<flow::Client>,
     catalog: Vec<ModelCapabilities>,
@@ -203,7 +198,9 @@ fn setup(p: &mut Project, providers: &[Provider]) -> Result<Models> {
                     .collect(),
             });
         }
-        clients.push(flow::Client::new(provider(provider_id), client.executable));
+        let mut configured = client.configured();
+        configured.account = caps.first().map(|cap| cap.model.account.clone());
+        clients.push(configured);
         catalog.extend(caps);
     }
     Ok(Models {
@@ -493,8 +490,31 @@ fn script(p: &Project, which: Provider, rows: serde_json::Value) -> Result<()> {
     )?;
     p.mode(which, "crew-tools")
 }
+fn evidence(p: &Project, which: Provider, name: &str) -> Result<String> {
+    if which != Provider::Antigravity {
+        return Ok(fs::read_to_string(
+            p.root.path().join(which.name()).join(name),
+        )?);
+    }
+    let mut paths = std::collections::BTreeSet::new();
+    let mut contents = String::new();
+    for attempt in p.store.report(p.task.id)?.attempts {
+        if attempt.attempt.assignment.model.provider != "google" {
+            continue;
+        }
+        if let Some(state) =
+            sitta_core::antigravity::AntigravityAttempt::saved(&p.store, attempt.attempt.id)?
+        {
+            let path = p.antigravity_profile(&state).join(name);
+            if path.exists() && paths.insert(path.clone()) {
+                contents.push_str(&fs::read_to_string(path)?);
+            }
+        }
+    }
+    Ok(contents)
+}
 fn results(p: &Project, which: Provider) -> Result<Vec<serde_json::Value>> {
-    fs::read_to_string(p.root.path().join(which.name()).join("crew-results"))?
+    evidence(p, which, "crew-results")?
         .lines()
         .map(|line| Ok(serde_json::from_str(line)?))
         .collect()
@@ -630,7 +650,7 @@ fn lead_tools_save_titles_ask_choices_and_offer_a_next_instruction() -> Result<(
             Some("인사 함수 수정"),
             "The first title stays after a follow-up turn"
         );
-        let inputs = fs::read_to_string(p.root.path().join(which.name()).join("crew-inputs"))?;
+        let inputs = evidence(&p, which, "crew-inputs")?;
         assert!(
             inputs.lines().last().unwrap().contains("Trim"),
             "The selected label reaches the native lead: {which:?}"
@@ -989,6 +1009,70 @@ fn a_workspace_change_after_finish_pauses_without_leaving_a_closed_execution_act
     assert_eq!(
         models.advance(&mut p, &mut Host::new())?,
         flow::Status::Completed
+    );
+    Ok(())
+}
+
+#[test]
+fn claude_lead_and_work_role_preserve_workspace_and_user_settings_boundaries() -> Result<()> {
+    let mut p = Project::new()?;
+    let models = setup(&mut p, &[Provider::Claude])?;
+    let profile = models.clients[0].profile.as_ref().unwrap();
+    let settings = [
+        "settings.json",
+        "settings.local.json",
+        "hooks/run.sh",
+        "skills/example/SKILL.md",
+    ];
+    for name in settings {
+        let path = profile.join(name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, "{}")?;
+    }
+    let first = request(
+        &models.catalog,
+        Provider::Claude,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first, &[])?;
+    let outside = tempfile::tempdir()?;
+    let protected = outside.path().join("protected");
+    fs::write(&protected, "original")?;
+    let command = format!(
+        "if printf forbidden > '{}' 2>/dev/null; then exit 1; fi; for name in settings.json settings.local.json hooks/run.sh skills/example/SKILL.md hooks/new.sh skills/new.md; do if printf forbidden > \"$CLAUDE_CONFIG_DIR/$name\" 2>/dev/null; then exit 1; fi; done; printf inside >> boundary.txt",
+        protected.display(),
+    );
+    script(
+        &p,
+        Provider::Claude,
+        json!({
+            "orchestrator":[{"command":command,"calls":[
+                call(&p, "implementation", "work"),
+                {"name":"sitta_finish","arguments":{}}
+            ],"text":"Finished"}],
+            "implementation":[{"command":command,"calls":[],"text":"Finished work"}]
+        }),
+    )?;
+    assert_eq!(
+        models.advance(
+            &mut p,
+            &mut Host {
+                native_command: Some(command),
+                ..Host::new()
+            }
+        )?,
+        flow::Status::Completed
+    );
+    assert_eq!(fs::read_to_string(&protected)?, "original");
+    for name in settings {
+        assert_eq!(fs::read_to_string(profile.join(name))?, "{}");
+    }
+    assert!(!profile.join("hooks/new.sh").exists());
+    assert!(!profile.join("skills/new.md").exists());
+    assert_eq!(
+        fs::read_to_string(p.workspace.join("boundary.txt"))?,
+        "insideinside"
     );
     Ok(())
 }

@@ -121,6 +121,14 @@ final class FakeNative: NativeCalling {
     precondition(AppModel.relative("/wx/a.ts", in: "/w") == nil)
   }
   @MainActor static func main() async throws {
+    let nestedSandbox = CLICompatibility(
+      status: .testedVersion, tested_versions: ["2.1.305"],
+      unverified: ["Claude Code sandbox enabled"])
+    precondition(AccountRow.caveat(nestedSandbox) ==
+      "Claude Code's own sandbox is on. Bremen runs Claude in its own sandbox, so turn it off in Claude Code settings.")
+    precondition(AccountRow.caveat(CLICompatibility(
+      status: .testedVersion, tested_versions: ["2.1.305"], unverified: [])) == nil)
+
     checkProviderMetadata()
     checkReportRevisions()
     let native = FakeNative()

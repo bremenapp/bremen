@@ -25,7 +25,7 @@ pub enum CompatibilityStatus {
 pub struct CLICompatibility {
     pub status: CompatibilityStatus,
     pub tested_versions: Vec<String>,
-    /// Optional capabilities this connection could not verify. Billing,
+    /// Optional capabilities or configuration caveats (including a nested Claude sandbox). Billing,
     /// approval, termination and account checks never appear here: their
     /// failure refuses the connection. Empty for connections saved before
     /// optional checks existed.

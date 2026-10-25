@@ -247,7 +247,7 @@ impl AntigravityDiscovery {
         let workspace = profile.cwd.clone();
         let _bridge = check.require(
             "per-tool approval, completion and Stop hooks",
-            profile.enable_native(&workspace, false, None, &account, None),
+            profile.enable_native(&workspace, false, &[], &account, None),
         )?;
         let (native_account, settings) = check.require(
             "persistent profile settings and account identity",
@@ -359,17 +359,17 @@ impl AntigravityAttempt {
             "Antigravity changed after capability verification; reconnect the CLI"
         );
         let workspace = store.task(attempt.task_id)?.workspace;
-        // The task's linked worktree stores its index/refs/objects outside
-        // the work directory. Admit only the recorded, validated repository
-        // metadata, never the source working files or arbitrary extra roots.
-        let git_metadata = store
-            .git_workspace(attempt.task_id)?
-            .and_then(|g| g.worktree)
-            .map(|w| w.common_directory);
+        // Allow the task's recorded Git metadata, or Git's paths for a current-folder
+        // task, without admitting the source repository's working files.
+        let git_metadata = if assignment.writes_workspace {
+            store.git_write_directories(attempt.task_id)?
+        } else {
+            Vec::new()
+        };
         let bridge = profile.enable_native(
             &workspace,
             assignment.writes_workspace,
-            git_metadata.as_deref(),
+            &git_metadata,
             &discovery.account,
             Some(&rules),
         )?;

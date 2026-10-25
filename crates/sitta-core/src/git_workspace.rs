@@ -1045,6 +1045,39 @@ impl Store {
         load(&self.db, task_id)
     }
 
+    /// The task's Git indexes, refs and objects may live outside its working files.
+    pub(crate) fn git_write_directories(&self, task_id: i64) -> Result<Vec<PathBuf>> {
+        if let Some(worktree) = self.git_workspace(task_id)?.and_then(|g| g.worktree) {
+            return Ok(vec![worktree.git_directory, worktree.common_directory]);
+        }
+        let workspace = self.task(task_id)?.workspace;
+        let mut repository = None;
+        for parent in workspace.ancestors() {
+            if parent.join(".git").try_exists()? {
+                repository = Some(parent);
+                break;
+            }
+        }
+        let Some(repository) = repository else {
+            return Ok(Vec::new());
+        };
+        let lock = Lock::at(&self.path.with_extension("git-lock"))?;
+        ["--absolute-git-dir", "--git-common-dir"]
+            .into_iter()
+            .map(|flag| {
+                output_path(
+                    repository,
+                    &metadata_in(
+                        &lock,
+                        repository,
+                        GitContext::CurrentFolder,
+                        &["rev-parse", flag],
+                    )?,
+                )
+            })
+            .collect()
+    }
+
     /// Start a task branch at source HEAD, leaving all source working files alone.
     /// Reuse the returned task when continuing work; creation is an explicit choice.
     pub fn create_git_task(&mut self, request: &str, source: &Path) -> Result<Task> {

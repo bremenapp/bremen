@@ -50,11 +50,13 @@ pub struct Client {
     pub provider: Provider,
     pub executable: PathBuf,
     pub model: String,
+    profile: Option<PathBuf>,
 }
 impl Client {
     pub fn live(provider: Provider) -> Result<Self> {
         let prefix = format!("SITTA_{}", provider.name().to_uppercase());
         Ok(Self {
+            profile: None,
             provider,
             executable: std::env::var_os(format!("{prefix}_BIN"))
                 .with_context(|| format!("set {prefix}_BIN explicitly"))?
@@ -62,6 +64,17 @@ impl Client {
             model: std::env::var(format!("{prefix}_MODEL"))
                 .with_context(|| format!("set {prefix}_MODEL explicitly"))?,
         })
+    }
+    /// Keep a fixture's writable CLI state out of the user's real profile.
+    pub fn configured(&self) -> sitta_core::providers::Client {
+        let provider = match self.provider {
+            Provider::Codex => sitta_core::providers::Provider::Codex,
+            Provider::Claude => sitta_core::providers::Provider::Claude,
+            Provider::Antigravity => sitta_core::providers::Provider::Antigravity,
+        };
+        let mut client = sitta_core::providers::Client::new(provider, self.executable.clone());
+        client.profile = self.profile.clone();
+        client
     }
     pub fn discover(&self, store: &mut Store, workspace: &Path) -> Result<Discovery> {
         match self.provider {
@@ -71,9 +84,12 @@ impl Client {
             Provider::Antigravity => {
                 AntigravityDiscovery::read(store, &self.executable).map(Discovery::Antigravity)
             }
-            Provider::Claude => {
-                ClaudeDiscovery::read(store, &self.executable, workspace).map(Discovery::Claude)
-            }
+            Provider::Claude => match self.configured().discover(store, workspace)? {
+                sitta_core::providers::Discovery::Claude(discovery) => {
+                    Ok(Discovery::Claude(discovery))
+                }
+                _ => unreachable!(),
+            },
         }
     }
 }
@@ -479,6 +495,7 @@ impl Project {
             fs::write(root.join("mode"), "handoff")?;
         }
         Ok(Client {
+            profile: (provider == Provider::Claude).then(|| root.clone()),
             provider,
             executable,
             model: if provider == Provider::Antigravity {
