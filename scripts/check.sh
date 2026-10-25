@@ -26,7 +26,7 @@ case "${1-}" in
   *) printf '%s\n' 'Usage: scripts/check.sh [--all]' >&2; exit 1 ;;
 esac
 
-export MACOSX_DEPLOYMENT_TARGET=15.0
+export MACOSX_DEPLOYMENT_TARGET=26.0
 logs=target/check
 rm -rf "$logs"
 mkdir -p "$logs"

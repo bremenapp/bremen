@@ -11,7 +11,7 @@ let rustTarget = "\(Context.packageDirectory)/target"
 
 let package = Package(
   name: "Sitta",
-  platforms: [.macOS(.v15)],
+  platforms: [.macOS("26.0")],
   targets: [
     // C declarations of the Rust bridge; the module map links libsitta_desktop.
     .systemLibrary(name: "CSittaDesktop", path: "apps/macos/Bridge"),

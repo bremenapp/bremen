@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] || { printf '%s\n' 'Run native checks on macOS.' >&2; exit 1; }
-export MACOSX_DEPLOYMENT_TARGET=15.0
+export MACOSX_DEPLOYMENT_TARGET=26.0
 cargo build -p sitta-desktop --locked
 bin="$(swift build --show-bin-path)"
 # SwiftPM does not track libsitta_desktop.a as a link input; remove checks older

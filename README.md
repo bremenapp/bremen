@@ -4,7 +4,7 @@ Sitta is a local macOS ADE that connects AI coding agents by role and preserves 
 
 ## Build and run
 
-Use macOS 15 or later, Swift 6 or later, and the [pinned Rust toolchain](rust-toolchain.toml).
+Use macOS 26 or later, Swift 6 or later, and the [pinned Rust toolchain](rust-toolchain.toml).
 
 ```sh
 ./scripts/build-macos.sh --debug
