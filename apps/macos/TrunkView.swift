@@ -47,6 +47,18 @@ struct TrunkView: View {
   @State private var requestedPosition: String?
   private let bottomID = "thread-bottom"
 
+  private var scrollStatus: String {
+    if initialLoading { return "Loading history." }
+    if items.isEmpty { return "No history yet." }
+    let loaded = "\(items.count) of \(state.total) history items loaded."
+    if historyLoading { return "Loading earlier history. \(loaded)" }
+    if bottomVisible { return "Latest history. \(loaded)" }
+    if visibleFirst == items.first?.id {
+      return "\(earlier == nil ? "Start of history." : "Start of loaded history. Earlier history is available.") \(loaded)"
+    }
+    return loaded
+  }
+
   private func requestEarlier(automatically: Bool) {
     guard !initialLoading && !historyLoading, let earlier, let first = items.first?.id,
       first != requestedFirst else { return }
@@ -128,6 +140,7 @@ struct TrunkView: View {
       }
       .defaultScrollAnchor(.bottom)
       .scrollPosition(id: $scrollID, anchor: .bottom)
+      .accessibilityScrollStatus(Text(verbatim: scrollStatus))
       .onChange(of: items.last?.id, initial: true) { before, after in
         if before == nil || (bottomVisible && ThreadStore.followsNewItem(position: scrollID, previousLast: before)) {
           scrollID = after

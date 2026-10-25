@@ -77,6 +77,19 @@ private struct Rolling: ViewModifier {
   }
 }
 
+extension View {
+  func editorFind() -> some View { modifier(EditorFind()) }
+}
+
+private struct EditorFind: ViewModifier {
+  @State private var presented = false
+  func body(content: Content) -> some View {
+    content.replaceDisabled(true).findNavigator(isPresented: $presented)
+      // Keep a line of text visible beneath the find bar in compact composers.
+      .frame(minHeight: presented ? 44 : nil)
+  }
+}
+
 // Message boxes: Return sends, Shift- or Option-Return adds a line. A Hangul
 // syllable still being composed is committed into the draft first so it is
 // not lost. `send` decides whether anything goes out.
@@ -84,7 +97,10 @@ extension View {
   func sendsOnReturn(_ draft: Binding<String>, send: @escaping () -> Void) -> some View {
     onKeyPress(.return, phases: .down) { press in
       if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
-      if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.hasMarkedText() {
+      // The find bar's field editor keeps its own Return behavior.
+      guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView, !editor.isFieldEditor
+      else { return .ignored }
+      if editor.hasMarkedText() {
         editor.unmarkText()
         draft.wrappedValue = editor.string
       }
@@ -102,7 +118,7 @@ extension View {
     onKeyPress(.tab, phases: .down) { press in
       guard let suggestion, draft.wrappedValue.isEmpty,
         press.modifiers.subtracting(.capsLock).isEmpty,
-        let editor = NSApp.keyWindow?.firstResponder as? NSTextView, !editor.hasMarkedText()
+        let editor = NSApp.keyWindow?.firstResponder as? NSTextView, !editor.isFieldEditor, !editor.hasMarkedText()
       else { return .ignored }
       draft.wrappedValue = suggestion
       // The text view takes the new string on the next update; move the caret after it.

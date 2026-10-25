@@ -1270,6 +1270,7 @@ struct Composer: View {
             .padding(.leading, EditorInset.leading).padding(.top, 1).allowsHitTesting(false)
         }
         TextEditor(text: $model.draft)
+          .editorFind()
           .font(Typeface.text(13.5)).scrollContentBackground(.hidden).scrollIndicators(.never)
           .frame(minHeight: 22, maxHeight: 160).fixedSize(horizontal: false, vertical: true)
           .focused($focused)
