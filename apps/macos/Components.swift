@@ -777,6 +777,104 @@ struct TurningArc: NSViewRepresentable {
   }
 }
 
+// Work under way: a line whose words a soft light passes over, left to right, again
+// and again. Core Animation draws the words and moves the light, so a working line
+// costs no SwiftUI frames; with Reduce Motion the words stand still.
+struct SweepText: NSViewRepresentable {
+  struct Run: Equatable {
+    let text: String
+    var mono = false
+    var color: Color = Palette.fog
+  }
+  let runs: [Run]
+  var size: CGFloat = 12.5
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  func makeNSView(context: Context) -> LineView { LineView() }
+  func updateNSView(_ view: LineView, context: Context) { view.show(self, moving: !reduceMotion) }
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: LineView, context: Context) -> CGSize? {
+    let natural = nsView.natural(self)
+    return CGSize(width: min(natural.width, proposal.width ?? natural.width), height: natural.height)
+  }
+
+  final class LineView: MotionView {
+    private let words = CATextLayer()
+    private let lit = CALayer()
+    private let glyphs = CATextLayer()
+    private let band = CAGradientLayer()
+    private var spec: SweepText?
+    private var moving = true
+
+    override func setUp() {
+      for text in [words, glyphs] {
+        text.truncationMode = .middle
+        text.isWrapped = false
+      }
+      band.startPoint = CGPoint(x: 0, y: 0.5)
+      band.endPoint = CGPoint(x: 1, y: 0.5)
+      // The light moves inside a still layer cut to the letters.
+      lit.mask = glyphs
+      lit.addSublayer(band)
+      layer?.addSublayer(words)
+      layer?.addSublayer(lit)
+    }
+    func show(_ next: SweepText, moving: Bool) {
+      let changed = spec != nil && (spec!.runs != next.runs || spec!.size != next.size)
+      spec = next
+      self.moving = moving
+      paint()
+      if changed { needsLayout = true }
+      animate()
+    }
+    func natural(_ spec: SweepText) -> CGSize {
+      let size = string(spec, plain: false).size()
+      return CGSize(width: ceil(size.width), height: ceil(size.height))
+    }
+    private func string(_ spec: SweepText, plain: Bool) -> NSAttributedString {
+      let out = NSMutableAttributedString()
+      for run in spec.runs {
+        let font = run.mono ? Typeface.nsMono(spec.size - 1) : Typeface.nsText(spec.size)
+        let color = plain ? CGColor.black : resolved(run.color)
+        out.append(NSAttributedString(string: run.text, attributes: [.font: font, .foregroundColor: color]))
+      }
+      return out
+    }
+    override func layout() {
+      super.layout()
+      let scale = window?.backingScaleFactor ?? 2
+      still {
+        for text in [words, glyphs] {
+          text.frame = bounds
+          text.contentsScale = scale
+        }
+        lit.frame = bounds
+        band.frame = CGRect(x: -bounds.width, y: 0, width: bounds.width, height: bounds.height)
+      }
+      animate()
+    }
+    override func paint() {
+      guard let spec else { return }
+      let light = resolved(Palette.black)
+      still {
+        words.string = string(spec, plain: false)
+        glyphs.string = string(spec, plain: true)
+        band.colors = [light.copy(alpha: 0)!, light, light.copy(alpha: 0)!]
+      }
+    }
+    override func animate() {
+      band.removeAllAnimations()
+      lit.isHidden = !moving
+      guard moving, window != nil, bounds.width > 0 else { return }
+      let pass = CABasicAnimation(keyPath: "position.x")
+      pass.fromValue = -bounds.width / 2
+      pass.toValue = bounds.width * 1.5
+      pass.duration = 1.6
+      pass.repeatCount = .infinity
+      band.add(pass, forKey: "pass")
+    }
+  }
+}
+
 // The user's turn: a filled amber dot.
 struct TurnDot: View {
   var size: CGFloat = 8

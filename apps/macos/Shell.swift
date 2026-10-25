@@ -623,6 +623,71 @@ struct TaskPullRequests: Equatable {
   }
 }
 
+// GitHub's pull request marks, so a number reads as a pull request and its state
+// shows by shape as well as color: open, merged (a branch joining) and closed (a cross).
+struct PullRequestGlyph: View {
+  let state: TaskPullRequest.State?
+  var size: CGFloat = 11
+  var body: some View {
+    Outline(state: state).stroke(style: StrokeStyle(lineWidth: 1.1, lineCap: .round, lineJoin: .round))
+      .foregroundStyle(tone).frame(width: size, height: size)
+  }
+  // GitHub's colors, except closed: red means a problem in Bremen, and a closed pull
+  // request is not one.
+  private var tone: Color {
+    switch state {
+    case .open: Palette.added
+    case .merged: Palette.merged
+    case .closed, nil: Palette.fog
+    }
+  }
+  private struct Outline: Shape {
+    let state: TaskPullRequest.State?
+    func path(in rect: CGRect) -> Path {
+      let u = rect.width / 11
+      func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * u, y: rect.minY + y * u) }
+      var p = Path()
+      func ring(_ x: CGFloat, _ y: CGFloat) {
+        p.addEllipse(in: CGRect(x: rect.minX + (x - 1.5) * u, y: rect.minY + (y - 1.5) * u, width: 3 * u, height: 3 * u))
+      }
+      switch state {
+      case .merged:
+        ring(2.8, 2.3)
+        ring(2.8, 8.7)
+        ring(8.2, 6.2)
+        p.move(to: pt(2.8, 3.8))
+        p.addLine(to: pt(2.8, 7.2))
+        p.move(to: pt(2.8, 3.8))
+        p.addQuadCurve(to: pt(6.7, 6.2), control: pt(2.8, 6.2))
+      case .closed:
+        ring(2.8, 2.3)
+        ring(2.8, 8.7)
+        ring(8.2, 8.7)
+        p.move(to: pt(2.8, 3.8))
+        p.addLine(to: pt(2.8, 7.2))
+        p.move(to: pt(6.8, 1.4))
+        p.addLine(to: pt(9.6, 4.2))
+        p.move(to: pt(9.6, 1.4))
+        p.addLine(to: pt(6.8, 4.2))
+      case .open, nil:
+        ring(2.8, 2.3)
+        ring(2.8, 8.7)
+        ring(8.2, 8.7)
+        p.move(to: pt(2.8, 3.8))
+        p.addLine(to: pt(2.8, 7.2))
+        p.move(to: pt(8.2, 7.2))
+        p.addLine(to: pt(8.2, 4.4))
+        p.addQuadCurve(to: pt(6.2, 2.3), control: pt(8.2, 2.3))
+        p.addLine(to: pt(5.2, 2.3))
+        p.move(to: pt(6.4, 1.1))
+        p.addLine(to: pt(5.2, 2.3))
+        p.addLine(to: pt(6.4, 3.5))
+      }
+      return p
+    }
+  }
+}
+
 // The lead pull request's number at the end of the row. Resting on it lists
 // every pull request; the row itself already says which task and project.
 private struct PullRequestMark: View {
@@ -630,10 +695,18 @@ private struct PullRequestMark: View {
   @State private var hovering = false
   @State private var shown = false
   var body: some View {
-    Text(pullRequests.lead.map { "#\($0.number)" } ?? "")
+    // The pull request symbol GitHub uses, so the number is not read as an issue.
+    HStack(spacing: 3) {
+      // A closed pull request is work set aside; the row names only open and merged ones.
+      if let lead = pullRequests.lead, lead.state != .closed {
+        PullRequestGlyph(state: lead.state)
+        Text("\(lead.number)")
+      }
+    }
       .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
+      .accessibilityLabel(pullRequests.lead.map { "Pull request \($0.number)" + ($0.state.map { ", \($0.rawValue)" } ?? "") } ?? "")
       .frame(minHeight: 18).contentShape(Rectangle())
-      .onHover { hovering = $0 && pullRequests.hasCard }
+      .onHover { hovering = $0 && pullRequests.hasCard && pullRequests.lead?.state != .closed }
       .task(id: hovering) {
         guard hovering else { return shown = false }
         try? await Task.sleep(for: .milliseconds(350))
@@ -656,7 +729,8 @@ struct PullRequestCard: View {
   private func pullRequest(_ pr: TaskPullRequest) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       HStack(spacing: 6) {
-        Text("#\(pr.number)").foregroundStyle(Palette.fog).monospacedDigit()
+        PullRequestGlyph(state: pr.state)
+        Text("\(pr.number)").foregroundStyle(Palette.fog).monospacedDigit()
         Text(pr.title ?? "Pull request").foregroundStyle(Palette.black).lineLimit(1)
       }
       .font(Typeface.text(12.5))

@@ -93,7 +93,7 @@ private func checkToolPhrases() {
   timeline.apply(page(rows, seq: 6))
   let blocks = TrunkBuilder.blocks(timeline.rows, checks: [], ended: false)
   let phrases = WorkLine.tally(blocks).phrases
-  precondition(phrases.map(\.text) == ["Read 2 files", "Searched 1 time", "Edited 1 file", "1 failed"], "\(phrases)")
+  precondition(phrases.map(\.text) == ["Explored 2 files", "1 search", "Edited 1 file", "1 failed"], "\(phrases)")
   precondition(phrases.last?.tone == .failed)
 }
 
