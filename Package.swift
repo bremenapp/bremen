@@ -36,7 +36,7 @@ let package = Package(
     // Native checks are plain executables that stop on the first failed
     // precondition; scripts/test-macos.sh runs them, and the Rust host test
     // runs NativeProtocolTests with its fixture file.
-    .target(name: "NativeFixtures", dependencies: ["Sitta"], path: "apps/macos/tests/Fixtures"),
+    .target(name: "NativeFixtures", dependencies: ["Sitta"], path: "apps/macos/tests/Fixtures", resources: [.copy("RecordedTask4.json")]),
     .executableTarget(
       name: "TimelineTests", dependencies: ["Sitta", "NativeFixtures"], path: "apps/macos/tests/Timeline"),
     .executableTarget(

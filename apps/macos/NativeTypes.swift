@@ -34,7 +34,7 @@ struct RoleReference: Codable, Equatable, Sendable {
 }
 
 enum RoleSymbol: String, Codable, CaseIterable, Sendable {
-  case compass, code, sparkles, pen, eye, flask, book, bug, layers, nodes, cursor
+  case compass, code, sparkles, pen, brush, eye, flask, book, bug, layers, nodes, cursor
   case magnifyingGlass = "magnifying_glass"
   case shieldCheck = "shield_check"
 }
@@ -607,6 +607,8 @@ struct TimelineTask: Codable, Equatable, Sendable {
 // Incremental pages can update chapters/checks without new text. Merge by
 // attempt_id/command_id/message_id; array position is not identity. Absent
 // historical facts stay absent instead of being inferred from the current plan.
+// The Swift thread derives its own content/first-appearance revisions from these
+// pages. They are view identity and animation state, never host cursors or time.
 struct TimelinePage: Codable, Equatable, Sendable {
   let chapters: [AttemptChapter]
   let checks: [TimelineCheck]

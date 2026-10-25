@@ -438,12 +438,10 @@ struct PaneTileFrame<Content: View>: View {
       .accessibilityLabel("\(title), change what this tile shows")
       Spacer(minLength: 4)
       if let fullDiff {
-        Button(action: fullDiff) {
-          Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 10))
-            .frame(width: 20, height: 20).contentShape(Rectangle())
-        }
-        .buttonStyle(.tactile(.ghost, radius: 5)).foregroundStyle(Palette.fog)
-        .tip("Full diff").accessibilityLabel("Full diff")
+        Button("Diff", action: fullDiff)
+          .font(Typeface.text(11.5, .medium)).padding(.horizontal, 6).frame(height: 20)
+          .buttonStyle(.tactile(.ghost, radius: 5)).foregroundStyle(Palette.ink)
+          .tip("Every change in one view")
       }
       Button(action: close) {
         Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))

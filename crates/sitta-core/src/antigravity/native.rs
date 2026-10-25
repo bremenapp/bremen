@@ -19,6 +19,8 @@ pub(super) struct NativeState {
     terminal_stop_seen: bool,
     children: BTreeMap<String, subagents::Child>,
     command_seen: bool,
+    /// Commands the platform refused this turn, for the role's report.
+    pub(super) denied_commands: Vec<String>,
 }
 struct Tool {
     name: String,
@@ -38,6 +40,7 @@ impl NativeState {
             terminal_stop_seen: false,
             children: BTreeMap::new(),
             command_seen: false,
+            denied_commands: Vec::new(),
         }
     }
     pub fn clear_turn(&mut self) -> Result<()> {
@@ -51,6 +54,7 @@ impl NativeState {
         self.stop_seen = false;
         self.terminal_stop_seen = false;
         self.command_seen = false;
+        self.denied_commands.clear();
         Ok(())
     }
 
@@ -273,6 +277,14 @@ impl AntigravityAttempt {
                     );
                 }
                 let failed = step["state"] == "ERROR";
+                // The observer allowed it; the platform's saved permissions did not.
+                let platform_denied = failed && protocol::permission_denied(step);
+                if platform_denied && name == "run_command" {
+                    let input = tool.input.as_ref().unwrap_or(&tool.parameters);
+                    if let Some(command) = input.get("CommandLine").and_then(Value::as_str) {
+                        native.denied_commands.push(command.into());
+                    }
+                }
                 ensure!(
                     tool.permission != Some(false) || failed,
                     "A Antigravity tool ran without approval"
@@ -311,7 +323,7 @@ impl AntigravityAttempt {
                     "A read-only Antigravity role changed files"
                 );
                 if tool.run.is_none() && crew_name(&tool.name).is_none() {
-                    let status = if tool.permission == Some(false) {
+                    let status = if tool.permission == Some(false) || platform_denied {
                         AgentToolStatus::Declined
                     } else if failed {
                         AgentToolStatus::Failed
@@ -328,7 +340,7 @@ impl AntigravityAttempt {
                     )?;
                 }
                 if let Some(run) = &mut tool.run {
-                    run.status = if tool.permission == Some(false) {
+                    run.status = if tool.permission == Some(false) || platform_denied {
                         AgentToolStatus::Declined
                     } else if failed {
                         AgentToolStatus::Failed

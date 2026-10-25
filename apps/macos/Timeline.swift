@@ -105,6 +105,29 @@ struct ChapterIndex {
 // visible. Stored execution evidence remains available through References.
 struct TimelineModel {
   private(set) var rows: [EventRow] = []
+  private var rowIndices: [String: Int] = [:]
+  struct Changes {
+    var rows: Set<String> = []
+    var attempts: Set<Int64> = []
+    var structure = false
+    var rowOrder = false
+    var opening = false
+  }
+  private(set) var pending = Changes()
+  mutating func takeChanges() -> Changes {
+    defer { pending = Changes() }
+    return pending
+  }
+  private mutating func indexRows() {
+    rowIndices = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($0.element.id, $0.offset) })
+    pending.rowOrder = true
+  }
+  private mutating func changed(_ rows: some Sequence<EventRow>) {
+    for row in rows {
+      pending.rows.insert(row.id)
+      if let attempt = row.attemptID { pending.attempts.insert(attempt) }
+    }
+  }
   private(set) var omitted = false
   // Chapter, check and receipt facts merge by identity across pages, never by position.
   private(set) var chapters: [Int64: AttemptChapter] = [:]
@@ -132,30 +155,53 @@ struct TimelineModel {
     if let cursor, cursor.journal != next.journal || cursor.task_id != next.task_id { return }
     if let cursor, next.seq < cursor.seq { return }
     for chapter in page.chapters {
+      if chapters[chapter.attempt_id] != chapter { pending.attempts.insert(chapter.attempt_id) }
+      if chapters[chapter.attempt_id]?.ended_ms == nil && chapter.ended_ms != nil,
+        !rows.contains(where: { $0.attemptID == chapter.attempt_id }) { pending.structure = true }
       let summary = ChapterSummary(chapter)
       if chapterSummaries[chapter.attempt_id] != summary {
         if summary.ended && chapterSummaries[chapter.attempt_id]?.ended != true {
           changesRevision &+= 1
         }
+        let previous = chapterSummaries[chapter.attempt_id]
+        // Ending a chapter changes its content, not its place or role index.
+        if let old = previous, old.id == summary.id {
+          if old.role != summary.role || old.roleName != summary.roleName || old.roleSymbol != summary.roleSymbol
+            || old.scope != summary.scope || old.started != summary.started || old.conversation != summary.conversation {
+            pending.structure = true
+          }
+        } else { pending.structure = true }
         chapterSummaries[chapter.attempt_id] = summary
         cachedChapterIndex = nil
       }
       chapters[chapter.attempt_id] = chapter
     }
     for check in page.checks {
+      if checks[check.command_id] != check {
+        if let old = checks[check.command_id]?.after_attempt_id { pending.attempts.insert(old) }
+        if let attempt = check.after_attempt_id { pending.attempts.insert(attempt) }
+      }
       if checks[check.command_id] == nil || checks[check.command_id]?.ended_ms != check.ended_ms {
         changesRevision &+= 1
       }
       checks[check.command_id] = check
     }
-    for message in page.messages { messages[message.message_id] = message }
+    for message in page.messages {
+      if messages[message.message_id] != message { pending.opening = true }
+      messages[message.message_id] = message
+    }
+    if task != page.task { pending.opening = true }
     task = page.task
-    if page.prior_history_unavailable { historyGap = true }
+    if page.prior_history_unavailable && !historyGap { historyGap = true; pending.structure = true }
     // Saved history pruned before this point cannot load again.
     if let through = page.omitted_through {
+      if !historyGap { pending.structure = true }
       omitted = true
       historyGap = true
+      let count = rows.count
+      changed(rows.lazy.filter { $0.lastSequence <= through })
       rows.removeAll { $0.lastSequence <= through }
+      if count != rows.count { indexRows() }
     }
     for entry in page.entries {
       let sequence = entry.seq
@@ -170,10 +216,12 @@ struct TimelineModel {
           ]).pretty
         } ?? "event-\(sequence)"
       let index: Int
-      if let found = rows.firstIndex(where: { $0.id == key }) {
+      if let found = rowIndices[key] {
         index = found
       } else {
         index = rows.count
+        rowIndices[key] = index
+        pending.rowOrder = true
         rows.append(
           EventRow(
             id: key,
@@ -183,6 +231,8 @@ struct TimelineModel {
             model: source?.model, provider: source?.provider, payload: entry.payload,
             partial: stream.map { ![.start, .replace].contains($0.operation) } ?? false))
       }
+      pending.rows.insert(key)
+      if let attempt = rows[index].attemptID { pending.attempts.insert(attempt) }
       rows[index].lastSequence = sequence
       if let payload = entry.payload { rows[index].payload = payload }
       if let started = stream?.started_ms { rows[index].startedMs = started }
@@ -219,14 +269,20 @@ struct TimelineModel {
       rows[index].truncated = rows[index].truncated || entry.truncated
     }
     if rows.count > kept {
+      changed(rows.prefix(rows.count - kept))
       rows.removeFirst(rows.count - kept)
+      indexRows()
       omitted = true
     }
     if !page.has_more
       && (!page.capture_unfinished
         || ["Blocked", "Interrupted", "Completed"].contains(page.task.state))
     {
-      for i in rows.indices where rows[i].status == .streaming { rows[i].status = .interrupted }
+      for i in rows.indices where rows[i].status == .streaming {
+        rows[i].status = .interrupted
+        pending.rows.insert(rows[i].id)
+        if let attempt = rows[i].attemptID { pending.attempts.insert(attempt) }
+      }
     }
     retainVisibleFacts()
     cursor = next
@@ -237,13 +293,30 @@ struct TimelineModel {
   mutating func prepend(_ page: TimelinePage) {
     var older = TimelineModel()
     older.apply(page)
-    for (id, summary) in older.chapterSummaries where chapterSummaries[id] == nil { chapterSummaries[id] = summary }
-    for (id, chapter) in older.chapters where chapters[id] == nil { chapters[id] = chapter }
-    for (id, check) in older.checks where checks[id] == nil { checks[id] = check }
-    for (id, message) in older.messages where messages[id] == nil { messages[id] = message }
+    for (id, summary) in older.chapterSummaries where chapterSummaries[id] == nil {
+      chapterSummaries[id] = summary
+      pending.structure = true
+    }
+    for (id, chapter) in older.chapters where chapters[id] == nil {
+      chapters[id] = chapter
+      pending.attempts.insert(id)
+    }
+    for (id, check) in older.checks where checks[id] == nil {
+      checks[id] = check
+      if let attempt = check.after_attempt_id { pending.attempts.insert(attempt) }
+    }
+    var addedMessages: Set<Int64> = []
+    for (id, message) in older.messages where messages[id] == nil {
+      messages[id] = message
+      addedMessages.insert(id)
+    }
+    changed(rows.filter { $0.reference?.kind == .message && addedMessages.contains($0.reference!.id) })
     cachedChapterIndex = nil
     let shown = Set(rows.map(\.id))
-    rows = older.rows.filter { !shown.contains($0.id) } + rows
+    let added = older.rows.filter { !shown.contains($0.id) }
+    changed(added)
+    rows = added + rows
+    indexRows()
     kept = max(kept, rows.count)
     retainVisibleFacts()
   }
@@ -255,7 +328,9 @@ struct TimelineModel {
     for check in checks.values where commands.contains(check.command_id) || check.ended_ms == nil {
       if let attempt = check.after_attempt_id { attempts.insert(attempt) }
     }
+    let chapterCount = chapters.count
     chapters = chapters.filter { attempts.contains($0.key) || $0.value.ended_ms == nil }
+    if chapterCount != chapters.count { pending.structure = true }
     checks = checks.filter {
       commands.contains($0.key) || $0.value.ended_ms == nil
         || $0.value.after_attempt_id.map(attempts.contains) == true

@@ -15,10 +15,14 @@ enum Palette {
   static let ink = dynamic(light: 0x22252A, dark: 0xC9CBCF)
   static let fog = dynamic(light: 0x6B7079, dark: 0x93969C)
   static let rule = dynamic(light: 0xECEDEF, dark: 0x2D2F33)
+  // Below fog: facts about the conversation rather than its content.
+  static let faint = dynamic(light: 0x9AA0A8, dark: 0x6E7178)
   static let soft = dynamic(light: 0xF1F2F4, dark: 0x252629)
   static let selection = dynamic(light: 0xE7E8EB, dark: 0x303236)
   static let red = dynamic(light: 0xC8321A, dark: 0xE8503A)
   static let added = dynamic(light: 0x2F9E5B, dark: 0x52C985)
+  // GitHub's merged purple, for a merged pull request only.
+  static let merged = dynamic(light: 0x8250DF, dark: 0xA371F7)
   static let meter = rgb(0x5C5C5C)
 
   // Ink for primary actions, recommendations and the cap booster, so color is
@@ -127,7 +131,17 @@ enum Typeface {
   private static func font(_ family: String, _ size: CGFloat, _ weight: Font.Weight) -> Font? {
     cache.font("\(family)|\(size)|\(weight.nsWeight.rawValue)") { resolve(family, size, weight) }
   }
+  // The same faces for AppKit text, such as the light that passes over working lines.
+  static func nsText(_ size: CGFloat, _ weight: Font.Weight = .regular) -> NSFont {
+    nsFont("Geist", size, weight) ?? .systemFont(ofSize: size, weight: weight.nsWeight)
+  }
+  static func nsMono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> NSFont {
+    nsFont("Geist Mono", size, weight) ?? .monospacedSystemFont(ofSize: size, weight: weight.nsWeight)
+  }
   private static func resolve(_ family: String, _ size: CGFloat, _ weight: Font.Weight) -> Font? {
+    nsFont(family, size, weight).map(Font.init)
+  }
+  private static func nsFont(_ family: String, _ size: CGFloat, _ weight: Font.Weight) -> NSFont? {
     let traits = [NSFontDescriptor.TraitKey.weight: weight.nsWeight.rawValue]
     // The cascade needs the same weight, or Hangul stays regular in bold text.
     let hangul = NSFontDescriptor(fontAttributes: [.family: "Pretendard Variable", .traits: traits])
@@ -143,7 +157,7 @@ enum Typeface {
     guard let font = NSFont(descriptor: descriptor, size: size), font.familyName == family else {
       return nil
     }
-    return Font(font)
+    return font
   }
 }
 

@@ -25,16 +25,58 @@ struct CommandRecord: Equatable, Identifiable {
   let command: String?
   let directory: String?
   let reference: TimelineReference?
+  var running = false
+  var failed = false
 }
 
+// What a stretch of tools did. Files are counted once each, by path; a read or
+// edit with no reported path counts as its own file.
 struct ToolTally: Equatable {
   var records: [CommandRecord] = []
-  var read = 0
-  var modified = 0
+  var read: Set<String> = []
+  var searches = 0
+  var modified: Set<String> = []
   var commands = 0
   var failed = 0
   var declined = 0
-  var isEmpty: Bool { read + modified + commands + failed + declined == 0 && records.isEmpty }
+  var isEmpty: Bool {
+    read.isEmpty && modified.isEmpty && searches + commands + failed + declined == 0 && records.isEmpty
+  }
+
+  mutating func add(_ other: ToolTally) {
+    records += other.records
+    read.formUnion(other.read)
+    searches += other.searches
+    modified.formUnion(other.modified)
+    commands += other.commands
+    failed += other.failed
+    declined += other.declined
+  }
+
+  enum Tone: Equatable { case plain, failed, declined }
+  // What the tools did in words, the count standing out: "Explored 2 files", "Ran 1 command".
+  // Reads and searches are exploring; edits and commands are what changed something.
+  struct Phrase: Equatable {
+    var verb = ""
+    let count: Int
+    let noun: String
+    var tone = Tone.plain
+    var text: String { (verb.isEmpty ? "" : verb + " ") + "\(count) \(noun)" }
+  }
+  var phrases: [Phrase] {
+    var out: [Phrase] = []
+    if !read.isEmpty { out.append(Phrase(verb: "Explored", count: read.count, noun: Self.noun(read.count, "file"))) }
+    if searches > 0 {
+      out.append(Phrase(verb: read.isEmpty ? "Explored" : "", count: searches, noun: Self.noun(searches, "search", "searches")))
+    }
+    if !modified.isEmpty { out.append(Phrase(verb: "Edited", count: modified.count, noun: Self.noun(modified.count, "file"))) }
+    if commands > 0 { out.append(Phrase(verb: "Ran", count: commands, noun: Self.noun(commands, "command"))) }
+    if failed > 0 { out.append(Phrase(count: failed, noun: "failed", tone: .failed)) }
+    if declined > 0 { out.append(Phrase(count: declined, noun: "denied", tone: .declined)) }
+    return out
+  }
+  static func noun(_ n: Int, _ one: String, _ many: String? = nil) -> String { n == 1 ? one : many ?? one + "s" }
+  static func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
 }
 
 struct FileTouch: Equatable {
@@ -142,6 +184,8 @@ struct TrunkLead: Equatable {
   var segmentID = ""
   let blocks: [TrunkBlock]
   let live: Bool
+  // What the running Lead is doing now, from its latest running tool.
+  var liveLabel: String?
 }
 
 enum TrunkItem: Equatable, Identifiable {
@@ -225,6 +269,72 @@ enum TrunkBuilder {
     return items
   }
 
+  // A chapter owns all its runs, even when another role's rows interleave.
+  // Lead runs remain separate slots in journal order; branches merge at their first slot.
+  enum Unit: Hashable {
+    case gap, row(String), chapter(Int64), question
+  }
+  struct Plan {
+    var slots: [(Unit, Int)] = []
+    var runs: [Int64: [[Int]]] = [:]
+    var openingRows: [String: Int] = [:]
+    var lastLead: Int64?
+  }
+  static func plan(_ input: TrunkInput) -> Plan {
+    var plan = Plan()
+    plan.lastLead = input.chapters.values.filter { isLead($0, input) }.map(\.attempt_id).max()
+    if input.historyGap { plan.slots.append((.gap, 0)) }
+    var previous: Int64?
+    for (i, row) in input.rows.enumerated() {
+      guard let id = row.attemptID, let chapter = input.chapters[id] else {
+        plan.openingRows[row.id] = i
+        plan.slots.append((.row(row.id), 0)); previous = nil; continue
+      }
+      if previous == id {
+        let last = plan.runs[id]!.count - 1
+        plan.runs[id]![last].append(i)
+      } else {
+        let offset = plan.runs[id, default: []].count
+        plan.runs[id, default: []].append([i])
+        if offset == 0 || isLead(chapter, input) { plan.slots.append((.chapter(id), offset)) }
+      }
+      previous = id
+    }
+    for chapter in input.chapters.values.sorted(by: { $0.started_ms < $1.started_ms })
+    where plan.runs[chapter.attempt_id] == nil && chapter.ended_ms == nil {
+      plan.runs[chapter.attempt_id] = [[]]
+      plan.slots.append((.chapter(chapter.attempt_id), 0))
+    }
+    // Keep a slot even while there is no question, so it can change independently.
+    plan.slots.append((.question, 0))
+    return plan
+  }
+  static func items(_ unit: Unit, plan: Plan, input: TrunkInput) -> [TrunkItem] {
+    switch unit {
+    case .gap: return [.gap(id: "gap", text: "Some earlier history isn't shown")]
+    case .row(let id):
+      guard let index = plan.openingRows[id] else { return [] }
+      return trunkLevel(input.rows[index], input).map { [$0] } ?? []
+    case .question:
+      guard let question = input.question, !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+      let asked = input.rows.last { $0.kind == "waiting" && $0.text == question && $0.attemptID != nil }
+      return [.question(id: "question", text: question, author: hasConversation(input) ? asked.flatMap(author) : nil)]
+    case .chapter(let id):
+      guard let chapter = input.chapters[id], let runs = plan.runs[id] else { return [] }
+      var out: [TrunkItem] = []
+      for (index, run) in runs.enumerated() {
+        let rows = run.map { input.rows[$0] }
+        if index > 0 && !isLead(chapter, input) {
+          merge(rows, into: &out, attempt: id, input: input)
+        } else {
+          out.append(section(chapter, rows: rows, input: input, lastLead: plan.lastLead,
+            firstSegment: index == 0, finalSegment: index == runs.count - 1))
+        }
+      }
+      return out
+    }
+  }
+
   static func isLead(_ chapter: AttemptChapter, _ input: TrunkInput) -> Bool {
     guard let lead = input.leadRole else { return false }
     return chapter.source.role == lead && chapter.parent_attempt == nil
@@ -285,7 +395,7 @@ enum TrunkBuilder {
           blocks: attribute(
             blocks(rows, checks: checks, ended: chapter.ended_ms != nil),
             keep: keepsAuthor(kind, input)),
-          live: live))
+          live: live, liveLabel: live ? liveLabel(rows) : nil))
     }
     return .branch(
       TrunkBranch(
@@ -324,43 +434,25 @@ enum TrunkBuilder {
   private static func merge(
     _ rows: [EventRow], into items: inout [TrunkItem], attempt: Int64, input: TrunkInput
   ) {
-    guard let index = items.lastIndex(where: { $0.id.hasSuffix("-\(attempt)") }) else { return }
+    guard let index = items.lastIndex(where: {
+      if case .branch(let branch) = $0 { return branch.attemptID == attempt }
+      return false
+    }), case .branch(let branch) = items[index] else { return }
     let checks = input.checks.values.filter { $0.after_attempt_id == attempt }
       .sorted { $0.started_ms < $1.started_ms }
-    switch items[index] {
-    case .lead(let lead):
-      let previous = lead.blocks.filter {
-        if case .check = $0 { return false }
-        if case .files = $0 { return false }
-        return true
-      }
-      items[index] = .lead(
-        TrunkLead(
-          attemptID: lead.attemptID, model: lead.model, provider: lead.provider, kind: lead.kind,
-          startedMs: lead.startedMs,
-          endedMs: lead.endedMs, segmentID: lead.segmentID,
-          blocks: attribute(
-            blocks(rows, checks: checks, ended: lead.endedMs != nil, before: previous),
-            keep: keepsAuthor(lead.kind, input)),
-          live: lead.live))
-    case .branch(let b):
-      let previous = b.blocks.filter {
-        if case .check = $0 { return false }
-        if case .files = $0 { return false }
-        return true
-      }
-      let merged = attribute(
-        blocks(
-          rows, checks: checks, ended: b.endedMs != nil, before: previous),
-        keep: false)
-      items[index] = .branch(
-        TrunkBranch(
-          attemptID: b.attemptID, title: b.title, role: b.role, symbol: b.symbol, model: b.model,
-          provider: b.provider, state: b.state, startedMs: b.startedMs, endedMs: b.endedMs,
-          endReason: b.endReason, summary: b.summary, redo: b.redo, blocks: merged,
-          liveLabel: b.state == .now ? liveLabel(rows) ?? b.liveLabel : nil))
-    default: break
+    let previous = branch.blocks.filter {
+      if case .check = $0 { return false }
+      if case .files = $0 { return false }
+      return true
     }
+    let merged = attribute(
+      blocks(rows, checks: checks, ended: branch.endedMs != nil, before: previous), keep: false)
+    items[index] = .branch(
+      TrunkBranch(
+        attemptID: branch.attemptID, title: branch.title, role: branch.role, symbol: branch.symbol, model: branch.model,
+        provider: branch.provider, state: branch.state, startedMs: branch.startedMs, endedMs: branch.endedMs,
+        endReason: branch.endReason, summary: branch.summary, redo: branch.redo, blocks: merged,
+        liveLabel: branch.state == .now ? liveLabel(rows) ?? branch.liveLabel : nil))
   }
 
   // Ordered blocks of one attempt. Consecutive tool rows fold into one tally;
@@ -383,21 +475,24 @@ enum TrunkBuilder {
         guard let activity = toolItems[key] else { continue }
         if activity.metadata.kind == .command || activity.metadata.command != nil {
           tally.records.append(CommandRecord(id: key, command: activity.metadata.command,
-            directory: activity.metadata.working_directory, reference: references[key]))
+            directory: activity.metadata.working_directory, reference: references[key],
+            running: activity.status == .running, failed: activity.status == .failed))
         }
+        let paths = activity.metadata.targets.isEmpty ? [key] : activity.metadata.targets.map(\.path)
         switch activity.status {
         case .failed: tally.failed += 1
         case .declined: tally.declined += 1
         case .running: continue
         case .completed:
           switch activity.metadata.kind {
-          case .read, .search: tally.read += 1
-          case .modify: tally.modified += 1
+          case .read: tally.read.formUnion(paths)
+          case .search: tally.searches += 1
+          case .modify: tally.modified.formUnion(paths)
           case .command, .other: tally.commands += 1
           }
         }
       }
-      if ended { tally.modified = 0 }
+      if ended { tally.modified = [] }
       if !tally.isEmpty { out.append(.tools(id: id, tally: tally)) }
       toolItems = [:]
       references = [:]
@@ -486,7 +581,11 @@ enum TrunkBuilder {
     case .modify: return name.map { "Writing \($0)" } ?? "Writing a file"
     case .read: return name.map { "Reading \($0)" } ?? "Reading a file"
     case .search: return "Searching"
-    case .command, .other: return "Running a command"
+    case .command, .other:
+      guard let command = activity.metadata.command?.split(whereSeparator: \.isNewline).first else {
+        return "Running a command"
+      }
+      return "Running " + (command.count > 48 ? command.prefix(47) + "…" : String(command))
     }
   }
 
@@ -554,10 +653,13 @@ enum TrunkBuilder {
   }
 }
 
+// Elapsed time with its units, "45s", "2m 50s", "1h 4m", so it never reads as a clock time.
 enum Clock {
   static func format(_ ms: Int64) -> String {
     let seconds = max(0, ms / 1000)
-    return "\(seconds / 60):" + String(format: "%02d", seconds % 60)
+    if seconds < 60 { return "\(seconds)s" }
+    if seconds < 3600 { return "\(seconds / 60)m \(seconds % 60)s" }
+    return "\(seconds / 3600)h \(seconds % 3600 / 60)m"
   }
 }
 

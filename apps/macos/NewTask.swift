@@ -49,7 +49,7 @@ enum EffortText {
 }
 
 struct NewTaskScreen: View {
-  @ObservedObject var model: AppModel
+  @Bindable var model: AppModel
   var connect: () -> Void = {}
   var editCrews: () -> Void = {}
   let created: () -> Void
@@ -353,7 +353,7 @@ struct NewTaskScreen: View {
 // first message, then the steps as quiet activity lines, as the task screen
 // will show it once the workspace is ready.
 private struct CreationThread: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let creation: TaskCreation
   let branch: String?
 
@@ -584,7 +584,7 @@ private struct MemberLines: View {
 // roles spelled out, then a way to pick roles for this task alone and save that
 // pick as a crew.
 private struct CrewPicker: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let choice: CrewChoice?
   let editCrews: () -> Void
   let choose: (CrewChoice) -> Void
@@ -842,7 +842,7 @@ private struct LeadHint: ViewModifier {
 // A role made from the picker: a mark, a name, its model and effort, and
 // instructions. It joins this task's choice; crews stay as they are.
 private struct NewRoleForm: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let created: (RoleRevision) -> Void
   let cancel: () -> Void
   @State private var draft = RoleDefinition(name: "", instructions: "")

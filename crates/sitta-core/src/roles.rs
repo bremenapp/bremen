@@ -25,6 +25,7 @@ pub enum RoleSymbol {
     #[default]
     Sparkles,
     Pen,
+    Brush,
     Eye,
     Flask,
     Book,

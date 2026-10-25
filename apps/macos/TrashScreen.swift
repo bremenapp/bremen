@@ -3,7 +3,7 @@ import SwiftUI
 // The trash, the last section of the settings page. Rows carry only what the host reports: the request, when it was
 // deleted, when it expires and whether cleanup is running.
 struct TrashScreen: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   @State private var now = Date()
 
   private var rows: [TrashReply.Row] { model.trash?.tasks ?? [] }
@@ -61,8 +61,8 @@ struct TrashScreen: View {
 }
 
 private struct TrashRow: View {
-  @ObservedObject var model: AppModel
-  @EnvironmentObject private var modal: ModalCenter
+  let model: AppModel
+  @Environment(ModalCenter.self) private var modal
   let row: TrashReply.Row
   let now: Date
 

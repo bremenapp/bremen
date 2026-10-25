@@ -3,12 +3,12 @@ import Combine
 import SwiftUI
 
 struct WorkspaceView: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   @State private var newTask = false
   @State private var settingsOpen = false
   @State private var settingsPage: SettingsPage = .providers
   // Owned by the app so quitting can ask over this window too.
-  @ObservedObject var modal: ModalCenter
+  var modal: ModalCenter
   // ⌘N and ⌘K come from the menu bar, so they work on every screen and with
   // the sidebar hidden.
   var commands = WorkspaceCommands()
@@ -17,23 +17,22 @@ struct WorkspaceView: View {
   // its tiles and their open files.
   @AppStorage("paneMemory") private var paneMemoryData = Data()
   @State private var memories: [PaneMemory] = []
+  @State private var taskIdentity: TaskIdentity?
   @State private var pane = PaneLayout()
   @State private var restoring: [Int: PaneMemory.File] = [:]
   @State private var layoutSave: Task<Void, Never>?
-  @State private var tileSizes: [Int: CGSize] = [:]
-  @AppStorage("paneWidth") private var paneWidth = Double(ReviewPane.defaultWidth)
   // First run is shown while no provider was connected and the user has not
   // started yet; existing setups skip it.
   @AppStorage("onboarded") private var onboarded = false
   @AppStorage("sidebarHidden") private var sidebarHidden = false
-  @State private var width: CGFloat = 1280
+  @State private var isRoomy = true
   @State private var searchRequested = false
   @State private var fullScreen = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var onboarding = false
   @Namespace private var flights
-  @State private var tileFrames: [Int: CGRect] = [:]
   @State private var fileFlight: FileFlight?
+  @State private var paneExpanded = false
 
   var body: some View {
     Group {
@@ -50,9 +49,9 @@ struct WorkspaceView: View {
     .background(Palette.paper)
     .ignoresSafeArea(.container, edges: .top)
     .onAppear(perform: decideOnboarding)
-    .onChange(of: model.home?.clients.isEmpty) { _, _ in decideOnboarding() }
-    .onReceive(model.$selected) { value in
-      if value != nil {
+    .modifier(OnboardingObserver(model: model, decide: decideOnboarding))
+    .onChange(of: model.selectionRevision, initial: true) { _, _ in
+      if model.selected != nil {
         newTask = false
         settingsOpen = false
       }
@@ -100,11 +99,11 @@ struct WorkspaceView: View {
 
   // Below this width the sidebar, a 440pt column and the changes pane no longer
   // fit together; an open pane folds the sidebar to its rail until the user asks.
-  private static let column: CGFloat = 440
-  private static let roomy: CGFloat = 256 + column + ReviewPane.defaultWidth + 2 * Elevation.margin
+  nonisolated private static let column: CGFloat = 440
+  nonisolated private static let roomy: CGFloat = 256 + column + ReviewPane.defaultWidth + 2 * Elevation.margin
   private var sidebarShown: Bool {
     guard !sidebarHidden else { return false }
-    guard width < Self.roomy, let id = model.selected, !newTask, !settingsOpen else {
+    guard !isRoomy, let id = model.selected, !newTask, !settingsOpen else {
       return true
     }
     return !paneBinding(id).wrappedValue
@@ -116,7 +115,7 @@ struct WorkspaceView: View {
       } else {
         sidebarHidden = false
         // Showing it in a narrow window makes room by closing the pane.
-        if width < Self.roomy, let id = model.selected { remember(id) { $0.open = false } }
+        if !isRoomy, let id = model.selected { remember(id) { $0.open = false } }
       }
     }
   }
@@ -127,56 +126,43 @@ struct WorkspaceView: View {
   }
 
   private var workspace: some View {
-    GeometryReader { proxy in
-      HStack(spacing: 0) {
-        sidebar
-        screen.padding(EdgeInsets(top: Elevation.margin, leading: 0, bottom: Elevation.margin, trailing: Elevation.margin))
-      }
-      // The paper above the sheets still moves the window.
-      .overlay(alignment: .top) { TitlebarBackground().frame(height: Elevation.margin) }
-      .onPreferenceChange(TileFrames.self) { tileFrames = $0 }
-      .onChange(of: tileFrames) { _, _ in aim() }
-      .overlay(alignment: .topLeading) {
-        if let fileFlight {
-          let origin = proxy.frame(in: .global).origin
-          let rect = fileFlight.to ?? fileFlight.from
-          FileChip(file: fileFlight.file)
-            .elevation(.floating)
-            .scaleEffect(fileFlight.to == nil ? 1 : 0.95)
-            .position(x: rect.midX - origin.x, y: rect.midY - origin.y)
-            .opacity(fileFlight.landed ? 0 : 1)
-            .allowsHitTesting(false)
-        }
-      }
-      .environment(\.flights, flights)
-      // Measure the window's offered width, before pane minimums affect layout.
-      .onAppear { width = proxy.size.width }
-      .onChange(of: proxy.size.width) { _, value in width = value }
-      .onAppear {
-        memories = (try? JSONDecoder().decode([PaneMemory].self, from: paneMemoryData)) ?? []
-        model.previewsChosen = { id, previews in
-          remember(id) { memory in
-            memory.files = previews.compactMapValues { preview in
-              if case .failed = preview { return nil }
-              return PaneMemory.File(path: preview.path, name: preview.name)
-            }
+    HStack(spacing: 0) {
+      sidebar
+      screen.padding(EdgeInsets(top: Elevation.margin, leading: 0, bottom: Elevation.margin, trailing: Elevation.margin))
+    }
+    // The paper above the sheets still moves the window.
+    .overlay(alignment: .top) { TitlebarBackground().frame(height: Elevation.margin) }
+    .modifier(FileFlightHost(request: fileFlight))
+    .environment(\.flights, flights)
+    // Measure the window's offered width, before pane minimums affect layout.
+    .onGeometryChange(for: Bool.self) { $0.size.width >= Self.roomy } action: { isRoomy = $0 }
+    .onAppear {
+      memories = (try? JSONDecoder().decode([PaneMemory].self, from: paneMemoryData)) ?? []
+      model.previewsChosen = { id, previews in
+        remember(id) { memory in
+          memory.files = previews.compactMapValues { preview in
+            if case .failed = preview { return nil }
+            return PaneMemory.File(path: preview.path, name: preview.name)
           }
         }
-        recall(model.selected)
       }
-      .onChange(of: model.selected) { _, id in recall(id) }
-      // The task's row, which tells it apart, can arrive after the task opens.
-      .onChange(of: model.selected.flatMap(stamp) == nil) { _, missing in if !missing { recall(model.selected) } }
-      .onChange(of: model.control?.session) { _, _ in reopenFiles() }
-      // Resizing tiles changes the layout on every step; save once it settles.
-      .onChange(of: pane) { _, layout in
-        guard let id = model.selected else { return }
-        layoutSave?.cancel()
-        layoutSave = Task { @MainActor in
-          try? await Task.sleep(for: .milliseconds(400))
-          guard !Task.isCancelled else { return }
-          remember(id) { $0.layout = layout }
-        }
+      recall(model.selected)
+    }
+    .onChange(of: model.selected) { _, id in recall(id) }
+    // The task's row, which tells it apart, can arrive after the task opens.
+    .modifier(TaskIdentityObserver(model: model) { identity in
+      taskIdentity = identity
+      if identity != nil { recall(model.selected) }
+    })
+    .modifier(TaskSessionObserver(model: model, reopen: reopenFiles))
+    // Resizing tiles changes the layout on every step; save once it settles.
+    .onChange(of: pane) { _, layout in
+      guard let id = model.selected else { return }
+      layoutSave?.cancel()
+      layoutSave = Task { @MainActor in
+        try? await Task.sleep(for: .milliseconds(400))
+        guard !Task.isCancelled else { return }
+        remember(id) { $0.layout = layout }
       }
     }
   }
@@ -219,102 +205,32 @@ struct WorkspaceView: View {
         newTask = false
       }.onPaper()
     } else if let id = model.selected {
-      HStack(spacing: 0) {
-        VStack(spacing: 0) {
-          TaskHeader(
-            model: model, paneOpen: paneBinding(id), title: title(id), project: project(id)
-          ) { modal.confirmTrash(id, model: model) }
-          TrunkView(
-            items: model.trunk, inspect: model.inspect,
-            account: { attempt in model.taskAccountLabel(attempt: attempt) },
-            effort: { role, name in model.taskEffort(role: role, model: name) }, column: column(id),
-            margin: margin(id),
-            earlier: model.historyHasPrevious && model.firstSequence > 1
-              ? { model.history(before: model.firstSequence) } : nil,
-            earliest: model.firstSequence,
-            decision: model.control?.question_options.isEmpty == false
-              ? TrunkDecision(
-                options: model.control?.question_options ?? [], root: model.workspace?.path,
-                enabled: model.canAct, choose: model.answer)
-              : nil,
-            turn: ResponseCard.shows(model) ? AnyView(ResponseCard(model: model)) : nil)
-            .id(id)
-            .environment(\.openFile) { file, from in
-              withAnimation(reduceMotion ? nil : Motion.ease) {
-                pane.focusedTab = .files
-                paneBinding(id).wrappedValue = true
-              }
-              model.openFile(atPath: file.path, tile: pane.focused)
-              if let from, !reduceMotion { fly(file, from: from, to: pane.focused) }
-            }
-            .environment(\.paneSplit) { item, edge in
-              withAnimation(reduceMotion ? nil : Motion.ease) { paneBinding(id).wrappedValue = true }
-              var tile = pane.focused
-              withAnimation(reduceMotion ? nil : Motion.spring) {
-                tile = pane.place(at: pane.focused, edge, size: tileSizes[pane.focused])
-              }
-              model.open(item, tile: tile)
-            }
-          VStack(alignment: .leading, spacing: 10) {
-            if let error = model.error {
-              ErrorLine(text: error, opensSettings: model.errorOpensSettings) { model.error = nil }
-            }
-            if let notice = model.startNotices[id] {
-              ErrorLine(text: notice, tone: Palette.fog) { model.startNotices[id] = nil }
-            }
-            Composer(model: model)
-            UsageStrip(model: model)
+      TaskWorkspace(model: model, id: id, pane: $pane,
+        paneOpen: paneBinding(id), paneExpanded: $paneExpanded,
+        trash: { modal.confirmTrash(id, model: model) })
+        .environment(\.openFile) { file, from in
+          withAnimation(reduceMotion ? nil : Motion.ease) {
+            pane.focusedTab = .files
+            paneBinding(id).wrappedValue = true
           }
-          .frame(maxWidth: column(id))
-          .padding(EdgeInsets(top: 8, leading: margin(id), bottom: 14, trailing: margin(id)))
-          .frame(maxWidth: .infinity, alignment: .leading)
+          model.openFile(atPath: file.path, tile: pane.focused)
+          if let from, !reduceMotion { fly(file, from: from, to: pane.focused) }
         }
-        .frame(minWidth: Self.column, maxWidth: .infinity)
-        .onPaper(clip: false)
-        if paneBinding(id).wrappedValue {
-          TaskPane(model: model, layout: $pane, tileSizes: $tileSizes, width: $paneWidth, reading: reading(id)) {
-            withAnimation(Motion.ease) { paneBinding(id).wrappedValue = false }
-          }
-          .transition(.move(edge: .trailing))
-        }
-      }
+
     }
   }
 
-  // The centre's width decides the column and its margins: the window less the sidebar and pane.
-  private func center(_ id: Int64) -> CGFloat {
-    let side = sidebarShown ? 256 : Sidebar.railWidth
-    let pane: CGFloat =
-      paneBinding(id).wrappedValue ? ReviewPane.shown(paneWidth, reading: reading(id)) + Elevation.margin : 0
-    return width - side - pane - Elevation.margin
-  }
-  private func column(_ id: Int64) -> CGFloat { TrunkView.column(for: center(id)) }
-  private func margin(_ id: Int64) -> CGFloat { TrunkView.margin(for: center(id)) }
-  // An open file widens the pane only while the conversation keeps its minimum column.
-  private func reading(_ id: Int64) -> Bool {
-    guard pane.tiles.contains(where: { $0.tab == .files && model.previews[$0.id] != nil }) else { return false }
-    let side = sidebarShown ? 256 : Sidebar.railWidth
-    return width - side - ReviewPane.readingWidth - 3 * Elevation.margin >= Self.column
-  }
-  private func project(_ id: Int64) -> String {
-    if model.isChat(id) { return "" }
-    let path = model.taskRows.first { $0.id == id }?.project ?? ""
-    return model.projectName(path)
-  }
-  private func title(_ id: Int64) -> String {
-    model.taskRows.first { $0.id == id }?.name ?? ""
-  }
   private func paneBinding(_ id: Int64) -> Binding<Bool> {
     Binding(
       // In a narrow window the pane waits for the user, so opening a task
       // does not take the sidebar away.
       get: {
-        saved(id)?.open ?? (!(model.changes?.files.isEmpty ?? true) && width >= Self.roomy)
+        saved(id)?.open ?? (!(model.changes?.files.isEmpty ?? true) && isRoomy)
       },
       set: { value in remember(id) { $0.open = value } })
   }
   private func stamp(_ id: Int64) -> UInt64? {
-    model.taskRows.first { $0.id == id }.map { PaneMemory.stamp(request: $0.request, workspace: $0.workspace) }
+    taskIdentity.flatMap { $0.id == id ? $0.stamp : nil }
   }
   private func saved(_ id: Int64) -> PaneMemory? {
     guard let stamp = stamp(id) else { return nil }
@@ -329,17 +245,94 @@ struct WorkspaceView: View {
     memories = Array(memories.prefix(PaneMemory.limit))
     if let data = try? JSONEncoder().encode(memories) { paneMemoryData = data }
   }
-  // The clicked chip lifts and flies to the tile its file opens in, then fades
-  // as the file arrives. A panel that is still opening is aimed at once it has
-  // laid the tile out, and a tile that moves as the panel widens is followed.
   private func fly(_ file: FileTouch, from: CGRect, to tile: Int) {
-    let flight = FileFlight(file: file, from: from, tile: tile)
-    fileFlight = flight
-    aim()
-    Task { @MainActor in
-      try? await Task.sleep(for: .seconds(1))
-      if fileFlight?.id == flight.id && fileFlight?.to == nil { fileFlight = nil }
+    fileFlight = FileFlight(file: file, from: from, tile: tile)
+  }
+
+  // Another task has its own tiles and files.
+  private func recall(_ id: Int64?) {
+    paneExpanded = false
+    let memory = id.flatMap(saved)
+    layoutSave?.cancel()
+    pane = memory?.layout ?? PaneLayout(tab: pane.focusedTab)
+    restoring = memory?.files ?? [:]
+    reopenFiles()
+  }
+  // Files reopen once the task's session is there to read them.
+  private func reopenFiles() {
+    guard !restoring.isEmpty, model.control != nil else { return }
+    let files = restoring
+    restoring = [:]
+    for (tile, file) in files where pane.tiles.contains(where: { $0.id == tile }) {
+      model.openFile(file.path, name: file.name, tile: tile)
     }
+  }
+}
+
+private struct TaskIdentity: Equatable {
+  let id: Int64
+  let stamp: UInt64
+}
+private struct TaskIdentityObserver: ViewModifier {
+  let model: AppModel
+  let update: (TaskIdentity?) -> Void
+  func body(content: Content) -> some View {
+    let identity = model.taskRows.first { $0.id == model.selected }.map {
+      TaskIdentity(id: $0.id, stamp: PaneMemory.stamp(request: $0.request, workspace: $0.workspace))
+    }
+    content.onChange(of: identity, initial: true) { _, value in update(value) }
+  }
+}
+
+// Observe session and connection changes below the structural window body.
+private struct TaskSessionObserver: ViewModifier {
+  let model: AppModel
+  let reopen: () -> Void
+  func body(content: Content) -> some View {
+    content.onChange(of: model.control?.session) { _, _ in reopen() }
+  }
+}
+private struct OnboardingObserver: ViewModifier {
+  let model: AppModel
+  let decide: () -> Void
+  func body(content: Content) -> some View {
+    content.onChange(of: model.home?.clients.isEmpty) { _, _ in decide() }
+  }
+}
+
+// Frame changes and flight animation stay in this overlay, without invalidating
+// the sidebar or conversation. The window supplies only a new click request.
+private struct FileFlightHost: ViewModifier {
+  let request: FileFlight?
+  @State private var tileFrames: [Int: CGRect] = [:]
+  @State private var fileFlight: FileFlight?
+  func body(content: Content) -> some View {
+    content
+      .onPreferenceChange(TileFrames.self) { tileFrames = $0 }
+      .onChange(of: tileFrames) { _, _ in aim() }
+      .onChange(of: request?.id) { _, _ in
+        fileFlight = request
+        aim()
+        let id = request?.id
+        Task { @MainActor in
+          try? await Task.sleep(for: .seconds(1))
+          if fileFlight?.id == id && fileFlight?.to == nil { fileFlight = nil }
+        }
+      }
+      .overlay(alignment: .topLeading) {
+        if let fileFlight {
+          GeometryReader { proxy in
+            let origin = proxy.frame(in: .global).origin
+            let rect = fileFlight.to ?? fileFlight.from
+            FileChip(file: fileFlight.file)
+              .elevation(.floating)
+              .scaleEffect(fileFlight.to == nil ? 1 : 0.95)
+              .position(x: rect.midX - origin.x, y: rect.midY - origin.y)
+              .opacity(fileFlight.landed ? 0 : 1)
+              .allowsHitTesting(false)
+          }
+        }
+      }
   }
   private func aim() {
     guard let flight = fileFlight, !flight.landed, let frame = tileFrames[flight.tile] else { return }
@@ -358,22 +351,115 @@ struct WorkspaceView: View {
     }
   }
 
-  // Another task has its own tiles and files.
-  private func recall(_ id: Int64?) {
-    let memory = id.flatMap(saved)
-    layoutSave?.cancel()
-    pane = memory?.layout ?? PaneLayout(tab: pane.focusedTab)
-    restoring = memory?.files ?? [:]
-    reopenFiles()
-  }
-  // Files reopen once the task's session is there to read them.
-  private func reopenFiles() {
-    guard !restoring.isEmpty, model.control != nil else { return }
-    let files = restoring
-    restoring = [:]
-    for (tile, file) in files where pane.tiles.contains(where: { $0.id == tile }) {
-      model.openFile(file.path, name: file.name, tile: tile)
+}
+
+private struct TaskWorkspace: View {
+  let model: AppModel
+  let id: Int64
+  @Binding var pane: PaneLayout
+  @State private var tileSizes: [Int: CGSize] = [:]
+  @Binding var paneOpen: Bool
+  @Binding var paneExpanded: Bool
+  let trash: () -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  var body: some View {
+    GeometryReader { proxy in
+      HStack(spacing: 0) {
+        TaskConversation(model: model, id: id, paneOpen: $paneOpen,
+          trash: trash)
+          .frame(minWidth: 440, maxWidth: .infinity)
+          .onPaper(clip: false)
+          .frame(width: paneExpanded && paneOpen ? 0 : nil).clipped()
+          .opacity(paneExpanded && paneOpen ? 0 : 1)
+          .allowsHitTesting(!(paneExpanded && paneOpen)).accessibilityHidden(paneExpanded && paneOpen)
+        if paneOpen {
+          TaskPane(model: model, layout: $pane, tileSizes: $tileSizes,
+            reading: pane.tiles.contains { $0.tab == .files && model.previews[$0.id] != nil }
+              && proxy.size.width - ReviewPane.readingWidth - 2 * Elevation.margin >= 440,
+            room: proxy.size.width - 440 - 2 * Elevation.margin, expanded: $paneExpanded) {
+              withAnimation(Motion.ease) { paneOpen = false; paneExpanded = false }
+            }
+            .transition(.move(edge: .trailing))
+        }
+      }
     }
+    .environment(\.paneSplit) { item, edge in
+      withAnimation(reduceMotion ? nil : Motion.ease) { paneOpen = true }
+      var tile = pane.focused
+      withAnimation(reduceMotion ? nil : Motion.spring) {
+        tile = pane.place(at: pane.focused, edge, size: tileSizes[pane.focused])
+      }
+      model.open(item, tile: tile)
+    }
+  }
+}
+
+private struct TaskConversation: View {
+  let model: AppModel
+  let id: Int64
+  @Binding var paneOpen: Bool
+  let trash: () -> Void
+  var body: some View {
+    GeometryReader { proxy in
+      VStack(spacing: 0) {
+        TaskHeading(model: model, id: id, paneOpen: $paneOpen, trash: trash)
+        TaskThread(model: model)
+        TaskComposer(model: model, id: id)
+      }
+      .environment(\.trunkColumn, TrunkColumn(proxy.size.width))
+    }
+  }
+}
+
+private struct TaskHeading: View {
+  let model: AppModel
+  let id: Int64
+  @Binding var paneOpen: Bool
+  let trash: () -> Void
+  var body: some View {
+    let task = model.taskRows.first { $0.id == id }
+    TaskHeader(model: model, paneOpen: $paneOpen, title: task?.name ?? "",
+      project: model.isChat(id) ? "" : model.projectName(task?.project ?? ""), moveToTrash: trash)
+  }
+}
+
+// These boundaries keep polling and typing out of the window's structural body.
+struct TaskThread: View {
+  let model: AppModel
+  var body: some View {
+    TrunkView(items: model.trunk, state: model.trunkState, inspect: model.inspect,
+      account: { model.taskAccountLabel(attempt: $0) },
+      effort: { model.taskEffort(role: $0, model: $1) },
+      earlier: model.historyHasPrevious && model.firstSequence > 1
+        ? { model.history(before: model.firstSequence) } : nil,
+      initialLoading: model.initialTrunkPages,
+      historyLoading: model.historyLoading,
+      decision: model.control?.question_options.isEmpty == false
+        ? TrunkDecision(options: model.control?.question_options ?? [], root: model.workspace?.path,
+          enabled: model.canAct, choose: model.answer) : nil,
+      turn: ResponseCard.shows(model) ? AnyView(ResponseCard(model: model)) : nil)
+      .id(model.selected)
+  }
+}
+
+private struct TaskComposer: View {
+  let model: AppModel
+  let id: Int64
+  @Environment(\.trunkColumn) private var column
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      if let error = model.error {
+        ErrorLine(text: error, opensSettings: model.errorOpensSettings) { model.error = nil }
+      }
+      if let notice = model.startNotices[id] {
+        ErrorLine(text: notice, tone: Palette.fog) { model.startNotices[id] = nil }
+      }
+      Composer(model: model)
+      UsageStrip(model: model)
+    }
+    .frame(maxWidth: column.width)
+    .padding(EdgeInsets(top: 8, leading: column.margin, bottom: 14, trailing: column.margin))
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -397,43 +483,40 @@ private struct ErrorLine: View {
 
 // What the task has used so far, quiet under the message box. Provider token
 // units differ, so totals stay per provider; each role's detail opens above.
-private struct UsageStrip: View {
-  @ObservedObject var model: AppModel
+struct UsageStrip: View {
+  let model: AppModel
+  @State private var card = false
   @State private var open = false
   @State private var detailHeight: CGFloat = 560
   var body: some View {
     if let report = model.report, !report.tokens.isEmpty {
-      Button { open.toggle() } label: {
-        HStack(spacing: 12) {
+      Button { card.toggle() } label: {
+        // This task's tokens, not the plan usage in the sidebar: per provider a dot, the
+        // tokens it used and a ring for its fullest conversation. The card has the rest.
+        HStack(spacing: 14) {
           ForEach(report.tokens, id: \.provider) { entry in
-            let meters = report.meters(provider: entry.provider)
+            // The same figure for every provider, the tokens it used, which every provider
+            // reports; cost, which only some report, is in the card.
+            let headline = "\(Self.short(Self.total(entry.tokens))) tokens"
             HStack(spacing: 5) {
               ProviderMark(provider: entry.provider, size: 6)
-              Text("\(Self.short(entry.tokens.input_tokens)) in")
-                .rolling(entry.tokens.input_tokens.map(Double.init))
-              if let rate = TaskUsageReport.cacheRate(meters) {
-                Text("· \(Int((rate * 100).rounded()))% cached").foregroundStyle(Palette.ink)
-              }
-              Text("· \(Self.short(entry.tokens.output_tokens)) out")
-                .rolling(entry.tokens.output_tokens.map(Double.init))
-              if let cost = TaskUsageReport.cost(meters) { Text("· \(cost.short)") }
-              if entry.tokens.incomplete { Text("· partly unreported") }
+              Text(headline).foregroundStyle(Palette.ink)
+              ContextRing(fill: Self.context(report, entry.provider)?.value)
             }
-          }
-          if let calls = report.calls, calls.total > 0 {
-            HStack(spacing: 5) {
-              Text(Self.plural(calls.total, "call") + (calls.incomplete ? "+" : ""))
-                .rolling(Double(calls.total))
-              if calls.repairs > 0 { Text("· " + Self.plural(calls.repairs, "repair")) }
-            }
-            .fixedSize().layoutPriority(1)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(ProviderDirectory.name(entry.provider)), \(headline)")
           }
         }
-        .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
+        .font(Typeface.text(11.5)).monospacedDigit()
         .padding(.horizontal, 6).frame(height: 22).contentShape(Rectangle())
       }
       .buttonStyle(.tactile(.ghost, radius: 6))
-      .tip("Tokens this task used. Click for each role")
+      .hoverCard(isPresented: $card) {
+        TaskUsageCard(report: report, model: model) {
+          card = false
+          open = true
+        }
+      }
       .popover(isPresented: $open, arrowEdge: .top) {
         // A long task scrolls past the cap; a short one keeps its own height.
         ScrollView {
@@ -462,10 +545,125 @@ private struct UsageStrip: View {
       .accessibilityLabel("Task usage")
     }
   }
+  // Input and output together: what the provider spent on this task.
+  static func total(_ tokens: TaskUsageReport.Tokens) -> Int64? {
+    guard let input = tokens.input_tokens else { return tokens.output_tokens }
+    return input + (tokens.output_tokens ?? 0)
+  }
+  // The provider's fullest conversation at its latest request, and whose it is.
+  // A provider that reports no context window has none.
+  static func context(_ report: TaskUsageReport, _ provider: String) -> (value: Double, role: String)? {
+    report.rows.filter { $0.id.assigned.provider == provider }
+      .compactMap { row in row.context.map { ($0, row.id.role) } }
+      .max { $0.0 < $1.0 }
+  }
   static func plural(_ count: UInt64, _ noun: String) -> String { "\(count) \(noun)\(count == 1 ? "" : "s")" }
   // 418K, 1.2M: the strip only needs the size; the detail has exact counts.
   static func short(_ value: Int64?) -> String {
     value.map { $0.formatted(.number.notation(.compactName).precision(.significantDigits(1...3))) } ?? "–"
+  }
+}
+
+// How full a conversation's context window is: a progress ring on a full track, as in
+// other coding apps; red from 90%. The track tells it apart from the turning arc.
+// Every provider has the ring; one that reports no context window, or has not
+// answered yet, shows it dashed and empty, so the row reads the same everywhere.
+private struct ContextRing: View {
+  let fill: Double?
+  var size: CGFloat = 12
+  var body: some View {
+    let label = fill.map { "Context \(Int(($0 * 100).rounded()))% full" } ?? "Context not reported"
+    ZStack {
+      if let fill {
+        Circle().stroke(Palette.branch, lineWidth: 2.5)
+        Circle().trim(from: 0, to: min(fill, 1))
+          .stroke(fill >= 0.9 ? Palette.red : Palette.ink, style: StrokeStyle(lineWidth: 2.5, lineCap: .butt))
+          .rotationEffect(.degrees(-90))
+      } else {
+        Circle().stroke(Palette.faint, style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+      }
+    }
+    .frame(width: size, height: size)
+    .tip(label)
+    .accessibilityLabel(label)
+  }
+}
+
+// The task's usage at a glance: per provider what it cost, its tokens, how full its
+// fullest conversation is, and the roles that ran on it. Full report keeps every fact.
+private struct TaskUsageCard: View {
+  let report: TaskUsageReport
+  let model: AppModel
+  let full: () -> Void
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(report.tokens, id: \.provider) { entry in
+        provider(entry)
+        Divider().overlay(Palette.rule)
+      }
+      HStack(spacing: 10) {
+        if let calls = report.calls, calls.total > 0 {
+          Text(UsageStrip.plural(calls.total, "call") + (calls.incomplete ? "+" : ""))
+            .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
+        }
+        Spacer()
+        Button("Full report", action: full).buttonStyle(.tactile(.ghost))
+          .font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink).focusEffectDisabled()
+      }
+      .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 6)
+    }
+    .frame(width: 340)
+    .background(Palette.sheet)
+  }
+
+  private func provider(_ entry: TaskUsageReport.ProviderTokens) -> some View {
+    let meters = report.meters(provider: entry.provider)
+    let rows = report.rows.filter { $0.id.assigned.provider == entry.provider }
+    return VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 7) {
+        ProviderMark(provider: entry.provider, size: 7)
+        Text(ProviderDirectory.name(entry.provider)).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
+        Spacer()
+        if let cost = TaskUsageReport.cost(meters) {
+          Text(cost.short).font(Typeface.text(12.5, .semibold)).monospacedDigit().foregroundStyle(Palette.black)
+        }
+      }
+      HStack(spacing: 14) {
+        figure(UsageStrip.short(entry.tokens.input_tokens), "in")
+        if let rate = TaskUsageReport.cacheRate(meters) { figure("\(Int((rate * 100).rounded()))%", "cached") }
+        figure(UsageStrip.short(entry.tokens.output_tokens), "out")
+        if entry.tokens.incomplete { Text("Some calls unreported").foregroundStyle(Palette.faint) }
+      }
+      .font(Typeface.text(11.5)).monospacedDigit()
+      if let context = UsageStrip.context(report, entry.provider) {
+        HStack(spacing: 10) {
+          Text("Context").font(Typeface.text(11.5)).foregroundStyle(Palette.ink).frame(width: 52, alignment: .leading)
+          UsageGauge(strands: [.init(value: context.value * 100, cap: nil, over: context.value >= 0.9)],
+                     tint: context.value >= 0.9 ? Palette.red : Palette.ink, cells: 16, height: 6)
+          Text("\(Int((context.value * 100).rounded()))%").font(Typeface.text(11.5)).monospacedDigit()
+            .foregroundStyle(context.value >= 0.9 ? Palette.red : Palette.black).frame(width: 36, alignment: .trailing)
+          Text(model.roleLabel(context.role).name).font(Typeface.text(11.5)).foregroundStyle(Palette.fog).lineLimit(1)
+        }
+      }
+      // The roles that ran on this provider, the most tokens first.
+      VStack(alignment: .leading, spacing: 4) {
+        ForEach(rows.sorted { ($0.input ?? 0) > ($1.input ?? 0) }) { row in
+          HStack(spacing: 8) {
+            Text(model.roleLabel(row.id.role).name).foregroundStyle(Palette.ink).lineLimit(1)
+            Text(row.id.reportedModel ?? row.id.assigned.model).foregroundStyle(Palette.fog).lineLimit(1)
+            Spacer(minLength: 8)
+            Text(UsageStrip.short(row.input)).foregroundStyle(Palette.ink) + Text(" in").foregroundColor(Palette.fog)
+          }
+          .font(Typeface.text(11.5)).monospacedDigit()
+        }
+      }
+      .padding(.top, 2)
+    }
+    .padding(.horizontal, 14).padding(.vertical, 12)
+  }
+
+  private func figure(_ value: String, _ unit: String) -> some View {
+    Text(value).foregroundColor(Palette.ink) + Text(" " + unit).foregroundColor(Palette.fog)
   }
 }
 

@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 
 // Modal cards and segmented choices drawn in the canvas style instead of the
@@ -8,8 +9,9 @@ import SwiftUI
 // Any screen presents through the environment, so a card is never clipped to
 // the panel that asked for it.
 @MainActor
-final class ModalCenter: ObservableObject {
-  @Published fileprivate var card: AnyView?
+@Observable
+final class ModalCenter {
+  fileprivate var card: AnyView?
   private var onDismiss: (() -> Void)?
 
   func present<Card: View>(onDismiss: (() -> Void)? = nil, @ViewBuilder _ card: () -> Card) {
@@ -59,12 +61,12 @@ extension View {
   // Hosts the window's modal card over a dimmed backdrop. Clicking the
   // backdrop or pressing Escape dismisses it.
   func modalHost(_ center: ModalCenter) -> some View {
-    modifier(ModalHost(center: center)).environmentObject(center)
+    modifier(ModalHost(center: center)).environment(center)
   }
 }
 
 private struct ModalHost: ViewModifier {
-  @ObservedObject var center: ModalCenter
+  var center: ModalCenter
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func body(content: Content) -> some View {
@@ -775,6 +777,104 @@ struct TurningArc: NSViewRepresentable {
   }
 }
 
+// Work under way: a line whose words a soft light passes over, left to right, again
+// and again. Core Animation draws the words and moves the light, so a working line
+// costs no SwiftUI frames; with Reduce Motion the words stand still.
+struct SweepText: NSViewRepresentable {
+  struct Run: Equatable {
+    let text: String
+    var mono = false
+    var color: Color = Palette.fog
+  }
+  let runs: [Run]
+  var size: CGFloat = 12.5
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  func makeNSView(context: Context) -> LineView { LineView() }
+  func updateNSView(_ view: LineView, context: Context) { view.show(self, moving: !reduceMotion) }
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: LineView, context: Context) -> CGSize? {
+    let natural = nsView.natural(self)
+    return CGSize(width: min(natural.width, proposal.width ?? natural.width), height: natural.height)
+  }
+
+  final class LineView: MotionView {
+    private let words = CATextLayer()
+    private let lit = CALayer()
+    private let glyphs = CATextLayer()
+    private let band = CAGradientLayer()
+    private var spec: SweepText?
+    private var moving = true
+
+    override func setUp() {
+      for text in [words, glyphs] {
+        text.truncationMode = .middle
+        text.isWrapped = false
+      }
+      band.startPoint = CGPoint(x: 0, y: 0.5)
+      band.endPoint = CGPoint(x: 1, y: 0.5)
+      // The light moves inside a still layer cut to the letters.
+      lit.mask = glyphs
+      lit.addSublayer(band)
+      layer?.addSublayer(words)
+      layer?.addSublayer(lit)
+    }
+    func show(_ next: SweepText, moving: Bool) {
+      let changed = spec != nil && (spec!.runs != next.runs || spec!.size != next.size)
+      spec = next
+      self.moving = moving
+      paint()
+      if changed { needsLayout = true }
+      animate()
+    }
+    func natural(_ spec: SweepText) -> CGSize {
+      let size = string(spec, plain: false).size()
+      return CGSize(width: ceil(size.width), height: ceil(size.height))
+    }
+    private func string(_ spec: SweepText, plain: Bool) -> NSAttributedString {
+      let out = NSMutableAttributedString()
+      for run in spec.runs {
+        let font = run.mono ? Typeface.nsMono(spec.size - 1) : Typeface.nsText(spec.size)
+        let color = plain ? CGColor.black : resolved(run.color)
+        out.append(NSAttributedString(string: run.text, attributes: [.font: font, .foregroundColor: color]))
+      }
+      return out
+    }
+    override func layout() {
+      super.layout()
+      let scale = window?.backingScaleFactor ?? 2
+      still {
+        for text in [words, glyphs] {
+          text.frame = bounds
+          text.contentsScale = scale
+        }
+        lit.frame = bounds
+        band.frame = CGRect(x: -bounds.width, y: 0, width: bounds.width, height: bounds.height)
+      }
+      animate()
+    }
+    override func paint() {
+      guard let spec else { return }
+      let light = resolved(Palette.black)
+      still {
+        words.string = string(spec, plain: false)
+        glyphs.string = string(spec, plain: true)
+        band.colors = [light.copy(alpha: 0)!, light, light.copy(alpha: 0)!]
+      }
+    }
+    override func animate() {
+      band.removeAllAnimations()
+      lit.isHidden = !moving
+      guard moving, window != nil, bounds.width > 0 else { return }
+      let pass = CABasicAnimation(keyPath: "position.x")
+      pass.fromValue = -bounds.width / 2
+      pass.toValue = bounds.width * 1.5
+      pass.duration = 1.6
+      pass.repeatCount = .infinity
+      band.add(pass, forKey: "pass")
+    }
+  }
+}
+
 // The user's turn: a filled amber dot.
 struct TurnDot: View {
   var size: CGFloat = 8
@@ -902,7 +1002,7 @@ struct ProviderMark: View {
 // Reads the shown accounts' usage again now. While any of them is being read
 // it turns into the progress arc.
 struct UsageRefreshButton: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let usages: [ProviderUsage]
   private var reading: Bool {
     usages.contains { model.refreshingUsage.contains(UsageAccount(provider: $0.provider, account: $0.account)) }
@@ -927,17 +1027,16 @@ struct UsageRefreshButton: View {
 
 // Headings, lists, quotes, code fences and paragraphs with inline styling.
 // Model replies keep their line breaks; documents join wrapped lines.
-struct MarkdownText: View {
-  let text: String
-  var size: CGFloat = 13
-  var lineSpacing: CGFloat = 3
-  var keepLines = false
-
-  private enum Block: Hashable {
+struct ParsedMarkdown: Equatable {
+  enum Block: Hashable {
     case heading(Int, String), item(String, String), quote(String), code(String), paragraph(String)
   }
-
-  private var blocks: [Block] {
+  let blocks: [Block]
+  let inline: [String: AttributedString]
+  static func inline(_ text: String) -> AttributedString {
+    (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+  }
+  init(_ text: String, keepLines: Bool = false) {
     var out: [Block] = []
     var paragraph: [String] = []
     var code: [String]?
@@ -981,24 +1080,37 @@ struct MarkdownText: View {
     }
     if let lines = code { out.append(.code(lines.joined(separator: "\n"))) }
     endParagraph()
-    return out
+    blocks = out
+    var parsed: [String: AttributedString] = [:]
+    for block in out {
+      switch block {
+      case .heading(_, let text), .item(_, let text), .quote(let text), .paragraph(let text):
+        if parsed[text] == nil { parsed[text] = Self.inline(text) }
+      case .code: break
+      }
+    }
+    inline = parsed
   }
 
+}
+
+struct MarkdownText: View {
+  let text: String
+  var size: CGFloat = 13
+  var lineSpacing: CGFloat = 3
+  var keepLines = false
+  var parsed: ParsedMarkdown? = nil
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in view(block) }
+      let document = parsed ?? ParsedMarkdown(text, keepLines: keepLines)
+      ForEach(Array(document.blocks.enumerated()), id: \.offset) { _, block in view(block, document: document) }
     }
     .lineSpacing(lineSpacing)
     .frame(maxWidth: .infinity, alignment: .leading)
   }
 
-  private func inline(_ text: String) -> Text {
-    let styled = try? AttributedString(
-      markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-    return Text(styled ?? AttributedString(text))
-  }
-
-  @ViewBuilder private func view(_ block: Block) -> some View {
+  @ViewBuilder private func view(_ block: ParsedMarkdown.Block, document: ParsedMarkdown) -> some View {
+    let inline: (String) -> Text = { Text(document.inline[$0] ?? AttributedString($0)) }
     switch block {
     case .heading(let level, let text):
       inline(text).font(Typeface.text(size + (level == 1 ? 5 : level == 2 ? 2 : 0.5), .semibold))

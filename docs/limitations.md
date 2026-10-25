@@ -224,7 +224,7 @@ Claude 2.1.286은 Haiku처럼 독립 effort가 없는 모델에서 effort 지원
 
 - **Codex:** 선택한 `CODEX_HOME`과 프로젝트의 네이티브 설정·저장된 권한을 사용한다. 대화 생성·재개 시 `config/read`로 읽은 설정의 `developer_instructions`를 앞에 두고 그 뒤에 Sitta의 고정 규칙문을 붙여 `developerInstructions`로 보내며, 호출마다 달라지는 지시는 턴 입력으로 전달한다. Computer Use 지원 경계에 명시한 화면 기능을 제외한 네이티브 기능 플래그와 웹 검색 설정을 보존한다. 플랫폼이 요청한 명령·파일·추가 권한과 MCP 확인 요청을 기존 승인 화면으로 전달한다. MCP 폼의 요청·응답 실행부는 연결했다. 필수값·자료형·길이·수치 범위·선택지를 검사하고, 잘못된 응답은 입력 대기를 유지한다. 문자열의 format 표기는 MCP 서버가 최종 검사한다. 거절·취소는 입력값 없이 돌려주며 폼 취소가 작업 전체를 중단하지 않는다. 제공사가 요청을 해소하면 해당 입력만 닫고 오래된 응답은 거절한다. 입력 화면은 아직 없으며 Swift 계약은 `NativeTypes.swift`의 `ApprovalPrompt` 주석과 `NativeRequests.swift`의 `respondElicitation`에 있다. 크루 동적 도구는 위 실행기에 연결하며, Sitta가 선언하지 않은 도구에는 미지원 결과를 반환한다. 읽기 전용 역할에는 별도 권한 프로필을 적용한다. [설정 우선순위](https://learn.chatgpt.com/docs/config-file/config-basic), [app-server 프로토콜](https://learn.chatgpt.com/docs/app-server)
 - **Claude:** 선택한 프로필과 프로젝트의 설정·스킬·agent·플러그인·MCP·hook을 네이티브 로더로 읽는다. Sitta의 고정 규칙문은 `--append-system-prompt`로 기본 시스템 프롬프트 뒤에 붙이며 CLAUDE.md는 CLI가 대화에 넣으므로 그대로 상속된다. 도구 허용 목록, strict MCP, 저장된 권한을 무효화하는 요청별 ask 규칙과 스킬 정의 파일 필터를 제거했다. 플랫폼에서 허용한 호출은 추가 승인 없이 결과를 받고, 실제 승인 요청은 Sitta 화면으로 전달한다. 주 모델·effort·speed·fallback 검사는 유지하며 내부 helper 모델은 같은 값으로 강제하지 않는다. 읽기 전용 역할은 프로세스의 파일 쓰기를 제한한다. [스킬 설정](https://code.claude.com/docs/en/skills), [설정 출처](https://code.claude.com/docs/en/settings#settings-precedence)
-- **Antigravity:** 계정·작업·대화별 영구 실행 프로필에서 매 실행마다 사용자 config 연결을 새로 만들고, 사용자 hook에 Sitta의 도구·종료 관측 hook을 합친다. 전역 규칙 폴더 `config/rules`만은 프로필의 실제 디렉터리로 만들어 사용자의 규칙 파일을 하나씩 연결하고 그 옆에 Sitta의 고정 규칙문을 `trigger: always_on` 규칙 파일로 둔다. 같은 이름의 사용자 규칙이 있으면 연결을 거절한다. 설정 중 주 제공사와 추가 크레딧 값은 Sitta 정책으로 고정한다. 기본 네이티브 agent와 저장된 플랫폼 권한을 사용하며 `--dangerously-skip-permissions`를 보내지 않는다. 관측 hook의 `allow`는 플랫폼 권한 정책을 우회하지 않는다. headless의 대화형 승인 입력은 중계하지 못하므로 기존 허용이 없는 호출은 플랫폼이 거절할 수 있다. 사용자 hook 이름이 Sitta 관측 hook과 실제로 충돌하거나 관측 hook이 비활성화되면 연결 오류로 알린다. [headless](https://antigravity.google/docs/cli/headless), [권한](https://antigravity.google/docs/permissions?tab=cli), [hook](https://antigravity.google/docs/hooks)
+- **Antigravity:** 계정·작업·대화별 영구 실행 프로필에서 매 실행마다 사용자 config 연결을 새로 만들고, 사용자 hook에 Sitta의 도구·종료 관측 hook을 합친다. 전역 규칙 폴더 `config/rules`만은 프로필의 실제 디렉터리로 만들어 사용자의 규칙 파일을 하나씩 연결하고 그 옆에 Sitta의 고정 규칙문을 `trigger: always_on` 규칙 파일로 둔다. 같은 이름의 사용자 규칙이 있으면 연결을 거절한다. 설정 중 주 제공사와 추가 크레딧 값은 Sitta 정책으로 고정한다. 기본 네이티브 agent와 저장된 플랫폼 권한을 사용하며 `--dangerously-skip-permissions`를 보내지 않는다. 관측 hook의 `allow`는 플랫폼 권한 정책을 우회하지 않는다. headless에는 승인 입력이 없어 기존 허용 밖의 호출은 플랫폼이 프롬프트 없이 거절한다(아래 Antigravity headless 권한 재현). 사용자 hook 이름이 Sitta 관측 hook과 실제로 충돌하거나 관측 hook이 비활성화되면 연결 오류로 알린다. [headless](https://antigravity.google/docs/cli/headless), [권한](https://antigravity.google/docs/permissions?tab=cli), [hook](https://antigravity.google/docs/hooks)
 
 주 역할의 읽기 전용 경계는 내부 helper에도 적용된다. helper의 결과는 해당 역할 내부 근거이며 별도 팀 역할의 기여를 대신하지 않는다. Claude의 `model_defined` effort는 별도 effort 옵션을 보내지 않으며, 내부 helper 모델과 effort가 부모와 다르다는 이유로 차단하지 않는다. 플랫폼이 보고하지 않은 helper 사용량·모델은 추정하지 않는다.
 
@@ -273,6 +273,20 @@ Claude 실제 실행 검증에는 이미 설치된 2.1.286을 사용했다. Anti
 `session.rs`·`transcript.rs`는 테스트를 포함해 692→380줄이다. 377줄을 제거하고 65줄을 추가해 순감 312줄이며, 실행 시간·메모리 개선 수치는 측정하지 않았다.
 
 수정한 연결 검사도 공식 1.4.2로 모델 호출 없이 통과했다(`installed_cli_compatibility_without_model_calls`, `TestedVersion`, Gemini 3.8 Flash high·medium·low 3개). 실구독 검증은 CLI의 이벤트와 재개 경로에 한정했다. 검증용 Stop hook의 잘못된 중첩 형식은 실행 중 거절됐고, 어댑터와 같은 직접 handler 형식으로 고친 뒤에는 모델 호출 없는 `/hooks` 조회만 확인했다. 완성된 어댑터의 실구독 전체 흐름, 실제 계정 전환·동시 실행·휴지통 만료, 사용자 플러그인 전체 조합과 장기 실행은 미검증이다. 로컬 피어는 실제 CLI DB와 다른 저장 형식으로 재개·누적 사용량 차감·취소 뒤 재개 거절을 검사하고, 실제 OS sandbox로 다른 프로필·설정·소켓 보호를 검사한다. 설정 갱신과 작업별 만료 정리도 로컬 테스트로 검사한다.
+
+### Antigravity headless 권한 재현
+
+저장된 플랫폼 권한 밖의 명령은 프롬프트 없이 거절된다(soft-deny). 명령이 실행되거나 승인 대기로 멈추지 않는다. 2026-10-25에 설치본 1.4.7과 보관해 둔 공식 1.4.2로 모델 호출 없이 확인했다. 요청받은 1.4.3은 설치본이 같은 날 12:24에 1.4.7로 자동 갱신돼 남아 있지 않았다. 앞뒤 두 버전의 결과가 같았지만 1.4.3 자체는 검사하지 않았다.
+
+재현은 `GEMINI_API_KEY`에 가짜 값을 주고 `GOOGLE_GEMINI_BASE_URL`을 로컬 가짜 Gemini 서버로 돌려, 서버가 대본대로 `run_command` 호출을 돌려주게 했다. 생성 요청은 모두 이 서버로만 왔고, CLI 로그상 인증은 가짜 키(`gemini_api_key`)로만 이뤄져 Google 계정의 사용량 조회도 건너뛰었다. 실행 인자(`--input-format stream-json --output-format stream-json --print-timeout 0 -p ""`, stdin 유지), 실제 사용자 설정과 같은 `permissions.allow`(`command(ls)` 등), `{"decision":"allow"}`를 돌려주는 관측 hook 대역, `native_sandbox`와 같은 seatbelt 프로필은 Sitta와 맞췄다. 유효 `toolPermission`은 기본값 `request-review`였다. Sitta와 다른 점은 `modelProvider`를 `""`(Google 계정) 대신 `gemini`로 둔 것과 `config/projects`를 사용자 폴더 링크 대신 쓰기 가능한 빈 폴더로 둔 것, seatbelt에 신호 제한 규칙을 넣지 않은 것이다.
+
+허용된 `ls`는 프롬프트 없이 실행됐다. 허용 밖의 `touch marker.txt`는 다음과 같이 끝났고 파일은 생기지 않았다. 관측 hook의 `allow`, seatbelt와 hook의 유무에 관계없이 같았다.
+
+- 도구 `step_update`가 `ERROR`이고 메시지는 `permission check failed … user denied permission to run command`다.
+- 거절 결과를 모델에 돌려주지 않고 그 턴을 끝낸다. `result`는 `status:"SUCCESS"`, 빈 `response`, `denied_actions:[{"action":"command"}]`다.
+- stderr에 headless가 승인을 물을 수 없어 자동 거절했다는 안내가 나오고, stdin을 열어 둔 채로 1초 안에 `result`가 온다. 종료 코드는 0이다.
+
+CLI는 허용 밖 명령에 한해 보조 모델에 안전 평가를 먼저 요청한다. 가짜 평가가 심각도 0을 답해도 권한 거절은 같았고, 9를 답하면 거절 사유가 pre-tool hook 차단으로 바뀌고 모델이 마무리 응답을 썼다. 이 평가는 거절을 더할 뿐 허용을 만들지 않는다. 실제 평가 모델의 판정과 사용량은 측정하지 않았다. Bremen은 이 단계를 실패한 명령이 아닌 권한 거절(`Declined`, 타임라인의 denied)로 기록한다. `denied_actions`가 있으면 거절 사실을 영어 한 문장으로 역할 보고에 담는다. 응답이 비면 그 문장이 보고가 되고, 응답이 있으면 끝에 덧붙는다. 거절된 명령은 도구 기록의 명령 문자열에서 가져오며 없으면 종류만 적는다. 이전에는 빈 `response`를 필드 누락으로 보고 턴을 프로토콜 오류로 끝냈다. 거절이 없는 빈 응답은 지금도 오류다. 권한 거절 판정은 단계 오류 메시지의 `permission check failed` 접두어에 의존하며, 이 형식은 1.4.2·1.4.7에서만 관측했다. 실구독 실행에서의 보고는 확인하지 않았다.
 
 ## Computer Use 지원 경계
 
@@ -335,6 +349,12 @@ Git·GitHub 전달은 제공사 기본 도구를 사용한다. 로컬 Git·구�
 화면 읽기는 범위마다 하나씩 진행하고 실패하면 간격을 늘려 최대 30초마다 재시도한다. 무효화된 작업 뷰는 저장한 커서부터 다시 읽으며 실행·승인을 재전송하지 않는다. 변경 파일과 담당 구성도 읽기 실패 뒤 별도로 복구한다. 한도 리셋 대기는 최대 30초마다 시각을 다시 확인하며, 이 확인에 모델 호출이나 사용량 조회를 추가하지 않는다. 실제 수일 연속 사용의 메모리·디스크 증가, 시스템 절전·복귀와 실제 제공사 네트워크 단절의 영향은 아직 검증하지 않았다.
 
 ## 저장·성능
+
+macOS 화면은 `@Observable`의 속성 읽기를 추적한다. 창 루트는 폭 자체를 저장하지 않고 사이드바 접힘 경계만 관찰하며, 중앙 열의 폭·여백과 패널 드래그·타일 프레임은 해당 뷰가 맡는다. 같은 폴링의 표시값 대입은 메인 액터에서 중단 없이 적용한다. Timeline은 행 ID 색인과 변경 장 목록을 유지하고, 스레드 투영은 바뀐 장의 슬롯만 교체한다. 행 창이 이동하거나 이전 기록이 합쳐지면 슬롯 색인을 다시 만들되, 장의 구성과 전역 요약이 같으면 바뀐 행이 속한 장만 재구성한다. 열기 행도 배열 위치가 아닌 ID로 재사용한다. 같은 내용의 마크다운은 항목에 준비한 값을 재사용한다. 화면 밖 행은 지연 배치하고, 펼침 선택과 도착 여부는 작업별 항목 상태에 남긴다. 패널 너비는 드래그 종료 때 저장하며 타일 배치의 400ms 저장 지연은 유지한다.
+
+작업 전환은 스레드의 스크롤 식별자를 새로 만들며 같은 작업의 폴링은 유지한다. 초기 페이지와 하단 배치가 끝난 뒤 AppKit의 사용자 스크롤 알림에서 실제 위쪽 이동을 확인해야 이전 기록을 요청한다. 로더는 요청 중에만 보이며, 페이지 도착은 다음 요청을 시작하지 않는다. 행 ID와 화면 안의 오프셋으로 페이지 추가 뒤 위치를 유지한다. 이전 페이지는 전용 증분 경로로 합치며 새 행이 속한 장과 표시 요약이 달라진 장만 구성한다. 기본 200행 창은 유지하고 사용자가 요청한 기록만 추가로 보존한다. 스크롤 보정 뒤 작업·질문·한도 화면 3개를 디자인 하네스로 다시 비교해 변경 전후 픽셀이 같음을 확인했다.
+
+회귀 입력에는 실제 작업의 타임라인 586항목(익명화 전 542,103바이트), 실행 장 8개, 메시지 6개가 들어 있다. 실행 중 DB를 WAL·SHM과 함께 복사한 뒤 복사본에서 추출했으며, 원문·명령·개인 경로와 스트림 식별자를 제거했다. 스트림 갱신·행 창 제거·이전 기록 추가 때 증분 투영과 전체 투영의 항목·순서·내용을 비교한다. 입력창 변경의 관찰 분리, 항목 교체 뒤 펼침 보존, 드래그 중 저장하지 않기와 종료 시 1회 저장도 검사한다. 행 창 이동이 전체 장을 무효화하지 않는지와 실행 번호·행 번호의 끝 숫자가 같아도 문장이 다른 장에 붙지 않는지도 검사한다. 586항목 입력에서 이전 페이지 3회를 추가할 때 전체 빌더 호출이 0회이며 전체 투영과 내용·순서가 같은지 확인한다. 실제 SwiftUI 창에 휠 이벤트를 넣어 작업 전환 뒤 마지막 행 표시, 초기·프로그램 이동의 이전 기록 요청 차단, 위쪽 사용자 이동의 요청, 로더 상태와 페이지 추가 전후 표시 영역의 픽셀 일치를 검사한다. 요청 중 사용자가 다시 이동한 위치와 직접 읽은 기록의 창 확장도 검사한다. 디자인 하네스에서는 같은 폰트·고정 표시 시각·동작 줄이기 조건으로 작업·질문·한도·설정·크루와 좁은 창·넓은 다크 창의 7개 정지 화면을 비교해 픽셀이 같음을 확인했다. 작업 → 질문 → 한도 → 작업으로 실제 폴링을 적용한 뒤의 정지 화면도 변경 전후가 같았다. 실제 앱의 리사이즈 프레임 시간·CPU·메모리 개선율과 애니메이션 전체 구간은 측정하지 않았으며 측정 코드를 제품에 넣지 않는다.
 
 SQLite는 WAL 모드에서 여러 연결의 읽기·쓰기와 체크포인트를 사용한다. 이 조건에서 드물게 DB가 손상될 수 있는 [WAL-reset 결함](https://www.sqlite.org/wal.html#walreset)을 수정한 SQLite 3.51.3을 `rusqlite` 0.39로 함께 빌드한다. 앱 프로세스는 DB 파일을 SQLite 밖에서 열지 않는다. POSIX 잠금은 같은 파일의 아무 서술자를 닫아도 프로세스 전체에서 풀리므로, 열었다 닫는 것만으로 다른 프로세스(제공사 픽스처, 외부 도구)가 DB를 버려진 것으로 보고 닫을 때 WAL을 잘라낼 수 있다. `AppHost::open`은 파일이 없을 때만 권한 0600으로 만들고, 호스트 테스트가 외부 프로세스의 배타 잠금 시도가 거부되는지 확인한다.
 

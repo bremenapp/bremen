@@ -57,6 +57,13 @@ struct RoleMarkShape: Shape {
       line(pt(3, 13), pt(3.9, 9.6), pt(10.6, 2.9), pt(13.1, 5.4), pt(6.4, 12.1))
       p.closeSubpath()
       line(pt(9.2, 4.3), pt(11.7, 6.8))
+    case .brush:
+      // A handle running down to a full brush tip, drawn like the pen.
+      line(pt(13.6, 2.4), pt(8.6, 7.4))
+      p.move(to: pt(9.4, 8.8))
+      p.addCurve(to: pt(2.4, 13.6), control1: pt(9.6, 11.8), control2: pt(6.2, 13.6))
+      p.addCurve(to: pt(7.2, 6.6), control1: pt(2.4, 13.6), control2: pt(3.4, 8.6))
+      p.closeSubpath()
     case .eye:
       p.move(to: pt(1.5, 8))
       p.addCurve(to: pt(8, 3.6), control1: pt(1.5, 8), control2: pt(3.9, 3.6))

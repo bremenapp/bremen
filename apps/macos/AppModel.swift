@@ -1,26 +1,28 @@
 import AppKit
+import Observation
 import SwiftUI
 
 @MainActor
-final class AppModel: ObservableObject {
-  @Published var trash: TrashReply?
-  @Published var storage: StorageStatus?
-  private var historyLoading = false
-  @Published var historyHasPrevious = true
-  @Published var firstSequence: Int64 = 0
-  @Published var lastSequence: Int64 = 0
-  private var taskRefresh = RefreshRead()
-  private var homeRefresh = RefreshRead()
-  private var storageRefresh = RefreshRead()
-  private var changesRefresh = RefreshRead()
-  private var filesRefresh = RefreshRead()
-  private var executionRefresh = RefreshRead()
-  private var refreshTimer: Task<Void, Never>?
-  private var cliCheckTimer: Task<Void, Never>?
-  private var refreshDeadline: ContinuousClock.Instant?
-  private var observing = false
-  private var needsReattach = false
-  private var homeBefore: Int64?
+@Observable
+final class AppModel {
+  var trash: TrashReply?
+  var storage: StorageStatus?
+  private(set) var historyLoading = false
+  var historyHasPrevious = true
+  var firstSequence: Int64 = 0
+  var lastSequence: Int64 = 0
+  @ObservationIgnored private var taskRefresh = RefreshRead()
+  @ObservationIgnored private var homeRefresh = RefreshRead()
+  @ObservationIgnored private var storageRefresh = RefreshRead()
+  @ObservationIgnored private var changesRefresh = RefreshRead()
+  @ObservationIgnored private var filesRefresh = RefreshRead()
+  @ObservationIgnored private var executionRefresh = RefreshRead()
+  @ObservationIgnored private var refreshTimer: Task<Void, Never>?
+  @ObservationIgnored private var cliCheckTimer: Task<Void, Never>?
+  @ObservationIgnored private var refreshDeadline: ContinuousClock.Instant?
+  @ObservationIgnored private var observing = false
+  @ObservationIgnored private var needsReattach = false
+  @ObservationIgnored private var homeBefore: Int64?
   // Older Home pages the user asked for, kept across refreshes of the first page.
   struct OlderTasks {
     var rows: [TaskRow] = []
@@ -30,7 +32,7 @@ final class AppModel: ObservableObject {
     var more = false
     var loading = false
   }
-  @Published private(set) var older = OlderTasks()
+  private(set) var older = OlderTasks()
   // Sidebar search reads every task in the store, not only the loaded pages.
   struct TaskSearch {
     var query: String
@@ -42,82 +44,85 @@ final class AppModel: ObservableObject {
     // False until the first reply; the loaded tasks stay on screen until then.
     var answered = false
   }
-  @Published private(set) var search: TaskSearch?
-  @Published var home: HomeReply?
-  @Published var cliConnectionErrors: [String: String] = [:]
-  @Published var cliRecoveries: [String: CLIRecovery] = [:]
-  @Published var control: ControlSnapshot?
-  @Published var report: TaskUsageReport?
-  private var reportRevision: Int64?
-  @Published var selected: Int64?
+  private(set) var search: TaskSearch?
+  var home: HomeReply?
+  var cliConnectionErrors: [String: String] = [:]
+  var cliRecoveries: [String: CLIRecovery] = [:]
+  var control: ControlSnapshot?
+  var report: TaskUsageReport?
+  @ObservationIgnored private var reportRevision: Int64?
+  var selectionRevision: UInt64 = 0
+  var selected: Int64?
   // The workspace reports the task actually on screen, excluding other screens.
   var displayedTask: Int64?
-  private var pendingNotificationTask: Int64?
-  @Published var events: [EventRow] = []
-  @Published private(set) var trunk: [TrunkItem] = []
+  @ObservationIgnored private var pendingNotificationTask: Int64?
+  private(set) var trunk: [TrunkEntry] = []
+  var trunkState = TrunkState()
+  @ObservationIgnored private var projection = TrunkProjection()
+  private(set) var initialTrunkPages = true
   // Right pane: where the task works and what it changed. Changes reload only
   // when a chapter ends or the task opens, not on every poll.
-  @Published private(set) var workspace: WorkspaceLocation?
-  @Published private(set) var changes: WorkspaceChanges?
+  private(set) var workspace: WorkspaceLocation?
+  private(set) var changes: WorkspaceChanges?
   // Why the latest read of the changes failed; the last list stays on screen.
-  @Published private(set) var changesError: String?
-  private var changesKey: String?
+  private(set) var changesError: String?
+  @ObservationIgnored private var changesKey: String?
   // The Files tab lists the workspace only while it shows, on the same
   // revisions as the changes. A preview reads one file when it is opened.
-  @Published private(set) var files: WorkspaceTree?
-  @Published private(set) var filesError: String?
-  private var filesKey: String?
-  var filesShown = false {
+  private(set) var files: WorkspaceTree?
+  private(set) var filesError: String?
+  @ObservationIgnored private var filesKey: String?
+  @ObservationIgnored var filesShown = false {
     didSet {
       guard filesShown, !oldValue, let control else { return }
       loadFiles(session: control.session)
     }
   }
   // Each panel tile that shows a file has its own preview, by tile id.
-  @Published private(set) var previews: [Int: FilePreview] = [:]
+  private(set) var previews: [Int: FilePreview] = [:]
   // Tiles whose file was just opened from the thread; its lines arrive one by one.
   private(set) var arriving: Set<Int> = []
   // Told when the user opens or closes a file, so the panel can remember it.
-  var previewsChosen: ((Int64, [Int: FilePreview]) -> Void)?
+  @ObservationIgnored var previewsChosen: ((Int64, [Int: FilePreview]) -> Void)?
   // The Lead's member ID from the task's pinned execution; nil until loaded.
-  private var leadRole: String?
-  @Published private var executionMembers: [String: (name: String, symbol: RoleSymbol)] = [:]
+  @ObservationIgnored private var leadRole: String?
+  private var executionMembers: [String: (name: String, symbol: RoleSymbol)] = [:]
   // The open task's crew and Lead model, shown under the message box.
-  @Published private(set) var taskCrew: TaskCrew?
-  private var executionLoaded: Int64?
+  private(set) var taskCrew: TaskCrew?
+  @ObservationIgnored private var executionLoaded: Int64?
   // The task whose execution snapshot has answered, either way. The trunk waits
   // for it: without the Lead's role, Lead chapters would draw as branches first
   // and jump into place when the snapshot arrives.
-  private var executionKnown: Int64?
-  @Published var error: String? { didSet { errorOpensSettings = false } }
+  @ObservationIgnored private var executionKnown: Int64?
+  var error: String? { didSet { errorOpensSettings = false } }
   // The error is about folder access, which System Settings grants.
-  @Published var errorOpensSettings = false
-  @Published var busy = false
-  @Published var connected = false
-  @Published var closing = false
-  @Published var opened = false
-  @Published var draft = ""
-  @Published var detail = ""
-  @Published var detailTitle = ""
-  @Published var showDetail = false
+  var errorOpensSettings = false
+  var busy = false
+  var connected = false
+  var closing = false
+  var opened = false
+  var draft = ""
+  var detail = ""
+  var detailTitle = ""
+  var showDetail = false
   // Set for the full diff, shown as colored patches instead of raw text.
-  @Published var detailChanges: WorkspaceChanges?
-  @Published var project = ""
-  @Published var newRequest = ""
+  var detailChanges: WorkspaceChanges?
+  var project = ""
+  var newRequest = ""
   // The new task's crew; nil means the user's default crew.
-  @Published var newChoice: CrewChoice?
+  var newChoice: CrewChoice?
   // The draft that "새 작업" set aside, restorable once while the new one is empty.
-  @Published private(set) var previousDraft: NewTaskDraft?
-  @Published var selectedTeam: Int64 = 0
+  private(set) var previousDraft: NewTaskDraft?
+  var selectedTeam: Int64 = 0
   // Empty means the repository's default branch, resolved when the task is created.
-  @Published var base = ""
+  var base = ""
   // The one background creation the host allows; kept across navigation.
-  @Published private(set) var creation: TaskCreation?
+  private(set) var creation: TaskCreation?
   // One-line notes about how a task started, such as a failed fetch.
-  @Published var startNotices: [Int64: String] = [:]
-  @Published var projectInfo: ProjectInfoReply?
+  var startNotices: [Int64: String] = [:]
+  var projectInfo: ProjectInfoReply?
   // Follow-ups sent while work runs, oldest first, until the core delivers them.
-  @Published private(set) var queued: [QueuedMessage] = []
+  private(set) var queued: [QueuedMessage] = []
   struct QueuedMessage: Equatable, Identifiable {
     let id: Int64
     let text: String
@@ -126,21 +131,21 @@ final class AppModel: ObservableObject {
   }
   private let native: any NativeCalling
   init(native: any NativeCalling = NativeClient()) { self.native = native }
-  private var cursor: TimelineCursor?
-  private var timeline = TimelineModel()
-  private var generation = 0
-  private var visible = false
-  private var reattachRequested = false
-  private var drafts: [Int64: String] = [:]
+  @ObservationIgnored private var cursor: TimelineCursor?
+  @ObservationIgnored private(set) var timeline = TimelineModel()
+  @ObservationIgnored private var generation = 0
+  @ObservationIgnored private var visible = false
+  @ObservationIgnored private var reattachRequested = false
+  @ObservationIgnored private var drafts: [Int64: String] = [:]
   // Set once the user picks a folder or No folder; until then the first project is used.
   private var projectChosen = false
-  private var creationDone: (request: String, done: @MainActor @Sendable () -> Void)?
-  private var creationPolling = false
-  private var creationRetry: Task<Void, Never>?
-  private var creationRetryDelay: Double = 1
-  private var creationReadyAt = ContinuousClock.now
-  private var quitWait: Task<Void, Never>?
-  private var messageReceipts: [Int64: (text: String, reply: Int64?, id: String)] = [:]
+  @ObservationIgnored private var creationDone: (request: String, done: @MainActor @Sendable () -> Void)?
+  @ObservationIgnored private var creationPolling = false
+  @ObservationIgnored private var creationRetry: Task<Void, Never>?
+  @ObservationIgnored private var creationRetryDelay: Double = 1
+  @ObservationIgnored private var creationReadyAt = ContinuousClock.now
+  @ObservationIgnored private var quitWait: Task<Void, Never>?
+  @ObservationIgnored private var messageReceipts: [Int64: (text: String, reply: Int64?, id: String)] = [:]
 
   // Project tasks and chats, newest page first, then any older pages the user
   // loaded. A task still being created cannot be opened or trashed yet.
@@ -248,7 +253,7 @@ final class AppModel: ObservableObject {
 
   // Accounts whose usage the core is reading, and ones asked for but not yet listed.
   var refreshingUsage: Set<UsageAccount> { Set(home?.usage_refreshing ?? []).union(usageAsked) }
-  @Published private var usageAsked: Set<UsageAccount> = []
+  private var usageAsked: Set<UsageAccount> = []
   /// The shared rule for every usage screen: read again what is older than
   /// UsageAge.fresh, or everything shown when the user asks. Reads run in the
   /// background and never mark the model busy.
@@ -486,9 +491,11 @@ final class AppModel: ObservableObject {
     guard !busy && !closing else { return }
     if let selected { drafts[selected] = draft }
     historyHasPrevious = true
+    historyLoading = false
     firstSequence = 0
     lastSequence = 0
     selected = id
+    selectionRevision &+= 1
     draft = drafts[id] ?? ""
     generation += 1
     let epoch = generation
@@ -502,8 +509,10 @@ final class AppModel: ObservableObject {
     report = nil
     reportRevision = nil
     cursor = nil
-    events = []
     timeline = TimelineModel()
+    projection = TrunkProjection()
+    initialTrunkPages = true
+    trunkState = TrunkState()
     trunk = []
     workspace = nil
     changes = nil
@@ -547,7 +556,7 @@ final class AppModel: ObservableObject {
     if let value, report != value { report = value }
     reportRevision = revision
   }
-  private func rebuildTrunk() {
+  private func updateTrunk(addingHistory: Bool = false) {
     guard executionKnown == selected else {
       if !trunk.isEmpty { trunk = [] }
       if !queued.isEmpty { queued = [] }
@@ -568,7 +577,10 @@ final class AppModel: ObservableObject {
     input.historyGap = timeline.historyGap
     input.running = control?.running ?? false
     input.question = control?.question
-    let items = TrunkBuilder.items(input)
+    let changes = timeline.takeChanges()
+    let items = addingHistory
+      ? projection.prepend(input, changes: changes)
+      : projection.update(input, changes: changes, history: initialTrunkPages)
     // In an open thread, a message the Lead just received moves from the tray
     // into the thread and a newly queued one rises into the tray. Other
     // refreshes, including opening a task, do not animate.
@@ -576,7 +588,10 @@ final class AppModel: ObservableObject {
     let motion = trunk.isEmpty ? nil : delivered ? Motion.spring : waiting.count > queued.count ? Motion.ease : nil
     let publish = {
       if waiting != self.queued { self.queued = waiting }
-      if self.trunk != items { self.trunk = items }
+      if let items {
+        self.trunkState.reconcile(items)
+        self.trunk = items
+      }
     }
     if let motion { withAnimation(motion, publish) } else { publish() }
   }
@@ -709,7 +724,7 @@ final class AppModel: ObservableObject {
       self.executionRefresh.finish(success: result.isSuccess)
       self.executionKnown = id
       guard case .success(let snapshot) = result else {
-        self.rebuildTrunk()
+        self.updateTrunk()
         return
       }
       self.executionLoaded = id
@@ -726,7 +741,7 @@ final class AppModel: ObservableObject {
       self.executionMembers = Dictionary(
         snapshot.config.roles.map { ($0.id, (name: $0.name, symbol: $0.symbol)) },
         uniquingKeysWith: { first, _ in first })
-      self.rebuildTrunk()
+      self.updateTrunk()
     }
   }
   // An answer that clears the question flies from its option into the thread.
@@ -737,6 +752,8 @@ final class AppModel: ObservableObject {
       applyViewNow(value)
     }
   }
+  // No suspension between assignments: SwiftUI observes the changed properties
+  // together in this main-actor update, inside the caller's animation transaction.
   private func applyViewNow(_ value: TaskViewReply) {
     applyState(value.control, storage: value.storage)
     applyReport(value.report, revision: value.report_revision)
@@ -745,8 +762,8 @@ final class AppModel: ObservableObject {
     if firstSequence == 0 { firstSequence = page.entries.first?.seq ?? 0 }
     lastSequence = page.entries.last?.seq ?? lastSequence
     timeline.apply(page)
-    if events != timeline.rows { events = timeline.rows }
-    rebuildTrunk()
+    updateTrunk()
+    if !page.has_more { initialTrunkPages = false }
     if let selected { loadExecution(selected, session: value.control.session) }
     if workspace != value.workspace { workspace = value.workspace }
     loadChanges(session: value.control.session)
@@ -1187,12 +1204,15 @@ final class AppModel: ObservableObject {
     if let selected { drafts[selected] = draft }
     generation += 1
     historyHasPrevious = true
+    historyLoading = false
     firstSequence = 0
     lastSequence = 0
     selected = value.task_id
     draft = ""
-    events = []
     timeline = TimelineModel()
+    projection = TrunkProjection()
+    initialTrunkPages = true
+    trunkState = TrunkState()
     workspace = nil
     changes = nil
     changesError = nil
@@ -1310,7 +1330,7 @@ final class AppModel: ObservableObject {
     }
     let entries: [Entry]
   }
-  @Published private(set) var recommendationUndo: RecommendationUndo?
+  private(set) var recommendationUndo: RecommendationUndo?
 
   private var recommendationRoles: [RoleRevision] {
     (crews?.crews ?? []).compactMap { if case .role(let role) = $0 { role } else { nil } }
@@ -1379,7 +1399,7 @@ final class AppModel: ObservableObject {
   }
 
   // Saved crews and roles for the new-task picker; read when the picker opens.
-  @Published private(set) var crews: CrewsReply?
+  private(set) var crews: CrewsReply?
   // A chosen crew's latest known revision: the crew list reloads after every edit.
   func crewReference(_ id: Int64) -> ExecutionReference? {
     crews?.crews.lazy.compactMap { if case .team(let team) = $0, team.reference.id == id { team.reference } else { nil } }.first
@@ -1464,7 +1484,6 @@ final class AppModel: ObservableObject {
           self.report = nil
           self.reportRevision = nil
           self.connected = false
-          self.events = []
           self.draft = ""
         }
         self.drafts.removeValue(forKey: id)
@@ -1491,14 +1510,15 @@ final class AppModel: ObservableObject {
   // Earlier history joins the top of the thread as the user scrolls up to it.
   // A read, so it runs beside other requests instead of waiting for them.
   func history(before: Int64) {
-    guard opened && !closing && !historyLoading, let selected, let control else { return }
+    guard opened && !closing && !initialTrunkPages && !historyLoading, let selected, let control else { return }
     historyLoading = true
     let epoch = generation
     native.call(NativeRequests.History(task_id: selected, session: control.session, before: before)) {
       [weak self] result in
       guard let self else { return }
+      guard self.generation == epoch else { return }
       self.historyLoading = false
-      guard self.generation == epoch && !self.closing else { return }
+      guard !self.closing else { return }
       switch result {
       case .success(let page):
         guard !page.entries.isEmpty else {
@@ -1506,8 +1526,7 @@ final class AppModel: ObservableObject {
           return
         }
         self.timeline.prepend(page)
-        self.events = self.timeline.rows
-        self.rebuildTrunk()
+        self.updateTrunk(addingHistory: true)
         self.firstSequence = page.entries.first?.seq ?? self.firstSequence
         self.historyHasPrevious = self.firstSequence > max(1, (page.omitted_through ?? 0) + 1)
       case .failure(let failure): self.failed(failure)

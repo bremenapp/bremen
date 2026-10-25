@@ -84,3 +84,11 @@ func fixtureUsage(_ input: Int64) -> JSON {
     {"attempts":[{"submitted_turns":null,"attempt":{"id":1,"assignment":{"role":"implementation","model":{"provider":"fixture","account":"a","product":"subscription","model":"m"},"billing":"Subscription","selection":null},"ended_ms":null,"outcome":null,"stop":null},"usage":[{"meter":"m","model":"m","input_tokens":\(input),"output_tokens":null,"cached_input_tokens":null,"cache_creation_input_tokens":null,"reasoning_output_tokens":null,"cost":null,"is_final":false}]}],"tokens":[{"provider":"fixture","tokens":{"input_tokens":\(input),"output_tokens":null,"incomplete":true}}]}
     """)
 }
+
+// Recorded task 4: 586 journal entries (542,103 bytes before redaction), eight
+// attempts and six receipts. Text, commands, paths and stream IDs are scrubbed;
+// event ordering, stream operations, tool payloads and attempt relationships remain.
+func recordedTask4() -> TimelinePage {
+  let url = Bundle.module.url(forResource: "RecordedTask4", withExtension: "json")!
+  return try! JSONDecoder().decode(TimelinePage.self, from: Data(contentsOf: url))
+}

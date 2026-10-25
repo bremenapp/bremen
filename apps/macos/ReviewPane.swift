@@ -14,13 +14,15 @@ enum PaneTab: String, CaseIterable, Codable {
 
 enum ReviewPane {
   static let minWidth: CGFloat = 280
-  static let maxWidth: CGFloat = 640
   static let defaultWidth: CGFloat = 320
   // An open file widens the panel to a reading width without changing the saved one.
   static let readingWidth: CGFloat = 560
-  static func clamp(_ width: Double) -> CGFloat { min(max(CGFloat(width), minWidth), maxWidth) }
-  static func shown(_ width: Double, reading: Bool) -> CGFloat {
-    reading ? max(clamp(width), readingWidth) : clamp(width)
+  // The panel grows until the conversation keeps only its minimum column; `room` is that width.
+  static func clamp(_ width: Double, room: CGFloat) -> CGFloat {
+    min(max(CGFloat(width), minWidth), max(room, minWidth))
+  }
+  static func shown(_ width: Double, reading: Bool, room: CGFloat) -> CGFloat {
+    reading ? max(clamp(width, room: room), readingWidth) : clamp(width, room: room)
   }
 }
 
@@ -56,15 +58,18 @@ struct PaneDoor: View {
 
 struct TaskPane: View {
   static let tabFlight = "pane-tab"
-  @ObservedObject var model: AppModel
+  let model: AppModel
   @Binding var layout: PaneLayout
   // The size each tile had when last drawn, so a menu split knows its room.
   @Binding var tileSizes: [Int: CGSize]
-  @Binding var width: Double
-  // Whether an open file may widen the panel; the window decides.
+  @AppStorage("paneWidth") private var width = Double(ReviewPane.defaultWidth)
+  // Whether an open file may widen the panel, and how wide it may grow; the window decides.
   let reading: Bool
+  let room: CGFloat
+  // Expanded, the panel takes the conversation's place too.
+  @Binding var expanded: Bool
   let close: () -> Void
-  @State private var dragStart: Double?
+  @State private var drag = PaneWidthDrag()
   // The other tabs follow the selected one in, a beat apart.
   @State private var settled = false
   @State private var forward = true
@@ -79,6 +84,7 @@ struct TaskPane: View {
       if layout.single {
         HStack(spacing: 2) {
           tabs(facts)
+          grow
           door
         }
         .padding(.leading, 10).padding(.trailing, 12).frame(height: Toolbar.height)
@@ -105,15 +111,21 @@ struct TaskPane: View {
     }
     // Split, the B sits at the end of the top right tile's header.
     .overlay(alignment: .topTrailing) {
-      if !layout.single { door.padding(.trailing, 12).frame(height: Toolbar.height) }
+      if !layout.single {
+        HStack(spacing: 2) {
+          grow
+          door
+        }
+        .padding(.trailing, 12).frame(height: Toolbar.height)
+      }
     }
-    .frame(width: ReviewPane.shown(width, reading: reading))
+    .frame(minWidth: shownWidth, maxWidth: expanded ? .infinity : shownWidth)
     .animation(reduceMotion ? nil : Motion.spring, value: reading)
     .frame(maxHeight: .infinity, alignment: .top)
     .background { if layout.single { Color.clear.onPaper(clip: false) } }
     // The gap belongs to the panel, so it slides in with it and holds the grip.
     .padding(.leading, Elevation.margin)
-    .overlay(alignment: .leading) { grip }
+    .overlay(alignment: .leading) { if !expanded { grip } }
     .onAppear {
       settled = true
       showFiles()
@@ -131,13 +143,25 @@ struct TaskPane: View {
     slot(.files, "Files") { EmptyView() }
     Spacer(minLength: 4)
     if layout.focusedTab == .changes, !facts.files.isEmpty {
-      Button(action: model.diff) {
-        Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 11))
-          .frame(width: 26, height: 26).contentShape(Rectangle())
-      }
-      .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
-      .tip("Full diff").accessibilityLabel("Full diff")
+      Button("Diff", action: model.diff)
+        .font(Typeface.text(12, .medium)).padding(.horizontal, 8).frame(height: 26)
+        .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.ink)
+        .tip("Every change in one view")
     }
+  }
+
+  private var shownWidth: CGFloat { ReviewPane.shown(drag.width ?? width, reading: reading, room: room) }
+
+  private var grow: some View {
+    Button {
+      withAnimation(reduceMotion ? nil : Motion.spring) { expanded.toggle() }
+    } label: {
+      Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+        .font(.system(size: 11)).frame(width: 26, height: 26).contentShape(Rectangle())
+    }
+    .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
+    .tip(expanded ? "Collapse panel" : "Expand panel")
+    .accessibilityLabel(expanded ? "Collapse Panel" : "Expand Panel")
   }
 
   private func pick(_ tab: PaneTab, for id: Int) {
@@ -226,11 +250,9 @@ struct TaskPane: View {
       .gesture(
         DragGesture(minimumDistance: 1, coordinateSpace: .global)
           .onChanged { value in
-            let start = dragStart ?? width
-            dragStart = start
-            width = Double(ReviewPane.clamp(start - value.translation.width))
+            drag.update(saved: width, translation: value.translation.width, room: room)
           }
-          .onEnded { _ in dragStart = nil }
+          .onEnded { _ in drag.finish { width = $0 } }
       )
       .offset(x: -4)
       .accessibilityHidden(true)
@@ -307,8 +329,9 @@ struct ChangesPane: View {
   }
 }
 
-// The mark is the role whose finished attempt the core proved wrote the file
-// as it is now. Outside edits, deletions and older records have none.
+// The letter is the file's Git status. The tooltip names the role whose finished
+// attempt the core proved wrote the file as it is now; outside edits, deletions and
+// older records have none.
 private struct FileRow: View {
   let file: FileChange
   let open: Bool
@@ -323,6 +346,15 @@ private struct FileRow: View {
     case (nil, _): return "Author unknown"
     }
   }
+  private var status: (letter: String, word: String, color: Color) {
+    switch file.status {
+    case .added: ("A", "Added", Palette.added)
+    case .deleted: ("D", "Deleted", Palette.red)
+    case .modified: ("M", "Modified", Palette.fog)
+    case .typeChanged: ("T", "Type changed", Palette.fog)
+    case .modeChanged: ("M", "Permissions changed", Palette.fog)
+    }
+  }
   private var folder: String {
     let dir = (file.display_path as NSString).deletingLastPathComponent
     return dir.isEmpty ? "" : dir + "/"
@@ -331,15 +363,10 @@ private struct FileRow: View {
     VStack(alignment: .leading, spacing: 0) {
       Button(action: toggle) {
         HStack(spacing: 8) {
-          Group {
-            if let symbol = file.last_role?.symbol {
-              RoleMark(symbol: symbol, size: 12, color: Palette.ink)
-            } else {
-              Circle().fill(Palette.fog).frame(width: 3, height: 3)
-            }
-          }
-          .frame(width: 16)
-          .tip(authorTip)
+          // The Git status letter, as Git tools show it; who changed it is in the tooltip.
+          Text(status.letter).font(Typeface.mono(11, .semibold)).foregroundStyle(status.color)
+            .frame(width: 16)
+            .tip([status.word, authorTip].filter { !$0.isEmpty }.joined(separator: ". "))
           (Text(folder).foregroundColor(Palette.fog)
             + Text((file.display_path as NSString).lastPathComponent)
             .foregroundColor(file.status == .deleted ? Palette.fog : Palette.black))
@@ -477,5 +504,20 @@ struct DiffView: View {
         line.kind == .added ? Palette.added.opacity(0.12)
           : line.kind == .removed ? Palette.red.opacity(0.10) : Color.clear)
     }
+  }
+}
+
+// Transient drag state never writes preferences; one completed gesture commits once.
+struct PaneWidthDrag {
+  private var start: Double?
+  private(set) var width: Double?
+  mutating func update(saved: Double, translation: CGFloat, room: CGFloat) {
+    if start == nil { start = saved }
+    width = Double(ReviewPane.clamp(start! - translation, room: room))
+  }
+  mutating func finish(save: (Double) -> Void) {
+    if let width { save(width) }
+    start = nil
+    width = nil
   }
 }

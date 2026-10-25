@@ -10,7 +10,7 @@ import WebKit
 // Quick Look. Opening a file slides it in from the right, going back brings the
 // tree in from the left.
 struct FilesPane: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   // The panel tile this tab is in; each tile keeps its own open file.
   let tile: Int
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -109,7 +109,7 @@ struct FileIndex {
 }
 
 private struct FileTreeView: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let tile: Int
   @Environment(\.paneSplit) private var split
   @State private var index = FileIndex(nil)
@@ -282,7 +282,7 @@ struct FileKind {
 // MARK: Preview
 
 private struct FilePreviewView: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let preview: FilePreview
   let tile: Int
   @Environment(\.tileChrome) private var chrome
@@ -575,7 +575,7 @@ private struct MarkdownPreview: View {
 // Under a file that shows one of the open question's choices: step through
 // the choices with files, and choose this one without going back to the thread.
 private struct ChoiceBar: View {
-  @ObservedObject var model: AppModel
+  let model: AppModel
   let path: String
   let tile: Int
   var body: some View {
