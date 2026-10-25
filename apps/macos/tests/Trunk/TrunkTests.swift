@@ -100,6 +100,8 @@ private func checkToolPhrases() {
 @main struct TrunkTests {
   static func main() {
     checkIncrementalProjection()
+    checkWindowProjectionChanges()
+    checkInterleavedIdentity()
     checkRetainedWindowFacts()
     checkToolPhrases()
     checkLongQuestionIsShownOnce()
@@ -373,4 +375,76 @@ private func checkIncrementalProjection() {
   }
   precondition(timeline.rows.count > 200)
   precondition(projection.entries.allSatisfy { $0.firstRevision == 0 }, "Earlier history is never a live arrival")
+}
+
+// Removing a row moves slots without invalidating every chapter. Opening rows
+// retain their identity as their array indexes move, too.
+private func checkWindowProjectionChanges() {
+  var timeline = TimelineModel()
+  var projection = TrunkProjection()
+  let entries = [
+    row(1, attempt: nil, kind: "task", detail: "Request", payload: #"{"kind":"task_requested"}"#),
+    row(2, attempt: nil, kind: "waiting", text: "Waiting"),
+  ] + (3...200).map { sequence in
+    row(sequence, attempt: sequence <= 70 ? 1 : sequence <= 130 ? 2 : 3,
+      role: sequence <= 70 ? "lead" : "implementation", kind: "answer", text: "Row \(sequence)")
+  }
+  timeline.apply(page(entries, seq: 200, chapters: [
+    chapter(1, role: "lead", name: "Lead", symbol: "compass", started: 1),
+    chapter(2, role: "implementation", name: "Work", symbol: "code", started: 2),
+    chapter(3, role: "implementation", name: "Work", symbol: "code", started: 3),
+  ]))
+  func compare(_ changes: TimelineModel.Changes) {
+    let input = projectionInput(&timeline)
+    _ = projection.update(input, changes: changes)
+    precondition(projection.entries.map(\.value) == TrunkBuilder.items(input))
+  }
+  compare(timeline.takeChanges())
+  let waiting = projection.entries.first { $0.id == "event-2" }!
+  let untouched = projection.entries.first { $0.id == "branch-2" }!
+  for sequence in 201...203 {
+    timeline.apply(page([row(sequence, attempt: 3, kind: "answer", text: "New \(sequence)")], seq: Int64(sequence)))
+    let changes = timeline.takeChanges()
+    precondition(changes.rowOrder && !changes.structure, "Moving the row window must not rebuild all chapters")
+    precondition(changes.attempts == (sequence == 203 ? [1, 3] : [3]))
+    compare(changes)
+    if sequence == 201 { precondition(projection.entries.first { $0.id == waiting.id } == waiting) }
+    precondition(projection.entries.first { $0.id == untouched.id } == untouched)
+  }
+  // Earlier rows from an already known chapter do not change the chapter index.
+  timeline.prepend(page([row(3, attempt: 1, role: "lead", kind: "answer", text: "Earlier")], seq: 3))
+  let changes = timeline.takeChanges()
+  precondition(changes.rowOrder && !changes.structure && changes.attempts == [1])
+  compare(changes)
+  // The host reports a persisted prune only after it passes this reader's
+  // cursor. All earlier rows disappear, while active rowless chapters remain.
+  let pruned = fixtureDecode(TimelinePage.self,
+    fixturePage([], seq: 204, omitted: 204, capturing: true, state: "Running"))
+  timeline.apply(pruned)
+  let removed = timeline.takeChanges()
+  precondition(timeline.rows.isEmpty && removed.rowOrder && removed.attempts == [1, 2, 3])
+  compare(removed)
+}
+
+private func checkInterleavedIdentity() {
+  var timeline = TimelineModel()
+  timeline.apply(page([
+    row(6, attempt: 8, kind: "answer", text: "Worker started"),
+    row(8, attempt: 7, role: "lead", kind: "answer", text: "Lead progress"),
+    row(9, attempt: 8, kind: "answer", text: "Worker finished"),
+  ], seq: 9, chapters: [
+    chapter(7, role: "lead", name: "Lead", symbol: "compass", started: 1),
+    chapter(8, role: "implementation", name: "Work", symbol: "code", started: 2, parent: 7),
+  ]))
+  let input = projectionInput(&timeline)
+  let full = TrunkBuilder.items(input)
+  guard case .branch(let branch) = full[0], case .lead(let lead) = full[1] else { preconditionFailure() }
+  func prose(_ blocks: [TrunkBlock]) -> [String] {
+    blocks.compactMap { if case .prose(_, let text, _, _, _) = $0 { return text }; return nil }
+  }
+  precondition(prose(branch.blocks) == ["Worker started", "Worker finished"])
+  precondition(prose(lead.blocks) == ["Lead progress"], "A matching event suffix is not an attempt identity")
+  var projection = TrunkProjection()
+  _ = projection.update(input, changes: timeline.takeChanges())
+  precondition(projection.entries.map(\.value) == full)
 }

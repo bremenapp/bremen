@@ -110,7 +110,7 @@ struct TimelineModel {
     var rows: Set<String> = []
     var attempts: Set<Int64> = []
     var structure = false
-    var appended = false
+    var rowOrder = false
     var opening = false
   }
   private(set) var pending = Changes()
@@ -120,7 +120,13 @@ struct TimelineModel {
   }
   private mutating func indexRows() {
     rowIndices = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($0.element.id, $0.offset) })
-    pending.structure = true
+    pending.rowOrder = true
+  }
+  private mutating func changed(_ rows: some Sequence<EventRow>) {
+    for row in rows {
+      pending.rows.insert(row.id)
+      if let attempt = row.attemptID { pending.attempts.insert(attempt) }
+    }
   }
   private(set) var omitted = false
   // Chapter, check and receipt facts merge by identity across pages, never by position.
@@ -193,6 +199,7 @@ struct TimelineModel {
       omitted = true
       historyGap = true
       let count = rows.count
+      changed(rows.lazy.filter { $0.lastSequence <= through })
       rows.removeAll { $0.lastSequence <= through }
       if count != rows.count { indexRows() }
     }
@@ -214,7 +221,7 @@ struct TimelineModel {
       } else {
         index = rows.count
         rowIndices[key] = index
-        pending.appended = true
+        pending.rowOrder = true
         rows.append(
           EventRow(
             id: key,
@@ -262,6 +269,7 @@ struct TimelineModel {
       rows[index].truncated = rows[index].truncated || entry.truncated
     }
     if rows.count > kept {
+      changed(rows.prefix(rows.count - kept))
       rows.removeFirst(rows.count - kept)
       indexRows()
       omitted = true
@@ -285,13 +293,27 @@ struct TimelineModel {
   mutating func prepend(_ page: TimelinePage) {
     var older = TimelineModel()
     older.apply(page)
-    for (id, summary) in older.chapterSummaries where chapterSummaries[id] == nil { chapterSummaries[id] = summary }
-    for (id, chapter) in older.chapters where chapters[id] == nil { chapters[id] = chapter }
-    for (id, check) in older.checks where checks[id] == nil { checks[id] = check }
-    for (id, message) in older.messages where messages[id] == nil { messages[id] = message }
+    for (id, summary) in older.chapterSummaries where chapterSummaries[id] == nil {
+      chapterSummaries[id] = summary
+      pending.structure = true
+    }
+    for (id, chapter) in older.chapters where chapters[id] == nil {
+      chapters[id] = chapter
+      pending.attempts.insert(id)
+    }
+    for (id, check) in older.checks where checks[id] == nil {
+      checks[id] = check
+      if let attempt = check.after_attempt_id { pending.attempts.insert(attempt) }
+    }
+    for (id, message) in older.messages where messages[id] == nil {
+      messages[id] = message
+      pending.opening = true
+    }
     cachedChapterIndex = nil
     let shown = Set(rows.map(\.id))
-    rows = older.rows.filter { !shown.contains($0.id) } + rows
+    let added = older.rows.filter { !shown.contains($0.id) }
+    changed(added)
+    rows = added + rows
     indexRows()
     kept = max(kept, rows.count)
     retainVisibleFacts()

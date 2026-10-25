@@ -51,10 +51,16 @@ struct TrunkProjection {
   // revision even if it arrives after live updates; no wall-clock grace period.
   mutating func update(_ input: TrunkInput, changes: TimelineModel.Changes, history: Bool = false) -> [TrunkEntry]? {
     let rebuild = plan == nil || changes.structure || leadRole != input.leadRole
-    if rebuild || changes.appended { plan = TrunkBuilder.plan(input) }
+    let replan = rebuild || changes.rowOrder
+    let previousLead = plan?.lastLead
+    if replan { plan = TrunkBuilder.plan(input) }
     guard let plan else { return nil }
     let all = Set(plan.slots.map { $0.0 })
     var dirty = rebuild ? all : Set<TrunkBuilder.Unit>()
+    if previousLead != plan.lastLead {
+      if let previousLead { dirty.insert(.chapter(previousLead)) }
+      if let lastLead = plan.lastLead { dirty.insert(.chapter(lastLead)) }
+    }
     for unit in all {
       if units[unit] == nil { dirty.insert(unit) }
       switch unit {
@@ -62,8 +68,8 @@ struct TrunkProjection {
         if changes.attempts.contains(id)
           || (running != input.running && input.chapters[id]?.ended_ms == nil)
           || (question != input.question && id == plan.lastLead) { dirty.insert(unit) }
-      case .row(let index):
-        if changes.opening || changes.rows.contains(input.rows[index].id) { dirty.insert(unit) }
+      case .row(let id):
+        if changes.opening || changes.rows.contains(id) { dirty.insert(unit) }
       case .question:
         if question != input.question || !changes.rows.isEmpty { dirty.insert(unit) }
       case .gap: break
@@ -71,8 +77,9 @@ struct TrunkProjection {
     }
     leadRole = input.leadRole; running = input.running; question = input.question
     guard !dirty.isEmpty else { return nil }
-    if rebuild { units = units.filter { all.contains($0.key) } }
-    var sameSlots = !rebuild && !changes.appended
+    if replan { units = units.filter { all.contains($0.key) } }
+    dirty.formIntersection(all)
+    var sameSlots = !replan
     for unit in dirty {
       let next = TrunkBuilder.items(unit, plan: plan, input: input)
       if next.count != units[unit]?.count { sameSlots = false }
