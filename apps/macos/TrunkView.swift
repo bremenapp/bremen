@@ -706,12 +706,12 @@ private struct PreviewChoice: View {
   let select: () -> Void
   @Environment(\.openFile) private var openFile
   @State private var hover = false
-  @State private var frame: CGRect?
   var body: some View {
     let layout = row ? AnyLayout(HStackLayout(alignment: .top, spacing: 10)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 7))
     Button {
       select()
-      if let path = option.preview { openFile?(FileTouch(path: path), frame) }
+      // The outline marks the pick, so no file chip flies to the panel.
+      if let path = option.preview { openFile?(FileTouch(path: path), nil) }
     } label: {
       layout {
         PreviewThumbnail(url: url)
@@ -736,7 +736,6 @@ private struct PreviewChoice: View {
                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Palette.rule)).padding(6)
             }
           }
-          .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
           .frame(width: row ? 104 : nil)
         VStack(alignment: .leading, spacing: 3) {
           HStack(spacing: 7) {

@@ -14,13 +14,15 @@ enum PaneTab: String, CaseIterable, Codable {
 
 enum ReviewPane {
   static let minWidth: CGFloat = 280
-  static let maxWidth: CGFloat = 640
   static let defaultWidth: CGFloat = 320
   // An open file widens the panel to a reading width without changing the saved one.
   static let readingWidth: CGFloat = 560
-  static func clamp(_ width: Double) -> CGFloat { min(max(CGFloat(width), minWidth), maxWidth) }
-  static func shown(_ width: Double, reading: Bool) -> CGFloat {
-    reading ? max(clamp(width), readingWidth) : clamp(width)
+  // The panel grows until the conversation keeps only its minimum column; `room` is that width.
+  static func clamp(_ width: Double, room: CGFloat) -> CGFloat {
+    min(max(CGFloat(width), minWidth), max(room, minWidth))
+  }
+  static func shown(_ width: Double, reading: Bool, room: CGFloat) -> CGFloat {
+    reading ? max(clamp(width, room: room), readingWidth) : clamp(width, room: room)
   }
 }
 
@@ -61,8 +63,11 @@ struct TaskPane: View {
   // The size each tile had when last drawn, so a menu split knows its room.
   @Binding var tileSizes: [Int: CGSize]
   @Binding var width: Double
-  // Whether an open file may widen the panel; the window decides.
+  // Whether an open file may widen the panel, and how wide it may grow; the window decides.
   let reading: Bool
+  let room: CGFloat
+  // Expanded, the panel takes the conversation's place too.
+  @Binding var expanded: Bool
   let close: () -> Void
   @State private var dragStart: Double?
   // The other tabs follow the selected one in, a beat apart.
@@ -79,6 +84,7 @@ struct TaskPane: View {
       if layout.single {
         HStack(spacing: 2) {
           tabs(facts)
+          grow
           door
         }
         .padding(.leading, 10).padding(.trailing, 12).frame(height: Toolbar.height)
@@ -105,15 +111,21 @@ struct TaskPane: View {
     }
     // Split, the B sits at the end of the top right tile's header.
     .overlay(alignment: .topTrailing) {
-      if !layout.single { door.padding(.trailing, 12).frame(height: Toolbar.height) }
+      if !layout.single {
+        HStack(spacing: 2) {
+          grow
+          door
+        }
+        .padding(.trailing, 12).frame(height: Toolbar.height)
+      }
     }
-    .frame(width: ReviewPane.shown(width, reading: reading))
+    .frame(minWidth: shownWidth, maxWidth: expanded ? .infinity : shownWidth)
     .animation(reduceMotion ? nil : Motion.spring, value: reading)
     .frame(maxHeight: .infinity, alignment: .top)
     .background { if layout.single { Color.clear.onPaper(clip: false) } }
     // The gap belongs to the panel, so it slides in with it and holds the grip.
     .padding(.leading, Elevation.margin)
-    .overlay(alignment: .leading) { grip }
+    .overlay(alignment: .leading) { if !expanded { grip } }
     .onAppear {
       settled = true
       showFiles()
@@ -132,12 +144,26 @@ struct TaskPane: View {
     Spacer(minLength: 4)
     if layout.focusedTab == .changes, !facts.files.isEmpty {
       Button(action: model.diff) {
-        Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 11))
+        Image(systemName: "plus.forwardslash.minus").font(.system(size: 11))
           .frame(width: 26, height: 26).contentShape(Rectangle())
       }
       .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
       .tip("Full diff").accessibilityLabel("Full diff")
     }
+  }
+
+  private var shownWidth: CGFloat { ReviewPane.shown(width, reading: reading, room: room) }
+
+  private var grow: some View {
+    Button {
+      withAnimation(reduceMotion ? nil : Motion.spring) { expanded.toggle() }
+    } label: {
+      Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+        .font(.system(size: 11)).frame(width: 26, height: 26).contentShape(Rectangle())
+    }
+    .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
+    .tip(expanded ? "Collapse panel" : "Expand panel")
+    .accessibilityLabel(expanded ? "Collapse Panel" : "Expand Panel")
   }
 
   private func pick(_ tab: PaneTab, for id: Int) {
@@ -228,7 +254,7 @@ struct TaskPane: View {
           .onChanged { value in
             let start = dragStart ?? width
             dragStart = start
-            width = Double(ReviewPane.clamp(start - value.translation.width))
+            width = Double(ReviewPane.clamp(start - value.translation.width, room: room))
           }
           .onEnded { _ in dragStart = nil }
       )
