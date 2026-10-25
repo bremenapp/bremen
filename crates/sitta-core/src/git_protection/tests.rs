@@ -27,6 +27,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new(managed: bool, extension: bool) -> Result<Self> {
+        Self::with_worktree_config(managed, extension, None)
+    }
+    fn with_worktree_config(managed: bool, extension: bool, config: Option<&str>) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let base = root.path().canonicalize()?;
         let source = base.join("source");
@@ -110,9 +113,17 @@ impl Fixture {
                 "other",
             ],
         )?;
+        let worktree_config = source.join(".git/config.worktree");
+        if let Some(config) = config {
+            fs::write(&worktree_config, config)?;
+        }
+        let before_worktree = fs::read(&worktree_config).ok();
         let before = fs::read(source.join(".git/config"))?;
         let guard = GitProtection::prepare(&store, task.id)?.unwrap();
         assert_eq!(fs::read(source.join(".git/config"))?, before);
+        if !managed {
+            assert_eq!(fs::read(worktree_config).ok(), before_worktree);
+        }
         Ok(Self {
             _root: root,
             store,
@@ -346,5 +357,34 @@ fn hook_bypass_and_packed_task_ref_have_explicit_limits() -> Result<()> {
     f.succeeds("claude", &["checkout", "--detach"])?;
     f.denies("claude", &["branch", "-D", &branch])?;
     assert_eq!(fs::read(f.source.join(".git/packed-refs"))?, packed);
+    Ok(())
+}
+
+#[test]
+fn current_folder_hooks_do_not_persist_into_terminal_git() -> Result<()> {
+    for provider in ["claude", "antigravity", "codex"] {
+        if provider == "codex" && Command::new("codex").arg("--version").output().is_err() {
+            continue;
+        }
+        for config in [None, Some("[gc]\n\tauto = 17\n")] {
+            let f = Fixture::with_worktree_config(false, true, config)?;
+            let common = f.source.join(".git/config");
+            let worktree = f.source.join(".git/config.worktree");
+            let before_common = fs::read(&common)?;
+            let before_worktree = fs::read(&worktree).ok();
+            f.denies(provider, &["push", "--delete", "origin", "other"])?;
+            // The role's environment ends with its process. A later terminal
+            // push still uses the user's original hook and can force/delete.
+            git(&f.source, &["commit", "--allow-empty", "-m", "terminal"])?;
+            git(&f.source, &["push", "origin", "HEAD:other"])?;
+            git(&f.source, &["push", "--force", "origin", "HEAD^:other"])?;
+            git(&f.source, &["push", "--delete", "origin", "other"])?;
+            assert!(
+                fs::read_to_string(f.source.join(".user-push-input"))?.contains("refs/heads/other")
+            );
+            assert_eq!(fs::read(common)?, before_common);
+            assert_eq!(fs::read(worktree).ok(), before_worktree);
+        }
+    }
     Ok(())
 }

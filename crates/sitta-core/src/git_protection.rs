@@ -153,16 +153,17 @@ fi
             fs::write(hooks.join("pre-push"), script)?;
         }
         fs::set_permissions(hooks.join("pre-push"), fs::Permissions::from_mode(0o755))?;
-        // Git ignores config.worktree unless the extension is already enabled.
-        // Never enable it by editing the user's shared config. The command's
-        // environment below also covers repositories without that extension.
-        if git(
-            &workspace,
-            &["config", "--bool", "extensions.worktreeConfig"],
-        )
-        .ok()
-        .as_deref()
-            == Some("true")
+        // Persist settings only in Bremen's managed worktree. Current-folder
+        // tasks use the child environment so the user's later Git commands keep
+        // their own hooks. Never enable the extension in the shared config.
+        if managed.is_some()
+            && git(
+                &workspace,
+                &["config", "--bool", "extensions.worktreeConfig"],
+            )
+            .ok()
+            .as_deref()
+                == Some("true")
         {
             ensure!(
                 !fs::symlink_metadata(gitdir.join("config.worktree"))
@@ -191,10 +192,7 @@ fi
                 ),
                 ("gc.auto", "0"),
                 ("maintenance.auto", "false"),
-            ]
-            .into_iter()
-            .take(if managed.is_some() { 3 } else { 1 })
-            {
+            ] {
                 if configured.get(key.to_ascii_lowercase().as_str()).copied() != Some(value) {
                     git(&workspace, &["config", "--worktree", key, value])?;
                 }
