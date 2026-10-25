@@ -780,7 +780,7 @@ struct TurningArc: NSViewRepresentable {
 // Work under way: a line whose words a soft light passes over, left to right, again
 // and again. Core Animation draws the words and moves the light, so a working line
 // costs no SwiftUI frames; with Reduce Motion the words stand still.
-struct SweepText: NSViewRepresentable {
+struct SweepText: View {
   struct Run: Equatable {
     let text: String
     var mono = false
@@ -788,6 +788,20 @@ struct SweepText: NSViewRepresentable {
   }
   let runs: [Run]
   var size: CGFloat = 12.5
+  // An AppKit view has no text baseline for SwiftUI; give it the one its words sit
+  // on, so it lines up with the chevron and the text beside it.
+  var body: some View {
+    let ascent = runs.map { ($0.mono ? Typeface.nsMono(size - 1) : Typeface.nsText(size)).ascender }.max() ?? 0
+    SweepLayer(runs: runs, size: size)
+      .alignmentGuide(.firstTextBaseline) { _ in ceil(ascent) }
+      .alignmentGuide(.lastTextBaseline) { _ in ceil(ascent) }
+  }
+}
+
+private struct SweepLayer: NSViewRepresentable {
+  typealias Run = SweepText.Run
+  let runs: [Run]
+  let size: CGFloat
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func makeNSView(context: Context) -> LineView { LineView() }
@@ -802,7 +816,7 @@ struct SweepText: NSViewRepresentable {
     private let lit = CALayer()
     private let glyphs = CATextLayer()
     private let band = CAGradientLayer()
-    private var spec: SweepText?
+    private var spec: SweepLayer?
     private var moving = true
 
     override func setUp() {
@@ -818,7 +832,7 @@ struct SweepText: NSViewRepresentable {
       layer?.addSublayer(words)
       layer?.addSublayer(lit)
     }
-    func show(_ next: SweepText, moving: Bool) {
+    func show(_ next: SweepLayer, moving: Bool) {
       let changed = spec != nil && (spec!.runs != next.runs || spec!.size != next.size)
       spec = next
       self.moving = moving
@@ -826,11 +840,11 @@ struct SweepText: NSViewRepresentable {
       if changed { needsLayout = true }
       animate()
     }
-    func natural(_ spec: SweepText) -> CGSize {
+    func natural(_ spec: SweepLayer) -> CGSize {
       let size = string(spec, plain: false).size()
       return CGSize(width: ceil(size.width), height: ceil(size.height))
     }
-    private func string(_ spec: SweepText, plain: Bool) -> NSAttributedString {
+    private func string(_ spec: SweepLayer, plain: Bool) -> NSAttributedString {
       let out = NSMutableAttributedString()
       for run in spec.runs {
         let font = run.mono ? Typeface.nsMono(spec.size - 1) : Typeface.nsText(spec.size)
