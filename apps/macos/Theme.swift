@@ -15,6 +15,8 @@ enum Palette {
   static let ink = dynamic(light: 0x22252A, dark: 0xC9CBCF)
   static let fog = dynamic(light: 0x6B7079, dark: 0x93969C)
   static let rule = dynamic(light: 0xECEDEF, dark: 0x2D2F33)
+  // Below fog: facts about the conversation rather than its content.
+  static let faint = dynamic(light: 0x9AA0A8, dark: 0x6E7178)
   static let soft = dynamic(light: 0xF1F2F4, dark: 0x252629)
   static let selection = dynamic(light: 0xE7E8EB, dark: 0x303236)
   static let red = dynamic(light: 0xC8321A, dark: 0xE8503A)

@@ -421,33 +421,38 @@ private struct UsageStrip: View {
   var body: some View {
     if let report = model.report, !report.tokens.isEmpty {
       Button { open.toggle() } label: {
-        HStack(spacing: 12) {
+        // One row per provider, its figures in aligned columns; calls cover the whole task.
+        VStack(alignment: .leading, spacing: 3) {
+        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 3) {
           ForEach(report.tokens, id: \.provider) { entry in
             let meters = report.meters(provider: entry.provider)
-            HStack(spacing: 5) {
-              ProviderMark(provider: entry.provider, size: 6)
-              Text("\(Self.short(entry.tokens.input_tokens)) in")
-                .rolling(entry.tokens.input_tokens.map(Double.init))
-              if let rate = TaskUsageReport.cacheRate(meters) {
-                Text("· \(Int((rate * 100).rounded()))% cached").foregroundStyle(Palette.ink)
+            GridRow {
+              HStack(spacing: 6) {
+                ProviderMark(provider: entry.provider, size: 6)
+                Text(ProviderDirectory.name(entry.provider)).foregroundStyle(Palette.ink)
               }
-              Text("· \(Self.short(entry.tokens.output_tokens)) out")
-                .rolling(entry.tokens.output_tokens.map(Double.init))
-              if let cost = TaskUsageReport.cost(meters) { Text("· \(cost.short)") }
-              if entry.tokens.incomplete { Text("· partly unreported") }
+              Text("\(Self.short(entry.tokens.input_tokens)) in")
+                .rolling(entry.tokens.input_tokens.map(Double.init)).gridColumnAlignment(.trailing)
+              Text(TaskUsageReport.cacheRate(meters).map { "\(Int(($0 * 100).rounded()))% cached" } ?? "")
+                .gridColumnAlignment(.trailing)
+              Text("\(Self.short(entry.tokens.output_tokens)) out")
+                .rolling(entry.tokens.output_tokens.map(Double.init)).gridColumnAlignment(.trailing)
+              Text(TaskUsageReport.cost(meters)?.short ?? "").foregroundStyle(Palette.ink)
+                .gridColumnAlignment(.trailing)
+              if entry.tokens.incomplete {
+                Image(systemName: "questionmark.circle").font(.system(size: 10)).foregroundStyle(Palette.faint)
+                  .tip("Some calls did not report tokens")
+              }
             }
-          }
-          if let calls = report.calls, calls.total > 0 {
-            HStack(spacing: 5) {
-              Text(Self.plural(calls.total, "call") + (calls.incomplete ? "+" : ""))
-                .rolling(Double(calls.total))
-              if calls.repairs > 0 { Text("· " + Self.plural(calls.repairs, "repair")) }
-            }
-            .fixedSize().layoutPriority(1)
           }
         }
+        if let calls = report.calls, calls.total > 0 {
+          Text(Self.plural(calls.total, "call") + (calls.incomplete ? "+" : ""))
+            .rolling(Double(calls.total)).foregroundStyle(Palette.faint)
+        }
+        }
         .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
-        .padding(.horizontal, 6).frame(height: 22).contentShape(Rectangle())
+        .padding(.horizontal, 6).padding(.vertical, 4).contentShape(Rectangle())
       }
       .buttonStyle(.tactile(.ghost, radius: 6))
       .tip("Tokens this task used. Click for each role")
