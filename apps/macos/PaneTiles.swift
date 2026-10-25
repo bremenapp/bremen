@@ -439,7 +439,7 @@ struct PaneTileFrame<Content: View>: View {
       Spacer(minLength: 4)
       if let fullDiff {
         Button(action: fullDiff) {
-          Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 10))
+          Image(systemName: "plus.forwardslash.minus").font(.system(size: 10))
             .frame(width: 20, height: 20).contentShape(Rectangle())
         }
         .buttonStyle(.tactile(.ghost, radius: 5)).foregroundStyle(Palette.fog)

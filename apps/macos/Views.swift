@@ -34,6 +34,7 @@ struct WorkspaceView: View {
   @Namespace private var flights
   @State private var tileFrames: [Int: CGRect] = [:]
   @State private var fileFlight: FileFlight?
+  @State private var paneExpanded = false
 
   var body: some View {
     Group {
@@ -271,9 +272,18 @@ struct WorkspaceView: View {
         }
         .frame(minWidth: Self.column, maxWidth: .infinity)
         .onPaper(clip: false)
+        // An expanded panel takes the conversation's place; the conversation keeps its layout underneath.
+        .frame(width: expanded(id) ? 0 : nil).clipped()
+        .opacity(expanded(id) ? 0 : 1).allowsHitTesting(!expanded(id)).accessibilityHidden(expanded(id))
         if paneBinding(id).wrappedValue {
-          TaskPane(model: model, layout: $pane, tileSizes: $tileSizes, width: $paneWidth, reading: reading(id)) {
-            withAnimation(Motion.ease) { paneBinding(id).wrappedValue = false }
+          TaskPane(
+            model: model, layout: $pane, tileSizes: $tileSizes, width: $paneWidth, reading: reading(id),
+            room: room(id), expanded: $paneExpanded
+          ) {
+            withAnimation(Motion.ease) {
+              paneBinding(id).wrappedValue = false
+              paneExpanded = false
+            }
           }
           .transition(.move(edge: .trailing))
         }
@@ -285,9 +295,15 @@ struct WorkspaceView: View {
   private func center(_ id: Int64) -> CGFloat {
     let side = sidebarShown ? 256 : Sidebar.railWidth
     let pane: CGFloat =
-      paneBinding(id).wrappedValue ? ReviewPane.shown(paneWidth, reading: reading(id)) + Elevation.margin : 0
+      paneBinding(id).wrappedValue
+      ? ReviewPane.shown(paneWidth, reading: reading(id), room: room(id)) + Elevation.margin : 0
     return width - side - pane - Elevation.margin
   }
+  // The widest the pane may be while the conversation keeps its minimum column.
+  private func room(_ id: Int64) -> CGFloat {
+    width - (sidebarShown ? 256 : Sidebar.railWidth) - Self.column - 3 * Elevation.margin
+  }
+  private func expanded(_ id: Int64) -> Bool { paneExpanded && paneBinding(id).wrappedValue }
   private func column(_ id: Int64) -> CGFloat { TrunkView.column(for: center(id)) }
   private func margin(_ id: Int64) -> CGFloat { TrunkView.margin(for: center(id)) }
   // An open file widens the pane only while the conversation keeps its minimum column.
@@ -360,6 +376,7 @@ struct WorkspaceView: View {
 
   // Another task has its own tiles and files.
   private func recall(_ id: Int64?) {
+    paneExpanded = false
     let memory = id.flatMap(saved)
     layoutSave?.cancel()
     pane = memory?.layout ?? PaneLayout(tab: pane.focusedTab)
