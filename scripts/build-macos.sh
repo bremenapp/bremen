@@ -22,5 +22,12 @@ rm -rf "$app/Contents/Resources/Fonts"
 cp -R apps/macos/Fonts "$app/Contents/Resources/Fonts"
 cp apps/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 cp "$bin/SittaApp" "$app/Contents/MacOS/Sitta"
-codesign --force --sign - --timestamp=none "$app"
+# A stable identity keeps the designated requirement, and the folder access
+# macOS ties to it, across rebuilds; an ad hoc signature changes on every build.
+identity="${BREMEN_SIGN_IDENTITY:-Bremen Dev}"
+if ! security find-identity -v -p codesigning | grep -qF "\"$identity\""; then
+  printf '%s\n' "No \"$identity\" signing identity; signing ad hoc, so macOS asks for folder access again after each build." >&2
+  identity=-
+fi
+codesign --force --sign "$identity" --timestamp=none "$app"
 printf '%s\n' "$PWD/$app"
