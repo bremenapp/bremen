@@ -1,11 +1,9 @@
 //! Minimal display fallback: 1.4.2 streams child creation but no child-bound
 //! final response. Read only that response at its confirmed idle hook.
 use serde::Deserialize;
-use std::{
-    fs::File,
-    io::{BufRead, BufReader, Read},
-    path::Path,
-};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
 
 const LINE_LIMIT: usize = 4 * 1024 * 1024;
 
@@ -66,7 +64,7 @@ pub(super) fn child_report(root: &Path, session: &str) -> anyhow::Result<(Option
 
 #[cfg(test)]
 mod child_tests {
-    use super::*;
+
     use serde_json::json;
     #[test]
     fn final_child_report_excludes_thinking_and_does_not_reuse_earlier_content() {
@@ -80,16 +78,22 @@ mod child_tests {
         };
         let long = "한".repeat(6000);
         std::fs::write(&path, row(Some(long.clone()))).unwrap();
-        let (text, clipped) = child_report(root.path(), "child").unwrap();
+        let (text, clipped) = super::child_report(root.path(), "child").unwrap();
         assert!(clipped);
         let text = text.unwrap();
         assert!(text.len() <= 16 * 1024 && long.starts_with(&text));
         std::fs::write(&path, row(Some("earlier".into())) + &row(None)).unwrap();
-        assert_eq!(child_report(root.path(), "child").unwrap(), (None, false));
-        assert_eq!(child_report(root.path(), "missing").unwrap(), (None, false));
+        assert_eq!(
+            super::child_report(root.path(), "child").unwrap(),
+            (None, false)
+        );
+        assert_eq!(
+            super::child_report(root.path(), "missing").unwrap(),
+            (None, false)
+        );
         std::fs::write(&path, json!({"source":"MODEL", "type":"PLANNER_RESPONSE", "status":"DONE", "content":"provider prefix", "truncated_fields":["content"]}).to_string() + "\n").unwrap();
         assert_eq!(
-            child_report(root.path(), "child").unwrap(),
+            super::child_report(root.path(), "child").unwrap(),
             (Some("provider prefix".into()), true)
         );
     }

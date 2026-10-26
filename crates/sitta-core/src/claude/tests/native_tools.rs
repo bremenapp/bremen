@@ -1,4 +1,18 @@
 use super::*;
+use crate::claude;
+use crate::Assignment;
+use crate::Billing;
+use crate::Effort;
+use crate::ExecutionPreferences;
+use crate::ExecutionSelection;
+use crate::ModelId;
+use crate::ModelPolicy;
+use crate::Policy;
+use crate::Progress;
+use crate::QuotaLimit;
+use crate::Speed;
+use crate::TaskState;
+use std::time::Duration;
 
 fn connect(p: &mut Project) -> ClaudeAttempt {
     ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap()
@@ -43,7 +57,7 @@ fn native_file_and_command_results_survive_reopen_without_invented_exit_code() {
     assert!(s
         .answer_approval(&mut p.store, &first, ApprovalDecision::Approve)
         .is_err());
-    completed(&mut s, &mut p.store);
+    super::completed(&mut s, &mut p.store);
     let tools = settle(&mut s, &mut p.store);
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].status, AgentToolStatus::Completed);
@@ -68,7 +82,7 @@ fn native_file_and_command_results_survive_reopen_without_invented_exit_code() {
         .is_err());
     s.answer_approval(&mut p.store, &second, ApprovalDecision::Approve)
         .unwrap();
-    completed(&mut s, &mut p.store);
+    super::completed(&mut s, &mut p.store);
     let runs = settle(&mut s, &mut p.store);
     assert_eq!(runs[0].status, AgentToolStatus::Failed);
     assert!(
@@ -121,7 +135,7 @@ fn native_decline_cancel_and_quota_recheck_never_grant_execution() {
             )
             .unwrap();
             if mode == "decline" {
-                completed(&mut s, &mut p.store);
+                super::completed(&mut s, &mut p.store);
                 settle(&mut s, &mut p.store);
                 assert!(s.close(&mut p.store).unwrap().confirmed());
             } else {
@@ -154,7 +168,7 @@ fn native_commands_cannot_release_the_workspace_without_a_matching_writer_receip
     let r = approval(&mut s, &mut p.store);
     s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)
         .unwrap();
-    completed(&mut s, &mut p.store);
+    super::completed(&mut s, &mut p.store);
     s.settle_native(&mut p.store).unwrap();
     assert!(s
         .confirm_native_stop(
@@ -185,7 +199,7 @@ fn native_read_only_assignment_denies_edits_and_sandboxes_shell_writes() {
         let r = approval(&mut s, &mut p.store);
         s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)
             .unwrap();
-        completed(&mut s, &mut p.store);
+        super::completed(&mut s, &mut p.store);
         assert!(settle(&mut s, &mut p.store).iter().all(|r| r.status
             == if shell {
                 AgentToolStatus::Failed
@@ -232,7 +246,7 @@ fn native_selected_profile_keeps_model_defined_effort_and_read_only_shell() {
     let r = approval(&mut s, &mut p.store);
     s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)
         .unwrap();
-    completed(&mut s, &mut p.store);
+    super::completed(&mut s, &mut p.store);
     let runs = settle(&mut s, &mut p.store);
     let AgentTool::Command {
         output: Some(output),
@@ -268,7 +282,7 @@ fn native_read_only_shell_reads_and_blocks_external_writes() {
     let r = approval(&mut s, &mut p.store);
     s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)
         .unwrap();
-    completed(&mut s, &mut p.store);
+    super::completed(&mut s, &mut p.store);
     let runs = settle(&mut s, &mut p.store);
     assert_eq!(runs[0].status, AgentToolStatus::Completed);
     let AgentTool::Command {
@@ -370,7 +384,7 @@ fn native_unapproved_results_and_unfinished_tools_cannot_certify_cleanup() {
 }
 
 fn expire_native_quota(s: &mut ClaudeAttempt) {
-    let expired = now().unwrap()
+    let expired = claude::now().unwrap()
         - s.policy.models[0]
             .limits
             .iter()
@@ -421,7 +435,7 @@ fn native_delayed_approval_refreshes_metadata_only_when_due() {
         s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
             .unwrap();
         assert_eq!(reads(), before + 1);
-        completed(&mut s, &mut p.store);
+        super::completed(&mut s, &mut p.store);
         assert_eq!(
             settle(&mut s, &mut p.store)[0].status,
             AgentToolStatus::Completed
@@ -486,7 +500,7 @@ fn native_quota_refresh_never_revives_cancelled_or_newly_denied_approval() {
             assert!(!p.root.path().join("native-reply").exists());
         } else {
             result.unwrap();
-            completed(&mut s, &mut p.store);
+            super::completed(&mut s, &mut p.store);
             let deadline = Instant::now() + Duration::from_secs(5);
             while !p.root.path().join("native-reply").exists() {
                 assert!(Instant::now() < deadline, "denial receipt did not arrive");
@@ -516,7 +530,7 @@ pub(super) fn live_native_fixture_with_sample(
     fs::write(workspace.join("sample.txt"), sample).unwrap();
     let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
     let executable = PathBuf::from(std::env::var_os("SITTA_CLAUDE_BIN").unwrap());
-    let d = fixture_discovery(&mut store, &executable, &workspace).unwrap();
+    let d = super::fixture_discovery(&mut store, &executable, &workspace).unwrap();
     for observation in &d.quota.observations {
         eprintln!(
             "native fixture quota {}: {}%",
@@ -666,7 +680,8 @@ fn live_native_subscription_cancel_stops_delayed_write() {
 
 #[test]
 fn native_launch_preserves_platform_tools_permissions_and_background_settings() {
-    let mut spec = command(Path::new("/fixture/claude"), None, None).unwrap();
+    let mut spec =
+        crate::claude::claude_attempt::command(Path::new("/fixture/claude"), None, None).unwrap();
     spec.env_remove
         .push("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into());
     let addition = super::super::native::system_prompt_addition("Execute the Sitta task.");
@@ -720,7 +735,7 @@ fn finish_native_turn(p: &mut Project, s: &mut ClaudeAttempt) -> ClaudeApproval 
     let request = approval(s, &mut p.store);
     s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
         .unwrap();
-    completed(s, &mut p.store);
+    super::completed(s, &mut p.store);
     settle(s, &mut p.store);
     let seq = p.store.attempt(s.state.attempt_id).unwrap().last_seq + 1;
     p.store
@@ -858,7 +873,7 @@ fn resumed_usage_rejects_regression_and_does_not_invent_missing_counts() {
 #[ignore = "requires SITTA_CLAUDE_BIN and SITTA_CLAUDE_MODEL; consumes a real subscription"]
 fn live_native_subscription_continues_and_resumes_saved_context() {
     let (_root, workspace, mut store, mut s) = live_native_fixture();
-    let marker = format!("sitta-memory-{}", now().unwrap());
+    let marker = format!("sitta-memory-{}", claude::now().unwrap());
     let first_session = s.state.session_id.clone();
     let mut first_turn = None;
     for prompt in [
@@ -895,7 +910,7 @@ fn live_native_subscription_continues_and_resumes_saved_context() {
     drop(store);
     let mut store = Store::open(&path).unwrap();
     let executable = PathBuf::from(std::env::var_os("SITTA_CLAUDE_BIN").unwrap());
-    let discovery = fixture_discovery(&mut store, &executable, &workspace).unwrap();
+    let discovery = super::fixture_discovery(&mut store, &executable, &workspace).unwrap();
     let attempt = store
         .start_attempt(
             prior.task_id,
@@ -1025,7 +1040,7 @@ fn inherited_skills_keep_platform_configuration_across_turns() {
             assert_eq!(request.params["tool_name"], "Skill");
             s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
                 .unwrap();
-            completed(&mut s, &mut p.store);
+            super::completed(&mut s, &mut p.store);
             assert!(p.root.path().join("skill-loaded").exists());
             settle(&mut s, &mut p.store);
         }

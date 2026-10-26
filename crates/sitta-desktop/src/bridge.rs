@@ -1,10 +1,8 @@
 use crate::host::{AppHost, Request};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
-use std::{
-    ffi::{c_char, CStr, CString},
-    sync::{Mutex, MutexGuard, OnceLock},
-};
+use std::ffi::{c_char, CStr, CString};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 static APP: OnceLock<Mutex<Option<AppHost>>> = OnceLock::new();
 
@@ -38,8 +36,8 @@ pub(crate) const STORAGE: u32 = 4;
 fn notify(scopes: u32) {
     let dispatch = OBSERVER
         .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .queue(scopes);
+        .ok()
+        .and_then(|mut observer| observer.queue(scopes));
     if let Some((callback, fresh)) = dispatch {
         callback(fresh);
     }
@@ -63,7 +61,9 @@ pub(crate) fn store_changed(kind: sitta_core::changes::ChangeKind) {
 #[no_mangle]
 pub extern "C" fn sitta_desktop_observe(callback: Option<extern "C" fn(u32)>) {
     {
-        let mut observer = OBSERVER.lock().unwrap_or_else(|error| error.into_inner());
+        let Ok(mut observer) = OBSERVER.lock() else {
+            return;
+        };
         observer.callback = callback;
         observer.pending = 0;
     }
@@ -78,9 +78,11 @@ pub extern "C" fn sitta_desktop_observe(callback: Option<extern "C" fn(u32)>) {
 struct ThreadSignals(libc::sigset_t);
 impl ThreadSignals {
     fn unblocked() -> Result<Self> {
-        let mut empty = unsafe { std::mem::zeroed() };
-        let mut previous = unsafe { std::mem::zeroed() };
-        unsafe { libc::sigemptyset(&mut empty) };
+        // Darwin sigset_t is an integer mask; no unsafe initialization is needed.
+        let empty: libc::sigset_t = 0;
+        let mut previous: libc::sigset_t = 0;
+        // SAFETY: both masks are live and have the platform's sigset_t layout.
+        // This only changes the calling thread, and std has no signal-mask API.
         let error = unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &empty, &mut previous) };
         if error != 0 {
             return Err(std::io::Error::from_raw_os_error(error))
@@ -91,6 +93,8 @@ impl ThreadSignals {
 }
 impl Drop for ThreadSignals {
     fn drop(&mut self) {
+        // SAFETY: self.0 is the mask saved from this thread. A null final
+        // argument tells pthread_sigmask not to return the mask it replaces.
         unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut()) };
     }
 }
@@ -119,11 +123,8 @@ fn dispatch(input: &[u8]) -> Result<Value> {
     let mut host = host_guard(APP.get_or_init(|| Mutex::new(None)), closing)?;
     if let Request::Open { directory } = request {
         anyhow::ensure!(host.is_none(), "The app is already open");
-        *host = Some(AppHost::open(&directory)?);
-        return host
-            .as_mut()
-            .unwrap()
-            .dispatch(Request::Home { before: None });
+        let opened = host.insert(AppHost::open(&directory)?);
+        return opened.dispatch(Request::Home { before: None });
     }
     let shutdown = matches!(request, Request::Shutdown {});
     if shutdown && host.is_none() {
@@ -153,6 +154,8 @@ unsafe fn request_op(input: *const c_char) -> String {
     if input.is_null() {
         return "empty".into();
     }
+    // SAFETY: the caller guarantees the string's validity and lifetime; null
+    // input was handled above.
     request_op_of(unsafe { CStr::from_ptr(input) }.to_bytes())
 }
 fn request_op_of(input: &[u8]) -> String {
@@ -201,29 +204,36 @@ pub(crate) fn failure_response(error: &anyhow::Error) -> Value {
 pub unsafe extern "C" fn sitta_desktop_request(input: *const c_char) -> *mut c_char {
     // Acknowledge before reading. A write during this request must produce the
     // next hint, even if this request's snapshot does not include that write.
-    OBSERVER
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .pending = 0;
+    // A damaged hint queue must not prevent request handling or owned-child cleanup.
+    if let Ok(mut observer) = OBSERVER.lock() {
+        observer.pending = 0;
+    }
     let result = std::panic::catch_unwind(|| {
         anyhow::ensure!(!input.is_null(), "The app request is empty");
         let _signals = ThreadSignals::unblocked()?;
+        // SAFETY: the FFI caller keeps the NUL-terminated input alive for this
+        // request, and null was rejected above. Parsing validates the contents.
         dispatch(unsafe { CStr::from_ptr(input) }.to_bytes())
     });
     let response = match result {
         Ok(Ok(data)) => json!({ "ok": true, "data": data }),
         Ok(Err(error)) => {
+            // SAFETY: request_op accepts null and otherwise uses the same
+            // caller-owned string whose lifetime covers this request.
             sitta_core::diagnostic!("host", "request {} failed: {error:#}", unsafe {
                 request_op(input)
             });
             failure_response(&error)
         }
         Err(_) => {
+            // SAFETY: input remains owned by the FFI caller after unwinding.
             sitta_core::diagnostic!("host", "request {} panicked", unsafe { request_op(input) });
             json!({ "ok": false, "error": "The app runtime stopped unexpectedly. Check the task state, then restart the app." })
         }
     };
-    CString::new(response.to_string()).unwrap().into_raw()
+    CString::new(response.to_string())
+        .expect("JSON serialization escapes all NUL characters")
+        .into_raw()
 }
 
 /// # Safety
@@ -231,6 +241,8 @@ pub unsafe extern "C" fn sitta_desktop_request(input: *const c_char) -> *mut c_c
 #[no_mangle]
 pub unsafe extern "C" fn sitta_desktop_free(value: *mut c_char) {
     if !value.is_null() {
+        // SAFETY: the caller returns an unmodified live allocation produced by
+        // CString::into_raw in sitta_desktop_request, exactly once.
         drop(unsafe { CString::from_raw(value) });
     }
 }
@@ -275,25 +287,26 @@ mod tests {
         });
         std::panic::set_hook(previous);
         assert!(poisoned && app.is_poisoned());
-        assert!(host_guard(&app, false).is_err());
-        assert!(host_guard(&app, true).unwrap().is_none());
+        assert!(super::host_guard(&app, false).is_err());
+        assert!(super::host_guard(&app, true).unwrap().is_none());
     }
 
     #[test]
     fn only_rejected_question_replies_may_discard_the_message_receipt() {
         let stale =
             anyhow::Error::new(sitta_core::StaleMessageQuestion).context("message rejected");
-        assert_eq!(failure_response(&stale)["stale_question"], true);
+        assert_eq!(super::failure_response(&stale)["stale_question"], true);
         assert_eq!(
-            failure_response(&anyhow::anyhow!("snapshot failed after receipt"))["stale_question"],
+            super::failure_response(&anyhow::anyhow!("snapshot failed after receipt"))
+                ["stale_question"],
             false
         );
     }
 
     unsafe fn call(input: *const c_char) -> Value {
-        let output = unsafe { sitta_desktop_request(input) };
+        let output = unsafe { super::sitta_desktop_request(input) };
         let result = serde_json::from_slice(unsafe { CStr::from_ptr(output) }.to_bytes()).unwrap();
-        unsafe { sitta_desktop_free(output) };
+        unsafe { super::sitta_desktop_free(output) };
         result
     }
 
@@ -382,7 +395,7 @@ mod tests {
         assert_eq!(unsafe { call(shutdown.as_ptr()) }["ok"], true);
         assert_eq!(unsafe { call(input.as_ptr()) }["ok"], true);
         assert_eq!(unsafe { call(shutdown.as_ptr()) }["ok"], true);
-        unsafe { sitta_desktop_free(std::ptr::null_mut()) };
+        unsafe { super::sitta_desktop_free(std::ptr::null_mut()) };
         Ok(())
     }
 }

@@ -1,4 +1,10 @@
-use crate::{store::*, *};
+use crate::store;
+use crate::store::{Store, WorkflowBoundary};
+use crate::{
+    CheckResult, CommandOutput, CommandPermission, CommandRequest, CommandRun, Outcome,
+    OutputStream, ProcessOwner, ProcessPhase, ProcessRecord, Progress, StopEvidence, TaskState,
+    Verification,
+};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::path::Component;
@@ -18,7 +24,7 @@ fn observe_command_workspace(
     let value = run(&tx, id)?;
     owns(&tx, &value)?;
     ready(&value)?;
-    let task = task(&tx, value.task_id)?;
+    let task = store::task(&tx, value.task_id)?;
     #[cfg(test)]
     tests::during_scan(id);
     let observed = crate::workspace_observation::WorkspaceObservation::read(&tx, &task)?;
@@ -58,13 +64,13 @@ fn ready_to_finish(value: &CommandRun) -> Result<()> {
 }
 
 pub(crate) fn run(db: &Connection, id: i64) -> Result<CommandRun> {
-    decode(db.query_row("SELECT data FROM commands WHERE id=?1", [id], |r| r.get(0))?)
+    store::decode(db.query_row("SELECT data FROM commands WHERE id=?1", [id], |r| r.get(0))?)
 }
 
 fn save(db: &Connection, value: &CommandRun) -> Result<()> {
     db.execute(
         "UPDATE commands SET data=?2 WHERE id=?1",
-        params![value.id, encode(value)?],
+        params![value.id, store::encode(value)?],
     )?;
     Ok(())
 }
@@ -111,7 +117,7 @@ pub(crate) fn stop_command(db: &rusqlite::Connection, id: i64, outcome: Outcome)
     }
     save(db, &value)?;
     {
-        state(
+        store::state(
             db,
             value.task_id,
             if value.ended_ms.is_some() {
@@ -121,7 +127,7 @@ pub(crate) fn stop_command(db: &rusqlite::Connection, id: i64, outcome: Outcome)
             },
         )?;
     }
-    audit(
+    store::audit(
         db,
         value.task_id,
         None,
@@ -142,7 +148,7 @@ impl Store {
             .db
             .prepare("SELECT data FROM commands WHERE task_id=?1 ORDER BY id")?;
         let rows = query.query_map([task_id], |r| r.get::<_, String>(0))?;
-        rows.map(|raw| decode(raw?)).collect()
+        rows.map(|raw| store::decode(raw?)).collect()
     }
 
     pub fn command_output(&self, id: i64, stream: OutputStream) -> Result<CommandOutput> {
@@ -182,12 +188,12 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = task(&tx, task_id)?;
+        let task = store::task(&tx, task_id)?;
         ensure!(
             matches!(task.state, TaskState::Ready | TaskState::Waiting),
             "task cannot execute a command in this state"
         );
-        workspace_free(&tx, &task.workspace)?;
+        store::workspace_free(&tx, &task.workspace)?;
         let working_directory = task.workspace.join(&request.directory).canonicalize()?;
         ensure!(
             working_directory.is_dir() && working_directory.starts_with(&task.workspace),
@@ -200,13 +206,13 @@ impl Store {
                 .any(|c| matches!(c, Component::Normal(s) if s.eq_ignore_ascii_case(".git"))),
             "command directory resolves inside .git"
         );
-        let input = match latest_checkpoint(&tx, task_id)? {
+        let input = match store::latest_checkpoint(&tx, task_id)? {
             Some(value) => value,
-            None => checkpoint(&tx, &task, None, Progress::default())?,
+            None => store::checkpoint(&tx, &task, None, Progress::default())?,
         };
-        check_workflow_boundary(&tx, task_id, input.id, boundary)?;
+        store::check_workflow_boundary(&tx, task_id, input.id, boundary)?;
         ensure!(
-            task_workspace_revision(&tx, &task.workspace)? == input.workspace_revision,
+            store::task_workspace_revision(&tx, &task.workspace)? == input.workspace_revision,
             "workspace changed after checkpoint; explicit reconciliation required"
         );
         tx.execute(
@@ -229,7 +235,7 @@ impl Store {
             permission_reason: permission.reason.clone(),
             input_checkpoint: input.id,
             input_revision: input.workspace_revision,
-            started_ms: now()?,
+            started_ms: store::now()?,
             ended_ms: None,
             outcome: None,
             stop_requested: None,
@@ -253,8 +259,8 @@ impl Store {
             "UPDATE verifications SET valid=0 WHERE task_id=?1",
             [task_id],
         )?;
-        state(&tx, task_id, TaskState::Running)?;
-        audit(&tx, task_id, None, "command_admitted", &value)?;
+        store::state(&tx, task_id, TaskState::Running)?;
+        store::audit(&tx, task_id, None, "command_admitted", &value)?;
         tx.commit()?;
         Ok(value)
     }
@@ -284,7 +290,7 @@ impl Store {
         };
         value.process = Some(process.clone());
         save(&tx, &value)?;
-        audit(
+        store::audit(
             &tx,
             value.task_id,
             None,
@@ -314,7 +320,7 @@ impl Store {
             "process identity cannot change"
         );
         if old.phase != process.phase {
-            audit(
+            store::audit(
                 &tx,
                 value.task_id,
                 None,
@@ -341,7 +347,7 @@ impl Store {
         let mut value = run(&tx, id)?;
         owns(&tx, &value)?;
         ready_to_activate(&value)?;
-        let task = task(&tx, value.task_id)?;
+        let task = store::task(&tx, value.task_id)?;
         observed.validate(&tx, &task)?;
         ensure!(
             task.workspace
@@ -357,7 +363,7 @@ impl Store {
             .context("command process was not prepared")?;
         activate()?;
         process.phase = ProcessPhase::Running;
-        audit(
+        store::audit(
             &tx,
             value.task_id,
             None,
@@ -428,21 +434,28 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut value = run(&tx, id)?;
         owns(&tx, &value)?;
-        let task = task(&tx, value.task_id)?;
-        value.ended_ms.get_or_insert(now()?);
+        let task = store::task(&tx, value.task_id)?;
+        value.ended_ms.get_or_insert(store::now()?);
         value.outcome = Some(value.stop_requested.or(value.outcome).unwrap_or(outcome));
-        value.stop = Some(stop.clone());
+        value.stop = Some(stop);
         if let Some(observed) = observed {
             ready_to_finish(&value)?;
             observed.validate(&tx, &task)?;
             let revision = observed.revision;
-            let previous = latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
+            let previous =
+                store::latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
             if previous.workspace_revision != revision {
-                save_checkpoint_record(&tx, &task, None, previous.progress, revision.clone())?;
+                store::save_checkpoint_record(
+                    &tx,
+                    &task,
+                    None,
+                    previous.progress,
+                    revision.clone(),
+                )?;
             }
             value.final_revision = Some(revision);
             tx.execute("DELETE FROM command_leases WHERE command_id=?1", [id])?;
-            state(
+            store::state(
                 &tx,
                 task.id,
                 if value.outcome == Some(Outcome::Cancelled) {
@@ -452,10 +465,10 @@ impl Store {
                 },
             )?;
         } else {
-            state(&tx, task.id, TaskState::Blocked)?;
+            store::state(&tx, task.id, TaskState::Blocked)?;
         }
         save(&tx, &value)?;
-        audit(&tx, task.id, None, "command_ended", &value)?;
+        store::audit(&tx, task.id, None, "command_ended", &value)?;
         tx.commit()?;
         Ok(value)
     }
@@ -488,7 +501,7 @@ pub(crate) fn record_command_verification(
         !command_ids.is_empty(),
         "verification requires at least one command"
     );
-    let saved = latest_checkpoint(db, task_id)?.context("missing task checkpoint")?;
+    let saved = store::latest_checkpoint(db, task_id)?.context("missing task checkpoint")?;
     let latest: i64 = db.query_row(
         "SELECT max(id) FROM commands WHERE task_id=?1",
         [task_id],
@@ -545,8 +558,8 @@ pub(crate) fn record_command_verification(
         verifier: verifier.into(),
         checks,
     };
-    let id = insert_verification(db, task_id, &verification)?;
-    audit(
+    let id = store::insert_verification(db, task_id, &verification)?;
+    store::audit(
         db,
         task_id,
         None,

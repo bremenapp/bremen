@@ -159,9 +159,9 @@ mod tests {
             json!({"name":"ok","choices":["a","a"]}),
             json!({"name":"ok","extra":true}),
         ] {
-            assert!(validate(&params, ApprovalDecision::Approve, Some(&content)).is_err());
+            assert!(super::validate(&params, ApprovalDecision::Approve, Some(&content)).is_err());
         }
-        assert!(validate(
+        assert!(super::validate(
             &params,
             ApprovalDecision::Approve,
             Some(
@@ -169,16 +169,16 @@ mod tests {
             )
         )
         .is_ok());
-        assert!(validate(&params, ApprovalDecision::Decline, None).is_ok());
-        assert!(validate(&params, ApprovalDecision::Cancel, None).is_ok());
-        assert!(validate(
+        assert!(super::validate(&params, ApprovalDecision::Decline, None).is_ok());
+        assert!(super::validate(&params, ApprovalDecision::Cancel, None).is_ok());
+        assert!(super::validate(
             &params,
             ApprovalDecision::Decline,
             Some(&json!({"name":"ok"}))
         )
         .is_err());
-        assert!(validate(&json!({"mode":"url"}), ApprovalDecision::Approve, None).is_ok());
-        assert!(validate(
+        assert!(super::validate(&json!({"mode":"url"}), ApprovalDecision::Approve, None).is_ok());
+        assert!(super::validate(
             &json!({"mode":"url"}),
             ApprovalDecision::Approve,
             Some(&json!({}))

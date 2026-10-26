@@ -1,10 +1,17 @@
-use sitta_core::*;
-use std::{
-    fs,
-    path::PathBuf,
-    sync::{Arc, Barrier},
-    time::{SystemTime, UNIX_EPOCH},
+#![allow(clippy::unwrap_used)] // Test fixtures fail immediately when setup fails.
+
+use sitta_core::orchestration;
+use sitta_core::{
+    Assignment, Attempt, Billing, Bucket, CompositionKind, Crew, CrewBinding, CrewConfig,
+    CrewFunction, CrewRevision, CrewRole, CrewSelection, Effort, EffortSupport, ExecutionOverrides,
+    ExecutionPreferences, ExecutionSelection, ModelCapabilities, ModelId, ModelPolicy, Outcome,
+    Policy, Preference, Progress, Purpose, QuotaLimit, QuotaObservation, RoleBinding,
+    RoleDefinition, RoleRef, RoleRevision, RoleSymbol, StopEvidence, Store, Task, TaskState,
 };
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Barrier};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Project {
     root: tempfile::TempDir,
@@ -80,7 +87,7 @@ fn proposal(name: &str) -> Assignment {
 fn config(name: &str, chosen: &str) -> CrewConfig {
     with_function(
         {
-            let mut config = CrewConfig::new(name).unwrap();
+            let mut config = CrewConfig::try_new(name.into()).unwrap();
             config.preferences.model = Preference::Fixed(model(chosen));
             config.preferences.effort =
                 Preference::Fixed(proposal(chosen).selection.unwrap().effort);
@@ -226,8 +233,11 @@ fn minimum_team_default_selection_and_optimistic_edits_survive_reopen() {
 fn deleting_the_default_automatically_selects_the_only_remaining_saved_team() {
     let mut p = Project::new();
     let first = p.store.default_crew().unwrap();
-    let second = p.store.copy_crew(first.reference, "Second").unwrap();
-    let deleted = p.store.copy_crew(first.reference, "Deleted").unwrap();
+    let second = p.store.copy_crew(first.reference, "Second".into()).unwrap();
+    let deleted = p
+        .store
+        .copy_crew(first.reference, "Deleted".into())
+        .unwrap();
     p.store.delete_crew(deleted.reference, None).unwrap();
     for invalid in [first.reference.id, deleted.reference.id, -1] {
         assert!(p.store.delete_crew(first.reference, Some(invalid)).is_err());
@@ -246,7 +256,7 @@ fn deleting_the_default_automatically_selects_the_only_remaining_saved_team() {
 fn concurrent_deletions_cannot_remove_the_last_team_or_its_default() {
     let mut p = Project::new();
     let first = p.store.default_crew().unwrap();
-    let second = p.store.copy_crew(first.reference, "Second").unwrap();
+    let second = p.store.copy_crew(first.reference, "Second".into()).unwrap();
     let gate = Arc::new(Barrier::new(2));
     let workers: Vec<_> = [
         (first.reference, Some(second.reference.id)),
@@ -597,9 +607,14 @@ fn initial_calls_use_work_regardless_of_role_name() {
         ("verification", orchestration::Purpose::Work),
         ("implementation", orchestration::Purpose::Work),
     ] {
-        let request =
-            orchestration::ModelRequest::configured(&crew, role, None, "Do the work", "test")
-                .unwrap();
+        let request = orchestration::ModelRequest::configured(
+            &crew,
+            role,
+            None,
+            "Do the work".into(),
+            "test".into(),
+        )
+        .unwrap();
         assert_eq!(request.purpose, purpose, "{role}");
     }
 }
@@ -634,9 +649,9 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
     ];
     let a = p
         .store
-        .create_crew_from_roles("A", &bindings, None, &catalog())
+        .create_crew_from_roles("A".into(), &bindings, None, &catalog())
         .unwrap();
-    let b = p.store.copy_crew(a.reference, "B").unwrap();
+    let b = p.store.copy_crew(a.reference, "B".into()).unwrap();
     let a_task = p.task("role-a", Some(a.reference.id));
     let b_task = p.task("role-b", Some(b.reference.id));
     let mut definition = role.definition.clone();
@@ -809,7 +824,7 @@ fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definiti
     let crew = p
         .store
         .create_crew_from_roles(
-            "UX",
+            "UX".into(),
             &[
                 RoleBinding {
                     role: role.reference,
@@ -1116,7 +1131,7 @@ fn crew_selection_pins_saved_team_or_ad_hoc_roles_and_rejects_stale_references()
     let crew = p
         .store
         .create_crew_from_roles(
-            "Saved crew",
+            "Saved crew".into(),
             &[RoleBinding {
                 role: role.reference,
                 required: false,
@@ -1343,9 +1358,17 @@ fn deleting_roles_preserves_history_and_requires_removal_from_every_saved_team()
         .collect();
     let crew = p
         .store
-        .create_crew_from_roles("Design", &bindings, Some(lead.reference.id), &catalog())
+        .create_crew_from_roles(
+            "Design".into(),
+            &bindings,
+            Some(lead.reference.id),
+            &catalog(),
+        )
         .unwrap();
-    let copy = p.store.copy_crew(crew.reference, "Design copy").unwrap();
+    let copy = p
+        .store
+        .copy_crew(crew.reference, "Design copy".into())
+        .unwrap();
     let task = p.task("saved-role-history", Some(crew.reference.id));
     let workspace = p.root.path().join("ad-hoc-role-history");
     fs::create_dir(&workspace).unwrap();
@@ -1430,7 +1453,7 @@ fn deleting_roles_preserves_history_and_requires_removal_from_every_saved_team()
     assert!(p
         .store
         .create_crew_from_roles(
-            "Deleted",
+            "Deleted".into(),
             &[RoleBinding {
                 role: latest.reference,
                 required: false
@@ -1441,7 +1464,7 @@ fn deleting_roles_preserves_history_and_requires_removal_from_every_saved_team()
         .is_err());
     assert!(p
         .store
-        .copy_crew(crew.reference, "Revive deleted role")
+        .copy_crew(crew.reference, "Revive deleted role".into())
         .is_err());
     let current = p
         .store
@@ -1465,13 +1488,13 @@ fn editing_a_team_keeps_lead_and_rejects_a_specialist_as_lead() {
     ];
     let crew = p
         .store
-        .create_crew_from_roles("Design", &bindings, None, &catalog())
+        .create_crew_from_roles("Design".into(), &bindings, None, &catalog())
         .unwrap();
     let task = p.task("crew-lead-history", Some(crew.reference.id));
     assert!(p
         .store
         .create_crew_from_roles(
-            "Invalid",
+            "Invalid".into(),
             &bindings,
             Some(specialist.reference.id),
             &catalog()
@@ -1707,7 +1730,7 @@ fn display_tool_availability_uses_admission_without_changing_saved_snapshots() {
     let crew = p
         .store
         .create_crew_from_roles(
-            "Tool availability",
+            "Tool availability".into(),
             &[
                 lead_binding(lead.reference),
                 RoleBinding {

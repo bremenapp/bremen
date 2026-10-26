@@ -1,4 +1,10 @@
 use super::*;
+use crate::timeline::journal::DETAIL_LIMIT;
+use crate::Effort;
+use crate::ModelId;
+use crate::Speed;
+use crate::Task;
+use crate::TaskModelChange;
 
 fn project() -> (tempfile::TempDir, Store, Task) {
     let root = tempfile::tempdir().unwrap();
@@ -18,14 +24,24 @@ fn replay_cursor_survives_reopen_and_does_not_skip_new_commits() {
     assert_eq!(first.entries[0].kind, TimelineKind::Task);
     let reader = TimelineReader::open(&root.path().join("tasks.sqlite")).unwrap();
     let tx = store.db.transaction().unwrap();
-    append(&tx, task.id, entry(TimelineKind::Waiting, "First question")).unwrap();
+    super::append(
+        &tx,
+        task.id,
+        super::entry(TimelineKind::Waiting, "First question".into()),
+    )
+    .unwrap();
     tx.commit().unwrap();
     let second = reader.page(task.id, Some(&first.cursor), 1).unwrap();
     assert_eq!(second.entries[0].text, "First question");
     drop(store);
     let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
     let tx = store.db.transaction().unwrap();
-    append(&tx, task.id, entry(TimelineKind::Result, "Saved result")).unwrap();
+    super::append(
+        &tx,
+        task.id,
+        super::entry(TimelineKind::Result, "Saved result".into()),
+    )
+    .unwrap();
     tx.commit().unwrap();
     let third = reader.page(task.id, Some(&second.cursor), 10).unwrap();
     assert_eq!(third.entries.len(), 1);
@@ -44,10 +60,10 @@ fn history_survives_past_the_former_retention_limit() {
     let initial = store.timeline(task.id, None, 10).unwrap();
     let tx = store.db.transaction().unwrap();
     for n in 0..2058 {
-        append(
+        super::append(
             &tx,
             task.id,
-            entry(TimelineKind::Explanation, format!("part {n}")),
+            super::entry(TimelineKind::Explanation, format!("part {n}")),
         )
         .unwrap();
     }
@@ -78,7 +94,12 @@ fn history_survives_past_the_former_retention_limit() {
     }
     assert_eq!(total, 2058);
     let tx = store.db.transaction().unwrap();
-    append(&tx, task.id, entry(TimelineKind::Task, "after retention")).unwrap();
+    super::append(
+        &tx,
+        task.id,
+        super::entry(TimelineKind::Task, "after retention".into()),
+    )
+    .unwrap();
     tx.commit().unwrap();
     let next = store.timeline(task.id, Some(&cursor), 10).unwrap();
     assert_eq!(next.entries[0].seq, cursor + 1);
@@ -137,10 +158,10 @@ fn readers_cannot_modify_tasks_and_reject_other_schemas() {
 #[test]
 fn bounded_utf8_records_and_invalid_page_requests() {
     let (_root, mut store, task) = project();
-    let mut e = entry(TimelineKind::Explanation, "한".repeat(TEXT_LIMIT));
+    let mut e = super::entry(TimelineKind::Explanation, "한".repeat(TEXT_LIMIT));
     e.detail = "é".repeat(DETAIL_LIMIT);
     let tx = store.db.transaction().unwrap();
-    append(&tx, task.id, e).unwrap();
+    super::append(&tx, task.id, e).unwrap();
     tx.commit().unwrap();
     let page = store.timeline(task.id, None, 10).unwrap();
     let e = page.entries.last().unwrap();
@@ -183,11 +204,11 @@ fn stream_chunks_are_batched_without_losing_utf8_at_chunk_boundaries() {
     store.capture.since = std::time::Instant::now() + Duration::from_secs(60);
     for _ in 0..100 {
         let event = crate::codex::CodexEvent::Content(crate::content::ContentEvent::new(
-            "turn",
-            "summary",
+            "turn".into(),
+            "summary".into(),
             crate::content::ContentKind::Thinking,
             crate::content::ContentOperation::Append,
-            "한",
+            "한".into(),
         ));
         store
             .capture_activity(&Activity::Provider {
@@ -203,8 +224,8 @@ fn stream_chunks_are_batched_without_losing_utf8_at_chunk_boundaries() {
         .is_empty());
     let text = "한".repeat(6000);
     let event = crate::codex::CodexEvent::Content(crate::content::ContentEvent::new(
-        "turn",
-        "summary",
+        "turn".into(),
+        "summary".into(),
         crate::content::ContentKind::Thinking,
         crate::content::ContentOperation::Append,
         text.clone(),
@@ -244,8 +265,8 @@ fn streamed_output_storage_and_replay_bytes_grow_with_new_text() {
             // Control the time boundary so this checks byte batching, not machine speed.
             store.capture.since = std::time::Instant::now() + Duration::from_secs(60);
             let event = crate::codex::CodexEvent::Content(ContentEvent::new(
-                "turn",
-                "output",
+                "turn".into(),
+                "output".into(),
                 ContentKind::Output,
                 ContentOperation::Append,
                 chunk.clone(),
@@ -386,11 +407,11 @@ fn native_final_responses_are_prose_and_command_output_stays_output() {
         summary: "Antigravity final response".into(),
     };
     let output = crate::codex::CodexEvent::Content(ContentEvent::new(
-        "turn",
-        "command",
+        "turn".into(),
+        "command".into(),
         ContentKind::Output,
         ContentOperation::Replace,
-        "command stdout",
+        "command stdout".into(),
     ));
     for event in [
         ProviderEvent::Codex(&codex),
@@ -436,11 +457,11 @@ fn snapshots_commit_atomically_and_unfinished_blocks_end_as_interrupted() {
     store.begin_timeline_turn(task.id).unwrap();
     let send = |store: &mut Store, operation, text: &str| {
         let event = crate::codex::CodexEvent::Content(ContentEvent::new(
-            "turn-1",
-            "thought",
+            "turn-1".into(),
+            "thought".into(),
             ContentKind::Thinking,
             operation,
-            text,
+            text.into(),
         ));
         store.capture_activity(&Activity::Provider {
             attempt: &attempt,
@@ -507,11 +528,11 @@ fn restarting_capture_persists_interruption_of_saved_streams() {
     let attempt = observed_attempt(task.id);
     store.begin_timeline_turn(task.id).unwrap();
     let event = crate::codex::CodexEvent::Content(ContentEvent::new(
-        "crashed-turn",
-        "thought",
+        "crashed-turn".into(),
+        "thought".into(),
         ContentKind::Thinking,
         ContentOperation::Append,
-        "saved prefix",
+        "saved prefix".into(),
     ));
     store
         .capture_activity(&Activity::Provider {
@@ -553,10 +574,10 @@ fn history_windows_page_back_without_loading_or_losing_newer_records() {
     let (root, mut store, task) = project();
     let tx = store.db.transaction().unwrap();
     for n in 0..350 {
-        append(
+        super::append(
             &tx,
             task.id,
-            entry(TimelineKind::Explanation, format!("{n}")),
+            super::entry(TimelineKind::Explanation, format!("{n}")),
         )
         .unwrap();
     }
@@ -607,7 +628,7 @@ fn saved_attempt(store: &Store, task: i64, id: i64) -> Attempt {
         .db
         .execute(
             "INSERT INTO attempts(id,task_id,data) VALUES(?1,?2,?3)",
-            params![id, task, encode(&a).unwrap()],
+            params![id, task, store::encode(&a).unwrap()],
         )
         .unwrap();
     a
@@ -626,19 +647,19 @@ fn screen_limit_transition_requires_confirmed_stop_and_preserves_cancellation() 
         external_writers_stopped: true,
         detail: "No process launched".into(),
     });
-    let mut transition = entry(TimelineKind::Task, "Question accepted");
-    transition.source = Some(source(&store.db, a.id).unwrap());
+    let mut transition = super::entry(TimelineKind::Task, "Question accepted".into());
+    transition.source = Some(super::source(&store.db, a.id).unwrap());
     transition.payload = Some(TimelinePayload::Transition {
         end_reason: AttemptEndReason::AwaitingResponse,
         instructions: None,
     });
-    append(&store.db, task.id, transition.clone()).unwrap();
+    super::append(&store.db, task.id, transition.clone()).unwrap();
     assert_eq!(
         presentation::chapter(&store.db, &a).unwrap().end_reason,
         Some(AttemptEndReason::Error)
     );
     transition.kind = TimelineKind::Error;
-    append(&store.db, task.id, transition).unwrap();
+    super::append(&store.db, task.id, transition).unwrap();
     assert_eq!(
         presentation::chapter(&store.db, &a).unwrap().end_reason,
         Some(AttemptEndReason::AwaitingResponse)
@@ -662,7 +683,7 @@ fn screen_message_receipts_distinguish_queue_transfer_failure_delivery_and_cance
     let a = saved_attempt(&store, task.id, 42);
     for (id, delivery) in [(1, Some("pending")), (2, None), (3, Some("pending"))] {
         store.db.execute("INSERT INTO user_messages(id,task_id,client_id,at_ms,text,context_bytes,status,delivery) VALUES(?1,?2,?3,100,'instruction',11,'applied',?4)",params![id,task.id,id.to_string(),delivery]).unwrap();
-        audit(
+        projection::audit(
             &store.db,
             task.id,
             None,
@@ -737,7 +758,7 @@ fn screen_checks_refresh_output_without_a_new_entry_and_return_to_the_actual_rol
         .db
         .execute(
             "UPDATE attempts SET data=?2 WHERE id=?1",
-            params![a.id, encode(&a).unwrap()],
+            params![a.id, store::encode(&a).unwrap()],
         )
         .unwrap();
     let mut raw = json!({"id":1,"task_id":task.id,"after_attempt_id":42,"request":{"program":"check","args":["--fixture"],"directory":"."},"working_directory":task.workspace,"policy_revision":"fixture","permission_reason":"fixture","input_checkpoint":1,"input_revision":"base","started_ms":200,"ended_ms":null,"outcome":null,"stop_requested":null,"stop":null,"process":null,"final_revision":null});
@@ -803,11 +824,11 @@ fn screen_thinking_boundaries_and_native_reads_never_invent_missing_facts() {
         ContentOperation::End,
     ] {
         let event = crate::claude::ClaudeEvent::Content(ContentEvent::new(
-            "turn",
-            "thought",
+            "turn".into(),
+            "thought".into(),
             ContentKind::Thinking,
             operation,
-            "",
+            "".into(),
         ));
         store
             .capture_activity(&Activity::Provider {
@@ -817,11 +838,11 @@ fn screen_thinking_boundaries_and_native_reads_never_invent_missing_facts() {
             .unwrap();
     }
     let event = crate::antigravity::AntigravityEvent::Content(ContentEvent::new(
-        "gemini-turn",
-        "snapshot",
+        "gemini-turn".into(),
+        "snapshot".into(),
         ContentKind::Thinking,
         ContentOperation::Replace,
-        "Completed provider summary",
+        "Completed provider summary".into(),
     ));
     store
         .capture_activity(&Activity::Provider {
@@ -1006,14 +1027,14 @@ fn request_and_resume_events_have_stable_kinds() {
 #[test]
 fn a_pause_does_not_repeat_the_failure_it_follows() {
     let (_root, mut store, task) = project();
-    let mut failed = entry(
+    let mut failed = super::entry(
         TimelineKind::Error,
-        "Cannot continue with the current candidate",
+        "Cannot continue with the current candidate".into(),
     );
     failed.detail = "claude-opus-5-5: Claude usage is blocked: a reset changed".into();
     store.observe_timeline(task.id, failed).unwrap();
     let reason = "Claude usage is blocked: a reset changed".to_string();
-    let paused = crate::orchestration::Status::Paused(reason.clone());
+    let paused = crate::orchestration::Status::Paused(reason);
     store
         .capture_activity(&crate::orchestration::Activity::Status {
             task_id: task.id,

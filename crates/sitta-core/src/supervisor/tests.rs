@@ -1,8 +1,22 @@
 use super::*;
-use std::{
-    sync::mpsc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use crate::Assignment;
+use crate::Attempt;
+use crate::Billing;
+use crate::Bucket;
+use crate::CommandPermission;
+use crate::CommandRequest;
+use crate::CommandStop;
+use crate::Effort;
+use crate::ExecutionPreferences;
+use crate::ExecutionSelection;
+use crate::ModelId;
+use crate::ModelPolicy;
+use crate::Policy;
+use crate::QuotaLimit;
+use crate::QuotaObservation;
+use crate::Task;
+use std::sync::mpsc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::TempDir;
 
 thread_local! {
@@ -160,7 +174,7 @@ impl Project {
     }
 }
 fn command(script: &str) -> ProcessCommand {
-    let mut spec = ProcessCommand::new("/usr/bin/python3");
+    let mut spec = ProcessCommand::new("/usr/bin/python3".into());
     spec.args = vec!["-c".into(), script.into()];
     spec
 }
@@ -292,7 +306,7 @@ fn signal_permission_error_requires_fresh_group_termination() {
     )
     .unwrap();
     let leader = running.record.leader.as_ref().unwrap().clone();
-    assert!(signal_error(
+    assert!(super::signal_error(
         &leader,
         running.child.as_ref(),
         io::Error::from_raw_os_error(libc::EPERM)
@@ -301,13 +315,13 @@ fn signal_permission_error_requires_fresh_group_termination() {
     drop(running.take_stdin());
     until(|| running.poll(&mut p.store).unwrap().is_some());
     // The unreaped child keeps the group identity pinned through this check.
-    signal_error(
+    super::signal_error(
         &leader,
         running.child.as_ref(),
         io::Error::from_raw_os_error(libc::EPERM),
     )
     .unwrap();
-    assert!(signal_error(
+    assert!(super::signal_error(
         &leader,
         running.child.as_ref(),
         io::Error::from_raw_os_error(libc::EINVAL)
@@ -351,7 +365,7 @@ fn signal_permission_error_rechecks_exit_after_group_snapshot() {
             });
         }
     });
-    let result = signal_error(
+    let result = super::signal_error(
         &leader,
         running.child.as_ref(),
         io::Error::from_raw_os_error(libc::EPERM),
@@ -385,7 +399,7 @@ sys.stdin.read()
     until(|| p.marker("ready").exists());
     drop(running.take_stdin());
     until(|| running.poll(&mut p.store).unwrap().is_some());
-    let result = signal_error(
+    let result = super::signal_error(
         running.record.leader.as_ref().unwrap(),
         running.child.as_ref(),
         io::Error::from_raw_os_error(libc::EPERM),
@@ -495,11 +509,11 @@ fn exit_zero_without_provider_cleanup_keeps_lease() {
     assert!(!proof.confirmed());
     assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
     until(|| Claim::acquire(&p.store, p.attempt.id).is_ok());
-    let wrong = recover(&mut p.store, p.attempt.id, local_only(p.attempt.id + 1)).unwrap();
+    let wrong = super::recover(&mut p.store, p.attempt.id, local_only(p.attempt.id + 1)).unwrap();
     assert!(!wrong.confirmed());
     assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
     assert!(
-        recover(&mut p.store, p.attempt.id, local_only(p.attempt.id))
+        super::recover(&mut p.store, p.attempt.id, local_only(p.attempt.id))
             .unwrap()
             .confirmed()
     );
@@ -539,7 +553,7 @@ while True: time.sleep(.01)
     );
     let mut reopened = p.reopen();
     until(|| Claim::acquire(&reopened, p.attempt.id).is_ok());
-    recover(&mut reopened, p.attempt.id, local_only(p.attempt.id)).unwrap();
+    super::recover(&mut reopened, p.attempt.id, local_only(p.attempt.id)).unwrap();
     assert_eq!(
         reopened.task(p.task.id).unwrap().state,
         TaskState::Interrupted
@@ -554,7 +568,7 @@ fn exec_failure_is_recorded_and_the_attempt_cannot_launch_twice() {
     assert!(RunningProcess::spawn(
         &mut p.store,
         p.attempt.id,
-        ProcessCommand::new("/sitta-no-such-executable")
+        ProcessCommand::new("/sitta-no-such-executable".into())
     )
     .is_err());
     assert_eq!(
@@ -576,7 +590,7 @@ fn exec_failure_is_recorded_and_the_attempt_cannot_launch_twice() {
     .unwrap();
     let mut other = p.reopen();
     assert!(RunningProcess::spawn(&mut other, next.id, command("pass")).is_err());
-    assert!(recover(&mut other, next.id, local_only(next.id)).is_err());
+    assert!(super::recover(&mut other, next.id, local_only(next.id)).is_err());
     run.stop(&mut p.store, Outcome::Cancelled, local_only(next.id))
         .unwrap();
 }
@@ -707,17 +721,17 @@ fn supervisor_sigkill_before_exec_never_starts_command() {
     let record = p.store.process(p.attempt.id).unwrap().unwrap();
     assert_eq!(record.phase, ProcessPhase::Registered);
     assert!(!p.marker("writes").exists());
-    assert!(recover(&mut p.store, p.attempt.id, local_only(p.attempt.id)).is_err());
+    assert!(super::recover(&mut p.store, p.attempt.id, local_only(p.attempt.id)).is_err());
     host.0.kill().unwrap();
     host.0.wait().unwrap();
     until(|| {
-        observe(record.leader.as_ref().unwrap().pid)
+        super::observe(record.leader.as_ref().unwrap().pid)
             .unwrap()
             .is_none_or(|p| p.zombie)
     });
     // Registered is conservatively possibly executed; missing provider proof blocks.
     until(|| Claim::acquire(&p.store, p.attempt.id).is_ok());
-    let proof = recover(&mut p.store, p.attempt.id, ProviderStop::default()).unwrap();
+    let proof = super::recover(&mut p.store, p.attempt.id, ProviderStop::default()).unwrap();
     assert!(proof.owned_processes_stopped);
     assert!(!proof.confirmed());
     assert!(!p.marker("writes").exists());
@@ -728,7 +742,7 @@ fn supervisor_sigkill_during_execution_requires_fresh_cleanup_and_keeps_cancel()
     let mut p = Project::new();
     let mut host = HostGuard(host(&p, "running"));
     until(|| p.root.path().join("host-ready").exists() && p.marker("writes").exists());
-    assert!(recover(&mut p.store, p.attempt.id, local_only(p.attempt.id)).is_err());
+    assert!(super::recover(&mut p.store, p.attempt.id, local_only(p.attempt.id)).is_err());
     p.store
         .request_stop(p.attempt.id, Outcome::Cancelled)
         .unwrap();
@@ -737,7 +751,7 @@ fn supervisor_sigkill_during_execution_requires_fresh_cleanup_and_keeps_cancel()
     let mut reopened = p.reopen();
     assert_eq!(reopened.task(p.task.id).unwrap().state, TaskState::Stopping);
     assert!(
-        recover(&mut reopened, p.attempt.id, local_only(p.attempt.id))
+        super::recover(&mut reopened, p.attempt.id, local_only(p.attempt.id))
             .unwrap()
             .confirmed()
     );
@@ -760,14 +774,17 @@ fn stale_pid_identity_never_signals_an_unrelated_process() {
             .spawn()
             .unwrap(),
     );
-    let mut identity = observe(unrelated.0.id() as i32).unwrap().unwrap().identity;
+    let mut identity = super::observe(unrelated.0.id() as i32)
+        .unwrap()
+        .unwrap()
+        .identity;
     identity.started_seconds -= 1;
     let mut record = p.store.prepare_process(p.attempt.id).unwrap();
     record.leader = Some(identity.clone());
     record.members = vec![identity];
     record.phase = ProcessPhase::Registered;
     p.store.save_process(&record).unwrap();
-    assert!(recover(&mut p.store, p.attempt.id, local_only(p.attempt.id)).is_err());
+    assert!(super::recover(&mut p.store, p.attempt.id, local_only(p.attempt.id)).is_err());
     assert!(unrelated.0.try_wait().unwrap().is_none());
     assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
     assert!(crate::store::workspace_free(&p.store.db, &p.task.workspace).is_err());
@@ -784,11 +801,11 @@ fn dropped_handle_requires_reconciliation_and_does_not_release_lease() {
     .unwrap();
     let pid = running.record.leader.as_ref().unwrap().pid;
     drop(running);
-    until(|| observe(pid).unwrap().is_none_or(|p| p.zombie));
+    until(|| super::observe(pid).unwrap().is_none_or(|p| p.zombie));
     assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Running);
     until(|| Claim::acquire(&p.store, p.attempt.id).is_ok());
     assert!(
-        recover(&mut p.store, p.attempt.id, local_only(p.attempt.id))
+        super::recover(&mut p.store, p.attempt.id, local_only(p.attempt.id))
             .unwrap()
             .confirmed()
     );
@@ -865,7 +882,7 @@ fn prepared_launch_recovery_preserves_tasks() {
     reopened.prepare_process(id).unwrap();
     drop(reopened);
     let mut reopened = p.reopen();
-    assert!(recover(&mut reopened, id, ProviderStop::default())
+    assert!(super::recover(&mut reopened, id, ProviderStop::default())
         .unwrap()
         .confirmed());
     assert_eq!(reopened.task(task).unwrap().state, TaskState::Waiting);
@@ -928,11 +945,11 @@ if os.fork() == 0:
         .unwrap()
         .parse()
         .unwrap();
-    let identity = observe(pid).unwrap().unwrap().identity;
+    let identity = super::observe(pid).unwrap().unwrap().identity;
     struct DetachedGuard(ProcessIdentity);
     impl Drop for DetachedGuard {
         fn drop(&mut self) {
-            if observe(self.0.pid)
+            if super::observe(self.0.pid)
                 .ok()
                 .flatten()
                 .is_some_and(|p| p.identity == self.0)
@@ -954,7 +971,7 @@ if os.fork() == 0:
     let before = fs::read(p.marker("detached-writes")).unwrap().len();
     until(|| fs::read(p.marker("detached-writes")).unwrap().len() > before);
     drop(detached);
-    until(|| observe(pid).unwrap().is_none_or(|p| p.zombie));
+    until(|| super::observe(pid).unwrap().is_none_or(|p| p.zombie));
 }
 
 #[test]
@@ -971,14 +988,14 @@ fn core_refuses_release_while_supervised_group_is_running() {
         .finish_attempt(
             p.attempt.id,
             Outcome::Succeeded,
-            evidence(p.attempt.id, true, local_only(p.attempt.id))
+            super::evidence(p.attempt.id, true, local_only(p.attempt.id))
         )
         .is_err());
     assert!(p
         .store
         .reconcile_stop(
             p.attempt.id,
-            evidence(p.attempt.id, true, local_only(p.attempt.id))
+            super::evidence(p.attempt.id, true, local_only(p.attempt.id))
         )
         .is_err());
     assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Running);
@@ -1082,12 +1099,12 @@ fn inspection_failure_blocks_cancellation_and_recovery_without_releasing_ownersh
     until(|| Claim::acquire(&p.store, p.attempt.id).is_ok());
     let denied = ObservationFailure::install(leader.pid);
     let mut reopened = p.reopen();
-    assert!(recover(&mut reopened, p.attempt.id, local_only(p.attempt.id)).is_err());
+    assert!(super::recover(&mut reopened, p.attempt.id, local_only(p.attempt.id)).is_err());
     assert_eq!(reopened.task(p.task.id).unwrap().state, TaskState::Blocked);
     assert!(crate::store::workspace_free(&reopened.db, &p.task.workspace).is_err());
     drop(denied);
     assert!(
-        recover(&mut reopened, p.attempt.id, local_only(p.attempt.id))
+        super::recover(&mut reopened, p.attempt.id, local_only(p.attempt.id))
             .unwrap()
             .confirmed()
     );
@@ -1181,9 +1198,12 @@ fn command_inspection_failure_blocks_poll_settle_cancel_and_recovery() {
         );
         assert!(crate::store::workspace_free(&reopened.db, &workspace).is_ok());
         let finished_state = reopened.task(task.id).unwrap().state;
-        assert!(
-            block_process_failure(&mut reopened, owner, &anyhow::anyhow!("stale owner")).is_err()
-        );
+        assert!(super::block_process_failure(
+            &mut reopened,
+            owner,
+            &anyhow::anyhow!("stale owner")
+        )
+        .is_err());
         assert_eq!(reopened.task(task.id).unwrap().state, finished_state);
     }
 }
@@ -1215,7 +1235,7 @@ fn failed_cancel_write_retains_process_and_claim_for_retry() {
     assert!(running.poll(&mut p.store).unwrap().is_none());
     let before = fs::metadata(p.marker("writes")).unwrap().len();
     until(|| fs::metadata(p.marker("writes")).unwrap().len() > before);
-    assert!(recover(&mut other, p.attempt.id, local_only(p.attempt.id)).is_err());
+    assert!(super::recover(&mut other, p.attempt.id, local_only(p.attempt.id)).is_err());
     assert!(running
         .stop(&mut p.store, Outcome::Cancelled, local_only(p.attempt.id))
         .unwrap()
@@ -1280,8 +1300,8 @@ while True: time.sleep(.01)
                 .unwrap()
                 .parse()
                 .unwrap();
-            *captured_identity.borrow_mut() = Some(observe(pid).unwrap().unwrap().identity);
-            until(|| observe(parent_pid).unwrap().is_none_or(|p| p.zombie));
+            *captured_identity.borrow_mut() = Some(super::observe(pid).unwrap().unwrap().identity);
+            until(|| super::observe(parent_pid).unwrap().is_none_or(|p| p.zombie));
         }
     });
     let proof = running
@@ -1289,7 +1309,7 @@ while True: time.sleep(.01)
         .unwrap();
     drop(hook);
     let identity = child_identity.borrow().clone().unwrap();
-    let survivor = observe(identity.pid)
+    let survivor = super::observe(identity.pid)
         .unwrap()
         .filter(|p| p.identity == identity);
     // Clean even if this regression fails on an older implementation.
@@ -1367,10 +1387,10 @@ fn utility_stop_confirms_descendants_before_reaping_leader() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    until(|| marker.exists() && peek_exit(&child).unwrap().is_some());
+    until(|| marker.exists() && super::peek_exit(&child).unwrap().is_some());
     let descendant: i32 = fs::read_to_string(marker).unwrap().parse().unwrap();
-    assert!(!observe(descendant).unwrap().unwrap().zombie);
-    let result = stop_utility_child(&mut child);
+    assert!(!super::observe(descendant).unwrap().unwrap().zombie);
+    let result = super::stop_utility_child(&mut child);
     if result.is_err() {
         unsafe {
             libc::kill(-(child.id() as i32), libc::SIGKILL);
@@ -1378,9 +1398,9 @@ fn utility_stop_confirms_descendants_before_reaping_leader() {
         let _ = child.wait();
     }
     result.unwrap();
-    assert!(observe(descendant).unwrap().is_none_or(|p| p.zombie));
+    assert!(super::observe(descendant).unwrap().is_none_or(|p| p.zombie));
     assert!(
-        peek_exit(&child).is_err(),
+        super::peek_exit(&child).is_err(),
         "successful cleanup must reap the leader"
     );
 }
@@ -1394,25 +1414,25 @@ fn utility_stop_retains_child_when_group_inspection_fails() {
             .spawn()
             .unwrap(),
     );
-    until(|| peek_exit(&child.0).unwrap().is_some());
+    until(|| super::peek_exit(&child.0).unwrap().is_some());
     let denied = ObservationFailure::install(child.0.id() as i32);
-    assert!(stop_utility_child(&mut child.0).is_err());
+    assert!(super::stop_utility_child(&mut child.0).is_err());
     assert!(
-        peek_exit(&child.0).unwrap().is_some(),
+        super::peek_exit(&child.0).unwrap().is_some(),
         "failure must not reap the leader"
     );
     drop(denied);
-    stop_utility_child(&mut child.0).unwrap();
+    super::stop_utility_child(&mut child.0).unwrap();
 }
 
 #[test]
 fn unreaped_process_keeps_its_observable_identity_and_zombie_state() {
     let mut child = Command::new("/bin/sleep").arg("0.1").spawn().unwrap();
     let pid = child.id() as i32;
-    let live = observe(pid).unwrap().unwrap();
-    until(|| peek_exit(&child).unwrap().is_some());
+    let live = super::observe(pid).unwrap().unwrap();
+    until(|| super::peek_exit(&child).unwrap().is_some());
     let checked = (|| -> Result<()> {
-        let zombie = observe(pid)?.context("unreaped process must remain observable")?;
+        let zombie = super::observe(pid)?.context("unreaped process must remain observable")?;
         ensure!(
             zombie.identity == live.identity && zombie.zombie,
             "missing zombie identity"
@@ -1421,7 +1441,7 @@ fn unreaped_process_keeps_its_observable_identity_and_zombie_state() {
     })();
     child.wait().unwrap();
     checked.unwrap();
-    assert!(observe(pid).unwrap().is_none());
+    assert!(super::observe(pid).unwrap().is_none());
 }
 
 #[test]
@@ -1464,7 +1484,7 @@ fn member_leaving_the_group_after_snapshot_is_not_a_cleanup_failure() {
             until(|| unsafe { libc::getpgid(pid) } == pid);
         }
     });
-    let members = group(pgid).unwrap();
+    let members = super::group(pgid).unwrap();
     assert!(members.iter().all(|p| p.identity.pid != pid));
     assert!(members.iter().any(|p| p.identity.pid == pgid));
 }

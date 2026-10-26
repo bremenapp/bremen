@@ -7,16 +7,24 @@
 //! `task_teams`), the stored JSON keys and the Rust–Swift wire names (`team`,
 //! `saved_team`, `default_team`, `teams`) predate the crew vocabulary and stay
 //! unchanged so saved data and the Swift app keep working without a migration.
-use crate::{store::*, *};
+use crate::store;
+use crate::store::Store;
+use crate::{
+    Assignment, CompositionKind, Effort, ExecutionPreferences, ExecutionSelection,
+    ModelCapabilities, ModelId, Preference, RoleRef, RoleRevision, RoleSymbol, Speed, Task,
+    TaskState,
+};
 use anyhow::{bail, ensure, Context, Result};
 #[cfg(target_os = "macos")]
 use rusqlite::OptionalExtension;
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+#[cfg(target_os = "macos")]
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 #[cfg(target_os = "macos")]
-use std::{os::unix::fs::MetadataExt, path::PathBuf};
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 /// A saved execution revision, including task-local role compositions.
@@ -194,8 +202,8 @@ impl ExecutionOverrides {
 
 impl CrewConfig {
     /// Default roles with unset model choices. Makes no provider calls.
-    pub fn new(name: impl Into<String>) -> Result<Self> {
-        Self::starter(name.into(), false)
+    pub fn try_new(name: String) -> Result<Self> {
+        Self::starter(name, false)
     }
 
     pub(crate) fn starter(name: String, all_roles: bool) -> Result<Self> {
@@ -351,7 +359,7 @@ impl CrewConfig {
 
 fn encode_config(config: &CrewConfig) -> Result<String> {
     if config.composition == CompositionKind::Saved {
-        return encode(&crate::roles::SavedComposition {
+        return store::encode(&crate::roles::SavedComposition {
             orchestrator: config.orchestrator.clone(),
             role_bindings: config
                 .roles
@@ -369,7 +377,7 @@ fn encode_config(config: &CrewConfig) -> Result<String> {
             instructions: config.instructions.clone(),
         });
     }
-    encode(config)
+    store::encode(config)
 }
 
 pub(crate) fn insert(db: &Connection, config: CrewConfig) -> Result<CrewRevision> {
@@ -587,12 +595,12 @@ impl Store {
         Ok(crew)
     }
 
-    pub fn copy_crew(&mut self, source: CrewRef, name: impl Into<String>) -> Result<CrewRevision> {
+    pub fn copy_crew(&mut self, source: CrewRef, name: String) -> Result<CrewRevision> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut config = revision(&tx, source)?.config;
-        config.name = name.into();
+        config.name = name;
         ensure!(
             config.composition == CompositionKind::Saved,
             "use role selection for an ad-hoc task"
@@ -692,7 +700,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let value = task(&tx, id)?;
+        let value = store::task(&tx, id)?;
         ensure!(
             value.crew.is_none(),
             "task configuration is fixed at creation"
@@ -704,11 +712,11 @@ impl Store {
             ),
             "stop and reconcile before binding a legacy task"
         );
-        workspace_free(&tx, &value.workspace)?;
+        store::workspace_free(&tx, &value.workspace)?;
         let reference = active(&tx, team_id)?;
         attach(&tx, id, reference)?;
-        audit(&tx, id, None, "team_selected", &reference)?;
-        let value = task(&tx, id)?;
+        store::audit(&tx, id, None, "team_selected", &reference)?;
+        let value = store::task(&tx, id)?;
         tx.commit()?;
         Ok(value)
     }
@@ -723,7 +731,7 @@ impl Store {
         catalog: &[ModelCapabilities],
     ) -> Result<Assignment> {
         let tx = self.db.unchecked_transaction()?;
-        let task = task(&tx, task_id)?;
+        let task = store::task(&tx, task_id)?;
         proposal.crew = Some(CrewBinding {
             crew: task.crew.context("task has no selected crew")?,
             function,

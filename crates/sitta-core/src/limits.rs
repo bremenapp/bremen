@@ -1,6 +1,11 @@
 //! Durable usage-limit questions. Only an explicit user decision authorizes a
 //! wait or a model change; runtime policy and stop evidence still gate execution.
-use crate::{store::*, *};
+use crate::store;
+use crate::store::Store;
+use crate::{
+    CrewRevision, Effort, ExecutionPreferences, ModelCapabilities, ModelId, Policy, Preference,
+    Speed, TaskState,
+};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -21,6 +26,7 @@ pub struct LimitQuestion {
     pub waiting: bool,
 }
 impl LimitQuestion {
+    #[must_use]
     pub fn text(&self) -> String {
         let window = self.window.as_deref().unwrap_or("unknown window");
         format!("{} reached the usage limit for {window}.", self.role)
@@ -95,16 +101,16 @@ pub(crate) fn read(db: &Connection, task: i64) -> Result<Option<LimitQuestion>> 
         |r| r.get(0),
     )
     .optional()?
-    .map(decode)
+    .map(store::decode)
     .transpose()
 }
 
 pub(crate) fn effective_execution(db: &Connection, task_id: i64) -> Result<CrewRevision> {
-    let task = task_including_trash(db, task_id)?;
+    let task = store::task_including_trash(db, task_id)?;
     let mut crew = crate::crews::revision(db, task.crew.context("task has no configuration")?)?;
     let mut query = db.prepare("SELECT data FROM task_model_changes WHERE id IN (SELECT max(id) FROM task_model_changes WHERE task_id=?1 GROUP BY role,json_extract(data,'$.function'))")?;
     for data in query.query_map([task_id], |r| r.get::<_, String>(0))? {
-        let change: TaskModelChange = decode(data?)?;
+        let change: TaskModelChange = store::decode(data?)?;
         crew.config.runtime_models.insert(
             change
                 .function
@@ -138,7 +144,7 @@ pub(crate) fn apply_grants(db: &Connection, task_id: i64, policy: &mut Policy) -
     })?;
     for row in rows {
         let (model, window, reset) = row?;
-        let model: ModelId = decode(model)?;
+        let model: ModelId = store::decode(model)?;
         if let Some(rule) = policy.models.iter_mut().find(|r| r.model == model) {
             if let Some(limit) = rule.limits.iter_mut().find(|l| l.window == window) {
                 limit.continue_until_reset = Some(reset);
@@ -157,7 +163,7 @@ impl Store {
         self.db
             .prepare("SELECT data FROM task_model_changes WHERE task_id=?1 ORDER BY id")?
             .query_map([task], |r| r.get::<_, String>(0))?
-            .map(|r| decode(r?))
+            .map(|r| store::decode(r?))
             .collect()
     }
 
@@ -176,12 +182,12 @@ pub(crate) fn answer_in(
     choice: LimitChoice,
 ) -> Result<()> {
     use crate::orchestration::{self as flow, storage};
-    let task = task(db, task_id)?;
+    let task = store::task(db, task_id)?;
     ensure!(
         matches!(task.state, TaskState::Ready | TaskState::Waiting),
         "stop and reconcile before answering the limit question"
     );
-    workspace_free(db, &task.workspace)?;
+    store::workspace_free(db, &task.workspace)?;
     let mut saved = storage::read(db, task_id)?.context("task has no workflow")?;
     ensure!(
         saved.revision == revision && saved.active.is_none(),
@@ -198,7 +204,7 @@ pub(crate) fn answer_in(
     match &choice {
         LimitChoice::ContinueTo100 => {
             ensure!(
-                question.can_continue && question.resets_ms > now()?,
+                question.can_continue && question.resets_ms > store::now()?,
                 "Continuing to 100% is unavailable for this question. Refresh the usage limits."
             );
             let window = question
@@ -206,15 +212,15 @@ pub(crate) fn answer_in(
                 .as_ref()
                 .context("The usage window is missing")?;
             db.execute("INSERT INTO task_quota_grants(task_id,model,window,resets_ms) VALUES(?1,?2,?3,?4) ON CONFLICT(task_id,model,window) DO UPDATE SET resets_ms=excluded.resets_ms",
-                params![task_id, encode(&question.model)?, window, question.resets_ms])?;
-            audit(db, task_id, None, "task_quota_granted", &question)?;
+                params![task_id, store::encode(&question.model)?, window, question.resets_ms])?;
+            store::audit(db, task_id, None, "task_quota_granted", &question)?;
             db.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
         }
         LimitChoice::Wait => {
             question.waiting = true;
             db.execute(
                 "UPDATE task_limits SET data=?2 WHERE task_id=?1",
-                params![task_id, encode(&question)?],
+                params![task_id, store::encode(&question)?],
             )?;
         }
         LimitChoice::Retry => {
@@ -222,7 +228,7 @@ pub(crate) fn answer_in(
         }
         LimitChoice::Stop => {
             saved.active = Some(flow::ActiveStep::Cancelled);
-            state(db, task_id, TaskState::Interrupted)?;
+            store::state(db, task_id, TaskState::Interrupted)?;
             crate::messages::cancel_outstanding(db, task_id)?;
             db.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
         }
@@ -248,14 +254,14 @@ pub(crate) fn answer_in(
                 previous: request.model.clone(),
                 model: model.clone(),
                 effort: effort.clone(),
-                at_ms: now()?,
+                at_ms: store::now()?,
                 reason: "User selected another model after reaching a usage limit".into(),
             };
             db.execute(
                 "INSERT INTO task_model_changes(task_id,role,data) VALUES(?1,?2,?3)",
-                params![task_id, request.role, encode(&change)?],
+                params![task_id, request.role, store::encode(&change)?],
             )?;
-            audit(db, task_id, None, "task_model_changed", &change)?;
+            store::audit(db, task_id, None, "task_model_changed", &change)?;
             request.model = model.clone();
             request.effort = effort.clone();
             request.reason = "User selected another model after reaching a usage limit".into();
@@ -277,7 +283,7 @@ pub(crate) fn answer_in(
         }
     }
     storage::update(db, &mut saved)?;
-    audit(db, task_id, None, "limit_answered", &choice)?;
+    store::audit(db, task_id, None, "limit_answered", &choice)?;
     Ok(())
 }
 
@@ -324,7 +330,7 @@ impl Store {
         question.waiting = false;
         tx.execute(
             "UPDATE task_limits SET data=?2 WHERE task_id=?1",
-            params![task, encode(&question)?],
+            params![task, store::encode(&question)?],
         )?;
         crate::orchestration::storage::update(&tx, &mut saved)?;
         tx.commit()?;
@@ -343,8 +349,8 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let task = task(&tx, flow.task_id)?;
-        workspace_free(&tx, &task.workspace)?;
+        let task = store::task(&tx, flow.task_id)?;
+        store::workspace_free(&tx, &task.workspace)?;
         ensure!(
             matches!(task.state, TaskState::Ready | TaskState::Waiting),
             "previous writer cleanup is not confirmed"
@@ -383,12 +389,12 @@ impl Store {
             |r| r.get(0),
         )?;
         let mut question = question;
-        question.waiting = !waited && question.resets_ms > now()?;
+        question.waiting = !waited && question.resets_ms > store::now()?;
         flow.active = None;
         crate::orchestration::storage::update(&tx, flow)?;
-        tx.execute("INSERT INTO task_limits VALUES(?1,?2) ON CONFLICT(task_id) DO UPDATE SET data=excluded.data", params![task.id,encode(&question)?])?;
-        state(&tx, task.id, TaskState::Waiting)?;
-        audit(&tx, task.id, None, "limit_question", &question)?;
+        tx.execute("INSERT INTO task_limits VALUES(?1,?2) ON CONFLICT(task_id) DO UPDATE SET data=excluded.data", params![task.id,store::encode(&question)?])?;
+        store::state(&tx, task.id, TaskState::Waiting)?;
+        store::audit(&tx, task.id, None, "limit_question", &question)?;
         tx.commit()?;
         Ok(if question.waiting {
             crate::orchestration::Status::QuotaWait {
@@ -416,8 +422,8 @@ impl Store {
             saved.revision == flow.revision && saved.active.is_none(),
             "limit question changed"
         );
-        let task = task(&tx, flow.task_id)?;
-        workspace_free(&tx, &task.workspace)?;
+        let task = store::task(&tx, flow.task_id)?;
+        store::workspace_free(&tx, &task.workspace)?;
         ensure!(
             matches!(task.state, TaskState::Ready | TaskState::Waiting),
             "cleanup remains unconfirmed"
@@ -427,7 +433,7 @@ impl Store {
                 question.text(),
             )));
         }
-        if now()? < question.resets_ms {
+        if store::now()? < question.resets_ms {
             return Ok(Some(crate::orchestration::Status::QuotaWait {
                 resets_ms: question.resets_ms,
                 reason: question.reason,
@@ -445,6 +451,9 @@ impl Store {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+    use crate::store;
+    use crate::ModelPolicy;
+    use crate::QuotaLimit;
     #[test]
     fn grants_are_task_model_window_scoped_and_live_policy_keeps_its_caps() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -484,7 +493,7 @@ mod tests {
         };
         store.db.execute(
             "INSERT INTO task_quota_grants VALUES(?1,?2,'short',9000)",
-            params![one.id, encode(&model)?],
+            params![one.id, store::encode(&model)?],
         )?;
         let source = std::sync::Arc::new(std::sync::RwLock::new(policy.clone()));
         store.live_policy = Some(source.clone());
@@ -503,9 +512,26 @@ mod tests {
             source.read().unwrap().models[0].limits[0].continue_until_reset,
             None
         );
+        let before_failure = applied.clone();
+        let updating = source;
+        let failed_update = std::thread::spawn(move || {
+            let mut policy = updating.write().unwrap();
+            policy.models.clear();
+            panic!("settings update interrupted before completion");
+        });
+        assert!(failed_update.join().is_err());
+        let error = store.refresh_policy(one.id, &mut applied).unwrap_err();
+        assert!(
+            error.to_string().contains("failed settings update"),
+            "{error:#}"
+        );
+        assert_eq!(
+            applied, before_failure,
+            "A failed refresh must not apply partial policy state"
+        );
         drop(store);
         let store = Store::open(&root.path().join("tasks.sqlite"))?;
-        apply_grants(&store.db, one.id, &mut applied)?;
+        super::apply_grants(&store.db, one.id, &mut applied)?;
         assert_eq!(applied.models[0].limits[0].continue_until_reset, Some(9000));
         Ok(())
     }

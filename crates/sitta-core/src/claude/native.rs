@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    ensure, json, subagents, AgentStop, AgentTool, AgentToolRun, AgentToolStatus, ApprovalDecision,
+    BTreeMap, ClaudeAttempt, ClaudeEvent, Context, Instant, Outcome, ProcessCommand, Result,
+    StopScope, Store, TurnStatus, Value, VecDeque, RPC_WAIT,
+};
+use crate::claude::protocol;
+use crate::provider_io;
 
 /// Provider context plus a connection-local identity. Never reconstruct approval
 /// from saved JSON or a model response; answer the exact emitted request.
@@ -78,8 +84,11 @@ pub(super) fn configure(spec: &mut ProcessCommand, addition: &str) -> Result<()>
         + 1;
     let mut settings: Value =
         serde_json::from_str(spec.args[index].to_str().context("invalid settings")?)?;
+    let object = settings
+        .as_object_mut()
+        .context("Claude settings must be an object")?;
     for key in ["disableAllHooks", "autoMemoryEnabled", "enabledPlugins"] {
-        settings.as_object_mut().unwrap().remove(key);
+        object.remove(key);
     }
     spec.args[index] = serde_json::to_string(&settings)?.into();
     spec.args.extend([
@@ -160,7 +169,7 @@ impl ClaudeAttempt {
             || !self
                 .state
                 .quota
-                .refresh_required(&self.assignment, &self.policy, now()?)
+                .refresh_required(&self.assignment, &self.policy, super::now()?)
             || store
                 .attempt(self.state.attempt_id)?
                 .stop_requested
@@ -175,10 +184,10 @@ impl ClaudeAttempt {
         }
         self.emit(ClaudeEvent::Quota(self.state.quota.clone()))?;
         if self.state.turn_status == Some(TurnStatus::Running) {
-            if let Err(error) = self
-                .state
-                .quota
-                .authorize(&self.assignment, &self.policy, now()?)
+            if let Err(error) =
+                self.state
+                    .quota
+                    .authorize(&self.assignment, &self.policy, super::now()?)
             {
                 store.record_quota_stop(self.state.attempt_id, &error)?;
                 self.interrupt(store, Outcome::Fallback)?;
@@ -235,8 +244,8 @@ impl ClaudeAttempt {
                 !self.turn_closed() && self.state.turn_status == Some(TurnStatus::Running),
                 "A Claude tool arrived after its parent turn ended"
             );
-            let name = text(block, "name")?;
-            let id = text(block, "id")?;
+            let name = protocol::text(block, "name")?;
+            let id = protocol::text(block, "id")?;
             let input = block
                 .get("input")
                 .filter(|v| v.is_object())
@@ -256,7 +265,7 @@ impl ClaudeAttempt {
                 .workspace;
             let tool = match name {
                 "Bash" => {
-                    let command = text(input, "command")?;
+                    let command = protocol::text(input, "command")?;
                     ensure!(
                         command.len() <= 64 * 1024,
                         "The Claude command is too large"
@@ -270,7 +279,7 @@ impl ClaudeAttempt {
                     })
                 }
                 "Write" | "Edit" => Some(AgentTool::FileChange {
-                    paths: vec![text(input, "file_path")?.into()],
+                    paths: vec![protocol::text(input, "file_path")?.into()],
                 }),
                 "Agent" | "Task" => Some(self.subagent_tool(input)),
                 _ => None,
@@ -352,7 +361,7 @@ impl ClaudeAttempt {
                 && !self.state.protocol_failed,
             "The Claude tool request does not belong to the current primary execution"
         );
-        let key = text(params, "tool_use_id")?;
+        let key = protocol::text(params, "tool_use_id")?;
         self.check_child_permission(key, params)?;
         let tool = self
             .native
@@ -360,7 +369,7 @@ impl ClaudeAttempt {
             .get(key)
             .context("The Claude response does not match the approval request")?;
         ensure!(
-            tool.name == text(params, "tool_name")?
+            tool.name == protocol::text(params, "tool_name")?
                 && params.get("input") == Some(&tool.input)
                 && tool.permission.is_none()
                 && !self.native.approvals.iter().any(|p| p
@@ -385,7 +394,11 @@ impl ClaudeAttempt {
             } else {
                 json!({"behavior":"deny","message":"Only the active lead can call crew tools","toolUseID":key})
             };
-            self.native.tools.get_mut(key).unwrap().permission = Some(allow);
+            self.native
+                .tools
+                .get_mut(key)
+                .context("The Claude tool record is missing")?
+                .permission = Some(allow);
             return self.wire.reply(id, response);
         }
         let request = ClaudeApproval {
@@ -417,10 +430,10 @@ impl ClaudeAttempt {
             &mut self.policy,
         )?;
         if decision == ApprovalDecision::Approve {
-            if let Err(error) = self
-                .state
-                .quota
-                .authorize(&self.assignment, &self.policy, now()?)
+            if let Err(error) =
+                self.state
+                    .quota
+                    .authorize(&self.assignment, &self.policy, super::now()?)
             {
                 // Refresh paths below still handle stale metadata; a known quota
                 // ceiling can immediately deny this exact tool request.
@@ -452,7 +465,7 @@ impl ClaudeAttempt {
         } else if decision == ApprovalDecision::Cancel {
             self.interrupt(store, Outcome::Cancelled)?;
         }
-        let key = text(&request.params, "tool_use_id")?;
+        let key = protocol::text(&request.params, "tool_use_id")?;
         let tool = self
             .native
             .tools
@@ -473,7 +486,7 @@ impl ClaudeAttempt {
         if allow {
             self.state
                 .quota
-                .authorize(&self.assignment, &self.policy, now()?)?;
+                .authorize(&self.assignment, &self.policy, super::now()?)?;
             let state = self.state.clone();
             store.activate_provider_turn(
                 state.attempt_id,
@@ -488,7 +501,11 @@ impl ClaudeAttempt {
         } else {
             self.wire.reply(&request.request_id, response)?;
         }
-        self.native.tools.get_mut(key).unwrap().permission = Some(allow);
+        self.native
+            .tools
+            .get_mut(key)
+            .context("The Claude tool record is missing")?
+            .permission = Some(allow);
         self.native.approvals.remove(index);
         self.emit(ClaudeEvent::ApprovalResolved {
             request: request.clone(),
@@ -497,7 +514,7 @@ impl ClaudeAttempt {
     }
 
     pub(super) fn cancel_permission(&mut self, value: &Value) -> Result<()> {
-        let id = text(value, "request_id")?;
+        let id = protocol::text(value, "request_id")?;
         if let Some(index) = self
             .native
             .approvals
@@ -508,7 +525,7 @@ impl ClaudeAttempt {
             if let Some(tool) = self
                 .native
                 .tools
-                .get_mut(text(&request.params, "tool_use_id")?)
+                .get_mut(protocol::text(&request.params, "tool_use_id")?)
             {
                 tool.permission = Some(false);
             }
@@ -524,7 +541,7 @@ impl ClaudeAttempt {
             if let Some(tool) = self
                 .native
                 .tools
-                .get_mut(text(&request.params, "tool_use_id")?)
+                .get_mut(protocol::text(&request.params, "tool_use_id")?)
             {
                 tool.permission = Some(false);
             }
@@ -537,14 +554,14 @@ impl ClaudeAttempt {
     }
 
     pub(super) fn native_denied(&mut self, value: &Value) -> Result<()> {
-        self.check_child_permission(text(value, "tool_use_id")?, value)?;
+        self.check_child_permission(protocol::text(value, "tool_use_id")?, value)?;
         let tool = self
             .native
             .tools
-            .get_mut(text(value, "tool_use_id")?)
+            .get_mut(protocol::text(value, "tool_use_id")?)
             .context("The Claude denial has no matching tool")?;
         ensure!(
-            tool.name == text(value, "tool_name")? && tool.permission != Some(true),
+            tool.name == protocol::text(value, "tool_name")? && tool.permission != Some(true),
             "The Claude tool denial differs from the existing approval"
         );
         tool.permission = Some(false);
@@ -553,7 +570,7 @@ impl ClaudeAttempt {
 
     pub(super) fn native_progress(&self, value: &Value) -> Result<()> {
         self.check_session(value)?;
-        let id = text(value, "tool_use_id")?;
+        let id = protocol::text(value, "tool_use_id")?;
         let parent = value.get("parent_tool_use_id").and_then(Value::as_str);
         // Claude Code beats every 30 s on a running tool as `<tool id>-heartbeat-<n>`
         // under that tool. It reports elapsed time only.
@@ -602,7 +619,7 @@ impl ClaudeAttempt {
                 !self.turn_closed(),
                 "A Claude tool result arrived after termination confirmation"
             );
-            let key = text(block, "tool_use_id")?;
+            let key = protocol::text(block, "tool_use_id")?;
             let output = value.get("tool_use_result");
             let background = output
                 .and_then(|o| o.get("backgroundTaskId"))
@@ -776,14 +793,16 @@ impl ClaudeAttempt {
             let value = self
                 .wire
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .ok_or_else(|| protocol_failure("Timed out waiting for Claude task termination"))?;
+                .ok_or_else(|| {
+                    provider_io::protocol_failure("Timed out waiting for Claude task termination")
+                })?;
             if let Err(error) = self.handle(store, value) {
                 self.state.protocol_failed = true;
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
                 return Err(error);
             }
             if Instant::now() >= deadline {
-                return Err(protocol_failure(
+                return Err(provider_io::protocol_failure(
                     "Timed out waiting for Claude task termination",
                 ));
             }

@@ -2,13 +2,12 @@
 //! metadata path runs without a model call; the result lands in the saved
 //! provider snapshot and Home is told to refresh. One read per account at a
 //! time, and a request never waits for it, so the screen stays responsive.
-use sitta_core::{providers::Client, Store};
-use std::{
-    collections::BTreeSet,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    thread,
-};
+use sitta_core::providers::Client;
+use sitta_core::Store;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 #[derive(Default)]
 pub(crate) struct UsageRefresh {
@@ -20,7 +19,7 @@ impl UsageRefresh {
     pub(crate) fn running(&self) -> Vec<(String, String)> {
         self.running
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .expect("Shared state must not be used after a panicking update")
             .iter()
             .cloned()
             .collect()
@@ -37,7 +36,7 @@ impl UsageRefresh {
         if !self
             .running
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .expect("Shared state must not be used after a panicking update")
             .insert(key.clone())
         {
             return;
@@ -61,7 +60,7 @@ impl UsageRefresh {
             }
             running
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .expect("Shared state must not be used after a panicking update")
                 .remove(&key);
             crate::bridge::changed();
         });

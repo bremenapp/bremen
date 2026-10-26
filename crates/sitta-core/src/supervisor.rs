@@ -4,29 +4,26 @@
 //! remain outside this boundary. This is not a sandbox. PID/start-time
 //! checks reduce accidental signalling after PID reuse; macOS has no pidfd here,
 //! so recovered-process lookup and signalling are not one atomic kernel operation.
-use crate::*;
-use anyhow::{bail, ensure, Context, Result};
-use std::{
-    collections::BTreeMap,
-    ffi::OsString,
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
-    mem::{size_of, MaybeUninit},
-    net::Shutdown,
-    os::{
-        fd::AsRawFd,
-        unix::{
-            fs::OpenOptionsExt,
-            net::UnixStream,
-            process::{CommandExt, ExitStatusExt},
-        },
-    },
-    path::PathBuf,
-    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
-    sync::{mpsc, Arc},
-    thread,
-    time::{Duration, Instant},
+use crate::{
+    Outcome, ProcessIdentity, ProcessOwner, ProcessPhase, ProcessRecord, StopEvidence, Store,
+    TaskState,
 };
+use anyhow::{bail, ensure, Context, Result};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::mem::{self, MaybeUninit};
+use std::net::Shutdown;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::PathBuf;
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::{mpsc, Arc};
+use std::thread;
+use std::time::{Duration, Instant};
 
 const START_WAIT: Duration = Duration::from_secs(5);
 const TERM_WAIT: Duration = Duration::from_secs(2);
@@ -64,9 +61,10 @@ pub struct ProcessCommand {
     pub(crate) working_directory: Option<PathBuf>,
 }
 impl ProcessCommand {
-    pub fn new(program: impl Into<PathBuf>) -> Self {
+    #[must_use]
+    pub fn new(program: PathBuf) -> Self {
         Self {
-            program: program.into(),
+            program,
             args: Vec::new(),
             env: BTreeMap::new(),
             env_remove: Vec::new(),
@@ -99,6 +97,8 @@ impl Drop for ClaimFile {
         // unlock after the final supervisor/startup-worker owner releases it.
         // Host death skips Drop, preserving ownership for an unreaped child.
         if std::process::id() == self.owner_pid {
+            // SAFETY: the File owns a live descriptor for this call. flock has no
+            // pointer arguments; std does not expose the required nonblocking advisory lock.
             unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
         }
     }
@@ -134,6 +134,8 @@ impl Claim {
             .custom_flags(libc::O_NOFOLLOW)
             .open(dir.join(name))?;
         // Never unlink lock files: replacing the inode would allow two owners.
+        // SAFETY: the File owns a live descriptor for this call. flock has no
+        // pointer arguments; std does not expose the required nonblocking advisory lock.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             bail!("process is owned by another active supervisor");
         }
@@ -160,13 +162,15 @@ fn observe(pid: i32) -> Result<Option<Observed>> {
     // Apple's proc_info.h defines PROC_PIDTBSDINFO and the start-time fields.
     // Nonzero arg also looks up unreaped zombies. They remain in proc_listpids;
     // omitting them would turn a stable exited process into missing evidence.
+    // SAFETY: info has exactly the size and alignment requested for
+    // PROC_PIDTBSDINFO and stays writable for the call. std has no process identity API.
     let len = unsafe {
         libc::proc_pidinfo(
             pid,
             libc::PROC_PIDTBSDINFO,
             1,
             info.as_mut_ptr().cast(),
-            size_of::<libc::proc_bsdinfo>() as i32,
+            mem::size_of::<libc::proc_bsdinfo>() as i32,
         )
     };
     if len == 0 {
@@ -178,9 +182,10 @@ fn observe(pid: i32) -> Result<Option<Observed>> {
             .with_context(|| format!("cannot inspect process identity for PID {pid}"));
     }
     ensure!(
-        len as usize == size_of::<libc::proc_bsdinfo>(),
+        len as usize == mem::size_of::<libc::proc_bsdinfo>(),
         "incomplete process observation"
     );
+    // SAFETY: proc_pidinfo reported that it wrote the full proc_bsdinfo value.
     let info = unsafe { info.assume_init() };
     Ok(Some(Observed {
         identity: ProcessIdentity {
@@ -203,35 +208,38 @@ fn list_pids(kind: u32, value: u32) -> Result<Vec<i32>> {
     loop {
         let mut pids = vec![0i32; capacity];
         // libproc maps syscall failure to 0, also the empty-list result.
+        // SAFETY: pids is a live writable array, and its byte length is passed
+        // to libproc. __error returns this thread's errno slot.
         let bytes = unsafe {
             *libc::__error() = 0;
             libc::proc_listpids(
                 kind,
                 value,
                 pids.as_mut_ptr().cast(),
-                (pids.len() * size_of::<i32>()) as i32,
+                (pids.len() * mem::size_of::<i32>()) as i32,
             )
         };
+        // SAFETY: __error returns a valid pointer to this thread's errno slot.
         let errno = unsafe { *libc::__error() };
         if bytes == 0 && errno != 0 && errno != libc::ESRCH {
             return Err(io::Error::from_raw_os_error(errno))
                 .context("cannot enumerate process group");
         }
         ensure!(
-            bytes >= 0 && (bytes as usize).is_multiple_of(size_of::<i32>()),
+            bytes >= 0 && (bytes as usize).is_multiple_of(mem::size_of::<i32>()),
             "cannot enumerate process group"
         );
-        if bytes as usize == pids.len() * size_of::<i32>() {
+        if bytes as usize == pids.len() * mem::size_of::<i32>() {
             capacity = capacity
                 .checked_mul(2)
                 .context("process group size overflow")?;
             ensure!(
-                capacity * size_of::<i32>() <= i32::MAX as usize,
+                capacity * mem::size_of::<i32>() <= i32::MAX as usize,
                 "process group is too large"
             );
             continue;
         }
-        pids.truncate(bytes as usize / size_of::<i32>());
+        pids.truncate(bytes as usize / mem::size_of::<i32>());
         pids.retain(|pid| *pid > 1);
         #[cfg(test)]
         if kind == 2 {
@@ -256,6 +264,8 @@ pub fn utility_group_stopped(child: &Child) -> Result<bool> {
 /// confirmed. On failure the caller retains the child and its ownership anchor.
 pub fn stop_utility_child(child: &mut Child) -> Result<()> {
     if !utility_group_stopped(child)? {
+        // SAFETY: kill takes no pointers. The unreaped child or verified process
+        // identity still anchors this owned process group; std only signals one child.
         let result = unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
         if result != 0 {
             let error = io::Error::last_os_error();
@@ -380,6 +390,8 @@ fn signal_group(record: &ProcessRecord, signal: i32, child: Option<&Child>) -> R
     if !anchored {
         return Ok(());
     }
+    // SAFETY: kill takes no pointers. The unreaped child or verified process
+    // identity still anchors this owned process group; std only signals one child.
     if unsafe { libc::kill(-leader.pid, signal) } != 0 {
         let error = io::Error::last_os_error();
         crate::diagnostic!(
@@ -474,6 +486,8 @@ pub fn peek_exit(child: &Child) -> Result<Option<ExitStatus>> {
     // WNOWAIT keeps the leader's PID allocated until its whole group is cleaned.
     // Reaping it during ordinary polling would lose our ownership anchor while
     // a just-forked background child is still running.
+    // SAFETY: the owned child supplies the PID and the siginfo buffer is
+    // valid for writes. WNOWAIT observes without reaping the process ownership anchor.
     if unsafe {
         libc::waitid(
             libc::P_PID,
@@ -485,6 +499,8 @@ pub fn peek_exit(child: &Child) -> Result<Option<ExitStatus>> {
     {
         return Err(io::Error::last_os_error()).context("cannot observe child exit");
     }
+    // SAFETY: siginfo_t contains integer fields and was zero-initialized before
+    // the successful waitid call, including the no-event WNOHANG case.
     let info = unsafe { info.assume_init() };
     if info.si_pid == 0 {
         return Ok(None);
@@ -755,8 +771,9 @@ impl RunningProcess {
         for name in spec.env_remove {
             command.env_remove(name);
         }
-        // Only async-signal-safe syscalls run between fork and exec. No Rust
+        // SAFETY: only async-signal-safe syscalls run between fork and exec. No Rust
         // allocation, SQLite, locks or logging is allowed inside this closure.
+        // The gate is owned by the closure; byte buffers remain live for each call.
         unsafe {
             command.pre_exec(move || {
                 libc::close(parent_fd); // Do not keep the parent's gate alive after a crash.
@@ -798,6 +815,8 @@ impl RunningProcess {
             drop(command); // Close the parent's child-side gate on early spawn error.
             if let Err(mpsc::SendError(Ok(mut child))) = send.send(spawned) {
                 // Receiver abandoned startup. The unreaped Child pins this PID.
+                // SAFETY: kill takes no pointers. The unreaped child or verified process
+                // identity still anchors this owned process group; std only signals one child.
                 unsafe {
                     libc::kill(-(child.id() as i32), libc::SIGKILL);
                 }
@@ -805,7 +824,7 @@ impl RunningProcess {
             }
         });
         let activation = (|| -> Result<()> {
-            let mut bytes = [0; size_of::<i32>()];
+            let mut bytes = [0; mem::size_of::<i32>()];
             (&*parent).read_exact(&mut bytes)?;
             let pid = i32::from_ne_bytes(bytes);
             let observed = observe(pid)?.context("gated child disappeared")?;
@@ -884,6 +903,7 @@ impl RunningProcess {
         }
     }
 
+    #[must_use]
     pub fn record(&self) -> &ProcessRecord {
         &self.record
     }
@@ -1029,6 +1049,8 @@ impl Drop for RunningProcess {
                 owner_label(self.record.owner)
             );
             if let Some(child) = self.child.as_ref().filter(|child| peek_exit(child).is_ok()) {
+                // SAFETY: kill takes no pointers. The unreaped child or verified process
+                // identity still anchors this owned process group; std only signals one child.
                 unsafe {
                     libc::kill(-(child.id() as i32), libc::SIGKILL);
                 }

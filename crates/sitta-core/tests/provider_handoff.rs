@@ -1,12 +1,22 @@
+#![allow(clippy::unwrap_used)] // Test fixtures fail immediately when setup fails.
 #![cfg(target_os = "macos")]
 
 mod support;
 
 use anyhow::{ensure, Context, Result};
 use serde_json::json;
-use sitta_core::*;
-use std::{collections::HashSet, fs, process::Command, time::Duration};
-use support::*;
+use sitta_core::commands;
+use sitta_core::{
+    Attempt, CheckResult, CommandPermission, CommandRequest, CommandStop, CrewConfig, Effort,
+    ExecutionPreferences, ExecutionSelection, Handoff, ModelCapabilities, Outcome, Preference,
+    ProcessPhase, QuotaLimitReached, StopEvidence, TaskReport, TaskState, TokenSubtotal,
+    Verification,
+};
+use std::collections::HashSet;
+use std::fs;
+use std::process::Command;
+use std::time::Duration;
+use support::{Client, Discovery, Project, Provider, Terminal, PROVIDERS, QUOTA_MAX_AGE, ROUTE};
 
 const LOCAL_WAIT: Duration = Duration::from_secs(10);
 
@@ -41,7 +51,7 @@ fn equivalent_catalog_rows_allow_execution_for_all_providers() -> Result<()> {
             ExecutionPreferences::default(),
             &assignment.model,
             assignment.selection.as_ref().unwrap().effort.clone(),
-            "equivalent catalog rows",
+            "equivalent catalog rows".into(),
             &catalog,
         )?;
         let admitted = d.admit(&mut p.store, p.task.id, &client)?;
@@ -61,7 +71,7 @@ fn selected_team_settings_reach_all_three_provider_adapters() -> Result<()> {
         let client = p.fixture(provider)?;
         let d = client.discover(&mut p.store, &p.workspace)?;
         let proposal = d.assignment(&client);
-        let mut config = CrewConfig::new(format!("{} crew", provider.name()))?;
+        let mut config = CrewConfig::try_new(format!("{} crew", provider.name()))?;
         let role = config
             .roles
             .iter_mut()
@@ -125,7 +135,7 @@ fn conflicting_catalog_rows_and_invalid_model_ids_remain_blocked() -> Result<()>
             ExecutionPreferences::default(),
             &assignment.model,
             Effort::Level("low".into()),
-            "conflicting metadata",
+            "conflicting metadata".into(),
             &catalog
         )
         .is_err());
@@ -230,7 +240,7 @@ fn provider_edit_failed_local_check_repair_and_verified_completion() -> Result<(
             );
         }
         fs::write(source.join("original.txt"), "uncommitted user file")?;
-        let source_revision = workspace_revision(&source)?;
+        let source_revision = sitta_core::workspace_revision(&source)?;
         p.task = p
             .store
             .create_git_task("edit and verify a managed Git workspace", &source)?;
@@ -342,7 +352,7 @@ fn provider_edit_failed_local_check_repair_and_verified_completion() -> Result<(
         );
         let diff = p.store.git_diff(p.task.id)?;
         assert!(String::from_utf8_lossy(&diff.patch).contains("result.txt"));
-        assert_eq!(workspace_revision(&source)?, source_revision);
+        assert_eq!(sitta_core::workspace_revision(&source)?, source_revision);
         assert!(!source.join("result.txt").exists());
     }
     Ok(())
@@ -761,10 +771,10 @@ fn live_all_six_adapter_handoffs() -> Result<()> {
             );
             expression = format!("({expression}) {operator} {number}");
             let verification = (|| -> Result<_> {
-                let revision = workspace_revision(&p.workspace)?;
+                let revision = sitta_core::workspace_revision(&p.workspace)?;
                 let check = verify_pipeline(&p, &expression)?;
                 ensure!(
-                    workspace_revision(&p.workspace)? == revision,
+                    sitta_core::workspace_revision(&p.workspace)? == revision,
                     "artifact changed during verification"
                 );
                 p.save_progress(a.id, stage)?;

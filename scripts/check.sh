@@ -121,6 +121,8 @@ rust= swift= core_lib= core_tests= desktop=
 for path in $changed; do
   case $path in
     *.md | docs/* | .claude/* | .gitignore | .github/pull_request_template.md) ;;
+    Cargo.toml | Cargo.lock | rust-toolchain.toml | rustfmt.toml | clippy.toml)
+      rust=1 core_lib=all desktop=1 ;;
     crates/sitta-core/src/lib.rs | crates/sitta-core/Cargo.toml) rust=1 core_lib=all ;;
     crates/sitta-core/src/*)
       rust=1

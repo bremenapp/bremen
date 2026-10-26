@@ -1,20 +1,18 @@
 //! Durable current-folder comparison. Hash all artifacts, retain bounded UTF-8
 //! text once per content hash, and leave original files and Git indexes alone.
-use crate::{store::*, Store};
+use crate::store;
+use crate::store::WorkspaceRead;
+use crate::Store;
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    io::Read,
-    os::unix::{
-        ffi::{OsStrExt, OsStringExt},
-        fs::{OpenOptionsExt, PermissionsExt},
-    },
-    path::{Component, Path, PathBuf},
-};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Read;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
 
 const TEXT_LIMIT: usize = 1024 * 1024;
 const REPLY_TEXT_LIMIT: usize = 2 * TEXT_LIMIT;
@@ -240,7 +238,7 @@ fn preexisting(database: &Path, root: &Path) -> Result<Vec<PreexistingGitChange>
 }
 pub(crate) fn save(db: &Connection, task: i64, root: &Path, database: &Path) -> Result<()> {
     let baseline = WorkspaceBaseline {
-        captured_ms: now()?,
+        captured_ms: store::now()?,
         git: root.join(".git").try_exists()?,
         preexisting_git_changes: preexisting(database, root)?,
     };
@@ -254,7 +252,7 @@ pub(crate) fn save(db: &Connection, task: i64, root: &Path, database: &Path) -> 
         }
         db.execute(
             "INSERT INTO workspace_files(task_id,path,data,text_hash) VALUES(?1,?2,?3,?4)",
-            params![task, path, encode(file)?, text_hash],
+            params![task, path, store::encode(file)?, text_hash],
         )?;
         Ok(())
     })?;
@@ -265,7 +263,7 @@ pub(crate) fn save(db: &Connection, task: i64, root: &Path, database: &Path) -> 
     );
     db.execute(
         "INSERT INTO workspace_baselines(task_id,data) VALUES(?1,?2)",
-        params![task, encode(&baseline)?],
+        params![task, store::encode(&baseline)?],
     )?;
     Ok(())
 }
@@ -274,7 +272,7 @@ impl Store {
     /// Reject reads that overlap a Sitta execution without blocking other tasks.
     pub fn current_folder_changes(&mut self, id: i64) -> Result<CurrentFolderChanges> {
         let tx = self.db.unchecked_transaction()?;
-        let task = task(&tx, id)?;
+        let task = store::task(&tx, id)?;
         let managed: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM git_workspaces WHERE task_id=?1)",
             [id],
@@ -295,7 +293,7 @@ impl Store {
                 changes: Vec::new(),
             });
         };
-        let baseline: WorkspaceBaseline = decode(baseline)?;
+        let baseline: WorkspaceBaseline = store::decode(baseline)?;
         #[cfg(test)]
         tests::during_scan();
         let before: Manifest = {
@@ -306,7 +304,7 @@ impl Store {
             })?;
             rows.map(|row| {
                 let (path, data) = row?;
-                Ok((path, decode(data)?))
+                Ok((path, store::decode(data)?))
             })
             .collect::<Result<_>>()?
         };
@@ -364,7 +362,8 @@ impl Store {
             before.keys().cloned(),
             |path, file, text| add(path, Some(file), text),
         )?;
-        for path in before.keys().filter(|p| !after.contains_key(*p)) {
+        let deleted_paths = before.keys().filter(|p| !after.contains_key(*p));
+        for path in deleted_paths {
             add(path, None, None)?;
         }
         ensure!(
@@ -393,7 +392,8 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{os::unix::fs::symlink, process::Command};
+
+    use std::process::Command;
     thread_local! {
         static SCAN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     }
@@ -542,7 +542,7 @@ mod tests {
         fs::write(root.join("edit"), "before\n")?;
         fs::write(root.join("delete"), "deleted\n")?;
         fs::write(root.join("mode"), "same")?;
-        symlink("/outside/before", root.join("link"))?;
+        std::os::unix::fs::symlink("/outside/before", root.join("link"))?;
         let task = store.create_task("compare", &root)?;
         assert!(store.current_folder_changes(task.id)?.changes.is_empty());
         fs::write(root.join("edit"), "after\n")?;
@@ -550,7 +550,7 @@ mod tests {
         fs::remove_file(root.join("delete"))?;
         fs::set_permissions(root.join("mode"), fs::Permissions::from_mode(0o700))?;
         fs::remove_file(root.join("link"))?;
-        symlink("/outside/after", root.join("link"))?;
+        std::os::unix::fs::symlink("/outside/after", root.join("link"))?;
         let db = store.path.clone();
         drop(store);
         let mut store = Store::open(&db)?;
@@ -884,7 +884,7 @@ mod tests {
         let task = store.create_task("paths", &root)?;
         fs::write(root.join(name), "changed")?;
         fs::remove_dir_all(root.join("dir"))?;
-        symlink(&external, root.join("dir"))?;
+        std::os::unix::fs::symlink(&external, root.join("dir"))?;
         let changes = store.current_folder_changes(task.id)?.changes;
         assert!(changes
             .iter()

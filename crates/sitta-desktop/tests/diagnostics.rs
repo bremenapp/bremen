@@ -1,14 +1,14 @@
+#![allow(clippy::unwrap_used)] // Test fixtures fail immediately when setup fails.
+
 //! The diagnostics log as the app sees it: one process, one data folder, the
 //! C entry point. Runs alone in this binary so no other host retargets the log.
 #![cfg(target_os = "macos")]
 extern crate sitta_desktop;
 
 use serde_json::{json, Value};
-use std::{
-    ffi::{c_char, CStr, CString},
-    fs,
-    time::{Duration, Instant},
-};
+use std::ffi::{c_char, CStr, CString};
+use std::fs;
+use std::time::{Duration, Instant};
 
 extern "C" {
     fn sitta_desktop_request(input: *const c_char) -> *mut c_char;

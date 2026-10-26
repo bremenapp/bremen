@@ -1,10 +1,15 @@
-use sitta_core::*;
-use std::{
-    fs,
-    path::PathBuf,
-    sync::{Arc, Barrier},
-    time::{SystemTime, UNIX_EPOCH},
+#![allow(clippy::unwrap_used)] // Test fixtures fail immediately when setup fails.
+
+use sitta_core::{
+    Assignment, Attempt, Billing, Bucket, CheckResult, Cost, CostBasis, Effort, EffortSupport,
+    EffortUnavailableReason, ExecutionPreferences, ExecutionSelection, ModelCapabilities, ModelId,
+    ModelPolicy, Outcome, Policy, Preference, Progress, QuotaLimit, QuotaObservation, StopEvidence,
+    Store, Task, TaskReport, TaskState, TokenSubtotal, UnavailableEffort, Usage, Verification,
 };
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Barrier};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::TempDir;
 
 fn now() -> i64 {
@@ -125,7 +130,7 @@ fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinat
                 preferences.clone(),
                 &selected,
                 Effort::Level("high".into()),
-                "Sitta selected the configured model for this task",
+                "Sitta selected the configured model for this task".into(),
                 &catalog,
             )
             .unwrap();
@@ -156,10 +161,14 @@ fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinat
         ),
         (ExecutionPreferences::default(), Effort::ModelDefined),
     ] {
-        assert!(
-            ExecutionSelection::resolve(preferences, &selected, effort, "proposal", &catalog)
-                .is_err()
-        );
+        assert!(ExecutionSelection::resolve(
+            preferences,
+            &selected,
+            effort,
+            "proposal".into(),
+            &catalog
+        )
+        .is_err());
     }
     let model_defined = vec![ModelCapabilities {
         default_effort: None,
@@ -173,7 +182,7 @@ fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinat
         ExecutionPreferences::default(),
         &selected,
         Effort::ModelDefined,
-        "model defines its effort",
+        "model defines its effort".into(),
         &model_defined
     )
     .is_ok());
@@ -181,7 +190,7 @@ fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinat
         ExecutionPreferences::default(),
         &selected,
         Effort::Level("high".into()),
-        "proposal",
+        "proposal".into(),
         &model_defined
     )
     .is_err());
@@ -189,7 +198,7 @@ fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinat
         ExecutionPreferences::default(),
         &selected,
         Effort::Level("high".into()),
-        "",
+        "".into(),
         &catalog
     )
     .is_err());
@@ -209,7 +218,7 @@ fn selection_preserves_independent_user_choices_and_rejects_unsupported_combinat
             ExecutionPreferences::default(),
             &selected,
             Effort::Level("high".into()),
-            "proposal",
+            "proposal".into(),
             &invalid
         )
         .is_err());
@@ -225,7 +234,7 @@ fn sitta_selection_survives_reopen_and_does_not_bypass_admission_policy() {
             ExecutionPreferences::default(),
             &a.model,
             Effort::Level("high".into()),
-            "Sitta selected high effort for the requested diagnosis",
+            "Sitta selected high effort for the requested diagnosis".into(),
             &[ModelCapabilities {
                 default_effort: None,
                 speeds: Default::default(),
@@ -989,32 +998,41 @@ fn fingerprint_detects_names_deletions_and_symlinks_but_not_git_admin_changes() 
         .status()
         .unwrap()
         .success());
-    let initial = workspace_revision(&p.workspace).unwrap();
+    let initial = sitta_core::workspace_revision(&p.workspace).unwrap();
     fs::write(
         p.workspace.join(".git/sitta-test-metadata"),
         "administrative change",
     )
     .unwrap();
-    assert_eq!(workspace_revision(&p.workspace).unwrap(), initial);
+    assert_eq!(
+        sitta_core::workspace_revision(&p.workspace).unwrap(),
+        initial
+    );
     fs::rename(
         p.workspace.join("source.txt"),
         p.workspace.join("renamed.txt"),
     )
     .unwrap();
-    assert_ne!(workspace_revision(&p.workspace).unwrap(), initial);
+    assert_ne!(
+        sitta_core::workspace_revision(&p.workspace).unwrap(),
+        initial
+    );
     std::os::unix::fs::symlink("renamed.txt", p.workspace.join("link")).unwrap();
-    let linked = workspace_revision(&p.workspace).unwrap();
+    let linked = sitta_core::workspace_revision(&p.workspace).unwrap();
     fs::remove_file(p.workspace.join("link")).unwrap();
     std::os::unix::fs::symlink("missing.txt", p.workspace.join("link")).unwrap();
-    assert_ne!(workspace_revision(&p.workspace).unwrap(), linked);
-    let before_mode_change = workspace_revision(&p.workspace).unwrap();
+    assert_ne!(
+        sitta_core::workspace_revision(&p.workspace).unwrap(),
+        linked
+    );
+    let before_mode_change = sitta_core::workspace_revision(&p.workspace).unwrap();
     fs::set_permissions(
         p.workspace.join("renamed.txt"),
         fs::Permissions::from_mode(0o755),
     )
     .unwrap();
     assert_ne!(
-        workspace_revision(&p.workspace).unwrap(),
+        sitta_core::workspace_revision(&p.workspace).unwrap(),
         before_mode_change
     );
 }
@@ -1036,21 +1054,23 @@ fn all_quota_windows_account_identity_and_policy_permissions_are_enforced() {
         .is_err());
     values[0].used_percent = 10.0;
     values[1].used_percent = 80.0;
-    assert!(authorize(&policy(), &assignment("primary"), &values, now()).is_err());
+    assert!(sitta_core::authorize(&policy(), &assignment("primary"), &values, now()).is_err());
     // Resetting only 5h cannot clear a weekly limit.
     values[0].resets_ms += 100_000;
-    assert!(authorize(&policy(), &assignment("primary"), &values, now()).is_err());
-    assert!(authorize(&policy(), &assignment("fallback"), &values, now()).is_ok());
+    assert!(sitta_core::authorize(&policy(), &assignment("primary"), &values, now()).is_err());
+    assert!(sitta_core::authorize(&policy(), &assignment("fallback"), &values, now()).is_ok());
     values = observations();
     values[0].bucket.account = "another account".into();
-    assert!(authorize(&policy(), &assignment("primary"), &values, now()).is_err());
+    assert!(sitta_core::authorize(&policy(), &assignment("primary"), &values, now()).is_err());
     let mut api = assignment("primary");
     api.billing = Billing::Api;
-    assert!(authorize(&policy(), &api, &observations(), now()).is_err());
+    assert!(sitta_core::authorize(&policy(), &api, &observations(), now()).is_err());
     let mut no_write = policy();
     no_write.models[0].allow_workspace_write = false;
-    assert!(authorize(&no_write, &assignment("primary"), &observations(), now()).is_err());
-    assert!(authorize(
+    assert!(
+        sitta_core::authorize(&no_write, &assignment("primary"), &observations(), now()).is_err()
+    );
+    assert!(sitta_core::authorize(
         &policy(),
         &assignment("unconfigured"),
         &observations(),
@@ -1080,17 +1100,17 @@ fn quota_observations_fail_closed_on_expiry_ambiguity_and_invalid_numbers() {
             }
         }
         assert!(
-            authorize(&policy(), &assignment("primary"), &values, time).is_err(),
+            sitta_core::authorize(&policy(), &assignment("primary"), &values, time).is_err(),
             "mode {mode}"
         );
     }
     let mut invalid = policy();
     invalid.models[0].limits.clear();
-    assert!(authorize(&invalid, &assignment("primary"), &original, time).is_err());
+    assert!(sitta_core::authorize(&invalid, &assignment("primary"), &original, time).is_err());
     let mut invalid = policy();
     let duplicate = invalid.models[0].limits[0].clone();
     invalid.models[0].limits.push(duplicate);
-    assert!(authorize(&invalid, &assignment("primary"), &original, time).is_err());
+    assert!(sitta_core::authorize(&invalid, &assignment("primary"), &original, time).is_err());
 }
 
 #[test]
@@ -1183,7 +1203,7 @@ fn unavailable_effort_metadata_is_compatible_and_never_authorizes_a_selection() 
         ExecutionPreferences::default(),
         &selected,
         "ultra".into(),
-        "unsupported proposal",
+        "unsupported proposal".into(),
         &[capability.clone()]
     )
     .is_err());
@@ -1191,7 +1211,7 @@ fn unavailable_effort_metadata_is_compatible_and_never_authorizes_a_selection() 
         ExecutionPreferences::default(),
         &selected,
         "high".into(),
-        "supported proposal",
+        "supported proposal".into(),
         &[capability]
     )
     .is_ok());

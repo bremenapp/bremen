@@ -1,4 +1,8 @@
-use crate::*;
+use crate::policy;
+use crate::{
+    Assignment, Bucket, NativePlanStatus, NativePlanStep, Policy, QuotaLimitReached,
+    QuotaObservation, Usage, UsageWindow,
+};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -135,7 +139,7 @@ impl CodexQuota {
             !blocked || self.exhausted_products.contains(&assignment.model.product),
             "Codex provider quota is blocked"
         );
-        let admission = authorize(policy, assignment, &self.observations, now);
+        let admission = policy::authorize(policy, assignment, &self.observations, now);
         if blocked {
             // The provider rejection remains a denial. Only a fully validated
             // exhausted window can expose wait/switch/stop to the user.
@@ -213,11 +217,11 @@ impl CodexQuota {
             self.display_windows = old.display_windows.take();
             self.replace_display_windows(windows, &old.observations);
             if let Some(expires) = old.rejection_expires_ms.filter(|end| *end > now) {
-                for product in old
+                let blocked_products = old
                     .exhausted_products
                     .iter()
-                    .filter(|p| old.blocked_products.contains(p))
-                {
+                    .filter(|p| old.blocked_products.contains(p));
+                for product in blocked_products {
                     if self.blocked_products.contains(product) {
                         continue;
                     }
@@ -259,7 +263,8 @@ impl CodexQuota {
                     }
                 }
             }
-            for missing in old.observations.into_iter().filter(|o| o.resets_ms > now) {
+            let unexpired_observations = old.observations.into_iter().filter(|o| o.resets_ms > now);
+            for missing in unexpired_observations {
                 if !self.observations.iter().any(|o| o.bucket == missing.bucket) {
                     self.observations.push(missing);
                 }
@@ -562,7 +567,8 @@ pub(super) fn display_bucket(value: &Value, now: i64) -> Vec<UsageWindow> {
 pub(super) fn models(
     value: &Value,
 ) -> Result<(Vec<CodexModel>, crate::providers::ModelCatalogDiagnostics)> {
-    use crate::providers::{catalog::valid_model_token, ModelExclusionReason as Reason, Provider};
+    use crate::providers::catalog::valid_model_token;
+    use crate::providers::{ModelExclusionReason as Reason, Provider};
     let items = value
         .get("data")
         .and_then(Value::as_array)

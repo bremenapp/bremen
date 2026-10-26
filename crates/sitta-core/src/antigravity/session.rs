@@ -1,7 +1,11 @@
 //! The CLI owns durable conversation storage; Sitta owns profile lifetimes.
-use super::*;
+use super::{
+    ensure, AntigravityState, Attempt, Outcome, Path, PathBuf, Result, StopEvidence, Store,
+    TurnStatus, Usage,
+};
 use sha2::{Digest, Sha256};
-use std::{fs, os::unix::fs::DirBuilderExt};
+use std::fs;
+use std::os::unix::fs::DirBuilderExt;
 
 pub(super) fn directory(store: &Store) -> PathBuf {
     let mut path = store.path.as_os_str().to_owned();
@@ -234,7 +238,7 @@ mod tests {
             reasoning_output_tokens: Some(25),
             ..before.clone()
         };
-        let delta = usage_since(&total, Some(&before)).unwrap();
+        let delta = super::usage_since(&total, Some(&before)).unwrap();
         assert_eq!(
             (
                 delta.input_tokens,
@@ -270,14 +274,14 @@ mod tests {
                 ..total.clone()
             },
         ] {
-            assert!(usage_since(&invalid, Some(&before)).is_err());
+            assert!(super::usage_since(&invalid, Some(&before)).is_err());
         }
         let unknown = Usage {
             reasoning_output_tokens: None,
             ..before
         };
         assert_eq!(
-            usage_since(&total, Some(&unknown))
+            super::usage_since(&total, Some(&unknown))
                 .unwrap()
                 .reasoning_output_tokens,
             None

@@ -52,7 +52,11 @@ fn states() -> &'static Mutex<HashMap<PathBuf, State>> {
 /// A granted folder is not probed again in this process.
 pub fn ensure(folder: &Path) -> anyhow::Result<()> {
     let folder = folder.to_path_buf();
-    match states().lock().unwrap().get(&folder) {
+    match states()
+        .lock()
+        .expect("Folder access state must not be poisoned")
+        .get(&folder)
+    {
         Some(State::Granted) => return Ok(()),
         Some(State::Pending) => {
             return Err(FolderAccessError {
@@ -65,7 +69,7 @@ pub fn ensure(folder: &Path) -> anyhow::Result<()> {
     }
     states()
         .lock()
-        .unwrap()
+        .expect("Folder access state must not be poisoned")
         .insert(folder.clone(), State::Pending);
     let (sent, answer) = mpsc::channel();
     let probe = folder.clone();
@@ -75,7 +79,10 @@ pub fn ensure(folder: &Path) -> anyhow::Result<()> {
             // A missing or unreadable folder is reported by the operation itself.
             _ => State::Granted,
         };
-        states().lock().unwrap().insert(probe, state);
+        states()
+            .lock()
+            .expect("Folder access state must not be poisoned")
+            .insert(probe, state);
         let _ = sent.send(state);
     });
     match answer.recv_timeout(WAIT).unwrap_or(State::Pending) {
@@ -95,11 +102,11 @@ mod tests {
     #[test]
     fn a_readable_or_missing_folder_passes_and_a_refusal_names_settings() {
         let dir = tempfile::tempdir().unwrap();
-        ensure(dir.path()).unwrap();
-        ensure(dir.path()).unwrap();
-        assert_eq!(states().lock().unwrap()[dir.path()], State::Granted);
+        super::ensure(dir.path()).unwrap();
+        super::ensure(dir.path()).unwrap();
+        assert_eq!(super::states().lock().unwrap()[dir.path()], State::Granted);
         // A missing folder is the operation's error to report, not a consent question.
-        ensure(&dir.path().join("missing")).unwrap();
+        super::ensure(&dir.path().join("missing")).unwrap();
         let denied = FolderAccessError {
             folder: "/Users/me/Desktop".into(),
             pending: false,

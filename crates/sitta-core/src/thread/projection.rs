@@ -1,6 +1,13 @@
-use super::*;
+use super::{
+    AttemptChapter, AttemptEndReason, BTreeMap, Block, Branch, BranchState, CommandRecord,
+    Deserialize, Item, Lead, LeadKind, MessageDelivery, MessageDeliveryState, ProseAuthor,
+    Serialize, TimelineCheck, TimelineEntry, TimelineKind, TimelinePayload, TimelineReference,
+    TimelineTask, ToolActivity, ToolKind, ToolTally, ToolTarget,
+};
 use crate::content::{ContentOperation, ContentStatus};
 use crate::{AgentToolStatus, RoleSymbol};
+#[cfg(test)]
+use std::collections::BTreeSet;
 
 pub(super) const BLOCK_BYTES: usize = 16_384;
 // The former native row window bounded an active chapter's progress. Keep that
@@ -36,10 +43,14 @@ impl Row {
             |stream| {
                 // Preserve existing row IDs, including Foundation's pretty JSON spacing.
                 let values = [
-                    serde_json::to_string(&entry.source.as_ref().map(|s| s.attempt_id)).unwrap(),
-                    serde_json::to_string(&stream.turn_id).unwrap(),
-                    serde_json::to_string(&stream.item_id).unwrap(),
-                    serde_json::to_string(&entry.kind).unwrap(),
+                    serde_json::to_string(&entry.source.as_ref().map(|s| s.attempt_id))
+                        .expect("Timeline identity fields serialize without failure"),
+                    serde_json::to_string(&stream.turn_id)
+                        .expect("Timeline identity fields serialize without failure"),
+                    serde_json::to_string(&stream.item_id)
+                        .expect("Timeline identity fields serialize without failure"),
+                    serde_json::to_string(&entry.kind)
+                        .expect("Timeline identity fields serialize without failure"),
                 ];
                 format!("[\n  {}\n]", values.join(",\n  "))
             },
@@ -695,10 +706,11 @@ fn group(blocks: Vec<Block>) -> Vec<Block> {
             out.append(run);
         }
     }
-    for block in blocks.into_iter().flat_map(|b| match b {
+    let flattened_blocks = blocks.into_iter().flat_map(|b| match b {
         Block::Work { steps, .. } => steps,
         b => vec![b],
-    }) {
+    });
+    for block in flattened_blocks {
         if matches!(
             block,
             Block::Thinking { .. } | Block::Tools { .. } | Block::Output { .. }

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// The admitted purpose of one model call; role names grant no permissions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +204,7 @@ pub struct StopEvidence {
     pub detail: String,
 }
 impl StopEvidence {
+    #[must_use]
     pub fn confirmed(&self) -> bool {
         self.provider_finished
             && self.owned_processes_stopped
@@ -581,6 +583,7 @@ pub struct CommandOutput {
     pub closed: bool,
 }
 impl CommandOutput {
+    #[must_use]
     pub fn truncated(&self) -> bool {
         self.total_bytes > self.bytes.len() as i64
     }

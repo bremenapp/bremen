@@ -1,4 +1,6 @@
 use super::*;
+use crate::TaskState;
+use std::fs;
 
 fn control() -> GitCreationControl {
     GitCreationControl::new(|| {})

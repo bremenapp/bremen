@@ -1,14 +1,17 @@
+#![allow(clippy::unwrap_used)] // Test fixtures fail immediately when setup fails.
 #![cfg(target_os = "macos")]
 #![allow(dead_code)]
 #[path = "support/antigravity_profile.rs"]
 mod antigravity_profile;
 mod support;
 use anyhow::{ensure, Context, Result};
-use sitta_core::{antigravity::*, *};
-use std::{
-    fs,
-    time::{Duration, Instant},
+use sitta_core::antigravity::{AntigravityAttempt, AntigravityEvent};
+use sitta_core::{
+    AgentStop, AgentTool, AgentToolRun, AgentToolStatus, Effort, ModelPolicy, Outcome, Policy,
+    QuotaLimit, StopScope, Store,
 };
+use std::fs;
+use std::time::{Duration, Instant};
 use support::{Project, Provider};
 
 fn connect(p: &mut Project, mode: &str) -> Result<AntigravityAttempt> {

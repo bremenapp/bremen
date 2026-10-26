@@ -1,4 +1,4 @@
-use crate::store::*;
+use crate::store;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,7 @@ pub(crate) fn native_plan(
     let Some(crate::orchestration::ActiveStep::Model(id)) = flow.active else {
         return Ok(None);
     };
-    let attempt = attempt(db, id)?;
+    let attempt = store::attempt(db, id)?;
     if attempt.ended_ms.is_some()
         || attempt.stop_requested.is_some()
         || attempt.task_id != flow.task_id

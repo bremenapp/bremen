@@ -1,5 +1,11 @@
 use super::*;
-use std::{cell::RefCell, rc::Rc};
+use crate::interactive::Action;
+use crate::interactive::Prompt;
+use crate::LimitChoice;
+use crate::TaskState;
+use serde_json::json;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 type BusyProbe = Box<dyn FnMut()>;
 thread_local! {
@@ -16,7 +22,7 @@ impl Drop for Probe {
 fn active_count_includes_detached_approval_reset_and_pending_cancellation_beyond_the_page(
 ) -> Result<()> {
     let (_root, original, mut flow) = super::super::tests::fixture()?;
-    let mut app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
+    let mut app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
     let workspace = app.store.task(original.task_id)?.workspace;
     let mut active = vec![original.task_id];
     for request in ["Waiting for reset", "Cancellation needs persistence"] {
@@ -108,9 +114,42 @@ fn active_count_includes_detached_approval_reset_and_pending_cancellation_beyond
 }
 
 #[test]
+fn shutdown_joins_workers_after_the_handle_lock_is_poisoned() -> Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (_root, original, _) = super::super::tests::fixture()?;
+    let mut app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
+    let view = app.open_task(original.task_id)?;
+    let shared = view.execution.shared.clone();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let worker_stopped = stopped.clone();
+    *view.execution.worker.lock().unwrap() = Some(std::thread::spawn(move || {
+        let mut state = shared.lock();
+        while !state.closed {
+            state = shared.ready.wait(state).unwrap();
+        }
+        worker_stopped.store(true, Ordering::Release);
+    }));
+    let execution = view.execution.clone();
+    let failed_reader = std::thread::spawn(move || {
+        let _worker = execution.worker.lock().unwrap();
+        panic!("worker inspection failed while holding the handle lock");
+    });
+    assert!(failed_reader.join().is_err());
+    assert!(view.execution.worker.is_poisoned());
+
+    app.shutdown()?;
+    assert!(
+        stopped.load(Ordering::Acquire),
+        "Shutdown must join the owned worker"
+    );
+    Ok(())
+}
+
+#[test]
 fn shutdown_closes_every_task_before_waiting_for_database_writes() -> Result<()> {
     let (_root, original, mut flow) = super::super::tests::fixture()?;
-    let mut app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
+    let mut app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
     let workspace = app.store.task(original.task_id)?.workspace;
     let second = app.store.create_task("Other running task", &workspace)?;
     flow["task_id"] = json!(second.id);
@@ -184,7 +223,7 @@ fn shutdown_closes_every_task_before_waiting_for_database_writes() -> Result<()>
 #[test]
 fn failed_close_retains_cancellation_while_browsing_other_tasks() -> Result<()> {
     let (_root, original, mut flow) = super::super::tests::fixture()?;
-    let mut app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
+    let mut app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
     let workspace = app.store.task(original.task_id)?.workspace;
     let other = app.store.create_task("Other task", &workspace)?;
     flow["task_id"] = json!(other.id);
@@ -216,7 +255,7 @@ fn failed_close_retains_cancellation_while_browsing_other_tasks() -> Result<()> 
 #[test]
 fn reopening_failed_close_retries_cancellation_and_replaces_closed_execution() -> Result<()> {
     let (_root, original, _) = super::super::tests::fixture()?;
-    let mut app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
+    let mut app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
     let mut old = app.open_task(original.task_id)?;
     old.execution.shared.state.lock().unwrap().running = true;
     app.store.db.busy_timeout(std::time::Duration::ZERO)?;
@@ -249,7 +288,7 @@ fn reopening_failed_close_retries_cancellation_and_replaces_closed_execution() -
 #[test]
 fn policy_changes_reach_views_opened_before_the_change() -> Result<()> {
     let (_root, original, _flow) = super::super::tests::fixture()?;
-    let mut app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
+    let mut app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
     let view = app.open_task(original.task_id)?;
     let mut policy = view.config.policy.read().unwrap().clone();
     policy.revision = "changed-limits".into();
@@ -302,7 +341,7 @@ fn limit_fixture(provider: &str) -> Result<(tempfile::TempDir, TaskRuntime, Task
     )?;
     // No CLI clients are configured: these tests exercise admission and durable
     // answers without opening a provider session after the gate is released.
-    let mut runtime = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
+    let mut runtime = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
     let view = runtime.open_task(original.task_id)?;
     Ok((root, runtime, view))
 }

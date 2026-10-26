@@ -1,13 +1,11 @@
 //! Bounded JSONL over the owned child's pipes. No idle reader or polling thread.
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::Value;
-use std::{
-    collections::VecDeque,
-    io::{self, Read, Write},
-    os::fd::{AsRawFd, RawFd},
-    process::{ChildStderr, ChildStdin, ChildStdout},
-    time::{Duration, Instant},
-};
+use std::collections::VecDeque;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
+use std::process::{ChildStderr, ChildStdin, ChildStdout};
+use std::time::{Duration, Instant};
 
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 const MAX_QUEUED: usize = 1024;
@@ -39,11 +37,15 @@ pub(crate) struct JsonLines {
     poll_fds: Vec<libc::pollfd>,
 }
 impl JsonLines {
-    pub fn new(stdin: ChildStdin, stdout: ChildStdout, stderr: ChildStderr) -> Result<Self> {
+    pub fn try_new(stdin: ChildStdin, stdout: ChildStdout, stderr: ChildStderr) -> Result<Self> {
         for fd in [stdin.as_raw_fd(), stdout.as_raw_fd(), stderr.as_raw_fd()] {
+            // SAFETY: fd is an owned child pipe descriptor. F_GETFL takes no
+            // variadic argument; std does not expose nonblocking child pipes.
             let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
             ensure!(flags >= 0, "cannot inspect provider pipe flags");
             ensure!(
+                // SAFETY: fd is a live child pipe and F_SETFL receives integer flags
+                // previously returned by F_GETFL, with O_NONBLOCK added.
                 unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } >= 0,
                 "cannot configure provider pipes"
             );
@@ -98,6 +100,8 @@ impl JsonLines {
             events: libc::POLLIN,
             revents: 0,
         }));
+        // SAFETY: the poll descriptor buffer is live and writable for the
+        // reported element count. poll does not retain it; std has no pipe polling API.
         let ready = unsafe {
             libc::poll(
                 fds.as_mut_ptr(),

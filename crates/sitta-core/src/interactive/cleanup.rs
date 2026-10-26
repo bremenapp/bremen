@@ -1,5 +1,8 @@
 //! Bounded display facts only. These never count as proof that writing stopped.
-use super::*;
+use super::{
+    json, AgentTool, AgentToolRun, AgentToolStatus, CommandRun, ProcessOwner, Result, Serialize,
+    Store, Value,
+};
 
 const TARGET_LIMIT: usize = 8;
 
@@ -106,7 +109,7 @@ mod tests {
     use super::*;
     #[test]
     fn missing_command_is_unknown_and_long_facts_are_marked() {
-        let unknown = agent(&[]);
+        let unknown = super::agent(&[]);
         assert!(unknown["targets"][0]["command"].is_null());
         assert!(unknown["targets"][0]["working_directory"].is_null());
         let target = Target::new(Some(3), &"한".repeat(600), "/tmp/work");

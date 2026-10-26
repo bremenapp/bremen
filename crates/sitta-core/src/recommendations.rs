@@ -1,10 +1,9 @@
 //! Bundled starting choices only. Never used to switch a running assignment.
-use crate::{
-    providers::{Client, ModelExclusionReason, Provider},
-    *,
-};
+use crate::providers::{Client, ModelExclusionReason, Provider};
+use crate::{Effort, EffortSupport, ModelCapabilities, ModelId, Speed};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 #[derive(Deserialize)]
 struct Table {
@@ -77,6 +76,7 @@ pub struct RecommendationUnavailable {
     pub message: String,
 }
 impl Recommendations {
+    #[must_use]
     pub fn for_role(&self, name: &str) -> Option<&RecommendationCandidate> {
         let role = self.roles.iter().find(|r| r.name == name)?;
         role.candidates.get(role.selected?)
@@ -259,6 +259,7 @@ fn candidate(
     result
 }
 /// Pure calculation over accepted local evidence: no IO, quota refresh or model call.
+#[must_use]
 pub fn calculate(clients: &[Client], catalog: &[ModelCapabilities]) -> Recommendations {
     Recommendations {
         version: table().version.clone(),
@@ -320,7 +321,7 @@ mod tests {
     }
     #[test]
     fn order_efforts_and_excluded_models_match_the_user_table() {
-        let r = calculate(&[], &[]);
+        let r = super::calculate(&[], &[]);
         assert_eq!(
             r.roles
                 .iter()
@@ -348,7 +349,7 @@ mod tests {
         for role in r.roles {
             assert!(role.selected.is_none());
             for candidate in role.candidates {
-                assert!(allowed(&candidate.requested_effort));
+                assert!(super::allowed(&candidate.requested_effort));
                 assert_eq!(candidate.speed, Speed::Standard);
                 assert!(!["haiku", "luna", "flash-lite"]
                     .iter()
@@ -379,7 +380,7 @@ mod tests {
                 None,
             ),
         ];
-        let r = calculate(&clients, &catalog);
+        let r = super::calculate(&clients, &catalog);
         assert_eq!(
             r.for_role("Lead").unwrap().model.as_ref().unwrap().model,
             "claude-opus-5-5"
@@ -391,7 +392,7 @@ mod tests {
             r.for_role("Verification").unwrap().effort,
             Some(Effort::from("high"))
         );
-        let r2 = calculate(
+        let r2 = super::calculate(
             &clients,
             &[cap(
                 Provider::Codex,
@@ -419,7 +420,7 @@ mod tests {
             &["medium"],
             None,
         )];
-        let r = calculate(&clients, &catalog);
+        let r = super::calculate(&clients, &catalog);
         let verification = r.for_role("Verification").unwrap();
         assert_eq!(verification.requested_effort, Effort::from("high"));
         assert_eq!(verification.effort, Some(Effort::from("medium")));
@@ -431,7 +432,7 @@ mod tests {
             &["low"],
             None,
         )];
-        assert!(calculate(&clients, &catalog)
+        assert!(super::calculate(&clients, &catalog)
             .for_role("Verification")
             .is_none());
     }
@@ -446,7 +447,7 @@ mod tests {
             &[],
             None,
         )];
-        let r = calculate(&clients, &catalog);
+        let r = super::calculate(&clients, &catalog);
         let diagram = r.for_role("Diagram").unwrap();
         assert_eq!(
             diagram.model.as_ref().unwrap().model,
@@ -455,7 +456,7 @@ mod tests {
         assert_eq!(diagram.requested_effort, Effort::from("medium"));
         assert_eq!(diagram.effort, Some(Effort::ModelDefined));
         assert!(r.for_role("Verification").is_none());
-        let r = calculate(
+        let r = super::calculate(
             &clients,
             &[cap(
                 Provider::Antigravity,
@@ -483,7 +484,7 @@ mod tests {
             Some("medium"),
         )];
         let mut clients = vec![additional, default];
-        let r = calculate(&clients, &catalog);
+        let r = super::calculate(&clients, &catalog);
         let c = &r.roles[2].candidates[0];
         assert_eq!(c.account.as_deref(), Some("default"));
         assert_eq!(c.unavailable.as_ref().unwrap().code, "account_unavailable");
@@ -493,7 +494,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .exclude(Some("gpt-6.1-sol"), ModelExclusionReason::NotEnabledInSitta);
-        let r = calculate(&clients, &catalog);
+        let r = super::calculate(&clients, &catalog);
         assert_eq!(
             r.roles[2].candidates[0].unavailable.as_ref().unwrap().code,
             "not_enabled_in_sitta"

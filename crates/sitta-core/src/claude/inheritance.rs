@@ -1,7 +1,6 @@
 //! Process containment for every Claude run; platform settings and
 //! customizations remain visible.
-use super::*;
-
+use super::{ensure, Context, Path, PathBuf, ProcessCommand, Result, Value};
 use crate::supervisor::SIGNALS;
 
 // Codex applies the same signal rule in its own sandbox; sandboxes cannot
@@ -295,12 +294,15 @@ pub(super) fn read_only(spec: &mut ProcessCommand) -> Result<tempfile::TempDir> 
 mod tests {
     use super::*;
 
+    use crate::Store;
+    use std::process::Command;
+
     // Run `script` the way a contained Claude run would start it.
     fn run(
         wrap: impl Fn(&mut ProcessCommand) -> tempfile::TempDir,
         script: &str,
     ) -> std::process::Output {
-        let mut spec = ProcessCommand::new("/bin/sh");
+        let mut spec = ProcessCommand::new("/bin/sh".into());
         spec.args = vec!["-c".into(), script.into()];
         let _runtime = wrap(&mut spec);
         output(&spec)
@@ -318,10 +320,10 @@ mod tests {
                 outside.id()
             );
             let output = if read_only_run {
-                run(|spec| read_only(spec).unwrap(), &script)
+                run(|spec| super::read_only(spec).unwrap(), &script)
             } else {
                 run(
-                    |spec| writer(spec, &std::env::temp_dir(), &[]).unwrap(),
+                    |spec| super::writer(spec, &std::env::temp_dir(), &[]).unwrap(),
                     &script,
                 )
             };
@@ -349,7 +351,8 @@ mod tests {
 
     #[test]
     fn file_writes_stay_in_the_workspace_cli_state_and_this_runs_temp_directory() -> Result<()> {
-        use std::{fs, os::unix::fs::symlink};
+        use std::fs;
+        use std::os::unix::fs::symlink;
         let root = tempfile::tempdir()?;
         // Exercise JSON and regex quoting, plus a symlinked configuration directory.
         let home = root.path().join("home [a.b]");
@@ -373,7 +376,7 @@ mod tests {
         symlink(&outside, workspace.join("escape"))?;
         let other_runtime = tempfile::tempdir()?;
         for writes in [true, false] {
-            let mut spec = ProcessCommand::new("/bin/sh");
+            let mut spec = ProcessCommand::new("/bin/sh".into());
             spec.env
                 .insert("HOME".into(), home.clone().into_os_string());
             spec.env
@@ -383,9 +386,9 @@ mod tests {
                 home.join(".local/state").into_os_string(),
             );
             let runtime = if writes {
-                writer(&mut spec, &workspace, &[])?
+                super::writer(&mut spec, &workspace, &[])?
             } else {
-                read_only(&mut spec)?
+                super::read_only(&mut spec)?
             };
             let allowed = [
                 workspace.join("result"),
@@ -439,7 +442,8 @@ mod tests {
 
     #[test]
     fn user_settings_stay_read_only_through_links_and_atomic_replacement() -> Result<()> {
-        use std::{fs, os::unix::fs::symlink};
+        use std::fs;
+        use std::os::unix::fs::symlink;
         let root = tempfile::tempdir()?;
         let workspace = root.path().join("workspace");
         let home = root.path().join("home");
@@ -460,12 +464,12 @@ mod tests {
             fs::write(source.join(name).join("original"), "original")?;
             symlink(source.join(name), config.join(name))?;
         }
-        let mut spec = ProcessCommand::new("/bin/sh");
+        let mut spec = ProcessCommand::new("/bin/sh".into());
         spec.env
             .insert("HOME".into(), home.clone().into_os_string());
         spec.env
             .insert("CLAUDE_CONFIG_DIR".into(), config.clone().into_os_string());
-        let _runtime = writer(&mut spec, &workspace, &[])?;
+        let _runtime = super::writer(&mut spec, &workspace, &[])?;
         for base in [&config, &source] {
             for name in [
                 "settings.json",
@@ -560,12 +564,12 @@ mod tests {
                 workspace.to_str().unwrap(),
             ],
         )?;
-        let mut spec = ProcessCommand::new("/usr/bin/git");
+        let mut spec = ProcessCommand::new("/usr/bin/git".into());
         let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
         let task = store.create_task("current linked worktree", &workspace)?;
         let metadata = store.git_write_directories(task.id)?;
         assert!(metadata.contains(&source.join(".git").canonicalize()?));
-        let _runtime = writer(&mut spec, &workspace, &metadata)?;
+        let _runtime = super::writer(&mut spec, &workspace, &metadata)?;
         fs::write(workspace.join("file"), "task")?;
         spec.args.extend([
             "-C".into(),
@@ -625,7 +629,8 @@ mod tests {
 
     #[test]
     fn persistent_roots_cannot_be_retargeted_between_runs() -> Result<()> {
-        use std::{fs, os::unix::fs::symlink};
+        use std::fs;
+        use std::os::unix::fs::symlink;
         let root = tempfile::tempdir()?;
         let workspace = root.path().join("workspace");
         let home = root.path().join("home");
@@ -637,12 +642,12 @@ mod tests {
         let middle = workspace.join("middle");
         symlink(&middle, &alias)?;
         symlink(&config, &middle)?;
-        let mut spec = ProcessCommand::new("/bin/sh");
+        let mut spec = ProcessCommand::new("/bin/sh".into());
         spec.env
             .insert("HOME".into(), home.clone().into_os_string());
         spec.env
             .insert("CLAUDE_CONFIG_DIR".into(), alias.into_os_string());
-        let _runtime = writer(&mut spec, &workspace, &[])?;
+        let _runtime = super::writer(&mut spec, &workspace, &[])?;
         let scripts = [
             "mv \"$1/profiles/selected\" \"$1/saved\" && ln -s \"$2\" \"$1/profiles/selected\"",
             "mv \"$1/profiles\" \"$1/old-profiles\"",
@@ -665,9 +670,9 @@ mod tests {
                 "the profile containing protected settings stays in place"
             );
         }
-        let mut next = ProcessCommand::new("/bin/sh");
+        let mut next = ProcessCommand::new("/bin/sh".into());
         next.env = spec.env.clone();
-        let _next_runtime = writer(&mut next, &workspace, &[])?;
+        let _next_runtime = super::writer(&mut next, &workspace, &[])?;
         next.args.extend([
             "-c".into(),
             "printf forbidden > \"$1/outside\"".into(),
@@ -680,7 +685,8 @@ mod tests {
 
     #[test]
     fn linked_global_settings_keep_their_logical_lock_and_atomic_save() -> Result<()> {
-        use std::{fs, os::unix::fs::symlink};
+        use std::fs;
+        use std::os::unix::fs::symlink;
         let root = tempfile::tempdir()?;
         let home = root.path().join("home");
         let workspace = root.path().join("workspace");
@@ -689,10 +695,10 @@ mod tests {
         let target = root.path().join("settings.json");
         fs::write(&target, "original")?;
         symlink(&target, home.join(".claude.json"))?;
-        let mut spec = ProcessCommand::new("/bin/sh");
+        let mut spec = ProcessCommand::new("/bin/sh".into());
         spec.env
             .insert("HOME".into(), home.clone().into_os_string());
-        let _runtime = writer(&mut spec, &workspace, &[])?;
+        let _runtime = super::writer(&mut spec, &workspace, &[])?;
         spec.args.extend([
             "-c".into(),
             "mkdir \"$HOME/.claude.json.lock\" && printf saved > \"$1.tmp.123.abcd\" && mv \"$1.tmp.123.abcd\" \"$1\" && rmdir \"$HOME/.claude.json.lock\"".into(),
@@ -714,8 +720,8 @@ mod tests {
         use std::fs;
         let root = tempfile::tempdir()?;
         let path = root.path().join("settings.json");
-        let mut spec = ProcessCommand::new("/bin/true");
-        apply_profile(&mut spec, Some(root.path()));
+        let mut spec = ProcessCommand::new("/bin/true".into());
+        crate::claude::claude_attempt::apply_profile(&mut spec, Some(root.path()));
         for (contents, expected) in [
             (None, None),
             (Some("{}"), None),
@@ -733,7 +739,7 @@ mod tests {
                 crate::providers::Provider::Claude,
                 "2.1.305",
             );
-            check_nested_sandbox(&check, &spec, root.path());
+            super::check_nested_sandbox(&check, &spec, root.path());
             assert_eq!(check.unverified(), expected.into_iter().collect::<Vec<_>>());
             assert_eq!(fs::read_to_string(&path).ok().as_deref(), contents);
         }

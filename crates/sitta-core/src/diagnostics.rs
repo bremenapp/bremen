@@ -7,19 +7,14 @@
 //! failed at a stage). They never carry prompts, model output, file contents,
 //! tokens, account identifiers or environment values. A failed or dropped write
 //! changes no result: callers never see an error from here.
-use std::{
-    fmt,
-    fs::{self, File, OpenOptions},
-    io::{self, Write},
-    path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        mpsc::{self, SyncSender},
-        OnceLock,
-    },
-    thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{fmt, thread};
 
 pub const FILE_NAME: &str = "diagnostics.log";
 pub const ROTATED_FILE_NAME: &str = "diagnostics.log.1";
@@ -244,20 +239,20 @@ mod tests {
 
     #[test]
     fn timestamps_are_utc_calendar_dates() {
-        assert_eq!(timestamp(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
+        assert_eq!(super::timestamp(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
         assert_eq!(
-            timestamp(UNIX_EPOCH + Duration::from_millis(1_792_412_193_250)),
+            super::timestamp(UNIX_EPOCH + Duration::from_millis(1_792_412_193_250)),
             "2026-10-19T12:16:33.250Z"
         );
         assert_eq!(
-            timestamp(UNIX_EPOCH + Duration::from_secs(951_782_400)),
+            super::timestamp(UNIX_EPOCH + Duration::from_secs(951_782_400)),
             "2000-02-29T00:00:00.000Z"
         );
     }
 
     #[test]
     fn lines_stay_single_and_bounded() {
-        let text = line(
+        let text = super::line(
             UNIX_EPOCH,
             "protocol",
             format_args!("reason with\nnewline\tand tab"),
@@ -267,7 +262,7 @@ mod tests {
             "1970-01-01T00:00:00.000Z protocol reason with newline and tab\n"
         );
         let long = "é".repeat(MAX_LINE);
-        let text = line(UNIX_EPOCH, "host", format_args!("{long}"));
+        let text = super::line(UNIX_EPOCH, "host", format_args!("{long}"));
         assert!(text.len() <= MAX_LINE + "…\n".len());
         assert!(text.ends_with("…\n"));
         assert_eq!(text.matches('\n').count(), 1);
@@ -317,13 +312,13 @@ mod tests {
 
     #[test]
     fn recorded_lines_reach_the_installed_file_without_blocking() {
-        let path = install_for_tests();
+        let path = super::install_for_tests();
         let started = std::time::Instant::now();
         for i in 0..(QUEUE * 4) {
             diagnostic!("host", "request burst-{i} failed: reason");
         }
         let queued = started.elapsed();
-        flush(Duration::from_secs(5));
+        super::flush(Duration::from_secs(5));
         let text = fs::read_to_string(path).unwrap();
         assert!(text.contains(" host request burst-0 failed: reason\n"));
         // Four queues' worth either landed or were counted, never waited on.
@@ -346,8 +341,8 @@ mod tests {
     #[test]
     #[ignore = "prints the cost of one recorded line; run with --nocapture"]
     fn record_cost() {
-        let path = install_for_tests();
-        flush(Duration::from_secs(5));
+        let path = super::install_for_tests();
+        super::flush(Duration::from_secs(5));
         let lines = 100_000u32;
         let started = std::time::Instant::now();
         for i in 0..lines {
@@ -357,7 +352,7 @@ mod tests {
             );
         }
         let caller = started.elapsed();
-        flush(Duration::from_secs(60));
+        super::flush(Duration::from_secs(60));
         let total = started.elapsed();
         let written = fs::read_to_string(path).unwrap();
         println!(

@@ -1,10 +1,7 @@
-use super::*;
-use std::{
-    collections::{HashMap, HashSet},
-    path::Path,
-};
-
-use crate::workspace::relative_path;
+use super::{FileChange, FileChangeRole, Store};
+use crate::workspace;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 impl Store {
     // The diff engines reject overlapping writers while scanning. Their read
@@ -88,7 +85,8 @@ impl Store {
                         .and_then(|s| serde_json::from_value(serde_json::Value::String(s)).ok()),
                 });
             for path in serde_json::from_str::<Vec<String>>(&raw_paths)? {
-                let Some(index) = relative_path(root, &path).and_then(|p| paths.get(&p).copied())
+                let Some(index) =
+                    workspace::relative_path(root, &path).and_then(|p| paths.get(&p).copied())
                 else {
                     continue;
                 };
@@ -123,6 +121,13 @@ pub(super) fn before_authors() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace;
+    use crate::AgentTool;
+    use crate::AgentToolRun;
+    use crate::AgentToolStatus;
+    use crate::Attempt;
+    use crate::CrewRef;
+    use crate::RoleSymbol;
     use rusqlite::params;
     use serde_json::json;
 
@@ -187,7 +192,7 @@ mod tests {
             "/work//project/./src/file",
         ] {
             assert_eq!(
-                relative_path(root, path),
+                workspace::relative_path(root, path),
                 Some(b"src/file".to_vec()),
                 "{path}"
             );
@@ -202,10 +207,13 @@ mod tests {
             "/work/project",
             "bad\0path",
         ] {
-            assert_eq!(relative_path(root, path), None, "{path}");
+            assert_eq!(workspace::relative_path(root, path), None, "{path}");
         }
         for path in ["a/file", "b/file", " spaced \t\n한글", "a\\b", "a%20b"] {
-            assert_eq!(relative_path(root, path), Some(path.as_bytes().to_vec()));
+            assert_eq!(
+                workspace::relative_path(root, path),
+                Some(path.as_bytes().to_vec())
+            );
         }
     }
 
@@ -324,11 +332,11 @@ mod tests {
         let deleted = diff.files.iter().find(|f| f.path == b"deleted").unwrap();
         assert!(deleted.last_attempt_id.is_none() && deleted.last_role.is_none());
         assert_eq!(deleted.modifying_attempt_ids, vec![10]);
-        for file in diff
+        let changed_files = diff
             .files
             .iter()
-            .filter(|f| f.path != b"src/shared" && f.path != b"deleted")
-        {
+            .filter(|f| f.path != b"src/shared" && f.path != b"deleted");
+        for file in changed_files {
             assert!(file.last_attempt_id.is_none(), "{}", file.display_path);
             assert!(file.last_role.is_none());
             assert!(file.modifying_attempt_ids.is_empty());
@@ -386,11 +394,9 @@ mod tests {
     #[test]
     fn file_authors_require_unchanged_completion_state_in_both_workspace_modes(
     ) -> anyhow::Result<()> {
-        use std::{
-            fs,
-            os::unix::fs::{symlink, PermissionsExt},
-            process::Command,
-        };
+        use std::fs;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::process::Command;
         for managed in [false, true] {
             let root = tempfile::tempdir()?;
             let source = root.path().join("source");

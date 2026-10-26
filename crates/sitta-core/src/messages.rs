@@ -1,6 +1,7 @@
 //! Durable user input, separate from replaceable workflow proposals and the
 //! bounded display journal. Receiving input never proves an old writer stopped.
-use crate::store::*;
+use crate::store;
+use crate::store::Store;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -80,7 +81,7 @@ pub(crate) fn cancel_outstanding(db: &Connection, task_id: i64) -> Result<()> {
     if initial || !ids.is_empty() {
         let mut e = crate::timeline::entry(
             crate::timeline::TimelineKind::Task,
-            "User message cancelled",
+            "User message cancelled".into(),
         );
         e.payload = Some(crate::timeline::TimelinePayload::MessageDelivery { ids });
         crate::timeline::append(db, task_id, e)?;
@@ -136,12 +137,12 @@ impl Store {
             "The message changed. Reload it before editing or deleting."
         );
         if status == "applied" {
-            let current = task(&tx, task_id)?;
+            let current = store::task(&tx, task_id)?;
             ensure!(
                 current.state != crate::TaskState::Running,
                 "This message is being prepared for delivery. Try again after execution stops."
             );
-            workspace_free(&tx, &current.workspace)?;
+            store::workspace_free(&tx, &current.workspace)?;
             // Preparation may have read the old text before admission. Changing
             // the same revision checked by admission makes that prompt unusable.
             let mut flow = crate::orchestration::storage::read(&tx, task_id)?
@@ -173,11 +174,12 @@ impl Store {
             params![task_id,message_id,text.unwrap_or("")])?;
         let mut entry = crate::timeline::entry(
             crate::timeline::TimelineKind::Task,
-            if text.is_some() {
+            (if text.is_some() {
                 "Pending message edited"
             } else {
                 "Pending message deleted"
-            },
+            })
+            .into(),
         );
         entry.payload = Some(crate::timeline::TimelinePayload::MessageDelivery {
             ids: vec![message_id],
@@ -207,7 +209,7 @@ impl Store {
         if initial || !changed.is_empty() {
             let mut entry = crate::timeline::entry(
                 crate::timeline::TimelineKind::Task,
-                "Preparing user message delivery",
+                "Preparing user message delivery".into(),
             );
             entry.source = Some(crate::timeline::source(&tx, attempt_id)?);
             entry.payload = Some(crate::timeline::TimelinePayload::MessageDelivery {
@@ -248,7 +250,7 @@ impl Store {
         if initial || !ids.is_empty() {
             let mut e = crate::timeline::entry(
                 crate::timeline::TimelineKind::Task,
-                "User message pending delivery",
+                "User message pending delivery".into(),
             );
             e.source = Some(crate::timeline::source(&tx, attempt_id)?);
             e.payload = Some(crate::timeline::TimelinePayload::MessageDelivery { ids });
@@ -265,7 +267,7 @@ impl Store {
         ids: &[i64],
     ) -> Result<()> {
         let tx = self.db.transaction()?;
-        let at = now()?;
+        let at = store::now()?;
         let initial = tx.execute("UPDATE tasks SET initial_delivery=json_set(initial_delivery,'$.state','delivered','$.delivered_ms',?2,'$.attempt_id',?3)
             WHERE id=?1 AND json_type(initial_delivery,'$.state')='null'", params![task_id,at,attempt_id])? != 0;
         let mut changed = Vec::new();
@@ -279,7 +281,7 @@ impl Store {
         if initial || !changed.is_empty() {
             let mut entry = crate::timeline::entry(
                 crate::timeline::TimelineKind::Task,
-                "User message delivered",
+                "User message delivered".into(),
             );
             entry.source = Some(crate::timeline::source(&tx, attempt_id)?);
             entry.payload =
@@ -350,7 +352,7 @@ impl Store {
                     && flow["active"].is_null()
                     && (flow["action"]["kind"] == "ask" || limit.is_some())
                     && matches!(
-                        task(&tx, task_id)?.state,
+                        store::task(&tx, task_id)?.state,
                         crate::TaskState::Ready | crate::TaskState::Waiting
                     ),
                 StaleMessageQuestion
@@ -390,9 +392,9 @@ impl Store {
             queued + context_bytes as i64 <= CONTEXT_LIMIT as i64,
             "unconsumed messages exceed 64 KiB of context; wait for a model decision or cancel the outstanding work"
         );
-        tx.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,reply_to,question,context_bytes,status,delivery) VALUES(?1,?2,?3,?4,?5,?6,?7,'pending','pending')", params![task_id,client_id,now()?,text,reply_to,question,context_bytes as i64])?;
+        tx.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,reply_to,question,context_bytes,status,delivery) VALUES(?1,?2,?3,?4,?5,?6,?7,'pending','pending')", params![task_id,client_id,store::now()?,text,reply_to,question,context_bytes as i64])?;
         let id = tx.last_insert_rowid();
-        audit(
+        store::audit(
             &tx,
             task_id,
             None,

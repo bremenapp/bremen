@@ -1,4 +1,7 @@
 use super::*;
+use sitta_core::ModelPolicy;
+use sitta_core::RoleBinding;
+use sitta_core::{Preference, RoleFunction};
 
 fn register_second(host: &mut AppHost, executable: &Path, provider: Provider) -> Result<Client> {
     fs::write(
@@ -115,7 +118,7 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
         .store
         .update_role(role.reference, definition, &host.settings.catalog)?;
     let crew = host.store.create_crew_from_roles(
-        "Explicit override",
+        "Explicit override".into(),
         &[
             host_lead_binding(lead.reference),
             RoleBinding {

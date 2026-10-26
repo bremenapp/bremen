@@ -2,27 +2,19 @@
 //! snapshots; the app schedules one check at launch and once per day.
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
-use sitta_core::{
-    providers::{Client, Provider},
-    supervisor::{peek_exit, stop_utility_child},
-    Store,
-};
-use std::{
-    fs,
-    io::Read,
-    os::unix::{
-        fs::MetadataExt,
-        process::{CommandExt, ExitStatusExt},
-    },
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
-    },
-    thread::{self, JoinHandle},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
+use sitta_core::providers::{Client, Provider};
+use sitta_core::supervisor;
+use sitta_core::Store;
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -337,18 +329,22 @@ pub(super) struct Update {
 }
 impl Update {
     pub fn snapshot(&self) -> Option<Progress> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.state
+            .lock()
+            .expect("Shared state must not be used after a panicking update")
+            .clone()
     }
     pub fn busy(&self) -> bool {
         self.worker.is_some()
             || self
                 .cleanup_pending
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(PoisonError::into_inner)
                 .is_some()
-            || self
-                .snapshot()
-                .is_some_and(|s| s.stage == UpdateStage::Reconnecting)
+            // A damaged display snapshot must not prevent Stop and Quit.
+            || self.state.lock().map_or(true, |state| {
+                state.as_ref().is_some_and(|s| s.stage == UpdateStage::Reconnecting)
+            })
     }
     pub fn prepare(&mut self, recovery: Recovery, blocked_reason: Option<String>) -> Result<Plan> {
         ensure!(!self.busy(), "Wait for the current CLI update to finish.");
@@ -402,11 +398,20 @@ impl Update {
     pub fn start(&mut self, confirmation: &str, workspace: PathBuf) -> Result<()> {
         ensure!(!self.busy(), "Wait for the current CLI update to finish.");
         let recovery = self.confirmed(confirmation)?;
-        let client = Client::new(recovery.provider, recovery.executable.clone().unwrap());
+        let client = Client::new(
+            recovery.provider,
+            recovery
+                .executable
+                .clone()
+                .context("The confirmed CLI executable is missing")?,
+        );
         let spec = client.update_command()?;
         self.plan = None;
         self.cancelled.store(false, Ordering::Release);
-        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = Some(Progress {
+        *self
+            .state
+            .lock()
+            .expect("Shared state must not be used after a panicking update") = Some(Progress {
             recovery,
             stage: UpdateStage::Updating,
             output: String::new(),
@@ -440,7 +445,10 @@ impl Update {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .state
+            .lock()
+            .expect("Shared state must not be used after a panicking update");
         let state = guard.as_mut()?;
         if self.cancelled.load(Ordering::Acquire) {
             state.stage = UpdateStage::Cancelled;
@@ -458,7 +466,7 @@ impl Update {
                 if self
                     .cleanup_pending
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner())
+                    .unwrap_or_else(PoisonError::into_inner)
                     .is_some()
                 {
                     state.stage = UpdateStage::Failed;
@@ -475,7 +483,7 @@ impl Update {
         if let Some(state) = self
             .state
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .expect("Shared state must not be used after a panicking update")
             .as_mut()
             .filter(|s| s.stage == UpdateStage::Reconnecting)
         {
@@ -483,7 +491,10 @@ impl Update {
         }
     }
     pub fn reconnected(&mut self, result: &Result<()>) {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .state
+            .lock()
+            .expect("Shared state must not be used after a panicking update");
         if let Some(state) = guard
             .as_mut()
             .filter(|s| s.stage == UpdateStage::Reconnecting)
@@ -518,9 +529,9 @@ impl Update {
         let mut pending = self
             .cleanup_pending
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some(child) = pending.as_mut() {
-            stop_utility_child(child)?;
+            supervisor::stop_utility_child(child)?;
             *pending = None;
         }
         Ok(())
@@ -541,7 +552,9 @@ fn read_output(mut pipe: impl Read, state: Arc<Mutex<Option<Progress>>>) {
             break;
         }
         {
-            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            let Ok(mut guard) = state.lock() else {
+                break;
+            };
             let Some(progress) = guard.as_mut() else {
                 break;
             };
@@ -584,41 +597,123 @@ fn run_update(
         command.env_remove(name);
     }
     let mut child = command.spawn().context("Could not start the CLI update.")?;
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
+    let stdout = child
+        .stdout
+        .take()
+        .expect("The child was spawned with piped stdout");
+    let stderr = child
+        .stderr
+        .take()
+        .expect("The child was spawned with piped stderr");
     let out_state = state.clone();
     let err_state = state.clone();
     let out = thread::spawn(move || read_output(stdout, out_state));
     let err = thread::spawn(move || read_output(stderr, err_state));
-    let result = loop {
-        if cancelled.load(Ordering::Acquire) {
-            break Err(anyhow::anyhow!("The CLI update was cancelled."));
-        }
-        match peek_exit(&child) {
-            Ok(Some(status)) => {
-                let code = status.code();
-                let signal = status.signal();
-                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                let progress = guard.as_mut().unwrap();
-                progress.exit_code = code;
-                progress.termination_signal = signal;
-                break if code == Some(0) {
-                    Ok(())
-                } else {
-                    Err(anyhow::anyhow!(
-                        "The CLI update failed. Use the official installation instructions."
-                    ))
-                };
+    let result = (|| -> Result<()> {
+        loop {
+            if cancelled.load(Ordering::Acquire) {
+                break Err(anyhow::anyhow!("The CLI update was cancelled."));
             }
-            Ok(None) => thread::sleep(Duration::from_millis(50)),
-            Err(error) => break Err(error),
+            match supervisor::peek_exit(&child) {
+                Ok(Some(status)) => {
+                    let code = status.code();
+                    let signal = status.signal();
+                    let mut guard = state.lock().map_err(|_| {
+                        anyhow::anyhow!("CLI update progress is unavailable after a failed update")
+                    })?;
+                    let progress = guard.as_mut().context("CLI update progress is missing")?;
+                    progress.exit_code = code;
+                    progress.termination_signal = signal;
+                    break if code == Some(0) {
+                        Ok(())
+                    } else {
+                        Err(anyhow::anyhow!(
+                            "The CLI update failed. Use the official installation instructions."
+                        ))
+                    };
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(50)),
+                Err(error) => break Err(error),
+            }
         }
-    };
-    if let Err(error) = stop_utility_child(&mut child) {
-        *cleanup.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+    })();
+    if let Err(error) = supervisor::stop_utility_child(&mut child) {
+        *cleanup.lock().unwrap_or_else(PoisonError::into_inner) = Some(child);
         return Err(error);
     }
     let _ = out.join();
     let _ = err.join();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poisoned_progress_still_allows_stop_and_quit() -> Result<()> {
+        let mut update = Update::default();
+        let state = update.state.clone();
+        assert!(thread::spawn(move || {
+            let _guard = state.lock().unwrap();
+            panic!("progress update failed");
+        })
+        .join()
+        .is_err());
+        assert!(update.busy());
+        update.stop()?;
+        Ok(())
+    }
+
+    #[test]
+    fn poisoned_progress_does_not_skip_update_process_cleanup() -> Result<()> {
+        // Keep cleanup available even when the assertion fails against a regression.
+        struct ProcessGroup(PathBuf);
+        impl Drop for ProcessGroup {
+            fn drop(&mut self) {
+                if let Ok(pid) = fs::read_to_string(&self.0) {
+                    let _ = Command::new("/bin/kill")
+                        .args(["-KILL", "--", &format!("-{}", pid.trim())])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+            }
+        }
+        let root = tempfile::tempdir()?;
+        let group = ProcessGroup(root.path().join("leader"));
+        let descendant = root.path().join("descendant");
+        let mut spec = supervisor::ProcessCommand::new("/usr/bin/python3".into());
+        spec.args = vec![
+            "-c".into(),
+            "import os,subprocess,sys; from pathlib import Path; Path(sys.argv[1]).write_text(str(os.getpid())); p=subprocess.Popen(['/bin/sleep','60']); Path(sys.argv[2]).write_text(str(p.pid))".into(),
+            group.0.clone().into(),
+            descendant.clone().into(),
+        ];
+        let mut update = Update::default();
+        let state = update.state.clone();
+        assert!(thread::spawn(move || {
+            let _guard = state.lock().unwrap();
+            panic!("progress update failed");
+        })
+        .join()
+        .is_err());
+        let result = run_update(
+            spec,
+            root.path(),
+            &update.state,
+            &update.cancelled,
+            &update.cleanup_pending,
+        );
+        assert!(result.unwrap_err().to_string().contains("progress"));
+        assert!(update.cleanup_pending.lock().unwrap().is_none());
+        let pid = fs::read_to_string(descendant)?;
+        let output = Command::new("/bin/ps")
+            .args(["-p", pid.trim(), "-o", "stat="])
+            .output()?;
+        let status = String::from_utf8_lossy(&output.stdout);
+        assert!(status.trim().is_empty() || status.trim().starts_with('Z'));
+        update.stop()?;
+        Ok(())
+    }
 }

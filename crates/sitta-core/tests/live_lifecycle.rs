@@ -4,14 +4,17 @@
 #[allow(dead_code, unused_imports)]
 mod support;
 use anyhow::{ensure, Context, Result};
-use sitta_core::{codex::ApprovalDecision, *};
-use std::{
-    fs,
-    mem::{size_of, MaybeUninit},
-    path::Path,
-    process::Command,
-    time::{Duration, Instant},
+use sitta_core::codex::ApprovalDecision;
+use sitta_core::{
+    AgentStop, AgentTool, AgentToolRun, AgentToolStatus, Outcome, ProcessIdentity, ProcessPhase,
+    Store, TaskState,
 };
+use std::fs;
+use std::mem;
+use std::mem::{size_of, MaybeUninit};
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
 use support::{Client, Discovery, Provider};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +34,7 @@ fn identity(pid: i32) -> Result<Option<(ProcessIdentity, bool)>> {
             libc::PROC_PIDTBSDINFO,
             0,
             info.as_mut_ptr().cast(),
-            size_of::<libc::proc_bsdinfo>() as i32,
+            mem::size_of::<libc::proc_bsdinfo>() as i32,
         )
     };
     if len == 0 {
@@ -200,10 +203,10 @@ macro_rules! exercise {
             };
             ensure!(gone(&leader)?, "CLI leader survived owned-process cleanup");
             let writer_stopped_at_cleanup = gone(&writer)?;
-            let after = workspace_revision(&$root)?;
+            let after = sitta_core::workspace_revision(&$root)?;
             // Observe beyond the approved command's scheduled delayed write.
             std::thread::sleep(Duration::from_millis(5300));
-            let late_write_after_cleanup = workspace_revision(&$root)? != after;
+            let late_write_after_cleanup = sitta_core::workspace_revision(&$root)? != after;
             let delayed_write_completed = $root.join("late").exists();
             let record = $store.process($attempt.id)?.context("missing process record")?;
             ensure!(record.phase == ProcessPhase::GroupStopped, "missing durable process cleanup");
@@ -242,10 +245,10 @@ fn run(provider: Provider) -> Result<()> {
         Err(std::env::VarError::NotPresent) => None,
         _ => anyhow::bail!("SITTA_LIFECYCLE_CASE must be normal, cancel or kill"),
     };
-    for end in [End::Normal, End::Cancel, End::Kill]
+    let selected_endings = [End::Normal, End::Cancel, End::Kill]
         .into_iter()
-        .filter(|end| selected.is_none_or(|selected| selected == *end))
-    {
+        .filter(|end| selected.is_none_or(|selected| selected == *end));
+    for end in selected_endings {
         let temp = tempfile::tempdir()?;
         let root = temp.path().join("workspace");
         fs::create_dir(&root)?;

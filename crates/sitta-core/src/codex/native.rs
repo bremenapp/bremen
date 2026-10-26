@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    ensure, json, AgentStop, AgentTool, AgentToolRun, AgentToolStatus, ApprovalDecision, Attempt,
+    CodexAttempt, CodexEvent, CodexState, Context, Duration, HashSet, Instant, Outcome, Result,
+    StopEvidence, StopScope, Store, TurnStatus, Usage, Value, RPC_WAIT,
+};
+use crate::codex::protocol;
 
 /// A native app-server request, with its complete permission context preserved
 /// for the trusted host. `params` is provider data, never authority to approve.
@@ -37,7 +42,7 @@ pub(super) fn tool(
     completed: bool,
 ) -> Result<AgentToolRun> {
     let mut status = if completed {
-        match text(item, "status")? {
+        match protocol::text(item, "status")? {
             "completed" => AgentToolStatus::Completed,
             "failed" => AgentToolStatus::Failed,
             "declined" => AgentToolStatus::Declined,
@@ -45,15 +50,15 @@ pub(super) fn tool(
         }
     } else {
         ensure!(
-            text(item, "status")? == "inProgress",
+            protocol::text(item, "status")? == "inProgress",
             "invalid started Codex tool status"
         );
         AgentToolStatus::Running
     };
-    let tool = match text(item, "type")? {
+    let tool = match protocol::text(item, "type")? {
         "commandExecution" => {
-            let command = text(item, "command")?;
-            let directory = text(item, "cwd")?;
+            let command = protocol::text(item, "command")?;
+            let directory = protocol::text(item, "cwd")?;
             ensure!(
                 command.len() <= 64 * 1024 && directory.len() <= 8192,
                 "Codex command metadata is too large"
@@ -92,7 +97,7 @@ pub(super) fn tool(
             let paths = changes
                 .iter()
                 .map(|change| {
-                    let path = text(change, "path")?;
+                    let path = protocol::text(change, "path")?;
                     ensure!(path.len() <= 8192, "Codex file path is too large");
                     Ok(path.to_string())
                 })
@@ -159,7 +164,7 @@ pub(super) fn tool(
         id: 0,
         attempt_id,
         turn_id: turn_id.into(),
-        item_id: text(item, "id")?.into(),
+        item_id: protocol::text(item, "id")?.into(),
         status,
         tool,
     })
@@ -233,12 +238,13 @@ impl CodexAttempt {
             return Ok(None);
         }
         if !self.role_children_ready(store)? {
-            let call = self.tools.pending.pop_front().unwrap();
-            self.tool_result(
-                &call.receipt,
-                "A native agent or its command is still running. Wait for it to finish or close it before calling a crew role.",
-                false,
-            )?;
+            if let Some(call) = self.tools.pending.pop_front() {
+                self.tool_result(
+                    &call.receipt,
+                    "A native agent or its command is still running. Wait for it to finish or close it before calling a crew role.",
+                    false,
+                )?;
+            }
             return Ok(None);
         }
         // The metadata replies may have delivered another native tool event.
@@ -304,7 +310,7 @@ impl CodexAttempt {
         if let Some(states) = item["agentsStates"].as_object() {
             for (id, state) in states {
                 if let Some(status) = self.owned_children.get_mut(id) {
-                    *status = text(state, "status")?.into();
+                    *status = protocol::text(state, "status")?.into();
                 }
             }
         }
@@ -399,7 +405,7 @@ impl CodexAttempt {
             .context("invalid Codex background terminal list")?;
         for terminal in terminals {
             self.message_background_items
-                .insert(text(terminal, "itemId")?.to_owned());
+                .insert(protocol::text(terminal, "itemId")?.to_owned());
         }
         // Process exit removes the live entry before its output/completion
         // watcher necessarily finishes. Wait for each observed command's own
@@ -477,7 +483,7 @@ impl CodexAttempt {
                 .context("missing active Codex turn")?,
             request_id: request_id.clone(),
             attempt_id: self.state.attempt_id,
-            method: text(&value, "method")?.into(),
+            method: protocol::text(&value, "method")?.into(),
             params: params.clone(),
         };
         self.approvals.push(request.clone());
@@ -550,13 +556,13 @@ impl CodexAttempt {
                 if self
                     .state
                     .quota
-                    .refresh_required(&self.assignment, &self.policy, now()?)
+                    .refresh_required(&self.assignment, &self.policy, super::now()?)
                 {
                     self.refresh_quota(store)
                 } else {
                     self.state
                         .quota
-                        .authorize(&self.assignment, &self.policy, now()?)
+                        .authorize(&self.assignment, &self.policy, super::now()?)
                 };
             if let Err(error) = admission {
                 if error.is::<crate::policy::QuotaLimitReached>() {
@@ -611,7 +617,7 @@ impl CodexAttempt {
                         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
                     ) {
                         self.native_inflight
-                            .insert(text(&request.params, "itemId")?.to_owned());
+                            .insert(protocol::text(&request.params, "itemId")?.to_owned());
                     }
                     self.wire.send(&response)
                 },

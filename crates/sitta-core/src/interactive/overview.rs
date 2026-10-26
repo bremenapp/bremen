@@ -1,7 +1,12 @@
 //! Sidebar projection over saved facts and this runtime's existing workers.
 //! Listing never attaches a controller, starts a worker or inspects project files.
-use super::*;
+use super::{
+    ensure, CrewRef, Deserialize, Prompt, PullRequestObservation, Result, Serialize, TaskRuntime,
+    TaskState,
+};
 use rusqlite::OptionalExtension;
+#[cfg(test)]
+use serde_json::json;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -347,7 +352,7 @@ mod tests {
     #[test]
     fn screen_global_badge_includes_other_projects_pages_and_detached_tasks() -> Result<()> {
         let (root, original, mut flow) = super::super::tests::fixture()?;
-        let mut app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
+        let mut app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
         let project = root.path().join("other-project");
         std::fs::create_dir(&project)?;
         let project = project.canonicalize()?;
@@ -439,49 +444,64 @@ mod tests {
             limit: false,
             pr_open: false,
         };
-        assert!(status(&saved, None).is_none());
+        assert!(super::status(&saved, None).is_none());
         let mut live = Live {
             running: true,
             ..Live::default()
         };
-        assert_eq!(status(&saved, Some(&live)).unwrap().kind, K::Running);
+        assert_eq!(super::status(&saved, Some(&live)).unwrap().kind, K::Running);
         live.stopping = true;
-        assert_eq!(status(&saved, Some(&live)).unwrap().kind, K::Stopping);
+        assert_eq!(
+            super::status(&saved, Some(&live)).unwrap().kind,
+            K::Stopping
+        );
         live.stopping = false;
         live.waiting_until = Some(905);
         live.reset_ms = Some(900);
-        let waiting = status(&saved, Some(&live)).unwrap();
+        let waiting = super::status(&saved, Some(&live)).unwrap();
         assert_eq!(
             (waiting.kind, waiting.reason, waiting.resets_ms),
             (K::Waiting, Some(R::Reset), Some(900))
         );
         // Without the worker, the persisted limit is a question, not an automatic wait.
         saved.limit = true;
-        assert_eq!(status(&saved, None).unwrap().reason, Some(R::Limit));
+        assert_eq!(super::status(&saved, None).unwrap().reason, Some(R::Limit));
         saved.limit = false;
         saved.owner = true;
-        assert_eq!(status(&saved, None).unwrap().reason, Some(R::Recovery));
+        assert_eq!(
+            super::status(&saved, None).unwrap().reason,
+            Some(R::Recovery)
+        );
         saved.state = TaskState::Blocked;
         assert_eq!(
-            status(&saved, None).unwrap().reason,
+            super::status(&saved, None).unwrap().reason,
             Some(R::StopConfirmation)
         );
         saved.owner = false;
         saved.state = TaskState::Interrupted;
-        assert_eq!(status(&saved, None).unwrap().reason, Some(R::Interrupted));
+        assert_eq!(
+            super::status(&saved, None).unwrap().reason,
+            Some(R::Interrupted)
+        );
         saved.state = TaskState::Ready;
         saved.active = true;
-        assert_eq!(status(&saved, None).unwrap().reason, Some(R::Error));
+        assert_eq!(super::status(&saved, None).unwrap().reason, Some(R::Error));
         saved.active = false;
         saved.state = TaskState::Completed;
-        assert_eq!(status(&saved, None).unwrap().reason, Some(R::Completed));
+        assert_eq!(
+            super::status(&saved, None).unwrap().reason,
+            Some(R::Completed)
+        );
         saved.pr_open = true;
         assert_eq!(
-            status(&saved, None).unwrap().reason,
+            super::status(&saved, None).unwrap().reason,
             Some(R::PullRequestOpen)
         );
         saved.pr_open = false;
-        assert_eq!(status(&saved, None).unwrap().reason, Some(R::Completed));
+        assert_eq!(
+            super::status(&saved, None).unwrap().reason,
+            Some(R::Completed)
+        );
     }
 
     #[test]
@@ -499,7 +519,7 @@ mod tests {
                 serde_json::json!([pr(1, "merged"), pr(2, "open")]).to_string()
             ],
         )?;
-        let app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
+        let app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
         let row = app
             .overview(None, 50)?
             .tasks
@@ -519,7 +539,7 @@ mod tests {
     #[test]
     fn search_finds_tasks_beyond_the_loaded_page_and_keeps_the_badge() -> Result<()> {
         let (root, original, _) = super::super::tests::fixture()?;
-        let mut app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
+        let mut app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
         let project = root.path().join("search-project");
         std::fs::create_dir(&project)?;
         let project = project.canonicalize()?;

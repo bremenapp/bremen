@@ -1,5 +1,11 @@
 use super::*;
-use std::{fs, path::PathBuf, thread, time::Instant};
+use crate::workspace;
+use crate::Progress;
+use crate::Task;
+use crate::TaskState;
+use std::path::PathBuf;
+use std::time::Instant;
+use std::{fs, thread};
 use tempfile::TempDir;
 
 struct Project {
@@ -132,7 +138,7 @@ fn commands_that_change_artifacts_and_later_edits_cannot_reuse_verification() {
     );
     assert_eq!(
         saved.workspace_revision,
-        workspace_revision(&p.task.workspace).unwrap()
+        workspace::workspace_revision(&p.task.workspace).unwrap()
     );
     let check = p.run("from pathlib import Path; assert Path('result').read_text() == 'first'");
     let verified = p.verify(&[check.id]).unwrap();
@@ -167,7 +173,7 @@ fn missing_external_cleanup_blocks_reassignment_until_recovery() {
         RunningCommand::start(&mut p.store, p.task.id, command("pass"), &permission()).is_err()
     );
     p.reopen();
-    let run = recover(&mut p.store, id, local_only(id)).unwrap();
+    let run = super::recover(&mut p.store, id, local_only(id)).unwrap();
     assert!(run.stop.unwrap().confirmed());
     assert_eq!(run.outcome, Some(Outcome::Failed));
     assert!(p.verify(&[id]).is_err());
@@ -235,7 +241,7 @@ fn external_cancellation_stops_children_and_requires_explicit_resume() {
     until(|| p.task.workspace.join("writes").exists());
     let id = running.id();
     let mut other = Store::open(&p.store.path).unwrap();
-    assert!(recover(&mut other, id, local_only(id)).is_err());
+    assert!(super::recover(&mut other, id, local_only(id)).is_err());
     other.request_command_stop(id, Outcome::Cancelled).unwrap();
     until(|| {
         running
@@ -303,7 +309,7 @@ fn cancellation_commit_failure_retains_the_handle_and_running_writer() {
     assert!(p.store.command(id).unwrap().stop_requested.is_none());
     let size = fs::metadata(p.task.workspace.join("writes")).unwrap().len();
     until(|| fs::metadata(p.task.workspace.join("writes")).unwrap().len() > size);
-    assert!(recover(&mut p.store, id, local_only(id)).is_err());
+    assert!(super::recover(&mut p.store, id, local_only(id)).is_err());
     p.store.db.execute_batch("DROP TRIGGER fail_stop").unwrap();
     assert_eq!(
         running
@@ -376,14 +382,14 @@ fn killed_host_retains_logs_and_recovers_without_replay_or_passing_evidence() {
     );
     until(|| ready.exists());
     let id = fs::read_to_string(ready).unwrap().parse().unwrap();
-    assert!(recover(&mut p.store, id, local_only(id)).is_err());
+    assert!(super::recover(&mut p.store, id, local_only(id)).is_err());
     host.0.kill().unwrap();
     host.0.wait().unwrap();
     p.reopen();
     assert!(
         RunningCommand::start(&mut p.store, p.task.id, command("pass"), &permission()).is_err()
     );
-    let recovered = recover(&mut p.store, id, local_only(id)).unwrap();
+    let recovered = super::recover(&mut p.store, id, local_only(id)).unwrap();
     assert!(recovered.stop.unwrap().confirmed());
     assert_eq!(recovered.outcome, Some(Outcome::Failed));
     assert!(p.verify(&[id]).is_err());

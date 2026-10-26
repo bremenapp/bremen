@@ -1,10 +1,8 @@
 //! Preserve the platform's user configuration without recursively copying it.
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::fs;
+use std::path::{Path, PathBuf};
 
 /// The name of Sitta's rule file among the user's global rules. A user rule
 /// of the same name would be shadowed, so the connection refuses it instead.
@@ -121,7 +119,7 @@ mod tests {
             home.join("antigravity-cli/settings.json"),
             original.to_string(),
         )?;
-        let hooks = inherit_from(&root, &home, false, Some("task rules"))?;
+        let hooks = super::inherit_from(&root, &home, false, Some("task rules"))?;
         assert!(hooks.get("user-hook").is_some());
         // The global rules folder is Sitta's own: the user's top-level rules
         // are linked into it next to the task rules, nested files stay out.
@@ -179,19 +177,19 @@ mod tests {
             Ok(root)
         };
         let root = fresh()?;
-        inherit_from(&root, &home, false, Some("task rules"))?;
+        super::inherit_from(&root, &home, false, Some("task rules"))?;
         assert_eq!(
             fs::read_to_string(root.join("config/rules").join(RULE_FILE))?,
             "task rules"
         );
         // The connection check carries no task rules and links nothing extra.
         let root = fresh()?;
-        inherit_from(&root, &home, false, None)?;
+        super::inherit_from(&root, &home, false, None)?;
         assert!(!root.join("config/rules").exists());
         fs::create_dir_all(home.join("config/rules"))?;
         fs::write(home.join("config/rules").join(RULE_FILE), "user rule")?;
         let root = fresh()?;
-        assert!(inherit_from(&root, &home, false, Some("task rules"))
+        assert!(super::inherit_from(&root, &home, false, Some("task rules"))
             .unwrap_err()
             .to_string()
             .contains("conflicts with Bremen's task rule name"));
@@ -216,7 +214,7 @@ mod persistent_tests {
         fs::write(home.join("AGENTS.md"), "old instructions")?;
         fs::write(home.join("config/hooks.json"), r#"{"old-hook":{}}"#)?;
         let first = Profile::persistent(Path::new("/bin/sh"), false, root.clone(), false)?;
-        inherit_from(&root, &home, false, Some("first role"))?;
+        super::inherit_from(&root, &home, false, Some("first role"))?;
         // Any future CLI layout survives, including unknown companions/artifacts.
         fs::create_dir_all(root.join("future-cli-format/child"))?;
         let data = root.join("future-cli-format/child/data");
@@ -232,7 +230,7 @@ mod persistent_tests {
             settings.to_string(),
         )?;
         let _second = Profile::persistent(Path::new("/bin/sh"), true, root.clone(), true)?;
-        let hooks = inherit_from(&root, &home, true, Some("second role"))?;
+        let hooks = super::inherit_from(&root, &home, true, Some("second role"))?;
         assert!(hooks.get("new-hook").is_some() && hooks.get("old-hook").is_none());
         assert!(!root.join("AGENTS.md").try_exists()?);
         assert!(fs::symlink_metadata(root.join("config/rules/removed.md")).is_err());

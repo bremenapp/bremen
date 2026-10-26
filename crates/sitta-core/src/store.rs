@@ -1,14 +1,26 @@
-use crate::*;
+use crate::policy;
+use crate::{
+    Assignment, Attempt, Checkpoint, CrewRef, Event, FileIdentity, GitWorkspace, Handoff, Outcome,
+    Policy, ProcessOwner, ProcessPhase, ProcessRecord, Progress, PromptInput, QuotaObservation,
+    StopEvidence, Task, TaskState, Usage, Verification,
+};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use serde::{de::DeserializeOwned, Serialize};
-use std::{
-    path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::{RwLock, RwLockReadGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "macos")]
 use crate::workspace_observation::{FreeWorkspaceObservation, WorkspaceObservation};
+
+// Admission must reject a policy left behind by a panicking settings update.
+fn read_live_policy(source: &RwLock<Policy>) -> Result<RwLockReadGuard<'_, Policy>> {
+    source.read().map_err(|_| {
+        anyhow::anyhow!("Execution policy is unavailable after a failed settings update")
+    })
+}
 
 pub(crate) const APPLICATION_ID: i64 = 0x53495454;
 /// Pre-release baseline: every table, index and trigger is created at once.
@@ -737,10 +749,7 @@ impl Store {
     /// Refresh a cached policy at a turn or tool admission, never on a timer.
     pub(crate) fn refresh_policy(&self, task_id: i64, policy: &mut Policy) -> Result<()> {
         if let Some(source) = &self.live_policy {
-            *policy = source
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
+            *policy = read_live_policy(source)?.clone();
         }
         crate::limits::apply_grants(&self.db, task_id, policy)
     }
@@ -836,7 +845,8 @@ impl Store {
         let live = self
             .live_policy
             .as_ref()
-            .map(|p| p.read().unwrap_or_else(std::sync::PoisonError::into_inner));
+            .map(|source| read_live_policy(source))
+            .transpose()?;
         let policy = live.as_deref().unwrap_or(policy);
         let tx = self
             .db
@@ -865,7 +875,7 @@ impl Store {
         let mut policy = policy.clone();
         crate::limits::apply_grants(&tx, value.task_id, &mut policy)?;
         let policy = &policy;
-        authorize(policy, &value.assignment, observations, now()?)?;
+        policy::authorize(policy, &value.assignment, observations, now()?)?;
         let previous: String = tx.query_row(
             "SELECT data FROM events WHERE attempt_id=?1 AND kind IN ('admitted','policy_applied') ORDER BY id DESC LIMIT 1",
             [id], |r| r.get(0))?;
@@ -977,7 +987,8 @@ impl Store {
         let live = self
             .live_policy
             .as_ref()
-            .map(|p| p.read().unwrap_or_else(std::sync::PoisonError::into_inner));
+            .map(|source| read_live_policy(source))
+            .transpose()?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1015,7 +1026,7 @@ impl Store {
         );
         let mut policy = policy.clone();
         crate::limits::apply_grants(&tx, value.task_id, &mut policy)?;
-        authorize(&policy, &value.assignment, &observations, now()?)?;
+        policy::authorize(&policy, &value.assignment, &observations, now()?)?;
         activate()?;
         record.phase = ProcessPhase::Running;
         tx.execute(
@@ -1119,11 +1130,12 @@ impl Store {
             let live = self
                 .live_policy
                 .as_ref()
-                .map(|p| p.read().unwrap_or_else(std::sync::PoisonError::into_inner));
+                .map(|source| read_live_policy(source))
+                .transpose()?;
             let mut policy = live.as_deref().unwrap_or(policy).clone();
             let tx = self.db.unchecked_transaction()?;
             crate::limits::apply_grants(&tx, task_id, &mut policy)?;
-            authorize(&policy, &assignment, observations, now()?)?;
+            policy::authorize(&policy, &assignment, observations, now()?)?;
         }
         #[cfg(target_os = "macos")]
         let observed =
@@ -1131,7 +1143,8 @@ impl Store {
         let live = self
             .live_policy
             .as_ref()
-            .map(|p| p.read().unwrap_or_else(std::sync::PoisonError::into_inner));
+            .map(|source| read_live_policy(source))
+            .transpose()?;
         let policy = live.as_deref().unwrap_or(policy);
         let tx = self
             .db
@@ -1140,7 +1153,7 @@ impl Store {
         crate::limits::apply_grants(&tx, task_id, &mut policy)?;
         let policy = &policy;
         #[cfg(not(target_os = "macos"))]
-        authorize(policy, &assignment, observations, now()?)?;
+        policy::authorize(policy, &assignment, observations, now()?)?;
         let task = task(&tx, task_id)?;
         crate::crews::bind_assignment(&tx, &task, &mut assignment)?;
         ensure!(
@@ -1211,7 +1224,7 @@ impl Store {
             "workspace changed after checkpoint; explicit reconciliation required"
         );
         // A large workspace scan may outlive a previously fresh quota observation.
-        authorize(policy, &assignment, observations, now()?)?;
+        policy::authorize(policy, &assignment, observations, now()?)?;
         tx.execute(
             "INSERT INTO attempts(task_id,data) VALUES(?1,'{}')",
             [task_id],
@@ -1400,7 +1413,7 @@ impl Store {
                 (old.reasoning_output_tokens, usage.reasoning_output_tokens),
             ] {
                 ensure!(
-                    before.is_none() || after.is_some_and(|n| n >= before.unwrap()),
+                    before.is_none_or(|before| after.is_some_and(|after| after >= before)),
                     "cumulative usage regressed"
                 );
             }

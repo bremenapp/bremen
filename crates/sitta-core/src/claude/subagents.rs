@@ -1,6 +1,10 @@
 //! Platform-managed native helpers. A helper is part of the admitted role,
 //! not a new crew assignment or an independent completion assessment.
-use super::*;
+use super::{
+    ensure, json, AgentTool, AgentToolStatus, ClaudeAttempt, ClaudeEvent, Context, Result, Store,
+    TurnStatus, Value,
+};
+use crate::claude::protocol;
 
 pub(super) fn is_tool(name: &str) -> bool {
     matches!(name, "Agent" | "Task")
@@ -20,7 +24,7 @@ impl ClaudeAttempt {
             .as_array()
             .context("The Claude background task inventory is missing")?;
         for task in tasks {
-            let id = text(task, "task_id")?;
+            let id = protocol::text(task, "task_id")?;
             ensure!(
                 id.len() <= 1024,
                 "The Claude child execution ID is too long"
@@ -164,14 +168,14 @@ impl ClaudeAttempt {
     }
 
     pub(super) fn child_system(&mut self, store: &mut Store, value: &Value) -> Result<()> {
-        let id = text(value, "task_id")?;
+        let id = protocol::text(value, "task_id")?;
         ensure!(
             id.len() <= 1024,
             "The Claude child execution ID is too long"
         );
-        match text(value, "subtype")? {
+        match protocol::text(value, "subtype")? {
             "task_started" => {
-                let parent = text(value, "tool_use_id")?;
+                let parent = protocol::text(value, "tool_use_id")?;
                 let tool = self
                     .native
                     .tools
@@ -314,7 +318,7 @@ impl ClaudeAttempt {
             .native
             .tools
             .get_mut(key)
-            .unwrap()
+            .context("The Claude child tool record is missing")?
             .run
             .as_mut()
             .context("The Claude delegation record is missing")?;
@@ -369,12 +373,12 @@ impl ClaudeAttempt {
     }
 
     pub(super) fn interrupt_children(&mut self) -> Result<()> {
-        for child in self
+        let owned_children = self
             .native
             .children
             .keys()
-            .chain(self.native.unlinked_tasks.iter())
-        {
+            .chain(self.native.unlinked_tasks.iter());
+        for child in owned_children {
             if !self.native.stop_requests.values().any(|id| id == child) {
                 let request = self.wire.request("stop_task", json!({"task_id":child}))?;
                 self.native.stop_requests.insert(request, child.clone());

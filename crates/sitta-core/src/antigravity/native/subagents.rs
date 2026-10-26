@@ -1,6 +1,11 @@
 //! Native helper hooks correlate observed calls with their completion. The
 //! platform owns tool permissions and can normalize arguments during execution.
-use super::*;
+use super::{
+    bridge, ensure, json, transcript, AgentTool, AgentToolRun, AgentToolStatus, AntigravityAttempt,
+    AntigravityEvent, Assignment, BTreeMap, Context, Result, Store, Usage, Value,
+};
+use crate::antigravity;
+use crate::antigravity::protocol;
 
 pub(super) struct Child {
     pub(super) run: AgentToolRun,
@@ -97,7 +102,7 @@ impl AntigravityAttempt {
         let mut events = Vec::new();
         for (child_index, child) in children.iter().enumerate() {
             let requested = &input["Subagents"][child_index];
-            let id = text(child, "conversation_id")?;
+            let id = protocol::text(child, "conversation_id")?;
             ensure!(
                 valid_id(id)
                     && id != self.state.session_id
@@ -175,7 +180,7 @@ impl AntigravityAttempt {
         value: &Value,
         post: bool,
     ) -> Result<bool> {
-        let id = text(value, "conversationId")?;
+        let id = protocol::text(value, "conversationId")?;
         ensure!(valid_id(id), "Invalid Antigravity child execution number");
         let native = &mut self.native;
         let Some(child) = native.children.get_mut(id) else {
@@ -215,7 +220,10 @@ impl AntigravityAttempt {
                     && child.tools.is_empty(),
                 "Could not confirm Antigravity child tool termination"
             );
-            let mut child = native.children.remove(id).unwrap();
+            let mut child = native
+                .children
+                .remove(id)
+                .context("The Antigravity child record is missing")?;
             let failed = value
                 .get("error")
                 .and_then(Value::as_str)
@@ -245,7 +253,7 @@ impl AntigravityAttempt {
             return Ok(true);
         }
         let call = &value["toolCall"];
-        let name = text(call, "name")?;
+        let name = protocol::text(call, "name")?;
         ensure!(
             call["args"].is_object(),
             "Antigravity child tool arguments are missing"
@@ -289,7 +297,7 @@ impl AntigravityAttempt {
         child.tools.insert(step, name.into());
         self.state
             .quota
-            .authorize(&self.assignment, &self.policy, now()?)?;
+            .authorize(&self.assignment, &self.policy, antigravity::now()?)?;
         store.activate_provider_turn(
             self.state.attempt_id,
             &self.state,
@@ -304,6 +312,7 @@ impl AntigravityAttempt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::antigravity::native::NativeState;
 
     #[test]
     fn role_handoff_waits_for_child_stop_after_command_result() -> Result<()> {

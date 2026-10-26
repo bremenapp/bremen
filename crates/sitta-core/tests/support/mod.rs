@@ -1,13 +1,19 @@
 pub(crate) mod codex_runtime;
 pub(crate) mod fixture_cache;
 use anyhow::{ensure, Context, Result};
-use sitta_core::{antigravity::*, claude::*, codex::*, *};
-use std::{
-    fs,
-    os::unix::fs::symlink,
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
+use sitta_core::antigravity::{AntigravityAttempt, AntigravityDiscovery, AntigravityEvent};
+use sitta_core::claude::{ClaudeAttempt, ClaudeDiscovery, ClaudeEvent};
+use sitta_core::codex::{
+    ApprovalDecision, CodexApproval, CodexAttempt, CodexDiscovery, CodexEvent,
 };
+use sitta_core::{
+    AgentStop, AgentTool, AgentToolStatus, Assignment, Attempt, Billing, Checkpoint, CrewRef,
+    Effort, ExecutionPreferences, ExecutionSelection, ModelId, ModelPolicy, Outcome, Policy,
+    Preference, Progress, QuotaLimit, QuotaObservation, StopEvidence, Store, Task,
+};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -471,7 +477,7 @@ impl Project {
                         root.join("quota-epoch"),
                         std::time::UNIX_EPOCH.elapsed()?.as_secs().to_string(),
                     )?;
-                    symlink(&self.db, root.join("tasks.sqlite"))?;
+                    std::os::unix::fs::symlink(&self.db, root.join("tasks.sqlite"))?;
                     if provider == Provider::Codex {
                         codex_runtime::install(&root)?;
                     }
@@ -489,7 +495,7 @@ impl Project {
                 include_str!("crew_fixture.py"),
             )?;
             if provider == Provider::Antigravity {
-                symlink(&self.db, root.join("tasks.sqlite"))?;
+                std::os::unix::fs::symlink(&self.db, root.join("tasks.sqlite"))?;
             }
             fs::write(root.join("cli_update.py"), include_str!("cli_update.py"))?;
             fs::write(root.join("mode"), "handoff")?;

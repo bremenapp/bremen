@@ -1,4 +1,7 @@
+use super::projection;
+use super::projection::BLOCK_BYTES;
 use super::*;
+use crate::timeline::TimelineStream;
 
 fn assembled(entry: &TimelineEntry) -> Row {
     let mut row = Row::new(entry);
@@ -105,10 +108,10 @@ fn lead_segments_keep_the_worker_instruction_report_and_changed_files_between_th
     let mut input = Input::default();
     input.rows.push(assembled(&timeline::entry(
         TimelineKind::Task,
-        "Task requested",
+        "Task requested".into(),
     )));
     assert!(
-        items(&input).is_empty(),
+        projection::items(&input).is_empty(),
         "Unknown task events are not user requests"
     );
 }
@@ -138,9 +141,9 @@ fn a_clipped_question_does_not_hide_unrelated_or_unmarked_prose() {
     assert!(input.rows[2].truncated);
     assert!(input.rows[2].text.len() < BLOCK_BYTES);
     let retained = vec!["검토".to_owned(), input.rows[1].text.clone()];
-    assert_eq!(prose(&items(&input)), retained);
+    assert_eq!(prose(&projection::items(&input)), retained);
     assert_eq!(
-        items(&input)
+        projection::items(&input)
             .iter()
             .filter(|item| matches!(item, Item::Question { text, .. } if text == &question))
             .count(),
@@ -151,7 +154,7 @@ fn a_clipped_question_does_not_hide_unrelated_or_unmarked_prose() {
         input.rows[2].partial = partial;
         let mut expected = retained.clone();
         expected.push(input.rows[2].text.clone());
-        assert_eq!(prose(&items(&input)), expected);
+        assert_eq!(prose(&projection::items(&input)), expected);
     }
 }
 
@@ -340,7 +343,7 @@ fn incremental_streams_and_interleaved_tools_match_the_full_projection() {
         } else {
             input.rows.push(assembled(&entry));
         }
-        let expected = items(&input);
+        let expected = projection::items(&input);
         let actual: Vec<_> = store
             .thread_open(task, 40)
             .unwrap()

@@ -1,4 +1,6 @@
 use super::*;
+use crate::host::notifications::NotificationPreferences;
+use sitta_core::TaskState;
 
 #[test]
 fn notification_settings_migrate_persist_and_reject_invalid_requests() -> Result<()> {

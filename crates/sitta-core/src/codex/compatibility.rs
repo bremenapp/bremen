@@ -1,6 +1,7 @@
 //! Ask the selected CLI for its protocol, without creating a thread or model turn.
-use super::*;
-use crate::providers::compatibility::{output, Check};
+use super::{ensure, json, Path, Result, Value, HIDDEN_THREAD_SOURCE};
+use crate::providers::compatibility;
+use crate::providers::compatibility::Check;
 
 /// Optional protocol members the schema did or did not declare. Required
 /// members refuse the connection inside `validate` instead.
@@ -21,7 +22,7 @@ pub(super) fn check(executable: &Path, workspace: &Path, check: &Check) -> Resul
             .tempdir()
             .map_err(Into::into),
     )?;
-    let mut spec = command(executable, true)?;
+    let mut spec = super::command(executable, true)?;
     spec.args = vec![
         "app-server".into(),
         "generate-json-schema".into(),
@@ -29,7 +30,10 @@ pub(super) fn check(executable: &Path, workspace: &Path, check: &Check) -> Resul
         "--out".into(),
         directory.path().as_os_str().into(),
     ];
-    check.require("app-server protocol schema", output(spec, workspace))?;
+    check.require(
+        "app-server protocol schema",
+        compatibility::output(spec, workspace),
+    )?;
     let read = |file: &str| -> Result<Value> {
         let path = directory.path().join(file);
         ensure!(
@@ -417,7 +421,7 @@ mod tests {
             json!({"anyOf":[{"type":"string"},{"not":{"const":true}}]}),
         ] {
             let schema = json!({"oneOf":[{"type":"boolean"},alternative]});
-            assert!(!accepts(&schema, &schema, &json!(false), 8));
+            assert!(!super::accepts(&schema, &schema, &json!(false), 8));
         }
     }
 
@@ -428,8 +432,8 @@ mod tests {
             {"type":"object","properties":{"granular":{"type":"object"}},
              "required":["granular"],"additionalProperties":false}
         ]});
-        assert!(accepts(&schema, &schema, &json!("untrusted"), 8));
-        assert!(!accepts(&schema, &schema, &json!("auto_review"), 8));
+        assert!(super::accepts(&schema, &schema, &json!("untrusted"), 8));
+        assert!(!super::accepts(&schema, &schema, &json!("auto_review"), 8));
     }
 
     #[test]
@@ -442,8 +446,8 @@ mod tests {
                 {"$ref":"#/definitions/Boolean","type":"string"}
             ]}
         });
-        assert!(!accepts(&root, &root["probe"], &json!(false), 8));
-        assert!(accepts(
+        assert!(!super::accepts(&root, &root["probe"], &json!(false), 8));
+        assert!(super::accepts(
             &root,
             &json!({"$ref":"#/definitions/Boolean","description":"annotation"}),
             &json!(false),

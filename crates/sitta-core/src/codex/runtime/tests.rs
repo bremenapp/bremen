@@ -1,5 +1,5 @@
 use super::*;
-use std::{fs, os::unix::fs::symlink};
+use std::fs;
 
 #[test]
 fn resolves_the_cli_package_resource_before_the_legacy_helper() {
@@ -11,19 +11,19 @@ fn resolves_the_cli_package_resource_before_the_legacy_helper() {
     let cli = package.join("bin/codex");
     fs::write(&cli, "").unwrap();
     let alias = root.path().join("codex");
-    symlink(&cli, &alias).unwrap();
+    std::os::unix::fs::symlink(&cli, &alias).unwrap();
     let resource = package.join("codex-resources/codex-code-mode-host");
     let legacy = package.join("bin/codex-code-mode-host");
     fs::write(&legacy, "").unwrap();
     fs::write(&resource, "").unwrap();
     assert_eq!(
-        host_program(&alias, root.path(), false).unwrap(),
+        super::host_program(&alias, root.path(), false).unwrap(),
         resource.canonicalize().unwrap()
     );
     fs::remove_file(&resource).unwrap();
     fs::create_dir(&resource).unwrap();
     assert_eq!(
-        host_program(&alias, root.path(), false).unwrap(),
+        super::host_program(&alias, root.path(), false).unwrap(),
         legacy.canonicalize().unwrap()
     );
     // Metadata is required: an unrelated resources directory is not a package.
@@ -31,7 +31,7 @@ fn resolves_the_cli_package_resource_before_the_legacy_helper() {
     fs::write(&resource, "").unwrap();
     fs::remove_file(package.join("codex-package.json")).unwrap();
     assert_eq!(
-        host_program(&alias, root.path(), false).unwrap(),
+        super::host_program(&alias, root.path(), false).unwrap(),
         legacy.canonicalize().unwrap()
     );
 }
@@ -46,7 +46,7 @@ fn resolves_standalone_and_app_bundle_layouts() {
     fs::write(&cli, "").unwrap();
     fs::write(&host, "").unwrap();
     assert_eq!(
-        host_program(&cli, root.path(), false).unwrap(),
+        super::host_program(&cli, root.path(), false).unwrap(),
         host.canonicalize().unwrap()
     );
     fs::create_dir_all(release.join("bin")).unwrap();
@@ -55,7 +55,7 @@ fn resolves_standalone_and_app_bundle_layouts() {
     fs::create_dir_all(bundled.parent().unwrap()).unwrap();
     fs::write(&bundled, "").unwrap();
     assert_eq!(
-        host_program(&bundled, root.path(), false).unwrap(),
+        super::host_program(&bundled, root.path(), false).unwrap(),
         host.canonicalize().unwrap()
     );
 }
@@ -82,7 +82,7 @@ fn handshake_is_bounded_and_reaps_the_host_on_success_and_failure() {
         // five seconds to start on macOS, before the peer writes any bytes.
         let timeout = RPC_WAIT;
         let started = Instant::now();
-        let result = handshake(&host, root.path(), timeout);
+        let result = super::handshake(&host, root.path(), timeout);
         assert_eq!(result.is_ok(), mode == "normal", "{mode}: {result:?}");
         assert!(started.elapsed() < timeout + Duration::from_secs(3));
         let pid: i32 = fs::read_to_string(root.path().join("host-pid"))
@@ -108,12 +108,12 @@ fn handshake_is_bounded_and_reaps_the_host_on_success_and_failure() {
 fn missing_and_non_executable_hosts_fail_without_a_handshake() {
     let root = tempfile::tempdir().unwrap();
     let host = root.path().join("codex-code-mode-host");
-    assert!(handshake(&host, root.path(), RPC_WAIT)
+    assert!(super::handshake(&host, root.path(), RPC_WAIT)
         .unwrap_err()
         .to_string()
         .contains("missing"));
     fs::write(&host, "not executable").unwrap();
-    assert!(handshake(&host, root.path(), RPC_WAIT)
+    assert!(super::handshake(&host, root.path(), RPC_WAIT)
         .unwrap_err()
         .to_string()
         .contains("cannot start"));
@@ -131,16 +131,19 @@ fn manager_override_uses_the_sibling_only_for_metadata_free_standalone_installs(
     // An inherited manager flag overrides standalone ancestry in the official
     // CLI. A resource cannot hide its missing sibling from the startup check.
     let expected = release.canonicalize().unwrap().join("codex-code-mode-host");
-    let host = host_program(&cli, root.path(), true).unwrap();
+    let host = super::host_program(&cli, root.path(), true).unwrap();
     assert_eq!(host, expected);
-    assert!(handshake(&host, root.path(), RPC_WAIT)
+    assert!(super::handshake(&host, root.path(), RPC_WAIT)
         .unwrap_err()
         .to_string()
         .contains("missing"));
     fs::write(&expected, "").unwrap();
-    assert_eq!(host_program(&cli, root.path(), true).unwrap(), expected);
     assert_eq!(
-        host_program(&cli, root.path(), false).unwrap(),
+        super::host_program(&cli, root.path(), true).unwrap(),
+        expected
+    );
+    assert_eq!(
+        super::host_program(&cli, root.path(), false).unwrap(),
         resource.canonicalize().unwrap()
     );
     // Modern package resources retain priority even when the launcher is npm.
@@ -149,7 +152,7 @@ fn manager_override_uses_the_sibling_only_for_metadata_free_standalone_installs(
     let packaged_cli = release.join("bin/codex");
     fs::write(&packaged_cli, "").unwrap();
     assert_eq!(
-        host_program(&packaged_cli, root.path(), true).unwrap(),
+        super::host_program(&packaged_cli, root.path(), true).unwrap(),
         resource.canonicalize().unwrap()
     );
 }

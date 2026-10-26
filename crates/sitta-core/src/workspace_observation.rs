@@ -1,7 +1,9 @@
 //! Read file contents without holding SQLite's writer, while an execution keeps
 //! its durable workspace lease. The caller rechecks ownership, cancellation and
 //! permission immediately before committing or releasing the launch gate.
-use crate::{store::*, *};
+use crate::store;
+use crate::store::WorkspaceRead;
+use crate::{Attempt, CrewRef, FileIdentity, GitWorkspace, Task, TaskState};
 use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
@@ -45,7 +47,7 @@ impl WorkspaceObservation {
         let managed = crate::git_workspace::for_workspace(db, &task.workspace)?;
         #[cfg(test)]
         tests::during_scan(task.id);
-        let revision = task_workspace_revision(db, &task.workspace)?;
+        let revision = store::task_workspace_revision(db, &task.workspace)?;
         Ok(Self {
             task_id: task.id,
             workspace: task.workspace.clone(),
@@ -73,12 +75,12 @@ impl WorkspaceObservation {
         ready: impl FnOnce(&Connection, &Attempt) -> Result<bool>,
     ) -> Result<Option<Self>> {
         let tx = db.unchecked_transaction()?;
-        let value = attempt(&tx, id)?;
+        let value = store::attempt(&tx, id)?;
         if !ready(&tx, &value)? {
             return Ok(None);
         }
-        owns_lease(&tx, &value)?;
-        let task = task(&tx, value.task_id)?;
+        store::owns_lease(&tx, &value)?;
+        let task = store::task(&tx, value.task_id)?;
         let observed = Self::read(&tx, &task)?;
         tx.commit()?;
         #[cfg(test)]
@@ -123,19 +125,20 @@ impl FreeWorkspaceObservation {
         ready: impl FnOnce(&Task) -> Result<()>,
     ) -> Result<Self> {
         let tx = db.unchecked_transaction()?;
-        let task = task(&tx, id)?;
+        let task = store::task(&tx, id)?;
         ready(&task)?;
         let guard = WorkspaceRead::observe(&tx, id)?;
         #[cfg(test)]
         tests::during_scan(id);
         // Preserve both observations on first admission: the initial checkpoint
         // and its content comparison. Neither holds the database writer.
-        let initial_revision = if initial_checkpoint && latest_checkpoint(&tx, id)?.is_none() {
-            Some(task_workspace_revision(&tx, &task.workspace)?)
+        let initial_revision = if initial_checkpoint && store::latest_checkpoint(&tx, id)?.is_none()
+        {
+            Some(store::task_workspace_revision(&tx, &task.workspace)?)
         } else {
             None
         };
-        let revision = task_workspace_revision(&tx, &task.workspace)?;
+        let revision = store::task_workspace_revision(&tx, &task.workspace)?;
         tx.commit()?;
         #[cfg(test)]
         tests::after_scan(id);
@@ -162,7 +165,7 @@ impl AdmissionObservation {
             Some(parent) => Ok(Self::Delegated(WorkspaceObservation::attempt(
                 db,
                 parent,
-                |db, _| delegated_admission(db, task_id, parent),
+                |db, _| store::delegated_admission(db, task_id, parent),
             )?)),
             None => Ok(Self::Free(FreeWorkspaceObservation::read(
                 db,
@@ -181,7 +184,7 @@ impl AdmissionObservation {
     pub fn validate(&self, db: &Connection) -> Result<()> {
         match self {
             Self::Free(o) => o.validate(db),
-            Self::Delegated(o) => o.validate(db, &task(db, o.task_id)?),
+            Self::Delegated(o) => o.validate(db, &store::task(db, o.task_id)?),
         }
     }
     pub fn revision(&self) -> &str {

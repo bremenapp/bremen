@@ -2,9 +2,11 @@
 //! Claude model. Check every supplied projection. Claude's cached get_usage
 //! reply omits limits; its named model projection still carries the meter.
 //! Unknown scopes retain the existing unsupported-protocol guard.
-use super::*;
+use super::{ensure, Context, QuotaObservation, Result, Value};
+use crate::claude::protocol;
 use serde_json::Map;
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
 
 pub(super) fn is_fable(row: &Value) -> bool {
     row["kind"] == "weekly_scoped"
@@ -66,7 +68,8 @@ pub(super) fn parse(
         .context("Missing Fable model usage percentage")?;
     let reset = |value: &Value| -> Result<i64> {
         Ok(
-            (OffsetDateTime::parse(text(value, "resets_at")?, &Rfc3339)?.unix_timestamp_nanos()
+            (OffsetDateTime::parse(protocol::text(value, "resets_at")?, &Rfc3339)?
+                .unix_timestamp_nanos()
                 / 1_000_000)
                 .try_into()?,
         )

@@ -1,4 +1,20 @@
 use super::*;
+use crate::store;
+use crate::Assignment;
+use crate::Billing;
+use crate::Bucket;
+use crate::Effort;
+use crate::ExecutionPreferences;
+use crate::ExecutionSelection;
+use crate::ModelId;
+use crate::Outcome;
+use crate::Policy;
+use crate::ProcessIdentity;
+use crate::ProcessPhase;
+use crate::Progress;
+use crate::QuotaObservation;
+use crate::StopEvidence;
+use crate::Store;
 use std::cell::RefCell;
 type Hook = Box<dyn FnOnce(i64)>;
 thread_local! {
@@ -17,11 +33,9 @@ pub(super) fn after_scan(id: i64) {
 }
 
 use serde_json::json;
-use std::{
-    fs,
-    sync::{Arc, RwLock},
-    time::Duration,
-};
+use std::fs;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 struct ScanHook;
 impl ScanHook {
@@ -84,7 +98,7 @@ impl Fixture {
             writes_workspace: true,
         };
         let policy = serde_json::from_value(json!({"revision":"fixture","models":[{"model":model,"allow_workspace_write":true,"limits":[{"window":"window","max_percent":90,"max_age_ms":60000}]}]})).unwrap();
-        let at = now().unwrap();
+        let at = store::now().unwrap();
         let observations = vec![QuotaObservation {
             bucket: Bucket {
                 provider: model.provider,
@@ -155,7 +169,7 @@ impl Fixture {
     }
     fn retained(&self, id: i64) {
         let value = self.store.attempt(id).unwrap();
-        owns_lease(&self.store.db, &value).unwrap();
+        store::owns_lease(&self.store.db, &value).unwrap();
         assert!(value.ended_ms.is_none());
     }
 }
@@ -208,14 +222,14 @@ fn final_scan_allows_another_task_to_cancel_but_retains_its_own_lease() {
         writer
             .request_stop(other_attempt.id, Outcome::Cancelled)
             .unwrap();
-        assert!(workspace_free(&writer.db, &workspace).is_err());
+        assert!(store::workspace_free(&writer.db, &workspace).is_err());
     });
     f.finish(attempt.id).unwrap();
     assert_eq!(
         f.store.attempt(other_attempt.id).unwrap().stop_requested,
         Some(Outcome::Cancelled)
     );
-    assert!(owns_lease(&f.store.db, &f.store.attempt(attempt.id).unwrap()).is_err());
+    assert!(store::owns_lease(&f.store.db, &f.store.attempt(attempt.id).unwrap()).is_err());
 }
 
 #[test]
@@ -289,7 +303,7 @@ fn changed_checkpoint_identity_lease_or_process_cannot_release_an_attempt() {
         let task = f.task.clone();
         let _hook = ScanHook::after(move |_| match mode {
             0 => {
-                save_checkpoint_record(
+                store::save_checkpoint_record(
                     &writer.db,
                     &task,
                     None,
@@ -407,7 +421,7 @@ fn checkpoints_ignore_late_events_and_unconfirmed_stop_never_scans_or_releases()
         .finish_attempt(id, Outcome::Succeeded, evidence)
         .unwrap();
     assert_eq!(f.store.task(f.task.id).unwrap().state, TaskState::Blocked);
-    owns_lease(&f.store.db, &f.store.attempt(id).unwrap()).unwrap();
+    store::owns_lease(&f.store.db, &f.store.attempt(id).unwrap()).unwrap();
     assert!(f
         .store
         .save_checkpoint(id, 2, Progress::default())

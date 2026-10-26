@@ -1,29 +1,24 @@
 //! Discover existing executables and report metadata-only connection progress.
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
-use sitta_core::{
-    providers::{
-        CLICompatibility, Client, CompatibilityError, ConnectionStage, Discovery, InheritanceItem,
-        ModelCatalogDiagnostics, Provider,
-    },
-    supervisor::stop_utility_child,
-    Store,
+use sitta_core::providers::{
+    CliCompatibility, Client, CompatibilityError, ConnectionStage, Discovery, InheritanceItem,
+    ModelCatalogDiagnostics, Provider,
 };
-use std::{
-    collections::BTreeMap,
-    ffi::OsStr,
-    fs,
-    io::{Read, Seek, SeekFrom},
-    os::unix::{fs::PermissionsExt, process::CommandExt},
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
-    },
-    thread::{self, JoinHandle},
-    time::{Duration, Instant},
-};
+use sitta_core::supervisor;
+use sitta_core::Store;
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 /// Discovery succeeded, but accepting the connection failed. Keep its display
 /// evidence alongside the original error without changing the rejection.
@@ -54,7 +49,7 @@ pub(super) struct Snapshot {
     pub failed_stage: Option<ConnectionStage>,
     pub executable: Option<PathBuf>,
     pub cli_version: Option<String>,
-    pub compatibility: Option<CLICompatibility>,
+    pub compatibility: Option<CliCompatibility>,
     pub model_catalog: Option<ModelCatalogDiagnostics>,
     pub error: Option<String>,
     pub inheritance: Vec<InheritanceItem>,
@@ -113,18 +108,24 @@ impl Connection {
         if let Some(snapshot) = self
             .state
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .expect("Shared state must not be used after a panicking update")
             .as_mut()
         {
             snapshot.account = Some(account.into());
         }
     }
     pub fn snapshot(&self) -> Option<Snapshot> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.state
+            .lock()
+            .expect("Shared state must not be used after a panicking update")
+            .clone()
     }
     /// Completed connection progress must not advertise a removed registration.
     pub fn account_changed(&mut self, client: &Client, removed: bool) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self
+            .state
+            .lock()
+            .expect("Shared state must not be used after a panicking update");
         if let Some(snapshot) = state.as_mut().filter(|s| {
             // A new login's progress may still lack the discovered account ID.
             // Profiles (including the one default login) identify this progress.
@@ -142,7 +143,7 @@ impl Connection {
             || self
                 .cleanup_pending
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(PoisonError::into_inner)
                 .is_some()
     }
     pub fn start(
@@ -159,7 +160,10 @@ impl Connection {
         snapshot.profile = pending.profile.clone();
         snapshot.label = pending.label.clone();
         snapshot.executable = pending.executable.clone();
-        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
+        *self
+            .state
+            .lock()
+            .expect("Shared state must not be used after a panicking update") = Some(snapshot);
         crate::bridge::changed();
         let state = self.state.clone();
         let cancelled = self.cancelled.clone();
@@ -180,14 +184,18 @@ impl Connection {
                 };
                 state
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner())
+                    .expect("Shared state must not be used after a panicking update")
                     .as_mut()
-                    .unwrap()
+                    .expect("The connection snapshot exists until its worker is joined")
                     .executable = Some(client.executable.clone());
                 if pending.login {
                     {
-                        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                        let snapshot = guard.as_mut().unwrap();
+                        let mut guard = state
+                            .lock()
+                            .expect("Shared state must not be used after a panicking update");
+                        let snapshot = guard
+                            .as_mut()
+                            .expect("The connection snapshot exists until its worker is joined");
                         snapshot.stage = ConnectionStage::SigningIn;
                         snapshot.stages.push(ConnectionStage::SigningIn);
                     }
@@ -204,8 +212,12 @@ impl Connection {
                     &pending.workspace,
                     allow_credits,
                     &mut |stage| {
-                        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                        let snapshot = guard.as_mut().unwrap();
+                        let mut guard = state
+                            .lock()
+                            .expect("Shared state must not be used after a panicking update");
+                        let snapshot = guard
+                            .as_mut()
+                            .expect("The connection snapshot exists until its worker is joined");
                         snapshot.stage = stage;
                         snapshot.stages.push(stage);
                         drop(guard);
@@ -246,10 +258,13 @@ impl Connection {
         &mut self,
         result: &Result<()>,
         version: Option<String>,
-        compatibility: Option<CLICompatibility>,
+        compatibility: Option<CliCompatibility>,
         model_catalog: Option<ModelCatalogDiagnostics>,
     ) {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .state
+            .lock()
+            .expect("Shared state must not be used after a panicking update");
         if let Some(snapshot) = guard.as_mut() {
             snapshot.cli_version = version.or_else(|| {
                 result
@@ -330,9 +345,9 @@ impl Connection {
         let mut pending = self
             .cleanup_pending
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some(child) = pending.as_mut() {
-            stop_utility_child(child)?;
+            supervisor::stop_utility_child(child)?;
             *pending = None;
         }
         Ok(())
@@ -353,7 +368,7 @@ struct LoginChild {
 impl LoginChild {
     fn stop(&mut self) -> Result<()> {
         if let Some(child) = &mut self.child {
-            stop_utility_child(child)?;
+            supervisor::stop_utility_child(child)?;
             self.child = None;
         }
         Ok(())
@@ -367,7 +382,7 @@ impl Drop for LoginChild {
             *self
                 .cleanup_pending
                 .lock()
-                .unwrap_or_else(|e| e.into_inner()) = self.child.take();
+                .unwrap_or_else(PoisonError::into_inner) = self.child.take();
         }
     }
 }
@@ -418,11 +433,19 @@ fn login_process(
                 );
             }
             // waitid WNOWAIT keeps the process ID owned until the group is cleaned up.
+            // SAFETY: Darwin siginfo_t has integer and pointer fields for which
+            // zero is valid. waitid's no-event case can leave this buffer unchanged.
             let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: info is a live writable buffer and the unreaped child owns
+            // this PID. WNOWAIT preserves that ownership anchor for group cleanup.
             let result = unsafe {
                 libc::waitid(
                     libc::P_PID,
-                    child.child.as_ref().unwrap().id(),
+                    child
+                        .child
+                        .as_ref()
+                        .expect("The login child remains owned until cleanup completes")
+                        .id(),
                     &mut info,
                     libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
                 )
@@ -658,7 +681,7 @@ pathlib.Path('signin-started').touch()
         let worker_pending = cleanup_pending.clone();
         let worker_workspace = workspace.clone();
         let worker = thread::spawn(move || {
-            login(
+            super::login(
                 &client,
                 &worker_workspace,
                 &worker_cancelled,
@@ -701,6 +724,13 @@ pathlib.Path('signin-started').touch()
             cleanup_pending: connection.cleanup_pending.clone(),
         };
         drop(owned);
+        let pending = connection.cleanup_pending.clone();
+        let failed_reader = thread::spawn(move || {
+            let _child = pending.lock().unwrap();
+            panic!("cleanup inspection failed while holding the child handle");
+        });
+        assert!(failed_reader.join().is_err());
+        assert!(connection.cleanup_pending.is_poisoned());
         connection.login_active = true;
         assert!(connection.busy());
         assert!(connection.login_active());
@@ -718,7 +748,10 @@ pathlib.Path('signin-started').touch()
         assert!(snapshot.error.is_none());
         assert!(connection.busy());
         assert!(connection.login_active());
-        let mut pending = connection.cleanup_pending.lock().unwrap();
+        let mut pending = connection
+            .cleanup_pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut child = pending.take().unwrap();
         let stopped = child.kill();
         child.wait()?;
@@ -746,11 +779,11 @@ pathlib.Path('signin-started').touch()
                 fs::set_permissions(directory.join(name), fs::Permissions::from_mode(0o700))?;
             }
             assert_eq!(
-                resolve(provider, None, Some(bin.as_os_str()), Some(&home))?,
+                super::resolve(provider, None, Some(bin.as_os_str()), Some(&home))?,
                 bin.join(name)
             );
             assert_eq!(
-                resolve(
+                super::resolve(
                     provider,
                     Some(&known.join(name)),
                     Some(bin.as_os_str()),
@@ -759,10 +792,10 @@ pathlib.Path('signin-started').touch()
                 known.join(name)
             );
             assert_eq!(
-                resolve(provider, None, None, Some(&home))?,
+                super::resolve(provider, None, None, Some(&home))?,
                 known.join(name)
             );
-            assert!(resolve(
+            assert!(super::resolve(
                 provider,
                 Some(&home.join("missing")),
                 Some(bin.as_os_str()),
@@ -770,8 +803,8 @@ pathlib.Path('signin-started').touch()
             )
             .is_err());
             fs::set_permissions(known.join(name), fs::Permissions::from_mode(0o600))?;
-            assert!(resolve(provider, Some(&known.join(name)), None, Some(&home)).is_err());
-            assert!(resolve(provider, Some(Path::new(name)), None, Some(&home)).is_err());
+            assert!(super::resolve(provider, Some(&known.join(name)), None, Some(&home)).is_err());
+            assert!(super::resolve(provider, Some(Path::new(name)), None, Some(&home)).is_err());
         }
         Ok(())
     }
@@ -792,7 +825,7 @@ pathlib.Path('signin-started').touch()
         let alias = directory.join("codex");
         std::os::unix::fs::symlink(root.join("codex-active/codex"), &alias)?;
         fs::write(root.join("releases.json"), "[]")?;
-        retire_legacy_data(&directory, &[Client::new(Provider::Codex, alias.clone())])?;
+        super::retire_legacy_data(&directory, &[Client::new(Provider::Codex, alias.clone())])?;
         assert!(alias.is_file());
         assert!(root.join("codex-active/codex").is_file());
         assert!(root.join("unrelated/codex").is_file());

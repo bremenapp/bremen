@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    ensure, fs, json, AccountLabel, AccountUse, AppHost, Client, Context, Deserialize, File, Path,
+    Provider, Result, Serialize, Settings, SystemTime, Value, Write, UNIX_EPOCH,
+};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -225,7 +228,12 @@ impl AppHost {
                 if let Some(profile) = &client.profile {
                     managed_profile(&self.directory, Some(profile))?;
                     match fs::remove_dir_all(profile) {
-                        Ok(()) => File::open(profile.parent().unwrap())?.sync_all()?,
+                        Ok(()) => {
+                            File::open(profile.parent().expect(
+                                "Managed profiles are created inside the accounts directory",
+                            ))?
+                            .sync_all()?
+                        }
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
                         Err(error) => return Err(error.into()),
                     }

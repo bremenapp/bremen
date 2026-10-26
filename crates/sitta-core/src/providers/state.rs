@@ -1,5 +1,8 @@
 //! Saved adapter data projected at the adapter boundary, without rewriting history.
-use super::*;
+use super::{
+    AntigravityState, ClaudeState, CodexState, Deserialize, Provider, ProviderUsage,
+    QuotaObservation, Result, Serialize, TurnStatus, UsageWindow,
+};
 use serde::de::DeserializeOwned;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -132,7 +135,7 @@ mod tests {
         ] {
             let original = UsageWindow::observed(product, window.into(), minutes, None, None, 123);
             let raw = serde_json::json!({"observations":[], "display_windows":[original]});
-            let usage = saved_usage(key, "fixture".into(), &raw.to_string())
+            let usage = super::saved_usage(key, "fixture".into(), &raw.to_string())
                 .unwrap()
                 .unwrap();
             let mut projected = original;
@@ -148,7 +151,7 @@ mod tests {
             .collect();
         let raw = serde_json::json!({"observations":[], "display_windows":duplicate});
         assert_eq!(
-            saved_usage("openai", "fixture".into(), &raw.to_string())
+            super::saved_usage("openai", "fixture".into(), &raw.to_string())
                 .unwrap()
                 .unwrap()
                 .windows,
@@ -160,14 +163,14 @@ mod tests {
     fn usage_plan_is_only_metadata_and_missing_values_stay_empty() {
         for plan in [None, Some("pro"), Some("max")] {
             let raw = serde_json::json!({"plan":plan,"observations":[],"display_windows":[{"product":"claude-code","window":"300m","duration_minutes":300,"used_percent":null,"resets_ms":null,"observed_ms":123}]}).to_string();
-            let usage = saved_usage("anthropic", "account-named-max".into(), &raw)
+            let usage = super::saved_usage("anthropic", "account-named-max".into(), &raw)
                 .unwrap()
                 .unwrap();
             assert_eq!(usage.plan.as_deref(), plan);
             assert_eq!(usage.windows[0].observed_ms, 123);
             assert_eq!(usage.windows[0].used_percent, None);
         }
-        let old = saved_usage("openai", "Pro".into(), r#"{"observations":[]}"#)
+        let old = super::saved_usage("openai", "Pro".into(), r#"{"observations":[]}"#)
             .unwrap()
             .unwrap();
         assert_eq!(old.plan, None);
