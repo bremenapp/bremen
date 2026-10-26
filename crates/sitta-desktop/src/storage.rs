@@ -2,18 +2,14 @@
 use anyhow::Result;
 use serde::Serialize;
 use sitta_core::Store;
-use std::{
-    collections::HashSet,
-    fs,
-    os::unix::fs::MetadataExt,
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Condvar, Mutex,
-    },
-    thread::{self, JoinHandle},
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::collections::HashSet;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MANAGED_PATHS: [&str; 12] = [
     "settings.json",
@@ -55,17 +51,28 @@ impl Maintenance {
         let worker = thread::Builder::new()
             .name("sitta-storage".into())
             .spawn(move || loop {
-                if *signal.0.lock().unwrap() {
+                if *signal
+                    .0
+                    .lock()
+                    .expect("Storage worker state must not be poisoned")
+                {
                     break;
                 }
                 let result = (|| -> Result<(u64, Vec<String>)> {
                     let mut store = Store::open(&directory.join("tasks.sqlite"))?;
-                    let errors = store.purge_expired_tasks_while(|| !*signal.0.lock().unwrap())?;
+                    let errors = store.purge_expired_tasks_while(|| {
+                        !*signal
+                            .0
+                            .lock()
+                            .expect("Storage worker state must not be poisoned")
+                    })?;
                     let roots = MANAGED_PATHS.map(|name| directory.join(name));
                     let bytes = measure(&roots, &signal)?;
                     Ok((bytes, errors))
                 })();
-                let mut value = shared.lock().unwrap();
+                let mut value = shared
+                    .lock()
+                    .expect("Storage worker state must not be poisoned");
                 match result {
                     Ok((bytes, errors)) => {
                         value.bytes = Some(bytes);
@@ -82,11 +89,14 @@ impl Maintenance {
                 let (stopped, _) = signal
                     .1
                     .wait_timeout_while(
-                        signal.0.lock().unwrap(),
+                        signal
+                            .0
+                            .lock()
+                            .expect("Storage worker state must not be poisoned"),
                         Duration::from_secs(300),
                         |stop| !*stop && !woken.swap(false, Ordering::Relaxed),
                     )
-                    .unwrap();
+                    .expect("Storage worker state must not be poisoned");
                 if *stopped {
                     break;
                 }
@@ -100,16 +110,27 @@ impl Maintenance {
     }
     pub fn wake(&self) {
         // Set under the lock so a worker about to wait cannot miss it.
-        let _guard = self.stop.0.lock().unwrap();
+        let _guard = self
+            .stop
+            .0
+            .lock()
+            .expect("Storage worker state must not be poisoned");
         self.wake.store(true, Ordering::Relaxed);
         self.stop.1.notify_all();
     }
     pub fn request_stop(&self) {
-        *self.stop.0.lock().unwrap() = true;
+        *self
+            .stop
+            .0
+            .lock()
+            .expect("Storage worker state must not be poisoned") = true;
         self.stop.1.notify_all();
     }
     pub fn status(&self) -> Status {
-        self.status.lock().unwrap().clone()
+        self.status
+            .lock()
+            .expect("Storage worker state must not be poisoned")
+            .clone()
     }
 }
 impl Drop for Maintenance {
@@ -126,7 +147,13 @@ fn measure(roots: &[PathBuf], stop: &(Mutex<bool>, Condvar)) -> Result<u64> {
     let mut seen = HashSet::new();
     let mut total = 0u64;
     while let Some(path) = paths.pop() {
-        anyhow::ensure!(!*stop.0.lock().unwrap(), "Storage measurement stopped");
+        anyhow::ensure!(
+            !*stop
+                .0
+                .lock()
+                .expect("Storage stop state must not be poisoned"),
+            "Storage measurement stopped"
+        );
         let metadata = match fs::symlink_metadata(&path) {
             Ok(value) => value,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -159,7 +186,7 @@ mod tests {
         let file = workspace.join("artifact");
         fs::write(&file, vec![1; 64 * 1024])?;
         let roots = MANAGED_PATHS.map(|name| root.path().join(name));
-        let bytes = measure(&roots, &(Mutex::new(false), Condvar::new()))?;
+        let bytes = super::measure(&roots, &(Mutex::new(false), Condvar::new()))?;
         assert!(bytes >= fs::metadata(file)?.blocks() * 512);
         assert!(bytes > 0);
         Ok(())
@@ -181,7 +208,7 @@ mod tests {
         .map(|p| fs::symlink_metadata(p).unwrap().blocks() * 512)
         .sum::<u64>();
         assert_eq!(
-            measure(
+            super::measure(
                 &[root.path().to_path_buf()],
                 &(Mutex::new(false), Condvar::new())
             )?,

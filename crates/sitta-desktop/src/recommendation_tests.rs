@@ -1,4 +1,7 @@
 use super::*;
+use sitta_core::ModelCapabilities;
+use sitta_core::RoleBinding;
+use sitta_core::{Effort, EffortSupport, ModelId, RoleRevision, Speed};
 
 fn cap(
     provider: Provider,
@@ -117,7 +120,7 @@ pub(super) fn contract_replies() -> Result<BTreeMap<String, Value>> {
         .store
         .update_role(lead.reference, definition, &host.settings.catalog)?;
     let crew = host.store.default_crew()?;
-    let copy = host.store.copy_crew(crew.reference, "Second crew")?;
+    let copy = host.store.copy_crew(crew.reference, "Second crew".into())?;
     let workspace = root.path().join("work");
     fs::create_dir(&workspace)?;
     let task = host

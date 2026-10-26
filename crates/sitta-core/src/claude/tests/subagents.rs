@@ -1,4 +1,9 @@
 use super::*;
+use crate::claude;
+use crate::Effort;
+use crate::EffortSupport;
+use crate::Speed;
+use std::time::Duration;
 
 fn request(s: &mut ClaudeAttempt, store: &mut Store) -> ClaudeApproval {
     let end = Instant::now() + Duration::from_secs(5);
@@ -57,7 +62,7 @@ fn native_children_preserve_model_defined_effort() {
         s.answer_approval(&mut p.store, &approval, ApprovalDecision::Approve)
             .unwrap();
     }
-    completed(&mut s, &mut p.store);
+    super::completed(&mut s, &mut p.store);
     settle(&mut s, &mut p.store);
     assert!(s.close(&mut p.store).unwrap().confirmed());
     let tool = &p.store.agent_tools(p.task.id, 0, 10).unwrap()[0];
@@ -97,7 +102,7 @@ fn native_children_preserve_platform_configuration_and_do_not_double_count_usage
         assert!(read.params["agent_id"].as_str().is_some());
         s.answer_approval(&mut p.store, &read, ApprovalDecision::Approve)
             .unwrap();
-        completed(&mut s, &mut p.store);
+        super::completed(&mut s, &mut p.store);
         settle(&mut s, &mut p.store);
     }
     assert!(s.close(&mut p.store).unwrap().confirmed());
@@ -148,7 +153,7 @@ fn platform_delegation_options_are_preserved_after_approval() {
         let child = request(&mut s, &mut p.store);
         s.answer_approval(&mut p.store, &child, ApprovalDecision::Approve)
             .unwrap();
-        completed(&mut s, &mut p.store);
+        super::completed(&mut s, &mut p.store);
         settle(&mut s, &mut p.store);
         assert!(p.root.path().join("child-started").exists(), "{key}");
         assert_eq!(
@@ -201,7 +206,7 @@ fn cancellation_stops_children_and_never_replays_a_saved_spawn() {
             .unwrap();
     }
     s.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
-    completed(&mut s, &mut p.store);
+    super::completed(&mut s, &mut p.store);
     settle(&mut s, &mut p.store);
     assert!(p.root.path().join("child-stop-request").exists());
     assert!(s.close(&mut p.store).unwrap().confirmed());
@@ -250,7 +255,7 @@ fn a_stop_acknowledgment_alone_does_not_release_a_child() {
             .unwrap();
     }
     s.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
-    completed(&mut s, &mut p.store);
+    super::completed(&mut s, &mut p.store);
     assert!(s.settle_native(&mut p.store).is_err());
     assert!(!s
         .abort(&mut p.store, Outcome::Cancelled)
@@ -293,7 +298,7 @@ fn a_revoked_child_read_can_finish_without_a_read_result() {
     let read = request(&mut s, &mut p.store);
     assert_eq!(read.params["tool_name"], "Read");
     s.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
-    completed(&mut s, &mut p.store);
+    super::completed(&mut s, &mut p.store);
     settle(&mut s, &mut p.store);
     assert!(s.close(&mut p.store).unwrap().confirmed());
     assert_eq!(
@@ -328,7 +333,7 @@ fn an_approved_child_read_still_requires_its_result() {
 #[test]
 #[ignore = "requires SITTA_CLAUDE_BIN and SITTA_CLAUDE_MODEL; consumes a real subscription"]
 fn live_native_child_result_survives_parent_resume() {
-    let marker = format!("child-marker-{}", now().unwrap());
+    let marker = format!("child-marker-{}", claude::now().unwrap());
     let (_root, workspace, mut store, mut s) =
         super::native_tools::live_native_fixture_with_sample(&marker);
     s.start_turn(&mut store, "Use Agent exactly once with subagent_type sitta-reader to read sample.txt with Read and return its complete text. Do not read it yourself. Use no other tools. Remember the helper's result and reply briefly.").unwrap();
@@ -477,7 +482,7 @@ fn child_models_and_write_tools_follow_platform_delegation() {
             s.answer_approval(&mut p.store, &approval, ApprovalDecision::Approve)
                 .unwrap();
         }
-        completed(&mut s, &mut p.store);
+        super::completed(&mut s, &mut p.store);
         settle(&mut s, &mut p.store);
         assert!(s.close(&mut p.store).unwrap().confirmed());
     }
@@ -496,7 +501,7 @@ fn platform_background_child_waits_for_terminal_notification() {
         s.answer_approval(&mut p.store, &approval, ApprovalDecision::Approve)
             .unwrap();
     }
-    completed(&mut s, &mut p.store);
+    super::completed(&mut s, &mut p.store);
     settle(&mut s, &mut p.store);
     assert!(s.native.background.is_empty());
     assert!(s.close(&mut p.store).unwrap().confirmed());
@@ -519,7 +524,7 @@ fn native_background_inventory_can_precede_task_registration() {
         s.answer_approval(&mut p.store, &approval, ApprovalDecision::Approve)
             .unwrap();
     }
-    completed(&mut s, &mut p.store);
+    super::completed(&mut s, &mut p.store);
     assert!(p
         .store
         .attempt(p.attempt.id)
@@ -539,7 +544,7 @@ fn foreground_shell_task_registration_retires_with_its_tool_result() {
     let approval = request(&mut s, &mut p.store);
     s.answer_approval(&mut p.store, &approval, ApprovalDecision::Approve)
         .unwrap();
-    completed(&mut s, &mut p.store);
+    super::completed(&mut s, &mut p.store);
     settle(&mut s, &mut p.store);
     assert!(s.close(&mut p.store).unwrap().confirmed());
 }
@@ -560,7 +565,7 @@ fn an_unlinked_inventory_task_requires_terminal_evidence() {
     }
     assert!(s.native.unlinked_tasks.contains("unlinked"));
     s.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
-    completed(&mut s, &mut p.store);
+    super::completed(&mut s, &mut p.store);
     assert!(s.settle_native(&mut p.store).is_err());
     let stop: Value =
         serde_json::from_slice(&fs::read(p.root.path().join("child-stop-request")).unwrap())
@@ -590,7 +595,7 @@ fn terminal_parent_stops_and_drains_its_background_child() {
             s.answer_approval(&mut p.store, &approval, ApprovalDecision::Approve)
                 .unwrap();
         }
-        completed(&mut s, &mut p.store);
+        super::completed(&mut s, &mut p.store);
         assert!(!s.native.children.is_empty());
         if mode.ends_with("-ack") || mode.ends_with("-tool") {
             let error = s.settle_native(&mut p.store).unwrap_err();
@@ -625,7 +630,7 @@ fn a_resumed_child_can_reuse_a_retired_task_id() {
     let read = request(&mut s, &mut p.store);
     s.answer_approval(&mut p.store, &read, ApprovalDecision::Approve)
         .unwrap();
-    completed(&mut s, &mut p.store);
+    super::completed(&mut s, &mut p.store);
     settle(&mut s, &mut p.store);
     assert!(s.close(&mut p.store).unwrap().confirmed());
 }
@@ -641,7 +646,7 @@ fn retired_child_tails_do_not_authorize_new_activity_or_other_sessions() {
         s.answer_approval(&mut p.store, &approval, ApprovalDecision::Approve)
             .unwrap();
     }
-    completed(&mut s, &mut p.store);
+    super::completed(&mut s, &mut p.store);
     assert!(s.native.children.is_empty());
     let tail = json!({"type":"assistant", "session_id":s.state.session_id,
         "parent_tool_use_id":"tool-1", "agent_id":"child-1",

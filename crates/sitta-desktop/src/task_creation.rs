@@ -1,14 +1,10 @@
 //! One short-lived worker prepares files; the host alone starts model execution.
 use anyhow::{Context, Result};
-use sitta_core::*;
-use std::{
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-    thread::{self, JoinHandle},
-};
+use sitta_core::{CrewSelection, GitCreationControl, GitStart, Store, Task};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 
 type CreatedTask = Result<(Task, Option<GitStart>)>;
 

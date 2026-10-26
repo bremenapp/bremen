@@ -1,5 +1,7 @@
 //! Recoverable task deletion. Files remain at their original paths until expiry.
-use crate::{store::*, *};
+use crate::store;
+use crate::store::Store;
+use crate::Task;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::Serialize;
@@ -62,9 +64,9 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = task(&tx, id)?;
+        let task = store::task(&tx, id)?;
         stopped(&tx, id, &task.workspace)?;
-        let deleted = now()?;
+        let deleted = store::now()?;
         tx.execute(
             "INSERT INTO task_trash(task_id,deleted_ms,expires_ms) VALUES(?1,?2,?3)",
             params![
@@ -90,7 +92,7 @@ impl Store {
             .map(|row| {
                 let (id, deleted_ms, expires_ms, purging) = row?;
                 Ok(TrashedTask {
-                    task: task_including_trash(&tx, id)?,
+                    task: store::task_including_trash(&tx, id)?,
                     deleted_ms,
                     expires_ms,
                     purging,
@@ -106,7 +108,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let changed = tx.execute(
             "DELETE FROM task_trash WHERE task_id=?1 AND purging=0 AND expires_ms>?2",
-            params![id, now()?],
+            params![id, store::now()?],
         )?;
         ensure!(
             changed == 1,
@@ -122,7 +124,7 @@ impl Store {
     pub fn expire_trashed(&mut self, task_id: Option<i64>) -> Result<()> {
         let changed = self.db.execute(
             "UPDATE task_trash SET expires_ms=min(expires_ms,?2) WHERE (?1 IS NULL OR task_id=?1) AND purging=0",
-            params![task_id, now()?],
+            params![task_id, store::now()?],
         )?;
         ensure!(
             task_id.is_none() || changed == 1,
@@ -147,7 +149,7 @@ impl Store {
         let ids = {
             let mut q = self.db.prepare("SELECT task_id FROM task_trash WHERE expires_ms<=?1 ORDER BY last_cleanup_ms,task_id LIMIT 50")?;
             let ids = q
-                .query_map([now()?], |r| r.get::<_, i64>(0))?
+                .query_map([store::now()?], |r| r.get::<_, i64>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             ids
         };
@@ -215,10 +217,10 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = task_including_trash(&tx, id)?;
+        let task = store::task_including_trash(&tx, id)?;
         tx.execute(
             "UPDATE task_trash SET last_cleanup_ms=?2 WHERE task_id=?1",
-            params![id, now()?],
+            params![id, store::now()?],
         )?;
         if let Err(error) = stopped(&tx, id, &task.workspace) {
             // Keep this retry behind unvisited tasks even when a writer still
@@ -228,7 +230,7 @@ impl Store {
         }
         let changed = tx.execute(
             "UPDATE task_trash SET purging=1 WHERE task_id=?1 AND expires_ms<=?2",
-            params![id, now()?],
+            params![id, store::now()?],
         )?;
         // A concurrent restore won before we acquired the write transaction.
         if changed == 0 {
@@ -326,6 +328,8 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CrewSelection;
+    use crate::TaskState;
     use std::fs;
     fn fixture() -> (tempfile::TempDir, Store, Task) {
         let root = tempfile::tempdir().unwrap();

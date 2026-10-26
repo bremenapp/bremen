@@ -1,6 +1,7 @@
 //! Apply the role's read-only boundary without hiding platform permission rules.
-use super::*;
-use std::{collections::BTreeSet, os::unix::fs::MetadataExt};
+use super::{ensure, json, Context, Path, PathBuf, ProcessCommand, Result, Store, Value};
+use std::collections::BTreeSet;
+use std::os::unix::fs::MetadataExt;
 
 pub(super) struct NativePolicy {
     pub name: String,
@@ -161,6 +162,7 @@ impl NativePolicy {
 mod tests {
     use super::*;
     use std::fs;
+    use std::process::Command;
 
     #[test]
     fn changing_configuration_alias_rejects_startup_before_model_activity() -> Result<()> {
@@ -175,7 +177,7 @@ mod tests {
         let config = workspace.join(".codex");
         std::os::unix::fs::symlink(&original, &config)?;
         let store = Store::open(&root.join("control.db"))?;
-        let mut spec = ProcessCommand::new("codex");
+        let mut spec = ProcessCommand::new("codex".into());
         let policy = NativePolicy::apply(&mut spec, &store, &workspace, &root, false, None)?;
         policy.verify_bindings()?;
         fs::remove_file(&config)?;
@@ -200,7 +202,7 @@ mod tests {
         std::os::unix::fs::symlink(&rules, config.join("rules"))?;
         fs::write(workspace.join("AGENTS.md"), "inherited instructions")?;
         let store = Store::open(&root.join("control.db"))?;
-        let mut spec = ProcessCommand::new("/usr/bin/python3");
+        let mut spec = ProcessCommand::new("/usr/bin/python3".into());
         let policy = NativePolicy::apply(&mut spec, &store, &workspace, &root, false, None)?;
         policy.verify(&json!({"permissions":{&policy.name:policy.profile}}))?;
         let output = Command::new(&spec.program)

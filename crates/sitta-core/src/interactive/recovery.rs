@@ -1,5 +1,8 @@
 //! Recovery is a separate worker: it never drains input or replays workflow steps.
-use super::*;
+use super::{
+    cleanup, commands, ensure, json, supervisor, thread, Arc, CommandStop, Context,
+    InteractiveHost, Path, ProcessOwner, Result, Shared, StopEvidence, Store, TaskController,
+};
 
 pub(super) fn owner(store: &Store, task_id: i64) -> Result<Option<ProcessOwner>> {
     let mut query = store.db.prepare(
@@ -92,7 +95,7 @@ impl TaskController {
             .execution
             .worker
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .expect("Runtime settings must not be used after a panicking update")
             .take()
         {
             let _ = worker.join();
@@ -135,7 +138,8 @@ impl TaskController {
                     .execution
                     .worker
                     .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Some(worker)
+                    .expect("Runtime settings must not be used after a panicking update") =
+                    Some(worker)
             }
             Err(error) => {
                 state.running = false;
@@ -185,7 +189,7 @@ fn recover(
         input_request: None,
     };
     let mut detail = cleanup::recovered(&store, target)?;
-    detail.as_object_mut().unwrap().extend(json!({"owner": target, "workspace": store.task(task_id)?.workspace, "execution": execution}).as_object().unwrap().clone());
+    detail.as_object_mut().expect("The display detail was constructed as a JSON object").extend(json!({"owner": target, "workspace": store.task(task_id)?.workspace, "execution": execution}).as_object().expect("The display detail was constructed as a JSON object").clone());
     if !host.ask("recovery_cleanup", detail)? {
         return Ok(false);
     }

@@ -1,4 +1,22 @@
 use super::*;
+use crate::store;
+use crate::store::WorkflowBoundary;
+use crate::AgentTool;
+use crate::AgentToolRun;
+use crate::Bucket;
+use crate::Effort;
+use crate::ExecutionOverrides;
+use crate::ExecutionPreferences;
+use crate::FileIdentity;
+use crate::GitWorkspace;
+use crate::GitWorkspacePhase;
+use crate::ModelId;
+use crate::ModelPolicy;
+use crate::Policy;
+use crate::Preference;
+use crate::QuotaLimit;
+use crate::QuotaObservation;
+use crate::Speed;
 use tempfile::TempDir;
 
 struct Fixture {
@@ -41,8 +59,8 @@ impl Fixture {
             &crew,
             crew.config.orchestrator.as_deref().unwrap(),
             None,
-            "Inspect the current files",
-            "User request",
+            "Inspect the current files".into(),
+            "User request".into(),
         )?;
         let flow = store.start_workflow(task.id, request)?;
         let policy = Policy {
@@ -59,7 +77,7 @@ impl Fixture {
                 }],
             }],
         };
-        let now = now()?;
+        let now = store::now()?;
         let quota = vec![QuotaObservation {
             bucket: Bucket {
                 provider: model.provider,
@@ -87,7 +105,7 @@ impl Fixture {
             instructions: "Inspect".into(),
             attempt_id: self.flow.calls.len() as i64 + 1,
             report: Some("Observed files".into()),
-            review_revision: Some(task_workspace_revision(
+            review_revision: Some(store::task_workspace_revision(
                 &self.store.db,
                 &self.store.task(self.flow.task_id)?.workspace,
             )?),
@@ -110,8 +128,13 @@ impl Fixture {
     }
     fn child(&mut self, parent: i64) -> Result<Attempt> {
         let crew = self.store.task_crew_revision(self.flow.task_id)?;
-        let request =
-            ModelRequest::configured(&crew, "implementation", None, "Edit files", "Role tool")?;
+        let request = ModelRequest::configured(
+            &crew,
+            "implementation",
+            None,
+            "Edit files".into(),
+            "Role tool".into(),
+        )?;
         self.store.start_role_attempt(
             parent,
             request.assignment(self.flow.crew),
@@ -155,7 +178,7 @@ fn review_is_optional_and_required_is_only_a_tool_description() -> Result<()> {
         name: lead_tool,
         arguments: json!({"instructions":"Do the whole task", "purpose":"work"}),
     };
-    assert!(role_request(&crew, &f.flow, &call).is_err());
+    assert!(crate::orchestration::workflow::role_request(&crew, &f.flow, &call).is_err());
     for (role, spec) in roles.into_iter().zip(&specs) {
         assert_eq!(
             spec["description"]
@@ -169,7 +192,7 @@ fn review_is_optional_and_required_is_only_a_tool_description() -> Result<()> {
             json!(["instructions", "purpose"])
         );
     }
-    finish_guard(&f.store, &f.flow)?;
+    super::finish_guard(&f.store, &f.flow)?;
     f.store.finish_workflow(&mut f.flow)?;
     assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Completed);
     Ok(())
@@ -184,18 +207,35 @@ fn review_rejects_only_the_latest_work_role_even_across_read_only_calls() -> Res
         name: crate::role_tools::name(crew.config.roles.iter().position(|r| r.id == role).unwrap()),
         arguments: json!({"instructions":"Keep the actual report", "purpose":purpose}),
     };
-    role_request(&crew, &f.flow, &call("implementation", "review"))?;
+    crate::orchestration::workflow::role_request(
+        &crew,
+        &f.flow,
+        &call("implementation", "review"),
+    )?;
     f.record("implementation", Purpose::Work)?;
     f.record("verification", Purpose::ReadOnly)?;
-    assert!(role_request(&crew, &f.flow, &call("implementation", "review")).is_err());
-    let review = role_request(&crew, &f.flow, &call("verification", "review"))?;
+    assert!(crate::orchestration::workflow::role_request(
+        &crew,
+        &f.flow,
+        &call("implementation", "review")
+    )
+    .is_err());
+    let review = crate::orchestration::workflow::role_request(
+        &crew,
+        &f.flow,
+        &call("verification", "review"),
+    )?;
     assert!(!review.assignment(f.flow.crew).writes_workspace);
     assert_eq!(review.instructions, "Keep the actual report");
     f.record("verification", Purpose::Work)?;
-    role_request(&crew, &f.flow, &call("implementation", "review"))?;
+    crate::orchestration::workflow::role_request(
+        &crew,
+        &f.flow,
+        &call("implementation", "review"),
+    )?;
     let mut extra = call("verification", "work");
     extra.arguments["model"] = json!("override");
-    assert!(role_request(&crew, &f.flow, &extra).is_err());
+    assert!(crate::orchestration::workflow::role_request(&crew, &f.flow, &extra).is_err());
     Ok(())
 }
 
@@ -204,28 +244,28 @@ fn finish_uses_the_last_review_and_current_workspace_without_required_role_infer
 {
     let mut f = Fixture::new()?;
     f.record("implementation", Purpose::Work)?;
-    finish_guard(&f.store, &f.flow)?;
+    super::finish_guard(&f.store, &f.flow)?;
     f.record("verification", Purpose::Review)?;
-    finish_guard(&f.store, &f.flow)?;
+    super::finish_guard(&f.store, &f.flow)?;
     f.record("implementation", Purpose::ReadOnly)?;
-    finish_guard(&f.store, &f.flow)?;
+    super::finish_guard(&f.store, &f.flow)?;
     f.record("implementation", Purpose::Work)?;
-    assert!(finish_guard(&f.store, &f.flow)
+    assert!(super::finish_guard(&f.store, &f.flow)
         .unwrap_err()
         .to_string()
         .contains("Work was called"));
     f.record("verification", Purpose::Review)?;
-    finish_guard(&f.store, &f.flow)?;
+    super::finish_guard(&f.store, &f.flow)?;
     std::fs::write(
         f.store.task(f.flow.task_id)?.workspace.join("changed"),
         "after review",
     )?;
-    assert!(finish_guard(&f.store, &f.flow)
+    assert!(super::finish_guard(&f.store, &f.flow)
         .unwrap_err()
         .to_string()
         .contains("workspace changed"));
     f.record("verification", Purpose::Review)?;
-    finish_guard(&f.store, &f.flow)?;
+    super::finish_guard(&f.store, &f.flow)?;
     Ok(())
 }
 
@@ -235,16 +275,16 @@ fn nested_role_returns_lease_only_after_confirmed_cleanup() -> Result<()> {
     let parent = f.parent()?;
     let child = f.child(parent.id)?;
     assert_eq!(child.parent_attempt, Some(parent.id));
-    assert!(owns_lease(&f.store.db, &parent).is_err());
+    assert!(store::owns_lease(&f.store.db, &parent).is_err());
     assert!(f.child(parent.id).is_err());
     assert!(f.child(child.id).is_err());
     let mut unknown = stopped();
     unknown.owned_processes_stopped = false;
     f.store
         .finish_attempt(child.id, Outcome::Succeeded, unknown)?;
-    assert!(owns_lease(&f.store.db, &parent).is_err());
+    assert!(store::owns_lease(&f.store.db, &parent).is_err());
     f.store.reconcile_stop(child.id, stopped())?;
-    owns_lease(&f.store.db, &parent)?;
+    store::owns_lease(&f.store.db, &parent)?;
     assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Running);
     f.store
         .finish_attempt(parent.id, Outcome::Succeeded, stopped())?;
@@ -350,7 +390,7 @@ fn fresh_lead_receives_saved_fetch_fallback_without_repeating_it() -> Result<()>
     };
     f.store.db.execute(
         "INSERT INTO git_workspaces(task_id,data) VALUES(?1,?2)",
-        rusqlite::params![task.id, encode(&git)?],
+        rusqlite::params![task.id, store::encode(&git)?],
     )?;
     assert!(!build(true, false)?
         .input
@@ -360,7 +400,7 @@ fn fresh_lead_receives_saved_fetch_fallback_without_repeating_it() -> Result<()>
     git.fetch_error = Some(format!("{reason}omitted tail"));
     f.store.db.execute(
         "UPDATE git_workspaces SET data=?2 WHERE task_id=?1",
-        rusqlite::params![task.id, encode(&git)?],
+        rusqlite::params![task.id, store::encode(&git)?],
     )?;
     let fresh = build(true, false)?;
     assert!(fresh.input.pieces.contains_key("starting_commit"));

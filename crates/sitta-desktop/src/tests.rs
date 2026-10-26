@@ -1,6 +1,22 @@
 use super::*;
+use crate::host::app_host::ProjectPreferences;
+use crate::host::app_host::WorkspaceMode;
 use crate::test_support as support;
 use sitta_core::interactive::{Action, Snapshot};
+use sitta_core::orchestration as flow;
+use sitta_core::CrewRevision;
+use sitta_core::CrewSelection;
+use sitta_core::RoleBinding;
+use sitta_core::RoleDefinition;
+use sitta_core::RoleRef;
+use sitta_core::{
+    Assignment, Attempt, Billing, CompositionKind, Cost, CostBasis, Effort, EffortSupport,
+    ExecutionPreferences, ExecutionSelection, FileChangeRole, LimitChoice, ModelId, NativePlan,
+    NativePlanStatus, NativePlanStep, Outcome, Preference, ProviderUsage, Purpose, RoleRevision,
+    RoleSymbol, Speed, SpeedUnavailableReason, StaleMessageQuestion, StopEvidence, TaskState,
+    UnavailableSpeed, Usage, UsageWindow, WorkspaceChanges,
+};
+use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 use support::{Project, Provider as FixtureProvider};
 
@@ -780,7 +796,7 @@ fn native_contract_matches_swift() -> Result<()> {
     })?;
     let crew: CrewRevision = serde_json::from_value(team_value.clone())?;
     let inherited_value = team_value.clone();
-    let configured = crew.clone();
+    let configured = crew;
     replies.insert(
         "updated_team".into(),
         host.dispatch(Request::UpdateCrewRoles {
@@ -803,7 +819,9 @@ fn native_contract_matches_swift() -> Result<()> {
         })?,
     );
     let original_default = host.store.default_crew()?.reference;
-    let deleted_team = host.store.copy_crew(original_default, "Deleted crew")?;
+    let deleted_team = host
+        .store
+        .copy_crew(original_default, "Deleted crew".into())?;
     host.store.set_default_crew(deleted_team.reference.id)?;
     replies.insert(
         "deleted_team_target".into(),
@@ -963,7 +981,7 @@ fn native_contract_matches_swift() -> Result<()> {
         "state".into(),
         host.dispatch(Request::Poll {
             task_id: p.task.id,
-            session: pending.session.clone(),
+            session: pending.session,
             since_revision: None,
             state_only: Some(true),
             report_revision: None,
@@ -1483,7 +1501,7 @@ fn limits_and_source_summary_are_saved_without_reconnecting() -> Result<()> {
     let home = host.dispatch(Request::SetLimits {
         account: None,
         provider: Provider::Codex,
-        limits: limits.clone(),
+        limits,
     })?;
     assert_ne!(home["policy"]["revision"], revision.as_str());
     assert!(host.settings.runtime.policy.models[0]
@@ -1985,14 +2003,14 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
 
 #[test]
 fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() -> Result<()> {
-    for (mode, kind) in [WorkspaceMode::Current, WorkspaceMode::GitWorktree]
+    let workspace_cases = [WorkspaceMode::Current, WorkspaceMode::GitWorktree]
         .into_iter()
         .flat_map(|mode| {
             ["legacy", "role", "team", "ad_hoc"]
                 .into_iter()
                 .map(move |kind| (mode, kind))
-        })
-    {
+        });
+    for (mode, kind) in workspace_cases {
         let (p, mut host) = fixture()?;
         if mode == WorkspaceMode::GitWorktree {
             fs::write(p.workspace.join("tracked.txt"), "initial\n")?;
@@ -2048,7 +2066,7 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
                 crew: host
                     .store
                     .create_crew_from_roles(
-                        "Saved crew",
+                        "Saved crew".into(),
                         &[RoleBinding {
                             role: first.reference,
                             required: false,
@@ -2313,8 +2331,8 @@ fn saved_team_deletion_returns_current_crews_and_default_without_changing_histor
             replacement_default: None,
         })
         .is_err());
-    let second = host.store.copy_crew(first.reference, "Second")?;
-    let third = host.store.copy_crew(first.reference, "Third")?;
+    let second = host.store.copy_crew(first.reference, "Second".into())?;
+    let third = host.store.copy_crew(first.reference, "Third".into())?;
     let mut renamed = second.config.clone();
     renamed.name = "Renamed".into();
     let second_current = host.store.update_crew(second.reference, renamed)?;
@@ -2356,7 +2374,7 @@ fn saved_team_deletion_returns_current_crews_and_default_without_changing_histor
         automatic["default_team"],
         serde_json::to_value(third.reference)?
     );
-    let fourth = host.store.copy_crew(third.reference, "Fourth")?;
+    let fourth = host.store.copy_crew(third.reference, "Fourth".into())?;
     assert!(host
         .dispatch(Request::DeleteCrew {
             expected: fourth.reference,
@@ -2859,7 +2877,7 @@ fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Resu
         definition: definition.clone(),
     })?)?;
     let crew = host.store.create_crew_from_roles(
-        "speed crew",
+        "speed crew".into(),
         &[RoleBinding {
             role: role.reference,
             required: false,
@@ -4143,10 +4161,10 @@ fn codex_credit_revocation_removes_only_unconfirmed_speeds_offline() -> Result<(
             host.settings.catalog[0].speeds, expected,
             "{plan:?}/{ordinary:?}"
         );
-        for speed in available
+        let unavailable_speeds = available
             .into_iter()
-            .filter(|speed| !expected.contains(speed))
-        {
+            .filter(|speed| !expected.contains(speed));
+        for speed in unavailable_speeds {
             assert!(
                 host.settings.catalog[0]
                     .unavailable_speeds
@@ -4794,10 +4812,7 @@ fn usage_refresh_reads_in_the_background_without_changing_settings() -> Result<(
         home["usage_refreshing"],
         json!([{"provider": provider, "account": account}])
     );
-    host.dispatch(Request::RefreshUsage {
-        provider: provider.clone(),
-        account: account.clone(),
-    })?;
+    host.dispatch(Request::RefreshUsage { provider, account })?;
     assert_eq!(host.usage_refresh.running().len(), 1);
     let deadline = Instant::now() + Duration::from_secs(30);
     while !host.usage_refresh.running().is_empty() {

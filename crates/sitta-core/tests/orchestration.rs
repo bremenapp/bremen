@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)] // Test fixtures fail immediately when setup fails.
 #![cfg(target_os = "macos")]
 #[path = "support/antigravity_profile.rs"]
 mod antigravity_profile;
@@ -6,7 +7,8 @@ mod support;
 use anyhow::{ensure, Result};
 use serde_json::json;
 use sitta_core::{orchestration as flow, *};
-use std::{fs, process::Command};
+use std::fs;
+use std::process::Command;
 use support::{Project, Provider, PROVIDERS};
 
 const BAD: &str = "def greet(name):\n    return {'message': 'Hello, ' + name + '!'}\n";
@@ -248,7 +250,8 @@ fn start(
         role.execution.model = Some(Preference::Fixed(initial.model.clone()));
         role.execution.effort = Some(Preference::Fixed(initial.effort.clone()));
     }
-    for request in std::iter::once(&initial).chain(roles) {
+    let requests = std::iter::once(&initial).chain(roles);
+    for request in requests {
         let role = config
             .roles
             .iter_mut()
@@ -535,7 +538,7 @@ fn lead_tools_save_titles_ask_choices_and_offer_a_next_instruction() -> Result<(
         let models = setup(&mut p, &[which])?;
         let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
         start(&mut p, first, &[])?;
-        let mut runtime = TaskRuntime::new(
+        let mut runtime = TaskRuntime::try_new(
             &p.db,
             RuntimeConfig {
                 clients: vec![],

@@ -1,17 +1,13 @@
 //! A connection-owned loopback MCP endpoint. Pending role calls retain sockets,
 //! not processes or a thread per call; dropping the connection closes them all.
-use super::*;
+use super::{ensure, json, Call, Result, Value, VecDeque};
 use anyhow::Context;
-use std::{
-    io::{Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
-    },
-    thread::JoinHandle,
-    time::{Duration, Instant},
-};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 const LIMIT: usize = 1024 * 1024;
 struct State {
     specs: Vec<Value>,
@@ -97,7 +93,7 @@ impl Server {
     pub fn contains(&self, name: &str) -> bool {
         self.state
             .lock()
-            .unwrap()
+            .expect("MCP server state must not be poisoned")
             .specs
             .iter()
             .any(|s| s["name"] == name)
@@ -105,19 +101,23 @@ impl Server {
     pub fn permit(&self, name: &str, arguments: &Value) {
         self.state
             .lock()
-            .unwrap()
+            .expect("MCP server state must not be poisoned")
             .permitted
             .push((name.into(), arguments.clone()));
     }
     pub fn take(&self) -> Option<Call> {
-        self.state.lock().unwrap().calls.pop_front()
+        self.state
+            .lock()
+            .expect("MCP server state must not be poisoned")
+            .calls
+            .pop_front()
     }
     pub fn respond(&self, receipt: &Value, text: &str, success: bool) -> Result<()> {
         let id = receipt.as_u64().context("Invalid MCP call receipt")?;
         let channel = self
             .state
             .lock()
-            .unwrap()
+            .expect("MCP server state must not be poisoned")
             .replies
             .remove(&id)
             .context("MCP call is no longer pending")?;
@@ -125,7 +125,10 @@ impl Server {
         Ok(())
     }
     pub fn disarm(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .expect("MCP server state must not be poisoned");
         state.permitted.clear();
         state.calls.clear();
         for (_, reply) in std::mem::take(&mut state.replies) {
@@ -228,7 +231,7 @@ fn serve(
         reply(stream, "202 Accepted", None)?;
         return Ok(None);
     };
-    let mut state = state.lock().unwrap();
+    let mut state = state.lock().expect("MCP server state must not be poisoned");
     let result = if let Some(result) = super::metadata(&request, &state.specs) {
         if request["method"] == "tools/list" {
             listed.store(true, Ordering::Release);
@@ -316,9 +319,9 @@ mod tests {
                 client.read_to_string(&mut response)?;
                 Ok(response)
             });
-            let result = serve(&mut stream, "/mcp", address, &state, &listed);
+            let result = super::serve(&mut stream, "/mcp", address, &state, &listed);
             if let Ok(Some((id, _receive))) = &result {
-                reply(
+                super::reply(
                     &mut stream,
                     "200 OK",
                     Some(

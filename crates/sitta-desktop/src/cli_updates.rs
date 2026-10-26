@@ -2,27 +2,19 @@
 //! snapshots; the app schedules one check at launch and once per day.
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
-use sitta_core::{
-    providers::{Client, Provider},
-    supervisor::{peek_exit, stop_utility_child},
-    Store,
-};
-use std::{
-    fs,
-    io::Read,
-    os::unix::{
-        fs::MetadataExt,
-        process::{CommandExt, ExitStatusExt},
-    },
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
-    },
-    thread::{self, JoinHandle},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
+use sitta_core::providers::{Client, Provider};
+use sitta_core::supervisor;
+use sitta_core::Store;
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -337,14 +329,17 @@ pub(super) struct Update {
 }
 impl Update {
     pub fn snapshot(&self) -> Option<Progress> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.state
+            .lock()
+            .expect("Shared state must not be used after a panicking update")
+            .clone()
     }
     pub fn busy(&self) -> bool {
         self.worker.is_some()
             || self
                 .cleanup_pending
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(PoisonError::into_inner)
                 .is_some()
             || self
                 .snapshot()
@@ -402,11 +397,20 @@ impl Update {
     pub fn start(&mut self, confirmation: &str, workspace: PathBuf) -> Result<()> {
         ensure!(!self.busy(), "Wait for the current CLI update to finish.");
         let recovery = self.confirmed(confirmation)?;
-        let client = Client::new(recovery.provider, recovery.executable.clone().unwrap());
+        let client = Client::new(
+            recovery.provider,
+            recovery
+                .executable
+                .clone()
+                .context("The confirmed CLI executable is missing")?,
+        );
         let spec = client.update_command()?;
         self.plan = None;
         self.cancelled.store(false, Ordering::Release);
-        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = Some(Progress {
+        *self
+            .state
+            .lock()
+            .expect("Shared state must not be used after a panicking update") = Some(Progress {
             recovery,
             stage: UpdateStage::Updating,
             output: String::new(),
@@ -440,7 +444,10 @@ impl Update {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .state
+            .lock()
+            .expect("Shared state must not be used after a panicking update");
         let state = guard.as_mut()?;
         if self.cancelled.load(Ordering::Acquire) {
             state.stage = UpdateStage::Cancelled;
@@ -458,7 +465,7 @@ impl Update {
                 if self
                     .cleanup_pending
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner())
+                    .unwrap_or_else(PoisonError::into_inner)
                     .is_some()
                 {
                     state.stage = UpdateStage::Failed;
@@ -475,7 +482,7 @@ impl Update {
         if let Some(state) = self
             .state
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .expect("Shared state must not be used after a panicking update")
             .as_mut()
             .filter(|s| s.stage == UpdateStage::Reconnecting)
         {
@@ -483,7 +490,10 @@ impl Update {
         }
     }
     pub fn reconnected(&mut self, result: &Result<()>) {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .state
+            .lock()
+            .expect("Shared state must not be used after a panicking update");
         if let Some(state) = guard
             .as_mut()
             .filter(|s| s.stage == UpdateStage::Reconnecting)
@@ -518,9 +528,9 @@ impl Update {
         let mut pending = self
             .cleanup_pending
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some(child) = pending.as_mut() {
-            stop_utility_child(child)?;
+            supervisor::stop_utility_child(child)?;
             *pending = None;
         }
         Ok(())
@@ -541,7 +551,9 @@ fn read_output(mut pipe: impl Read, state: Arc<Mutex<Option<Progress>>>) {
             break;
         }
         {
-            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = state
+                .lock()
+                .expect("Shared state must not be used after a panicking update");
             let Some(progress) = guard.as_mut() else {
                 break;
             };
@@ -584,8 +596,14 @@ fn run_update(
         command.env_remove(name);
     }
     let mut child = command.spawn().context("Could not start the CLI update.")?;
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
+    let stdout = child
+        .stdout
+        .take()
+        .expect("The child was spawned with piped stdout");
+    let stderr = child
+        .stderr
+        .take()
+        .expect("The child was spawned with piped stderr");
     let out_state = state.clone();
     let err_state = state.clone();
     let out = thread::spawn(move || read_output(stdout, out_state));
@@ -594,12 +612,16 @@ fn run_update(
         if cancelled.load(Ordering::Acquire) {
             break Err(anyhow::anyhow!("The CLI update was cancelled."));
         }
-        match peek_exit(&child) {
+        match supervisor::peek_exit(&child) {
             Ok(Some(status)) => {
                 let code = status.code();
                 let signal = status.signal();
-                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                let progress = guard.as_mut().unwrap();
+                let mut guard = state
+                    .lock()
+                    .expect("Shared state must not be used after a panicking update");
+                let progress = guard
+                    .as_mut()
+                    .expect("Update progress exists until the update worker is joined");
                 progress.exit_code = code;
                 progress.termination_signal = signal;
                 break if code == Some(0) {
@@ -614,8 +636,8 @@ fn run_update(
             Err(error) => break Err(error),
         }
     };
-    if let Err(error) = stop_utility_child(&mut child) {
-        *cleanup.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+    if let Err(error) = supervisor::stop_utility_child(&mut child) {
+        *cleanup.lock().unwrap_or_else(PoisonError::into_inner) = Some(child);
         return Err(error);
     }
     let _ = out.join();

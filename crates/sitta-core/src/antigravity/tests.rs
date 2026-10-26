@@ -1,5 +1,24 @@
 use super::*;
-use std::{fs, process::Command};
+use crate::antigravity::isolation::Profile;
+use crate::provider_io::JsonLines;
+use crate::supervisor::ProcessCommand;
+use crate::supervisor::RunningProcess;
+use crate::Billing;
+use crate::Effort;
+use crate::EffortSupport;
+use crate::ExecutionPreferences;
+use crate::ExecutionSelection;
+use crate::ModelId;
+use crate::ModelPolicy;
+use crate::Policy;
+use crate::QuotaLimit;
+use crate::RoleBinding;
+use crate::Speed;
+use crate::Task;
+use crate::TaskState;
+use std::collections::VecDeque;
+use std::fs;
+use std::process::Command;
 
 fn quota_value(remaining: f64) -> Value {
     json!({"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":remaining,"reset_time":"2030-01-08T00:00:00Z"}]}]})
@@ -51,7 +70,7 @@ fn model_defined_effort_rejects_a_separate_level_before_launch() {
         .unwrap();
     let mut a = assignment();
     a.selection.as_mut().unwrap().effort = Effort::Level("high".into());
-    let quota = protocol::quota("fixture", &quota_value(0.9), now().unwrap()).unwrap();
+    let quota = protocol::quota("fixture", &quota_value(0.9), super::now().unwrap()).unwrap();
     let discovery = AntigravityDiscovery {
         role_tools: false,
         unverified: Vec::new(),
@@ -96,7 +115,7 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
             executable: root.path().join("must-not-launch"),
             account: a.model.account.clone(),
             models: vec![a.model.model.clone()],
-            quota: protocol::quota("fixture", &quota_value(0.9), now().unwrap()).unwrap(),
+            quota: protocol::quota("fixture", &quota_value(0.9), super::now().unwrap()).unwrap(),
         };
         let catalog = discovery.capabilities();
         let screen = serde_json::to_value(&catalog[0]).unwrap();
@@ -119,7 +138,7 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
             .unwrap();
         let crew = store
             .create_crew_from_roles(
-                "Antigravity crew",
+                "Antigravity crew".into(),
                 &[RoleBinding {
                     role: lead.reference,
                     required: false,
@@ -318,7 +337,7 @@ fn saved_permission_denials_are_read_from_the_observed_headless_frames() {
     let step = json!({"conversation_id":"c","step_index":2,"state":"ERROR","step_type":"tool","tool_name":"run_command","duration_seconds":0.406874,"tool_info":{"name":"run_command","parameters":{"CommandLine":"touch marker.txt"},"error":{"type":"TOOL_ERROR","message":"permission check failed for command \"touch marker.txt\": user denied permission to run command:\ntouch marker.txt\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action."}}});
     let result = json!({"conversation_id":"c","status":"SUCCESS","response":"","duration_seconds":0.489608,"num_turns":1,"usage":{"input_tokens":1,"output_tokens":1,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":2},"denied_actions":[{"action":"command","display_name":"RunCommand"}]});
     assert!(protocol::permission_denied(&step));
-    let mut failed = step.clone();
+    let mut failed = step;
     failed["tool_info"]["error"]["message"] = "tool call denied by pre-tool hook".into();
     assert!(!protocol::permission_denied(&failed));
     let actions = protocol::denied_actions(&result).unwrap();
@@ -400,11 +419,11 @@ impl SessionFixture {
         let mut a = assignment();
         a.writes_workspace = false;
         let p = policy(&a);
-        let q = protocol::quota("fixture", &quota_value(0.9), now().unwrap()).unwrap();
+        let q = protocol::quota("fixture", &quota_value(0.9), super::now().unwrap()).unwrap();
         let attempt = store
             .start_attempt(task.id, a.clone(), &p, &q.observations, "protocol fixture")
             .unwrap();
-        let mut command = supervisor::ProcessCommand::new("/usr/bin/python3");
+        let mut command = ProcessCommand::new("/usr/bin/python3".into());
         command.args = [
             "-I",
             "-u",
@@ -414,7 +433,7 @@ impl SessionFixture {
         .map(Into::into)
         .to_vec();
         let mut running = RunningProcess::spawn(&mut store, attempt.id, command).unwrap();
-        let mut wire = JsonLines::new(
+        let mut wire = JsonLines::try_new(
             running.take_stdin().unwrap(),
             running.take_stdout().unwrap(),
             running.take_stderr().unwrap(),
@@ -629,7 +648,7 @@ fn truncated_or_oversized_auth_diagnostics_are_not_clean_eof() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut wire = JsonLines::new(
+        let mut wire = JsonLines::try_new(
             child.stdin.take().unwrap(),
             child.stdout.take().unwrap(),
             child.stderr.take().unwrap(),
@@ -660,7 +679,7 @@ fn approval_drain_waits_for_partial_frames_and_rejects_eof() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        p.session.wire = JsonLines::new(
+        p.session.wire = JsonLines::try_new(
             child.stdin.take().unwrap(),
             child.stdout.take().unwrap(),
             child.stderr.take().unwrap(),
@@ -728,13 +747,13 @@ fn unsupported_windows_block_only_the_read_that_reported_them() {
     let a = assignment();
     let p = policy(&a);
     let good = quota_value(0.9);
-    observe_quota(&mut store, "fixture", &good, 1000).unwrap();
+    super::observe_quota(&mut store, "fixture", &good, 1000).unwrap();
     let mut unsupported = good.clone();
     unsupported["groups"][0]["buckets"].as_array_mut().unwrap().push(json!({"id":"five-hour","window":"five-hour","remaining_fraction":0.,"reset_time":"2030-01-07T00:00:00Z"}));
-    assert!(observe_quota(&mut store, "fixture", &unsupported, 2000).is_err());
+    assert!(super::observe_quota(&mut store, "fixture", &unsupported, 2000).is_err());
     drop(store);
     let mut store = Store::open(&path).unwrap();
-    let q = observe_quota(&mut store, "fixture", &good, 3000).unwrap();
+    let q = super::observe_quota(&mut store, "fixture", &good, 3000).unwrap();
     assert!(q.unsupported.is_none());
     q.authorize(&a, &p, 3000).unwrap();
 }
@@ -747,9 +766,9 @@ fn an_unsupported_window_without_reset_blocks_only_its_read() {
         .as_array_mut()
         .unwrap()
         .push(json!({"id":"unknown","window":"unknown","remaining_fraction":0.}));
-    assert!(observe_quota(&mut store, "fixture", &value, 1000).is_err());
+    assert!(super::observe_quota(&mut store, "fixture", &value, 1000).is_err());
     let good = quota_value(0.99);
-    let q = observe_quota(&mut store, "fixture", &good, 2000).unwrap();
+    let q = super::observe_quota(&mut store, "fixture", &good, 2000).unwrap();
     assert!(q.unsupported.is_none());
     q.authorize(&assignment(), &policy(&assignment()), 2000)
         .unwrap();
@@ -964,7 +983,7 @@ fn expired_quota_stops_native_tools_without_duplicate_permission_requests() -> R
         };
         let mut s = AntigravityAttempt::connect_native(&mut p.store, attempt.id, &d)?;
         s.start_turn(&mut p.store, "read the fixture")?;
-        let expired = now()? - 60_001;
+        let expired = super::now()? - 60_001;
         for observation in &mut s.state.quota.observations {
             observation.observed_ms = expired;
         }
@@ -1083,7 +1102,7 @@ fn screen_partial_antigravity_observations_survive_strict_errors_without_changin
             raw["groups"][0]["buckets"][0][field] = value;
             let strict_error = protocol::quota("fixture", &raw, 200).unwrap_err();
             assert!(!strict_error.is::<AntigravityQuotaRejection>());
-            let error = observe_quota(&mut store, "fixture", &raw, 200).unwrap_err();
+            let error = super::observe_quota(&mut store, "fixture", &raw, 200).unwrap_err();
             assert_eq!(error.to_string(), strict_error.to_string());
             drop(store);
             let store = Store::open(&path).unwrap();
@@ -1231,7 +1250,7 @@ fn native_worktree_git_writes_keep_source_files_and_read_only_calls_protected() 
 
 #[test]
 fn antigravity_credits_require_own_permission_and_fresh_settings_evidence() {
-    let at = now().unwrap();
+    let at = super::now().unwrap();
     let a = assignment();
     let mut p = policy(&a);
     p.set_credits(crate::providers::Provider::Codex, &a.model.account, true);

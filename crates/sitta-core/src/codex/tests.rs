@@ -1,5 +1,23 @@
 use super::*;
-use std::{fs, os::unix::fs::PermissionsExt, thread};
+use crate::Assignment;
+use crate::Billing;
+use crate::CheckResult;
+use crate::Effort;
+use crate::EffortSupport;
+use crate::ExecutionPreferences;
+use crate::ExecutionSelection;
+use crate::ModelId;
+use crate::ModelPolicy;
+use crate::Policy;
+use crate::Progress;
+use crate::QuotaLimit;
+use crate::QuotaLimitReached;
+use crate::Speed;
+use crate::Task;
+use crate::TaskState;
+use crate::Verification;
+use std::os::unix::fs::PermissionsExt;
+use std::{fs, thread};
 use tempfile::TempDir;
 
 // A protocol peer, not a model substitute. It exercises the product adapter's
@@ -480,7 +498,7 @@ fn persisted_effort_drives_every_turn_and_unsupported_effort_never_launches() {
         ExecutionPreferences::default(),
         &catalog[0].model,
         "ultra".into(),
-        "platform-supported effort",
+        "platform-supported effort".into(),
         &catalog
     )
     .is_ok());
@@ -769,23 +787,23 @@ fn quota_identity_missing_values_and_new_uncapped_windows_are_rejected() {
     assert!(p
         .discovery
         .quota
-        .authorize(&p.attempt.assignment, &policy, now().unwrap())
+        .authorize(&p.attempt.assignment, &policy, super::now().unwrap())
         .is_err());
     let raw = json!({"accountId":"account-fixture", "ordinaryUsageAllowed":true,
         "rateLimitsByLimitId":{"codex":{"limitId":"codex", "primary":{"usedPercent":0,
             "windowDurationMins":10080, "resetsAt":now().unwrap()/1000+1000}, "secondary":null}}});
-    let quota = protocol::quota("account-fixture", &raw, now().unwrap()).unwrap();
+    let quota = protocol::quota("account-fixture", &raw, super::now().unwrap()).unwrap();
     assert_eq!(quota.observations.len(), 1);
     assert_eq!(quota.observations[0].bucket.window, "10080m");
     assert!(quota
-        .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+        .authorize(&p.attempt.assignment, &p.policy, super::now().unwrap())
         .is_err());
     let mut quota = p.discovery.quota.clone();
     let mut additional = quota.observations[0].clone();
     additional.bucket.product = "unmapped-product".into();
     quota.observations.push(additional);
     assert!(quota
-        .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+        .authorize(&p.attempt.assignment, &p.policy, super::now().unwrap())
         .is_err());
 }
 
@@ -929,7 +947,7 @@ fn live_edit_reuse_and_cancel() {
     let resumed = store
         .start_attempt(
             task.id,
-            attempt.assignment.clone(),
+            attempt.assignment,
             &policy,
             &discovery.quota.observations,
             "resume the native role after database reopen",
@@ -1053,19 +1071,19 @@ fn empty_unmapped_quota_buckets_block_snapshots_and_events() {
         "rateLimitReachedType":null,"spendControlReached":null});
     let mut updated = p.discovery.quota.clone();
     updated
-        .update_bucket(&p.discovery.account, &unknown, now().unwrap())
+        .update_bucket(&p.discovery.account, &unknown, super::now().unwrap())
         .unwrap();
     assert!(updated
-        .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+        .authorize(&p.attempt.assignment, &p.policy, super::now().unwrap())
         .is_err());
     let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":true,
         "rateLimitsByLimitId":{"codex":{"limitId":"codex",
         "primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":now().unwrap()/1000+3600},
         "secondary":{"usedPercent":20,"windowDurationMins":10080,"resetsAt":now().unwrap()/1000+604800}},
         "unmapped-product":unknown}});
-    let snapshot = protocol::quota(&p.discovery.account, &raw, now().unwrap()).unwrap();
+    let snapshot = protocol::quota(&p.discovery.account, &raw, super::now().unwrap()).unwrap();
     assert!(snapshot
-        .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+        .authorize(&p.attempt.assignment, &p.policy, super::now().unwrap())
         .is_err());
     let mut session = p.connect();
     p.mode("empty-quota-event");
@@ -1101,7 +1119,7 @@ fn rejected_quota_refresh_is_saved_before_returning() {
 #[test]
 fn provider_exhaustion_is_a_limit_question_only_with_complete_safe_evidence() {
     let p = Project::new("");
-    let at = now().unwrap();
+    let at = super::now().unwrap();
     let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":true,
         "rateLimits":{"limitId":"codex","rateLimitReachedType":"rate_limit_reached",
         "spendControlReached":false,
@@ -1151,7 +1169,7 @@ fn provider_exhaustion_is_a_limit_question_only_with_complete_safe_evidence() {
     let historical: CodexQuota = serde_json::from_value(historical).unwrap();
     assert!(!check(&historical).is::<QuotaLimitReached>());
     // A later exhaustion with a moved reset is that window's limit, not an anomaly.
-    let mut shifted = raw.clone();
+    let mut shifted = raw;
     shifted["rateLimits"]["primary"]["resetsAt"] = json!(at / 1000 + 3602);
     let shifted = protocol::quota(&p.discovery.account, &shifted, at)
         .unwrap()
@@ -1168,7 +1186,7 @@ fn provider_exhaustion_is_a_limit_question_only_with_complete_safe_evidence() {
 #[test]
 fn exhausted_window_reset_recovers_without_waiting_for_other_windows() {
     let mut p = Project::new("");
-    let at = now().unwrap();
+    let at = super::now().unwrap();
     let short_reset = (at / 1000 + 3600) * 1000;
     let weekly_reset = (at / 1000 + 604800) * 1000;
     let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":true,
@@ -1206,7 +1224,7 @@ fn exhausted_window_reset_recovers_without_waiting_for_other_windows() {
         .unwrap();
     p.store = Store::open(&p.store.path).unwrap();
     let after = short_reset + 1;
-    let mut refreshed = raw.clone();
+    let mut refreshed = raw;
     refreshed["rateLimits"]["rateLimitReachedType"] = Value::Null;
     refreshed["rateLimits"]["primary"]["usedPercent"] = json!(0);
     refreshed["rateLimits"]["primary"]["resetsAt"] = json!(short_reset / 1000 + 3600);
@@ -1252,7 +1270,7 @@ fn a_lower_read_after_a_cap_stop_is_the_usage() {
         CodexDiscovery::read(&mut reopened, &p.discovery.executable, &p.task.workspace).unwrap();
     assert_eq!(d.quota.observations[0].used_percent, 10.);
     d.quota
-        .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+        .authorize(&p.attempt.assignment, &p.policy, super::now().unwrap())
         .unwrap();
 }
 
@@ -1274,7 +1292,7 @@ fn denied_included_usage_ends_with_the_read_that_reported_it() {
             .unwrap();
         assert_eq!(d.quota.observations[0].used_percent, 10.);
         d.quota
-            .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+            .authorize(&p.attempt.assignment, &p.policy, super::now().unwrap())
             .unwrap();
     }
 }
@@ -1294,7 +1312,7 @@ fn discovery_reads_replace_denied_included_usage() {
             .unwrap();
         assert_eq!(d.quota.observations[0].used_percent, 10.);
         d.quota
-            .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+            .authorize(&p.attempt.assignment, &p.policy, super::now().unwrap())
             .unwrap();
         assert!(!p.root.path().join("turn-requests").exists());
     }
@@ -1303,7 +1321,7 @@ fn discovery_reads_replace_denied_included_usage() {
 #[test]
 fn bucket_events_cannot_restore_included_usage_permission() {
     let p = Project::new("");
-    let at = now().unwrap();
+    let at = super::now().unwrap();
     let q = &p.discovery.quota;
     let event = json!({"limitId":"codex","primary":{
         "usedPercent":10,"windowDurationMins":300,"resetsAt":q.observations[0].resets_ms/1000},
@@ -1373,7 +1391,7 @@ fn account_denial_survives_another_connections_bucket_event() {
 // unreadable bucket blocks only while it is reported.
 fn quota_events_replace_their_windows_and_keep_missing_ones() {
     let p = Project::new("");
-    let at = now().unwrap();
+    let at = super::now().unwrap();
     let mut initial = p.discovery.quota.clone();
     initial.observations[0].used_percent = 90.;
     initial.observations[0].resets_ms = at + 10_000;
@@ -1832,7 +1850,7 @@ fn screen_native_tools_use_structured_actions_and_complete_patch_counts() {
         (display.targets[0].additions, display.targets[0].deletions),
         (Some(2), Some(1))
     );
-    let mut failed = item.clone();
+    let mut failed = item;
     failed["status"] = json!("failed");
     assert_eq!(
         native::tool(1, "turn", &failed, true)
@@ -1933,7 +1951,13 @@ fn screen_partial_codex_reads_are_saved_without_changing_authorization() {
                 let root = tempfile::tempdir().unwrap();
                 let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
                 let before = if with_previous {
-                    read_quota_snapshot(&mut store, "display", &screen_quota_reply(), None).unwrap()
+                    crate::codex::codex_attempt::read_quota_snapshot(
+                        &mut store,
+                        "display",
+                        &screen_quota_reply(),
+                        None,
+                    )
+                    .unwrap()
                 } else {
                     CodexQuota::default()
                 };
@@ -1946,8 +1970,12 @@ fn screen_partial_codex_reads_are_saved_without_changing_authorization() {
                     let bucket = raw.as_object_mut().unwrap().remove("rateLimits").unwrap();
                     raw["rateLimitsByLimitId"] = json!({"codex":bucket});
                 }
-                let strict_error = protocol::quota("display", &raw, now().unwrap()).unwrap_err();
-                let error = read_quota_snapshot(&mut store, "display", &raw, None).unwrap_err();
+                let strict_error =
+                    protocol::quota("display", &raw, super::now().unwrap()).unwrap_err();
+                let error = crate::codex::codex_attempt::read_quota_snapshot(
+                    &mut store, "display", &raw, None,
+                )
+                .unwrap_err();
                 assert_eq!(error.to_string(), strict_error.to_string());
                 let usage = store.usage_windows().unwrap();
                 assert_eq!(usage.len(), 1);
@@ -1978,11 +2006,23 @@ fn screen_partial_codex_reads_are_saved_without_changing_authorization() {
 fn partial_quota_read_uses_fresh_account_plan_without_authorizing_execution() {
     let root = tempfile::tempdir().unwrap();
     let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
-    read_quota_snapshot(&mut store, "display", &screen_quota_reply(), Some("pro")).unwrap();
+    crate::codex::codex_attempt::read_quota_snapshot(
+        &mut store,
+        "display",
+        &screen_quota_reply(),
+        Some("pro"),
+    )
+    .unwrap();
     let mut raw = screen_quota_reply();
     raw["rateLimits"]["primary"]["usedPercent"] = Value::Null;
     for (plan, expected) in [("plus", Some("plus")), ("unknown", None)] {
-        assert!(read_quota_snapshot(&mut store, "display", &raw, Some(plan)).is_err());
+        assert!(crate::codex::codex_attempt::read_quota_snapshot(
+            &mut store,
+            "display",
+            &raw,
+            Some(plan)
+        )
+        .is_err());
         assert_eq!(store.usage_windows().unwrap()[0].plan.as_deref(), expected);
         assert!(saved_screen_quota(&store).check_usage(false).is_err());
     }
@@ -1992,16 +2032,23 @@ fn partial_quota_read_uses_fresh_account_plan_without_authorizing_execution() {
 fn screen_partial_codex_bucket_events_keep_sparse_history_and_strict_errors() {
     let root = tempfile::tempdir().unwrap();
     let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
-    let before = read_quota_snapshot(&mut store, "display", &screen_quota_reply(), None).unwrap();
+    let before = crate::codex::codex_attempt::read_quota_snapshot(
+        &mut store,
+        "display",
+        &screen_quota_reply(),
+        None,
+    )
+    .unwrap();
     let mut old_secondary = before.display_windows.as_ref().unwrap()[1].clone();
     old_secondary.window = "10080m".into();
     let event = json!({"limitId":"codex", "primary":{
         "windowDurationMins":null,"usedPercent":20,"resetsAt":null}, "secondary":null});
     let mut strict = before.clone();
     let strict_error = strict
-        .update_bucket("display", &event, now().unwrap())
+        .update_bucket("display", &event, super::now().unwrap())
         .unwrap_err();
-    let error = update_quota_snapshot(&mut store, "display", &event).unwrap_err();
+    let error = crate::codex::codex_attempt::update_quota_snapshot(&mut store, "display", &event)
+        .unwrap_err();
     assert_eq!(error.to_string(), strict_error.to_string());
     let usage = store.usage_windows().unwrap();
     assert_eq!(usage[0].windows.len(), 2);
@@ -2028,7 +2075,10 @@ fn screen_partial_codex_reads_do_not_attribute_other_accounts_or_buckets() {
             let bucket = raw.as_object_mut().unwrap().remove("rateLimits").unwrap();
             raw["rateLimitsByLimitId"] = json!({"other":bucket});
         }
-        assert!(read_quota_snapshot(&mut store, "display", &raw, None).is_err());
+        assert!(crate::codex::codex_attempt::read_quota_snapshot(
+            &mut store, "display", &raw, None
+        )
+        .is_err());
         assert!(store.usage_windows().unwrap().is_empty());
     }
 }
@@ -2044,7 +2094,9 @@ fn screen_legacy_codex_rows_require_duration_evidence_before_slot_migration() {
         .unwrap();
     let mut event = json!({"limitId":"codex", "primary":{
         "windowDurationMins":null,"usedPercent":20,"resetsAt":null}, "secondary":null});
-    assert!(update_quota_snapshot(&mut store, "display", &event).is_err());
+    assert!(
+        crate::codex::codex_attempt::update_quota_snapshot(&mut store, "display", &event).is_err()
+    );
     let usage = store.usage_windows().unwrap();
     assert_eq!(usage[0].windows.len(), 3);
     assert!(usage[0]
@@ -2052,7 +2104,9 @@ fn screen_legacy_codex_rows_require_duration_evidence_before_slot_migration() {
         .iter()
         .any(|w| w.window == "300m" && w.observed_ms == 100));
     event["primary"]["windowDurationMins"] = json!(300);
-    assert!(update_quota_snapshot(&mut store, "display", &event).is_err());
+    assert!(
+        crate::codex::codex_attempt::update_quota_snapshot(&mut store, "display", &event).is_err()
+    );
     let usage = store.usage_windows().unwrap();
     assert_eq!(usage[0].windows.len(), 2);
     assert_eq!(usage[0].windows[0].window, "300m");
@@ -2100,7 +2154,7 @@ fn native_approval_refreshes_expired_quota_and_rechecks_denial_and_turn_identity
             .count();
         if mode != "fresh" {
             for observation in &mut s.state.quota.observations {
-                observation.observed_ms = now().unwrap() - 60_001;
+                observation.observed_ms = super::now().unwrap() - 60_001;
             }
         }
         if mode == "cancel" {
@@ -2204,7 +2258,7 @@ fn approval_refresh_tail_is_observed_before_retrying_the_same_receipt() {
             }
         };
         for observation in &mut s.state.quota.observations {
-            observation.observed_ms = now().unwrap() - 60_001;
+            observation.observed_ms = super::now().unwrap() - 60_001;
         }
         p.mode(&format!("approval-refresh-tail-{mode}"));
         let Err(error) = s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
@@ -2351,7 +2405,7 @@ fn fresh_account_plan_replaces_old_display_and_rechecks_speed_before_each_turn()
 #[test]
 fn codex_credits_require_own_permission_fresh_cli_evidence_and_existing_limits() {
     let p = Project::new("");
-    let at = now().unwrap();
+    let at = super::now().unwrap();
     let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":false,
         "rateLimits":{"limitId":"codex", "planType":"enterprise", "spendControlReached":false,
         "credits":{"hasCredits":true,"unlimited":false,"balance":"10"},
@@ -2446,7 +2500,7 @@ fn codex_credits_require_own_permission_fresh_cli_evidence_and_existing_limits()
 #[test]
 fn credit_gated_limit_questions_use_the_executing_accounts_permission() {
     let p = Project::new("");
-    let at = now().unwrap();
+    let at = super::now().unwrap();
     let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":false,
         "rateLimits":{"limitId":"codex", "planType":"enterprise", "spendControlReached":false,
         "credits":{"hasCredits":true,"unlimited":false,"balance":"10"},

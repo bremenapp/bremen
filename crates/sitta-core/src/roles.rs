@@ -1,6 +1,11 @@
 //! Independent role definitions. Crews pin a definition revision; editing a role
 //! advances only saved crews, never the snapshots already selected by tasks.
-use crate::{store::*, *};
+use crate::store;
+use crate::store::Store;
+use crate::{
+    CrewConfig, CrewFunction, CrewRef, CrewRevision, CrewRole, Effort, ExecutionOverrides,
+    ExecutionPreferences, ExecutionSelection, ModelCapabilities, ModelId, Preference, Speed, Task,
+};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -252,13 +257,13 @@ fn insert(db: &Connection, definition: RoleDefinition) -> Result<RoleRevision> {
     };
     db.execute(
         "INSERT INTO role_revisions VALUES(?1,1,?2)",
-        params![role.reference.id, encode(&role)?],
+        params![role.reference.id, store::encode(&role)?],
     )?;
     Ok(role)
 }
 
 fn current(db: &Connection, id: i64) -> Result<RoleRevision> {
-    decode(db.query_row("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.id=?1 AND a.deleted=0", [id], |r| r.get(0)).context("role is missing or deleted")?)
+    store::decode(db.query_row("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.id=?1 AND a.deleted=0", [id], |r| r.get(0)).context("role is missing or deleted")?)
 }
 
 /// New writes only: historical snapshots keep their original lead binding.
@@ -278,7 +283,7 @@ pub(crate) fn require_lead(config: &CrewConfig) -> Result<()> {
 /// crew bound to the first four. Called once inside the schema transaction.
 pub(crate) fn seed(db: &Connection) -> Result<()> {
     let defaults = RoleDefinition::defaults()?;
-    let mut config = CrewConfig::new("Default")?;
+    let mut config = CrewConfig::try_new("Default".into())?;
     for (member, definition) in config.roles.iter_mut().zip(defaults.iter().cloned()) {
         let role = insert(db, definition)?;
         member.definition = Some(role.reference);
@@ -398,7 +403,7 @@ pub(crate) fn model_execution(
         choices.clone(),
         model,
         effort.clone(),
-        "user role settings",
+        "user role settings".into(),
         catalog,
     )
     .context("Check the selected model's effort and speed")?;
@@ -452,7 +457,7 @@ fn compose_revisions(
         ensure!(leads.len() == 1, "Include exactly one Lead role");
         leads[0].reference.id
     };
-    let mut config = CrewConfig::new(name)?;
+    let mut config = CrewConfig::try_new(name)?;
     config.roles.clear();
     config.functions.clear();
     config.orchestrator = None;
@@ -526,13 +531,13 @@ pub(crate) struct SavedComposition {
 }
 
 pub(crate) fn restore_composition(db: &Connection, saved: SavedComposition) -> Result<CrewConfig> {
-    let mut config = CrewConfig::new(saved.name)?;
+    let mut config = CrewConfig::try_new(saved.name)?;
     config.instructions = saved.instructions;
     config.orchestrator = saved.orchestrator;
     config.roles.clear();
     config.functions.clear();
     for member in saved.role_bindings {
-        let role: RoleRevision = decode(db.query_row(
+        let role: RoleRevision = store::decode(db.query_row(
             "SELECT data FROM role_revisions WHERE role_id=?1 AND revision=?2",
             params![member.role.id, member.role.revision],
             |r| r.get(0),
@@ -628,7 +633,7 @@ fn update_role_in(
     role.definition = definition;
     db.execute(
         "INSERT INTO role_revisions VALUES(?1,?2,?3)",
-        params![expected.id, role.reference.revision, encode(&role)?],
+        params![expected.id, role.reference.revision, store::encode(&role)?],
     )?;
     db.execute(
         "UPDATE roles SET revision=?2 WHERE id=?1",
@@ -716,11 +721,11 @@ pub(crate) fn refresh_role_crews(db: &Connection, roles: &[RoleRevision]) -> Res
 
 impl Store {
     pub fn roles(&self) -> Result<Vec<RoleRevision>> {
-        self.db.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?.query_map([], |r| r.get::<_,String>(0))?.map(|r| decode(r?)).collect()
+        self.db.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?.query_map([], |r| r.get::<_,String>(0))?.map(|r| store::decode(r?)).collect()
     }
 
     pub fn role_revision(&self, reference: RoleRef) -> Result<RoleRevision> {
-        decode(self.db.query_row(
+        store::decode(self.db.query_row(
             "SELECT data FROM role_revisions WHERE role_id=?1 AND revision=?2",
             params![reference.id, reference.revision],
             |r| r.get(0),
@@ -805,7 +810,7 @@ impl Store {
     /// Save role membership; execution settings belong to the selected roles.
     pub fn create_crew_from_roles(
         &mut self,
-        name: impl Into<String>,
+        name: String,
         bindings: &[RoleBinding],
         planner: Option<i64>,
         catalog: &[ModelCapabilities],
@@ -814,14 +819,7 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let selected: Vec<_> = bindings.iter().map(|b| b.role).collect();
-        let config = compose(
-            &tx,
-            name.into(),
-            &selected,
-            planner,
-            Some(bindings),
-            catalog,
-        )?;
+        let config = compose(&tx, name, &selected, planner, Some(bindings), catalog)?;
         let crew = crate::crews::insert(&tx, config)?;
         index_crew(&tx, &crew)?;
         tx.commit()?;
@@ -960,7 +958,7 @@ impl Store {
                 },
                 model,
                 effort,
-                "Initial role recommendation",
+                "Initial role recommendation".into(),
                 catalog,
             )
             .is_ok()

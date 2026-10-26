@@ -5,7 +5,7 @@ use sitta_core::interactive::TaskRuntime;
 mod crash;
 
 fn runtime(p: &Project, models: &Models) -> Result<TaskRuntime> {
-    TaskRuntime::new(
+    TaskRuntime::try_new(
         &p.db,
         RuntimeConfig {
             clients: models.clients.clone(),

@@ -1,8 +1,6 @@
 use super::*;
-use std::{
-    path::PathBuf,
-    process::{Child, Stdio},
-};
+ use std::path::PathBuf;
+ use std::process::{Child, Stdio};
 
 fn until(mut ready: impl FnMut() -> bool) -> Result<()> {
     // Only stops a hung test; parallel checks on a loaded Mac take far longer.
@@ -29,7 +27,7 @@ fn crash_host() -> Result<()> {
     let input: serde_json::Value = serde_json::from_slice(&fs::read(root.join("runtime.json"))?)?;
     let tasks: [i64; 2] = serde_json::from_value(input["tasks"].clone())?;
     let config = serde_json::from_value(input["config"].clone())?;
-    let mut app = TaskRuntime::new(&root.join("tasks.sqlite"), config)?;
+    let mut app = TaskRuntime::try_new(&root.join("tasks.sqlite"), config)?;
     let mut views = [app.open_task(tasks[0])?, app.open_task(tasks[1])?];
     let mut prompts = Vec::new();
     for view in &mut views {
@@ -146,7 +144,7 @@ fn killed_runtime_restores_tasks_without_replaying_approval_or_command() -> Resu
     host.process.kill()?;
     host.process.wait()?;
     p.reopen()?;
-    let mut app = runtime(&p, &models)?;
+    let mut app = super::runtime(&p, &models)?;
     let mut first_view = app.open_task(p.task.id)?;
     let mut second_view = app.open_task(second.id)?;
     assert!(!first_view.snapshot()?.running && !second_view.snapshot()?.running);

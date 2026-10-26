@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    params, presentation, store, AgentTool, AgentToolRun, AgentToolStatus, AttemptEndReason,
+    CommandRun, Connection, Context, Outcome, ProcessOwner, ProcessPhase, ProcessRecord,
+    PullRequestObservation, Result, StopEvidence, TimelineKind, TimelinePayload, TimelineReference,
+    ToolActivity, ToolMetadata,
+};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -42,21 +47,24 @@ pub(crate) fn audit(
     }
     let raw = serde_json::to_value(data)?;
     let mut e = match kind {
-        "quota_stop" => entry(
+        "quota_stop" => super::entry(
             TimelineKind::Waiting,
-            "Usage limit reached · awaiting response",
+            "Usage limit reached · awaiting response".into(),
         ),
         "limit_question" => {
-            let question: crate::LimitQuestion = serde_json::from_value(raw.clone())?;
-            let mut e = entry(TimelineKind::Waiting, "Usage limit · response needed");
+            let question: crate::LimitQuestion = serde_json::from_value(raw)?;
+            let mut e = super::entry(
+                TimelineKind::Waiting,
+                "Usage limit · response needed".into(),
+            );
             e.detail = question.text();
             e
         }
         "limit_answered" => {
-            let choice: crate::LimitChoice = serde_json::from_value(raw.clone())?;
-            entry(
+            let choice: crate::LimitChoice = serde_json::from_value(raw)?;
+            super::entry(
                 TimelineKind::Task,
-                match choice {
+                (match choice {
                     crate::LimitChoice::ContinueTo100 => {
                         "Authorized this task to continue to 100% of the current window"
                     }
@@ -64,12 +72,13 @@ pub(crate) fn audit(
                     crate::LimitChoice::Switch { .. } => "Selected continuing with another model",
                     crate::LimitChoice::Stop => "Selected stopping at the usage limit",
                     crate::LimitChoice::Retry => "Checked the usage limit again",
-                },
+                })
+                .into(),
             )
         }
         "task_model_changed" => {
-            let change: crate::TaskModelChange = serde_json::from_value(raw.clone())?;
-            let mut e = entry(TimelineKind::Handoff, "Task model changed");
+            let change: crate::TaskModelChange = serde_json::from_value(raw)?;
+            let mut e = super::entry(TimelineKind::Handoff, "Task model changed".into());
             e.payload = Some(TimelinePayload::TaskModelChanged);
             e.detail = format!(
                 "{}: {} → {}. The starting configuration is preserved.",
@@ -78,7 +87,7 @@ pub(crate) fn audit(
             e
         }
         "user_message" => {
-            let mut e = entry(TimelineKind::Task, "User message");
+            let mut e = super::entry(TimelineKind::Task, "User message".into());
             let id = raw["id"].as_i64().context("missing message ID")?;
             e.detail = db.query_row(
                 "SELECT text FROM user_messages WHERE task_id=?1 AND id=?2",
@@ -88,16 +97,21 @@ pub(crate) fn audit(
             e.reference = Some(TimelineReference::Message(id));
             e
         }
-        "user_messages_applied" => entry(TimelineKind::Task, "Follow-up messages applied"),
+        "user_messages_applied" => {
+            super::entry(TimelineKind::Task, "Follow-up messages applied".into())
+        }
         "git_workspace_preparing" => {
-            let mut e = entry(TimelineKind::Task, "Task request · preparing workspace");
+            let mut e = super::entry(
+                TimelineKind::Task,
+                "Task request · preparing workspace".into(),
+            );
             e.payload = Some(TimelinePayload::TaskRequested);
             e.detail = store::task(db, task_id)?.request;
             e
         }
-        "git_workspace_ready" => entry(TimelineKind::Task, "Workspace ready"),
+        "git_workspace_ready" => super::entry(TimelineKind::Task, "Workspace ready".into()),
         "created" => {
-            let mut e = entry(TimelineKind::Task, "Task request");
+            let mut e = super::entry(TimelineKind::Task, "Task request".into());
             e.payload = Some(TimelinePayload::TaskRequested);
             e.detail = raw
                 .get("request")
@@ -107,9 +121,9 @@ pub(crate) fn audit(
             e
         }
         "admitted" => {
-            let mut e = entry(TimelineKind::Assignment, "Agent assigned");
+            let mut e = super::entry(TimelineKind::Assignment, "Agent assigned".into());
             if let Some(note) = attempt_id
-                .map(|id| source(db, id))
+                .map(|id| super::source(db, id))
                 .transpose()?
                 .and_then(|s| crate::providers::Provider::for_usage_provider(&s.provider))
                 .and_then(|p| p.properties().admission_note)
@@ -119,27 +133,28 @@ pub(crate) fn audit(
             e
         }
         "stop_requested" | "command_stop_requested" | "user_cancelled" => {
-            entry(TimelineKind::Cleanup, "Stop request saved")
+            super::entry(TimelineKind::Cleanup, "Stop request saved".into())
         }
         "user_resumed" => {
-            let mut e = entry(TimelineKind::Task, "Task resumed");
+            let mut e = super::entry(TimelineKind::Task, "Task resumed".into());
             e.payload = Some(TimelinePayload::TaskResumed);
             e
         }
-        "workspace_reconciled" => entry(TimelineKind::Task, "Current files checked"),
+        "workspace_reconciled" => super::entry(TimelineKind::Task, "Current files checked".into()),
         "ended" => {
             let evidence: StopEvidence = serde_json::from_value(raw[1].clone())?;
-            let mut e = entry(
+            let mut e = super::entry(
                 if evidence.confirmed() {
                     TimelineKind::Cleanup
                 } else {
                     TimelineKind::Error
                 },
-                if evidence.confirmed() {
+                (if evidence.confirmed() {
                     "Execution termination confirmed"
                 } else {
                     "Write termination confirmation needed"
-                },
+                })
+                .into(),
             );
             let outcome: Outcome = serde_json::from_value(raw[0].clone())?;
             e.detail = match outcome {
@@ -159,22 +174,23 @@ pub(crate) fn audit(
             e
         }
         "stop_reconciled" => {
-            let evidence: StopEvidence = serde_json::from_value(raw.clone())?;
-            entry(
+            let evidence: StopEvidence = serde_json::from_value(raw)?;
+            super::entry(
                 if evidence.confirmed() {
                     TimelineKind::Cleanup
                 } else {
                     TimelineKind::Error
                 },
-                if evidence.confirmed() {
+                (if evidence.confirmed() {
                     "Stop confirmed"
                 } else {
                     "Termination confirmation needed"
-                },
+                })
+                .into(),
             )
         }
         "task_finished" => {
-            let mut e = entry(TimelineKind::Result, "Task complete");
+            let mut e = super::entry(TimelineKind::Result, "Task complete".into());
             e.payload = Some(TimelinePayload::Transition {
                 end_reason: AttemptEndReason::Completed,
                 instructions: None,
@@ -182,29 +198,29 @@ pub(crate) fn audit(
             e
         }
         "completed" => {
-            let mut e = entry(TimelineKind::Result, "Task complete");
+            let mut e = super::entry(TimelineKind::Result, "Task complete".into());
             e.reference = Some(TimelineReference::Verification(
                 raw.as_i64().context("missing verification identity")?,
             ));
             e
         }
         "command_process_transition" => {
-            let process: ProcessRecord = serde_json::from_value(raw.clone())?;
+            let process: ProcessRecord = serde_json::from_value(raw)?;
             if process.phase != ProcessPhase::Running {
                 return Ok(());
             }
             let ProcessOwner::Command { command_id } = process.owner else {
                 anyhow::bail!("invalid command process identity")
             };
-            let mut e = entry(TimelineKind::Check, "Check started");
+            let mut e = super::entry(TimelineKind::Check, "Check started".into());
             e.reference = Some(TimelineReference::Command(command_id));
             e
         }
         "command_admitted" | "command_ended" => {
-            let run: CommandRun = serde_json::from_value(raw.clone())?;
-            let mut e = entry(
+            let run: CommandRun = serde_json::from_value(raw)?;
+            let mut e = super::entry(
                 TimelineKind::Check,
-                if kind == "command_admitted" {
+                (if kind == "command_admitted" {
                     "Preparing check"
                 } else if run.outcome == Some(Outcome::Succeeded)
                     && run.stop.as_ref().is_some_and(StopEvidence::confirmed)
@@ -212,28 +228,29 @@ pub(crate) fn audit(
                     "Check command completed"
                 } else {
                     "Check failed or stopped"
-                },
+                })
+                .into(),
             );
             e.reference = Some(TimelineReference::Command(run.id));
             e.detail = run.request.program.to_string_lossy().into_owned();
             e
         }
         "pull_request_observed" => {
-            let value: PullRequestObservation = serde_json::from_value(raw.clone())?;
-            let mut e = entry(TimelineKind::Task, "PR status checked");
+            let value: PullRequestObservation = serde_json::from_value(raw)?;
+            let mut e = super::entry(TimelineKind::Task, "PR status checked".into());
             e.detail = format!("{} · {}", value.pr.state, value.pr.url);
             e.reference = Some(TimelineReference::Tool(value.tool_id));
             e
         }
         "agent_tool" => {
-            let run: AgentToolRun = serde_json::from_value(raw.clone())?;
+            let run: AgentToolRun = serde_json::from_value(raw)?;
             let label = match run.status {
                 AgentToolStatus::Running => "Running",
                 AgentToolStatus::Completed => "Complete",
                 AgentToolStatus::Failed => "Failed",
                 AgentToolStatus::Declined => "Denied",
             };
-            let mut e = entry(
+            let mut e = super::entry(
                 TimelineKind::Tool,
                 format!(
                     "{} · {label}",
@@ -261,7 +278,7 @@ pub(crate) fn audit(
         _ => unreachable!(),
     };
     if let Some(id) = attempt_id {
-        e.source = Some(source(db, id)?);
+        e.source = Some(super::source(db, id)?);
     }
     if let Some(s) = &e.source {
         if kind == "admitted" {
@@ -275,6 +292,6 @@ pub(crate) fn audit(
             });
         }
     }
-    append(db, task_id, e)?;
+    super::append(db, task_id, e)?;
     Ok(())
 }

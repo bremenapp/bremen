@@ -1,20 +1,17 @@
 //! The panel's Files tab: the workspace's files and a read-only preview of one.
 //! Both stay inside the task's workspace, follow no link, read a bounded number
 //! of bytes and call no model. Neither waits for or blocks a running role.
-use crate::{current_folder::WorkspaceEntryKind, Store, WorkspaceKind};
+use crate::current_folder::WorkspaceEntryKind;
+use crate::{Store, WorkspaceKind};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    fs,
-    io::Read,
-    os::unix::{
-        ffi::{OsStrExt, OsStringExt},
-        fs::OpenOptionsExt,
-    },
-    path::{Component, Path, PathBuf},
-    time::{Duration, Instant},
-};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 // Display budgets for listing a folder without Git, never task limits.
 const WALK_ENTRIES: usize = 20_000;
@@ -240,7 +237,7 @@ fn read(root: &Path, raw: &[u8]) -> Result<WorkspaceFileContent> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
 
     fn names(tree: &WorkspaceTree) -> Vec<String> {
         tree.entries
@@ -257,13 +254,13 @@ mod tests {
         fs::write(dir.path().join(".git/HEAD"), "ref")?;
         fs::write(dir.path().join("src/ui/a.ts"), "a")?;
         fs::write(dir.path().join("README.md"), "r")?;
-        symlink("/etc", dir.path().join("out"))?;
+        std::os::unix::fs::symlink("/etc", dir.path().join("out"))?;
         fs::create_dir(dir.path().join("src/locked"))?;
         fs::set_permissions(
             dir.path().join("src/locked"),
             fs::Permissions::from_mode(0o000),
         )?;
-        let tree = walk(dir.path());
+        let tree = super::walk(dir.path());
         fs::set_permissions(
             dir.path().join("src/locked"),
             fs::Permissions::from_mode(0o755),
@@ -291,7 +288,7 @@ mod tests {
         fs::create_dir_all(dir.path().join("a/b"))?;
         fs::write(dir.path().join("a/b/c.rs"), "c")?;
         fs::create_dir(dir.path().join("nested"))?;
-        let tree = from_git(
+        let tree = super::from_git(
             dir.path(),
             vec![
                 b"a/b/c.rs".to_vec(),
@@ -314,13 +311,13 @@ mod tests {
             dir.path().join("big.txt"),
             vec![b'x'; PREVIEW_BYTES as usize + 1],
         )?;
-        let text = read(dir.path(), b"a.ts")?;
+        let text = super::read(dir.path(), b"a.ts")?;
         assert_eq!(text.text.as_deref(), Some("const a = 1\n"));
         assert!(!text.binary && text.size == 12);
         assert_eq!(text.absolute_path, dir.path().join("a.ts"));
-        let image = read(dir.path(), b"b.png")?;
+        let image = super::read(dir.path(), b"b.png")?;
         assert!(image.binary && image.text.is_none());
-        let big = read(dir.path(), b"big.txt")?;
+        let big = super::read(dir.path(), b"big.txt")?;
         assert!(!big.binary && big.text.is_none() && big.size == PREVIEW_BYTES + 1);
         Ok(())
     }
@@ -331,8 +328,8 @@ mod tests {
         fs::write(outside.path().join("secret"), "s")?;
         let dir = tempfile::tempdir()?;
         fs::create_dir(dir.path().join("src"))?;
-        symlink(outside.path().join("secret"), dir.path().join("leaf"))?;
-        symlink(outside.path(), dir.path().join("linked"))?;
+        std::os::unix::fs::symlink(outside.path().join("secret"), dir.path().join("leaf"))?;
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("linked"))?;
         for path in [
             &b"../secret"[..],
             b"/etc/hosts",
@@ -342,12 +339,12 @@ mod tests {
             b"linked/secret",
         ] {
             assert!(
-                read(dir.path(), path).is_err(),
+                super::read(dir.path(), path).is_err(),
                 "{}",
                 String::from_utf8_lossy(path)
             );
         }
-        assert!(read(dir.path(), b"src").is_err());
+        assert!(super::read(dir.path(), b"src").is_err());
         Ok(())
     }
 
@@ -357,9 +354,11 @@ mod tests {
         // for raw bytes that a lossy string would not keep.
         let dir = tempfile::tempdir()?;
         fs::write(dir.path().join("\u{1100}\u{1161}.md"), "ok")?;
-        let tree = walk(dir.path())?;
+        let tree = super::walk(dir.path())?;
         assert_eq!(
-            read(dir.path(), &tree.entries[0].path)?.text.as_deref(),
+            super::read(dir.path(), &tree.entries[0].path)?
+                .text
+                .as_deref(),
             Some("ok")
         );
         Ok(())

@@ -8,14 +8,12 @@
 //! state files; the read-only mode makes an in-place write fail instead of
 //! changing the fixture for other tests.
 use anyhow::{Context, Result};
-use std::{
-    collections::hash_map::DefaultHasher,
-    fs,
-    hash::{Hash, Hasher},
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::collections::hash_map::DefaultHasher;
+use std::fs;
+use std::hash::{Hash, Hasher};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Links a script with these contents to `dest`.
 pub fn script(dest: &Path, contents: &str) -> Result<()> {

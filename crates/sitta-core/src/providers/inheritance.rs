@@ -18,6 +18,7 @@ pub struct InheritanceItem {
 }
 
 impl Provider {
+    #[must_use]
     pub fn inheritance(self) -> Vec<InheritanceItem> {
         ["user_instructions", "project_instructions", "skills", "plugins", "mcp", "hooks"]
             .into_iter()
@@ -44,10 +45,10 @@ mod tests {
             assert!(items
                 .iter()
                 .all(|item| item.state == InheritanceState::Inherited));
-            for item in items
+            let extension_items = items
                 .iter()
-                .filter(|item| matches!(item.item.as_str(), "mcp" | "plugins"))
-            {
+                .filter(|item| matches!(item.item.as_str(), "mcp" | "plugins"));
+            for item in extension_items {
                 assert!(item
                     .reason
                     .as_deref()

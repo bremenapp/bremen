@@ -1,0 +1,1920 @@
+use super::creation;
+use super::creation::{GitCreationControl, GitCreationPhase};
+#[cfg(test)]
+use super::tests;
+use crate::store;
+use crate::store::{Store, WorkspaceRead};
+use crate::{
+    CrewRef, CrewSelection, FileChange, FileChangeStatus, FileIdentity, GitBranch, GitDiff,
+    GitSourceSummary, GitWorkspace, GitWorkspacePhase, GitWorktree, Progress, RoleRef, Task,
+    TaskState,
+};
+use anyhow::{bail, ensure, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use tempfile::NamedTempFile;
+
+pub(super) const METADATA_LIMIT: usize = 16 * 1024 * 1024;
+pub(super) const DIFF_LIMIT: usize = 1024 * 1024;
+
+// --raw --numstat -z gives byte-exact paths and counts without parsing patch
+// headers (which quote tabs, newlines and non-UTF-8 names).
+pub(super) fn diff_files(bytes: &[u8]) -> Result<Vec<FileChange>> {
+    let mut fields = bytes.split(|b| *b == 0).filter(|b| !b.is_empty());
+    let mut files = Vec::new();
+    let mut counts = std::collections::BTreeMap::new();
+    while let Some(field) = fields.next() {
+        if field.first() == Some(&b':') {
+            let metadata = std::str::from_utf8(field)?
+                .split_ascii_whitespace()
+                .collect::<Vec<_>>();
+            ensure!(metadata.len() == 5, "invalid Git raw change metadata");
+            let status = metadata[4];
+            let mode_only =
+                metadata[0].strip_prefix(':') != Some(metadata[1]) && metadata[2] == metadata[3];
+            let path = fields.next().context("missing Git change path")?.to_vec();
+            let status = match status {
+                "A" => FileChangeStatus::Added,
+                "D" => FileChangeStatus::Deleted,
+                "T" => FileChangeStatus::TypeChanged,
+                "M" if mode_only => FileChangeStatus::ModeChanged,
+                "M" => FileChangeStatus::Modified,
+                _ => anyhow::bail!("unsupported Git change status"),
+            };
+            files.push(FileChange {
+                display_path: String::from_utf8_lossy(&path).into_owned(),
+                path,
+                status,
+                additions: None,
+                deletions: None,
+                patch: None,
+                patch_omitted: true,
+                last_attempt_id: None,
+                last_role: None,
+                modifying_attempt_ids: Vec::new(),
+                current_state: None,
+            });
+        } else {
+            let mut parts = field.splitn(3, |b| *b == b'\t');
+            let parse = |v: &[u8]| -> Result<Option<u64>> {
+                if v == b"-" {
+                    Ok(None)
+                } else {
+                    Ok(Some(std::str::from_utf8(v)?.parse()?))
+                }
+            };
+            let added = parse(parts.next().context("missing Git added count")?)?;
+            let deleted = parse(parts.next().context("missing Git deleted count")?)?;
+            let path = parts.next().context("missing Git numstat path")?.to_vec();
+            ensure!(
+                counts.insert(path, (added, deleted)).is_none(),
+                "duplicate Git numstat path"
+            );
+        }
+    }
+    for file in &mut files {
+        let (added, deleted) = counts
+            .remove(&file.path)
+            .context("missing Git numstat entry")?;
+        file.additions = added;
+        file.deletions = deleted;
+    }
+    ensure!(counts.is_empty(), "unexpected Git numstat entry");
+    Ok(files)
+}
+
+pub(super) fn attach_patches(files: &mut [FileChange], bytes: &[u8], truncated: bool) {
+    let mut starts = Vec::new();
+    let mut offset = 0;
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        if line.starts_with(b"diff --git ") {
+            starts.push(offset);
+        }
+        offset += line.len();
+    }
+    // Both invocations use the same immutable trees and ordering. A type
+    // change is rendered by Git as deletion and addition in two patch blocks.
+    let expected: usize = files
+        .iter()
+        .map(|f| {
+            if f.status == FileChangeStatus::TypeChanged {
+                2
+            } else {
+                1
+            }
+        })
+        .sum();
+    if starts.len() > expected || (!truncated && starts.len() != expected) {
+        return;
+    }
+    let mut block = 0;
+    for file in files {
+        let count = if file.status == FileChangeStatus::TypeChanged {
+            2
+        } else {
+            1
+        };
+        let end = block + count;
+        if end > starts.len() || (end == starts.len() && truncated) {
+            break;
+        }
+        if file.additions.is_some() {
+            if let Ok(patch) = std::str::from_utf8(
+                &bytes[starts[block]..starts.get(end).copied().unwrap_or(bytes.len())],
+            ) {
+                file.patch = Some(patch.into());
+                file.patch_omitted = false;
+            }
+        }
+        block = end;
+    }
+}
+
+pub(crate) struct Lock {
+    pub(super) file: File,
+    pub(super) child_running: Cell<bool>,
+    pub(super) creation: Option<GitCreationControl>,
+}
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Unrelated children can inherit this descriptor before their exec.
+        // Release it explicitly on normal completion, but retain it if an
+        // owned Git child has not been confirmed stopped. Host death skips Drop.
+        if !self.child_running.get() {
+            // SAFETY: the File owns a live descriptor for this call. flock has no
+            // pointer arguments; std does not expose the required nonblocking advisory lock.
+            unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
+}
+impl Lock {
+    pub(super) fn acquire(store: &Store) -> Result<Self> {
+        Self::at(&store.path.with_extension("git-lock"))
+    }
+    pub(crate) fn at(path: &Path) -> Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        ensure!(
+            // SAFETY: the File owns a live descriptor for this call. flock has no
+            // pointer arguments; std does not expose the required nonblocking advisory lock.
+            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
+            "Git workspace operation is still owned by another process"
+        );
+        Ok(Self {
+            file,
+            child_running: Cell::new(false),
+            creation: None,
+        })
+    }
+}
+
+pub(super) struct Capture {
+    pub(super) bytes: Vec<u8>,
+    pub(super) total: u64,
+}
+#[derive(Clone, Copy)]
+pub(super) struct GitFiles<'a> {
+    pub(super) index: &'a Path,
+    pub(super) objects: Option<(&'a Path, &'a Path)>,
+}
+pub(super) fn alternate_path(path: &Path) -> Result<String> {
+    let mut quoted = String::from("\"");
+    for c in path
+        .to_str()
+        .context("Git storage path must be UTF-8")?
+        .chars()
+    {
+        match c {
+            '\\' | '"' => {
+                quoted.push('\\');
+                quoted.push(c);
+            }
+            c if c.is_ascii_control() => quoted.push_str(&format!("\\{:03o}", c as u8)),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    Ok(quoted)
+}
+pub(super) fn capture(mut reader: impl Read, limit: usize) -> std::io::Result<Capture> {
+    let mut result = Capture {
+        bytes: Vec::new(),
+        total: 0,
+    };
+    let mut buffer = [0; 16384];
+    loop {
+        let count = reader.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(result);
+        }
+        result.total += count as u64;
+        let keep = count.min(limit.saturating_sub(result.bytes.len()));
+        result.bytes.extend_from_slice(&buffer[..keep]);
+    }
+}
+pub(super) fn args(values: &[&str]) -> Vec<OsString> {
+    values.iter().map(OsString::from).collect()
+}
+
+// These operations never execute a project hook, filter, pager or diff driver.
+// Source queries and worktree registration retain standard ignore configuration.
+// Managed operations override unsafe settings and discard Git environment overrides.
+pub(super) fn git(
+    lock: &Lock,
+    directory: &Path,
+    own_repo: bool,
+    values: &[OsString],
+    input: Option<&[u8]>,
+    files: Option<GitFiles<'_>>,
+    limit: usize,
+) -> Result<Capture> {
+    git_in(
+        lock,
+        directory,
+        if own_repo {
+            GitContext::Managed
+        } else {
+            GitContext::Source
+        },
+        values,
+        input,
+        files,
+        limit,
+    )
+}
+
+pub(super) enum GitContext {
+    Managed,
+    Source,
+    CurrentFolder,
+    Fetch,
+}
+pub(super) fn git_in(
+    lock: &Lock,
+    directory: &Path,
+    context: GitContext,
+    values: &[OsString],
+    input: Option<&[u8]>,
+    files: Option<GitFiles<'_>>,
+    limit: usize,
+) -> Result<Capture> {
+    // The user's folders may wait on macOS consent. A Bremen worktree's Git
+    // data lives in the user's repository, so its link target is checked.
+    if matches!(context, GitContext::Managed) {
+        if let Ok(link) = fs::read_to_string(directory.join(".git")) {
+            if let Some(data) = link.strip_prefix("gitdir: ") {
+                crate::folder_access::ensure(Path::new(data.trim()))?;
+            }
+        }
+    } else {
+        crate::folder_access::ensure(directory)?;
+    }
+    let mut command = Command::new("/usr/bin/git");
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("LC_ALL", "C")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // Missing promisor objects must not launch repository-configured helpers.
+        .env("GIT_NO_LAZY_FETCH", "1")
+        // Older system Git may ignore GIT_NO_LAZY_FETCH. No transport is
+        // authorized by a metadata, checkout, recovery or preview operation.
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+            "-c",
+            "core.splitIndex=false",
+            "-c",
+            "core.sparseCheckout=false",
+            "-c",
+            "core.sparseCheckoutCone=false",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.quotePath=true",
+        ])
+        .current_dir(directory)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if matches!(context, GitContext::Fetch) {
+        command
+            .env("GIT_ALLOW_PROTOCOL", "https:http:ssh:git:file")
+            // No total time limit: a slow but moving transfer continues until
+            // the user cancels. SSH keepalive and the HTTP low-speed limit fail
+            // a transfer that stops moving for about 15 seconds.
+            .env(
+                "GIT_SSH_COMMAND",
+                "ssh -oBatchMode=yes -oConnectTimeout=10 -oServerAliveInterval=5 -oServerAliveCountMax=3",
+            )
+            .args([
+                "-c",
+                "credential.interactive=false",
+                "-c",
+                "http.lowSpeedLimit=1",
+                "-c",
+                "http.lowSpeedTime=15",
+            ]);
+        if let Some(agent) = std::env::var_os("SSH_AUTH_SOCK") {
+            command.env("SSH_AUTH_SOCK", agent);
+        }
+    }
+    if matches!(context, GitContext::CurrentFolder) {
+        // Report Git's interpretation of pre-existing changes. Raw task file
+        // comparisons separately retain the actual bytes and permission bits.
+        // The caller disables all configured external filters before status.
+        command.env_remove("GIT_ATTR_NOSYSTEM");
+    } else {
+        command.args([
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.filemode=true",
+            "-c",
+            "core.attributesFile=/dev/null",
+        ]);
+    }
+    // Linked worktrees read repository-local includes such as ~/shared.config.
+    // HOME enables path expansion without enabling global/system configuration.
+    if let Some(home_directory) = std::env::var_os("HOME") {
+        command.env("HOME", home_directory);
+    }
+    if !matches!(context, GitContext::Source | GitContext::Fetch) {
+        command
+            .arg("--git-dir")
+            .arg(directory.join(".git"))
+            .arg("--work-tree")
+            .arg(directory);
+    }
+    if !matches!(context, GitContext::Managed) {
+        // Standard global/system ignore rules are part of the source file list.
+        // These operations do not run filters; hooks/fsmonitor are disabled.
+        command
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env_remove("GIT_CONFIG_NOSYSTEM");
+        if let Some(config_directory) = std::env::var_os("XDG_CONFIG_HOME") {
+            command.env("XDG_CONFIG_HOME", config_directory);
+        }
+    }
+    if let Some(files) = files {
+        command.env("GIT_INDEX_FILE", files.index);
+        if let Some((objects, repository_objects)) = files.objects {
+            command.env("GIT_OBJECT_DIRECTORY", objects).env(
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                alternate_path(repository_objects)?,
+            );
+        }
+    }
+    if let Some(input) = input {
+        // File-backed input avoids pipe deadlocks without keeping an extra copy.
+        use std::io::{Seek, SeekFrom};
+        let mut stdin = tempfile::tempfile()?;
+        stdin.write_all(input)?;
+        stdin.seek(SeekFrom::Start(0))?;
+        command.stdin(Stdio::from(stdin));
+    } else {
+        command.stdin(Stdio::null());
+    }
+    command.args(values).process_group(0);
+    let held = lock.file.try_clone()?;
+    let fd: RawFd = held.as_raw_fd();
+    // Git retains the operation lock if this host is killed mid-command. Only
+    // async-signal-safe syscalls run after fork, before exec.
+    // SAFETY: the closure only changes flags on the inherited lock descriptor,
+    // which remains owned through spawn. fcntl is async-signal-safe and the
+    // closure does not allocate or lock between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let capture_files = if matches!(context, GitContext::Fetch) {
+        let out = NamedTempFile::new()?;
+        let err = NamedTempFile::new()?;
+        command.stdout(out.reopen()?).stderr(err.reopen()?);
+        Some((out, err))
+    } else {
+        None
+    };
+    let mut child = command.spawn().context("cannot launch system Git")?;
+    lock.child_running.set(true);
+    let (out, err, status) = if let Some((out, err)) = capture_files {
+        let status = creation::wait_git(&mut child, lock);
+        (
+            capture(out.reopen()?, limit),
+            capture(err.reopen()?, 64 * 1024),
+            status,
+        )
+    } else {
+        let stdout = child.stdout.take().context("missing Git stdout")?;
+        let stderr = child.stderr.take().context("missing Git stderr")?;
+        std::thread::scope(|scope| {
+            let out = scope.spawn(|| capture(stdout, limit));
+            let err = scope.spawn(|| capture(stderr, 64 * 1024));
+            let status = child.wait();
+            (
+                out.join()
+                    .unwrap_or_else(|_| Err(std::io::Error::other("Git output reader failed"))),
+                err.join()
+                    .unwrap_or_else(|_| Err(std::io::Error::other("Git diagnostic reader failed"))),
+                status,
+            )
+        })
+    };
+    let status = status.context("Could not wait for Git")?;
+    lock.child_running.set(false);
+    let out = out?;
+    let err = err?;
+    ensure!(
+        status.success(),
+        "Git operation failed: {}",
+        String::from_utf8_lossy(&err.bytes)
+    );
+    Ok(out)
+}
+pub(super) fn metadata(lock: &Lock, root: &Path, own: bool, values: &[&str]) -> Result<Vec<u8>> {
+    metadata_in(
+        lock,
+        root,
+        if own {
+            GitContext::Managed
+        } else {
+            GitContext::Source
+        },
+        values,
+    )
+}
+pub(super) fn metadata_in(
+    lock: &Lock,
+    root: &Path,
+    context: GitContext,
+    values: &[&str],
+) -> Result<Vec<u8>> {
+    let out = git_in(
+        lock,
+        root,
+        context,
+        &args(values),
+        None,
+        None,
+        METADATA_LIMIT,
+    )?;
+    ensure!(
+        out.total <= METADATA_LIMIT as u64,
+        "Git metadata exceeds the supported size"
+    );
+    Ok(out.bytes)
+}
+pub(super) fn output_path(root: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    let path = std::str::from_utf8(bytes)?
+        .strip_suffix('\n')
+        .context("invalid Git path response")?;
+    Ok(root.join(path).canonicalize()?)
+}
+pub(super) fn git_path(lock: &Lock, root: &Path, own: bool, name: &str) -> Result<PathBuf> {
+    output_path(
+        root,
+        &metadata(lock, root, own, &["rev-parse", "--git-path", name])?,
+    )
+}
+pub(super) fn regular_identity(path: &Path) -> Result<FileIdentity> {
+    let meta = fs::symlink_metadata(path)?;
+    ensure!(meta.is_file(), "Git connection is not a regular file");
+    Ok(FileIdentity {
+        device: meta.dev(),
+        inode: meta.ino(),
+    })
+}
+pub(super) fn admin_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "invalid Git administrative file"
+    );
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() <= limit,
+        "Git administrative file exceeds its size limit"
+    );
+    Ok(bytes)
+}
+pub(super) fn connection(path: &Path, base: &Path, prefix: &str) -> Result<PathBuf> {
+    let text = String::from_utf8(admin_file(path, 16384)?)?;
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    Ok(base
+        .join(
+            text.strip_prefix(prefix)
+                .context("invalid Git worktree connection")?,
+        )
+        .canonicalize()?)
+}
+pub(super) fn oid(bytes: &[u8]) -> Result<String> {
+    let value = std::str::from_utf8(bytes)?.trim();
+    ensure!(
+        [40, 64].contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid Git object identity"
+    );
+    Ok(value.into())
+}
+pub(super) fn identity(path: &Path) -> Result<FileIdentity> {
+    let meta = fs::symlink_metadata(path)?;
+    ensure!(
+        meta.is_dir() && !meta.file_type().is_symlink(),
+        "workspace identity is not a directory"
+    );
+    Ok(FileIdentity {
+        device: meta.dev(),
+        inode: meta.ino(),
+    })
+}
+pub(super) fn load(db: &Connection, id: i64) -> Result<Option<GitWorkspace>> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT data FROM git_workspaces WHERE task_id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    raw.map(store::decode).transpose()
+}
+pub(crate) fn for_workspace(db: &Connection, workspace: &Path) -> Result<Option<GitWorkspace>> {
+    let raw: Option<String> = db.query_row(
+        "SELECT g.data FROM git_workspaces g JOIN tasks t ON t.id=g.task_id WHERE t.workspace=?1",
+        [workspace.to_str()], |r| r.get(0),
+    ).optional()?;
+    raw.map(store::decode).transpose()
+}
+pub(crate) fn revision(db: &Connection, workspace: &Path) -> Result<String> {
+    let managed = for_workspace(db, workspace)?;
+    crate::workspace::revision_with_baseline(
+        workspace,
+        managed.as_ref().map(|v| v.source_head.as_str()),
+    )
+}
+
+pub(super) fn save(db: &Connection, value: &GitWorkspace) -> Result<()> {
+    db.execute(
+        "UPDATE git_workspaces SET data=?2 WHERE task_id=?1",
+        params![value.task_id, store::encode(value)?],
+    )?;
+    Ok(())
+}
+pub(super) fn validate(value: &GitWorkspace) -> Result<()> {
+    ensure!(
+        identity(&value.directory)? == value.directory_identity,
+        "managed workspace directory was replaced"
+    );
+    let worktree = value.worktree.as_ref().context(
+        "legacy snapshot is retained for manual export; create a new Git task to continue",
+    )?;
+    ensure!(
+        !worktree.branch.is_empty(),
+        "legacy snapshot worktree is retained for manual export; create a new Git task to continue"
+    );
+    let git_file = value.directory.join(".git");
+    ensure!(
+        regular_identity(&git_file)? == worktree.git_file_identity
+            && Some(identity(&worktree.git_directory)?) == value.git_identity
+            && identity(&worktree.common_directory)? == worktree.common_identity
+            && connection(&git_file, &value.directory, "gitdir: ")? == worktree.git_directory
+            && connection(
+                &worktree.git_directory.join("gitdir"),
+                &worktree.git_directory,
+                ""
+            )? == git_file
+            && connection(
+                &worktree.git_directory.join("commondir"),
+                &worktree.git_directory,
+                ""
+            )? == worktree.common_directory,
+        "managed Git worktree connection was replaced"
+    );
+    ensure!(
+        admin_file(&worktree.git_directory.join("sitta-owner"), 128)?
+            == value.owner_token.as_bytes(),
+        "managed Git workspace ownership changed"
+    );
+    Ok(())
+}
+pub(crate) fn validate_managed(db: &Connection, workspace: &Path) -> Result<()> {
+    let mut query = db.prepare(
+        "SELECT g.data FROM git_workspaces g JOIN tasks t ON t.id=g.task_id WHERE t.workspace=?1 OR substr(t.workspace,1,length(?1)+1)=?1||'/' OR substr(?1,1,length(t.workspace)+1)=t.workspace||'/'",
+    )?;
+    let rows = query.query_map([workspace.to_str()], |r| r.get::<_, String>(0))?;
+    for row in rows {
+        let value: GitWorkspace = store::decode(row?)?;
+        ensure!(
+            value.phase == GitWorkspacePhase::Ready,
+            "Git workspace preparation is not complete"
+        );
+        validate(&value)?;
+    }
+    Ok(())
+}
+
+pub(super) fn relative(bytes: &[u8]) -> Result<PathBuf> {
+    let path = PathBuf::from(std::str::from_utf8(bytes).context("Git file paths must be UTF-8")?);
+    ensure!(
+        !path.as_os_str().is_empty()
+            && path
+                .components()
+                .all(|c| matches!(c, Component::Normal(s) if !s.eq_ignore_ascii_case(".git"))),
+        "unsupported Git file path"
+    );
+    Ok(path)
+}
+// Include tracked files even when ignored, plus ordinary untracked files. Read
+// actual paths rather than relying on the index stat cache.
+pub(super) struct PreviewPaths {
+    pub(super) selected: BTreeSet<PathBuf>,
+    pub(super) index_entries: Vec<u8>,
+    pub(super) include_baseline: bool,
+}
+pub(super) fn paths(lock: &Lock, root: &Path, own: bool) -> Result<PreviewPaths> {
+    let entries = metadata(lock, root, own, &["ls-files", "--stage", "-z"])?;
+    let mut paths = BTreeSet::new();
+    let nonempty_entries = entries.split(|b| *b == 0).filter(|e| !e.is_empty());
+    for entry in nonempty_entries {
+        let split = entry
+            .iter()
+            .position(|b| *b == b'\t')
+            .context("invalid Git index entry")?;
+        let header = std::str::from_utf8(&entry[..split])?;
+        let fields: Vec<_> = header.split(' ').collect();
+        ensure!(
+            fields.len() == 3 && fields[2] == "0",
+            "resolve task index conflicts before reading a diff"
+        );
+        ensure!(
+            fields[0] != "160000",
+            "submodule workspaces are not supported yet"
+        );
+        paths.insert(relative(&entry[split + 1..])?);
+    }
+    let untracked = metadata(
+        lock,
+        root,
+        own,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    )?;
+    let untracked_entries = untracked.split(|b| *b == 0).filter(|e| !e.is_empty());
+    for entry in untracked_entries {
+        ensure!(
+            !entry.ends_with(b"/"),
+            "nested Git repositories are not supported in task diffs"
+        );
+        paths.insert(relative(entry)?);
+    }
+    ensure!(
+        paths.len() <= 100_000,
+        "workspace contains too many Git paths"
+    );
+    Ok(PreviewPaths {
+        selected: paths,
+        index_entries: entries,
+        include_baseline: true,
+    })
+}
+// Index/baseline paths may now name directories or have a file in place of an
+// old parent directory. Those old files are deleted; current descendants or
+// replacement files are selected separately. Never traverse a symlink parent.
+pub(super) fn entry(root: &Path, relative: &Path) -> Result<Option<(PathBuf, fs::Metadata)>> {
+    let mut parent = root.to_path_buf();
+    for part in relative.parent().unwrap_or(Path::new("")).components() {
+        parent.push(part);
+        match fs::symlink_metadata(&parent) {
+            Ok(info) => {
+                ensure!(!info.file_type().is_symlink(), "Git path crosses a symlink");
+                if info.is_file() {
+                    return Ok(None);
+                }
+                ensure!(info.is_dir(), "unsupported Git parent directory");
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let path = root.join(relative);
+    match fs::symlink_metadata(&path) {
+        Ok(info) if info.is_dir() => Ok(None),
+        Ok(info) => Ok(Some((path, info))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+pub(super) fn validate_link(root: &Path, relative: &Path, path: &Path) -> Result<PathBuf> {
+    let target = fs::read_link(path)?;
+    resolve_link(
+        root,
+        relative.parent().unwrap_or(Path::new("")),
+        &target,
+        &mut 0,
+    )?;
+    Ok(target)
+}
+// Resolve existing links before processing subsequent `..` components. A
+// missing suffix is allowed only after proving its existing prefix stays inside
+// the project; lexical normalization alone cannot establish that containment.
+pub(super) fn resolve_link(
+    root: &Path,
+    base: &Path,
+    target: &Path,
+    links: &mut usize,
+) -> Result<PathBuf> {
+    ensure!(
+        !target.is_absolute(),
+        "absolute symlinks are not supported in task worktrees"
+    );
+    let mut normalized = base.to_path_buf();
+    for component in target.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(name) => {
+                ensure!(
+                    !name.eq_ignore_ascii_case(".git"),
+                    "worktree symlink points into Git metadata"
+                );
+                normalized.push(name);
+                match fs::symlink_metadata(root.join(&normalized)) {
+                    Ok(info) if info.file_type().is_symlink() => {
+                        *links += 1;
+                        ensure!(*links <= 40, "too many worktree symlink traversals");
+                        normalized = resolve_link(
+                            root,
+                            normalized.parent().unwrap_or(Path::new("")),
+                            &fs::read_link(root.join(&normalized))?,
+                            links,
+                        )?;
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Component::ParentDir => {
+                ensure!(normalized.pop(), "worktree symlink escapes the project")
+            }
+            _ => bail!("unsupported worktree symlink"),
+        }
+    }
+    Ok(normalized)
+}
+// Disable every configured filter, including process and required filters. Git
+// still handles built-in attributes (EOL/encoding) consistently on checkout/add.
+pub(super) fn without_filters(lock: &Lock, root: &Path, own: bool) -> Result<Vec<OsString>> {
+    let keys = metadata(lock, root, own, &["config", "--name-only", "--list", "-z"])?;
+    let mut values = Vec::new();
+    let config_keys = keys.split(|b| *b == 0).filter(|k| !k.is_empty());
+    for key in config_keys {
+        let key = std::str::from_utf8(key)?;
+        if key.starts_with("filter.") {
+            if let Some((_, property)) = key.rsplit_once('.') {
+                if ["clean", "smudge", "process", "required"].contains(&property) {
+                    values.push("-c".into());
+                    values.push(
+                        format!(
+                            "{key}={}",
+                            if property == "required" { "false" } else { "" }
+                        )
+                        .into(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(values)
+}
+
+// Native staging replaces repeated hash-object calls. Neither the real
+// index nor the shared object database receives preview state.
+pub(super) fn tree(
+    lock: &Lock,
+    workspace: &GitWorkspace,
+    paths: PreviewPaths,
+    index: &Path,
+    objects: Option<(&Path, &Path)>,
+    overrides: &[OsString],
+) -> Result<String> {
+    let root = &workspace.directory;
+    let files = Some(GitFiles { index, objects });
+    let with_overrides = |command: &[&str]| {
+        let mut values = overrides.to_vec();
+        values.extend(args(command));
+        values
+    };
+    git(
+        lock,
+        root,
+        true,
+        &with_overrides(&[
+            "read-tree",
+            if paths.include_baseline {
+                &workspace.source_head
+            } else {
+                "--empty"
+            },
+        ]),
+        None,
+        files,
+        1024,
+    )?;
+    // Keep conversion and mode metadata without trusting the real index's stat
+    // cache or assume-unchanged flags. Baseline entries also cover untracked or
+    // ignored files removed from the task index; current entries take precedence.
+    let mut index_entries = paths.index_entries;
+    let mut records = Vec::new();
+    for relative in &paths.selected {
+        let Some((path, meta)) = entry(root, relative)? else {
+            // A zero mode removes the old entry without recursively adding a
+            // directory that replaced it (which could contain ignored files).
+            index_entries.extend_from_slice(
+                format!("0 {}\t", "0".repeat(workspace.source_head.len())).as_bytes(),
+            );
+            index_entries.extend_from_slice(relative.as_os_str().as_encoded_bytes());
+            index_entries.push(0);
+            continue;
+        };
+        ensure!(
+            meta.is_file() || meta.file_type().is_symlink(),
+            "unsupported Git workspace entry: {}",
+            relative.display()
+        );
+        if meta.file_type().is_symlink() {
+            validate_link(root, relative, &path)?;
+        }
+        records.extend_from_slice(relative.as_os_str().as_encoded_bytes());
+        records.push(0);
+    }
+    if !index_entries.is_empty() {
+        git(
+            lock,
+            root,
+            true,
+            &with_overrides(&["update-index", "--add", "--replace", "-z", "--index-info"]),
+            Some(&index_entries),
+            files,
+            1024,
+        )?;
+    }
+    if !records.is_empty() {
+        let mut values = overrides.to_vec();
+        values.extend(args(&[
+            "add",
+            "--force",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ]));
+        git(lock, root, true, &values, Some(&records), files, 1024)?;
+    }
+    oid(&git(
+        lock,
+        root,
+        true,
+        &with_overrides(&["write-tree"]),
+        None,
+        files,
+        1024,
+    )?
+    .bytes)
+}
+
+pub(super) const BRANCH_LIMIT: usize = 200;
+
+impl Store {
+    /// Read the branches and uncommitted paths of a Git project root. Returns
+    /// None for a folder that is not a repository root, which can only be used
+    /// as the current folder. Nothing in the project is changed.
+    pub fn git_source_summary(&self, source: &Path) -> Result<Option<GitSourceSummary>> {
+        crate::folder_access::ensure(source)?;
+        let source = source.canonicalize()?;
+        ensure!(source.is_dir(), "project folder is missing");
+        if !source.join(".git").try_exists()? {
+            return Ok(None);
+        }
+        let lock = Lock::acquire(self)?;
+        let top = metadata(&lock, &source, false, &["rev-parse", "--show-toplevel"])?;
+        let top = std::str::from_utf8(&top)?
+            .strip_suffix('\n')
+            .context("invalid Git root response")?;
+        if PathBuf::from(top).canonicalize()? != source {
+            return Ok(None);
+        }
+        let default = metadata(
+            &lock,
+            &source,
+            false,
+            &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+        )
+        .ok()
+        .and_then(|value| String::from_utf8(value).ok())
+        .and_then(|value| {
+            value
+                .trim()
+                .strip_prefix("refs/remotes/origin/")
+                .map(str::to_owned)
+        });
+        let refs = metadata(
+            &lock,
+            &source,
+            false,
+            &[
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(symref)",
+                "refs/heads",
+                "refs/remotes",
+            ],
+        )?;
+        let mut branches = Vec::new();
+        for line in std::str::from_utf8(&refs)?.lines() {
+            let mut fields = line.split('\0');
+            let (Some(name), Some(commit), Some(head)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                bail!("invalid Git branch response");
+            };
+            if fields.next().is_some_and(|v| !v.is_empty()) {
+                continue;
+            }
+            let reference = name;
+            let name = reference
+                .strip_prefix("refs/heads/")
+                .or_else(|| reference.strip_prefix("refs/remotes/"))
+                .context("invalid branch reference")?;
+            branches.push(GitBranch {
+                reference: reference.into(),
+                default: reference.starts_with("refs/heads/") && default.as_deref() == Some(name),
+                current: head == "*",
+                name: name.into(),
+                commit: commit.into(),
+            });
+        }
+        if let Some(default) = &default {
+            if !branches.iter().any(|b| b.default) {
+                if let Some(branch) = branches
+                    .iter_mut()
+                    .find(|b| b.reference == format!("refs/remotes/origin/{default}"))
+                {
+                    branch.default = true;
+                }
+            }
+        }
+        if !branches.iter().any(|b| b.default) {
+            let configured = metadata(
+                &lock,
+                &source,
+                false,
+                &["config", "--get", "init.defaultBranch"],
+            )
+            .ok()
+            .and_then(|v| String::from_utf8(v).ok())
+            .map(|v| v.trim().to_owned());
+            let name = configured
+                .as_deref()
+                .filter(|n| {
+                    branches
+                        .iter()
+                        .any(|b| b.name == *n && b.reference.starts_with("refs/heads/"))
+                })
+                .or_else(|| {
+                    ["main", "master"].into_iter().find(|n| {
+                        branches
+                            .iter()
+                            .any(|b| b.name == *n && b.reference.starts_with("refs/heads/"))
+                    })
+                })
+                .or_else(|| branches.iter().find(|b| b.current).map(|b| b.name.as_str()))
+                .map(str::to_owned);
+            for branch in &mut branches {
+                branch.default = branch.reference.starts_with("refs/heads/")
+                    && Some(&branch.name) == name.as_ref();
+            }
+        }
+        // Default first, then the checked-out branch, then by name.
+        branches.sort_by(|a, b| {
+            (!a.default, !a.current, &a.name).cmp(&(!b.default, !b.current, &b.name))
+        });
+        let truncated = branches.len() > BRANCH_LIMIT;
+        branches.truncate(BRANCH_LIMIT);
+        let mut status_args = without_filters(&lock, &source, false)?;
+        status_args.extend(args(&[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=dirty",
+        ]));
+        let status = refreshed_status(&lock, &self.path, &source, &status_args)?;
+        let mut uncommitted = 0;
+        let mut records = status.split(|b| *b == 0).filter(|r| !r.is_empty());
+        while let Some(record) = records.next() {
+            uncommitted += 1;
+            // Renames and copies carry their original path as a second record.
+            if record.iter().take(2).any(|b| matches!(b, b'R' | b'C')) {
+                records.next();
+            }
+        }
+        Ok(Some(GitSourceSummary {
+            branches,
+            truncated,
+            uncommitted,
+        }))
+    }
+
+    pub fn git_workspace(&self, task_id: i64) -> Result<Option<GitWorkspace>> {
+        self.task(task_id)?;
+        load(&self.db, task_id)
+    }
+
+    /// The task's Git indexes, refs and objects may live outside its working files.
+    pub(crate) fn git_write_directories(&self, task_id: i64) -> Result<Vec<PathBuf>> {
+        if let Some(worktree) = self.git_workspace(task_id)?.and_then(|g| g.worktree) {
+            return Ok(vec![worktree.git_directory, worktree.common_directory]);
+        }
+        let workspace = self.task(task_id)?.workspace;
+        let mut repository = None;
+        for parent in workspace.ancestors() {
+            if parent.join(".git").try_exists()? {
+                repository = Some(parent);
+                break;
+            }
+        }
+        let Some(repository) = repository else {
+            return Ok(Vec::new());
+        };
+        let lock = Lock::at(&self.path.with_extension("git-lock"))?;
+        ["--absolute-git-dir", "--git-common-dir"]
+            .into_iter()
+            .map(|flag| {
+                output_path(
+                    repository,
+                    &metadata_in(
+                        &lock,
+                        repository,
+                        GitContext::CurrentFolder,
+                        &["rev-parse", flag],
+                    )?,
+                )
+            })
+            .collect()
+    }
+
+    /// Start a task branch at source HEAD, leaving all source working files alone.
+    /// Reuse the returned task when continuing work; creation is an explicit choice.
+    pub fn create_git_task(&mut self, request: &str, source: &Path) -> Result<Task> {
+        self.create_git_task_from(request, source, "HEAD")
+    }
+
+    /// Start at a chosen local revision. Resolve it once before creating the branch.
+    pub fn create_git_task_from(
+        &mut self,
+        request: &str,
+        source: &Path,
+        base: &str,
+    ) -> Result<Task> {
+        self.create_git_task_with_saved_crew(request, source, base, None)
+    }
+
+    /// Start from a chosen commit with an explicit crew, or the current default.
+    pub fn create_git_task_with_saved_crew(
+        &mut self,
+        request: &str,
+        source: &Path,
+        base: &str,
+        crew: Option<i64>,
+    ) -> Result<Task> {
+        self.create_git_task_with_configuration(request, source, base, None, |db| {
+            crate::crews::choose(db, crew)
+        })
+    }
+
+    /// Pin ad-hoc roles while creating the same managed Git worktree as a crew task.
+    pub fn create_git_task_with_roles(
+        &mut self,
+        request: &str,
+        source: &Path,
+        base: &str,
+        roles: &[RoleRef],
+        planner: Option<i64>,
+    ) -> Result<Task> {
+        self.create_git_task_with_configuration(request, source, base, None, |db| {
+            crate::roles::snapshot(db, roles, planner)
+        })
+    }
+
+    /// Use the same crew selection and pinned execution contract as a current-folder task.
+    pub fn create_git_task_with_crew(
+        &mut self,
+        request: &str,
+        source: &Path,
+        base: &str,
+        crew: &CrewSelection,
+    ) -> Result<Task> {
+        self.create_git_task_with_configuration(request, source, base, None, |db| {
+            crate::crews::select(db, crew)
+        })
+    }
+
+    pub(super) fn create_git_task_with_configuration(
+        &mut self,
+        request: &str,
+        source: &Path,
+        base: &str,
+        control: Option<&GitCreationControl>,
+        select: impl FnOnce(&Connection) -> Result<CrewRef>,
+    ) -> Result<Task> {
+        ensure!(!request.trim().is_empty(), "request is required");
+        if let Some(control) = control {
+            control.check()?;
+        }
+        let source = source.canonicalize()?;
+        ensure!(
+            source.is_dir() && !self.path.starts_with(&source),
+            "task storage must be outside the source project"
+        );
+        let mut lock = Lock::acquire(self)?;
+        lock.creation = control.cloned();
+        let top = metadata(&lock, &source, false, &["rev-parse", "--show-toplevel"])?;
+        ensure!(
+            PathBuf::from(
+                std::str::from_utf8(&top)?
+                    .strip_suffix('\n')
+                    .context("invalid Git root response")?
+            )
+            .canonicalize()?
+                == source,
+            "open the Git repository root to create a task"
+        );
+        let source_head = oid(&metadata(
+            &lock,
+            &source,
+            false,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{base}^{{commit}}"),
+            ],
+        )?)?;
+        let base_name = metadata(
+            &lock,
+            &source,
+            false,
+            &[
+                "rev-parse",
+                "--symbolic-full-name",
+                "--verify",
+                "--end-of-options",
+                base,
+            ],
+        )?;
+        let base_name = std::str::from_utf8(&base_name)?.trim_end_matches('\n');
+        let base_branch = base_name
+            .strip_prefix("refs/heads/")
+            .or_else(|| base_name.strip_prefix("refs/remotes/"))
+            .map(str::to_owned);
+        // Validate committed paths, not the unrelated source index or dirty files.
+        let entries = metadata(
+            &lock,
+            &source,
+            false,
+            &["ls-tree", "-r", "-z", &source_head],
+        )?;
+        let mut selected = Vec::new();
+        let nonempty_entries = entries.split(|b| *b == 0).filter(|e| !e.is_empty());
+        for entry in nonempty_entries {
+            let split = entry
+                .iter()
+                .position(|b| *b == b'\t')
+                .context("invalid Git tree entry")?;
+            ensure!(
+                !entry.starts_with(b"160000 "),
+                "submodule workspaces are not supported yet"
+            );
+            selected.push(relative(&entry[split + 1..])?);
+        }
+        ensure!(
+            selected.len() <= 100_000,
+            "workspace contains too many Git paths"
+        );
+        let manager = self.path.with_extension("workspaces");
+        fs::create_dir_all(&manager)?;
+        let manager = manager.canonicalize()?;
+        ensure!(
+            !manager.starts_with(&source),
+            "managed workspaces must be outside the source project"
+        );
+        if let Some(control) = control {
+            control.check()?;
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::trash::ensure_workspace_available(&tx, &source)?;
+        let reference = select(&tx)?;
+        let pending_directory = tempfile::Builder::new()
+            .prefix("task-")
+            .tempdir_in(&manager)?;
+        let directory = pending_directory.path().to_path_buf();
+        let token = directory
+            .file_name()
+            .context("missing workspace name")?
+            .to_str()
+            .context("invalid workspace name")?
+            .to_owned();
+        tx.execute(
+            "INSERT INTO tasks(id,request,workspace,state,initial_delivery) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3,'{\"state\":\"pending\"}')",
+            params![request, directory.to_str(), store::encode(&TaskState::Blocked)?],
+        )?;
+        let id = tx.last_insert_rowid();
+        crate::crews::attach(&tx, id, reference)?;
+        crate::accounts::capture_labels(&tx, id, &crate::crews::revision(&tx, reference)?.config)?;
+        let mut value = GitWorkspace {
+            task_id: id,
+            source,
+            directory: directory.clone(),
+            source_head,
+            base_reference: base_branch.as_ref().map(|_| base_name.to_owned()),
+            base_branch,
+            fetch_error: None,
+            initial_revision: None,
+            phase: GitWorkspacePhase::Preparing,
+            directory_identity: identity(&directory)?,
+            git_identity: None,
+            worktree: None,
+            owner_token: token,
+        };
+        tx.execute(
+            "INSERT INTO git_workspaces(task_id,data) VALUES(?1,?2)",
+            params![id, store::encode(&value)?],
+        )?;
+        store::audit(&tx, id, None, "git_workspace_preparing", &value)?;
+        if let Some(control) = control {
+            control.record_task(Some(id));
+        }
+        if let Err(error) = tx.commit() {
+            if let Some(control) = control {
+                control.record_task(None);
+            }
+            return Err(error.into());
+        }
+        // Failed configuration validation must not leave an untracked workspace.
+        let _ = pending_directory.keep();
+        self.prepare_git(&lock, &mut value, &selected)
+            .with_context(|| {
+                format!("Git task {id} remains recorded; inspect its workspace before recovery")
+            })?;
+        self.task(id)
+    }
+    pub(super) fn prepare_git(
+        &mut self,
+        lock: &Lock,
+        value: &mut GitWorkspace,
+        selected: &[PathBuf],
+    ) -> Result<()> {
+        let mut add = args(&[
+            "worktree",
+            "add",
+            "-b",
+            &format!("bremen/{}", value.owner_token),
+            "--no-checkout",
+            "--lock",
+            "--reason",
+            "Bremen task",
+        ]);
+        add.push(value.directory.as_os_str().to_owned());
+        add.push(value.source_head.clone().into());
+        git(lock, &value.source, false, &add, None, None, 1024)?;
+        let git_directory = output_path(
+            &value.directory,
+            &metadata(
+                lock,
+                &value.directory,
+                true,
+                &["rev-parse", "--absolute-git-dir"],
+            )?,
+        )?;
+        let common_directory = output_path(
+            &value.directory,
+            &metadata(
+                lock,
+                &value.directory,
+                true,
+                &["rev-parse", "--git-common-dir"],
+            )?,
+        )?;
+        value.git_identity = Some(identity(&git_directory)?);
+        value.worktree = Some(GitWorktree {
+            common_identity: identity(&common_directory)?,
+            git_file_identity: regular_identity(&value.directory.join(".git"))?,
+            branch: format!("bremen/{}", value.owner_token),
+            git_directory: git_directory.clone(),
+            common_directory,
+        });
+        fs::write(git_directory.join("sitta-owner"), &value.owner_token)?;
+        save(&self.db, value)?;
+        if let Some(control) = &lock.creation {
+            control.phase(GitCreationPhase::CheckingOut)?;
+        }
+        let mut checkout = without_filters(lock, &value.directory, true)?;
+        checkout.extend(args(&["read-tree", "--reset", "-u", &value.source_head]));
+        git(lock, &value.directory, true, &checkout, None, None, 1024)?;
+        if let Some(control) = &lock.creation {
+            control.check()?;
+        }
+        for relative in selected {
+            if let Some((path, meta)) = entry(&value.directory, relative)? {
+                if meta.file_type().is_symlink() {
+                    validate_link(&value.directory, relative, &path)?;
+                }
+            }
+        }
+        #[cfg(test)]
+        tests::after_checkout(value);
+        value.initial_revision = Some(crate::workspace::revision_with_baseline(
+            &value.directory,
+            Some(&value.source_head),
+        )?);
+        value.phase = GitWorkspacePhase::Prepared;
+        save(&self.db, value)?;
+        if let Some(control) = &lock.creation {
+            control.check()?;
+        }
+        self.finalize_git(value)
+    }
+    pub(super) fn finalize_git(&mut self, value: &mut GitWorkspace) -> Result<()> {
+        validate(value)?;
+        ensure!(
+            value.initial_revision.as_ref()
+                == Some(&crate::workspace::revision_with_baseline(
+                    &value.directory,
+                    Some(&value.source_head)
+                )?),
+            "prepared workspace changed before activation"
+        );
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(
+            store::task(&tx, value.task_id)?.state == TaskState::Blocked,
+            "prepared task state changed"
+        );
+        value.phase = GitWorkspacePhase::Ready;
+        save(&tx, value)?;
+        store::workspace_free(&tx, &value.directory)?;
+        store::state(&tx, value.task_id, TaskState::Ready)?;
+        store::checkpoint(
+            &tx,
+            &store::task(&tx, value.task_id)?,
+            None,
+            Progress::default(),
+        )?;
+        store::audit(&tx, value.task_id, None, "git_workspace_ready", value)?;
+        tx.commit()?;
+        Ok(())
+    }
+    /// Reattach a validated workspace, or finish an already sealed preparation.
+    /// Incomplete checkout stays blocked; it is never replayed on reopen.
+    pub fn recover_git_workspace(&mut self, task_id: i64) -> Result<GitWorkspace> {
+        let lock = Lock::acquire(self)?;
+        let mut value = load(&self.db, task_id)?.context("task has no managed Git workspace")?;
+        ensure!(
+            value.phase != GitWorkspacePhase::Preparing,
+            "workspace checkout was interrupted before sealing; partial files remain blocked"
+        );
+        validate(&value)?;
+        let commit = &value.source_head;
+        metadata(
+            &lock,
+            &value.directory,
+            true,
+            &["cat-file", "-e", &format!("{commit}^{{commit}}")],
+        )?;
+        if value.phase == GitWorkspacePhase::Prepared {
+            self.finalize_git(&mut value)?;
+        }
+        Ok(value)
+    }
+    /// Compare current task files to the selected starting commit. Never stages the
+    /// task's index or applies changes to the original project.
+    pub fn git_diff(&mut self, task_id: i64) -> Result<GitDiff> {
+        let lock = Lock::acquire(self)?;
+        let tx = self.db.unchecked_transaction()?;
+        let value = load(&tx, task_id)?.context("task has no managed Git workspace")?;
+        let observed = WorkspaceRead::observe(&tx, task_id)?;
+        #[cfg(test)]
+        tests::during_diff();
+        let revision =
+            crate::workspace::revision_with_baseline(&value.directory, Some(&value.source_head))?;
+        let baseline = &value.source_head;
+        let mut selected = paths(&lock, &value.directory, true)?;
+        // A command may unstage a baseline file or change ignore rules. Its
+        // actual contents still belong to the task's comparison boundary.
+        let baseline_entries = metadata(
+            &lock,
+            &value.directory,
+            true,
+            &["ls-tree", "-r", "--name-only", "-z", baseline],
+        )?;
+        let baseline_paths = baseline_entries
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty());
+        for path in baseline_paths {
+            selected.selected.insert(relative(path)?);
+        }
+        let temporary =
+            NamedTempFile::new_in(self.path.parent().context("missing store directory")?)?;
+        let index = temporary.path().to_path_buf();
+        fs::remove_file(&index)?;
+        let objects = tempfile::tempdir_in(self.path.parent().context("missing store directory")?)?;
+        let repository_objects = git_path(&lock, &value.directory, true, "objects")?;
+        let overrides = without_filters(&lock, &value.directory, true)?;
+        let current = tree(
+            &lock,
+            &value,
+            selected,
+            &index,
+            Some((objects.path(), &repository_objects)),
+            &overrides,
+        )?;
+        let baseline = value.source_head.clone();
+        let mut summary = overrides.clone();
+        summary.extend(args(&[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--raw",
+            "--no-abbrev",
+            "--numstat",
+            "-z",
+            &baseline,
+            &current,
+            "--",
+        ]));
+        let summary = git(
+            &lock,
+            &value.directory,
+            true,
+            &summary,
+            None,
+            Some(GitFiles {
+                index: &index,
+                objects: Some((objects.path(), &repository_objects)),
+            }),
+            METADATA_LIMIT,
+        )?;
+        ensure!(
+            summary.total == summary.bytes.len() as u64,
+            "workspace change list exceeds display limit"
+        );
+        let mut files = diff_files(&summary.bytes)?;
+        let mut diff = overrides;
+        diff.extend(args(&[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--binary",
+            &baseline,
+            &current,
+            "--",
+        ]));
+        let out = git(
+            &lock,
+            &value.directory,
+            true,
+            &diff,
+            None,
+            Some(GitFiles {
+                index: &index,
+                objects: Some((objects.path(), &repository_objects)),
+            }),
+            DIFF_LIMIT,
+        )?;
+        attach_patches(&mut files, &out.bytes, out.total > out.bytes.len() as u64);
+        let mut states = files.iter().map(|file| (file.path.clone(), None)).collect();
+        ensure!(
+            crate::workspace::revision_with_states(
+                &value.directory,
+                Some(&value.source_head),
+                &mut states
+            )? == revision,
+            "workspace changed while reading its diff"
+        );
+        for file in &mut files {
+            file.current_state = states.remove(&file.path).flatten();
+        }
+        tx.commit()?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        observed.validate(&tx)?;
+        tx.commit()?;
+        Ok(GitDiff {
+            files,
+            baseline_commit: baseline,
+            workspace_revision: revision,
+            truncated: out.total > out.bytes.len() as u64,
+            total_bytes: out.total,
+            patch: out.bytes,
+        })
+    }
+}
+
+// A nested repository can own history used by checkouts outside this store.
+// Walk one directory at a time, without following links or retaining all paths.
+pub(crate) fn ensure_no_nested_git(root: &Path) -> Result<()> {
+    fn ensure_not_bare(path: &Path) -> Result<()> {
+        let metadata = |name: &str| -> Result<Option<fs::Metadata>> {
+            match fs::symlink_metadata(path.join(name)) {
+                Ok(value) => Ok(Some(value)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        };
+        // Bare repositories have no .git marker. Also retain stores whose HEAD
+        // or object directory is a link; inspection must never follow it.
+        let bare = metadata("HEAD")?.is_some_and(|m| m.is_file() || m.is_symlink())
+            && metadata("objects")?.is_some_and(|m| m.is_dir() || m.is_symlink());
+        ensure!(
+            !bare,
+            "The workspace contains a separate Git repository and cannot be cleaned up automatically"
+        );
+        Ok(())
+    }
+    // The original directory can itself become a bare repository after its
+    // checkout pointer is removed, without changing its directory identity.
+    ensure_not_bare(root)?;
+    let mut directories = vec![fs::read_dir(root)?];
+    while let Some(directory) = directories.last_mut() {
+        let Some(entry) = directory.next() else {
+            directories.pop();
+            continue;
+        };
+        let entry = entry?;
+        if entry.file_name().eq_ignore_ascii_case(".git") {
+            ensure!(
+                directories.len() == 1 && entry.file_name() == ".git",
+                "The workspace contains a separate Git repository and cannot be cleaned up automatically"
+            );
+            continue; // The managed checkout's own .git pointer was validated.
+        }
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        ensure_not_bare(&path)?;
+        ensure!(
+            directories.len() < 128,
+            "The workspace is too deeply nested to inspect Git repositories safely"
+        );
+        directories.push(fs::read_dir(path)?);
+    }
+    Ok(())
+}
+
+pub(super) fn validate_removal_registration(value: &GitWorkspace) -> Result<()> {
+    let worktree = value.worktree.as_ref().context("missing Git worktree")?;
+    ensure!(
+        Some(identity(&worktree.git_directory)?) == value.git_identity
+            && identity(&worktree.common_directory)? == worktree.common_identity
+            && Path::new(
+                String::from_utf8(admin_file(&worktree.git_directory.join("gitdir"), 16384)?)?
+                    .trim_end_matches('\n')
+            ) == value.directory.join(".git")
+            && connection(
+                &worktree.git_directory.join("commondir"),
+                &worktree.git_directory,
+                ""
+            )? == worktree.common_directory
+            && admin_file(&worktree.git_directory.join("sitta-owner"), 128)?
+                == value.owner_token.as_bytes(),
+        "Ownership of the Git workspace changed during cleanup"
+    );
+    Ok(())
+}
+
+impl Store {
+    pub(crate) fn remove_trashed_git_workspace(&mut self, id: i64) -> Result<()> {
+        let Some(value) = load(&self.db, id)? else {
+            return Ok(());
+        };
+        let lock = Lock::acquire(self)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let purging: bool = tx.query_row(
+            "SELECT purging FROM task_trash WHERE task_id=?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        ensure!(purging, "The task is not marked for permanent deletion");
+        let manager = self.path.with_extension("workspaces");
+        ensure!(
+            manager.canonicalize()? == manager
+                && value.directory.parent() == Some(manager.as_path()),
+            "This is not a Bremen-managed workspace"
+        );
+        let shared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id<>?1 AND (workspace=?2 OR substr(workspace,1,length(?2)+1)=?2||'/' OR substr(?2,1,length(workspace)+1)=workspace||'/'))", params![id,value.directory.to_str()], |r| r.get(0))?;
+        ensure!(!shared, "Another task is using this folder");
+        let shared_git: bool = tx.query_row("WITH paths(path) AS (SELECT json_extract(data,'$.worktree.common_directory') FROM git_workspaces WHERE task_id<>?1 UNION ALL SELECT json_extract(data,'$.worktree.git_directory') FROM git_workspaces WHERE task_id<>?1) SELECT EXISTS(SELECT 1 FROM paths WHERE path=?2 OR substr(path,1,length(?2)+1)=?2||'/')", params![id,value.directory.to_str()], |r| r.get(0))?;
+        ensure!(
+            !shared_git,
+            "The workspace contains another task's Git repository and cannot be cleaned up automatically"
+        );
+        // The durable purging marker blocks restore and direct workspace reuse;
+        // the Git lock also excludes creating another managed reference. Release
+        // the database writer before scanning or removing a large checkout.
+        tx.commit()?;
+        let worktree = value
+            .worktree
+            .as_ref()
+            .context("Workspaces in the legacy format cannot be cleaned up automatically")?;
+        if !value.directory.try_exists()? && !worktree.git_directory.try_exists()? {
+            return Ok(()); // Git removal succeeded before a database/crash failure.
+        }
+        match fs::symlink_metadata(&value.directory) {
+            Ok(_) => {
+                ensure!(
+                    identity(&value.directory)? == value.directory_identity,
+                    "The workspace was replaced with a different folder during cleanup"
+                );
+                let partial = match fs::symlink_metadata(value.directory.join(".git")) {
+                    Ok(_) => {
+                        validate(&value)?;
+                        false
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        validate_removal_registration(&value)?;
+                        true
+                    }
+                    Err(e) => return Err(e.into()),
+                };
+                ensure_no_nested_git(&value.directory)?;
+                if partial {
+                    // Git may have removed .git before a crash. It refuses to
+                    // remove a remaining checkout without that pointer, even
+                    // with --force. Finish only this verified original folder;
+                    // Git below still owns removal of the admin registration.
+                    fs::remove_dir_all(&value.directory)?;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                validate_removal_registration(&value)?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+        // Git removes the linked checkout and its own registration. Keep the
+        // branch/objects in the user's shared repository; never prune globally.
+        let mut arguments = args(&["--git-dir"]);
+        arguments.push(worktree.common_directory.as_os_str().to_owned());
+        arguments.extend(args(&["worktree", "remove", "--force", "--force", "--"]));
+        arguments.push(value.directory.as_os_str().to_owned());
+        git(
+            &lock,
+            &worktree.common_directory,
+            false,
+            &arguments,
+            None,
+            None,
+            1024,
+        )?;
+        Ok(())
+    }
+}
+
+// Capture source files using their ordinary ignore rules, pinned to the selected
+// folder even when repository configuration names another worktree. Verification
+// fingerprints deliberately retain their separate, broader artifact scope.
+/// The tracked and untracked files Git does not ignore, for the panel's file
+/// list. A nested repository is listed as its folder and not entered.
+pub(crate) fn listed_paths(database: &Path, root: &Path, managed: bool) -> Result<Vec<Vec<u8>>> {
+    let lock = Lock::at(&database.with_extension("git-lock"))?;
+    let context = if managed {
+        GitContext::Managed
+    } else {
+        GitContext::CurrentFolder
+    };
+    let out = metadata_in(
+        &lock,
+        root,
+        context,
+        &[
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ],
+    )?;
+    Ok(out
+        .split(|b| *b == 0)
+        .filter(|r| !r.is_empty())
+        .map(|r| r.strip_suffix(b"/").unwrap_or(r).to_vec())
+        .collect())
+}
+
+pub(crate) fn current_paths(database: &Path, root: &Path) -> Result<BTreeSet<PathBuf>> {
+    let lock = Lock::at(&database.with_extension("git-lock"))?;
+    let head = metadata_in(
+        &lock,
+        root,
+        GitContext::CurrentFolder,
+        &["rev-parse", "--revs-only", "HEAD"],
+    )?;
+    let mut values = vec![
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+    ];
+    if !head.is_empty() {
+        values.push("--with-tree=HEAD");
+    }
+    crate::workspace::artifact_paths(&metadata_in(
+        &lock,
+        root,
+        GitContext::CurrentFolder,
+        &values,
+    )?)
+}
+
+// Rebuild a disposable index from object entries so assume-unchanged and stale
+// stat caches cannot hide pre-task edits. Keep conflict stages and never stage
+// source content or run its filters. Callers retain their own status options.
+pub(super) fn refreshed_status(
+    lock: &Lock,
+    database: &Path,
+    root: &Path,
+    values: &[OsString],
+) -> Result<Vec<u8>> {
+    let listed = metadata(lock, root, true, &["ls-files", "--stage", "-v", "-z"])?;
+    let mut entries = Vec::with_capacity(listed.len());
+    let mut omitted = Vec::new();
+    let records = listed.split(|b| *b == 0).filter(|r| !r.is_empty());
+    for record in records {
+        ensure!(
+            record.len() > 2 && record[1] == b' ',
+            "invalid Git index entry"
+        );
+        let entry = &record[2..];
+        if matches!(record[0], b'S' | b's') {
+            let tab = entry
+                .iter()
+                .position(|b| *b == b'\t')
+                .context("missing Git index path")?;
+            let path = &entry[tab + 1..];
+            match fs::symlink_metadata(root.join(relative(path)?)) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    omitted.extend_from_slice(path);
+                    omitted.push(0);
+                }
+                Err(error) => return Err(error.into()),
+                Ok(_) => {}
+            }
+        }
+        entries.extend_from_slice(entry);
+        entries.push(0);
+    }
+    drop(listed);
+    let temporary = NamedTempFile::new_in(database.parent().context("missing store directory")?)?;
+    fs::remove_file(temporary.path())?;
+    let files = Some(GitFiles {
+        index: temporary.path(),
+        objects: None,
+    });
+    git(
+        lock,
+        root,
+        true,
+        &args(&["read-tree", "--empty"]),
+        None,
+        files,
+        METADATA_LIMIT,
+    )?;
+    git(
+        lock,
+        root,
+        true,
+        &args(&["update-index", "-z", "--index-info"]),
+        Some(&entries),
+        files,
+        METADATA_LIMIT,
+    )?;
+    // Sparse checkouts intentionally omit these paths. Preserve only absent
+    // skip-worktree entries; files present on disk still need a fresh comparison.
+    if !omitted.is_empty() {
+        git(
+            lock,
+            root,
+            true,
+            &args(&["update-index", "--skip-worktree", "-z", "--stdin"]),
+            Some(&omitted),
+            files,
+            METADATA_LIMIT,
+        )?;
+    }
+    let out = git_in(
+        lock,
+        root,
+        GitContext::CurrentFolder,
+        values,
+        None,
+        files,
+        METADATA_LIMIT,
+    )?;
+    ensure!(
+        out.total <= METADATA_LIMIT as u64,
+        "Git status exceeds the supported size"
+    );
+    Ok(out.bytes)
+}
+
+pub(crate) fn current_status(database: &Path, root: &Path) -> Result<Vec<u8>> {
+    let lock = Lock::at(&database.with_extension("git-lock"))?;
+    let mut values = without_filters(&lock, root, false)?;
+    values.extend(args(&[
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+        "--ignore-submodules=all",
+    ]));
+    let original = git_in(
+        &lock,
+        root,
+        GitContext::CurrentFolder,
+        &values,
+        None,
+        None,
+        METADATA_LIMIT,
+    )?;
+    ensure!(
+        original.total <= METADATA_LIMIT as u64,
+        "Git status exceeds the supported size"
+    );
+    let mut out = refreshed_status(&lock, database, root, &values)?;
+    // Object entries do not carry intent-to-add. Keep the real index column;
+    // the fresh index still supplies worktree changes hidden by stat/skip flags.
+    let original: std::collections::BTreeMap<_, _> = original
+        .bytes
+        .split(|b| *b == 0)
+        .filter(|row| row.len() >= 4)
+        .map(|row| (&row[3..], [row[0], row[1]]))
+        .collect();
+    let status_rows = out.split_mut(|b| *b == 0).filter(|row| row.len() >= 4);
+    for row in status_rows {
+        if let Some(status) = original.get(&row[3..]) {
+            row[0] = status[0];
+            if status[1] == b'A' {
+                row[1] = b'A';
+            }
+        }
+    }
+    Ok(out)
+}

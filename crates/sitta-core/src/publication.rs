@@ -1,6 +1,7 @@
 //! Provider-observed PR results attached by the lead from any role's commands.
 //! Git/gh execution belongs to the lead's native tools.
-use crate::{store::*, *};
+use crate::store;
+use crate::{PublishedPullRequest, PullRequestObservation};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection};
 
@@ -37,7 +38,7 @@ pub(crate) fn refresh_observation(
     if rows.is_empty() {
         return Ok(());
     }
-    let owner = attempt(db, attempt_id)?;
+    let owner = store::attempt(db, attempt_id)?;
     let crew = crate::limits::effective_execution(db, flow.task_id)?;
     if owner.task_id != flow.task_id
         || crew.config.orchestrator.as_deref() != Some(owner.assignment.role.as_str())
@@ -55,7 +56,7 @@ pub(crate) fn refresh_observation(
         }
     }
     for value in fresh {
-        audit(
+        store::audit(
             db,
             flow.task_id,
             Some(attempt_id),
@@ -129,7 +130,7 @@ fn observation(attempt_id: i64, tool_id: i64, raw: &str) -> Result<PullRequestOb
     Ok(PullRequestObservation {
         tool_id,
         attempt_id,
-        observed_ms: now()?,
+        observed_ms: store::now()?,
         pr: PublishedPullRequest {
             number: observed.number,
             url: observed.url,

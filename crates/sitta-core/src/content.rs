@@ -39,15 +39,15 @@ pub struct ContentEvent {
 }
 impl ContentEvent {
     pub(crate) fn new(
-        turn_id: impl Into<String>,
-        item_id: impl Into<String>,
+        turn_id: String,
+        item_id: String,
         kind: ContentKind,
         operation: ContentOperation,
-        text: impl Into<String>,
+        text: String,
     ) -> Self {
         let mut content = Self {
-            turn_id: turn_id.into(),
-            item_id: item_id.into(),
+            turn_id,
+            item_id,
             kind,
             part: 0,
             operation,
@@ -59,7 +59,7 @@ impl ContentEvent {
             text: String::new(),
             truncated: false,
         };
-        content.set_text(text.into());
+        content.set_text(text);
         content
     }
     pub(crate) fn set_text(&mut self, mut text: String) {

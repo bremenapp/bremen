@@ -135,7 +135,7 @@ impl Fixture {
         })
     }
     fn run(&self, provider: &str, args: &[&str]) -> Result<Output> {
-        let mut spec = ProcessCommand::new("/usr/bin/git");
+        let mut spec = ProcessCommand::new("/usr/bin/git".into());
         spec.args = args.iter().map(Into::into).collect();
         spec.env.insert("HOME".into(), self.home.as_os_str().into());
         spec.env

@@ -1,16 +1,12 @@
 use anyhow::{bail, ensure, Context, Result};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeSet,
-    fs,
-    io::Read,
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{MetadataExt, PermissionsExt},
-    },
-    path::{Component, Path, PathBuf},
-    process::{Command, Output},
-};
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Output};
 
 /// Host-observed file state. Stored tool evidence and diff scans use the same
 /// content, entry-kind and mode semantics; this is not a filesystem watcher.
@@ -146,7 +142,8 @@ pub(crate) fn git_paths(workspace: &Path, baseline: Option<&str>) -> Result<BTre
 
 pub(crate) fn artifact_paths(entries: &[u8]) -> Result<BTreeSet<PathBuf>> {
     let mut paths = BTreeSet::new();
-    for raw in entries.split(|b| *b == 0).filter(|b| !b.is_empty()) {
+    let nonempty_entries = entries.split(|b| *b == 0).filter(|b| !b.is_empty());
+    for raw in nonempty_entries {
         ensure!(
             !raw.ends_with(b"/"),
             "nested Git repositories are outside the artifact scope"
@@ -354,57 +351,62 @@ mod tests {
             vec!["config", "user.name", "Fixture"],
             vec!["config", "user.email", "fixture@example.test"],
         ] {
-            ensure!(git(dir, &args)?.status.success(), "fixture setup failed");
+            ensure!(
+                super::git(dir, &args)?.status.success(),
+                "fixture setup failed"
+            );
         }
         fs::write(dir.join("tracked.txt"), "original")?;
         ensure!(
-            git(dir, &["add", "."])?.status.success(),
+            super::git(dir, &["add", "."])?.status.success(),
             "fixture add failed"
         );
         ensure!(
-            git(dir, &["commit", "-qm", "fixture"])?.status.success(),
+            super::git(dir, &["commit", "-qm", "fixture"])?
+                .status
+                .success(),
             "fixture commit failed"
         );
         fs::write(dir.join(".gitignore"), "cache/\ntracked.txt\n")?;
-        let initial = workspace_revision(dir)?;
-        assert_eq!(workspace_revision(dir.strip_prefix(&cwd)?)?, initial);
+        let initial = super::workspace_revision(dir)?;
+        assert_eq!(super::workspace_revision(dir.strip_prefix(&cwd)?)?, initial);
         fs::create_dir(dir.join("cache"))?;
         fs::write(dir.join("cache/result"), "generated")?;
-        assert_eq!(workspace_revision(dir)?, initial);
+        assert_eq!(super::workspace_revision(dir)?, initial);
         fs::write(dir.join("tracked.txt"), "changed")?;
-        let changed = workspace_revision(dir)?;
+        let changed = super::workspace_revision(dir)?;
         assert_ne!(changed, initial);
         ensure!(
-            git(dir, &["rm", "--cached", "-f", "tracked.txt"])?
+            super::git(dir, &["rm", "--cached", "-f", "tracked.txt"])?
                 .status
                 .success(),
             "fixture unstage failed"
         );
-        assert_eq!(workspace_revision(dir)?, changed);
+        assert_eq!(super::workspace_revision(dir)?, changed);
         fs::remove_file(dir.join("tracked.txt"))?;
-        assert_ne!(workspace_revision(dir)?, changed);
-        let deleted = workspace_revision(dir)?;
+        assert_ne!(super::workspace_revision(dir)?, changed);
+        let deleted = super::workspace_revision(dir)?;
         fs::write(dir.join("new-source.txt"), "new source")?;
-        assert_ne!(workspace_revision(dir)?, deleted);
+        assert_ne!(super::workspace_revision(dir)?, deleted);
         fs::create_dir(dir.join("nested"))?;
         ensure!(
-            git(&dir.join("nested"), &["--git-dir=.git", "init", "-q"])?
+            super::git(&dir.join("nested"), &["--git-dir=.git", "init", "-q"])?
                 .status
                 .success(),
             "nested fixture setup failed"
         );
         fs::write(dir.join("nested/file"), "nested source")?;
-        assert!(workspace_revision(dir).is_err());
+        assert!(super::workspace_revision(dir).is_err());
         Ok(())
     }
 
     #[test]
     fn nongit_workspaces_keep_all_outputs_in_their_fingerprint() -> Result<()> {
         let root = tempfile::tempdir()?;
-        let initial = workspace_revision(root.path())?;
+        let initial = super::workspace_revision(root.path())?;
         fs::create_dir(root.path().join("cache"))?;
         fs::write(root.path().join("cache/output"), "generated")?;
-        assert_ne!(workspace_revision(root.path())?, initial);
+        assert_ne!(super::workspace_revision(root.path())?, initial);
         Ok(())
     }
 
@@ -416,25 +418,25 @@ mod tests {
         fs::write(&path, b"original")?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
         let modified = fs::metadata(&path)?.modified()?;
-        let original = workspace_revision(root.path())?;
+        let original = super::workspace_revision(root.path())?;
         fs::write(&path, b"modified")?;
         fs::File::options()
             .write(true)
             .open(&path)?
             .set_modified(modified)?;
-        assert_ne!(workspace_revision(root.path())?, original);
+        assert_ne!(super::workspace_revision(root.path())?, original);
         fs::write(&path, b"original")?;
-        assert_eq!(workspace_revision(root.path())?, original);
+        assert_eq!(super::workspace_revision(root.path())?, original);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
-        assert_ne!(workspace_revision(root.path())?, original);
+        assert_ne!(super::workspace_revision(root.path())?, original);
         fs::remove_file(&path)?;
         symlink("target", &path)?;
-        let link = workspace_revision(root.path())?;
+        let link = super::workspace_revision(root.path())?;
         fs::remove_file(&path)?;
         symlink("another-target", &path)?;
-        assert_ne!(workspace_revision(root.path())?, link);
+        assert_ne!(super::workspace_revision(root.path())?, link);
         fs::remove_file(&path)?;
-        assert_ne!(workspace_revision(root.path())?, original);
+        assert_ne!(super::workspace_revision(root.path())?, original);
         Ok(())
     }
 
@@ -447,7 +449,7 @@ mod tests {
         for name in ["a-long", "b-short", "c-empty"] {
             fs::set_permissions(root.path().join(name), fs::Permissions::from_mode(0o644))?;
         }
-        let first = workspace_revision(root.path())?;
+        let first = super::workspace_revision(root.path())?;
         // Fixed digest from the persisted field/content encoding, independent
         // of scratch-buffer size and the temporary absolute workspace path.
         assert_eq!(
@@ -456,9 +458,9 @@ mod tests {
         );
         // A buffer shared by files must never include a previous read's suffix.
         fs::write(root.path().join("a-long"), vec![8_u8; 128 * 1024 + 13])?;
-        assert_ne!(workspace_revision(root.path())?, first);
+        assert_ne!(super::workspace_revision(root.path())?, first);
         fs::write(root.path().join("a-long"), vec![7_u8; 128 * 1024 + 13])?;
-        assert_eq!(workspace_revision(root.path())?, first);
+        assert_eq!(super::workspace_revision(root.path())?, first);
         Ok(())
     }
 }

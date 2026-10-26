@@ -1,9 +1,11 @@
-use crate::*;
+use crate::policy;
+use crate::{Assignment, Bucket, Policy, QuotaObservation, Usage, UsageWindow};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
 
 pub(super) fn text<'a>(v: &'a Value, field: &str) -> Result<&'a str> {
     v.get(field)
@@ -200,7 +202,7 @@ impl AntigravityQuota {
                 ),
             "Additional Antigravity credit use is not authorized"
         );
-        authorize(policy, assignment, &self.observations, at)?;
+        policy::authorize(policy, assignment, &self.observations, at)?;
         let rule = policy
             .models
             .iter()
@@ -511,7 +513,8 @@ pub enum AntigravityEvent {
 pub(super) fn model_catalog(
     frames: &[Value],
 ) -> Result<(Vec<String>, crate::providers::ModelCatalogDiagnostics)> {
-    use crate::providers::{catalog::valid_model_token, ModelExclusionReason as Reason, Provider};
+    use crate::providers::catalog::valid_model_token;
+    use crate::providers::{ModelExclusionReason as Reason, Provider};
     ensure!(
         frames.len() <= 10_000,
         "Antigravity model catalog is too large"

@@ -1,5 +1,23 @@
 use super::*;
+use crate::Assignment;
+use crate::Billing;
+use crate::CostBasis;
+use crate::Effort;
+use crate::EffortSupport;
+use crate::ExecutionPreferences;
+use crate::ExecutionSelection;
+use crate::ModelId;
+use crate::ModelPolicy;
+use crate::Policy;
+use crate::Progress;
+use crate::QuotaLimit;
+use crate::QuotaLimitReached;
+use crate::Speed;
+use crate::SpeedUnavailableReason;
+use crate::Task;
+use crate::TaskState;
 use std::fs;
+use std::time::Duration;
 use tempfile::TempDir;
 
 const SERVER: &str = include_str!("../../tests/support/claude.py");
@@ -209,7 +227,7 @@ fn fast_metadata_probes_confirm_child_cleanup_on_success_and_failure() -> Result
     .0;
     for mode in ["", "probe-fails"] {
         fs::write(root.path().join("mode"), mode)?;
-        let result = probe_fast_model(
+        let result = crate::claude::claude_attempt::probe_fast_model(
             &exe,
             root.path(),
             &account,
@@ -239,7 +257,7 @@ fn fast_metadata_probes_confirm_child_cleanup_on_success_and_failure() -> Result
 
 #[test]
 fn persisted_effort_is_applied_and_provider_setting_drift_is_rejected() {
-    let launch = command(
+    let launch = crate::claude::claude_attempt::command(
         Path::new("/fixture/claude"),
         Some(("fixture-model", Some("high"))),
         None,
@@ -419,7 +437,7 @@ fn quota_events_stop_the_turn_and_the_next_read_is_the_usage() {
     let d = fixture_discovery(&mut reopened, &p.discovery.executable, &p.task.workspace).unwrap();
     assert_eq!(d.quota.observations[0].used_percent, 10.);
     d.quota
-        .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+        .authorize(&p.attempt.assignment, &p.policy, super::now().unwrap())
         .unwrap();
 }
 #[test]
@@ -434,7 +452,7 @@ fn rejected_observations_are_durable_and_never_submit_a_turn() {
         let saved = ClaudeAttempt::saved(&r, p.attempt.id).unwrap().unwrap();
         assert!(saved
             .quota
-            .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+            .authorize(&p.attempt.assignment, &p.policy, super::now().unwrap())
             .is_err());
         s.abort(&mut p.store, Outcome::Failed).unwrap();
     }
@@ -608,7 +626,7 @@ fn subscription_rate_update_preserves_but_does_not_refresh_overage_evidence() {
 #[test]
 fn provider_exhaustion_is_a_limit_question_only_with_complete_safe_evidence() {
     let p = Project::new();
-    let at = now().unwrap();
+    let at = super::now().unwrap();
     let raw = json!({"status":"rejected","rateLimitType":"five_hour",
         "isUsingOverage":false,"overageStatus":"rejected","overageDisabledReason":"org_level_disabled",
         "unifiedWindows":{"five_hour":{"utilization":1.0,"resetsAt":at/1000+3600},
@@ -661,7 +679,7 @@ fn provider_exhaustion_is_a_limit_question_only_with_complete_safe_evidence() {
     let historical: ClaudeQuota = serde_json::from_value(historical).unwrap();
     assert!(!check(&historical).is::<QuotaLimitReached>());
     // A later rejection with a moved reset is that window's limit, not an anomaly.
-    let mut shifted = raw.clone();
+    let mut shifted = raw;
     shifted["unifiedWindows"]["five_hour"]["resetsAt"] = json!(at / 1000 + 3602);
     let shifted = protocol::rate_event(&p.discovery.account, &shifted, at)
         .unwrap()
@@ -676,7 +694,7 @@ fn provider_exhaustion_is_a_limit_question_only_with_complete_safe_evidence() {
 #[test]
 fn exhausted_window_reset_recovers_without_waiting_for_other_windows() {
     let mut p = Project::new();
-    let at = now().unwrap();
+    let at = super::now().unwrap();
     let short_reset = (at / 1000 + 3600) * 1000;
     let weekly_reset = (at / 1000 + 604800) * 1000;
     let raw = json!({"status":"rejected","rateLimitType":"five_hour",
@@ -736,7 +754,7 @@ fn exhausted_window_reset_recovers_without_waiting_for_other_windows() {
         .unwrap();
     p.store = Store::open(&p.store.path).unwrap();
     let after = short_reset + 1;
-    let mut refreshed = raw.clone();
+    let mut refreshed = raw;
     refreshed["status"] = json!("allowed");
     refreshed["unifiedWindows"]["five_hour"]["utilization"] = json!(0.0);
     refreshed["unifiedWindows"]["five_hour"]["resetsAt"] = json!(short_reset / 1000 + 3600);
@@ -793,11 +811,12 @@ fn a_fresh_connection_read_replaces_saved_reset_and_overage_state() {
         } else {
             q.overage.as_mut().unwrap().disabled = false;
         }
-        merge_quota(&mut p.store, &p.discovery.account, q, false).unwrap();
+        crate::claude::claude_attempt::merge_quota(&mut p.store, &p.discovery.account, q, false)
+            .unwrap();
         let d =
             fixture_discovery(&mut p.store, &p.discovery.executable, &p.task.workspace).unwrap();
         d.quota
-            .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+            .authorize(&p.attempt.assignment, &p.policy, super::now().unwrap())
             .unwrap();
         assert!(!p.root.path().join("submitted").exists());
     }
@@ -858,7 +877,7 @@ fn past_rejections_do_not_outlive_the_read_that_reported_them() {
 #[test]
 fn expired_overage_requires_explicit_new_evidence() {
     let p = Project::new();
-    let at = now().unwrap();
+    let at = super::now().unwrap();
     let mut old = p.discovery.quota.clone();
     old.overage.as_mut().unwrap().disabled = false;
     old.rejection_expires_ms = Some(at - 1);
@@ -895,7 +914,7 @@ fn quota_reply(five_hour: f64, weekly: f64) -> Value {
 #[test]
 fn server_quota_rows_preserve_all_limits_and_reject_unmapped_scopes() {
     let p = Project::new();
-    let at = now().unwrap();
+    let at = super::now().unwrap();
     let parse = |v: &Value| protocol::quota(&p.discovery.account, v, at).unwrap();
     let allowed = quota_reply(10., 14.);
     parse(&allowed)
@@ -931,7 +950,7 @@ fn server_quota_rows_preserve_all_limits_and_reject_unmapped_scopes() {
         v["rate_limits"]["limits"][1][key] = value;
         assert!(protocol::quota(&p.discovery.account, &v, at).is_err());
     }
-    let mut duplicate = allowed.clone();
+    let mut duplicate = allowed;
     let row = duplicate["rate_limits"]["limits"][0].clone();
     duplicate["rate_limits"]["limits"]
         .as_array_mut()
@@ -954,18 +973,30 @@ fn unavailable_quota_never_becomes_zero_or_allows_a_model_turn() {
 #[test]
 fn exhausted_session_recovers_only_after_reset_with_fresh_weekly_and_overage_evidence() {
     let mut p = Project::new();
-    let at = now().unwrap();
+    let at = super::now().unwrap();
     let mut exhausted = p.discovery.quota.clone();
     exhausted.observations[0].used_percent = 100.;
     let after_reset = exhausted.observations[0].resets_ms + 1;
     let weekly_reset = exhausted.observations[1].resets_ms;
-    let stored = merge_quota(&mut p.store, &p.discovery.account, exhausted.clone(), false).unwrap();
+    let stored = crate::claude::claude_attempt::merge_quota(
+        &mut p.store,
+        &p.discovery.account,
+        exhausted.clone(),
+        false,
+    )
+    .unwrap();
     assert!(stored
         .authorize(&p.attempt.assignment, &p.policy, at)
         .is_err());
     drop(p.store);
     let mut store = Store::open(&p.root.path().join("tasks.sqlite")).unwrap();
-    let stale = merge_quota(&mut store, &p.discovery.account, exhausted.clone(), false).unwrap();
+    let stale = crate::claude::claude_attempt::merge_quota(
+        &mut store,
+        &p.discovery.account,
+        exhausted.clone(),
+        false,
+    )
+    .unwrap();
     assert!(stale
         .authorize(&p.attempt.assignment, &p.policy, after_reset)
         .is_err());
@@ -1036,13 +1067,13 @@ fn live_subscription_quota_admission() {
     assert_eq!(d.quota.observations.len(), 2);
     assert!(d.quota.unsupported.is_empty());
     assert!(d.quota.overage.as_ref().is_some_and(|e| e.disabled));
-    let allowed = d.quota.authorize(&a, &p, now().unwrap()).is_ok();
+    let allowed = d.quota.authorize(&a, &p, super::now().unwrap()).is_ok();
     assert_eq!(
         allowed,
         d.quota
             .observations
             .iter()
-            .all(|o| o.used_percent < 80. && o.resets_ms > now().unwrap())
+            .all(|o| o.used_percent < 80. && o.resets_ms > super::now().unwrap())
     );
     let task = store
         .create_task("quota admission only", &workspace)
@@ -1063,12 +1094,12 @@ fn live_subscription_quota_admission() {
 fn model_fallback_settings_must_not_change_the_assignment() {
     let mut value = json!({"effective":{"disableAllHooks":true,"fastMode":false,
         "switchModelsOnFlag":false,"fallbackModel":[]},"applied":{"advisor":null,"ultracode":false}});
-    validate_native_settings(&value, None, false).unwrap();
+    crate::claude::claude_attempt::validate_native_settings(&value, None, false).unwrap();
     value["effective"]["switchModelsOnFlag"] = true.into();
-    assert!(validate_native_settings(&value, None, false).is_err());
+    assert!(crate::claude::claude_attempt::validate_native_settings(&value, None, false).is_err());
     value["effective"]["switchModelsOnFlag"] = false.into();
     value["effective"]["fallbackModel"] = json!(["another-model"]);
-    assert!(validate_native_settings(&value, None, false).is_err());
+    assert!(crate::claude::claude_attempt::validate_native_settings(&value, None, false).is_err());
 }
 
 #[test]
@@ -1193,7 +1224,7 @@ fn dormant_quota_reply(weekly: f64) -> Value {
 #[test]
 fn dormant_session_quota_keeps_weekly_caps_and_requires_matching_explicit_evidence() {
     let p = Project::new();
-    let at = now().unwrap();
+    let at = super::now().unwrap();
     let value = dormant_quota_reply(20.);
     let quota = protocol::quota(&p.discovery.account, &value, at).unwrap();
     assert!(quota.observations[0].window_not_started);
@@ -1259,7 +1290,7 @@ fn dormant_session_quota_keeps_weekly_caps_and_requires_matching_explicit_eviden
 // in use, whatever an earlier read said.
 fn a_dormant_read_replaces_an_earlier_active_window() {
     let p = Project::new();
-    let at = now().unwrap();
+    let at = super::now().unwrap();
     for used in [0., 95.] {
         let active = protocol::quota(&p.discovery.account, &quota_reply(used, 20.), at).unwrap();
         let dormant = protocol::quota(&p.discovery.account, &dormant_quota_reply(20.), at).unwrap();
@@ -1402,9 +1433,11 @@ fn screen_partial_claude_observations_survive_strict_errors_without_changing_aut
                 }
                 .unwrap_err();
                 let error = if event {
-                    observe_rate_event(&mut store, "display", &raw, 200)
+                    crate::claude::claude_attempt::observe_rate_event(
+                        &mut store, "display", &raw, 200,
+                    )
                 } else {
-                    observe_quota(&mut store, "display", &raw, 200)
+                    crate::claude::claude_attempt::observe_quota(&mut store, "display", &raw, 200)
                 }
                 .unwrap_err();
                 assert_eq!(error.to_string(), strict_error.to_string());
@@ -1476,7 +1509,13 @@ fn screen_partial_claude_observations_survive_strict_errors_without_changing_aut
 fn partial_claude_quota_replaces_or_clears_the_displayed_plan() {
     let root = tempfile::tempdir().unwrap();
     let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
-    observe_quota(&mut store, "display", &quota_reply(10., 20.), 100).unwrap();
+    crate::claude::claude_attempt::observe_quota(
+        &mut store,
+        "display",
+        &quota_reply(10., 20.),
+        100,
+    )
+    .unwrap();
     let mut raw = quota_reply(10., 20.);
     raw["rate_limits"]["five_hour"]["utilization"] = Value::Null;
     for (plan, expected) in [
@@ -1485,7 +1524,9 @@ fn partial_claude_quota_replaces_or_clears_the_displayed_plan() {
         (json!("unknown"), None),
     ] {
         raw["subscription_type"] = plan;
-        assert!(observe_quota(&mut store, "display", &raw, 200).is_err());
+        assert!(
+            crate::claude::claude_attempt::observe_quota(&mut store, "display", &raw, 200).is_err()
+        );
         assert_eq!(store.usage_windows().unwrap()[0].plan.as_deref(), expected);
     }
 }
@@ -1500,7 +1541,9 @@ fn screen_partial_claude_limit_rows_fill_missing_canonical_windows_without_dupli
         raw["rate_limits"]["seven_day"] = missing;
         raw["rate_limits"]["limits"][0]["resets_at"] = Value::Null;
         raw["rate_limits"]["limits"][1]["percent"] = Value::Null;
-        assert!(observe_quota(&mut store, "display", &raw, 200).is_err());
+        assert!(
+            crate::claude::claude_attempt::observe_quota(&mut store, "display", &raw, 200).is_err()
+        );
         let usage = store.usage_windows().unwrap();
         assert_eq!(usage[0].windows.len(), 2);
         let primary = usage[0]
@@ -1519,7 +1562,9 @@ fn screen_partial_claude_limit_rows_fill_missing_canonical_windows_without_dupli
             (None, Some(4070908800000_i64))
         );
         raw["rate_limits"]["five_hour"] = json!({"utilization":15,"resets_at":null});
-        assert!(observe_quota(&mut store, "display", &raw, 300).is_err());
+        assert!(
+            crate::claude::claude_attempt::observe_quota(&mut store, "display", &raw, 300).is_err()
+        );
         let usage = store.usage_windows().unwrap();
         assert_eq!(usage[0].windows.len(), 2);
         let primary = usage[0]
@@ -1603,7 +1648,7 @@ fn claude_fast_requires_permission_and_confirmed_metadata() {
             quota.credits_enabled = enabled;
             assert_eq!(
                 quota
-                    .authorize(&p.attempt.assignment, &policy, now().unwrap())
+                    .authorize(&p.attempt.assignment, &policy, super::now().unwrap())
                     .is_ok(),
                 allow && enabled == Some(true)
             );
@@ -1645,7 +1690,7 @@ fn claude_fast_fresh_unknown_credit_setting_revokes_previous_evidence() {
     assert!(session
         .state
         .quota
-        .authorize(&p.attempt.assignment, &p.policy, now().unwrap())
+        .authorize(&p.attempt.assignment, &p.policy, super::now().unwrap())
         .is_err());
     assert!(session.start_turn(&mut p.store, "must not submit").is_err());
     assert!(!p.root.path().join("submitted").exists());
@@ -1790,7 +1835,7 @@ fn claude_fast_retry_notice_without_usage_does_not_claim_standard_execution() {
 #[test]
 fn standard_claude_credits_require_permission_and_cli_confirmation() {
     let p = Project::with_speed("low", true, Speed::Standard, true, "fast-enabled");
-    let at = now().unwrap();
+    let at = super::now().unwrap();
     for allowed in [false, true] {
         for enabled in [None, Some(false), Some(true)] {
             let mut policy = p.policy.clone();
@@ -1946,13 +1991,13 @@ fn cached_scoped_quota_keeps_fable_separate_from_shared_usage() {
     assert_eq!(q.fable_weekly.as_ref().unwrap().used_percent, 17.);
     q.authorize(&p.attempt.assignment, &p.policy, at).unwrap();
 
-    let mut spent = value.clone();
+    let mut spent = value;
     spent["rate_limits"]["model_scoped"][0]["utilization"] = json!(100.);
     let q = protocol::quota(&p.discovery.account, &spent, at).unwrap();
     q.authorize(&p.attempt.assignment, &p.policy, at).unwrap();
     let mut fable = p.attempt.assignment.clone();
     fable.model.model = "claude-fable-5-1".into();
-    let mut policy = p.policy.clone();
+    let mut policy = p.policy;
     policy.models[0].model = fable.model.clone();
     assert!(q
         .authorize(&fable, &policy, at)
@@ -2016,7 +2061,7 @@ fn cached_scoped_quota_rejects_unknown_or_invalid_meters() {
 #[test]
 fn fable_weekly_allowance_applies_only_to_fable_and_keeps_the_user_weekly_cap() {
     let p = Project::new();
-    let at = now().unwrap();
+    let at = super::now().unwrap();
     let mut assignment = p.attempt.assignment.clone();
     assignment.model.model = "claude-fable-5-1".into();
     let mut policy = p.policy.clone();
@@ -2063,7 +2108,7 @@ fn fable_weekly_allowance_applies_only_to_fable_and_keeps_the_user_weekly_cap() 
 // A read with the Fable allowance replaces the last one; a read without it
 // keeps the last value until its window resets.
 fn fable_projections_must_agree_and_sparse_updates_cannot_erase_usage() {
-    let at = now().unwrap();
+    let at = super::now().unwrap();
     let parse = |v: &Value| protocol::quota("fixture", v, at).unwrap();
     let high = parse(&fable_quota_reply(95.));
     let low = parse(&fable_quota_reply(4.));
@@ -2077,7 +2122,7 @@ fn fable_projections_must_agree_and_sparse_updates_cannot_erase_usage() {
     );
     assert_eq!(
         parse(&quota_reply(10., 20.))
-            .merge(Some(high.clone()), at)
+            .merge(Some(high), at)
             .fable_weekly
             .unwrap()
             .used_percent,
@@ -2218,7 +2263,7 @@ fn the_latest_usage_read_replaces_older_ones() {
         "{error}"
     );
     // A new weekly window (a plan change) below its limit ends it.
-    let mut upgraded = usage.clone();
+    let mut upgraded = usage;
     upgraded["rate_limits"]["seven_day"]["resets_at"] = json!("2026-10-26T01:59:59+00:00");
     for row in upgraded["rate_limits"]["limits"].as_array_mut().unwrap() {
         if row["group"] == "weekly" {

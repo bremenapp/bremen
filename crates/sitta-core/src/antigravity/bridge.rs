@@ -2,16 +2,12 @@
 //! The provider and its children cannot replace the socket or its shell wrapper.
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
-use std::{
-    collections::BTreeMap,
-    io::{ErrorKind, Read, Write},
-    os::{
-        fd::{AsRawFd, RawFd},
-        unix::net::{UnixListener, UnixStream},
-    },
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::collections::BTreeMap;
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 const MAX_PENDING: usize = 64;
 const MAX_INPUT: usize = 256 * 1024;
@@ -194,10 +190,8 @@ esac
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        fs,
-        process::{Command, Stdio},
-    };
+    use std::fs;
+    use std::process::{Command, Stdio};
 
     #[test]
     fn wrapper_accepts_only_exact_host_responses_and_fails_on_disconnect() {
@@ -215,7 +209,7 @@ mod tests {
                 let path = root.path().join("g");
                 let listener = UnixListener::bind(&path).unwrap();
                 let script_path = root.path().join("gate.sh");
-                fs::write(&script_path, script(&path).unwrap()).unwrap();
+                fs::write(&script_path, super::script(&path).unwrap()).unwrap();
                 let mut command = Command::new("/bin/sh");
                 command.arg(script_path);
                 if post {

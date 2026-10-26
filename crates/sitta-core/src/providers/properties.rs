@@ -3,7 +3,10 @@
 //! separate harness and supplier properties without changing the callers.
 //! Protocol dispatch stays in providers.rs.
 use super::catalog::ModelCatalogSource;
-use super::*;
+use super::{
+    MissingModelReason, ModelCapabilities, ModelCatalogDiagnostics, Provider, Result, Speed,
+    SpeedUnavailableReason, Store, UnavailableSpeed,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CreditRoute {
@@ -12,6 +15,7 @@ pub enum CreditRoute {
     Personal,
 }
 impl CreditRoute {
+    #[must_use]
     pub fn tooltip(self) -> &'static str {
         match self {
             Self::ObservedSpeeds => "Allows speeds that use credits outside your plan",
@@ -45,10 +49,12 @@ pub struct ProviderProperties {
 }
 
 impl Provider {
+    #[must_use]
     pub fn update_arguments(self) -> &'static [&'static str] {
         &["update"]
     }
 
+    #[must_use]
     pub fn update_command_text(self) -> String {
         format!(
             "{} {}",
@@ -57,6 +63,7 @@ impl Provider {
         )
     }
 
+    #[must_use]
     pub fn tested_versions(self) -> &'static [&'static str] {
         match self {
             Self::Codex => crate::codex::CLI_VERSIONS,
@@ -65,6 +72,7 @@ impl Provider {
         }
     }
 
+    #[must_use]
     pub fn properties(self) -> &'static ProviderProperties {
         match self {
             Self::Codex => &ProviderProperties {
@@ -119,11 +127,13 @@ impl Provider {
         }
     }
 
-    pub fn credit_setting_key(self) -> String {
-        format!(
-            "allow_{}_credits",
-            serde_json::to_value(self).unwrap().as_str().unwrap()
-        )
+    #[must_use]
+    pub fn credit_setting_key(self) -> &'static str {
+        match self {
+            Self::Codex => "allow_codex_credits",
+            Self::Claude => "allow_claude_credits",
+            Self::Antigravity => "allow_antigravity_credits",
+        }
     }
 
     pub(crate) fn usage_snapshot_key(self) -> String {
@@ -146,10 +156,10 @@ impl Provider {
             CreditRoute::Fast => {
                 // Revoking spending permission must work while the CLI is offline.
                 // Retain advertised support, but make every Fast choice unavailable.
-                for capability in catalog
-                    .iter_mut()
-                    .filter(|c| c.model.provider == self.identity().0 && c.model.account == account)
-                {
+                let account_models = catalog.iter_mut().filter(|c| {
+                    c.model.provider == self.identity().0 && c.model.account == account
+                });
+                for capability in account_models {
                     let advertised = capability.speeds.contains(&Speed::Fast)
                         || capability
                             .unavailable_speeds
@@ -190,6 +200,8 @@ impl Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::Client;
+    use std::path::PathBuf;
 
     #[test]
     fn application_properties_preserve_the_three_cli_contracts() {

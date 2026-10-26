@@ -1,10 +1,9 @@
 use anyhow::{ensure, Result};
-use std::{
-    io::Read,
-    os::{fd::OwnedFd, unix::net::UnixStream},
-    process::{Command, Stdio},
-    time::Duration,
-};
+ use std::io::Read;
+ use std::os::fd::OwnedFd;
+ use std::os::unix::net::UnixStream;
+ use std::process::{Command, Stdio};
+ use std::time::Duration;
 
 // Create an unrelated orphan after the command's initial process snapshot.
 // A private socket keeps it alive through shutdown and closes it on every exit

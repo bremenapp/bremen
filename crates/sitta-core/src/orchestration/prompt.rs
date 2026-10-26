@@ -1,5 +1,7 @@
 //! Plain task instructions. The session retains earlier tool calls and reports.
-use super::*;
+use super::{
+    Assignment, CrewConfig, ModelRequest, Prompt, PromptInput, PromptShape, Result, Store, Workflow,
+};
 
 pub(super) fn session_rules(assignment: &Assignment, crew: &CrewConfig) -> Result<String> {
     let role = crew.role(&assignment.role)?;

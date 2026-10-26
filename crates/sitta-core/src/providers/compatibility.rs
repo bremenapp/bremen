@@ -1,18 +1,15 @@
 //! Connection evidence describes this executable, not a version-based grant.
 use super::{ModelCatalogDiagnostics, Provider};
-use crate::{
-    provider_io::{protocol_failure, JsonLines},
-    supervisor::ProcessCommand,
-};
+use crate::provider_io;
+use crate::provider_io::JsonLines;
+use crate::supervisor::ProcessCommand;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{
-    cell::RefCell,
-    os::unix::process::CommandExt,
-    path::Path,
-    process::{Child, Command, Stdio},
-    time::{Duration, Instant},
-};
+use std::cell::RefCell;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -22,7 +19,7 @@ pub enum CompatibilityStatus {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct CLICompatibility {
+pub struct CliCompatibility {
     pub status: CompatibilityStatus,
     pub tested_versions: Vec<String>,
     /// Optional capabilities or configuration caveats (including a nested Claude sandbox). Billing,
@@ -34,8 +31,8 @@ pub struct CLICompatibility {
 }
 
 impl Provider {
-    pub(crate) fn compatibility(self, version: &str, unverified: &[String]) -> CLICompatibility {
-        CLICompatibility {
+    pub(crate) fn compatibility(self, version: &str, unverified: &[String]) -> CliCompatibility {
+        CliCompatibility {
             status: if self.tested_versions().contains(&version) {
                 CompatibilityStatus::TestedVersion
             } else {
@@ -102,7 +99,7 @@ impl Check {
     }
 
     /// An optional capability: the connection proceeds without it and names
-    /// it in `CLICompatibility::unverified` so the screen can say what Sitta
+    /// it in `CliCompatibility::unverified` so the screen can say what Sitta
     /// could not confirm. Never use this for a check that guards money,
     /// permissions, termination or account identity.
     pub fn prefer<T>(&self, feature: &'static str, result: Result<T>) -> Option<T> {
@@ -158,6 +155,8 @@ impl Drop for Process {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take() {
             if crate::supervisor::peek_exit(&child).is_ok() {
+                // SAFETY: kill takes no pointers. The unreaped child or verified process
+                // identity still anchors this owned process group; std only signals one child.
                 unsafe {
                     libc::kill(-(child.id() as i32), libc::SIGKILL);
                 }
@@ -184,12 +183,21 @@ pub(crate) fn output(spec: ProcessCommand, workspace: &Path) -> Result<String> {
     for key in spec.env_remove {
         command.env_remove(key);
     }
-    let mut process = Process(Some(command.spawn()?));
-    let child = process.0.as_mut().unwrap();
-    let mut wire = JsonLines::new(
-        child.stdin.take().unwrap(),
-        child.stdout.take().unwrap(),
-        child.stderr.take().unwrap(),
+    let mut process = Process(None);
+    let child = process.0.insert(command.spawn()?);
+    let mut wire = JsonLines::try_new(
+        child
+            .stdin
+            .take()
+            .expect("The child was spawned with piped stdin"),
+        child
+            .stdout
+            .take()
+            .expect("The child was spawned with piped stdout"),
+        child
+            .stderr
+            .take()
+            .expect("The child was spawned with piped stderr"),
     )?;
     wire.read_text_lines();
     wire.close_input();
@@ -211,20 +219,19 @@ pub(crate) fn output(spec: ProcessCommand, workspace: &Path) -> Result<String> {
             Err(error) => return Err(error),
         }
         if Instant::now() >= deadline {
-            return Err(protocol_failure("metadata timed out"));
+            return Err(provider_io::protocol_failure("metadata timed out"));
         }
     }
     loop {
-        let child = process.0.as_ref().unwrap();
         if let Some(status) = crate::supervisor::peek_exit(child)? {
             ensure!(status.success(), "metadata command failed");
             if crate::supervisor::utility_group_stopped(child)? {
-                process.0.as_mut().unwrap().wait()?;
+                child.wait()?;
                 break;
             }
         }
         if Instant::now() >= deadline {
-            return Err(protocol_failure("metadata exit timed out"));
+            return Err(provider_io::protocol_failure("metadata exit timed out"));
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -275,7 +282,7 @@ mod tests {
         let compatibility = Provider::Codex.compatibility("0.159.2", &check.unverified());
         assert_eq!(compatibility.status, CompatibilityStatus::TestedVersion);
         assert_eq!(compatibility.unverified, ["durable hidden threads"]);
-        let saved: CLICompatibility =
+        let saved: CliCompatibility =
             serde_json::from_str(r#"{"status":"tested_version","tested_versions":["0.159.2"]}"#)
                 .unwrap();
         assert!(saved.unverified.is_empty());

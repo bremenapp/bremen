@@ -1,5 +1,9 @@
 //! Structured display facts. None means the source did not establish the value.
-use super::*;
+use super::{
+    params, store, AgentTool, AgentToolStatus, Attempt, Checkpoint, CommandRequest, CommandRun,
+    Connection, Deserialize, Outcome, Purpose, Result, RoleSymbol, Serialize, StopEvidence, Store,
+    TimelineEntry, TimelineKind, TimelineReference, TimelineSource,
+};
 use rusqlite::OptionalExtension;
 use std::collections::BTreeSet;
 
@@ -172,7 +176,7 @@ pub(crate) fn chapter(db: &Connection, a: &Attempt) -> Result<AttemptChapter> {
     let mut c = AttemptChapter {
         parent_attempt: a.parent_attempt,
         attempt_id: id,
-        source: source(db, id)?,
+        source: super::source(db, id)?,
         role_name: role.as_ref().map(|r| r.name.clone()),
         role_symbol: role.map(|r| r.symbol),
         instructions: None,
@@ -185,7 +189,7 @@ pub(crate) fn chapter(db: &Connection, a: &Attempt) -> Result<AttemptChapter> {
     for kind in ["assignment", "transition"] {
         let raw: Option<String> = db.query_row("SELECT data FROM timeline_entries INDEXED BY timeline_chapters WHERE task_id=?1 AND json_extract(data,'$.source.attempt_id')=?2 AND json_extract(data,'$.payload.kind') IN ('assignment','transition') AND json_extract(data,'$.payload.kind')=?3 ORDER BY seq DESC LIMIT 1", params![a.task_id,id,kind], |r| r.get(0)).optional()?;
         if let Some(raw) = raw {
-            let e: TimelineEntry = decode(raw)?;
+            let e: TimelineEntry = store::decode(raw)?;
             match e.payload {
                 Some(TimelinePayload::Assignment { instructions }) => c.instructions = instructions,
                 Some(TimelinePayload::Transition {
@@ -233,7 +237,7 @@ fn tail(db: &Connection, id: i64, stream: &str) -> Result<CheckOutput> {
 }
 pub(crate) fn check(db: &Connection, id: i64) -> Result<Option<TimelineCheck>> {
     let run: CommandRun =
-        decode(db.query_row("SELECT data FROM commands WHERE id=?1", [id], |r| r.get(0))?)?;
+        store::decode(db.query_row("SELECT data FROM commands WHERE id=?1", [id], |r| r.get(0))?)?;
     let after_attempt_id = match run.after_attempt_id {
         Some(id) => Some(id),
         None => {
@@ -244,7 +248,7 @@ pub(crate) fn check(db: &Connection, id: i64) -> Result<Option<TimelineCheck>> {
                     |r| r.get(0),
                 )
                 .optional()?;
-            raw.map(decode::<Checkpoint>)
+            raw.map(store::decode::<Checkpoint>)
                 .transpose()?
                 .and_then(|c| c.attempt_id)
         }
@@ -317,7 +321,7 @@ pub(crate) fn page_facts(
         )
         .optional()?;
     if let Some((id, raw)) = last {
-        let run: CommandRun = decode(raw)?;
+        let run: CommandRun = store::decode(raw)?;
         if run.ended_ms.is_none() {
             commands.insert(id);
         }
@@ -340,7 +344,7 @@ pub(crate) fn page_facts(
             )
             .optional()?;
         if let Some(raw) = raw {
-            chapters.push(chapter(db, &decode(raw)?)?);
+            chapters.push(chapter(db, &store::decode(raw)?)?);
         }
     }
     let mut receipts = Vec::new();
@@ -451,8 +455,8 @@ impl Store {
             return Ok(());
         };
         let a = self.attempt(attempt)?;
-        let mut e = entry(TimelineKind::Tool, name);
-        e.source = Some(source(&self.db, attempt)?);
+        let mut e = super::entry(TimelineKind::Tool, name.into());
+        e.source = Some(super::source(&self.db, attempt)?);
         e.payload = Some(TimelinePayload::Tool {
             activity: ToolActivity {
                 turn_id: turn.into(),

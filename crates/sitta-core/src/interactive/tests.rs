@@ -1,4 +1,12 @@
 use super::*;
+use crate::interactive::task_controller::MIN_RETRY_MS;
+use crate::interactive::task_controller::RESET_MARGIN_MS;
+use crate::providers::ApprovalDecision;
+use crate::providers::ApprovalResponse;
+use crate::Assignment;
+use crate::Attempt;
+use crate::Billing;
+use crate::Purpose;
 use rusqlite::params;
 
 thread_local! {
@@ -70,7 +78,7 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, TaskController, Value)> {
 fn memory_only_approval_and_runtime_close_notify_observers() -> Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (_root, original, _) = fixture()?;
-    let mut runtime = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
+    let mut runtime = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
     let mut controller = runtime.open_task(original.task_id)?;
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
@@ -195,8 +203,11 @@ fn quota_wait_ends_on_input_cancellation_or_shutdown_and_clears_its_deadline() {
     for (change, resumes) in [("message", true), ("cancel", true), ("close", false)] {
         let shared = Arc::new(Shared::default());
         let waiting = shared.clone();
-        let worker =
-            std::thread::spawn(move || wait_for_reset(&waiting, far, "five_hour", || false));
+        let worker = std::thread::spawn(move || {
+            crate::interactive::task_controller::wait_for_reset(&waiting, far, "five_hour", || {
+                false
+            })
+        });
         let started = std::time::Instant::now();
         loop {
             let state = shared.state.lock().unwrap();
@@ -249,16 +260,19 @@ fn poisoned_runtime_state_still_serves_readers_and_shutdown() {
 #[test]
 fn quota_wait_does_not_lose_input_or_policy_changes_before_sleep() {
     let shared = Shared::default();
-    assert!(wait_for_reset(&shared, i64::MAX, "five_hour", || true));
+    assert!(crate::interactive::task_controller::wait_for_reset(
+        &shared,
+        i64::MAX,
+        "five_hour",
+        || true
+    ));
     assert!(shared.state.lock().unwrap().waiting_until.is_none());
 }
 
 #[test]
 fn quota_wait_rechecks_wall_clock_without_notifications_or_repeated_admission_checks() {
-    use std::sync::{
-        atomic::{AtomicI64, AtomicUsize, Ordering},
-        mpsc,
-    };
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+    use std::sync::mpsc;
     use std::time::Duration;
 
     // Cover a future reset and a stale reset that must retain the retry margin.
@@ -271,7 +285,7 @@ fn quota_wait_rechecks_wall_clock_without_notifications_or_repeated_admission_ch
         let admissions = checks.clone();
         let (done, result) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let resume = wait_for_reset_with_clock(
+            let resume = crate::interactive::task_controller::wait_for_reset_with_clock(
                 &waiting,
                 reset,
                 "five_hour",
@@ -373,7 +387,7 @@ fn interrupted_native_plan_is_hidden_until_a_real_worker_is_attached() -> Result
         params![task.id, flow.to_string()],
     )?;
     crate::store::state(&original.store.db, task.id, TaskState::Running)?;
-    let mut app = TaskRuntime::new(&original.store.path, original.config.snapshot())?;
+    let mut app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
     let view = app.open_task(task.id)?;
     let reopened = view.snapshot()?;
     assert!(!reopened.running && reopened.native_plan.is_none());

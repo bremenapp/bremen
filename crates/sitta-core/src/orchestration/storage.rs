@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    ensure, json, Action, ActiveStep, Context, CrewRevision, ModelRequest, Outcome, Progress,
+    Result, Store, Task, TaskState, Workflow,
+};
+use crate::store;
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
 pub(crate) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow>> {
@@ -18,10 +22,10 @@ pub(crate) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow
 }
 
 fn writable(db: &rusqlite::Connection, id: i64) -> Result<Task> {
-    let task = task(db, id)?;
+    let task = store::task(db, id)?;
     ensure!(matches!(task.state, TaskState::Ready | TaskState::Waiting),
         "stop and reconcile work, and explicitly resume cancellation before continuing orchestration");
-    workspace_free(db, &task.workspace)?;
+    store::workspace_free(db, &task.workspace)?;
     Ok(task)
 }
 
@@ -33,12 +37,12 @@ pub(crate) fn update(db: &rusqlite::Connection, flow: &mut Workflow) -> Result<(
     ensure!(
         db.execute(
             "UPDATE orchestrations SET revision=?2,data=?3 WHERE task_id=?1 AND revision=?4",
-            params![flow.task_id, next, encode(flow)?, flow.revision]
+            params![flow.task_id, next, store::encode(flow)?, flow.revision]
         )? == 1,
         "orchestration changed; reload before dispatch"
     );
     flow.revision = next;
-    audit(
+    store::audit(
         db,
         flow.task_id,
         None,
@@ -72,8 +76,8 @@ pub(super) fn lead_request(
         crew,
         lead,
         function,
-        instructions,
-        "Continue the lead session",
+        instructions.into(),
+        "Continue the lead session".into(),
     )
 }
 
@@ -90,16 +94,16 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = task(&tx, task_id)?;
+        let current = store::task(&tx, task_id)?;
         if allow_completed {
             if let Some(mut question) = crate::limits::read(&tx, task_id)? {
-                workspace_free(&tx, &current.workspace)?;
+                store::workspace_free(&tx, &current.workspace)?;
                 let mut flow = read(&tx, task_id)?.context("missing limited workflow")?;
                 ensure!(flow.active.is_none(), "limit wait still owns an execution");
                 question.waiting = false;
                 tx.execute(
                     "UPDATE task_limits SET data=?2 WHERE task_id=?1",
-                    params![task_id, encode(&question)?],
+                    params![task_id, store::encode(&question)?],
                 )?;
                 update(&tx, &mut flow)?;
                 tx.commit()?;
@@ -134,18 +138,18 @@ impl Store {
             )
             .optional()?;
         if let Some(id) = attempt {
-            stop_attempt(&tx, id, Outcome::Cancelled)?;
+            store::stop_attempt(&tx, id, Outcome::Cancelled)?;
         } else if let Some(id) = command {
             crate::command_store::stop_command(&tx, id, Outcome::Cancelled)?;
         } else {
-            workspace_free(&tx, &current.workspace)?;
+            store::workspace_free(&tx, &current.workspace)?;
             let mut flow =
                 read(&tx, task_id)?.context("task orchestration has not been initialized")?;
             tx.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
             flow.active = Some(ActiveStep::Cancelled);
             update(&tx, &mut flow)?;
-            state(&tx, task_id, TaskState::Interrupted)?;
-            audit(&tx, task_id, None, "user_cancelled", &())?;
+            store::state(&tx, task_id, TaskState::Interrupted)?;
+            store::audit(&tx, task_id, None, "user_cancelled", &())?;
         }
         tx.commit()?;
         Ok(())
@@ -166,9 +170,9 @@ impl Store {
             "Bootstrap must use the configured lead"
         );
         bootstrap.validate(&crew)?;
-        let saved = match latest_checkpoint(&tx, task_id)? {
+        let saved = match store::latest_checkpoint(&tx, task_id)? {
             Some(saved) => saved,
-            None => checkpoint(&tx, &task, None, Progress::default())?,
+            None => store::checkpoint(&tx, &task, None, Progress::default())?,
         };
         let value = Workflow {
             task_id,
@@ -193,9 +197,9 @@ impl Store {
         };
         tx.execute(
             "INSERT INTO orchestrations VALUES(?1,1,?2)",
-            params![task_id, encode(&value)?],
+            params![task_id, store::encode(&value)?],
         )?;
-        audit(&tx, task_id, None, "orchestration_started", &value.crew)?;
+        store::audit(&tx, task_id, None, "orchestration_started", &value.crew)?;
         tx.commit()?;
         Ok(value)
     }
@@ -210,8 +214,8 @@ impl Store {
         let mut cancelled = flow.clone();
         cancelled.active = Some(ActiveStep::Cancelled);
         update(&tx, &mut cancelled)?;
-        state(&tx, flow.task_id, TaskState::Interrupted)?;
-        audit(&tx, flow.task_id, None, "user_cancelled", &())?;
+        store::state(&tx, flow.task_id, TaskState::Interrupted)?;
+        store::audit(&tx, flow.task_id, None, "user_cancelled", &())?;
         tx.commit()?;
         *flow = cancelled;
         Ok(())
@@ -227,7 +231,7 @@ impl Store {
             "crew changed; explicitly replan before continuing"
         );
         ensure!(
-            latest_checkpoint(&tx, task.id)?.map(|c| c.id) == flow.checkpoint,
+            store::latest_checkpoint(&tx, task.id)?.map(|c| c.id) == flow.checkpoint,
             "checkpoint changed; explicitly replan before continuing"
         );
         flow.active = Some(ActiveStep::Dispatching);
@@ -240,22 +244,22 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = task(&tx, flow.task_id)?;
+        let task = store::task(&tx, flow.task_id)?;
         ensure!(
             task.crew == Some(flow.crew),
             "Crew changed during execution"
         );
         if flow.active.is_none() {
-            workspace_free(&tx, &task.workspace)?;
+            store::workspace_free(&tx, &task.workspace)?;
         }
-        flow.checkpoint = latest_checkpoint(&tx, task.id)?.map(|c| c.id);
+        flow.checkpoint = store::latest_checkpoint(&tx, task.id)?.map(|c| c.id);
         update(&tx, flow)?;
         tx.commit()?;
         Ok(())
     }
 
     pub(super) fn finish_workflow(&mut self, flow: &mut Workflow) -> Result<()> {
-        finish_guard(self, flow)?;
+        super::finish_guard(self, flow)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -267,11 +271,11 @@ impl Store {
         let mut finished = flow.clone();
         finished.action = Action::Complete;
         finished.active = None;
-        finished.checkpoint = latest_checkpoint(&tx, task.id)?.map(|c| c.id);
+        finished.checkpoint = store::latest_checkpoint(&tx, task.id)?.map(|c| c.id);
         update(&tx, &mut finished)?;
-        state(&tx, task.id, TaskState::Completed)?;
+        store::state(&tx, task.id, TaskState::Completed)?;
         let parent: Option<i64> = tx.query_row("SELECT max(id) FROM attempts WHERE task_id=?1 AND json_extract(data,'$.parent_attempt') IS NULL", [task.id], |r| r.get(0))?;
-        audit(&tx, task.id, parent, "task_finished", &())?;
+        store::audit(&tx, task.id, parent, "task_finished", &())?;
         tx.commit()?;
         *flow = finished;
         Ok(())
@@ -305,7 +309,7 @@ impl Store {
         flow.action = Action::Model { request };
         flow.active = None;
         flow.feedback = reason.into();
-        flow.checkpoint = latest_checkpoint(&tx, task.id)?.map(|c| c.id);
+        flow.checkpoint = store::latest_checkpoint(&tx, task.id)?.map(|c| c.id);
         update(&tx, &mut flow)?;
         tx.commit()?;
         Ok(())
@@ -330,8 +334,8 @@ impl Store {
             previous.revision == flow.revision,
             "workflow changed before applying user messages"
         );
-        let task = task(&tx, flow.task_id)?;
-        workspace_free(&tx, &task.workspace)?;
+        let task = store::task(&tx, flow.task_id)?;
+        store::workspace_free(&tx, &task.workspace)?;
         ensure!(
             matches!(
                 task.state,
@@ -342,9 +346,9 @@ impl Store {
             ),
             "previous execution still needs cleanup"
         );
-        let saved = latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
+        let saved = store::latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
         ensure!(
-            task_workspace_revision(&tx, &task.workspace)? == saved.workspace_revision,
+            store::task_workspace_revision(&tx, &task.workspace)? == saved.workspace_revision,
             "files changed outside the saved work; reconcile before applying messages"
         );
         let crew = crate::limits::effective_execution(&tx, task.id)?;
@@ -372,9 +376,9 @@ impl Store {
             "UPDATE user_messages SET status='applied' WHERE task_id=?1 AND status='pending'",
             [task.id],
         )?;
-        state(&tx, task.id, TaskState::Waiting)?;
+        store::state(&tx, task.id, TaskState::Waiting)?;
         update(&tx, &mut next)?;
-        audit(
+        store::audit(
             &tx,
             task.id,
             None,

@@ -1,8 +1,13 @@
-use super::{projection::*, *};
-use crate::{
-    store::{self, decode, encode},
-    Store, TaskState,
+use super::projection::{ChapterSummary, Input, Row, PROGRESS_ROWS};
+use super::{
+    AttemptChapter, BTreeMap, BTreeSet, Content, Deserialize, Item, MessageDelivery,
+    MessageDeliveryState, QuestionOrigin, Serialize, ThreadItem, ThreadRole, TimelineCheck,
+    TimelineEntry, TimelinePayload, TimelineReference, TimelineTask,
 };
+use crate::store::{self};
+#[cfg(test)]
+use crate::timeline::TimelinePage;
+use crate::{Store, TaskState};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::de::DeserializeOwned;
@@ -108,7 +113,7 @@ fn context(db: &Connection, task_id: i64) -> Result<ContextFacts> {
     let question = None;
     Ok(ContextFacts {
         task: TimelineTask {
-            initial_delivery: receipt.map(decode).transpose()?,
+            initial_delivery: receipt.map(store::decode).transpose()?,
             id: task_id,
             request,
             request_truncated,
@@ -129,7 +134,7 @@ fn saved_context(db: &Connection, task: i64) -> Result<Option<ContextFacts>> {
         |r| r.get::<_, String>(0),
     )
     .optional()?
-    .map(decode)
+    .map(store::decode)
     .transpose()
 }
 fn facts<T: DeserializeOwned>(db: &Connection, task: i64, kind: &str) -> Result<BTreeMap<i64, T>> {
@@ -139,7 +144,7 @@ fn facts<T: DeserializeOwned>(db: &Connection, task: i64, kind: &str) -> Result<
         })?
         .map(|r| {
             let (id, raw) = r?;
-            Ok((id, decode(raw)?))
+            Ok((id, store::decode(raw)?))
         })
         .collect()
 }
@@ -150,7 +155,7 @@ fn save_fact(
     id: i64,
     value: &impl Serialize,
 ) -> Result<bool> {
-    let raw = encode(value)?;
+    let raw = store::encode(value)?;
     Ok(db.execute("INSERT INTO thread_facts(task_id,kind,id,data) VALUES(?1,?2,?3,?4) ON CONFLICT(task_id,kind,id) DO UPDATE SET data=excluded.data WHERE data<>excluded.data", params![task,kind,id,raw])? > 0)
 }
 fn input(db: &Connection, task: i64, context: &ContextFacts) -> Result<Input> {
@@ -175,7 +180,7 @@ fn stream_input(db: &Connection, task: i64, context: &ContextFacts, attempt: i64
             |r| r.get(0),
         )
         .optional()?;
-    let Some(chapter) = raw.map(decode::<AttemptChapter>).transpose()? else {
+    let Some(chapter) = raw.map(store::decode::<AttemptChapter>).transpose()? else {
         return input(db, task, context);
     };
     let conversation = db.query_row("SELECT EXISTS(SELECT 1 FROM thread_facts WHERE task_id=?1 AND kind='chapter' AND json_extract(data,'$.source.function')='__lead_conversation')", [task], |r| r.get(0))?;
@@ -188,7 +193,7 @@ fn stream_input(db: &Connection, task: i64, context: &ContextFacts, attempt: i64
     };
     let checks = db.prepare("SELECT id,data FROM thread_facts WHERE task_id=?1 AND kind='check' AND json_extract(data,'$.after_attempt_id')=?2")?
         .query_map(params![task,attempt], |r| Ok((r.get::<_, i64>(0)?,r.get::<_, String>(1)?)))?
-        .map(|r| {let (id,raw)=r?;Ok((id,decode(raw)?))}).collect::<Result<_>>()?;
+        .map(|r| {let (id,raw)=r?;Ok((id,store::decode(raw)?))}).collect::<Result<_>>()?;
     Ok(Input {
         summary: Some(ChapterSummary {
             conversation,
@@ -212,7 +217,7 @@ fn row(db: &Connection, task: i64, id: &str) -> Result<Option<Row>> {
         |r| r.get::<_, String>(0),
     )
     .optional()?
-    .map(decode)
+    .map(store::decode)
     .transpose()
 }
 fn append_row(db: &Connection, task: i64, entry: &TimelineEntry) -> Result<()> {
@@ -224,14 +229,14 @@ fn append_row(db: &Connection, task: i64, entry: &TimelineEntry) -> Result<()> {
     if updating {
         db.execute(
             "UPDATE thread_rows SET data=?3 WHERE task_id=?1 AND id=?2",
-            params![task, id, encode(&value)?],
+            params![task, id, store::encode(&value)?],
         )?;
     } else {
         let previous: Option<(Option<i64>, i64)> = db.query_row("SELECT attempt_id,segment FROM thread_rows WHERE task_id=?1 ORDER BY ordinal DESC LIMIT 1", [task], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         let segment = previous
             .filter(|(attempt, _)| attempt.is_some() && *attempt == value.attempt_id)
             .map_or(entry.seq, |(_, s)| s);
-        db.execute("INSERT INTO thread_rows(task_id,id,ordinal,attempt_id,segment,data) VALUES(?1,?2,?3,?4,?5,?6)", params![task,id,entry.seq,value.attempt_id,segment,encode(&value)?])?;
+        db.execute("INSERT INTO thread_rows(task_id,id,ordinal,attempt_id,segment,data) VALUES(?1,?2,?3,?4,?5,?6)", params![task,id,entry.seq,value.attempt_id,segment,store::encode(&value)?])?;
     }
     Ok(())
 }
@@ -243,7 +248,7 @@ fn rows(
 ) -> Result<Vec<(i64, i64, Row)>> {
     let mut rows = db.prepare("SELECT ordinal,segment,data FROM thread_rows WHERE task_id=?1 AND attempt_id IS ?2 ORDER BY ordinal DESC LIMIT ?3")?
         .query_map(params![task,attempt,limit as i64], |r| Ok((r.get::<_, i64>(0)?,r.get::<_, i64>(1)?,r.get::<_, String>(2)?)))?
-        .map(|r| { let (ordinal, segment, raw) = r?; Ok((ordinal, segment, decode(raw)?)) }).collect::<Result<Vec<_>>>()?;
+        .map(|r| { let (ordinal, segment, raw) = r?; Ok((ordinal, segment, store::decode(raw)?)) }).collect::<Result<Vec<_>>>()?;
     rows.reverse();
     Ok(rows)
 }
@@ -256,7 +261,7 @@ struct Update<'a> {
     count_delta: i64,
 }
 impl<'a> Update<'a> {
-    fn new(db: &'a Connection, task: i64) -> Result<Self> {
+    fn try_new(db: &'a Connection, task: i64) -> Result<Self> {
         let revision: i64 = db.query_row(
             "SELECT revision FROM thread_heads WHERE task_id=?1",
             [task],
@@ -285,7 +290,7 @@ impl<'a> Update<'a> {
                     |r| r.get(0),
                 )
                 .optional()?;
-            raw.map(decode::<AttemptChapter>)
+            raw.map(store::decode::<AttemptChapter>)
                 .transpose()?
                 .map(|chapter| ThreadRole {
                     id: chapter.source.role,
@@ -320,7 +325,7 @@ impl<'a> Update<'a> {
                 if let Some(Content {
                     value: Item::Branch { branch },
                     ..
-                }) = prior.map(decode).transpose()?
+                }) = prior.map(store::decode).transpose()?
                 {
                     content.render.question_from = Some(QuestionOrigin {
                         role: branch.role,
@@ -328,7 +333,7 @@ impl<'a> Update<'a> {
                     });
                 }
             }
-            let data = encode(&content)?;
+            let data = store::encode(&content)?;
             if old
                 .get(&id)
                 .is_some_and(|(o, d)| *o == ordinal && d == &data)
@@ -341,7 +346,8 @@ impl<'a> Update<'a> {
             self.db.execute("INSERT INTO thread_items(task_id,id,ordinal,revision,unit,data) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(task_id,id) DO UPDATE SET ordinal=excluded.ordinal,revision=excluded.revision,unit=excluded.unit,data=excluded.data", params![self.task,id,ordinal,self.revision,unit,data])?;
             self.changed = true;
         }
-        for id in old.keys().filter(|id| !keep.contains(*id)) {
+        let removed_items = old.keys().filter(|id| !keep.contains(*id));
+        for id in removed_items {
             self.db.execute(
                 "UPDATE thread_items SET data=NULL,revision=?3 WHERE task_id=?1 AND id=?2",
                 params![self.task, id, self.revision],
@@ -355,7 +361,7 @@ impl<'a> Update<'a> {
         if self.changed || metadata_changed {
             if metadata_changed {
                 self.db.execute("UPDATE thread_heads SET revision=?2,total=total+?3,context=?4 WHERE task_id=?1",
-                    params![self.task,self.revision,self.count_delta,encode(context)?])?;
+                    params![self.task,self.revision,self.count_delta,store::encode(context)?])?;
             } else {
                 self.db.execute(
                     "UPDATE thread_heads SET revision=?2,total=total+?3 WHERE task_id=?1",
@@ -424,7 +430,7 @@ fn project_question(update: &mut Update<'_>, input: &mut Input) -> Result<()> {
     // A question can cite the most recent matching provider wait, even when its
     // chapter lies outside the opened page. This lookup stays in the core.
     input.rows = if let Some(question) = &input.question {
-        update.db.query_row("SELECT data FROM thread_rows WHERE task_id=?1 AND json_extract(data,'$.kind')='waiting' AND json_extract(data,'$.text')=?2 AND attempt_id IS NOT NULL ORDER BY ordinal DESC LIMIT 1", params![update.task,question], |r| r.get::<_, String>(0)).optional()?.map(decode).transpose()?.into_iter().collect()
+        update.db.query_row("SELECT data FROM thread_rows WHERE task_id=?1 AND json_extract(data,'$.kind')='waiting' AND json_extract(data,'$.text')=?2 AND attempt_id IS NOT NULL ORDER BY ordinal DESC LIMIT 1", params![update.task,question], |r| r.get::<_, String>(0)).optional()?.map(store::decode).transpose()?.into_iter().collect()
     } else {
         vec![]
     };
@@ -457,7 +463,7 @@ fn refresh_facts(
         if save_fact(db, task, "chapter", chapter.attempt_id, &chapter)? {
             if chapter.ended_ms.is_some()
                 && previous
-                    .map(decode::<AttemptChapter>)
+                    .map(store::decode::<AttemptChapter>)
                     .transpose()?
                     .is_none_or(|c| c.ended_ms.is_none())
             {
@@ -474,7 +480,7 @@ fn refresh_facts(
                 |r| r.get(0),
             )
             .optional()?;
-        let previous = previous.map(decode::<TimelineCheck>).transpose()?;
+        let previous = previous.map(store::decode::<TimelineCheck>).transpose()?;
         if save_fact(db, task, "check", check.command_id, &check)? {
             if previous
                 .as_ref()
@@ -508,7 +514,7 @@ pub(crate) fn append(db: &Connection, task: i64, entry: &TimelineEntry) -> Resul
     if fresh {
         db.execute(
             "INSERT INTO thread_heads(task_id,context) VALUES(?1,?2)",
-            params![task, encode(&next)?],
+            params![task, store::encode(&next)?],
         )?;
     }
     append_row(db, task, entry)?;
@@ -522,7 +528,7 @@ pub(crate) fn append(db: &Connection, task: i64, entry: &TimelineEntry) -> Resul
         (Some(_), Some(source)) if !fresh => stream_input(db, task, &next, source.attempt_id)?,
         _ => input(db, task, &next)?,
     };
-    let mut update = Update::new(db, task)?;
+    let mut update = Update::try_new(db, task)?;
     if fresh
         || before.as_ref().is_some_and(|c| {
             c.lead_role != next.lead_role
@@ -550,7 +556,7 @@ pub(crate) fn append(db: &Connection, task: i64, entry: &TimelineEntry) -> Resul
         || matches!(entry.payload, Some(TimelinePayload::MessageDelivery { .. }))
         || before
             .as_ref()
-            .is_some_and(|c| encode(&c.task).ok() != encode(&next.task).ok());
+            .is_some_and(|c| store::encode(&c.task).ok() != store::encode(&next.task).ok());
     if refresh_opening || entry.source.is_none() {
         let roots = if refresh_opening {
             rows(db, task, None, i64::MAX as usize)?
@@ -591,7 +597,7 @@ pub(crate) fn append(db: &Connection, task: i64, entry: &TimelineEntry) -> Resul
     let metadata_changed = fresh
         || before
             .as_ref()
-            .is_some_and(|c| encode(c).ok() != encode(&next).ok())
+            .is_some_and(|c| store::encode(c).ok() != store::encode(&next).ok())
         || matches!(entry.payload, Some(TimelinePayload::MessageDelivery { .. }))
         || matches!(entry.reference, Some(TimelineReference::Message(_)));
     update.finish(&next, metadata_changed)
@@ -605,7 +611,7 @@ pub(crate) fn refresh(db: &Connection, task: i64) -> Result<()> {
     };
     let mut next = context(db, task)?;
     next.changes_revision = before.changes_revision;
-    if encode(&before)? == encode(&next)? {
+    if store::encode(&before)? == store::encode(&next)? {
         return Ok(());
     }
     recontext(db, task, next)
@@ -622,7 +628,7 @@ pub(crate) fn command_output(db: &Connection, task: i64, command: i64) -> Result
         return Ok(());
     }
     let input = input(db, task, &context)?;
-    let mut update = Update::new(db, task)?;
+    let mut update = Update::try_new(db, task)?;
     if let Some(attempt) = check.after_attempt_id {
         project_chapter(&mut update, &input, attempt)?;
     }
@@ -630,7 +636,7 @@ pub(crate) fn command_output(db: &Connection, task: i64, command: i64) -> Result
 }
 fn recontext(db: &Connection, task: i64, next: ContextFacts) -> Result<()> {
     let mut input = input(db, task, &next)?;
-    let mut update = Update::new(db, task)?;
+    let mut update = Update::try_new(db, task)?;
     for attempt in input.chapters.keys().copied().collect::<Vec<_>>() {
         project_chapter(&mut update, &input, attempt)?;
     }
@@ -675,7 +681,7 @@ fn interrupt_items(db: &Connection, task: i64) -> Result<()> {
     }
     let context = saved_context(db, task)?.context("missing thread context")?;
     let input = input(db, task, &context)?;
-    let mut update = Update::new(db, task)?;
+    let mut update = Update::try_new(db, task)?;
     for attempt in attempts {
         project_chapter(&mut update, &input, attempt)?;
     }
@@ -689,7 +695,7 @@ fn initialize(db: &Connection, task: i64) -> Result<()> {
     let mut context = context(db, task)?;
     db.execute(
         "INSERT INTO thread_heads(task_id,context) VALUES(?1,?2)",
-        params![task, encode(&context)?],
+        params![task, store::encode(&context)?],
     )?;
     // Read each raw record once. Stream assembly happens before display-item
     // paging, so a page edge never cuts a role or streaming response in half.
@@ -698,7 +704,7 @@ fn initialize(db: &Connection, task: i64) -> Result<()> {
     let entries = query.query_map([task], |r| r.get::<_, String>(0))?;
     let mut referenced = vec![];
     for entry in entries {
-        let entry: TimelineEntry = decode(entry?)?;
+        let entry: TimelineEntry = store::decode(entry?)?;
         append_row(db, task, &entry)?;
         if entry.stream.is_none() {
             referenced.push(entry);
@@ -708,7 +714,7 @@ fn initialize(db: &Connection, task: i64) -> Result<()> {
     interrupt_rows(db, task)?;
     recontext(db, task, context.clone())?;
     if context.history_gap {
-        let mut update = Update::new(db, task)?;
+        let mut update = Update::try_new(db, task)?;
         update.unit(
             "gap",
             vec![(
@@ -751,7 +757,7 @@ pub(super) fn replay_fixture(
     };
     db.execute(
         "INSERT INTO thread_heads(task_id,context) VALUES(?1,?2)",
-        params![task, encode(&context)?],
+        params![task, store::encode(&context)?],
     )?;
     for entry in &page.entries {
         append_row(db, task, entry)?;
@@ -793,7 +799,7 @@ fn read_page(db: &Connection, task: i64, before: Option<i64>, count: usize) -> R
     let (head_revision, total) = head(db, task)?;
     let mut items = db.prepare("SELECT id,ordinal,revision,data FROM thread_items WHERE task_id=?1 AND data IS NOT NULL AND (?2 IS NULL OR ordinal<?2) ORDER BY ordinal DESC LIMIT ?3")?
         .query_map(params![task,before,count as i64], |r| Ok((r.get::<_, String>(0)?,r.get::<_, i64>(1)?,r.get::<_, i64>(2)?,r.get::<_, String>(3)?)))?
-        .map(|r| { let (id,ordinal,revision,raw) = r?; Ok(decode::<Content>(raw)?.item(id,ordinal,revision)) }).collect::<Result<Vec<_>>>()?;
+        .map(|r| { let (id,ordinal,revision,raw) = r?; Ok(store::decode::<Content>(raw)?.item(id,ordinal,revision)) }).collect::<Result<Vec<_>>>()?;
     items.reverse();
     let has_earlier = if let Some(first) = items.first() {
         db.query_row("SELECT EXISTS(SELECT 1 FROM thread_items WHERE task_id=?1 AND data IS NOT NULL AND ordinal<?2)", params![task,first.ordinal], |r| r.get(0))?
@@ -807,7 +813,9 @@ fn read_page(db: &Connection, task: i64, before: Option<i64>, count: usize) -> R
         head_revision,
         has_earlier,
         queued: queued(db, task)?,
-        changes_revision: saved_context(db, task)?.unwrap().changes_revision,
+        changes_revision: saved_context(db, task)?
+            .context("The thread context is missing")?
+            .changes_revision,
     })
 }
 impl Store {
@@ -874,7 +882,7 @@ impl Store {
         })? {
             let (id, ordinal, revision, raw) = row?;
             if let Some(raw) = raw {
-                items.push(decode::<Content>(raw)?.item(id, ordinal, revision));
+                items.push(store::decode::<Content>(raw)?.item(id, ordinal, revision));
             } else {
                 deleted.push(id);
             }
@@ -887,7 +895,9 @@ impl Store {
             head_revision,
             has_earlier: None,
             queued: queued(&tx, task_id)?,
-            changes_revision: saved_context(&tx, task_id)?.unwrap().changes_revision,
+            changes_revision: saved_context(&tx, task_id)?
+                .context("The thread context is missing")?
+                .changes_revision,
         };
         tx.commit()?;
         Ok(changes)
@@ -912,7 +922,7 @@ impl Store {
         )?;
         initialize(&tx, task_id)?;
         interrupt_items(&tx, task_id)?;
-        let mut next = saved_context(&tx, task_id)?.unwrap();
+        let mut next = saved_context(&tx, task_id)?.context("The thread context is missing")?;
         if next.running != running || next.question.as_deref() != question {
             next.running = running;
             next.question = question.map(str::to_owned);

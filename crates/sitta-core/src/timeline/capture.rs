@@ -1,8 +1,12 @@
-use super::*;
+use super::{
+    ensure, presentation, store, Attempt, Connection, Duration, Result, Store, TimelineEntry,
+    TimelineKind, TimelinePayload, TimelineReference, TimelineSource, TimelineStream, TEXT_LIMIT,
+};
 use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentStatus};
 use crate::orchestration::{Activity, ProviderEvent, Status};
 use rusqlite::OptionalExtension;
-use std::{collections::BTreeMap, time::Instant};
+use std::collections::BTreeMap;
+use std::time::Instant;
 
 /// At most one 8 KiB stream chunk is pending. There is no subscriber queue and
 /// no background thread; the execution pump flushes on time, size and boundaries.
@@ -27,7 +31,7 @@ fn interrupt_saved_content(db: &Connection, task_id: i64) -> Result<()> {
     let mut query =
         db.prepare("SELECT data FROM timeline_entries WHERE task_id=?1 AND seq>(SELECT capture_start_seq FROM timeline_heads WHERE task_id=?1) ORDER BY seq")?;
     for raw in query.query_map([task_id], |row| row.get::<_, String>(0))? {
-        let e: TimelineEntry = decode(raw?)?;
+        let e: TimelineEntry = store::decode(raw?)?;
         let Some(stream) = &e.stream else { continue };
         let key = serde_json::to_string(&(
             e.source.as_ref().map(|s| s.attempt_id),
@@ -45,11 +49,14 @@ fn interrupt_saved_content(db: &Connection, task_id: i64) -> Result<()> {
     for (_, mut e) in open {
         e.text.clear();
         e.at_ms = 0;
-        let stream = e.stream.as_mut().unwrap();
+        let stream = e
+            .stream
+            .as_mut()
+            .expect("Only entries with stream metadata enter the active capture");
         stream.operation = ContentOperation::End;
         stream.status = ContentStatus::Interrupted;
         stream.ended_ms = Some(store::now()?);
-        append(db, task_id, e)?;
+        super::append(db, task_id, e)?;
     }
     Ok(())
 }
@@ -65,12 +72,12 @@ impl Store {
         )?;
         if open {
             interrupt_saved_content(&tx, task_id)?;
-            append(
+            super::append(
                 &tx,
                 task_id,
-                entry(
+                super::entry(
                     TimelineKind::Gap,
-                    "The last commentary or output from the previous execution may not have been fully saved.",
+                    "The last commentary or output from the previous execution may not have been fully saved.".into(),
                 ),
             )?;
         }
@@ -100,7 +107,7 @@ impl Store {
     pub(crate) fn flush_timeline(&mut self) -> Result<()> {
         if let Some((task_id, _, entry)) = &self.capture.pending {
             let tx = self.db.transaction()?;
-            append(&tx, *task_id, entry.clone())?;
+            super::append(&tx, *task_id, entry.clone())?;
             tx.commit()?;
             self.capture.pending = None;
         }
@@ -110,7 +117,7 @@ impl Store {
     pub(crate) fn observe_timeline(&mut self, task_id: i64, value: TimelineEntry) -> Result<()> {
         self.flush_timeline()?;
         let tx = self.db.transaction()?;
-        append(&tx, task_id, value)?;
+        super::append(&tx, task_id, value)?;
         tx.commit()?;
         Ok(())
     }
@@ -131,7 +138,7 @@ impl Store {
             });
             if !same {
                 self.flush_timeline()?;
-                let mut e = entry(kind, "");
+                let mut e = super::entry(kind, "".into());
                 e.stream = Some(stream.clone());
                 e.source = Some(TimelineSource {
                     attempt_id: a.id,
@@ -143,9 +150,13 @@ impl Store {
                 e.at_ms = store::now()?;
                 self.capture.pending = Some((a.task_id, key.clone(), e));
             }
-            let (_, _, pending) = self.capture.pending.as_mut().unwrap();
+            let (_, _, pending) = self
+                .capture
+                .pending
+                .as_mut()
+                .expect("The pending capture was initialized for this content block");
             pending.truncated |= truncated;
-            let (part, more) = clip(text, TEXT_LIMIT - pending.text.len());
+            let (part, more) = super::clip(text, TEXT_LIMIT - pending.text.len());
             text = &text[part.len()..];
             pending.text.push_str(&part);
             if pending.text.len() >= TEXT_LIMIT || more {
@@ -190,7 +201,7 @@ impl Store {
             operation: content.operation,
             status: content.status,
         };
-        let mut e = entry(kind, "");
+        let mut e = super::entry(kind, "".into());
         e.truncated = content.truncated;
         e.source = Some(TimelineSource {
             attempt_id: a.id,
@@ -237,19 +248,25 @@ impl Store {
             let tx = self.db.transaction()?;
             let mut remaining = content.text.as_str();
             loop {
-                let (part, more) = clip(remaining, TEXT_LIMIT);
+                let (part, more) = super::clip(remaining, TEXT_LIMIT);
                 remaining = &remaining[part.len()..];
                 e.text = part;
-                e.stream.as_mut().unwrap().status = if more {
+                e.stream
+                    .as_mut()
+                    .expect("Only entries with stream metadata enter the active capture")
+                    .status = if more {
                     ContentStatus::Streaming
                 } else {
                     content.status
                 };
-                append(&tx, a.task_id, e.clone())?;
+                super::append(&tx, a.task_id, e.clone())?;
                 if !more {
                     break;
                 }
-                e.stream.as_mut().unwrap().operation = ContentOperation::Append;
+                e.stream
+                    .as_mut()
+                    .expect("Only entries with stream metadata enter the active capture")
+                    .operation = ContentOperation::Append;
             }
             tx.commit()?;
         }
@@ -274,12 +291,15 @@ impl Store {
         for key in &keys {
             let (_, value) = &self.capture.active[key];
             let mut e = value.clone();
-            let stream = e.stream.as_mut().unwrap();
+            let stream = e
+                .stream
+                .as_mut()
+                .expect("Only entries with stream metadata enter the active capture");
             stream.operation = ContentOperation::End;
             stream.status = status;
             e.at_ms = store::now()?;
             stream.ended_ms = Some(e.at_ms);
-            append(&tx, task_id, e)?;
+            super::append(&tx, task_id, e)?;
         }
         tx.commit()?;
         for key in keys {
@@ -290,7 +310,7 @@ impl Store {
     pub(crate) fn capture_activity(&mut self, activity: &Activity<'_>) -> Result<()> {
         match activity {
             Activity::Preparing { task_id, request } => {
-                let mut e = entry(TimelineKind::Task, "Preparing execution");
+                let mut e = super::entry(TimelineKind::Task, "Preparing execution".into());
                 e.detail = format!(
                     "{} · {} · {}",
                     request.role, request.model.provider, request.model.model
@@ -298,18 +318,21 @@ impl Store {
                 self.observe_timeline(*task_id, e)?;
             }
             Activity::Settling(a) => {
-                let mut e = entry(
+                let mut e = super::entry(
                     TimelineKind::Cleanup,
-                    "Confirming tool and write termination",
+                    "Confirming tool and write termination".into(),
                 );
-                e.source = Some(source(&self.db, a.id)?);
+                e.source = Some(super::source(&self.db, a.id)?);
                 self.observe_timeline(a.task_id, e)?;
             }
             Activity::Status {
                 task_id,
                 status: Status::QuotaWait { reason, .. },
             } => {
-                let mut e = entry(TimelineKind::Waiting, "Waiting for usage limit reset");
+                let mut e = super::entry(
+                    TimelineKind::Waiting,
+                    "Waiting for usage limit reset".into(),
+                );
                 e.detail = reason.clone();
                 self.observe_timeline(*task_id, e)?;
             }
@@ -317,7 +340,7 @@ impl Store {
                 task_id,
                 status: Status::Paused(reason),
             } => {
-                let mut e = entry(TimelineKind::Error, "Task paused");
+                let mut e = super::entry(TimelineKind::Error, "Task paused".into());
                 // The diagnostic log carries the reason too, for reports without the task.
                 crate::diagnostic!("task", "task {task_id} paused: {reason}");
                 // A candidate failure just before already says why; say it once.
@@ -338,8 +361,8 @@ impl Store {
                 self.observe_timeline(*task_id, e)?;
             }
             Activity::Assigned(attempt) if attempt.parent_attempt.is_some() => {
-                let mut e = entry(TimelineKind::Task, "Role session started");
-                e.source = Some(source(&self.db, attempt.id)?);
+                let mut e = super::entry(TimelineKind::Task, "Role session started".into());
+                e.source = Some(super::source(&self.db, attempt.id)?);
                 e.payload = Some(TimelinePayload::Assignment {
                     instructions: presentation::assigned(
                         &self.db,
@@ -352,9 +375,9 @@ impl Store {
             Activity::RoleCall { parent, request } => {
                 let crew = self.task_crew_revision(parent.task_id)?;
                 let name = &crew.config.role(&request.role)?.name;
-                let mut e = entry(TimelineKind::Handoff, name);
+                let mut e = super::entry(TimelineKind::Handoff, name.into());
                 e.detail = request.instructions.clone();
-                e.source = Some(source(&self.db, parent.id)?);
+                e.source = Some(super::source(&self.db, parent.id)?);
                 e.payload = Some(TimelinePayload::RoleCall {
                     role: name.clone(),
                     instructions: request.instructions.clone(),
@@ -373,31 +396,39 @@ impl Store {
                         self.capture_content(a, content)?;
                     }
                     ProviderEvent::Codex(C::Plan(plan)) => {
-                        let mut e = entry(TimelineKind::Explanation, "Agent work plan");
+                        let mut e =
+                            super::entry(TimelineKind::Explanation, "Agent work plan".into());
                         e.detail = plan
                             .iter()
                             .take(16)
                             .map(|(step, status)| {
-                                format!("{} · {}", clip(step, 128).0, clip(status, 32).0)
+                                format!(
+                                    "{} · {}",
+                                    super::clip(step, 128).0,
+                                    super::clip(status, 32).0
+                                )
                             })
                             .collect::<Vec<_>>()
                             .join("\n");
-                        e.source = Some(source(&self.db, a.id)?);
+                        e.source = Some(super::source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
                     }
                     ProviderEvent::Claude(crate::claude::ClaudeEvent::Approval(request)) => {
-                        let mut e = entry(TimelineKind::Approval, "Awaiting Claude tool approval");
+                        let mut e = super::entry(
+                            TimelineKind::Approval,
+                            "Awaiting Claude tool approval".into(),
+                        );
                         e.detail = request.params.to_string();
-                        e.source = Some(source(&self.db, a.id)?);
+                        e.source = Some(super::source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
                     }
                     ProviderEvent::Claude(crate::claude::ClaudeEvent::SubagentProgress {
                         run_id,
                         text,
                     }) => {
-                        let mut e = entry(TimelineKind::Tool, "Subagent progress");
+                        let mut e = super::entry(TimelineKind::Tool, "Subagent progress".into());
                         e.detail = text.clone();
-                        e.source = Some(source(&self.db, a.id)?);
+                        e.source = Some(super::source(&self.db, a.id)?);
                         e.reference = Some(TimelineReference::Tool(*run_id));
                         self.observe_timeline(a.task_id, e)?;
                     }
@@ -405,9 +436,9 @@ impl Store {
                         decision,
                         ..
                     }) => {
-                        let mut e = entry(
+                        let mut e = super::entry(
                             TimelineKind::Approval,
-                            match decision {
+                            (match decision {
                                 Some(crate::providers::ApprovalDecision::Approve) => {
                                     "Claude approval sent"
                                 }
@@ -415,26 +446,29 @@ impl Store {
                                     "Claude denial sent"
                                 }
                                 _ => "Claude approval request cancelled",
-                            },
+                            })
+                            .into(),
                         );
-                        e.source = Some(source(&self.db, a.id)?);
+                        e.source = Some(super::source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
                     }
                     ProviderEvent::Antigravity(crate::antigravity::AntigravityEvent::Approval(
                         request,
                     )) => {
-                        let mut e =
-                            entry(TimelineKind::Approval, "Awaiting Antigravity tool approval");
+                        let mut e = super::entry(
+                            TimelineKind::Approval,
+                            "Awaiting Antigravity tool approval".into(),
+                        );
                         e.detail = request.params.to_string();
-                        e.source = Some(source(&self.db, a.id)?);
+                        e.source = Some(super::source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
                     }
                     ProviderEvent::Antigravity(
                         crate::antigravity::AntigravityEvent::ApprovalResolved { decision, .. },
                     ) => {
-                        let mut e = entry(
+                        let mut e = super::entry(
                             TimelineKind::Approval,
-                            match decision {
+                            (match decision {
                                 Some(crate::providers::ApprovalDecision::Approve) => {
                                     "Antigravity approval sent"
                                 }
@@ -442,13 +476,15 @@ impl Store {
                                     "Antigravity denial sent"
                                 }
                                 _ => "Antigravity approval request cancelled",
-                            },
+                            })
+                            .into(),
                         );
-                        e.source = Some(source(&self.db, a.id)?);
+                        e.source = Some(super::source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
                     }
                     ProviderEvent::Codex(C::Approval(request)) => {
-                        let mut e = entry(TimelineKind::Approval, "Awaiting approval");
+                        let mut e =
+                            super::entry(TimelineKind::Approval, "Awaiting approval".into());
                         e.detail = request
                             .params
                             .get("command")
@@ -456,26 +492,29 @@ impl Store {
                             .and_then(serde_json::Value::as_str)
                             .unwrap_or(&request.method)
                             .into();
-                        e.source = Some(source(&self.db, a.id)?);
+                        e.source = Some(super::source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
                     }
                     ProviderEvent::Codex(C::ApprovalRevoked(_)) => {
-                        let mut e =
-                            entry(TimelineKind::Approval, "Provider resolved approval request");
-                        e.source = Some(source(&self.db, a.id)?);
+                        let mut e = super::entry(
+                            TimelineKind::Approval,
+                            "Provider resolved approval request".into(),
+                        );
+                        e.source = Some(super::source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
                     }
                     ProviderEvent::Codex(C::ApprovalResolved { decision, .. }) => {
                         use crate::providers::ApprovalDecision;
-                        let mut e = entry(
+                        let mut e = super::entry(
                             TimelineKind::Approval,
-                            match decision {
+                            (match decision {
                                 ApprovalDecision::Approve => "Approval sent",
                                 ApprovalDecision::Decline => "Denial sent",
                                 ApprovalDecision::Cancel => "Approval request cancelled",
-                            },
+                            })
+                            .into(),
                         );
-                        e.source = Some(source(&self.db, a.id)?);
+                        e.source = Some(super::source(&self.db, a.id)?);
                         self.observe_timeline(a.task_id, e)?;
                     }
                     ProviderEvent::Codex(C::Turn { status, .. }) => {
@@ -511,11 +550,11 @@ impl Store {
                         self.capture_content(
                             a,
                             &ContentEvent::new(
-                                "response",
-                                item_id,
+                                "response".into(),
+                                item_id.into(),
                                 ContentKind::Commentary,
                                 ContentOperation::Replace,
-                                text,
+                                text.into(),
                             ),
                         )?;
                     }
@@ -523,11 +562,11 @@ impl Store {
                         self.capture_content(
                             a,
                             &ContentEvent::new(
-                                "response",
-                                "final",
+                                "response".into(),
+                                "final".into(),
                                 ContentKind::Commentary,
                                 ContentOperation::Replace,
-                                text,
+                                text.into(),
                             ),
                         )?;
                     }
@@ -540,10 +579,10 @@ impl Store {
                             a,
                             &ContentEvent::new(
                                 number.to_string(),
-                                "final",
+                                "final".into(),
                                 ContentKind::Commentary,
                                 ContentOperation::Replace,
-                                summary,
+                                summary.into(),
                             ),
                         )?;
                     }

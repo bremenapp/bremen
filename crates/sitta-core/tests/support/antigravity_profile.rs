@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)] // Test fixtures fail immediately when setup fails.
+
 //! Helpers for tests that inspect Sitta-owned durable profile boundaries.
 use crate::support::Project;
 use std::path::PathBuf;

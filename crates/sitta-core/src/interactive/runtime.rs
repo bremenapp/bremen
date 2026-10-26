@@ -1,5 +1,9 @@
-use super::*;
+use super::{
+    ensure, flow, Arc, Context, Execution, ModelId, Mutex, Path, Policy, ProcessOwner, Result,
+    RuntimeConfig, RuntimeSettings, Shared, State, Store, TaskController,
+};
 use std::collections::HashMap;
+use std::sync::PoisonError;
 
 #[cfg(test)]
 mod tests;
@@ -25,8 +29,9 @@ impl TaskRuntime {
             .config
             .clients
             .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        for client in clients.iter().filter(|client| client.provider == provider) {
+            .expect("Runtime settings must not be used after a panicking update");
+        let matching_clients = clients.iter().filter(|client| client.provider == provider);
+        for client in matching_clients {
             if let Some(account) = &client.account {
                 self.ensure_account_idle(provider.identity().0, account)?;
             }
@@ -44,7 +49,7 @@ impl TaskRuntime {
             .config
             .updating
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = provider;
+            .expect("Runtime settings must not be used after a panicking update") = provider;
         Ok(())
     }
 
@@ -137,11 +142,12 @@ impl TaskRuntime {
             .config
             .policy
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = next.policy.clone();
+            .expect("Runtime settings must not be used after a panicking update") =
+            next.policy.clone();
         Ok(())
     }
 
-    pub fn new(path: &Path, config: RuntimeConfig) -> Result<Self> {
+    pub fn try_new(path: &Path, config: RuntimeConfig) -> Result<Self> {
         for client in &config.clients {
             client.validate()?;
         }
@@ -162,7 +168,7 @@ impl TaskRuntime {
             .config
             .policy
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = policy;
+            .expect("Runtime settings must not be used after a panicking update") = policy;
         for task in self.tasks.values() {
             let mut state = task.execution.shared.lock();
             state.changed();

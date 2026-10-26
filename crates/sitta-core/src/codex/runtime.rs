@@ -1,10 +1,14 @@
 //! Local, model-free startup checks for the selected Codex executable.
-use super::*;
-use std::{
-    ffi::OsString,
-    io::{Read, Write},
-    os::{fd::AsRawFd, unix::ffi::OsStringExt},
+use super::{
+    ensure, json, Command, CommandExt, Context, Duration, Instant, MetadataProcess, Path, PathBuf,
+    Result, Stdio, Value, Wire, DISABLED, RPC_WAIT,
 };
+use crate::codex::protocol;
+use crate::provider_io;
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Home {
@@ -13,7 +17,7 @@ pub(super) struct Home {
 }
 
 pub(super) fn home(initialized: &Value) -> Result<Home> {
-    let home = Path::new(text(initialized, "codexHome")?);
+    let home = Path::new(protocol::text(initialized, "codexHome")?);
     ensure!(home.is_absolute(), "Codex home must be absolute");
     Ok(Home {
         logical: home.to_owned(),
@@ -27,15 +31,13 @@ pub(super) fn check(wire: &mut Wire, initialized: &Value, workspace: &Path) -> R
         .and_then(Value::as_str)
         .and_then(|s| s.split_once(" (").map(|(prefix, _)| prefix))
         .and_then(|s| s.rsplit_once('/'))
-        .map(|(_, version)| version);
-    ensure!(
-        version.is_some_and(|v| !v.is_empty()),
-        "Codex version metadata is unavailable"
-    );
+        .map(|(_, version)| version)
+        .filter(|version| !version.is_empty())
+        .context("Codex version metadata is unavailable")?;
     // Query the server's PID, not the launcher's: npm and shell wrappers may
     // start a binary from an entirely different installation directory.
     let diagnostics = wire
-        .call("server/diagnostics", json!({}), metadata_event)
+        .call("server/diagnostics", json!({}), super::metadata_event)
         .context("Codex runtime check could not locate the running app-server")?;
     let pid: i32 = diagnostics
         .pointer("/process/id")
@@ -44,6 +46,8 @@ pub(super) fn check(wire: &mut Wire, initialized: &Value, workspace: &Path) -> R
         .filter(|v| *v > 0)
         .context("Codex runtime check received no app-server process ID")?;
     let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: buffer is a writable byte allocation of the supplied length.
+    // libproc writes only within it; std has no process executable lookup.
     let n = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
     ensure!(
         n > 0,
@@ -67,7 +71,7 @@ pub(super) fn check(wire: &mut Wire, initialized: &Value, workspace: &Path) -> R
     let host = host_program(&executable, home, managed)?;
     handshake(&host, workspace, RPC_WAIT).with_context(|| format!(
         "Codex runtime check failed for {}. Reinstall the complete Codex release, including codex-code-mode-host", host.display()))?;
-    Ok(version.unwrap().to_owned())
+    Ok(version.to_owned())
 }
 
 // Mirrors install-context's Unix resolution in the validated releases. Resolve
@@ -163,13 +167,17 @@ fn read_frame_bytes(
 ) -> Result<()> {
     while !bytes.is_empty() {
         if Instant::now() >= deadline {
-            return Err(protocol_failure("code-mode host handshake timed out"));
+            return Err(provider_io::protocol_failure(
+                "code-mode host handshake timed out",
+            ));
         }
         let mut fd = libc::pollfd {
             fd: stdout.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         };
+        // SAFETY: the poll descriptor buffer is live and writable for the
+        // reported element count. poll does not retain it; std has no pipe polling API.
         let ready = unsafe {
             libc::poll(
                 &mut fd,

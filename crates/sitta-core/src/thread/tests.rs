@@ -1,5 +1,9 @@
-use super::{projection::*, *};
-use crate::{content::*, timeline, Store};
+use super::projection::*;
+use super::*;
+use crate::content::*;
+use crate::timeline::TimelinePage;
+use crate::timeline::TimelineStream;
+use crate::{timeline, Store};
 
 #[test]
 fn recorded_586_events_match_swift_items_in_full() {
@@ -46,7 +50,7 @@ fn recorded_586_events_match_swift_items_in_full() {
         }
     }
     assert_eq!(input.rows.len(), 369);
-    let actual = items(&input);
+    let actual = projection::items(&input);
     let expected: Vec<Item> =
         serde_json::from_str(include_str!("fixtures/RecordedTask4Items.json")).unwrap();
     assert_eq!(actual.len(), 20);
@@ -173,7 +177,7 @@ fn item_writes_roll_back_with_the_journal_and_old_tasks_backfill_once() {
         timeline::append(
             &tx,
             task,
-            timeline::entry(TimelineKind::Waiting, "Rolled back"),
+            timeline::entry(TimelineKind::Waiting, "Rolled back".into()),
         )
         .unwrap();
     }
@@ -195,7 +199,7 @@ fn item_writes_roll_back_with_the_journal_and_old_tasks_backfill_once() {
     timeline::append(
         &tx,
         task,
-        timeline::entry(TimelineKind::Waiting, "Before opening"),
+        timeline::entry(TimelineKind::Waiting, "Before opening".into()),
     )
     .unwrap();
     tx.commit().unwrap();
@@ -225,7 +229,7 @@ fn chapter_fixture(attempt: i64, role: &str, parent: Option<i64>) -> AttemptChap
     })).unwrap()
 }
 fn row_fixture(seq: i64, attempt: i64, kind: TimelineKind, text: &str) -> TimelineEntry {
-    let mut value = timeline::entry(kind, text);
+    let mut value = timeline::entry(kind, text.into());
     value.seq = seq;
     value.source = Some(chapter_fixture(attempt, "lead", None).source);
     value
@@ -269,7 +273,7 @@ fn questions_preserve_structured_choices_and_do_not_swallow_short_prefixes() {
             question: Some(question.clone()),
             ..Default::default()
         };
-        let pending = items(&input);
+        let pending = projection::items(&input);
         assert!(prose(&pending).is_empty());
         assert_eq!(
             pending
@@ -279,11 +283,17 @@ fn questions_preserve_structured_choices_and_do_not_swallow_short_prefixes() {
             1
         );
         input.question = None;
-        assert_eq!(prose(&items(&input)), [format!("{saved}\n\n{choices}")]);
+        assert_eq!(
+            prose(&projection::items(&input)),
+            [format!("{saved}\n\n{choices}")]
+        );
         input.question = Some(long.clone());
         input.rows[0].text = "검토".into();
         input.rows[0].truncated = true;
-        assert_eq!(prose(&items(&input)), [format!("검토\n\n{choices}")]);
+        assert_eq!(
+            prose(&projection::items(&input)),
+            [format!("검토\n\n{choices}")]
+        );
     }
     let mut input = Input {
         lead_role: Some("lead".into()),
@@ -292,7 +302,10 @@ fn questions_preserve_structured_choices_and_do_not_swallow_short_prefixes() {
     let child = chapter_fixture(2, "lead", Some(1));
     assert!(!input.is_lead(&child));
     input.chapters.insert(2, child);
-    assert!(matches!(items(&input).first(), Some(Item::Branch { .. })));
+    assert!(matches!(
+        projection::items(&input).first(),
+        Some(Item::Branch { .. })
+    ));
 }
 
 #[test]
@@ -383,7 +396,7 @@ fn interleaved_roles_merge_without_absorbing_lead_progress() {
         row.apply(&event);
         input.rows.push(row);
     }
-    let result = items(&input);
+    let result = projection::items(&input);
     assert_eq!(result.len(), 2);
     let Item::Branch { branch } = &result[0] else {
         panic!()

@@ -1,8 +1,9 @@
 //! Usage-report reads and transactional display invalidation. Revisions never
 //! grant execution authority; admission always reads the original records.
+use crate::store;
 use crate::{
-    store::{decode, task},
-    *,
+    Attempt, AttemptReport, CallSubtotal, ProcessPhase, ProcessRecord, PromptInput,
+    ProviderTokenSubtotal, StopEvidence, Store, TaskReport, TokenSubtotal, Usage,
 };
 use anyhow::{Context, Result};
 use rusqlite::Connection;
@@ -77,7 +78,7 @@ fn records<T: DeserializeOwned>(
     let mut records: BTreeMap<i64, Vec<T>> = BTreeMap::new();
     for row in rows {
         let (id, raw) = row?;
-        records.entry(id).or_default().push(decode(raw)?);
+        records.entry(id).or_default().push(store::decode(raw)?);
     }
     Ok(records)
 }
@@ -108,7 +109,7 @@ fn read(tx: &Connection, id: i64) -> Result<TaskReport> {
     let mut providers = std::collections::BTreeMap::new();
     let mut calls = CallSubtotal::default();
     for (data, provider_state, process) in raw {
-        let attempt: Attempt = decode(data)?;
+        let attempt: Attempt = store::decode(data)?;
         // All three adapters persist these fields. Read only explicit
         // counter evidence so missing historical fields remain unknown.
         #[derive(serde::Deserialize)]
@@ -116,8 +117,8 @@ fn read(tx: &Connection, id: i64) -> Result<TaskReport> {
             turns_started: Option<u64>,
             protocol_failed: Option<bool>,
         }
-        let saved: Option<Submissions> = provider_state.map(decode).transpose()?;
-        let process: Option<ProcessRecord> = process.map(decode).transpose()?;
+        let saved: Option<Submissions> = provider_state.map(store::decode).transpose()?;
+        let process: Option<ProcessRecord> = process.map(store::decode).transpose()?;
         let speed_observations = speeds.remove(&attempt.id).unwrap_or_default();
         let submitted_turns = if process
             .as_ref()
@@ -192,7 +193,7 @@ fn read(tx: &Connection, id: i64) -> Result<TaskReport> {
     Ok(TaskReport {
         external_service_costs_included: false,
         account_labels: crate::accounts::task_labels(tx, id)?,
-        task: task(tx, id)?,
+        task: store::task(tx, id)?,
         attempts,
         tokens: providers
             .into_iter()

@@ -1,4 +1,5 @@
-use crate::{providers::Provider, Assignment, Billing, ModelId};
+use crate::providers::Provider;
+use crate::{Assignment, Billing, ModelId};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -38,6 +39,7 @@ const RESET_JITTER_MS: i64 = 60_000;
 impl QuotaLimit {
     /// The ceiling for a window that resets at `resets_ms`: 100% when the task
     /// was granted to continue in this window, the configured cap otherwise.
+    #[must_use]
     pub fn ceiling(&self, resets_ms: i64) -> f64 {
         match self.continue_until_reset {
             Some(granted) if (granted - resets_ms).abs() <= RESET_JITTER_MS => 100.0,
@@ -63,6 +65,7 @@ pub struct Policy {
 }
 
 impl Policy {
+    #[must_use]
     pub fn allows_credits(&self, provider: Provider, account: &str) -> bool {
         !account.is_empty()
             && self
@@ -301,7 +304,7 @@ mod tests {
                 window_not_started: false,
             };
             policy.set_credits(provider, "other", true);
-            let result = authorize(
+            let result = super::authorize(
                 &policy,
                 &assignment,
                 std::slice::from_ref(&observation),
@@ -315,7 +318,7 @@ mod tests {
                 );
             }
             policy.set_credits(provider, "a", true);
-            assert!(authorize(
+            assert!(super::authorize(
                 &policy,
                 &assignment,
                 std::slice::from_ref(&observation),
@@ -324,7 +327,7 @@ mod tests {
             .is_ok());
             policy.set_credits(provider, "a", false);
             assignment.selection.as_mut().unwrap().preferences.speed = crate::Speed::Standard;
-            assert!(authorize(&policy, &assignment, &[observation], 2000).is_ok());
+            assert!(super::authorize(&policy, &assignment, &[observation], 2000).is_ok());
         }
     }
 
@@ -358,7 +361,7 @@ mod tests {
             selection: Some(ExecutionSelection {
                 preferences: ExecutionPreferences {
                     speed: Default::default(),
-                    model: Preference::Fixed(model.clone()),
+                    model: Preference::Fixed(model),
                     effort: Preference::Fixed(crate::Effort::ModelDefined),
                 },
                 effort: crate::Effort::ModelDefined,
@@ -379,7 +382,7 @@ mod tests {
             resets_ms: 9_000,
             window_not_started: false,
         };
-        let error = authorize(
+        let error = super::authorize(
             &policy,
             &assignment,
             std::slice::from_ref(&observation),
@@ -397,7 +400,7 @@ mod tests {
         assert_eq!(error.to_string(), "five_hour: quota limit reached");
         let mut no_cap = policy.clone();
         no_cap.models[0].limits[0].max_percent = 100.0;
-        assert!(authorize(
+        assert!(super::authorize(
             &no_cap,
             &assignment,
             std::slice::from_ref(&observation),
@@ -407,7 +410,7 @@ mod tests {
         let mut full = observation.clone();
         full.used_percent = 100.0;
         assert!(
-            !authorize(&no_cap, &assignment, &[full], 2_000)
+            !super::authorize(&no_cap, &assignment, &[full], 2_000)
                 .unwrap_err()
                 .downcast_ref::<QuotaLimitReached>()
                 .unwrap()
@@ -415,17 +418,19 @@ mod tests {
         );
         let mut stale = observation.clone();
         stale.observed_ms = -1;
-        assert!(authorize(&no_cap, &assignment, &[stale], 2_000).is_err());
-        assert!(authorize(&no_cap, &assignment, &[], 2_000).is_err());
+        assert!(super::authorize(&no_cap, &assignment, &[stale], 2_000).is_err());
+        assert!(super::authorize(&no_cap, &assignment, &[], 2_000).is_err());
         let mut api = assignment.clone();
         api.billing = Billing::Api;
-        assert!(authorize(&no_cap, &api, std::slice::from_ref(&observation), 2_000).is_err());
+        assert!(
+            super::authorize(&no_cap, &api, std::slice::from_ref(&observation), 2_000).is_err()
+        );
         let mut next_window = observation.clone();
         next_window.resets_ms += 1;
-        assert!(authorize(&no_cap, &assignment, &[next_window], 2_000).is_ok());
+        assert!(super::authorize(&no_cap, &assignment, &[next_window], 2_000).is_ok());
         let mut granted = policy.clone();
         granted.models[0].limits[0].continue_until_reset = Some(9_000);
-        assert!(authorize(
+        assert!(super::authorize(
             &granted,
             &assignment,
             std::slice::from_ref(&observation),
@@ -434,7 +439,7 @@ mod tests {
         .is_ok());
         let mut full = observation.clone();
         full.used_percent = 100.0;
-        let error = authorize(&granted, &assignment, &[full], 2_000).unwrap_err();
+        let error = super::authorize(&granted, &assignment, &[full], 2_000).unwrap_err();
         assert!(
             !error
                 .downcast_ref::<QuotaLimitReached>()
@@ -445,16 +450,16 @@ mod tests {
         // the next window does not inherit it.
         let mut jitter = observation.clone();
         jitter.resets_ms = 9_000 + 582;
-        assert!(authorize(&granted, &assignment, &[jitter], 2_000).is_ok());
+        assert!(super::authorize(&granted, &assignment, &[jitter], 2_000).is_ok());
         let mut reset = observation.clone();
         reset.resets_ms = 9_000 + 18_000_000;
-        assert!(authorize(&granted, &assignment, &[reset], 2_000).is_err());
+        assert!(super::authorize(&granted, &assignment, &[reset], 2_000).is_err());
         let mut weekly = observation.clone();
         weekly.bucket.window = "weekly".into();
         let mut weekly_limit = policy.models[0].limits[0].clone();
         weekly_limit.window = "weekly".into();
         granted.models[0].limits.push(weekly_limit);
-        let error = authorize(
+        let error = super::authorize(
             &granted,
             &assignment,
             &[observation.clone(), weekly.clone()],
@@ -470,12 +475,14 @@ mod tests {
         // An earlier exhausted window cannot mask invalid later evidence.
         let mut expired = weekly.clone();
         expired.resets_ms = 2_000;
-        let error = authorize(&granted, &assignment, &[exhausted, expired], 2_000).unwrap_err();
+        let error =
+            super::authorize(&granted, &assignment, &[exhausted, expired], 2_000).unwrap_err();
         assert!(!error.is::<QuotaLimitReached>());
         // A later full window cannot offer continuation of an earlier soft cap.
         granted.models[0].limits[0].continue_until_reset = None;
         weekly.used_percent = 100.0;
-        let error = authorize(&granted, &assignment, &[observation, weekly], 2_000).unwrap_err();
+        let error =
+            super::authorize(&granted, &assignment, &[observation, weekly], 2_000).unwrap_err();
         let limit = error.downcast_ref::<QuotaLimitReached>().unwrap();
         assert_eq!(limit.window, "weekly");
         assert!(!limit.can_continue);

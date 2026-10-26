@@ -1,17 +1,14 @@
 use super::protocol;
-use crate::{
-    provider_io::{protocol_failure, JsonLines, RPC_WAIT},
-    supervisor::ProcessCommand,
-};
+use crate::provider_io;
+use crate::provider_io::{JsonLines, RPC_WAIT};
+use crate::supervisor::ProcessCommand;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
-use std::{
-    fs,
-    os::unix::process::CommandExt,
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    time::Instant,
-};
+use std::fs;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Instant;
 use tempfile::TempDir;
 
 pub(super) struct Profile {
@@ -212,7 +209,7 @@ impl Profile {
         hooks_object.insert(
             "sitta-gate".into(),
             json!({
-                "PreToolUse":[{"matcher":"*","hooks":[handler.clone()]}],
+                "PreToolUse":[{"matcher":"*","hooks":[handler]}],
                 "PostToolUse":[{"matcher":"*","hooks":[post_handler]}],
                 "Stop":[handler]
             }),
@@ -229,7 +226,7 @@ impl Profile {
         )?;
         if let Some(git) = git {
             self.sandbox.push_str(&git.seatbelt()?);
-            let mut spec = ProcessCommand::new(&self.executable);
+            let mut spec = ProcessCommand::new((&self.executable).into());
             git.environment(&mut spec)?;
             self.git_environment = spec.env;
         }
@@ -380,7 +377,7 @@ impl Profile {
         })
     }
     pub fn command(&self, args: &[String]) -> ProcessCommand {
-        let mut command = ProcessCommand::new("/usr/bin/sandbox-exec");
+        let mut command = ProcessCommand::new("/usr/bin/sandbox-exec".into());
         command.args = vec![
             "-p".into(),
             self.sandbox.clone().into(),
@@ -542,8 +539,11 @@ impl Profile {
             .spawn()
             .context("Could not start the Antigravity query")?;
         let mut guard = MetadataProcess(Some(child));
-        let child = guard.0.as_mut().unwrap();
-        let mut wire = JsonLines::new(
+        let child = guard
+            .0
+            .as_mut()
+            .expect("The process guard owns the child until cleanup completes");
+        let mut wire = JsonLines::try_new(
             child
                 .stdin
                 .take()
@@ -582,7 +582,9 @@ impl Profile {
                 Err(e) => return Err(e),
             }
             if Instant::now() >= deadline {
-                return Err(protocol_failure("The Antigravity query timed out"));
+                return Err(provider_io::protocol_failure(
+                    "The Antigravity query timed out",
+                ));
             }
         }
         // EOF of stdout may precede the last diagnostic chunk. Drain both pipes
@@ -591,7 +593,10 @@ impl Profile {
             !account_required || account.is_some(),
             "The Antigravity query account is missing"
         );
-        let child = guard.0.as_mut().unwrap();
+        let child = guard
+            .0
+            .as_mut()
+            .expect("The process guard owns the child until cleanup completes");
         loop {
             if let Some(status) = crate::supervisor::peek_exit(child)? {
                 ensure!(status.success(), "The Antigravity query process failed");
@@ -601,7 +606,7 @@ impl Profile {
                 }
             }
             if Instant::now() >= deadline {
-                return Err(protocol_failure(
+                return Err(provider_io::protocol_failure(
                     "Timed out waiting for the Antigravity query to exit",
                 ));
             }
@@ -618,6 +623,8 @@ impl Drop for MetadataProcess {
             // Keep the leader unreaped until its group has been signalled;
             // a failed metadata process can leave children after it exits.
             if crate::supervisor::peek_exit(&child).is_ok() {
+                // SAFETY: kill takes no pointers. The unreaped child or verified process
+                // identity still anchors this owned process group; std only signals one child.
                 unsafe {
                     libc::kill(-(child.id() as i32), libc::SIGKILL);
                 }

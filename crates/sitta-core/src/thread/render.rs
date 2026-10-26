@@ -1,5 +1,7 @@
 //! Small display summaries prepared with the item, never during a UI render.
-use super::*;
+use super::{
+    BTreeMap, BTreeSet, Block, CheckState, CommandRecord, Deserialize, Item, Serialize, ToolTarget,
+};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RenderFacts {
@@ -32,11 +34,11 @@ pub struct ActivityLine {
     pub deletions: Option<u64>,
 }
 impl ActivityLine {
-    fn new(id: impl Into<String>, verb: &str, text: impl Into<String>) -> Self {
+    fn new(id: String, verb: &str, text: String) -> Self {
         Self {
-            id: id.into(),
+            id,
             verb: verb.into(),
-            text: text.into(),
+            text,
             mono: false,
             failed: false,
             additions: None,
@@ -225,15 +227,16 @@ impl RenderFacts {
                     streaming,
                     ..
                 } => facts.activity.push(ActivityLine::new(
-                    id,
+                    id.into(),
                     if *streaming { "Thinking" } else { "Thought" },
-                    first(text),
+                    first(text).into(),
                 )),
                 Block::Tools { id, tally } => {
                     for path in &tally.modified {
                         if !path.contains('\0') {
                             facts.activity.push(
-                                ActivityLine::new(format!("{id}{path}"), "Edited", path).mono(),
+                                ActivityLine::new(format!("{id}{path}"), "Edited", path.into())
+                                    .mono(),
                             );
                         }
                     }
@@ -242,7 +245,7 @@ impl RenderFacts {
                             ActivityLine::new(
                                 format!("{id}{}", record.id),
                                 if record.running { "Running" } else { "Ran" },
-                                record.command.as_deref().unwrap_or("a command"),
+                                (record.command.as_deref().unwrap_or("a command")).into(),
                             )
                             .mono(),
                         );
@@ -274,9 +277,12 @@ impl RenderFacts {
                 }
                 Block::Files { id, files } => {
                     for file in files {
-                        let mut line =
-                            ActivityLine::new(format!("{id}{}", file.path), "Edited", &file.path)
-                                .mono();
+                        let mut line = ActivityLine::new(
+                            format!("{id}{}", file.path),
+                            "Edited",
+                            (&file.path).into(),
+                        )
+                        .mono();
                         line.additions = file.additions;
                         line.deletions = file.deletions;
                         facts.activity.push(line);
@@ -289,7 +295,7 @@ impl RenderFacts {
                     }
                 }
                 Block::Output { id, text, .. } => facts.activity.push(ActivityLine::new(
-                    id,
+                    id.into(),
                     "Output",
                     count(
                         text.split(['\n', '\r']).filter(|s| !s.is_empty()).count(),
@@ -299,7 +305,7 @@ impl RenderFacts {
                 Block::Prose { id, text, .. } => {
                     facts
                         .activity
-                        .push(ActivityLine::new(id, "Wrote", first(text)))
+                        .push(ActivityLine::new(id.into(), "Wrote", first(text).into()))
                 }
                 Block::Check { check } => {
                     let mut line = ActivityLine::new(
@@ -316,10 +322,10 @@ impl RenderFacts {
                 }
                 Block::Error { id, text } => facts
                     .activity
-                    .push(ActivityLine::new(id, "Error", first(text)).failed()),
-                Block::Status { id, text } | Block::ModelChange { id, text } => {
-                    facts.activity.push(ActivityLine::new(id, "", text))
-                }
+                    .push(ActivityLine::new(id.into(), "Error", first(text).into()).failed()),
+                Block::Status { id, text } | Block::ModelChange { id, text } => facts
+                    .activity
+                    .push(ActivityLine::new(id.into(), "", text.into())),
                 Block::RoleCall { .. } | Block::Work { .. } => (),
             }
             // Keep the same five visible steps, with bounded allocation even

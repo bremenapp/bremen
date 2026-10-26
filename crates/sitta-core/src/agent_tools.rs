@@ -1,5 +1,6 @@
 //! Provider-observed tools, separate from host-supervised commands and model prose.
-use crate::store::*;
+use crate::store;
+use crate::store::Store;
 use anyhow::{ensure, Result};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -74,7 +75,9 @@ pub(crate) struct ObservedFile {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn observe_files(root: &std::path::Path, paths: &[String]) -> Vec<ObservedFile> {
-    use std::{collections::HashSet, os::unix::ffi::OsStrExt, path::Path};
+    use std::collections::HashSet;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
     let mut seen = HashSet::new();
     paths
         .iter()
@@ -109,7 +112,7 @@ impl Store {
         })?;
         rows.map(|r| {
             let (id, raw) = r?;
-            let mut value: AgentToolRun = decode(raw)?;
+            let mut value: AgentToolRun = store::decode(raw)?;
             value.id = id;
             Ok(value)
         })
@@ -127,8 +130,8 @@ impl Store {
         let observations = if let (AgentToolStatus::Completed, AgentTool::FileChange { paths }) =
             (&run.status, &run.tool)
         {
-            let owner = attempt(&self.db, run.attempt_id)?;
-            owns_lease(&self.db, &owner)?;
+            let owner = store::attempt(&self.db, run.attempt_id)?;
+            store::owns_lease(&self.db, &owner)?;
             ensure!(
                 owner.ended_ms.is_none(),
                 "agent tool arrived after attempt end"
@@ -138,7 +141,7 @@ impl Store {
                 params![run.attempt_id, run.turn_id, run.item_id], |row| row.get(0))?;
             if running {
                 Some(observe_files(
-                    &task(&self.db, owner.task_id)?.workspace,
+                    &store::task(&self.db, owner.task_id)?.workspace,
                     paths,
                 ))
             } else {
@@ -150,8 +153,8 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let owner = attempt(&tx, run.attempt_id)?;
-        owns_lease(&tx, &owner)?;
+        let owner = store::attempt(&tx, run.attempt_id)?;
+        store::owns_lease(&tx, &owner)?;
         ensure!(
             owner.ended_ms.is_none(),
             "agent tool arrived after attempt end"
@@ -164,7 +167,7 @@ impl Store {
             )
             .optional()?;
         if let Some((id, raw)) = old {
-            let mut previous: AgentToolRun = decode(raw)?;
+            let mut previous: AgentToolRun = store::decode(raw)?;
             previous.id = id;
             run.id = id;
             ensure!(
@@ -234,7 +237,7 @@ impl Store {
                 }
                 tx.execute(
                     "UPDATE agent_tools SET data=?2 WHERE id=?1",
-                    params![id, encode(&data)?],
+                    params![id, store::encode(&data)?],
                 )?;
             }
         } else {
@@ -244,7 +247,7 @@ impl Store {
             );
             tx.execute(
                 "INSERT INTO agent_tools(task_id,attempt_id,turn_id,item_id,data) VALUES(?1,?2,?3,?4,?5)",
-                params![owner.task_id, run.attempt_id, run.turn_id, run.item_id, encode(&run)?],
+                params![owner.task_id, run.attempt_id, run.turn_id, run.item_id, store::encode(&run)?],
             )?;
             run.id = tx.last_insert_rowid();
         }
@@ -267,7 +270,7 @@ impl Store {
         })?;
         rows.map(|r| {
             let (id, raw) = r?;
-            let mut value: AgentToolRun = decode(raw)?;
+            let mut value: AgentToolRun = store::decode(raw)?;
             value.id = id;
             Ok(value)
         })

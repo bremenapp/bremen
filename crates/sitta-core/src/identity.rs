@@ -1,6 +1,7 @@
 //! Opaque identities for capabilities that must not survive runtime replacement.
 use anyhow::Result;
-use std::{fs::File, io::Read};
+use std::fs::File;
+use std::io::Read;
 
 pub(crate) fn fresh() -> Result<String> {
     let mut bytes = [0u8; 32];

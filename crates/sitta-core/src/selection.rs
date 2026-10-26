@@ -169,13 +169,13 @@ impl ExecutionSelection {
         preferences: ExecutionPreferences,
         model: &ModelId,
         effort: Effort,
-        reason: impl Into<String>,
+        reason: String,
         catalog: &[ModelCapabilities],
     ) -> Result<Self> {
         let selection = Self {
             preferences,
             effort,
-            reason: reason.into(),
+            reason,
         };
         selection.validate_capabilities(model, catalog)?;
         Ok(selection)
@@ -273,13 +273,13 @@ mod tests {
             vec![plain.clone(), advertised.clone()],
             vec![advertised.clone(), plain],
         ] {
-            let catalog = normalize_capabilities(rows);
+            let catalog = super::normalize_capabilities(rows);
             assert_eq!(catalog, vec![advertised.clone()]);
             assert!(ExecutionSelection::resolve(
                 ExecutionPreferences::default(),
                 &model,
                 "high".into(),
-                "supported selection",
+                "supported selection".into(),
                 &catalog
             )
             .is_ok());
@@ -287,7 +287,7 @@ mod tests {
                 ExecutionPreferences::default(),
                 &model,
                 "ultra".into(),
-                "unsupported selection",
+                "unsupported selection".into(),
                 &catalog
             )
             .is_err());

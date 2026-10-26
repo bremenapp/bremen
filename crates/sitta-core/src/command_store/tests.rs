@@ -1,5 +1,16 @@
+#![allow(clippy::unwrap_used)] // Test fixtures fail immediately when setup fails.
+
 use super::*;
-use std::{cell::RefCell, fs, path::PathBuf, time::Duration};
+use crate::store;
+use crate::FileIdentity;
+use crate::GitWorkspace;
+use crate::GitWorkspacePhase;
+use crate::ProcessIdentity;
+use crate::Task;
+use std::cell::RefCell;
+use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
 
 type Hook = Box<dyn FnOnce(i64)>;
 thread_local! {
@@ -116,7 +127,7 @@ impl Fixture {
     }
     fn retained(&self) {
         let value = self.store.command(self.command).unwrap();
-        owns(&self.store.db, &value).unwrap();
+        super::owns(&self.store.db, &value).unwrap();
         assert!(value.ended_ms.is_none());
     }
 }
@@ -137,7 +148,7 @@ fn final_scan_allows_other_task_cancellation_but_keeps_workspace_lease() {
         writer
             .request_command_stop(other_command, Outcome::Cancelled)
             .unwrap();
-        assert!(workspace_free(&writer.db, &workspace).is_err());
+        assert!(store::workspace_free(&writer.db, &workspace).is_err());
     });
     let finished = f.finish().unwrap();
     assert_eq!(finished.outcome, Some(Outcome::Succeeded));
@@ -145,7 +156,7 @@ fn final_scan_allows_other_task_cancellation_but_keeps_workspace_lease() {
         f.store.command(other_command).unwrap().stop_requested,
         Some(Outcome::Cancelled)
     );
-    assert!(owns(&f.store.db, &finished).is_err());
+    assert!(super::owns(&f.store.db, &finished).is_err());
 }
 
 #[test]
@@ -214,7 +225,7 @@ fn final_scan_rejects_changed_checkpoint_and_retains_command() {
     let _hook = ScanHook::after(move |_| {
         // Simulate a concurrent state replacement; normal writers cannot
         // reconcile this workspace while its command lease remains owned.
-        save_checkpoint_record(
+        store::save_checkpoint_record(
             &writer.db,
             &task,
             None,
@@ -308,7 +319,7 @@ fn final_scan_rejects_a_changed_managed_baseline_binding() {
             .db
             .execute(
                 "INSERT INTO git_workspaces(task_id,data) VALUES(?1,?2)",
-                params![task.id, encode(&metadata).unwrap()],
+                params![task.id, store::encode(&metadata).unwrap()],
             )
             .unwrap();
     });

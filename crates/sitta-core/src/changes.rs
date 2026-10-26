@@ -3,13 +3,11 @@
 use crate::Store;
 use anyhow::Result;
 use rusqlite::{ffi, Connection};
-use std::{
-    cell::Cell,
-    collections::HashMap,
-    ffi::{c_char, c_int, c_void, CStr},
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, Weak},
-};
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::ffi::{c_char, c_int, c_void, CStr};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// Overview changes also invalidate the selected task. Timeline-only commits
 /// must not reload every task, account and crew on each streamed text chunk.
@@ -27,7 +25,10 @@ pub(crate) struct Signal {
 }
 impl Signal {
     fn for_path(path: &Path) -> Arc<Self> {
-        let mut signals = SIGNALS.get_or_init(Mutex::default).lock().unwrap();
+        let mut signals = SIGNALS
+            .get_or_init(Mutex::default)
+            .lock()
+            .expect("Change subscription state must not be poisoned");
         if let Some(signal) = signals.get(path).and_then(Weak::upgrade) {
             return signal;
         }
@@ -39,7 +40,10 @@ impl Signal {
 
     pub(crate) fn notify(&self, kind: ChangeKind) {
         let listeners = {
-            let mut listeners = self.listeners.lock().unwrap();
+            let mut listeners = self
+                .listeners
+                .lock()
+                .expect("Change subscription state must not be poisoned");
             listeners.retain(|listener| listener.strong_count() != 0);
             listeners
                 .iter()
@@ -67,7 +71,12 @@ impl Store {
         listener: impl Fn(ChangeKind) + Send + Sync + 'static,
     ) -> ChangeSubscription {
         let listener: Arc<Listener> = Arc::new(listener);
-        let mut listeners = self.notifications.signal.listeners.lock().unwrap();
+        let mut listeners = self
+            .notifications
+            .signal
+            .listeners
+            .lock()
+            .expect("Change subscription state must not be poisoned");
         listeners.retain(|listener| listener.strong_count() != 0);
         listeners.push(Arc::downgrade(&listener));
         ChangeSubscription {
@@ -83,7 +92,8 @@ impl Store {
 
 impl Drop for Store {
     fn drop(&mut self) {
-        // Unregister while both the connection and its context are still alive.
+        // SAFETY: both the connection and its boxed context are still alive.
+        // Unregister before either is dropped; rusqlite does not expose WAL hooks.
         unsafe {
             ffi::sqlite3_wal_hook(self.db.handle(), None, std::ptr::null_mut());
             ffi::sqlite3_update_hook(self.db.handle(), None, std::ptr::null_mut());
@@ -108,6 +118,9 @@ pub(crate) fn install(db: &Connection, path: &Path) -> Result<Box<DatabaseNotifi
     // hook runs too early and could leave a reader permanently one event behind.
     // Installing it replaces SQLite's default auto-checkpoint hook, so retain
     // its PASSIVE threshold behavior below.
+    // SAFETY: the boxed context has a stable address and Store owns it until the
+    // hooks are unregistered. SQLite invokes these callbacks on the connection's
+    // writer thread; neither callback outlives the connection.
     unsafe {
         ffi::sqlite3_update_hook(
             db.handle(),
@@ -138,6 +151,7 @@ unsafe extern "C" fn updated(
     table: *const c_char,
     _row: i64,
 ) {
+    // SAFETY: SQLite supplies a NUL-terminated table name for this callback.
     let table = unsafe { CStr::from_ptr(table) }.to_bytes();
     if matches!(
         table,
@@ -157,6 +171,7 @@ unsafe extern "C" fn updated(
             | b"role_revisions"
             | b"team_roles"
     ) {
+        // SAFETY: install registered this live, stable context with SQLite.
         unsafe { &*context.cast::<DatabaseNotifications>() }
             .overview_dirty
             .set(true);
@@ -181,6 +196,8 @@ unsafe extern "C" fn committed(
     }));
     if notifications.checkpoint_pages > 0 && pages >= notifications.checkpoint_pages {
         // Match SQLite's default hook: PASSIVE, no busy wait, ignore its result.
+        // SAFETY: SQLite supplied this live connection and database name to its
+        // WAL callback, where a passive checkpoint is permitted.
         unsafe { ffi::sqlite3_wal_checkpoint(db, name) };
     }
     ffi::SQLITE_OK
@@ -351,7 +368,7 @@ mod tests {
         store
             .db
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint=1;")?;
-        store.notifications = install(&store.db, &store.path)?;
+        store.notifications = super::install(&store.db, &store.path)?;
         let before = std::fs::metadata(&store.path)?.len();
         let _subscription = store.observe_changes(|_| panic!("observer failure"));
         store.db.execute_batch("CREATE TABLE checkpoint_fixture(value BLOB); INSERT INTO checkpoint_fixture VALUES(zeroblob(65536));")?;

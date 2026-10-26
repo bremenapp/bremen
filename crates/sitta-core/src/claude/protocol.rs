@@ -1,9 +1,14 @@
-use crate::*;
+use crate::policy;
+use crate::{
+    Assignment, Bucket, Cost, CostBasis, Policy, QuotaLimitReached, QuotaObservation, Speed, Usage,
+    UsageWindow,
+};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
 
 pub(super) fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v.get(key)
@@ -56,7 +61,8 @@ pub(super) fn models(v: &Value) -> Result<Vec<ClaudeModel>> {
 pub(super) fn model_catalog(
     v: &Value,
 ) -> Result<(Vec<ClaudeModel>, crate::providers::ModelCatalogDiagnostics)> {
-    use crate::providers::{catalog::valid_model_token, ModelExclusionReason as Reason, Provider};
+    use crate::providers::catalog::valid_model_token;
+    use crate::providers::{ModelExclusionReason as Reason, Provider};
     let items = v
         .get("models")
         .and_then(Value::as_array)
@@ -346,7 +352,7 @@ impl ClaudeQuota {
         } else {
             &self.observations
         };
-        let admission = authorize(p, a, observations, now);
+        let admission = policy::authorize(p, a, observations, now);
         if self.blocked {
             let exhausted = admission.as_ref().err().is_some_and(|error| {
                 error
@@ -449,7 +455,8 @@ impl ClaudeQuota {
                     }
                 }
             }
-            for missing in old.observations.into_iter().filter(|p| p.resets_ms > now) {
+            let unexpired_observations = old.observations.into_iter().filter(|p| p.resets_ms > now);
+            for missing in unexpired_observations {
                 if !self.observations.iter().any(|o| o.bucket == missing.bucket) {
                     self.observations.push(missing);
                 }

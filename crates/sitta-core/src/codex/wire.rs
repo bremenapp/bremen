@@ -1,14 +1,12 @@
 //! Codex JSON-RPC envelopes over the shared bounded transport.
-use crate::provider_io::protocol_failure;
+use crate::provider_io;
 use crate::provider_io::JsonLines;
 pub(super) use crate::provider_io::RPC_WAIT;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
-use std::{
-    ops::{Deref, DerefMut},
-    process::{ChildStderr, ChildStdin, ChildStdout},
-    time::Instant,
-};
+use std::ops::{Deref, DerefMut};
+use std::process::{ChildStderr, ChildStdin, ChildStdout};
+use std::time::Instant;
 pub(super) struct Wire {
     inner: JsonLines,
     next_id: u64,
@@ -25,9 +23,9 @@ impl DerefMut for Wire {
     }
 }
 impl Wire {
-    pub fn new(stdin: ChildStdin, stdout: ChildStdout, stderr: ChildStderr) -> Result<Self> {
+    pub fn try_new(stdin: ChildStdin, stdout: ChildStdout, stderr: ChildStderr) -> Result<Self> {
         Ok(Self {
-            inner: JsonLines::new(stdin, stdout, stderr)?,
+            inner: JsonLines::try_new(stdin, stdout, stderr)?,
             next_id: 1,
         })
     }
@@ -49,14 +47,16 @@ impl Wire {
         loop {
             let value = self
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .ok_or_else(|| protocol_failure("Codex RPC response timed out"))?;
+                .ok_or_else(|| provider_io::protocol_failure("Codex RPC response timed out"))?;
             if value.get("method").is_none() && value.get("id").and_then(Value::as_u64) == Some(id)
             {
                 return response(value, method);
             }
             event(self, value)?;
             if Instant::now() >= deadline {
-                return Err(protocol_failure("Codex RPC response timed out"));
+                return Err(provider_io::protocol_failure(
+                    "Codex RPC response timed out",
+                ));
             }
         }
     }

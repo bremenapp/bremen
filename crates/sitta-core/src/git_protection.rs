@@ -1,15 +1,14 @@
 //! Git grants belong to one task branch. Remote hooks are an additional guard,
 //! not a boundary against commands that explicitly bypass Git hooks.
-use crate::{supervisor::ProcessCommand, Store};
+use crate::supervisor::ProcessCommand;
+use crate::Store;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    fs,
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 pub(crate) struct GitProtection {
     pub metadata: Vec<PathBuf>,
@@ -208,7 +207,10 @@ fi
                 common.join(&state.branch),
                 common.join("logs").join(&state.branch),
             ] {
-                fs::create_dir_all(path.parent().unwrap())?;
+                fs::create_dir_all(
+                    path.parent()
+                        .expect("Git metadata paths include a parent directory"),
+                )?;
                 allowed.push((PathBuf::from(format!("{}.lock", path.display())), false));
                 allowed.push((path, false));
             }
@@ -219,7 +221,10 @@ fi
             for remote in git(&workspace, &["remote"])?.lines() {
                 for prefix in ["refs/remotes", "logs/refs/remotes"] {
                     let path = common.join(prefix).join(remote).join(branch);
-                    fs::create_dir_all(path.parent().unwrap())?;
+                    fs::create_dir_all(
+                        path.parent()
+                            .expect("Git metadata paths include a parent directory"),
+                    )?;
                     allowed.push((PathBuf::from(format!("{}.lock", path.display())), false));
                     allowed.push((path, false));
                 }
@@ -286,7 +291,7 @@ fi
             })
             .transpose()?
             .unwrap_or(0);
-        for (index, (key, value)) in [
+        let overrides = [
             (
                 "core.hooksPath",
                 self.hooks.to_str().context("Invalid hook directory")?,
@@ -296,8 +301,8 @@ fi
         ]
         .into_iter()
         .take(if self.managed { 3 } else { 1 })
-        .enumerate()
-        {
+        .enumerate();
+        for (index, (key, value)) in overrides {
             spec.env.insert(
                 format!("GIT_CONFIG_KEY_{}", count + index).into(),
                 key.into(),

@@ -1,6 +1,6 @@
 //! User-selected speed is fixed with role settings. Provider observations never
 //! rewrite that request, and a configured switch is not proof of inference speed.
-use crate::*;
+use crate::{Cost, CostBasis, ModelCapabilities};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
@@ -142,6 +142,10 @@ fn claude_fast_cost(model: &str, usage: &serde_json::Value) -> Option<Cost> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EffortSupport;
+    use crate::ExecutionPreferences;
+    use crate::ExecutionSelection;
+    use crate::ModelId;
     use serde_json::json;
 
     #[test]
@@ -177,7 +181,7 @@ mod tests {
                 },
                 &model,
                 "high".into(),
-                "user choice",
+                "user choice".into(),
                 std::slice::from_ref(&capability)
             )
             .is_err());
@@ -186,7 +190,7 @@ mod tests {
             old,
             &model,
             "high".into(),
-            "legacy standard",
+            "legacy standard".into(),
             &[capability]
         )
         .is_ok());
@@ -196,7 +200,7 @@ mod tests {
     #[test]
     fn claude_cost_uses_confirmed_speed_and_known_official_prices() {
         let message = json!({"id":"request-1","model":"claude-opus-5-5","usage":{"speed":"fast","input_tokens":100,"output_tokens":10,"cache_read_input_tokens":50,"cache_creation_input_tokens":20,"cache_creation":{"ephemeral_5m_input_tokens":10,"ephemeral_1h_input_tokens":10}}});
-        let observed = claude_speed_observation(&message).unwrap();
+        let observed = super::claude_speed_observation(&message).unwrap();
         assert_eq!(observed.applied, Some(Speed::Fast));
         assert_eq!(
             observed.estimated_cost,
@@ -208,21 +212,21 @@ mod tests {
         );
         let mut unknown = message.clone();
         unknown["model"] = "unpriced-model".into();
-        assert!(claude_speed_observation(&unknown)
+        assert!(super::claude_speed_observation(&unknown)
             .unwrap()
             .estimated_cost
             .is_none());
         unknown = message.clone();
         unknown["usage"].as_object_mut().unwrap().remove("speed");
         unknown["fast_mode_state"] = "on".into();
-        assert!(claude_speed_observation(&unknown).is_none());
+        assert!(super::claude_speed_observation(&unknown).is_none());
         unknown = message.clone();
         unknown["usage"]["speed"] = "standard".into();
         assert_eq!(
-            claude_speed_observation(&unknown).unwrap().applied,
+            super::claude_speed_observation(&unknown).unwrap().applied,
             Some(Speed::Standard)
         );
-        assert!(claude_speed_observation(&unknown)
+        assert!(super::claude_speed_observation(&unknown)
             .unwrap()
             .estimated_cost
             .is_none());
@@ -231,7 +235,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("cache_creation");
-        assert!(claude_speed_observation(&unknown)
+        assert!(super::claude_speed_observation(&unknown)
             .unwrap()
             .estimated_cost
             .is_none());

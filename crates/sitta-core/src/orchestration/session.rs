@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    ensure, Active, Activity, AgentStop, AgentToolStatus, Attempt, Context, Discovery, Duration,
+    Host, Outcome, PendingUserMessages, Result, StopEvidence, StopScope, Store,
+};
 use crate::providers::{
     ApprovalDecision, ApprovalResponse, NativeApproval, NativeSession, Terminal,
 };
@@ -72,7 +75,7 @@ impl Session {
         // tool queued beside the crew call must retain its execution boundary.
         self.role_calls_ready = idle && self.answer.is_none();
         if let Some(event) = &event {
-            observe(
+            super::observe(
                 store,
                 host,
                 Activity::Provider {

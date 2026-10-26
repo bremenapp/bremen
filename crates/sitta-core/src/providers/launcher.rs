@@ -1,15 +1,14 @@
 use crate::supervisor::ProcessCommand;
 use anyhow::{Context, Result};
-use std::{
-    ffi::{CStr, OsStr, OsString},
-    fs,
-    io::Read,
-    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::OnceLock,
-    time::{Duration, Instant},
-};
+use std::ffi::{CStr, OsStr, OsString};
+use std::fs;
+use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 const MARKER: &str = "__BREMEN_PATH__";
 
@@ -35,18 +34,47 @@ pub fn user_path() -> &'static OsStr {
 
 fn login_shell() -> PathBuf {
     // The account's shell, as Terminal opens it; $SHELL is often unset for apps.
-    let entry = unsafe { libc::getpwuid(libc::getuid()) };
-    if !entry.is_null() {
-        let shell = unsafe { CStr::from_ptr((*entry).pw_shell) };
-        let shell = Path::new(OsStr::from_bytes(shell.to_bytes()));
+    if let Some(shell) = account_shell() {
         if shell.is_absolute() && shell.exists() {
-            return shell.to_path_buf();
+            return shell;
         }
     }
     std::env::var_os("SHELL")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| "/bin/zsh".into())
+}
+
+fn account_shell() -> Option<PathBuf> {
+    // The reentrant API keeps account data in this call's buffer; getpwuid's
+    // shared buffer can be overwritten by another thread. std has no equivalent.
+    let mut buffer = vec![0u8; 1024];
+    loop {
+        let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut result = std::ptr::null_mut();
+        // SAFETY: entry, result and buffer are live writable allocations. The
+        // buffer size matches its allocation and getuid has no preconditions.
+        let error = unsafe {
+            libc::getpwuid_r(
+                libc::getuid(),
+                entry.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut result,
+            )
+        };
+        if error == libc::ERANGE {
+            buffer.resize(buffer.len().checked_mul(2)?, 0);
+            continue;
+        }
+        if error != 0 || result.is_null() {
+            return None;
+        }
+        // SAFETY: success with a non-null result initializes entry; pw_shell
+        // points into buffer, which remains alive until the path is copied.
+        let shell = unsafe { CStr::from_ptr((*result).pw_shell) };
+        return Some(PathBuf::from(OsStr::from_bytes(shell.to_bytes())));
+    }
 }
 
 fn shell_path(shell: &Path, limit: Duration) -> Option<OsString> {
@@ -141,7 +169,7 @@ fn node_directory(executable: &Path) -> Option<PathBuf> {
 /// GUI launches may omit the selected Node installation from PATH. Keep the
 /// launcher's own runtime available to both metadata and execution subprocesses.
 pub(crate) fn command(executable: &Path) -> Result<ProcessCommand> {
-    let mut command = ProcessCommand::new(executable);
+    let mut command = ProcessCommand::new(executable.into());
     let user = user_path();
     let paths: Vec<PathBuf> = node_directory(executable)
         .into_iter()
@@ -175,26 +203,27 @@ mod path_tests {
             "echo welcome; echo __BREMEN_PATH__; echo /opt/tools/bin:/usr/bin",
         );
         // This checks the reply, not process scheduling latency under a loaded suite.
-        let resolved = shell_path(&shell, Duration::from_secs(30)).unwrap();
+        let resolved = super::shell_path(&shell, Duration::from_secs(30)).unwrap();
         assert_eq!(resolved, "/opt/tools/bin:/usr/bin");
         assert_eq!(
-            merged(&resolved, OsStr::new("/usr/bin:/bin")),
+            super::merged(&resolved, OsStr::new("/usr/bin:/bin")),
             "/opt/tools/bin:/usr/bin:/bin"
         );
-        assert_eq!(parsed(b"__BREMEN_PATH__\nnot a path\n"), None);
-        assert_eq!(parsed(b"no marker\n"), None);
+        assert_eq!(super::parsed(b"__BREMEN_PATH__\nnot a path\n"), None);
+        assert_eq!(super::parsed(b"no marker\n"), None);
     }
 
     #[test]
     fn an_open_output_pipe_does_not_delay_the_answer() {
-        use std::{io::Write, os::unix::net::UnixStream};
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
 
         let (mut writer, reader) = UnixStream::pair().unwrap();
         writer
             .write_all(b"__BREMEN_PATH__\n/opt/tools/bin\n")
             .unwrap();
         // Keeping the writer open withholds EOF, as a startup helper would.
-        let resolved = path_from_output(reader, Duration::from_secs(30));
+        let resolved = super::path_from_output(reader, Duration::from_secs(30));
         drop(writer);
         assert_eq!(resolved, Some("/opt/tools/bin".into()));
     }
@@ -204,9 +233,9 @@ mod path_tests {
         let dir = tempfile::tempdir().unwrap();
         let hang = script(dir.path(), "hang", "sleep 30");
         let started = Instant::now();
-        assert_eq!(shell_path(&hang, Duration::from_millis(300)), None);
+        assert_eq!(super::shell_path(&hang, Duration::from_millis(300)), None);
         assert!(started.elapsed() < Duration::from_secs(5));
         let fail = script(dir.path(), "fail", "echo nothing; exit 1");
-        assert_eq!(shell_path(&fail, Duration::from_secs(5)), None);
+        assert_eq!(super::shell_path(&fail, Duration::from_secs(5)), None);
     }
 }

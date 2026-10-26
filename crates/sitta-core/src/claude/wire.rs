@@ -1,13 +1,11 @@
-use crate::provider_io::protocol_failure;
+use crate::provider_io;
 use crate::provider_io::JsonLines;
 pub(super) use crate::provider_io::RPC_WAIT;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
-use std::{
-    ops::{Deref, DerefMut},
-    process::{ChildStderr, ChildStdin, ChildStdout},
-    time::{Duration, Instant},
-};
+use std::ops::{Deref, DerefMut};
+use std::process::{ChildStderr, ChildStdin, ChildStdout};
+use std::time::{Duration, Instant};
 pub(super) struct Wire {
     lines: JsonLines,
     next_id: u64,
@@ -24,9 +22,9 @@ impl DerefMut for Wire {
     }
 }
 impl Wire {
-    pub fn new(i: ChildStdin, o: ChildStdout, e: ChildStderr) -> Result<Self> {
+    pub fn try_new(stdin: ChildStdin, stdout: ChildStdout, stderr: ChildStderr) -> Result<Self> {
         Ok(Self {
-            lines: JsonLines::new(i, o, e)?,
+            lines: JsonLines::try_new(stdin, stdout, stderr)?,
             next_id: 1,
         })
     }
@@ -51,13 +49,15 @@ impl Wire {
         loop {
             let value = self
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .ok_or_else(|| protocol_failure("Timed out waiting for Claude"))?;
+                .ok_or_else(|| provider_io::protocol_failure("Timed out waiting for Claude"))?;
             if response_id(&value) == Some(id.as_str()) {
                 return response(value);
             }
             event(self, value)?;
             if Instant::now() >= deadline {
-                return Err(protocol_failure("Timed out waiting for Claude"));
+                return Err(provider_io::protocol_failure(
+                    "Timed out waiting for Claude",
+                ));
             }
         }
     }

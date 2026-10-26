@@ -6,18 +6,17 @@
 //! and are not sandboxed. A process-group exit cannot prove external cleanup.
 //! Call `poll` while active to drain both pipes; there is no idle worker thread
 //! or task-duration limit. Output is a bounded, durable tail of raw bytes.
+use crate::store::WorkflowBoundary;
+use crate::supervisor::{self, ProcessCommand, RunningProcess};
 use crate::{
-    store::WorkflowBoundary,
-    supervisor::{self, ProcessCommand, RunningProcess},
-    *,
+    CommandPermission, CommandRequest, CommandRun, CommandStop, Outcome, OutputStream,
+    ProcessPhase, StopEvidence, StopScope, Store,
 };
 use anyhow::{ensure, Context, Result};
-use std::{
-    io::{self, Read},
-    os::fd::AsRawFd,
-    process::{ChildStderr, ChildStdout},
-    time::Duration,
-};
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
+use std::process::{ChildStderr, ChildStdout};
+use std::time::Duration;
 
 const DRAIN_BYTES: usize = 64 * 1024;
 const POLL_SLICE: Duration = Duration::from_millis(50);
@@ -30,8 +29,12 @@ pub struct RunningCommand {
 }
 
 fn nonblocking(fd: i32) -> Result<()> {
+    // SAFETY: fd is an owned child pipe descriptor. F_GETFL takes no
+    // variadic argument; std does not expose nonblocking child pipes.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     ensure!(
+        // SAFETY: fd is a live child pipe and F_SETFL receives integer flags
+        // previously returned by F_GETFL, with O_NONBLOCK added.
         flags >= 0 && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } >= 0,
         "cannot configure command output pipe"
     );
@@ -147,6 +150,7 @@ impl RunningCommand {
         })
     }
 
+    #[must_use]
     pub fn id(&self) -> i64 {
         self.id
     }
@@ -164,6 +168,8 @@ impl RunningCommand {
                 revents: 0,
             },
         ];
+        // SAFETY: the poll descriptor buffer is live and writable for the
+        // reported element count. poll does not retain it; std has no pipe polling API.
         let result = unsafe {
             libc::poll(
                 fds.as_mut_ptr(),

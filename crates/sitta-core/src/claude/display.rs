@@ -1,6 +1,7 @@
 //! Tracks the provider's thinking blocks without treating text/control JSON,
 //! signatures or redacted content as reasoning. No extra model request is made.
-use super::*;
+use super::{ensure, BTreeMap, ClaudeAttempt, ClaudeEvent, Context, Result, TurnStatus, Value};
+use crate::claude::protocol;
 use crate::content::{ContentEvent, ContentKind, ContentOperation};
 
 #[derive(Default)]
@@ -23,7 +24,7 @@ impl ClaudeAttempt {
         let event = &value["event"];
         match event["type"].as_str() {
             Some("message_start") => {
-                let id = text(&event["message"], "id")?;
+                let id = protocol::text(&event["message"], "id")?;
                 ensure!(id.len() <= 512, "Claude message identity exceeds limit");
                 self.display = DisplayState {
                     message: Some(id.into()),
@@ -113,11 +114,11 @@ impl ClaudeAttempt {
     fn emit_thinking(&mut self, index: u32, operation: ContentOperation, text: &str) -> Result<()> {
         if let (Some(message), Some(turn)) = (&self.display.message, &self.state.turn_id) {
             self.emit(ClaudeEvent::Content(ContentEvent::new(
-                turn,
+                turn.into(),
                 format!("{message}:{index}"),
                 ContentKind::Thinking,
                 operation,
-                text,
+                text.into(),
             )))?;
         }
         Ok(())

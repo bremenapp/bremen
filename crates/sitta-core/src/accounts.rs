@@ -1,5 +1,7 @@
 //! Account removal edits current settings only; task and attempt history is immutable.
-use crate::{store::*, *};
+use crate::store;
+use crate::store::Store;
+use crate::{CrewConfig, ModelId, Preference, RoleRef, RoleRevision};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -60,7 +62,7 @@ impl CrewConfig {
 
 fn roles(db: &Connection) -> Result<Vec<RoleRevision>> {
     db.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?
-        .query_map([], |r| r.get::<_, String>(0))?.map(|r| decode(r?)).collect()
+        .query_map([], |r| r.get::<_, String>(0))?.map(|r| store::decode(r?)).collect()
 }
 
 fn uses(db: &Connection, provider: &str, account: &str) -> Result<Vec<AccountUse>> {
@@ -175,7 +177,11 @@ impl Store {
                 .context("role revision overflow")?;
             tx.execute(
                 "INSERT INTO role_revisions VALUES(?1,?2,?3)",
-                params![role.reference.id, role.reference.revision, encode(&role)?],
+                params![
+                    role.reference.id,
+                    role.reference.revision,
+                    store::encode(&role)?
+                ],
             )?;
             tx.execute(
                 "UPDATE roles SET revision=?2 WHERE id=?1",

@@ -1,13 +1,9 @@
-use super::*;
+use super::{ensure, Context, CrewSelection, GitContext, Lock, Path, Result, Store, Task};
 use serde::{Deserialize, Serialize};
-use std::{
-    process::{Child, ExitStatus},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
-    time::Duration,
-};
+use std::process::{Child, ExitStatus};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,8 +40,13 @@ impl GitCreationControl {
             notify,
         }
     }
+    #[must_use]
     pub fn snapshot(&self) -> GitCreationSnapshot {
-        let mut state = self.state.lock().unwrap().clone();
+        let mut state = self
+            .state
+            .lock()
+            .expect("Workspace creation state must not be poisoned")
+            .clone();
         state.stop_requested = self.cancelled.load(Ordering::SeqCst);
         state
     }
@@ -62,12 +63,18 @@ impl GitCreationControl {
     }
     /// Reserve the saved task before commit; clear the reservation on rollback.
     pub fn record_task(&self, task_id: Option<i64>) {
-        self.state.lock().unwrap().task_id = task_id;
+        self.state
+            .lock()
+            .expect("Workspace creation state must not be poisoned")
+            .task_id = task_id;
         (self.notify)();
     }
     pub(super) fn phase(&self, phase: GitCreationPhase) -> Result<()> {
         self.check()?;
-        self.state.lock().unwrap().phase = phase;
+        self.state
+            .lock()
+            .expect("Workspace creation state must not be poisoned")
+            .phase = phase;
         (self.notify)();
         Ok(())
     }
@@ -93,6 +100,8 @@ pub(super) fn wait_git(child: &mut Child, lock: &Lock) -> std::io::Result<ExitSt
             Err(error) => break Err(error),
         }
     };
+    // SAFETY: kill takes no pointers. The unreaped child or verified process
+    // identity still anchors this owned process group; std only signals one child.
     unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
     let status = child.wait();
     watched.map_err(std::io::Error::other)?;
@@ -143,7 +152,7 @@ impl Store {
         );
         if selected != "HEAD" && !selected.starts_with("refs/") {
             let local_ref = format!("refs/heads/{selected}");
-            selected = if metadata(
+            selected = if super::metadata(
                 &lock,
                 source,
                 false,
@@ -156,7 +165,7 @@ impl Store {
                 format!("refs/remotes/{selected}")
             };
         }
-        let symbolic = metadata(
+        let symbolic = super::metadata(
             &lock,
             source,
             false,
@@ -177,7 +186,7 @@ impl Store {
             .or_else(|| remote_selection.map(|(_, b)| b))
             .context("Select a starting branch")?
             .to_owned();
-        let local = oid(&metadata(
+        let local = super::oid(&super::metadata(
             &lock,
             source,
             false,
@@ -191,7 +200,7 @@ impl Store {
         let remote = remote_selection
             .map(|(r, _)| r.to_owned())
             .or_else(|| {
-                metadata(
+                super::metadata(
                     &lock,
                     source,
                     false,
@@ -205,7 +214,7 @@ impl Store {
         let remote_branch = remote_selection
             .map(|(_, b)| format!("refs/heads/{b}"))
             .or_else(|| {
-                metadata(
+                super::metadata(
                     &lock,
                     source,
                     false,
@@ -221,14 +230,14 @@ impl Store {
             base_branch: symbolic
                 .strip_prefix("refs/heads/")
                 .or_else(|| symbolic.strip_prefix("refs/remotes/"))
-                .unwrap()
+                .context("Invalid symbolic Git reference")?
                 .to_owned(),
             commit: local,
             source: "local_only".into(),
             fetch_error: None,
             uncommitted: summary.uncommitted,
         };
-        if metadata(&lock, source, false, &["remote", "get-url", &remote]).is_ok() {
+        if super::metadata(&lock, source, false, &["remote", "get-url", &remote]).is_ok() {
             let fetched = match remote_branch.strip_prefix("refs/heads/") {
                 Some(name) => {
                     let tracking = format!("refs/remotes/{remote}/{name}");
@@ -241,11 +250,11 @@ impl Store {
                     )?;
                     let mut lock = Lock::at(held.path())?;
                     lock.creation = Some(control.clone());
-                    git_in(
+                    super::git_in(
                         &lock,
                         source,
                         GitContext::Fetch,
-                        &args(&[
+                        &super::args(&[
                             "fetch",
                             "--no-tags",
                             "--no-prune",
@@ -263,7 +272,7 @@ impl Store {
                     )
                     .and_then(|_| {
                         lock.creation = None;
-                        oid(&metadata(
+                        super::oid(&super::metadata(
                             &lock,
                             source,
                             false,
@@ -312,7 +321,7 @@ impl Store {
         workspace.base_branch = Some(start.base_branch.clone());
         workspace.base_reference = Some(start.base_reference.clone());
         workspace.fetch_error = start.fetch_error.clone();
-        save(&self.db, &workspace)?;
+        super::save(&self.db, &workspace)?;
         control.phase(GitCreationPhase::Ready)?;
         Ok(task)
     }

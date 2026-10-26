@@ -1,4 +1,5 @@
 use super::*;
+use crate::timeline::TimelineStream;
 
 fn assembled(entry: &TimelineEntry) -> Row {
     let mut row = Row::new(entry);
@@ -105,7 +106,7 @@ fn lead_segments_keep_the_worker_instruction_report_and_changed_files_between_th
     let mut input = Input::default();
     input.rows.push(assembled(&timeline::entry(
         TimelineKind::Task,
-        "Task requested",
+        "Task requested".into(),
     )));
     assert!(
         items(&input).is_empty(),

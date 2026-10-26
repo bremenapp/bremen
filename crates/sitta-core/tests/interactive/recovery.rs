@@ -232,7 +232,7 @@ fn application_recovery_survives_view_detach_and_shutdown_keeps_unconfirmed_inpu
     for shutdown in [false, true] {
         let (mut p, models, old) = blocked_native()?;
         drop(old);
-        let mut app = sitta_core::interactive::TaskRuntime::new(
+        let mut app = sitta_core::interactive::TaskRuntime::try_new(
             &p.db,
             RuntimeConfig {
                 clients: models.clients.clone(),
