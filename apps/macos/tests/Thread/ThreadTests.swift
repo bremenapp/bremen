@@ -93,15 +93,16 @@ private func batch(_ items: [ThreadItem], head: UInt64, deleted: [String] = [], 
     var follow = ThreadScroll.Follow()
     precondition(follow.update(frame(0, 0), scrolling: false) == nil)
     precondition(follow.update(frame(0, 3000), scrolling: false) == .end, "Opening a thread lands at its end")
-    precondition(follow.update(frame(2300, 3000), scrolling: false) == .end,
+    precondition(follow.update(frame(2300, 3000), scrolling: false) == .end && !follow.settled,
       "A move that lands short of the end is repeated")
-    precondition(follow.update(frame(2500, 3000), scrolling: false) == nil && follow.following)
-    precondition(follow.update(frame(2400, 3080), scrolling: false) == .end,
+    precondition(follow.update(frame(2500, 3000), scrolling: false) == nil && follow.following && follow.settled,
+      "The opened thread is in place once a move lands with nothing more to do")
+    precondition(follow.update(frame(2400, 3080), scrolling: false) == .end && !follow.settled,
       "Rows that arrive while an animation holds the view back still follow")
     precondition(follow.update(frame(2580, 3080, 400), scrolling: false) == .end, "A shorter window keeps the end in view")
     precondition(follow.update(frame(1200, 3080, 400), scrolling: true) == nil && !follow.following,
       "Scrolling away from the end stops following")
-    precondition(follow.update(frame(1200, 3200, 400), scrolling: false) == nil,
+    precondition(follow.update(frame(1200, 3200, 400), scrolling: false) == nil && follow.settled,
       "A reader further back is not moved by new rows")
     follow.grewAtTop = true
     precondition(follow.update(frame(1200, 4100, 400), scrolling: true) == .to(2100),

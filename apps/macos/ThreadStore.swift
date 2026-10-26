@@ -177,10 +177,13 @@ enum ThreadScroll {
     // The reader's distance from the end in the last settled frame. Frames that
     // arrive before a move lands still carry the offset from before it.
     private var fromEnd: CGFloat = 0
+    // The last frame left nothing to move: the view is where it belongs.
+    private(set) var settled = false
     // `scrolling`: the reader is dragging or the view is coasting from their gesture.
     mutating func update(_ new: Frame, scrolling: Bool) -> Move? {
       let old = last ?? new
       last = new
+      settled = false
       guard new.content != old.content || new.container != old.container else {
         grewAtTop = false
         fromEnd = new.content - new.offset
@@ -190,11 +193,10 @@ enum ThreadScroll {
           return nil
         }
         // The view moved without the reader: a move still landing, or an assistive app.
-        if settling {
-          if ThreadScroll.atEnd(new) { settling = false; return nil }
-          return .end
-        }
-        following = ThreadScroll.atEnd(new)
+        if settling && !ThreadScroll.atEnd(new) { return .end }
+        if !settling { following = ThreadScroll.atEnd(new) }
+        settling = false
+        settled = true
         return nil
       }
       // What joined above leaves the rows on screen where they were.
@@ -208,6 +210,7 @@ enum ThreadScroll {
       }
       // Rows changed below a reader further back; the view stays where it is.
       fromEnd = new.content - new.offset
+      settled = true
       return nil
     }
   }
