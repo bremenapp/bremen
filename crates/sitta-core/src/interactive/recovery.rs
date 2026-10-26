@@ -113,6 +113,7 @@ impl TaskController {
             self.execution.shared.clone(),
         );
         let worker = thread::Builder::new().name("sitta-recovery".into()).spawn(move || {
+            #[expect(clippy::disallowed_methods, reason = "Recovery workers must report their final state after a panic.")]
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 recover(&path, task_id, workflow_revision, target, shared.clone())
             }));

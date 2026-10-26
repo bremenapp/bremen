@@ -159,7 +159,7 @@ pub trait Host {
     /// Authorize the exact live request, preserving its provider-defined scope.
     /// Return promptly with None while input is pending. The default forwards
     /// to the original provider hooks for existing hosts; new hosts need only
-    /// implement this method and approval_resolved.
+    /// implement this method and `approval_resolved`.
     fn approval(
         &mut self,
         request: &crate::providers::NativeApproval,
@@ -213,7 +213,7 @@ pub trait Host {
     fn claude_approval_resolved(&mut self, _request: &crate::claude::ClaudeApproval) -> Result<()> {
         Ok(())
     }
-    /// Antigravity's immutable PreToolUse hook waits for this exact call.
+    /// Antigravity's immutable `PreToolUse` hook waits for this exact call.
     fn antigravity_approval(
         &mut self,
         _request: &crate::antigravity::AntigravityApproval,

@@ -1111,7 +1111,10 @@ impl Store {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Admission keeps task, policy, evidence, and parent identity explicit."
+    )]
     fn start_attempt_with_parent(
         &mut self,
         task_id: i64,

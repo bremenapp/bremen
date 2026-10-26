@@ -319,7 +319,7 @@ fn initialization_fills_only_empty_role_models_and_preserves_existing_values() -
 
 #[test]
 fn connection_and_first_open_fill_only_empty_roles_without_model_turns() -> Result<()> {
-    let p = Project::new()?;
+    let p = Project::try_new()?;
     let fixture = p.fixture(FixtureProvider::Codex)?;
     p.mode(FixtureProvider::Codex, "recommendation-models")?;
     let mut host = AppHost::open(p.root.path())?;

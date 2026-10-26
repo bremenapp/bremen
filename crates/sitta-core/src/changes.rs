@@ -52,6 +52,10 @@ impl Signal {
         };
         for listener in listeners {
             // An observer cannot turn a committed write into an execution error.
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "An observer panic must not unwind a committed write or a SQLite callback."
+            )]
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(kind)));
         }
     }
@@ -186,6 +190,10 @@ unsafe extern "C" fn committed(
 ) -> c_int {
     // SAFETY: install registers a stable Box held until after db is closed.
     let notifications = unsafe { &*context.cast::<DatabaseNotifications>() };
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "An observer panic must not unwind a committed write or a SQLite callback."
+    )]
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let kind = if notifications.overview_dirty.replace(false) {
             ChangeKind::Overview

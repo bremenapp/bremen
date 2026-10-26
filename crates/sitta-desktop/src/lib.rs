@@ -6,7 +6,10 @@ mod bridge;
 mod host;
 
 #[cfg(all(test, target_os = "macos"))]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "Each test target uses only part of the shared fixtures."
+)]
 #[path = "../../sitta-core/tests/support/mod.rs"]
 mod test_support;
 

@@ -322,33 +322,38 @@ fi
     }
 
     pub fn seatbelt(&self) -> Result<String> {
+        use std::fmt::Write as _;
+
         let mut rules = format!("(deny file-write* (subpath {}))", quoted(&self.hooks)?);
         if !self.managed {
             return Ok(rules);
         }
         let common = &self.metadata[1];
         for workspace in &self.other_workspaces {
-            rules.push_str(&format!(
-                "(deny file-write* (require-all (subpath {}) (require-not (subpath {})) (require-not (subpath {}))))",
+            write!(rules, "(deny file-write* (require-all (subpath {}) (require-not (subpath {})) (require-not (subpath {}))))",
                 quoted(workspace)?,
                 quoted(common)?,
-                quoted(&self.workspace)?
-            ));
+                quoted(&self.workspace)?).expect("Writing to a String cannot fail");
         }
-        rules.push_str(&format!(
+        write!(
+            rules,
             "(deny file-write* (require-all (subpath {})",
             quoted(common)?
-        ));
+        )
+        .expect("Writing to a String cannot fail");
         for (path, subtree) in &self.allowed {
-            rules.push_str(&format!(
+            write!(
+                rules,
                 " (require-not ({} {}))",
                 if *subtree { "subpath" } else { "literal" },
                 quoted(path)?
-            ));
+            )
+            .expect("Writing to a String cannot fail");
         }
         rules.push_str("))");
         for path in &self.protected {
-            rules.push_str(&format!("(deny file-write* (subpath {}))", quoted(path)?));
+            write!(rules, "(deny file-write* (subpath {}))", quoted(path)?)
+                .expect("Writing to a String cannot fail");
         }
         // Object content is immutable: Git writes tmp_obj_* then links/renames
         // it to its hash. Keep that path, but deny overwrites and cleanup.
@@ -364,21 +369,25 @@ fi
             }
             escaped.push(c);
         }
-        rules.push_str(&format!(r#"(deny file-write-data file-write-unlink (regex #"^{escaped}/[0-9a-f][0-9a-f]/[0-9a-f]+$") (regex #"^{escaped}/pack/pack-[0-9a-f]+[.](pack|idx|rev|bitmap|promisor)$"))"#));
-        rules.push_str(&format!(r#"(deny file-write-unlink (literal {}) (literal {}) (regex #"^{escaped}/[0-9a-f][0-9a-f]$"))
-(deny file-write* (require-all (vnode-type SYMLINK) (subpath {})))"#, quoted(&objects)?, quoted(&objects.join("pack"))?, quoted(&objects)?));
+        write!(rules, r#"(deny file-write-data file-write-unlink (regex #"^{escaped}/[0-9a-f][0-9a-f]/[0-9a-f]+$") (regex #"^{escaped}/pack/pack-[0-9a-f]+[.](pack|idx|rev|bitmap|promisor)$"))"#).expect("Writing to a String cannot fail");
+        write!(rules, r#"(deny file-write-unlink (literal {}) (literal {}) (regex #"^{escaped}/[0-9a-f][0-9a-f]$"))
+(deny file-write* (require-all (vnode-type SYMLINK) (subpath {})))"#, quoted(&objects)?, quoted(&objects.join("pack"))?, quoted(&objects)?).expect("Writing to a String cannot fail");
         // A writable alias must not turn a later task's grant into another ref.
         for (path, _) in &self.allowed {
             for parent in path.ancestors().take_while(|p| *p != common.as_path()) {
-                rules.push_str(&format!(
+                write!(
+                    rules,
                     "(deny file-write* (require-all (literal {}) (vnode-type SYMLINK)))",
                     quoted(parent)?
-                ));
+                )
+                .expect("Writing to a String cannot fail");
                 if parent != path {
-                    rules.push_str(&format!(
+                    write!(
+                        rules,
                         "(deny file-write-unlink (literal {}))",
                         quoted(parent)?
-                    ));
+                    )
+                    .expect("Writing to a String cannot fail");
                 }
             }
         }

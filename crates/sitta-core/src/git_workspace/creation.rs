@@ -113,7 +113,7 @@ pub struct GitStart {
     pub base_branch: String,
     pub base_reference: String,
     pub commit: String,
-    /// refreshed, local_only, or local_fallback. A failed fetch never silently
+    /// refreshed, `local_only`, or `local_fallback`. A failed fetch never silently
     /// substitutes another branch. The local commit is pinned before fetching.
     /// A refresh also moves the branch's remote-tracking ref, as `git fetch` does.
     pub source: String,

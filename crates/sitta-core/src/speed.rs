@@ -69,7 +69,7 @@ pub struct SpeedObservation {
 }
 
 /// Claude 2.1.286 assistant-message usage is per API request. Its result-level
-/// fast_mode_state is only a switch and must not be used as applied speed.
+/// `fast_mode_state` is only a switch and must not be used as applied speed.
 #[cfg(target_os = "macos")]
 pub(crate) fn claude_speed_observation(message: &serde_json::Value) -> Option<SpeedObservation> {
     let usage = message.get("usage")?;

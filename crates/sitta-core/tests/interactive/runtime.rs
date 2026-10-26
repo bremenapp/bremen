@@ -235,7 +235,7 @@ fn changed_policy_stops_continuation_and_waits_for_the_reset() -> Result<()> {
 #[test]
 fn changed_policy_rechecks_pending_native_approvals_for_every_provider() -> Result<()> {
     for provider in [Provider::Codex, Provider::Claude] {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let models = setup(&mut p, &[provider])?;
         let first = request(
             &models.catalog,

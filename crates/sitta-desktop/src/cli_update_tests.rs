@@ -39,7 +39,7 @@ fn finished(host: &mut AppHost) -> Result<Value> {
     })
 }
 fn provider_fixture(provider: FixtureProvider) -> Result<(Project, AppHost, PathBuf)> {
-    let p = Project::new()?;
+    let p = Project::try_new()?;
     let peer = p.fixture(provider)?;
     let mut host = AppHost::open(p.root.path())?;
     let kind = match provider {

@@ -55,7 +55,7 @@ pub struct TaskPullRequest {
 pub struct TaskListItem {
     pub id: i64,
     pub request: String,
-    /// The lead's saved sitta_title value, otherwise the request's first line is provisional.
+    /// The lead's saved `sitta_title` value, otherwise the request's first line is provisional.
     pub title: Option<String>,
     pub workspace: std::path::PathBuf,
     pub project: std::path::PathBuf,

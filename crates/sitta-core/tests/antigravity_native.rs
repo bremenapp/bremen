@@ -1,6 +1,12 @@
-#![allow(clippy::unwrap_used)] // Test fixtures fail immediately when setup fails.
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test fixtures fail immediately when setup fails."
+)]
 #![cfg(target_os = "macos")]
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "This integration target uses only part of the shared fixtures."
+)]
 #[path = "support/antigravity_profile.rs"]
 mod antigravity_profile;
 mod support;
@@ -109,7 +115,7 @@ fn settle(s: &mut AntigravityAttempt, store: &mut Store) -> Result<Vec<AgentTool
 
 #[test]
 fn platform_permissions_are_used_without_an_extra_host_prompt() -> Result<()> {
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     let mut s = connect(&mut p, "native")?;
     s.start_turn(&mut p.store, "write fixture")?;
     completed(&mut s, &mut p.store)?;
@@ -126,7 +132,7 @@ fn platform_permissions_are_used_without_an_extra_host_prompt() -> Result<()> {
 
 #[test]
 fn native_turns_and_reopen_preserve_context_and_usage() -> Result<()> {
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     let mut s = connect(&mut p, "native")?;
     let session = s.state().session_id.clone();
     for _ in 0..2 {
@@ -149,7 +155,7 @@ fn native_turns_and_reopen_preserve_context_and_usage() -> Result<()> {
 
 #[test]
 fn a_platform_tool_result_does_not_require_a_sitta_preapproval_hook() -> Result<()> {
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     let mut s = connect(&mut p, "native-no-hook")?;
     s.start_turn(&mut p.store, "write fixture")?;
     completed(&mut s, &mut p.store)?;
@@ -163,7 +169,7 @@ fn a_platform_tool_result_does_not_require_a_sitta_preapproval_hook() -> Result<
 
 #[test]
 fn provider_policy_denial_does_not_write() -> Result<()> {
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     let mut s = connect(&mut p, "native-policy-deny")?;
     s.start_turn(&mut p.store, "write fixture")?;
     completed(&mut s, &mut p.store)?;
@@ -178,7 +184,7 @@ fn provider_policy_denial_does_not_write() -> Result<()> {
 #[test]
 fn read_only_roles_preserve_the_filesystem_boundary() -> Result<()> {
     for mode in ["native-readonly", "native-read-path"] {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         p.fixture(Provider::Antigravity)?;
         if mode == "native-read-path" {
             fs::write(
@@ -201,7 +207,7 @@ fn read_only_roles_preserve_the_filesystem_boundary() -> Result<()> {
 
 #[test]
 fn native_command_records_actual_output_without_an_invented_exit_code() -> Result<()> {
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     p.fixture(Provider::Antigravity)?;
     fs::write(
         p.root.path().join("antigravity/native-command"),
@@ -242,7 +248,7 @@ fn a_saved_permission_denial_is_reported_instead_of_an_empty_success() -> Result
         ),
         ("native-command", "fixture".to_owned()),
     ] {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         p.fixture(Provider::Antigravity)?;
         fs::write(
             p.root.path().join("antigravity/native-command"),
@@ -276,7 +282,7 @@ fn inconsistent_results_or_missing_terminal_evidence_keep_the_lease() -> Result<
         "native-hook-args",
         "native-result-args",
     ] {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let mut s = connect(&mut p, mode)?;
         s.start_turn(&mut p.store, "write fixture")?;
         if completed(&mut s, &mut p.store).is_ok() {
@@ -289,7 +295,7 @@ fn inconsistent_results_or_missing_terminal_evidence_keep_the_lease() -> Result<
 
 #[test]
 fn a_disabled_required_lifecycle_observer_is_a_specific_connection_error() -> Result<()> {
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     assert!(connect(&mut p, "native-bad-hooks").is_err());
     Ok(())
 }
@@ -304,7 +310,7 @@ fn subagents_keep_platform_models_tools_and_optional_report_data() -> Result<()>
         "native-child-report-malformed",
         "native-child-report-partial",
     ] {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         fs::write(p.workspace.join("fixture.txt"), "child observation")?;
         let mut s = connect(&mut p, mode)?;
         s.start_turn(&mut p.store, "delegate fixture")?;
@@ -322,7 +328,7 @@ fn subagents_keep_platform_models_tools_and_optional_report_data() -> Result<()>
 #[test]
 fn an_observed_child_requires_a_matching_tool_result_to_certify_cleanup() -> Result<()> {
     for mode in ["native-child-no-post", "native-child-post-name"] {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         fs::write(p.workspace.join("fixture.txt"), "child observation")?;
         let mut s = connect(&mut p, mode)?;
         s.start_turn(&mut p.store, "delegate fixture")?;
@@ -335,7 +341,7 @@ fn an_observed_child_requires_a_matching_tool_result_to_certify_cleanup() -> Res
 #[test]
 fn terminal_parent_waits_for_child_cleanup_and_requires_a_closed_connection() -> Result<()> {
     for mode in ["native-child-terminal", "native-child-terminal-no-post"] {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         fs::write(p.workspace.join("fixture.txt"), "child observation")?;
         let mut s = connect(&mut p, mode)?;
         s.start_turn(&mut p.store, "delegate fixture")?;
@@ -367,7 +373,7 @@ fn terminal_parent_waits_for_child_cleanup_and_requires_a_closed_connection() ->
 #[test]
 fn missing_profile_or_provider_conversation_cannot_start_a_different_session() -> Result<()> {
     for changed in [false, true] {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let mut s = connect(&mut p, "native-write")?;
         s.start_turn(&mut p.store, "first")?;
         completed(&mut s, &mut p.store)?;
@@ -399,7 +405,7 @@ fn missing_profile_or_provider_conversation_cannot_start_a_different_session() -
 #[test]
 fn older_states_and_readonly_roles_start_independent_conversations() -> Result<()> {
     for readonly in [false, true] {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let mode = if readonly {
             "native-readonly"
         } else {
@@ -442,7 +448,7 @@ fn older_states_and_readonly_roles_start_independent_conversations() -> Result<(
 
 #[test]
 fn cancelled_resumed_attempt_does_not_recover_an_older_successful_conversation() -> Result<()> {
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     let mut s = connect(&mut p, "native-write")?;
     let original = s.state().session_id.clone();
     s.start_turn(&mut p.store, "first")?;
@@ -472,7 +478,7 @@ fn cancelled_resumed_attempt_does_not_recover_an_older_successful_conversation()
 
 #[test]
 fn native_running_command_cancel_stops_delayed_writes() -> Result<()> {
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     let mut s = connect(&mut p, "native-command")?;
     fs::write(
         p.root.path().join("antigravity/native-command"),
@@ -497,7 +503,7 @@ fn native_running_command_cancel_stops_delayed_writes() -> Result<()> {
 
 #[test]
 fn native_truncated_stream_retains_full_hook_arguments_and_file_content() -> Result<()> {
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     let mut s = connect(&mut p, "native-long-write")?;
     s.start_turn(&mut p.store, "write the complete file")?;
     completed(&mut s, &mut p.store)?;
@@ -512,7 +518,7 @@ fn native_truncated_stream_retains_full_hook_arguments_and_file_content() -> Res
 
 #[test]
 fn durable_profile_writes_cannot_replace_settings_socket_or_other_profiles() -> Result<()> {
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     let mut s = connect(&mut p, "native-command")?;
     let profile = p.antigravity_profile(s.state());
     let other = profile.parent().unwrap().join("other");
@@ -554,7 +560,7 @@ fn durable_profile_writes_cannot_replace_settings_socket_or_other_profiles() -> 
 
 #[test]
 fn concurrent_tasks_on_one_account_keep_profiles_and_hooks_separate() -> Result<()> {
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     let first_workspace = p.workspace.clone();
     let mut first = connect(&mut p, "native")?;
     let first_profile = p.antigravity_profile(first.state());

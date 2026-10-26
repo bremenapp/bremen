@@ -1,8 +1,14 @@
-#![allow(clippy::unwrap_used)] // Test fixtures fail immediately when setup fails.
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test fixtures fail immediately when setup fails."
+)]
 #![cfg(target_os = "macos")]
 #[path = "support/antigravity_profile.rs"]
 mod antigravity_profile;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "Each test target uses only part of the shared fixtures."
+)]
 mod support;
 use anyhow::{ensure, Result};
 use serde_json::json;
@@ -350,7 +356,7 @@ fn live_claude_orchestration_measures_input_and_cache() -> Result<()> {
             Ok(Instant::now() >= self.deadline)
         }
     }
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     fs::write(p.workspace.join("api.py"), BAD)?;
     git(&p, &["init", "-q"])?;
     git(&p, &["add", "api.py"])?;
@@ -539,7 +545,7 @@ fn succeeded(which: Provider, result: &serde_json::Value) -> bool {
 fn lead_tools_save_titles_ask_choices_and_offer_a_next_instruction() -> Result<()> {
     use sitta_core::interactive::{RuntimeConfig, TaskRuntime};
     for which in PROVIDERS {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let models = setup(&mut p, &[which])?;
         let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
         start(&mut p, first, &[])?;
@@ -703,7 +709,7 @@ fn lead_tools_save_titles_ask_choices_and_offer_a_next_instruction() -> Result<(
 #[test]
 fn role_tools_round_trip_review_guards_and_reuse_work_sessions() -> Result<()> {
     for which in PROVIDERS {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let models = setup(&mut p, &[which])?;
         let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
         start(&mut p, first, &[])?;
@@ -787,7 +793,7 @@ fn role_tools_round_trip_review_guards_and_reuse_work_sessions() -> Result<()> {
 #[test]
 fn only_antigravity_refuses_and_audits_role_calls_after_a_command_in_the_same_turn() -> Result<()> {
     for which in PROVIDERS {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let models = setup(&mut p, &[which])?;
         let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
         start(&mut p, first, &[])?;
@@ -868,7 +874,7 @@ fn only_antigravity_refuses_and_audits_role_calls_after_a_command_in_the_same_tu
 #[test]
 fn plain_question_resumes_the_lead_without_parsing_control_json() -> Result<()> {
     for which in PROVIDERS {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let models = setup(&mut p, &[which])?;
         let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
         start(&mut p, first, &[])?;
@@ -900,7 +906,7 @@ fn plain_question_resumes_the_lead_without_parsing_control_json() -> Result<()> 
 #[test]
 fn missing_tool_protocol_keeps_connection_and_worker_capabilities() -> Result<()> {
     for which in PROVIDERS {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let models = setup(&mut p, &[which])?;
         p.mode(which, "no-crew-tools")?;
         let discovery = models.clients[0].discover(&mut p.store, &p.workspace)?;
@@ -946,7 +952,7 @@ fn cancellation_during_role_execution_stops_both_sessions() -> Result<()> {
         }
     }
     for which in PROVIDERS {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let models = setup(&mut p, &[which])?;
         let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
         start(&mut p, first, &[])?;
@@ -976,7 +982,7 @@ fn cancellation_during_role_execution_stops_both_sessions() -> Result<()> {
 fn a_workspace_change_after_finish_pauses_without_leaving_a_closed_execution_active() -> Result<()>
 {
     let which = Provider::Antigravity;
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     let models = setup(&mut p, &[which])?;
     let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
     start(&mut p, first, &[])?;

@@ -446,6 +446,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sitta-rust-style"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "syn",
+]
+
+[[package]]
 name = "smallvec"
 version = "1.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

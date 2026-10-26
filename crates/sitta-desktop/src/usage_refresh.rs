@@ -46,6 +46,10 @@ impl UsageRefresh {
         thread::spawn(move || {
             // A failed read keeps the last value; the screen shows its age, and
             // the reason goes to the diagnostics log.
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "Refresh workers must clear their running marker after a panic."
+            )]
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 Store::open(&database).and_then(|mut store| {
                     client.discover_with_credits(&mut store, &workspace, allow_credits)

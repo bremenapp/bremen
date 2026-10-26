@@ -96,6 +96,10 @@ fn supported(cap: &ModelCapabilities, effort: &Effort) -> bool {
         }
 }
 fn exclusion(reason: ModelExclusionReason) -> (&'static str, &'static str) {
+    #[allow(
+        clippy::wildcard_imports,
+        reason = "This function names each variant of ModelExclusionReason."
+    )]
     use ModelExclusionReason::*;
     match reason {
         InvalidMetadata => (

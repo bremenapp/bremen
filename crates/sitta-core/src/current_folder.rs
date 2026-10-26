@@ -926,13 +926,11 @@ mod tests {
             .output()?;
         ensure!(output.status.success(), "missing fixture blob");
         let oid = String::from_utf8(output.stdout)?.trim().to_owned();
-        let entries = format!(
-            "0 {}\tsource\0{}",
-            "0".repeat(40),
-            (1..=3)
-                .map(|stage| format!("100644 {oid} {stage}\tsource\0"))
-                .collect::<String>()
-        );
+        use std::fmt::Write as _;
+        let mut entries = format!("0 {}\tsource\0", "0".repeat(40));
+        for stage in 1..=3 {
+            write!(entries, "100644 {oid} {stage}\tsource\0")?;
+        }
         let mut child = Command::new("/usr/bin/git")
             .arg("-C")
             .arg(&root)

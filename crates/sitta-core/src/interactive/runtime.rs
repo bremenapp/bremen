@@ -205,6 +205,10 @@ impl TaskRuntime {
             {
                 return true;
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "The owned worker handle must remain reachable for joining after a panic."
+            )]
             if let Some(worker) = task
                 .execution
                 .worker
@@ -277,6 +281,10 @@ impl TaskRuntime {
             } else {
                 Ok(())
             };
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "The owned worker handle must remain reachable for joining after a panic."
+            )]
             if let Some(worker) = task
                 .execution
                 .worker
@@ -328,6 +336,10 @@ impl TaskRuntime {
             }
         }
         for (&task_id, task) in &self.tasks {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "The owned worker handle must remain reachable for joining after a panic."
+            )]
             if let Some(worker) = task
                 .execution
                 .worker

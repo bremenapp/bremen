@@ -121,7 +121,7 @@ pub(super) fn tool_metadata(wire: &mut Wire, value: &Value, specs: &[Value]) -> 
     tool_reply(wire, value, result)?;
     Ok(true)
 }
-/// SDK registration may not appear in mcp_status yet, including on resume.
+/// SDK registration may not appear in `mcp_status` yet, including on resume.
 /// Service its MCP requests until it connects, fails, or the wait expires.
 pub(super) fn wait_tools(initial: &Value, refresh: impl FnMut() -> Result<Value>) -> Result<()> {
     wait_tools_until(initial, refresh, Instant::now() + RPC_WAIT)

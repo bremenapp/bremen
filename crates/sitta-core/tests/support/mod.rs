@@ -414,7 +414,7 @@ pub struct Project {
     pub task: Task,
 }
 impl Project {
-    pub fn new() -> Result<Self> {
+    pub fn try_new() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let workspace = root.path().join("workspace");
         fs::create_dir(&workspace)?;

@@ -1,0 +1,13 @@
+[package]
+name = "sitta-rust-style"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.98"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+syn = { version = "3", features = ["full", "visit"] }

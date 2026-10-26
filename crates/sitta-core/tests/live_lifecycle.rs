@@ -1,7 +1,11 @@
 #![cfg(target_os = "macos")]
 //! Opt-in real-client contract checks. Test deadlines and quota ceilings are
 //! fixture safeguards, not product settings or a spending guarantee.
-#[allow(dead_code, unused_imports)]
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "Each test target uses only part of the shared fixtures."
+)]
 mod support;
 use anyhow::{ensure, Context, Result};
 use sitta_core::codex::ApprovalDecision;
@@ -28,6 +32,7 @@ const COMMAND: &str =
 
 fn identity(pid: i32) -> Result<Option<(ProcessIdentity, bool)>> {
     let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    // SAFETY: info has writable storage of the requested size and platform layout.
     let len = unsafe {
         libc::proc_pidinfo(
             pid,
@@ -49,6 +54,7 @@ fn identity(pid: i32) -> Result<Option<(ProcessIdentity, bool)>> {
         len as usize == size_of::<libc::proc_bsdinfo>(),
         "incomplete process identity"
     );
+    // SAFETY: proc_pidinfo returned the full size of the initialized structure.
     let info = unsafe { info.assume_init() };
     Ok(Some((
         ProcessIdentity {
@@ -198,6 +204,7 @@ macro_rules! exercise {
                 }
                 if $end == End::Kill {
                     ensure!(identity(leader.pid)?.is_some_and(|(current, zombie)| current == leader && !zombie), "CLI leader identity changed before forced termination");
+                    // SAFETY: the owned CLI leader identity was checked immediately above.
                     ensure!(unsafe { libc::kill(leader.pid, libc::SIGKILL) } == 0, "cannot kill owned CLI leader");
                 }
                 let stop = session.abort(&mut $store, if $end == End::Cancel { Outcome::Cancelled } else { Outcome::Failed })?;

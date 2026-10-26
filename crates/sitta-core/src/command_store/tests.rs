@@ -1,4 +1,7 @@
-#![allow(clippy::unwrap_used)] // Test fixtures fail immediately when setup fails.
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test fixtures fail immediately when setup fails."
+)]
 
 use super::*;
 use crate::store;

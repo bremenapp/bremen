@@ -58,7 +58,7 @@ impl ModelCatalogDiagnostics {
         }
     }
 
-    /// Equivalent aliases have already been normalized by capabilities().
+    /// Equivalent aliases have already been normalized by `capabilities()`.
     /// Conflicting executable settings exclude only that concrete model.
     pub(crate) fn conflicts(&mut self, capabilities: &[ModelCapabilities]) -> BTreeSet<String> {
         let mut seen = BTreeSet::new();

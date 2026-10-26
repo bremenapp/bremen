@@ -318,7 +318,8 @@ fn cleanup_refuses_active_wrong_workspace_unrecorded_ids_and_shared_conversation
 #[test]
 #[ignore = "requires SITTA_CODEX_BIN pointing to an installed Codex CLI; no login or model calls"]
 fn installed_cli_purges_recorded_conversations_without_model_turns() -> Result<()> {
-    use crate::codex::{cleanup, codex_attempt, runtime, wire::Wire};
+    use crate::codex::wire::Wire;
+    use crate::codex::{cleanup, codex_attempt, runtime};
     use anyhow::Context;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::CommandExt;

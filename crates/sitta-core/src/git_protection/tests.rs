@@ -26,7 +26,7 @@ struct Fixture {
     guard: GitProtection,
 }
 impl Fixture {
-    fn new(managed: bool, extension: bool) -> Result<Self> {
+    fn try_new(managed: bool, extension: bool) -> Result<Self> {
         Self::with_worktree_config(managed, extension, None)
     }
     fn with_worktree_config(managed: bool, extension: bool, config: Option<&str>) -> Result<Self> {
@@ -213,7 +213,7 @@ impl Fixture {
 }
 
 fn managed(provider: &str) -> Result<()> {
-    let f = Fixture::new(true, true)?;
+    let f = Fixture::try_new(true, true)?;
     let branch = f
         .store
         .git_workspace(f.task)?
@@ -288,7 +288,7 @@ fn managed(provider: &str) -> Result<()> {
 }
 #[test]
 fn claude_managed_worktree_keeps_the_remote_guard_and_gc_settings() -> Result<()> {
-    let f = Fixture::new(true, false)?;
+    let f = Fixture::try_new(true, false)?;
     let branch = f
         .store
         .git_workspace(f.task)?
@@ -327,7 +327,7 @@ fn current_folder_keeps_local_git_writable_and_remote_hook() -> Result<()> {
         if provider == "codex" && Command::new("codex").arg("--version").output().is_err() {
             continue;
         }
-        let f = Fixture::new(false, false)?;
+        let f = Fixture::try_new(false, false)?;
         git(&f.source, &["branch", "current-folder-local"])?;
         f.succeeds(provider, &["branch", "-D", "current-folder-local"])?;
         f.denies(provider, &["push", "--delete", "origin", "other"])?;
@@ -338,7 +338,7 @@ fn current_folder_keeps_local_git_writable_and_remote_hook() -> Result<()> {
 
 #[test]
 fn hook_bypass_and_packed_task_ref_have_explicit_limits() -> Result<()> {
-    let f = Fixture::new(true, true)?;
+    let f = Fixture::try_new(true, true)?;
     let branch = f
         .store
         .git_workspace(f.task)?

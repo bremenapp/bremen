@@ -27,7 +27,7 @@ struct Fixture {
     quota: Vec<QuotaObservation>,
 }
 impl Fixture {
-    fn new() -> Result<Self> {
+    fn try_new() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let workspace = root.path().join("workspace");
         std::fs::create_dir(&workspace)?;
@@ -156,7 +156,7 @@ fn stopped() -> StopEvidence {
 
 #[test]
 fn review_is_optional_and_required_is_only_a_tool_description() -> Result<()> {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::try_new()?;
     let crew = f.store.task_crew_revision(f.flow.task_id)?;
     let specs = crate::role_tools::specs(&crew.config);
     let lead = crew.config.orchestrator.as_deref().unwrap();
@@ -200,7 +200,7 @@ fn review_is_optional_and_required_is_only_a_tool_description() -> Result<()> {
 
 #[test]
 fn review_rejects_only_the_latest_work_role_even_across_read_only_calls() -> Result<()> {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::try_new()?;
     let crew = f.store.task_crew_revision(f.flow.task_id)?;
     let call = |role: &str, purpose: &str| crate::role_tools::Call {
         receipt: json!(1),
@@ -242,7 +242,7 @@ fn review_rejects_only_the_latest_work_role_even_across_read_only_calls() -> Res
 #[test]
 fn finish_uses_the_last_review_and_current_workspace_without_required_role_inference() -> Result<()>
 {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::try_new()?;
     f.record("implementation", Purpose::Work)?;
     super::finish_guard(&f.store, &f.flow)?;
     f.record("verification", Purpose::Review)?;
@@ -271,7 +271,7 @@ fn finish_uses_the_last_review_and_current_workspace_without_required_role_infer
 
 #[test]
 fn nested_role_returns_lease_only_after_confirmed_cleanup() -> Result<()> {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::try_new()?;
     let parent = f.parent()?;
     let child = f.child(parent.id)?;
     assert_eq!(child.parent_attempt, Some(parent.id));
@@ -294,7 +294,7 @@ fn nested_role_returns_lease_only_after_confirmed_cleanup() -> Result<()> {
 
 #[test]
 fn nested_cancel_propagates_to_lead_and_new_input_blocks_admission() -> Result<()> {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::try_new()?;
     let parent = f.parent()?;
     let child = f.child(parent.id)?;
     f.store
@@ -312,7 +312,7 @@ fn nested_cancel_propagates_to_lead_and_new_input_blocks_admission() -> Result<(
 
 #[test]
 fn failed_finish_save_does_not_complete_task() -> Result<()> {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::try_new()?;
     f.store.db.execute_batch("CREATE TRIGGER reject_flow BEFORE UPDATE ON orchestrations BEGIN SELECT RAISE(ABORT,'fixture'); END;")?;
     let before = serde_json::to_value(&f.flow)?;
     assert!(f.store.finish_workflow(&mut f.flow).is_err());
@@ -327,7 +327,7 @@ fn failed_finish_save_does_not_complete_task() -> Result<()> {
 
 #[test]
 fn a_new_lead_gets_plain_reports_while_a_resumed_lead_keeps_its_context() -> Result<()> {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::try_new()?;
     f.record("implementation", Purpose::Work)?;
     f.flow.last_response = Some("The previous lead found the failing input".into());
     let (fresh, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, false)?;
@@ -361,7 +361,7 @@ fn a_new_lead_gets_plain_reports_while_a_resumed_lead_keeps_its_context() -> Res
 
 #[test]
 fn fresh_lead_receives_saved_fetch_fallback_without_repeating_it() -> Result<()> {
-    let f = Fixture::new()?;
+    let f = Fixture::try_new()?;
     let task = f.store.task(f.flow.task_id)?;
     let build = |lead, resumed| {
         prompt::build(&f.store, &f.flow, &f.flow.source, lead, resumed).map(|p| p.0)
@@ -419,7 +419,7 @@ fn fresh_lead_receives_saved_fetch_fallback_without_repeating_it() -> Result<()>
 
 #[test]
 fn pr_observations_keep_one_entry_per_url_without_restamping_the_same_tool() -> Result<()> {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::try_new()?;
     let parent = f.parent()?;
     let record = |f: &mut Fixture, item: &str, pr: serde_json::Value| -> Result<i64> {
         let mut run = f.store.record_agent_tool(AgentToolRun {

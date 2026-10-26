@@ -114,7 +114,7 @@ pub struct GitWorktree {
     pub branch: String,
 }
 
-/// A linked Git worktree on a task branch starting at source_head.
+/// A linked Git worktree on a task branch starting at `source_head`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitWorkspace {
     pub task_id: i64,
@@ -126,7 +126,7 @@ pub struct GitWorkspace {
     /// Exact starting branch ref; absent in historical records.
     #[serde(default)]
     pub base_reference: Option<String>,
-    /// Why refreshing the starting branch failed; source_head is then the
+    /// Why refreshing the starting branch failed; `source_head` is then the
     /// local commit, which may be behind the remote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetch_error: Option<String>,

@@ -193,6 +193,8 @@ pub(super) struct GitFiles<'a> {
     pub(super) objects: Option<(&'a Path, &'a Path)>,
 }
 pub(super) fn alternate_path(path: &Path) -> Result<String> {
+    use std::fmt::Write as _;
+
     let mut quoted = String::from("\"");
     for c in path
         .to_str()
@@ -204,7 +206,9 @@ pub(super) fn alternate_path(path: &Path) -> Result<String> {
                 quoted.push('\\');
                 quoted.push(c);
             }
-            c if c.is_ascii_control() => quoted.push_str(&format!("\\{:03o}", c as u8)),
+            c if c.is_ascii_control() => {
+                write!(quoted, "\\{:03o}", c as u8).expect("Writing to a String cannot fail")
+            }
             c => quoted.push(c),
         }
     }

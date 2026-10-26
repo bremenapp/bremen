@@ -26,7 +26,7 @@ fn labels(settings: &Settings) -> Vec<AccountLabel> {
 }
 
 /// Only direct, real directories under Sitta's account root may be deleted.
-/// remove_dir_all removes nested symlinks themselves, never their targets.
+/// `remove_dir_all` removes nested symlinks themselves, never their targets.
 fn managed_profile(directory: &Path, profile: Option<&Path>) -> Result<()> {
     let Some(profile) = profile else {
         return Ok(());

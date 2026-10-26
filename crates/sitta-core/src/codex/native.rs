@@ -643,7 +643,7 @@ impl CodexAttempt {
     }
 
     /// Observe the provider boundary while retaining its process and workspace
-    /// ownership. This is NOT StopEvidence and cannot release the lease.
+    /// ownership. This is NOT `StopEvidence` and cannot release the lease.
     pub fn settle_native(&mut self, store: &mut Store) -> Result<Vec<AgentToolRun>> {
         ensure!(
             self.state.turn_status.is_some() && self.state.turn_status != Some(TurnStatus::Running),

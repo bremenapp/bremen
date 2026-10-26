@@ -498,7 +498,7 @@ fn refresh_facts(
     Ok(dirty)
 }
 
-/// Invoked by timeline::append inside its caller's transaction. Existing tasks
+/// Invoked by `timeline::append` inside its caller's transaction. Existing tasks
 /// without materialized items are left for the one-time opening backfill.
 pub(crate) fn append(db: &Connection, task: i64, entry: &TimelineEntry) -> Result<()> {
     let before = saved_context(db, task)?;
@@ -902,7 +902,7 @@ impl Store {
         tx.commit()?;
         Ok(changes)
     }
-    /// Runtime liveness is not recoverable from saved TaskState. The host supplies
+    /// Runtime liveness is not recoverable from saved `TaskState`. The host supplies
     /// its guarded control snapshot before reading the materialized thread.
     pub fn thread_runtime(
         &self,

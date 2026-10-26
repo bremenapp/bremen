@@ -242,12 +242,15 @@ fn fast_metadata_probes_confirm_child_cleanup_on_success_and_failure() -> Result
         );
         let pid: i32 = fs::read_to_string(root.path().join("metadata-child.pid"))?.parse()?;
         let deadline = Instant::now() + Duration::from_secs(2);
+        // SAFETY: Signal 0 only probes the PID reported by this test fixture; no pointers are passed.
         while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
+        // SAFETY: Signal 0 probes the fixture child without delivering a signal.
         let gone = unsafe { libc::kill(pid, 0) } == -1
             && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
         if !gone {
+            // SAFETY: This PID belongs to the fixture child being cleaned up; kill takes only scalar arguments.
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
         assert!(gone, "metadata probe left child {pid} running");

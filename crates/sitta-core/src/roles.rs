@@ -873,7 +873,7 @@ impl Store {
     }
 
     /// Apply model/effort to role definitions as one transaction. Return updated
-    /// revisions so a caller can restore its captured definitions with update_role.
+    /// revisions so a caller can restore its captured definitions with `update_role`.
     #[cfg(target_os = "macos")]
     pub fn apply_role_recommendations(
         &mut self,
