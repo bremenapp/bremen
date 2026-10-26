@@ -3,7 +3,7 @@ import UserNotifications
 
 // Posts TaskAlerts as macOS notifications and opens the task when one is clicked.
 // App preferences choose categories and sound; macOS controls delivery permission.
-@MainActor final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
+final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
   private var alerts = TaskAlerts()
   private var asked = false
   var open: (Int64) -> Void = { _ in }

@@ -1,6 +1,6 @@
 import Foundation
 
-struct NativeFailure: LocalizedError, Sendable {
+nonisolated struct NativeFailure: LocalizedError, Sendable {
   let message: String
   var invalidResponse = false
   var staleQuestion = false
@@ -12,7 +12,7 @@ struct NativeFailure: LocalizedError, Sendable {
   var errorDescription: String? { message }
 }
 
-struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
+nonisolated struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
   let value: Reply
   private enum Key: String, CodingKey { case ok, data, error, stale_question, model_catalog, folder_access, cli_recovery }
   init(from decoder: Decoder) throws {
@@ -42,11 +42,11 @@ struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
 
 // Each operation fixes its response type. Callers cannot pair a request with
 // an unrelated decoder or build action permissions from arbitrary JSON keys.
-protocol NativeRequest: Encodable, Sendable {
+nonisolated protocol NativeRequest: Encodable, Sendable {
   associatedtype Reply: Decodable & Sendable
   static var operation: String { get }
 }
-struct RequestEnvelope<Request: NativeRequest>: Encodable {
+nonisolated struct RequestEnvelope<Request: NativeRequest>: Encodable {
   let request: Request
   private enum Key: String, CodingKey { case op }
   func encode(to encoder: Encoder) throws {
@@ -56,7 +56,7 @@ struct RequestEnvelope<Request: NativeRequest>: Encodable {
   }
 }
 
-enum NativeRequests {
+nonisolated enum NativeRequests {
   struct CheckShutdown: NativeRequest {
     static let operation = "shutdown_status"
     typealias Reply = ShutdownStatus
@@ -416,7 +416,7 @@ enum NativeRequests {
   }
 }
 
-enum TaskAction: Encodable, Sendable {
+nonisolated enum TaskAction: Encodable, Sendable {
   case run(session: String, revision: UInt64, workflow: Int64)
   case cancel(session: String, revision: UInt64)
   case answerLimit(session: String, revision: UInt64, workflow: Int64, choice: LimitChoice)

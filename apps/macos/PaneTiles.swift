@@ -206,7 +206,7 @@ struct PaneMemory: Codable, Equatable {
 
 // What can be dragged onto a tile. It travels as a private type so a drop
 // on the message box or another app carries nothing.
-enum PaneDrag: Codable, Equatable {
+nonisolated enum PaneDrag: Codable, Equatable {
   case file(path: [UInt8], name: String)
   case threadFile(String)
   case tile(Int)
@@ -485,7 +485,7 @@ struct TileClickFocus: ViewModifier {
   let frames: [Int: CGRect]
   let focus: @MainActor (Int) -> Void
   // The monitor outlives this value, so it reads the latest frames from here.
-  @MainActor private final class Latest {
+  private final class Latest {
     var frames: [Int: CGRect] = [:]
     var focus: @MainActor (Int) -> Void = { _ in }
   }

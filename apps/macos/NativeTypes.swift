@@ -1,9 +1,14 @@
 import Foundation
 
+// Wire values are encoded and decoded on the Rust queue as well as read by UI.
+// Protocol inference also keeps property-wrapper storage nonisolated; marking
+// wrapped structs nonisolated directly is rejected by Swift's storage checks.
+nonisolated protocol NativeValue: Sendable {}
+
 // A nullable wire field is still required to be present. Synthesized Optional
 // decoding would also accept a missing key, hiding an incompatible core reply.
 @propertyWrapper
-struct RequiredNullable<Value: Codable & Equatable & Sendable>: Codable, Equatable, Sendable {
+struct RequiredNullable<Value: Codable & Equatable & Sendable>: Codable, Equatable, NativeValue {
   var wrappedValue: Value?
   init(wrappedValue: Value?) { self.wrappedValue = wrappedValue }
   init(from decoder: Decoder) throws {
@@ -16,43 +21,43 @@ struct RequiredNullable<Value: Codable & Equatable & Sendable>: Codable, Equatab
   }
 }
 
-struct ExecutionReference: Codable, Equatable, Sendable {
+struct ExecutionReference: Codable, Equatable, NativeValue {
   let id: Int64
   let revision: Int64
 }
 
-struct ModelIdentity: Codable, Equatable, Hashable, Sendable {
+struct ModelIdentity: Codable, Equatable, Hashable, NativeValue {
   let provider: String
   let account: String
   let product: String
   let model: String
 }
 
-struct RoleReference: Codable, Equatable, Sendable {
+struct RoleReference: Codable, Equatable, NativeValue {
   let id: Int64
   let revision: Int64
 }
 
-enum RoleSymbol: String, Codable, CaseIterable, Sendable {
+enum RoleSymbol: String, Codable, CaseIterable, NativeValue {
   case compass, code, sparkles, pen, brush, eye, flask, book, bug, layers, nodes, cursor
   case magnifyingGlass = "magnifying_glass"
   case shieldCheck = "shield_check"
 }
 
-enum CallPurpose: String, Codable, Sendable {
+enum CallPurpose: String, Codable, NativeValue {
   case work, review
   case readOnly = "read_only"
   case followUp = "follow_up"
 }
 
-struct RoleFunction: Codable, Equatable, Sendable {
+struct RoleFunction: Codable, Equatable, NativeValue {
   var id: String
   var name: String
   var instructions: String
   var calls_model: Bool
 }
 
-struct RoleDefinition: Codable, Equatable, Sendable {
+struct RoleDefinition: Codable, Equatable, NativeValue {
   // Internal tool requirement, preserved through edits, not a user permission.
   // Missing on historical roles means false.
   var requires_computer_use: Bool? = nil
@@ -65,7 +70,7 @@ struct RoleDefinition: Codable, Equatable, Sendable {
   var functions: [RoleFunction] = []
 }
 
-struct RoleRevision: Decodable, Equatable, Sendable, Identifiable {
+struct RoleRevision: Decodable, Equatable, NativeValue, Identifiable {
   // Core's tool blocker, shared with execution admission (currently Computer Use).
   // Nil means no known tool blocker, not that model/account/effort/limits are ready.
   // Read-only display data; never a setting or permission. Historical replies may omit it.
@@ -75,7 +80,7 @@ struct RoleRevision: Decodable, Equatable, Sendable, Identifiable {
   var id: Int64 { reference.id }
 }
 
-struct ModelCapability: Codable, Equatable, Sendable {
+struct ModelCapability: Codable, Equatable, NativeValue {
   let model: ModelIdentity
   let effort: EffortSupport
   // CLI-advertised default; absent when the CLI or older settings omit it.
@@ -89,11 +94,11 @@ struct ModelCapability: Codable, Equatable, Sendable {
 }
 
 // Only advertised and verified speeds are selectable; Antigravity has no picker.
-enum Speed: String, Codable, CaseIterable, Sendable {
+enum Speed: String, Codable, CaseIterable, NativeValue {
   case standard, fast, ultrafast
   var label: String { rawValue == "ultrafast" ? "Ultrafast" : rawValue.capitalized }
 }
-struct UnavailableSpeed: Codable, Equatable, Sendable {
+struct UnavailableSpeed: Codable, Equatable, NativeValue {
   let value: Speed
   let reason: String
   var provider_reason: String? = nil
@@ -108,12 +113,12 @@ struct UnavailableSpeed: Codable, Equatable, Sendable {
   }
 }
 
-struct UnavailableEffort: Codable, Equatable, Sendable {
+struct UnavailableEffort: Codable, Equatable, NativeValue {
   let value: String
   let reason: EffortUnavailableReason
 }
 
-enum EffortUnavailableReason: String, Codable, Sendable {
+enum EffortUnavailableReason: String, Codable, NativeValue {
   case uncontrolledDelegation = "uncontrolled_delegation"
 
   var message: String {
@@ -126,7 +131,7 @@ enum EffortUnavailableReason: String, Codable, Sendable {
 
 // New selections must contain Lead; selecting a specialist alone is rejected.
 // References are optimistic revisions, so stale selections must be reloaded.
-enum CrewSelection: Encodable, Sendable {
+enum CrewSelection: Encodable, NativeValue {
   case role(RoleReference)
   case team(ExecutionReference)
   case adHoc(roles: [RoleReference])
@@ -147,7 +152,7 @@ enum CrewSelection: Encodable, Sendable {
   }
 }
 
-enum Crew: Decodable, Sendable, Identifiable {
+enum Crew: Decodable, NativeValue, Identifiable {
   case role(RoleRevision)
   case team(ExecutionSnapshot)
   enum ID: Hashable { case role(Int64), team(Int64) }
@@ -182,7 +187,7 @@ enum Crew: Decodable, Sendable, Identifiable {
   }
 }
 
-struct CrewsReply: Decodable, Sendable {
+struct CrewsReply: Decodable, NativeValue {
   let crews: [Crew]
   let models: [ModelCapability]
   // The current saved default is included after crew deletion so one response
@@ -190,13 +195,13 @@ struct CrewsReply: Decodable, Sendable {
   let default_team: ExecutionReference
 }
 
-struct RolesReply: Decodable, Sendable {
+struct RolesReply: Decodable, NativeValue {
   let roles: [RoleRevision]
   let models: [ModelCapability]
 }
 
 // A crew stores role membership only. Edit or duplicate the role to change settings.
-struct RoleBinding: Encodable, Sendable {
+struct RoleBinding: Encodable, NativeValue {
   let role: RoleReference
   var required = false
 }
@@ -207,7 +212,7 @@ extension RoleBinding {
   }
 }
 
-enum Effort: Codable, Equatable, Hashable, Sendable {
+enum Effort: Codable, Equatable, Hashable, NativeValue {
   case level(String)
   case modelDefined
   private enum Key: String, CodingKey { case kind, value }
@@ -234,7 +239,7 @@ enum Effort: Codable, Equatable, Hashable, Sendable {
   }
 }
 
-enum EffortSupport: Codable, Equatable, Sendable {
+enum EffortSupport: Codable, Equatable, NativeValue {
   case levels([String])
   case modelDefined
   private enum Key: String, CodingKey { case kind, values }
@@ -264,7 +269,7 @@ enum EffortSupport: Codable, Equatable, Sendable {
   func supports(_ effort: Effort) -> Bool { choices.contains(effort) }
 }
 
-enum EffortPreference: Codable, Equatable, Sendable {
+enum EffortPreference: Codable, Equatable, NativeValue {
   case sitta
   case fixed(Effort)
   private enum Key: String, CodingKey { case mode, value }
@@ -291,7 +296,7 @@ enum EffortPreference: Codable, Equatable, Sendable {
   }
 }
 
-enum ModelPreference: Codable, Equatable, Sendable {
+enum ModelPreference: Codable, Equatable, NativeValue {
   case sitta
   case fixed(ModelIdentity)
   private enum Key: String, CodingKey { case mode, value }
@@ -321,7 +326,7 @@ enum ModelPreference: Codable, Equatable, Sendable {
 }
 
 // Shared by a single role, a saved team and an ad-hoc role composition.
-struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
+struct ExecutionSnapshot: Decodable, NativeValue, Identifiable {
   enum Composition: String, Decodable, Sendable {
     case savedTeam = "saved_team"
     case adHoc = "ad_hoc"
@@ -382,7 +387,7 @@ struct ExecutionSnapshot: Decodable, Sendable, Identifiable {
 // Continue-to-100 applies only to this task/model/window/reset. Credit checks
 // use this model's provider/account permission; the UI must not infer it from a sibling account.
 // waiting describes an explicit wait in the current app session; restart does not resume it.
-struct LimitQuestion: Codable, Equatable, Sendable {
+struct LimitQuestion: Codable, Equatable, NativeValue {
   var window: String? = nil
   var can_continue: Bool = false
   let role: String
@@ -394,7 +399,7 @@ struct LimitQuestion: Codable, Equatable, Sendable {
   let waiting: Bool
 }
 
-enum LimitChoice: Encodable, Sendable {
+enum LimitChoice: Encodable, NativeValue {
   // retry tries the same model again now; admission reads usage fresh.
   case wait, stop, continueTo100, retry
   case switchModel(ModelIdentity, effort: Effort? = nil)
@@ -414,7 +419,7 @@ enum LimitChoice: Encodable, Sendable {
   }
 }
 
-enum ProcessOwner: Codable, Equatable, Sendable {
+enum ProcessOwner: Codable, Equatable, NativeValue {
   case attempt(Int64)
   case command(Int64)
   private enum Key: String, CodingKey { case attempt_id, command_id }
@@ -446,11 +451,11 @@ enum ProcessOwner: Codable, Equatable, Sendable {
 // Decline/cancel omit content. Cancel dismisses the request, not the task.
 // Invalid fields keep the prompt pending; stale/replayed responses are rejected.
 // Form answers stay in memory and are not persisted in task history.
-enum ElicitationDecision: String, Codable, Sendable {
+enum ElicitationDecision: String, Codable, NativeValue {
   case accept, decline, cancel
 }
 
-struct ApprovalPrompt: Codable, Equatable, Sendable {
+struct ApprovalPrompt: Codable, Equatable, NativeValue {
   let id: UInt64
   let kind: String
   let detail: JSON
@@ -486,7 +491,7 @@ struct ApprovalPrompt: Codable, Equatable, Sendable {
 // Provider-observed steps only. Codex resets the list each turn; Claude and Antigravity
 // currently return nil. Stopped/inactive attempts, restart without a live worker,
 // and recovery also return nil; reattaching to a live worker retains its list.
-struct NativePlan: Codable, Equatable, Sendable {
+struct NativePlan: Codable, Equatable, NativeValue {
   struct Step: Codable, Equatable, Sendable {
     enum Status: String, Codable, Sendable {
       case pending, completed
@@ -501,7 +506,7 @@ struct NativePlan: Codable, Equatable, Sendable {
   let steps: [Step]
 }
 
-struct QuestionOption: Codable, Equatable, Sendable {
+struct QuestionOption: Codable, Equatable, NativeValue {
   let label: String
   let description: String
   let recommended: Bool
@@ -511,7 +516,7 @@ struct QuestionOption: Codable, Equatable, Sendable {
 
 // Revisions identify accepted actions. Display evidence cannot authorize execution.
 // Store-backed fields share a read transaction; runtime state comes from the live worker.
-struct ControlSnapshot: Codable, Equatable, Sendable {
+struct ControlSnapshot: Codable, Equatable, NativeValue {
   let session: String
   let revision: UInt64
   let workflow_revision: Int64
@@ -545,7 +550,7 @@ struct ControlSnapshot: Codable, Equatable, Sendable {
 // Last successful allocated-byte measurement of Sitta-owned data, including trash.
 // Failure retains the previous bytes and timestamp with an error; before any
 // successful measurement they are nil, never an inferred zero.
-struct StorageStatus: Codable, Equatable, Sendable {
+struct StorageStatus: Codable, Equatable, NativeValue {
   @RequiredNullable var bytes: UInt64?
   @RequiredNullable var measured_ms: UInt64?
   @RequiredNullable var error: String?
@@ -554,7 +559,7 @@ struct StorageStatus: Codable, Equatable, Sendable {
 // Rust materializes these display items in the event transaction. IDs survive
 // streaming; ordinal is order within this task, and revision changes with content.
 // They are display identity, never execution authority. Pages count whole items.
-struct ThreadItem: Codable, Sendable {
+struct ThreadItem: Codable, NativeValue {
   let id: String
   let ordinal: Int64
   let revision: UInt64
@@ -566,7 +571,7 @@ struct ThreadItem: Codable, Sendable {
 // before an exclusive ordinal. changes returns upserts and deleted IDs after an
 // exclusive revision. Only open/changes advance the client's head revision.
 // has_earlier is present on pages and null on deltas; total counts live items.
-struct ThreadBatch: Codable, Sendable {
+struct ThreadBatch: Codable, NativeValue {
   let items: [ThreadItem]
   let deleted: [String]
   let total: Int
@@ -575,13 +580,13 @@ struct ThreadBatch: Codable, Sendable {
   let queued: [MessageDelivery]
   let changes_revision: UInt64
 }
-struct TimelineReference: Codable, Equatable, Sendable {
+struct TimelineReference: Codable, Equatable, NativeValue {
   enum Kind: String, Codable, Sendable { case message, tool, command, verification }
   let kind: Kind
   let id: Int64
 }
 
-struct TaskRow: Decodable, Equatable, Sendable, Identifiable {
+struct TaskRow: Decodable, Equatable, NativeValue, Identifiable {
   let project: String
   let workspace: String
   @RequiredNullable var status: TaskStatus?
@@ -602,7 +607,7 @@ struct TaskRow: Decodable, Equatable, Sendable, Identifiable {
 // A pull request a task opened, for its sidebar row, as Sitta last saw it in the
 // task's own command output. The state is that observation's, not necessarily the
 // current one; title and the diff size are nil when the output did not carry them.
-struct TaskPullRequest: Decodable, Equatable, Sendable {
+struct TaskPullRequest: Decodable, Equatable, NativeValue {
   enum State: String, Decodable, Sendable { case open, merged, closed }
   let number: Int
   let url: String
@@ -611,12 +616,12 @@ struct TaskPullRequest: Decodable, Equatable, Sendable {
   var additions: UInt64? = nil
   var deletions: UInt64? = nil
 }
-struct TeamRow: Decodable, Equatable, Sendable, Identifiable {
+struct TeamRow: Decodable, Equatable, NativeValue, Identifiable {
   let reference: ExecutionReference
   let config: JSON
   var id: Int64 { reference.id }
 }
-struct ClientConfiguration: Codable, Equatable, Sendable {
+struct ClientConfiguration: Codable, Equatable, NativeValue {
   let provider: String
   let executable: String
   var account: String? = nil
@@ -639,7 +644,7 @@ struct ClientConfiguration: Codable, Equatable, Sendable {
   // It is never an executable model choice. No credential is included here.
 }
 
-struct AccountLabel: Codable, Equatable, Sendable {
+struct AccountLabel: Codable, Equatable, NativeValue {
   let provider: String
   let account: String
   let product: String
@@ -650,7 +655,7 @@ struct AccountLabel: Codable, Equatable, Sendable {
 // Role revisions and model identities form the confirmation receipt.
 // Account removal lists role settings only. Crews use these definitions; pinned
 // task snapshots retain their historical models and never appear in this list.
-enum AccountUse: Codable, Equatable, Sendable {
+enum AccountUse: Codable, Equatable, NativeValue {
   case roleModel(role: RoleReference, name: String, model: ModelIdentity)
   private enum Key: String, CodingKey {
     case kind, role, name, model
@@ -689,7 +694,7 @@ enum AccountUse: Codable, Equatable, Sendable {
 // Running use or unconfirmed cleanup returns NativeFailure, never a preview.
 // On success, uses describes what was cleared; its revisions are now historical.
 // Home refreshes connections/usage/teams. Reload Roles or Crews for their new refs.
-struct AccountRemovalReply: Decodable, Sendable {
+struct AccountRemovalReply: Decodable, NativeValue {
   let removed: Bool
   let uses: [AccountUse]
   let home: HomeReply
@@ -698,7 +703,7 @@ struct AccountRemovalReply: Decodable, Sendable {
 // Adapter behavior for each source (user_instructions, project_instructions,
 // skills, plugins, mcp, hooks). inherited allows the CLI's own loader; it does
 // not prove that a particular file was read. isolated always includes a reason.
-struct CLIInheritance: Decodable, Sendable {
+struct CLIInheritance: Decodable, NativeValue {
   enum State: String, Decodable, Sendable { case inherited, isolated }
   let item: String
   let state: State
@@ -711,7 +716,7 @@ struct CLIInheritance: Decodable, Sendable {
 // a Theme palette; unknown brands use a neutral color. multiple_accounts controls
 // Add account only; the host still validates registration. None of these fields
 // grants execution, credits or quota permission.
-struct ProviderConnectionInfo: Decodable, Sendable, Identifiable {
+struct ProviderConnectionInfo: Decodable, NativeValue, Identifiable {
   var id: String { provider }
   let provider: String
   let usage_provider: String
@@ -754,7 +759,7 @@ struct ProviderConnectionInfo: Decodable, Sendable, Identifiable {
 // English error naming the unverified capability and tested versions.
 // Older hosts omit compatibility; do not infer verification from cli_version.
 // Swift presentation is owned by the UI implementation, not this wire contract.
-struct CLICompatibility: Codable, Equatable, Sendable {
+struct CLICompatibility: Codable, Equatable, NativeValue {
   enum Status: String, Codable, Sendable {
     case testedVersion = "tested_version"
     case capabilitiesVerified = "capabilities_verified"
@@ -776,7 +781,7 @@ struct CLICompatibility: Codable, Equatable, Sendable {
 // Selection uses the returned catalog. These diagnostics grant no permissions.
 // Failure responses may carry this evidence without successful compatibility.
 // Older hosts omit model_catalog; do not infer a complete catalog in that case.
-struct CLIModelCatalog: Codable, Equatable, Sendable {
+struct CLIModelCatalog: Codable, Equatable, NativeValue {
   struct Exclusion: Codable, Equatable, Sendable {
     let model: String?
     let reason: String
@@ -790,7 +795,7 @@ struct CLIModelCatalog: Codable, Equatable, Sendable {
 // command is one of the three official self-update commands; executable is the
 // launcher to confirm, including symlinks. A missing executable only offers the
 // official installation link and a copyable manual command; Bremen never runs it.
-struct CLIRecovery: Decodable, Sendable {
+struct CLIRecovery: Decodable, NativeValue {
   let provider: String
   let account: String?
   let profile: String?
@@ -804,7 +809,7 @@ struct CLIRecovery: Decodable, Sendable {
 // claim a newer release exists online: update_available means older than a
 // version in tested_versions. required_error only comes from a required check.
 // HomeReply.cli_updates_blocked is refreshed from runtime ownership without a CLI.
-struct CLIHealth: Decodable, Sendable {
+struct CLIHealth: Decodable, NativeValue {
   enum Status: String, Decodable, Sendable {
     case tested, missing
     case updateAvailable = "update_available"
@@ -823,7 +828,7 @@ struct CLIHealth: Decodable, Sendable {
 // Echo only confirmation after showing command and executable. The core checks
 // ownership and the launcher's identity again; this token authorizes no other
 // arguments, shell commands, installer, or package-manager fallback.
-struct CLIUpdatePlan: Decodable, Sendable {
+struct CLIUpdatePlan: Decodable, NativeValue {
   let confirmation: String
   let recovery: CLIRecovery
   let blocked_reason: String?
@@ -832,7 +837,7 @@ struct CLIUpdatePlan: Decodable, Sendable {
 // Output is a bounded in-memory tail of stdout/stderr, never a diagnostics log.
 // Exit code/signal describe the updater, not the subsequent connection check.
 // Reconnection evidence is returned in HomeReply.connection at the same row.
-struct CLIUpdateProgress: Decodable, Sendable {
+struct CLIUpdateProgress: Decodable, NativeValue {
   enum Stage: String, Decodable, Sendable { case updating, reconnecting, connected, failed, cancelled }
   let recovery: CLIRecovery
   let stage: Stage
@@ -844,7 +849,7 @@ struct CLIUpdateProgress: Decodable, Sendable {
   var running: Bool { stage == .updating || stage == .reconnecting }
 }
 
-struct CLIConnectionProgress: Decodable, Sendable {
+struct CLIConnectionProgress: Decodable, NativeValue {
   enum Stage: String, Decodable, Sendable {
     case findingExecutable = "finding_executable"
     case checkingLogin = "checking_login"
@@ -872,7 +877,7 @@ struct CLIConnectionProgress: Decodable, Sendable {
 // name when display_name is nil; renaming trims whitespace and clears empty names.
 // hidden omits only the sidebar group. Tasks, history and response_needed remain
 // intact. Successfully creating a task reveals its project and keeps its name.
-struct ProjectPreferences: Decodable, Sendable {
+struct ProjectPreferences: Decodable, NativeValue {
   let display_name: String?
   let hidden: Bool
 }
@@ -881,7 +886,7 @@ struct ProjectPreferences: Decodable, Sendable {
 // status is null for states that do not notify, including running and interrupted.
 // Compare successive snapshots; first observation/restoration establishes a baseline.
 // Intermediate states between Home reads are not retained as events.
-struct TaskNotificationState: Decodable, Sendable {
+struct TaskNotificationState: Decodable, NativeValue {
   let id: Int64
   let request: String
   @RequiredNullable var title: String?
@@ -894,7 +899,7 @@ struct TaskNotificationState: Decodable, Sendable {
 // Defaults: response-needed has sound; completion/error are silent.
 // Disabling alerts does not change task state, permissions or the Dock badge.
 // Re-enabling a category uses that Home as its baseline; no catch-up alerts.
-struct NotificationPreferences: Codable, Equatable, Sendable {
+struct NotificationPreferences: Codable, Equatable, NativeValue {
   enum Delivery: String, Codable, Sendable { case off, silent, sound }
   var response_needed: Delivery
   var completed: Delivery
@@ -905,11 +910,11 @@ struct NotificationPreferences: Codable, Equatable, Sendable {
 
 // One bundled table for all subscriptions. This is local setup guidance, not
 // live login/quota evidence or permission to switch an executing task.
-struct RoleRecommendations: Decodable, Sendable {
+struct RoleRecommendations: Decodable, NativeValue {
   let version: String
   let roles: [RoleRecommendation]
 }
-struct RoleRecommendation: Decodable, Sendable {
+struct RoleRecommendation: Decodable, NativeValue {
   let role: String
   let name: String
   // Exact UI prose; no source/date suffix. Nil for Computer Use.
@@ -918,7 +923,7 @@ struct RoleRecommendation: Decodable, Sendable {
   // Zero-based index of the first available candidate, nil when none is usable.
   let selected: Int?
 }
-struct RoleRecommendationCandidate: Decodable, Sendable {
+struct RoleRecommendationCandidate: Decodable, NativeValue {
   let provider: String
   let model_id: String
   let name: String
@@ -936,20 +941,20 @@ struct RoleRecommendationCandidate: Decodable, Sendable {
   let available: Bool
   let unavailable: RecommendationUnavailable?
 }
-struct RecommendationUnavailable: Decodable, Sendable {
+struct RecommendationUnavailable: Decodable, NativeValue {
   let code: String
   // Single-line English explanation, including the CLI version when known.
   let message: String
 }
 
 // Tasks whose request matches a search, across every page; chats split as in Home.
-struct TaskSearchReply: Decodable, Sendable {
+struct TaskSearchReply: Decodable, NativeValue {
   let tasks: [TaskRow]
   let chats: [TaskRow]
   @RequiredNullable var next_before: Int64?
 }
 
-struct HomeReply: Decodable, Sendable {
+struct HomeReply: Decodable, NativeValue {
   var cli_health: [CLIHealth]? = nil
   var cli_updates_blocked: [String: String]? = nil
   var cli_update: CLIUpdateProgress? = nil
@@ -983,7 +988,7 @@ struct HomeReply: Decodable, Sendable {
   let policy: PolicyReply
   let storage: StorageStatus
 }
-struct PolicyReply: Decodable, Sendable {
+struct PolicyReply: Decodable, NativeValue {
   // Keys are CLI provider IDs from connections, then verified account IDs.
   // Missing providers/accounts mean false. An opt-in never permits API-key
   // billing or bypasses quota/spending checks, including Continue to 100%.
@@ -1016,7 +1021,7 @@ struct PolicyReply: Decodable, Sendable {
 }
 // Local and cached remote branches; default prefers origin/HEAD, then the local
 // default. current describes the source checkout, not the new task location.
-struct GitBranchRow: Codable, Equatable, Sendable, Identifiable {
+struct GitBranchRow: Codable, Equatable, NativeValue, Identifiable {
   let name: String
   // Unique even when a local and a remote branch share a name; the value sent as base.
   let reference: String
@@ -1025,16 +1030,16 @@ struct GitBranchRow: Codable, Equatable, Sendable, Identifiable {
   let `default`: Bool
   var id: String { reference }
 }
-struct GitSourceSummary: Codable, Equatable, Sendable {
+struct GitSourceSummary: Codable, Equatable, NativeValue {
   let branches: [GitBranchRow]
   let truncated: Bool
   // Source paths with uncommitted changes. New worktrees do not copy them.
   let uncommitted: Int
 }
-struct ProjectInfoReply: Decodable, Sendable {
+struct ProjectInfoReply: Decodable, NativeValue {
   @RequiredNullable var git: GitSourceSummary?
 }
-struct TrashReply: Decodable, Sendable {
+struct TrashReply: Decodable, NativeValue {
   struct Row: Decodable, Sendable, Identifiable {
     struct Task: Decodable, Sendable {
       let id: Int64
@@ -1050,7 +1055,7 @@ struct TrashReply: Decodable, Sendable {
   }
   let tasks: [Row]
 }
-struct TaskViewReply: Decodable, Sendable {
+struct TaskViewReply: Decodable, NativeValue {
   // Null only when the poll's report_revision still matches. The client keeps
   // its displayed report; opening a task always receives the complete report.
   @RequiredNullable var report: TaskUsageReport?
@@ -1060,7 +1065,7 @@ struct TaskViewReply: Decodable, Sendable {
   let thread: ThreadBatch
   let storage: StorageStatus
 }
-struct StateReply: Decodable, Sendable {
+struct StateReply: Decodable, NativeValue {
   // Null only when the poll's report_revision still matches. The client keeps
   // its displayed report; opening a task always receives the complete report.
   @RequiredNullable var report: TaskUsageReport?
@@ -1068,8 +1073,8 @@ struct StateReply: Decodable, Sendable {
   let control: ControlSnapshot
   let storage: StorageStatus
 }
-struct ActionReply: Decodable, Sendable { let control: ControlSnapshot }
-struct CreatedTaskReply: Decodable, Sendable {
+struct ActionReply: Decodable, NativeValue { let control: ControlSnapshot }
+struct CreatedTaskReply: Decodable, NativeValue {
   let task_id: Int64
   let view: TaskViewReply
   let home: HomeReply
@@ -1083,7 +1088,7 @@ struct CreatedTaskReply: Decodable, Sendable {
 // (no remote), or local_fallback (the fetch failed; fetch_error says why, and
 // Lead is told the start may be behind the remote).
 // uncommitted counts source changes the new worktree does not include.
-struct GitStart: Decodable, Sendable, Equatable {
+struct GitStart: Decodable, NativeValue, Equatable {
   let base_branch: String
   let base_reference: String
   let commit: String
@@ -1095,7 +1100,7 @@ struct GitStart: Decodable, Sendable, Equatable {
 // prepared, stopping after cancel or a current-folder request, then ready,
 // cancelled or failed. A change notification is a reason to poll, not a result.
 // progress.task_id may name a saved task that cannot be opened until ready.
-struct TaskCreation: Decodable, Sendable {
+struct TaskCreation: Decodable, NativeValue {
   struct Progress: Decodable, Sendable, Equatable {
     enum Phase: String, Decodable, Sendable { case preparing, checking_out, ready }
     let phase: Phase
@@ -1109,14 +1114,14 @@ struct TaskCreation: Decodable, Sendable {
   var retained_task_id: Int64? = nil
   var active: Bool { ["preparing", "creating", "stopping"].contains(state) }
 }
-struct ConnectionReply: Decodable, Sendable {
+struct ConnectionReply: Decodable, NativeValue {
   let home: HomeReply
   // Synchronous Connect returns the same verified evidence as BeginConnection.
   let cli_version: String?
   let compatibility: CLICompatibility?
   var model_catalog: CLIModelCatalog? = nil
 }
-struct ShutdownReply: Decodable, Sendable {
+struct ShutdownReply: Decodable, NativeValue {
   let stopped: Bool
   private enum Key: String, CodingKey { case stopped }
   init(from decoder: Decoder) throws {
@@ -1128,10 +1133,10 @@ struct ShutdownReply: Decodable, Sendable {
     }
   }
 }
-struct DetachReply: Decodable, Sendable { let detached: Bool }
+struct DetachReply: Decodable, NativeValue { let detached: Bool }
 
 
-struct WorkspaceFile: Decodable, Sendable {
+struct WorkspaceFile: Decodable, NativeValue {
   enum Kind: String, Decodable, Equatable, Sendable { case file, directory, symlink }
   let kind: Kind
   let mode: UInt32
@@ -1139,20 +1144,20 @@ struct WorkspaceFile: Decodable, Sendable {
   let hash: String
   let text_available: Bool
 }
-struct PreexistingGitChange: Decodable, Sendable {
+struct PreexistingGitChange: Decodable, NativeValue {
   let path: [UInt8]
   let display_path: String
   let index_status: String
   let worktree_status: String
 }
-struct WorkspaceBaseline: Decodable, Sendable {
+struct WorkspaceBaseline: Decodable, NativeValue {
   let captured_ms: Int64
   let git: Bool
   let preexisting_git_changes: [PreexistingGitChange]
 }
 // Raw path bytes preserve non-UTF-8 names; display_path can contain replacements.
 // Missing/omitted text does not imply missing metadata or no change.
-struct WorkspaceFileChange: Decodable, Sendable {
+struct WorkspaceFileChange: Decodable, NativeValue {
   let path: [UInt8]
   let display_path: String
   let before: WorkspaceFile?
@@ -1164,7 +1169,7 @@ struct WorkspaceFileChange: Decodable, Sendable {
 // A nil baseline means no saved starting state for an older task. Preexisting Git
 // changes are separate from actual byte/mode changes since task creation. Reads
 // require a current view session and confirmed cleanup of overlapping writers.
-struct CurrentFolderChangesReply: Decodable, Sendable {
+struct CurrentFolderChangesReply: Decodable, NativeValue {
   let baseline: WorkspaceBaseline?
   let changes: [WorkspaceFileChange]
   private enum Key: String, CodingKey { case baseline, changes }
@@ -1178,11 +1183,11 @@ struct CurrentFolderChangesReply: Decodable, Sendable {
 // Screen facts are observations. They never authorize execution or replace the
 // revisioned actions in ControlSnapshot.
 // Completion is the lead's accepted finish tool followed by its final response.
-enum AttemptEndReason: String, Codable, Sendable {
+enum AttemptEndReason: String, Codable, NativeValue {
   case completed, continuing, checksFailedReturn = "checks_failed_return"
   case awaitingResponse = "awaiting_response", cancelled, error
 }
-struct TimelineCheck: Codable, Equatable, Sendable {
+struct TimelineCheck: Codable, Equatable, NativeValue {
   enum State: String, Codable, Sendable { case running, passed, failed, cancelled }
   struct Command: Codable, Equatable, Sendable {
     let program: String
@@ -1219,7 +1224,7 @@ struct TimelineCheck: Codable, Equatable, Sendable {
 // proven not sent restores only its newly pending receipts; first delivery is retained.
 // The reply carries queued follow-ups independently of its display-item page.
 // Delivered messages appear through item revisions; queue rows never project prose.
-struct MessageDelivery: Codable, Equatable, Sendable {
+struct MessageDelivery: Codable, Equatable, NativeValue {
   // Authoritative current text for a follow-up; nil in historical snapshots.
   // An edit receipt refreshes the original message. Deleted messages have empty text.
   var text: String? = nil
@@ -1251,7 +1256,7 @@ struct MessageDelivery: Codable, Equatable, Sendable {
 // a saved limit is a question until explicitly answered. Unknown history gives nil
 // status. stop_confirmation and recovery remain actionable exceptions. done with
 // pull_request_open records an observed PR, not CI success or verified completion.
-struct TaskStatus: Codable, Equatable, Sendable {
+struct TaskStatus: Codable, Equatable, NativeValue {
   enum Kind: String, Codable, Sendable {
     case running, stopping, responseNeeded = "response_needed", waiting, stopped, done
   }
@@ -1269,7 +1274,7 @@ struct TaskStatus: Codable, Equatable, Sendable {
 // separate conservative quota evidence; these display values do not authorize calls.
 // Rust projects known Codex slots to policy window IDs; the UI does not infer
 // identity from duration alone because unsupported scopes can share a duration.
-struct UsageAccount: Codable, Equatable, Hashable, Sendable {
+struct UsageAccount: Codable, Equatable, Hashable, NativeValue {
   let provider: String
   let account: String
 }
@@ -1287,7 +1292,7 @@ enum UsageAge {
     return "Read " + formatter.localizedString(for: Date(timeIntervalSince1970: Double(observed) / 1000), relativeTo: Date())
   }
 }
-struct ProviderUsage: Codable, Equatable, Sendable {
+struct ProviderUsage: Codable, Equatable, NativeValue {
   struct Window: Codable, Equatable, Sendable {
     let product: String
     let window: String
@@ -1309,7 +1314,7 @@ struct ProviderUsage: Codable, Equatable, Sendable {
   let windows: [Window]
   var observedMS: Int64? { windows.map(\.observed_ms).max() }
 }
-struct WorkspaceLocation: Codable, Equatable, Sendable {
+struct WorkspaceLocation: Codable, Equatable, NativeValue {
   enum Mode: String, Codable, Sendable { case current, gitWorktree = "git_worktree" }
   let mode: Mode
   let project: String
@@ -1330,7 +1335,7 @@ struct WorkspaceLocation: Codable, Equatable, Sendable {
 // who last removed them. modifying_attempt_ids retains all observed modifying
 // attempts in first-observed order, even when the current author is unknown.
 // The UI must use these fields instead of matching paths against the timeline.
-struct FileChange: Codable, Equatable, Sendable {
+struct FileChange: Codable, Equatable, NativeValue {
   struct Role: Codable, Equatable, Sendable {
     let id: String
     let name: String?
@@ -1369,7 +1374,7 @@ struct FileChange: Codable, Equatable, Sendable {
   }
 }
 // The Files tab: the workspace's files, and one file read for a preview.
-struct WorkspaceTree: Decodable, Equatable, Sendable {
+struct WorkspaceTree: Decodable, Equatable, NativeValue {
   struct Entry: Decodable, Equatable, Sendable {
     let path: [UInt8]
     let display_path: String
@@ -1378,7 +1383,7 @@ struct WorkspaceTree: Decodable, Equatable, Sendable {
   let entries: [Entry]
   let truncated: Bool
 }
-struct WorkspaceFileContent: Decodable, Equatable, Sendable {
+struct WorkspaceFileContent: Decodable, Equatable, NativeValue {
   let path: [UInt8]
   let display_path: String
   let absolute_path: String
@@ -1386,7 +1391,7 @@ struct WorkspaceFileContent: Decodable, Equatable, Sendable {
   let text: String?
   let binary: Bool
 }
-struct WorkspaceChanges: Codable, Equatable, Sendable {
+struct WorkspaceChanges: Codable, Equatable, NativeValue {
   let location: WorkspaceLocation
   let baseline_available: Bool
   let files: [FileChange]
@@ -1401,7 +1406,7 @@ struct WorkspaceChanges: Codable, Equatable, Sendable {
 // Task usage is the store.report snapshot, independent of timeline pagination or
 // task outcome. Provider token units are never combined. Null means unreported;
 // a subtotal with incomplete=true contains only the values observed so far.
-struct TaskUsageReport: Codable, Equatable, Sendable {
+struct TaskUsageReport: Codable, Equatable, NativeValue {
   // Names captured with the task's initial model selection. They survive rename
   // and removal. Older tasks have no saved names; never fill them from Home.
   var account_labels: [AccountLabel]? = nil
@@ -1704,7 +1709,7 @@ struct TaskUsageReport: Codable, Equatable, Sendable {
 // Live execution ownership across every page, project and detached view.
 // A pending approval still owns a running worker. Creation and connection work
 // can also be interrupted by shutdown, even before a task is ready to display.
-struct ShutdownStatus: Decodable, Sendable {
+struct ShutdownStatus: Decodable, NativeValue {
   let running_tasks: UInt64
   let creating_task: Bool
   let connecting: Bool
@@ -1715,7 +1720,7 @@ extension String {
   // A request's name in lists and alerts: its first line of prose. Markdown
   // headings like "## Goal" label sections, so they name the task only when
   // nothing else is written.
-  var taskTitle: String {
+  nonisolated var taskTitle: String {
     let lines = split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     func heading(_ line: String) -> String? {
       let marks = line.prefix { $0 == "#" }

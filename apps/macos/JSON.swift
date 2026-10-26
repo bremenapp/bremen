@@ -2,7 +2,7 @@ import Foundation
 
 // Opaque provider details, configuration and evidence retain their JSON shape.
 // Native control, identifiers and timeline fields use dedicated wire types.
-enum JSON: Codable, Equatable, Sendable {
+enum JSON: Codable, Equatable, NativeValue {
   case object([String: JSON])
   case array([JSON])
   case string(String)

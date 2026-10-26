@@ -2,7 +2,6 @@ import AppKit
 import Observation
 import SwiftUI
 
-@MainActor
 @Observable
 final class AppModel {
   var trash: TrashReply?
@@ -325,7 +324,7 @@ final class AppModel {
     busy = false
     if pendingNotificationTask != nil {
       // Let the completion apply its result and enqueue any chained writes first.
-      DispatchQueue.main.async { [weak self] in self?.openPendingNotificationTask() }
+      Task { [weak self] in self?.openPendingNotificationTask() }
     } else if reattachRequested && visible && !closing {
       reattachRequested = false
       refreshHome()
@@ -419,7 +418,8 @@ final class AppModel {
         self.failed(failure)
         // Ask again once the user has answered macOS.
         if failure.folderAccess == "pending" {
-          DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+          Task {
+            try? await Task.sleep(for: .seconds(2), clock: .suspending)
             if self.project == path && self.projectInfo == nil { self.selectProject(path) }
           }
         }
@@ -1545,7 +1545,6 @@ struct NewTaskDraft: Equatable {
 }
 
 // Metadata from the latest host response, shared by model menus and usage marks.
-@MainActor
 enum ProviderDirectory {
   static var connections: [ProviderConnectionInfo] = []
   static func info(_ id: String) -> ProviderConnectionInfo? {

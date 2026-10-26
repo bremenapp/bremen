@@ -2,7 +2,7 @@ import Foundation
 
 // Rust owns the display values. Swift decodes them and supplies rendering helpers.
 
-struct CommandRecord: Codable, Sendable, Equatable, Identifiable {
+struct CommandRecord: Codable, NativeValue, Equatable, Identifiable {
   let id: String
   let command: String?
   let directory: String?
@@ -13,7 +13,7 @@ struct CommandRecord: Codable, Sendable, Equatable, Identifiable {
 
 // What a stretch of tools did. Files are counted once each, by path; a read or
 // edit with no reported path counts as its own file.
-struct ToolTally: Codable, Sendable, Equatable {
+struct ToolTally: Codable, NativeValue, Equatable {
   var records: [CommandRecord] = []
   var read: Set<String> = []
   var searches = 0
@@ -31,7 +31,7 @@ struct ToolTally: Codable, Sendable, Equatable {
   }
 }
 
-struct ThreadRender: Codable, Sendable, Equatable {
+struct ThreadRender: Codable, NativeValue, Equatable {
   var role: ThreadRole?
   var activity: [ThreadActivityLine] = []
   var work: [String: ThreadWorkSummary] = [:]
@@ -39,16 +39,16 @@ struct ThreadRender: Codable, Sendable, Equatable {
   var streaming = false
   var question_from: ThreadQuestionOrigin?
 }
-struct ThreadRole: Codable, Sendable, Equatable {
+struct ThreadRole: Codable, NativeValue, Equatable {
   let id: String
   let name: String?
   let symbol: RoleSymbol?
 }
-struct ThreadQuestionOrigin: Codable, Sendable, Equatable {
+struct ThreadQuestionOrigin: Codable, NativeValue, Equatable {
   let role: String
   let symbol: RoleSymbol
 }
-struct ThreadActivityLine: Codable, Sendable, Equatable, Identifiable {
+struct ThreadActivityLine: Codable, NativeValue, Equatable, Identifiable {
   let id: String
   let verb: String
   let text: String
@@ -57,14 +57,14 @@ struct ThreadActivityLine: Codable, Sendable, Equatable, Identifiable {
   let additions: UInt64?
   let deletions: UInt64?
 }
-struct ThreadWorkSummary: Codable, Sendable, Equatable {
+struct ThreadWorkSummary: Codable, NativeValue, Equatable {
   var phrases: [ToolTally.Phrase] = []
   var commands: [CommandRecord] = []
   var thought = "Worked"
   var now = "Working"
 }
 
-struct FileTouch: Codable, Sendable, Equatable {
+struct FileTouch: Codable, NativeValue, Equatable {
   let path: String
   // Nil when the provider reports no verified line counts for this file.
   var additions: UInt64?
@@ -74,12 +74,12 @@ struct FileTouch: Codable, Sendable, Equatable {
 
 // The model that wrote a piece of Lead prose, named only when a conversation
 // model may have written the user-facing text.
-struct ProseAuthor: Codable, Sendable, Equatable {
+struct ProseAuthor: Codable, NativeValue, Equatable {
   let model: String
   let provider: String
 }
 
-enum TrunkBlock: Codable, Sendable, Equatable, Identifiable {
+enum TrunkBlock: Codable, NativeValue, Equatable, Identifiable {
   case prose(id: String, text: String, streaming: Bool, interrupted: Bool, author: ProseAuthor? = nil)
   // Seconds stay nil when the provider gave no observed start and end.
   case thinking(id: String, seconds: Int?, text: String, streaming: Bool)
@@ -117,7 +117,7 @@ extension [TrunkBlock] {
   }
 }
 
-struct TrunkBranch: Codable, Sendable, Equatable {
+struct TrunkBranch: Codable, NativeValue, Equatable {
   enum State: String, Codable, Sendable, Equatable { case now, done }
   let attemptID: Int64
   let title: String
@@ -137,7 +137,7 @@ struct TrunkBranch: Codable, Sendable, Equatable {
   var liveLabel: String?
 }
 
-struct TrunkLead: Codable, Sendable, Equatable {
+struct TrunkLead: Codable, NativeValue, Equatable {
   enum Kind: String, Codable, Sendable, Equatable { case plan, check, final, conversation }
   let attemptID: Int64
   // The model this Lead attempt ran on.
@@ -153,7 +153,7 @@ struct TrunkLead: Codable, Sendable, Equatable {
   var liveLabel: String?
 }
 
-enum TrunkItem: Codable, Sendable, Equatable {
+enum TrunkItem: Codable, NativeValue, Equatable {
   static let questionHeadingLength = 120
   case gap(id: String, text: String)
   case user(id: String, text: String, delivery: String?)

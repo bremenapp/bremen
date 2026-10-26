@@ -81,7 +81,7 @@ struct LimitCard: View {
       } else if waitingNow {
         Image(systemName: "clock").font(.system(size: 12)).foregroundStyle(Palette.fog)
           .accessibilityHidden(true)
-        (Text("Waiting for the reset at ") + Text(Stamp.time(question.resets_ms)).monospacedDigit())
+        Text("Waiting for the reset at \(Text(Stamp.time(question.resets_ms)).monospacedDigit())")
           .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
         Text("Continues on its own").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
       } else {

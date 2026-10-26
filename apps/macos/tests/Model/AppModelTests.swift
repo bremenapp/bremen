@@ -7,7 +7,6 @@ import AppKit
 @testable import NativeFixtures
 @testable import Sitta
 
-@MainActor
 final class FakeNative: NativeCalling {
   var changeHandler: (@MainActor @Sendable (ChangeHints) -> Void)?
   func setChangeHandler(_ handler: (@MainActor @Sendable (ChangeHints) -> Void)?) { changeHandler = handler }
@@ -123,7 +122,7 @@ final class FakeNative: NativeCalling {
     precondition(AppModel.relative("/other/a.ts", in: "/w") == nil && AppModel.relative("/w", in: "/w") == nil)
     precondition(AppModel.relative("/wx/a.ts", in: "/w") == nil)
   }
-  @MainActor static func main() async throws {
+  static func main() async throws {
     if CommandLine.arguments.contains("--scroll") { return }
     checkObservationAndRowState()
     checkPaneDragStorage()
@@ -223,7 +222,6 @@ final class FakeNative: NativeCalling {
   }
 }
 
-@MainActor
 private func checkNotificationNavigation() async throws {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -286,7 +284,6 @@ private func checkNotificationNavigation() async throws {
   startupNative.reply("open_task", view("startup"))
 }
 
-@MainActor
 private func checkNotificationPreferences() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -301,7 +298,6 @@ private func checkNotificationPreferences() {
   precondition(model.home?.notifications == preferences)
 }
 
-@MainActor
 private func checkAccountCredits() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -326,7 +322,6 @@ private func checkAccountCredits() {
   precondition(model.home?.policy.allowsCredits(provider: "codex", account: "new") == false)
 }
 
-@MainActor
 private func checkUsageAccountSelection() {
   let model = AppModel(native: FakeNative())
   guard case .object(var fields) = fixtureHome() else { preconditionFailure() }
@@ -364,7 +359,6 @@ private func checkUsageAccountSelection() {
 }
 
 // A limit answer carries the current question revision and selected effort.
-@MainActor
 private func checkLimitAnswer() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -410,7 +404,6 @@ private func checkLimitAnswer() {
 
 // Usage screens read again only what is old, or everything when asked, and
 // never mark the model busy.
-@MainActor
 private func checkUsageRefresh() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -436,7 +429,6 @@ private func checkUsageRefresh() {
 }
 
 // A request written with markdown sections is named by its first line of prose.
-@MainActor
 private func checkTaskTitle() {
   precondition("## 목표\n작업 하나가 연 PR을 모두 보관한다.\n\n## 할 일".taskTitle == "작업 하나가 연 PR을 모두 보관한다.")
   precondition("\n  결제 재시도 막기  \n자세히".taskTitle == "결제 재시도 막기")
@@ -445,7 +437,6 @@ private func checkTaskTitle() {
 }
 
 // An MCP form answer goes to its prompt; declining never carries what was typed.
-@MainActor
 private func checkElicitationAnswer() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -476,7 +467,6 @@ private func checkElicitationAnswer() {
 // The trunk waits for the task's execution snapshot, which names the Lead, so
 // Lead chapters never draw as branches first. A failed snapshot read still
 // shows the trunk.
-@MainActor
 private func checkThreadDoesNotWaitForExecution() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -507,7 +497,6 @@ private func checkThreadDoesNotWaitForExecution() {
 
 // "새 작업" starts a fresh draft from anywhere and keeps the previous one for a
 // single restore. An empty draft never replaces a kept one.
-@MainActor
 private func checkNewDraft() {
   let model = AppModel(native: FakeNative())
   model.newRequest = "결제 재시도 막기"
@@ -582,7 +571,6 @@ private func checkTaskAlerts() {
   precondition(restarted.update([row(1, error)], preferences: defaults, showing: nil, active: false).isEmpty)
 }
 
-@MainActor
 private func checkQuestionAnswer() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -612,7 +600,6 @@ private func checkQuestionAnswer() {
 }
 
 // The row names one PR: open over merged over closed, the newest within a state.
-@MainActor
 private func checkTaskPullRequests() throws {
   let model = AppModel(native: FakeNative())
   func row(_ prs: String) throws -> TaskRow {
@@ -629,7 +616,6 @@ private func checkTaskPullRequests() throws {
   precondition(followUp?.lead?.number == 5)
 }
 
-@MainActor
 private func checkOlderTaskPages() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -658,7 +644,6 @@ private func checkOlderTaskPages() {
   precondition(model.taskRows.count == 59 && model.taskRows.last?.id == 42)
 }
 
-@MainActor
 private func checkTaskAccountLabels() {
   let model = AppModel(native: FakeNative())
   func attempt(_ id: Int, _ account: String, _ label: String?) -> String {
@@ -679,7 +664,6 @@ private func checkTaskAccountLabels() {
   precondition(model.taskAccountLabel(attempt: 1) == nil)
 }
 
-@MainActor
 private func checkSpeedLines() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -697,7 +681,6 @@ private func checkSpeedLines() {
   precondition(lines?.count == 1 && lines?.first?.requests == 50 && lines?.first?.observation.applied == .standard)
 }
 
-@MainActor
 private func checkAccountRenameAndRemoval() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -726,7 +709,6 @@ private func checkAccountRenameAndRemoval() {
   precondition(native.request("crews")["op"].text == "crews")
 }
 
-@MainActor
 private func checkCrewDeletion() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -752,7 +734,6 @@ private func checkCrewDeletion() {
 
 // A chosen crew stays chosen when its roles change, and a new task uses the
 // revision the reloaded crew list reports.
-@MainActor
 private func checkCrewChoiceSurvivesEdit() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -778,7 +759,6 @@ private func checkCrewChoiceSurvivesEdit() {
   precondition(saved == 7)
 }
 
-@MainActor
 private func checkUnboundReceiptWhenQuestionAppears() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -819,7 +799,6 @@ private func checkUnboundReceiptWhenQuestionAppears() {
   native.reply("detach", .object(["detached": .bool(true)]))
 }
 
-@MainActor
 private func checkAnswerReceiptAfterQuestionChanges() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -877,7 +856,6 @@ private func checkAnswerReceiptAfterQuestionChanges() {
   native.reply("detach", .object(["detached": .bool(true)]))
 }
 
-@MainActor
 private func checkInvalidReplyPreservesState() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -923,7 +901,6 @@ private func checkInvalidReplyPreservesState() {
   native.reply("shutdown", .object(["stopped": .bool(true)]))
 }
 
-@MainActor
 private func checkChangeRefresh() async throws {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -968,7 +945,6 @@ private func checkChangeRefresh() async throws {
   native.reply("shutdown", .object(["stopped": .bool(true)]))
 }
 
-@MainActor
 private func waitForRequest(_ native: FakeNative, _ op: String, file: StaticString = #file, line: UInt = #line) async throws {
   let deadline = ContinuousClock.now + .seconds(3)
   while native.count(op) == 0 && ContinuousClock.now < deadline {
@@ -977,13 +953,11 @@ private func waitForRequest(_ native: FakeNative, _ op: String, file: StaticStri
   precondition(native.count(op) == 1, "Expected one outstanding \(op) request", file: file, line: line)
 }
 
-@MainActor
 private func stopFixture(_ model: AppModel, _ native: FakeNative) {
   model.shutdown { success in precondition(success) }
   native.reply("shutdown", .object(["stopped": .bool(true)]))
 }
 
-@MainActor
 private func checkGlobalRefresh() async throws {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -1048,7 +1022,6 @@ private func checkGlobalRefresh() async throws {
   stopFixture(model, native)
 }
 
-@MainActor
 private func checkRefreshRecovery() async throws {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -1088,7 +1061,6 @@ private func checkRefreshRecovery() async throws {
   stopFixture(model, native)
 }
 
-@MainActor
 private func checkStaleRecovery() async throws {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -1118,7 +1090,6 @@ private func checkStaleRecovery() async throws {
   stopFixture(model, native)
 }
 
-@MainActor
 private func checkAuxiliaryReadRecovery() async throws {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -1186,7 +1157,6 @@ private func checkAuxiliaryReadRecovery() async throws {
   stopFixture(model, native)
 }
 
-@MainActor
 private func checkHiddenSettings() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -1207,7 +1177,6 @@ private func checkHiddenSettings() {
   stopFixture(model, native)
 }
 
-@MainActor
 private func checkCreationRefreshRecovery() async throws {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -1236,7 +1205,6 @@ private func checkCreationRefreshRecovery() async throws {
   stopFixture(model, native)
 }
 
-@MainActor
 private func checkCreationRetryAfterQuitCancel() async throws {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -1269,7 +1237,6 @@ private func checkCreationRetryAfterQuitCancel() async throws {
   stopFixture(model, native)
 }
 
-@MainActor
 private func checkShutdownPreflight() async throws {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -1332,7 +1299,6 @@ private func checkShutdownPreflight() async throws {
 // Creation runs in the background: the request omits the workspace mode and
 // sends an empty base for the default branch; polling adopts the task only when
 // it is ready. Cancel, the current-folder fallback and failure end it as well.
-@MainActor
 private func checkCreateTaskDrafts() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -1427,7 +1393,6 @@ private func checkCreateTaskDrafts() {
   native.reply("detach", .object(["detached": .bool(true)]))
 }
 
-@MainActor
 private func checkNativeBridge() async throws {
   // Match a Swift/AppKit entry point, not Rust's SIGPIPE-ignoring main runtime.
   signal(SIGPIPE, SIG_DFL)
@@ -1439,7 +1404,10 @@ private func checkNativeBridge() async throws {
     Request.Reply, NativeFailure
   > {
     await withCheckedContinuation { continuation in
-      client.call(request) { result in continuation.resume(returning: result) }
+      client.call(request) { result in
+        MainActor.preconditionIsolated()
+        continuation.resume(returning: result)
+      }
     }
   }
   let request = NativeRequests.Open(directory: directory.path)
@@ -1447,9 +1415,11 @@ private func checkNativeBridge() async throws {
   precondition(!home.teams.isEmpty && home.tasks.isEmpty)
   let changes = ChangeCounter()
   client.setChangeHandler { hints in
+    MainActor.preconditionIsolated()
     changes.count += 1
     changes.hints.formUnion(hints)
   }
+  precondition(changes.count == 0, "Registering the Rust observer must not deliver changes inline")
   try await Task.sleep(nanoseconds: 100_000_000)
   precondition(changes.count > 0)
   precondition(changes.hints.contains(.all), "Initial native scopes: \(changes.hints.rawValue)")
@@ -1527,12 +1497,11 @@ private func checkNativeBridge() async throws {
   print("Native bridge round-trip checks passed")
 }
 
-@MainActor private final class ChangeCounter {
+private final class ChangeCounter {
   var count = 0
   var hints: ChangeHints = []
 }
 
-@MainActor
 private func checkTrashWhileDetached() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -1560,8 +1529,6 @@ private func checkTrashWhileDetached() {
   native.reply("shutdown", .object(["stopped": .bool(true)]))
 }
 
-
-@MainActor
 private func checkExistingConnectionRecovery() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -1578,7 +1545,6 @@ private func checkExistingConnectionRecovery() {
   precondition(model.cliConnectionErrors["codex"] == nil)
 }
 
-@MainActor
 private func checkReportRevisions() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -1604,7 +1570,6 @@ private func checkReportRevisions() {
   native.reply("shutdown", .object(["stopped": .bool(true)]))
 }
 
-@MainActor
 private func checkQueuedMessageEdits() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -1646,7 +1611,6 @@ private func checkQueuedMessageEdits() {
 
 // Undo restores full role definitions, including an empty model. Partial failure
 // retains the remaining role and its expected revision for a safe retry.
-@MainActor
 private func checkRecommendationUndo() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -1723,7 +1687,6 @@ private func checkRecommendationUndo() {
   precondition(model.canUndoRecommendation(role: 3) && !model.canUndoRecommendation(role: 4))
 }
 
-@MainActor
 private func checkProviderMetadata() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -1758,7 +1721,7 @@ private func checkProviderMetadata() {
   precondition(Palette.providerColors("antigravity").count == 4)
 }
 
-private final class Invalidations: @unchecked Sendable {
+nonisolated private final class Invalidations: @unchecked Sendable {
   private let lock = NSLock()
   private var value = 0
   var count: Int { lock.lock(); defer { lock.unlock() }; return value }
@@ -1771,7 +1734,7 @@ private struct BodyProbe: View {
   var body: some View { count.increment(); return render() }
 }
 
-@MainActor private func checkObservationAndRowState() {
+private func checkObservationAndRowState() {
   let windowModel = AppModel(native: FakeNative())
   windowModel.selected = 1
   let window = Invalidations()
@@ -1835,7 +1798,7 @@ private struct BodyProbe: View {
 
 }
 
-@MainActor private func checkPaneDragStorage() {
+private func checkPaneDragStorage() {
   let name = "sitta-pane-drag-\(UUID())"
   let defaults = UserDefaults(suiteName: name)!
   defer { defaults.removePersistentDomain(forName: name) }

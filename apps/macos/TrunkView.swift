@@ -238,7 +238,7 @@ extension EnvironmentValues {
   }
 }
 
-struct TrunkRow: View, Equatable {
+struct TrunkRow: View, @MainActor Equatable {
   let entry: TrunkEntry
   let state: TrunkRowState
   let inspect: (TimelineReference) -> Void
@@ -247,7 +247,7 @@ struct TrunkRow: View, Equatable {
   let lastUser: Bool
   let from: ThreadQuestionOrigin?
   let decision: TrunkDecision?
-  nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+  static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.entry == rhs.entry && lhs.state === rhs.state && lhs.account == rhs.account
       && lhs.effort == rhs.effort && lhs.lastUser == rhs.lastUser && lhs.from == rhs.from
       && lhs.decision?.options == rhs.decision?.options && lhs.decision?.root == rhs.decision?.root
@@ -1073,12 +1073,12 @@ struct PhraseRow: View {
       let joint = index == 0 ? Text("") : Text(phrase.verb.isEmpty && phrase.tone == .plain ? ", " : " · ")
         .foregroundColor(Palette.faint)
       let warning = phrase.tone == .failed
-        ? Text(Image(systemName: "exclamationmark.triangle.fill")).font(.system(size: 9.5)).foregroundColor(tone) + Text(" ")
+        ? Text("\(Text(Image(systemName: "exclamationmark.triangle.fill")).font(.system(size: 9.5)).foregroundColor(tone)) ")
         : Text("")
-      return line + joint + warning
-        + Text(phrase.verb.isEmpty ? "" : phrase.verb + " ").foregroundColor(tone)
-        + Text("\(phrase.count)").foregroundColor(phrase.tone == .plain ? Palette.ink : tone)
-        + Text(" " + phrase.noun).foregroundColor(tone)
+      let verb = Text(phrase.verb.isEmpty ? "" : phrase.verb + " ").foregroundColor(tone)
+      let count = Text("\(phrase.count)").foregroundColor(phrase.tone == .plain ? Palette.ink : tone)
+      let noun = Text(" " + phrase.noun).foregroundColor(tone)
+      return Text("\(line)\(joint)\(warning)\(verb)\(count)\(noun)")
     }
     .monospacedDigit().lineLimit(2).fixedSize(horizontal: false, vertical: true)
     .accessibilityLabel(phrases.map(\.text).joined(separator: ", "))
@@ -1103,7 +1103,7 @@ private struct FlowChips: View {
   @Environment(\.paneSplit) private var split
   @State private var frames: [String: CGRect] = [:]
   var body: some View {
-    // Wrap with a simple flow: macOS 14 has no built-in flow layout.
+    // Wrap file chips in a flow that measures each chip at its natural width.
     FlowLayout(spacing: 6) {
       ForEach(files, id: \.path) { file in
         Button { openFile?(file, frames[file.path]) } label: {
@@ -1318,7 +1318,7 @@ private struct AuthorLine: View {
   var body: some View {
     HStack(spacing: 5) {
       ProviderMark(provider: author.provider, size: 6)
-      Text(author.model).font(Typeface.text(11)).monospacedDigit() + Text(" wrote this").font(Typeface.text(11))
+      Text("\(Text(author.model).monospacedDigit()) wrote this").font(Typeface.text(11))
     }
     .foregroundStyle(Palette.fog)
     .accessibilityElement(children: .combine)

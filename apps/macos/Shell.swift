@@ -815,7 +815,7 @@ extension ProviderUsage {
 }
 
 // Formatters are built once; rows and cards call these on every redraw.
-@MainActor enum Stamp {
+enum Stamp {
   private static let today = formatter("HH:mm")
   private static let week = formatter("E HH:mm")
   static let day = formatter("MMM d")
@@ -1067,10 +1067,10 @@ private struct UsagePopover: View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 7) {
         ProviderMark(provider: usage.provider, size: 7)
-        (Text(ProviderDirectory.name(usage.provider))
-          + Text(model.accounts(of: usage.provider).count > 1
-            ? " · " + model.accountLabel(provider: usage.provider, account: usage.account) : "")
-            .foregroundColor(Palette.fog).fontWeight(.regular))
+        let account = Text(model.accounts(of: usage.provider).count > 1
+          ? " · " + model.accountLabel(provider: usage.provider, account: usage.account) : "")
+          .foregroundColor(Palette.fog).fontWeight(.regular)
+        Text("\(ProviderDirectory.name(usage.provider))\(account)")
           .font(Typeface.text(12.5, .semibold))
           .foregroundStyle(Palette.black)
         if let plan = usage.plan {
@@ -1123,7 +1123,7 @@ enum Toolbar {
 
   // Moves the window buttons into the middle of the row. AppKit lays them out
   // again on resize and full screen, so the window delegate calls this again.
-  @MainActor static func placeLights(_ window: NSWindow) {
+  static func placeLights(_ window: NSWindow) {
     guard !window.styleMask.contains(.fullScreen),
       let close = window.standardWindowButton(.closeButton),
       let container = close.superview?.superview
@@ -1390,7 +1390,7 @@ private struct QueueTray: View {
             editing = item.id
             focused = true
             // Focus selects the whole text; an edit usually adds to it, so start at the end.
-            DispatchQueue.main.async {
+            Task {
               NSApp.sendAction(#selector(NSResponder.moveToEndOfDocument(_:)), to: nil, from: nil)
             }
           } label: {
@@ -1610,7 +1610,7 @@ struct PatchText: View {
           : line.hasPrefix("-") ? Palette.red
           : line.hasPrefix("@@") ? Palette.fog
           : Palette.ink
-        return text + Text(item.offset == 0 ? "" : "\n") + Text(String(line)).foregroundColor(tone)
+        return Text("\(text)\(item.offset == 0 ? "" : "\n")\(Text(String(line)).foregroundColor(tone))")
       }
       .font(Typeface.mono(10.5)).textSelection(.enabled).fixedSize()
   }

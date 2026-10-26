@@ -135,7 +135,7 @@ struct AssemblingMark: View {
       }
     }
     // The scattered places must draw before the parts head back.
-    Task { @MainActor in
+    Task {
       try? await Task.sleep(for: .seconds(Motion.quick))
       regroup(step: 0.06)
     }

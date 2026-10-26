@@ -159,7 +159,7 @@ struct WorkspaceView: View {
     .onChange(of: pane) { _, layout in
       guard let id = model.selected else { return }
       layoutSave?.cancel()
-      layoutSave = Task { @MainActor in
+      layoutSave = Task {
         try? await Task.sleep(for: .milliseconds(400))
         guard !Task.isCancelled else { return }
         remember(id) { $0.layout = layout }
@@ -314,7 +314,7 @@ private struct FileFlightHost: ViewModifier {
         fileFlight = request
         aim()
         let id = request?.id
-        Task { @MainActor in
+        Task {
           try? await Task.sleep(for: .seconds(1))
           if fileFlight?.id == id && fileFlight?.to == nil { fileFlight = nil }
         }
@@ -342,7 +342,7 @@ private struct FileFlightHost: ViewModifier {
     guard flight.to != landing else { return }
     withAnimation(Motion.spring) { fileFlight?.to = landing }
     guard flight.to == nil else { return }
-    Task { @MainActor in
+    Task {
       try? await Task.sleep(for: .seconds(Motion.slow))
       guard fileFlight?.id == flight.id else { return }
       withAnimation(Motion.ease) { fileFlight?.landed = true }
@@ -651,7 +651,7 @@ private struct TaskUsageCard: View {
             Text(model.roleLabel(row.id.role).name).foregroundStyle(Palette.ink).lineLimit(1)
             Text(row.id.reportedModel ?? row.id.assigned.model).foregroundStyle(Palette.fog).lineLimit(1)
             Spacer(minLength: 8)
-            Text(UsageStrip.short(row.input)).foregroundStyle(Palette.ink) + Text(" in").foregroundColor(Palette.fog)
+            Text("\(Text(UsageStrip.short(row.input)).foregroundStyle(Palette.ink))\(Text(" in").foregroundColor(Palette.fog))")
           }
           .font(Typeface.text(11.5)).monospacedDigit()
         }
@@ -662,7 +662,7 @@ private struct TaskUsageCard: View {
   }
 
   private func figure(_ value: String, _ unit: String) -> some View {
-    Text(value).foregroundColor(Palette.ink) + Text(" " + unit).foregroundColor(Palette.fog)
+    Text("\(Text(value).foregroundColor(Palette.ink))\(Text(" " + unit).foregroundColor(Palette.fog))")
   }
 }
 
@@ -741,7 +741,7 @@ private struct UsageRow: View {
 }
 
 // Menu bar commands for the workspace window.
-@MainActor final class WorkspaceCommands {
+final class WorkspaceCommands {
   let newTask = PassthroughSubject<Void, Never>()
   let search = PassthroughSubject<Void, Never>()
   let toggleSidebar = PassthroughSubject<Void, Never>()
