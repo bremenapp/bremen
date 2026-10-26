@@ -21,7 +21,6 @@ pub use protocol::{
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
-use std::path::{Path, PathBuf};
 use std::time::Instant;
 use wire::RPC_WAIT;
 mod claude_attempt;

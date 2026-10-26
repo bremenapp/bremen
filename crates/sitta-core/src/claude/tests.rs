@@ -17,6 +17,7 @@ use crate::SpeedUnavailableReason;
 use crate::Task;
 use crate::TaskState;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tempfile::TempDir;
 

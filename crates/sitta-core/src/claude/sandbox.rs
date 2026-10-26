@@ -1,7 +1,10 @@
 //! Claude Code's own command sandbox bounds every Claude run. Flag settings
 //! outrank user and project settings for its switches; path lists from every
 //! source are merged, and a write denial always wins over a grant.
-use super::*;
+use crate::supervisor::ProcessCommand;
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 
 fn config_directory(spec: &ProcessCommand, workspace: &Path) -> Result<PathBuf> {
     let path = spec
