@@ -650,7 +650,7 @@ private struct Grow: ViewModifier, @MainActor Animatable {
 }
 
 // An AppKit view whose layers Core Animation moves without waking SwiftUI
-// every frame (docs/limitations.md). It ignores the pointer, recolors with the
+// every frame (docs/product-contract.md#화면). It ignores the pointer, recolors with the
 // window's appearance and restarts its animations when it joins a window,
 // because Core Animation drops them when a layer leaves one.
 class MotionView: NSView {
@@ -702,7 +702,7 @@ let burnRate = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
 
 // A stroked arc of a circle that turns clockwise once per period. Core
 // Animation runs the turn outside the app, so a repeating SwiftUI animation
-// does not redraw the window every frame (docs/limitations.md).
+// does not redraw the window every frame (docs/product-contract.md#화면).
 struct TurningArc: NSViewRepresentable {
   // The share of the circle that is drawn, from 0 to 1.
   let length: CGFloat

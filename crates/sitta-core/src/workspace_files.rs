@@ -14,9 +14,11 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 // Display budgets for listing a folder without Git, never task limits.
+// Product decision: 20,000 entries or 300ms, whichever comes first.
 const WALK_ENTRIES: usize = 20_000;
 const WALK_TIME: Duration = Duration::from_millis(300);
 /// Text past this size is not previewed.
+// Product decision: 1MiB.
 const PREVIEW_BYTES: u64 = 1024 * 1024;
 /// A NUL in the first bytes marks a file as binary.
 const SNIFF_BYTES: usize = 8 * 1024;

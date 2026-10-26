@@ -3,16 +3,17 @@ set -eu
 
 # Usage: scripts/check.sh [--all]
 #
+# Both modes first run scripts/check-docs.sh, which reads only text files.
 # Without --all, checks only what changed from origin/main (commits, staged,
 # unstaged and untracked files): Rust edits run fmt, Clippy and the unit tests
 # of the changed modules plus changed integration test files; Swift or bridge
-# edits run the native checks; documents run nothing. --all runs every check
-# with the test binaries running at once, and waits while another checkout on
-# this Mac runs --all, because parallel full runs overload the timing-sensitive
-# tests.
+# edits run the native checks. --all runs every check with the test binaries
+# running at once, and waits while another checkout on this Mac runs --all,
+# because parallel full runs overload the timing-sensitive tests.
 #
 # Each step prints one line; a failed step prints its log tail. Full logs are
-# in target/check/.
+# in target/check/, one file per step. Tests that use a real subscription are
+# ignored by default; their annotations name the environment they need.
 
 cd "$(dirname "$0")/.."
 
@@ -107,6 +108,7 @@ if [ -n "$all" ]; then
   trap 'stop_tests; rm -rf "$lock"' EXIT
   trap 'exit 130' INT TERM
 
+  step docs ./scripts/check-docs.sh
   step fmt cargo fmt --all --check
   step rust-style cargo run -p sitta-rust-style --locked --quiet
   step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -121,7 +123,7 @@ changed=$({ git diff --name-only "$base"; git ls-files --others --exclude-standa
 rust= swift= core_lib= core_tests= desktop=
 for path in $changed; do
   case $path in
-    *.md | docs/* | .claude/* | .gitignore | .github/pull_request_template.md) ;;
+    *.md | docs/* | .claude/* | .gitignore | scripts/check-docs.sh) ;;
     Cargo.toml | Cargo.lock | rust-toolchain.toml | rustfmt.toml | clippy.toml)
       rust=1 core_lib=all desktop=1 ;;
     crates/sitta-core/src/lib.rs | crates/sitta-core/Cargo.toml) rust=1 core_lib=all ;;
@@ -149,6 +151,7 @@ for path in $changed; do
   esac
 done
 
+step docs ./scripts/check-docs.sh
 if [ -z "$rust$swift" ]; then
   printf '%s\n' 'Nothing to check: no code changed from origin/main. Run with --all for every check.'
   exit 0

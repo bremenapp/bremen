@@ -160,6 +160,8 @@ struct TrunkLead: Codable, NativeValue, Equatable {
 }
 
 enum TrunkItem: Codable, NativeValue, Equatable {
+  // Product decision: a question up to 120 characters is the card's title;
+  // a longer one reads as a body-size paragraph.
   static let questionHeadingLength = 120
   case gap(id: String, text: String)
   case user(id: String, text: String, delivery: String?)

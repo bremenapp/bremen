@@ -1,6 +1,10 @@
 //! Syntax checks that stable rustfmt and Clippy do not cover.
 //! Operates on source before cfg expansion; macros and type aliases still need review.
+mod provider_uses;
+
 use proc_macro2::Span;
+use provider_uses::ProviderUses;
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fs;
 use std::path::Path;
@@ -142,6 +146,8 @@ fn run() -> Result<bool, Box<dyn Error>> {
     }
     let paths = std::str::from_utf8(&files.stdout)?;
     let mut failed = false;
+    // Excepted files that still name a provider module.
+    let mut excepted_uses = BTreeSet::new();
     for path in paths.split('\0').filter(|path| !path.is_empty()) {
         let absolute = root.join(path);
         // A tracked source may have been deleted in the working tree.
@@ -159,7 +165,30 @@ fn run() -> Result<bool, Box<dyn Error>> {
             Err(error) => {
                 eprintln!("{path}:{}: {error}", error.span().start().line);
                 failed = true;
+                continue;
             }
+        }
+        if let Some(mut uses) = ProviderUses::for_file(path) {
+            uses.visit_file(&syn::parse_file(&source)?);
+            if provider_uses::EXCEPTIONS
+                .iter()
+                .any(|(file, _)| *file == path)
+            {
+                if !uses.errors.is_empty() {
+                    excepted_uses.insert(path.to_owned());
+                }
+                continue;
+            }
+            for (line, message) in uses.errors {
+                eprintln!("{path}:{line}: {message}");
+                failed = true;
+            }
+        }
+    }
+    for (file, _) in provider_uses::EXCEPTIONS {
+        if !excepted_uses.contains(*file) {
+            eprintln!("{file}: no longer names a provider module; remove its exception");
+            failed = true;
         }
     }
     Ok(!failed)
