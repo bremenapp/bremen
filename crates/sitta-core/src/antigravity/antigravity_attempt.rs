@@ -269,9 +269,10 @@ impl AntigravityDiscovery {
         )?;
         check.prefer(
             super::inheritance::TERMINAL_SANDBOX,
-            match super::inheritance::user_terminal_sandbox() {
-                Ok(true) => Err(anyhow::anyhow!("replaced by Bremen's sandbox")),
-                _ => Ok(()),
+            if profile.terminal_sandbox_replaced {
+                Err(anyhow::anyhow!("replaced by Bremen's sandbox"))
+            } else {
+                Ok(())
             },
         );
         let role_tools = check

@@ -12,29 +12,17 @@ const RULE_FILE: &str = "sitta-task-rules.md";
 /// CLI's own terminal sandbox, which Bremen's profile turns off.
 pub(super) const TERMINAL_SANDBOX: &str = "Antigravity terminal sandbox";
 
-fn gemini_home() -> Result<PathBuf> {
-    Ok(
+/// The user's hooks, and whether the user's settings turned on the CLI's
+/// terminal sandbox that the private profile turns off.
+pub(super) fn inherit(
+    root: &Path,
+    allow_credits: bool,
+    rules: Option<&str>,
+) -> Result<(Value, bool)> {
+    let home =
         PathBuf::from(std::env::var_os("HOME").context("The user home directory is unavailable")?)
-            .join(".gemini"),
-    )
-}
-
-pub(super) fn inherit(root: &Path, allow_credits: bool, rules: Option<&str>) -> Result<Value> {
-    inherit_from(root, &gemini_home()?, allow_credits, rules)
-}
-
-/// Whether the user's own settings turn on the CLI's terminal sandbox.
-pub(super) fn user_terminal_sandbox() -> Result<bool> {
-    terminal_sandbox_in(&gemini_home()?)
-}
-
-fn terminal_sandbox_in(home: &Path) -> Result<bool> {
-    let settings: Value = match fs::read(home.join("antigravity-cli/settings.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e.into()),
-    };
-    Ok(settings["enableTerminalSandbox"].as_bool() == Some(true))
+            .join(".gemini");
+    inherit_from(root, &home, allow_credits, rules)
 }
 
 fn inherit_from(
@@ -42,7 +30,7 @@ fn inherit_from(
     home: &Path,
     allow_credits: bool,
     rules: Option<&str>,
-) -> Result<Value> {
+) -> Result<(Value, bool)> {
     let config = home.join("config");
     fs::remove_file(root.join("config/agents/sitta.md"))?;
     fs::remove_dir(root.join("config/agents"))?;
@@ -105,12 +93,14 @@ fn inherit_from(
     object.insert("gcp".into(), Value::Null);
     // Bremen already contains the whole process, and macOS cannot apply the
     // CLI's own sandbox inside another one: every command would fail.
-    object.insert("enableTerminalSandbox".into(), json!(false));
+    let terminal_sandbox = object
+        .insert("enableTerminalSandbox".into(), json!(false))
+        .is_some_and(|v| v == json!(true));
     fs::write(
         root.join("antigravity-cli/settings.json"),
         serde_json::to_vec(&settings)?,
     )?;
-    read(&config.join("hooks.json"))
+    Ok((read(&config.join("hooks.json"))?, terminal_sandbox))
 }
 
 #[cfg(test)]
@@ -144,7 +134,9 @@ mod tests {
             home.join("antigravity-cli/settings.json"),
             original.to_string(),
         )?;
-        let hooks = super::inherit_from(&root, &home, false, Some("task rules"))?;
+        let (hooks, terminal_sandbox) =
+            super::inherit_from(&root, &home, false, Some("task rules"))?;
+        assert!(terminal_sandbox);
         assert!(hooks.get("user-hook").is_some());
         // The global rules folder is Sitta's own: the user's top-level rules
         // are linked into it next to the task rules, nested files stay out.
@@ -176,7 +168,6 @@ mod tests {
         assert_eq!(settings["modelProvider"], "");
         assert!(settings["gcp"].is_null());
         assert_eq!(settings["enableTerminalSandbox"], false);
-        assert!(terminal_sandbox_in(&home)?);
         assert_eq!(
             serde_json::from_slice::<Value>(&fs::read(
                 home.join("antigravity-cli/settings.json")
@@ -257,7 +248,9 @@ mod persistent_tests {
             settings.to_string(),
         )?;
         let _second = Profile::persistent(Path::new("/bin/sh"), true, root.clone(), true)?;
-        let hooks = super::inherit_from(&root, &home, true, Some("second role"))?;
+        let (hooks, terminal_sandbox) =
+            super::inherit_from(&root, &home, true, Some("second role"))?;
+        assert!(!terminal_sandbox);
         assert!(hooks.get("new-hook").is_some() && hooks.get("old-hook").is_none());
         assert!(!root.join("AGENTS.md").try_exists()?);
         assert!(fs::symlink_metadata(root.join("config/rules/removed.md")).is_err());
