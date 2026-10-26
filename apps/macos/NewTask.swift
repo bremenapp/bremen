@@ -271,7 +271,7 @@ struct NewTaskScreen: View {
       }
     }
     .buttonStyle(.tactile)
-    .accessibilityLabel("Crew, \(chosenName), \(RoleCount.text(members.count))")
+    .accessibilityLabel("Team, \(chosenName), \(RoleCount.text(members.count))")
     .popover(isPresented: $picking, arrowEdge: .top) {
       CrewPicker(model: model, choice: resolvedChoice, editCrews: {
         picking = false
@@ -297,11 +297,11 @@ struct NewTaskScreen: View {
     case .team(let id):
       // Home names the crews before the crew list loads.
       return model.savedTeams.first { $0.reference.id == id }?.config.name
-        ?? model.teams.first { $0.reference.id == id }?.config["name"].text ?? "Crew"
+        ?? model.teams.first { $0.reference.id == id }?.config["name"].text ?? "Team"
     case .roles(let ids):
       return ids.subtracting([model.leadRoleReference?.id].compactMap { $0 }).isEmpty ? "Lead only" : "Custom"
     case nil:
-      return "Crew"
+      return "Team"
     }
   }
 
@@ -632,17 +632,17 @@ private struct CrewPicker: View {
           custom = false
           saving = false
         } label: {
-          Label("Crews", systemImage: "chevron.left").font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+          Label("Teams", systemImage: "chevron.left").font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
             .padding(.horizontal, 4).frame(height: 24).contentShape(Rectangle())
         }
-        .buttonStyle(.tactile(.ghost)).accessibilityLabel("Back to crews")
+        .buttonStyle(.tactile(.ghost)).accessibilityLabel("Back to teams")
         Text("Roles for this task").font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
         Spacer()
         Text(countLabel).font(Typeface.text(12)).foregroundStyle(Palette.fog)
       } else {
-        Text("Crew").font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
+        Text("Team").font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
         Spacer()
-        settingsLink("Edit crews in Settings")
+        settingsLink("Edit teams in Settings")
       }
     }
     .padding(.horizontal, 12).frame(height: 44)
@@ -701,7 +701,7 @@ private struct CrewPicker: View {
             .frame(width: 13).padding(.top, 2)
           VStack(alignment: .leading, spacing: 3) {
             Text("Pick roles for this task").font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.black)
-            Text("Any roles with the Lead, without saving a crew").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+            Text("Any roles with the Lead, without saving a team").font(Typeface.text(12)).foregroundStyle(Palette.fog)
           }
           Spacer(minLength: 8)
           Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.fog)
@@ -795,11 +795,11 @@ private struct CrewPicker: View {
     }
   }
 
-  // Saving names this pick and adds it to Roles & crews; the task then uses that crew.
+  // Saving names this pick and adds it to Roles & teams; the task then uses that crew.
   @ViewBuilder private var footer: some View {
     HStack(spacing: 8) {
       if saving {
-        TextField("Crew name", text: $crewName).textFieldStyle(.plain).font(Typeface.text(12.5))
+        TextField("Team name", text: $crewName).textFieldStyle(.plain).font(Typeface.text(12.5))
           .padding(.horizontal, 8).frame(height: 28)
           .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(naming ? Palette.brand : Palette.rule))
           .focused($naming).onSubmit(save)
@@ -808,7 +808,7 @@ private struct CrewPicker: View {
         Button("Save", action: save).buttonStyle(DialogButton(kind: .primary))
           .disabled(crewName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy)
       } else {
-        Button("Save as crew…") {
+        Button("Save as team…") {
           crewName = ""
           saving = true
           naming = true

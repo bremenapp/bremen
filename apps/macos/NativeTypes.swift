@@ -152,6 +152,8 @@ enum CrewSelection: Encodable, NativeValue {
   }
 }
 
+// One pickable team: a single role or a saved team. Screens call it a team;
+// "crew" is the code and wire name.
 enum Crew: Decodable, NativeValue, Identifiable {
   case role(RoleRevision)
   case team(ExecutionSnapshot)
@@ -917,11 +919,16 @@ struct RoleRecommendations: Decodable, NativeValue {
 struct RoleRecommendation: Decodable, NativeValue {
   let role: String
   let name: String
+  // Earlier default names. A role saved under one keeps this recommendation.
+  var previous_names: [String] = []
   // Exact UI prose; no source/date suffix. Nil for Computer Use.
   let reason: String?
   let candidates: [RoleRecommendationCandidate]
   // Zero-based index of the first available candidate, nil when none is usable.
   let selected: Int?
+}
+extension RoleRecommendation {
+  func names(_ roleName: String) -> Bool { name == roleName || previous_names.contains(roleName) }
 }
 struct RoleRecommendationCandidate: Decodable, NativeValue {
   let provider: String

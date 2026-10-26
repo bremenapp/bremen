@@ -1241,9 +1241,10 @@ final class AppModel {
 
   // Missing with an older host; every recommendation surface hides then.
   var recommendations: RoleRecommendations? { home?.recommendations }
-  // Matched by role name, as the core does; renamed roles and Computer Use get none.
+  // Matched by role name or an earlier default name, as the core does; renamed
+  // roles and Computer Use get none.
   func recommendation(for name: String) -> RoleRecommendation? {
-    recommendations?.roles.first { $0.name == name && !$0.candidates.isEmpty }
+    recommendations?.roles.first { $0.names(name) && !$0.candidates.isEmpty }
   }
   func recommendedPick(for name: String) -> RoleRecommendationCandidate? {
     guard let role = recommendation(for: name), let index = role.selected, role.candidates.indices.contains(index)

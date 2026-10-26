@@ -1602,7 +1602,7 @@ impl ClaudeAttempt {
             let accepted = (|| -> Result<()> {
                 ensure!(
                     r["message"]["method"] == "tools/call",
-                    "Unknown crew MCP request"
+                    "Unknown team MCP request"
                 );
                 ensure!(
                     self.state.turn_status == Some(TurnStatus::Running)

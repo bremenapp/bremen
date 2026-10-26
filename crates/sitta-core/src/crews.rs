@@ -215,14 +215,14 @@ impl CrewConfig {
             orchestrator: Some("orchestrator".into()),
             preferences: ExecutionPreferences::default(),
             roles: [
-                ("orchestrator", "Lead", "Plan the next action from the request, saved progress and evidence. Answer simple questions yourself; give reading, commands and edits to the crew's roles and decide from their results."),
+                ("orchestrator", "Lead", "Plan the next action from the request, saved progress and evidence. Answer simple questions yourself; give reading, commands and edits to the team's roles and decide from their results."),
                 ("architecture", "Architecture", "Investigate the relevant code, documents and history, then choose the structure and approach from the request and evidence. Use read-only subagents within this role when they help the investigation."),
-                ("implementation", "Implementation", "Implement the requested change and respond to verification failures."),
-                ("verification", "Verification", "Independently inspect the changes and propose checks grounded in the requested outcome."),
+                ("implementation", "Coding", "Implement the requested change and respond to verification failures."),
+                ("verification", "Review", "Independently inspect the changes and propose checks grounded in the requested outcome."),
                 ("computer_use", "Computer Use", "Operate the real app, browser or desktop when the work needs the screen: check a running UI, reproduce a reported problem, or complete a step no API covers. Use only computer use tools supplied by the provider CLI. Report what you observed with screenshots. Request approval through Sitta before signing in, buying, sending messages, deleting data or changing settings. If the tools are unavailable, report the limitation instead of claiming screen verification."),
                 ("design", "Design", "Design screen flows, UI and visual details around the user's goal and the product's established design. Check the result in its intended context."),
                 ("writing", "Writing", "Write and edit documents, pull requests and interface text. Preserve facts, decisions and the intended voice; make the meaning clear to the reader."),
-                ("diagram", "Diagram", "Create architecture diagrams, flow diagrams and data charts that explain the relevant relationships. Ground labels and values in evidence and choose a form suited to the audience."),
+                ("diagram", "Diagrams", "Create architecture diagrams, flow diagrams and data charts that explain the relevant relationships. Ground labels and values in evidence and choose a form suited to the audience."),
             ].into_iter()
             // Retain the definition until a screen path supports approval and cleanup.
             .filter(|(id, _, _)| *id != "computer_use")
@@ -231,10 +231,12 @@ impl CrewConfig {
 
                 symbol: match name {
                     "Architecture" => RoleSymbol::Layers,
+                    "Coding" => RoleSymbol::Code,
+                    "Review" => RoleSymbol::ShieldCheck,
                     "Computer Use" => RoleSymbol::Cursor,
                     "Design" => RoleSymbol::Brush,
                     "Writing" => RoleSymbol::Pen,
-                    "Diagram" => RoleSymbol::Nodes,
+                    "Diagrams" => RoleSymbol::Nodes,
                     _ => RoleSymbol::for_name(name),
                 },
                 definition: None,
@@ -251,7 +253,7 @@ impl CrewConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
-        nonempty(&self.name, "crew name")?;
+        nonempty(&self.name, "team name")?;
         preferences(&self.preferences)?;
         let mut functions = HashSet::new();
         for function in &self.functions {
@@ -295,7 +297,7 @@ impl CrewConfig {
         let choices = self.execution_preferences(role, function)?;
         let (Preference::Fixed(model), Preference::Fixed(effort)) = (choices.model, choices.effort)
         else {
-            anyhow::bail!("configure a concrete crew model and effort before orchestration");
+            anyhow::bail!("configure a concrete team model and effort before orchestration");
         };
         Ok((model, effort))
     }
@@ -316,7 +318,7 @@ impl CrewConfig {
         self.roles
             .iter()
             .find(|r| r.id == id)
-            .context("role is not in the selected crew")
+            .context("role is not in the selected team")
     }
 
     /// Resolve historical function -> role -> crew execution values.
@@ -329,7 +331,7 @@ impl CrewConfig {
             .roles
             .iter()
             .find(|value| value.id == role)
-            .context("role is not in the selected crew")?;
+            .context("role is not in the selected team")?;
 
         let mut choices = self.preferences.clone();
         role.execution.apply(&mut choices);
@@ -342,7 +344,7 @@ impl CrewConfig {
                 .functions
                 .iter()
                 .find(|value| value.id == id)
-                .context("function is not in the selected crew")?;
+                .context("function is not in the selected team")?;
             function
                 .execution
                 .as_ref()
@@ -368,7 +370,7 @@ fn encode_config(config: &CrewConfig) -> Result<String> {
                     Ok(crate::roles::SavedMember {
                         id: r.id.clone(),
                         functions: r.functions.clone(),
-                        role: r.definition.context("Saved crew has no role definition")?,
+                        role: r.definition.context("Saved team has no role definition")?,
                         required: r.required,
                     })
                 })
@@ -405,7 +407,7 @@ pub(crate) fn write_revision(
         revision: expected
             .revision
             .checked_add(1)
-            .context("crew revision overflow")?,
+            .context("team revision overflow")?,
     };
     db.execute(
         "INSERT INTO team_revisions VALUES(?1,?2,?3)",
@@ -416,7 +418,7 @@ pub(crate) fn write_revision(
             "UPDATE teams SET revision=?2 WHERE id=?1 AND revision=?3",
             params![reference.id, reference.revision, expected.revision]
         )? == 1,
-        "crew changed; reload before editing"
+        "team changed; reload before editing"
     );
     let crew = CrewRevision { reference, config };
     crate::roles::index_crew(db, &crew)?;
@@ -430,7 +432,7 @@ fn active(db: &Connection, id: i64) -> Result<CrewRef> {
             [id],
             |row| row.get(0),
         )
-        .context("crew is missing or deleted")?;
+        .context("team is missing or deleted")?;
     Ok(CrewRef { id, revision })
 }
 
@@ -490,7 +492,7 @@ pub(crate) fn bind_assignment(
     let Some(reference) = task.crew else {
         ensure!(
             assignment.crew.is_none(),
-            "select a crew for this legacy task before using a crew assignment"
+            "select a team for this legacy task before using a team assignment"
         );
         return Ok(());
     };
@@ -507,7 +509,7 @@ pub(crate) fn bind_assignment(
     });
     ensure!(
         binding.crew == reference,
-        "assignment uses a different crew or configuration revision"
+        "assignment uses a different team or configuration revision"
     );
     let config = crate::limits::effective_execution(db, task.id)?.config;
     config.ensure_role_tools(&assignment.role)?;
@@ -521,7 +523,7 @@ pub(crate) fn bind_assignment(
             config.configured_execution(&assignment.role, binding.function.as_deref())?;
         ensure!(
             assignment.model == model && selection.effort == effort,
-            "assignment changed the configured crew execution"
+            "assignment changed the configured team execution"
         );
     }
     let expected = config.execution_preferences(&assignment.role, binding.function.as_deref())?;
@@ -619,12 +621,12 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure!(
             active(&tx, expected.id)? == expected,
-            "crew changed; reload before editing"
+            "team changed; reload before editing"
         );
         let mut config = config;
         ensure!(
             config.composition == CompositionKind::Saved,
-            "cannot turn a saved crew into an ad-hoc composition"
+            "cannot turn a saved team into an ad-hoc composition"
         );
         crate::roles::normalize(&tx, &mut config)?;
         let crew = write_revision(&tx, expected, config)?;
@@ -655,14 +657,14 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure!(
             active(&tx, expected.id)? == expected,
-            "crew changed; reload before deleting"
+            "team changed; reload before deleting"
         );
         let count: i64 = tx.query_row(
             "SELECT count(*) FROM teams WHERE deleted=0 AND ad_hoc=0",
             [],
             |row| row.get(0),
         )?;
-        ensure!(count > 1, "at least one crew must remain");
+        ensure!(count > 1, "at least one team must remain");
         let default = choose(&tx, None)?;
         if default.id == expected.id {
             let next = match replacement_default {
@@ -672,11 +674,11 @@ impl Store {
                     [expected.id],
                     |row| row.get(0),
                 )?,
-                None => bail!("choose a replacement default crew"),
+                None => bail!("choose a replacement default team"),
             };
             ensure!(
                 next != expected.id,
-                "replacement default must be another crew"
+                "replacement default must be another team"
             );
             crate::roles::require_lead(&revision(&tx, active(&tx, next)?)?.config)?;
             tx.execute(
@@ -686,7 +688,7 @@ impl Store {
         } else {
             ensure!(
                 replacement_default.is_none(),
-                "only deleting the default crew requires a replacement"
+                "only deleting the default team requires a replacement"
             );
         }
         tx.execute("UPDATE teams SET deleted=1 WHERE id=?1", [expected.id])?;
@@ -733,7 +735,7 @@ impl Store {
         let tx = self.db.unchecked_transaction()?;
         let task = store::task(&tx, task_id)?;
         proposal.crew = Some(CrewBinding {
-            crew: task.crew.context("task has no selected crew")?,
+            crew: task.crew.context("task has no selected team")?,
             function,
         });
         bind_assignment(&tx, &task, &mut proposal)?;
@@ -776,7 +778,7 @@ pub(crate) fn select(db: &Connection, crew: &CrewSelection) -> Result<CrewRef> {
         CrewSelection::Saved { crew } => {
             ensure!(
                 crate::crews::choose(db, Some(crew.id))? == *crew,
-                "crew changed; reload before starting work"
+                "team changed; reload before starting work"
             );
             Ok(*crew)
         }

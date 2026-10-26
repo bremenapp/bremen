@@ -13,14 +13,14 @@ enum SettingsPage: String, CaseIterable {
   var title: String {
     switch self {
     case .providers: "Providers"
-    case .roles: "Roles & crews"
+    case .roles: "Roles & teams"
     case .notifications: "Notifications"
     case .trash: "Trash"
     }
   }
 }
 
-// Settings are one page: Providers, Roles & crews, Notifications, Trash. Each
+// Settings are one page: Providers, Roles & teams, Notifications, Trash. Each
 // heading stays at the top while its section scrolls; the bar jumps to one.
 struct SettingsScreen: View {
   let model: AppModel

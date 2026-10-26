@@ -164,7 +164,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = writable(&tx, task_id)?;
         let crew =
-            crate::crews::revision(&tx, task.crew.context("Select a crew before starting")?)?;
+            crate::crews::revision(&tx, task.crew.context("Select a team before starting")?)?;
         ensure!(
             crew.config.orchestrator.as_deref() == Some(bootstrap.role.as_str()),
             "Bootstrap must use the configured lead"
@@ -228,7 +228,7 @@ impl Store {
         let task = writable(&tx, flow.task_id)?;
         ensure!(
             task.crew == Some(flow.crew),
-            "crew changed; explicitly replan before continuing"
+            "team changed; explicitly replan before continuing"
         );
         ensure!(
             store::latest_checkpoint(&tx, task.id)?.map(|c| c.id) == flow.checkpoint,
@@ -247,7 +247,7 @@ impl Store {
         let task = store::task(&tx, flow.task_id)?;
         ensure!(
             task.crew == Some(flow.crew),
-            "Crew changed during execution"
+            "Team changed during execution"
         );
         if flow.active.is_none() {
             store::workspace_free(&tx, &task.workspace)?;

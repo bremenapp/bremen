@@ -332,7 +332,7 @@ impl ModelRequest {
                         .config
                         .execution_preferences(&self.role, self.function.as_deref())?
                         .speed,
-            "model request changed the configured crew execution"
+            "model request changed the configured team execution"
         );
         let preferences = crew
             .config
@@ -867,7 +867,7 @@ pub(super) fn role_request(
         .find(|(i, _)| crate::role_tools::name(*i) == call.name)
         .map(|(_, role)| role)
         .filter(|role| crew.config.orchestrator.as_deref() != Some(role.id.as_str()))
-        .context("Unknown crew role tool")?;
+        .context("Unknown team role tool")?;
     let instructions: crate::role_tools::Instructions =
         serde_json::from_value(call.arguments.clone())?;
     ensure!(

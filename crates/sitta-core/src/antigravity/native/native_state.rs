@@ -143,7 +143,7 @@ impl AntigravityAttempt {
                 )?;
                 "This role call was refused because a command you ran in this turn has no termination evidence yet. Call roles before running commands in a turn, or in a new turn."
             } else {
-                "A native tool or agent is still running. Wait for it to finish before calling a crew role."
+                "A native tool or agent is still running. Wait for it to finish before calling a team role."
             };
             server.respond(&call.receipt, message, false)?;
             return Ok(None);

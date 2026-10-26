@@ -56,7 +56,7 @@ impl Tools {
         self.specs.iter().any(|s| s["name"] == name)
     }
     pub fn enqueue(&mut self, receipt: Value, name: &str, arguments: &Value) -> Result<()> {
-        ensure!(self.contains(name), "This crew tool is unavailable");
+        ensure!(self.contains(name), "This team tool is unavailable");
         self.pending.push_back(Call {
             receipt,
             name: name.into(),
@@ -71,7 +71,7 @@ pub(crate) fn specs(crew: &CrewConfig) -> Vec<Value> {
     let lead = crew.orchestrator.as_deref();
     let mut specs: Vec<_> = crew.roles.iter().enumerate().filter(|(_, role)| lead != Some(role.id.as_str())).map(|(index, role)| {
         let instructions: String = role.instructions.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(320).collect();
-        let required = if role.required { "\nthe user marked this role as required for this crew" } else { "" };
+        let required = if role.required { "\nthe user marked this role as required for this team" } else { "" };
         json!({"name":name(index),"description":format!("{}: {}{}", role.name, instructions, required),
             "inputSchema":{"type":"object","properties":{
                 "instructions":{"type":"string","description":"Instructions for this role"},

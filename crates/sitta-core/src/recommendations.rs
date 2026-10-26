@@ -24,6 +24,9 @@ struct Model {
 struct Role {
     role: String,
     name: String,
+    /// Earlier default names; roles saved under them keep their recommendation.
+    #[serde(default)]
+    previous_names: Vec<String>,
     reason: Option<String>,
     candidates: Vec<Candidate>,
 }
@@ -49,6 +52,7 @@ pub struct Recommendations {
 pub struct RoleRecommendation {
     pub role: String,
     pub name: String,
+    pub previous_names: Vec<String>,
     pub reason: Option<String>,
     pub candidates: Vec<RecommendationCandidate>,
     /// Zero-based candidate position; null when none can be selected.
@@ -78,7 +82,10 @@ pub struct RecommendationUnavailable {
 impl Recommendations {
     #[must_use]
     pub fn for_role(&self, name: &str) -> Option<&RecommendationCandidate> {
-        let role = self.roles.iter().find(|r| r.name == name)?;
+        let role = self
+            .roles
+            .iter()
+            .find(|r| r.name == name || r.previous_names.iter().any(|n| n == name))?;
         role.candidates.get(role.selected?)
     }
 }
@@ -280,6 +287,7 @@ pub fn calculate(clients: &[Client], catalog: &[ModelCapabilities]) -> Recommend
                 RoleRecommendation {
                     role: role.role.clone(),
                     name: role.name.clone(),
+                    previous_names: role.previous_names.clone(),
                     reason: role.reason.clone(),
                     candidates,
                     selected,
@@ -389,11 +397,16 @@ mod tests {
             r.for_role("Lead").unwrap().model.as_ref().unwrap().model,
             "claude-opus-5-5"
         );
-        let implementation = r.for_role("Implementation").unwrap();
+        let implementation = r.for_role("Coding").unwrap();
+        assert_eq!(
+            r.for_role("Implementation").unwrap().model,
+            implementation.model,
+            "a role saved under the previous default name keeps its recommendation"
+        );
         assert_eq!(implementation.effort, Some(Effort::from("low")));
         assert!(implementation.used_default_effort);
         assert_eq!(
-            r.for_role("Verification").unwrap().effort,
+            r.for_role("Review").unwrap().effort,
             Some(Effort::from("high"))
         );
         let r2 = super::calculate(
@@ -406,7 +419,7 @@ mod tests {
                 Some("xhigh"),
             )],
         );
-        assert!(r2.for_role("Implementation").is_none());
+        assert!(r2.for_role("Coding").is_none());
         assert!(!r2.roles[2].candidates[0].used_default_effort);
         assert!(r2.roles[2].candidates[0].effort.is_none());
         assert_eq!(
@@ -425,7 +438,7 @@ mod tests {
             None,
         )];
         let r = super::calculate(&clients, &catalog);
-        let verification = r.for_role("Verification").unwrap();
+        let verification = r.for_role("Review").unwrap();
         assert_eq!(verification.requested_effort, Effort::from("high"));
         assert_eq!(verification.effort, Some(Effort::from("medium")));
         assert!(verification.used_default_effort);
@@ -437,7 +450,7 @@ mod tests {
             None,
         )];
         assert!(super::calculate(&clients, &catalog)
-            .for_role("Verification")
+            .for_role("Review")
             .is_none());
     }
 
@@ -452,14 +465,14 @@ mod tests {
             None,
         )];
         let r = super::calculate(&clients, &catalog);
-        let diagram = r.for_role("Diagram").unwrap();
+        let diagram = r.for_role("Diagrams").unwrap();
         assert_eq!(
             diagram.model.as_ref().unwrap().model,
             "gemini-3.8-flash-medium"
         );
         assert_eq!(diagram.requested_effort, Effort::from("medium"));
         assert_eq!(diagram.effort, Some(Effort::ModelDefined));
-        assert!(r.for_role("Verification").is_none());
+        assert!(r.for_role("Review").is_none());
         let r = super::calculate(
             &clients,
             &[cap(

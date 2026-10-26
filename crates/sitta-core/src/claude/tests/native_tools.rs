@@ -733,7 +733,7 @@ fn native_launch_preserves_platform_tools_permissions_and_background_settings() 
         .position(|v| v == "--append-system-prompt")
         .unwrap();
     assert_eq!(spec.args[index + 1].to_str().unwrap(), addition);
-    assert!(addition.starts_with("Sitta coordinates this task's crew"));
+    assert!(addition.starts_with("Sitta coordinates this task's team"));
     assert!(addition.ends_with("\n\nExecute the Sitta task."));
 }
 
