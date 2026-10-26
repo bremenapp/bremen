@@ -22,6 +22,9 @@ pub struct ThreadRole {
 pub struct QuestionOrigin {
     pub role: String,
     pub symbol: crate::RoleSymbol,
+    /// Whether that role's run ended in an error, so the origin keeps its state color.
+    #[serde(default)]
+    pub failed: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ActivityLine {

@@ -1,8 +1,8 @@
 use super::projection::{ChapterSummary, Input, Row, PROGRESS_ROWS};
 use super::{
-    AttemptChapter, BTreeMap, BTreeSet, Content, Deserialize, Item, MessageDelivery,
-    MessageDeliveryState, QuestionOrigin, Serialize, ThreadItem, ThreadRole, TimelineCheck,
-    TimelineEntry, TimelinePayload, TimelineReference, TimelineTask,
+    AttemptChapter, AttemptEndReason, BTreeMap, BTreeSet, Content, Deserialize, Item,
+    MessageDelivery, MessageDeliveryState, QuestionOrigin, Serialize, ThreadItem, ThreadRole,
+    TimelineCheck, TimelineEntry, TimelinePayload, TimelineReference, TimelineTask,
 };
 use crate::store::{self};
 #[cfg(test)]
@@ -328,6 +328,7 @@ impl<'a> Update<'a> {
                 }) = prior.map(store::decode).transpose()?
                 {
                     content.render.question_from = Some(QuestionOrigin {
+                        failed: branch.end_reason == Some(AttemptEndReason::Error),
                         role: branch.role,
                         symbol: branch.symbol,
                     });

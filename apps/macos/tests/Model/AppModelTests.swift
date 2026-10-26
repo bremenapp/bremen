@@ -1772,13 +1772,15 @@ private func checkObservationAndRowState() {
     firstRevision: 0, markdown: [:], summary: nil, summaryText: nil)
   let next = TrunkEntry(id: "branch-1", ordinal: 1, value: .notice(id: "branch-1", text: "After"), revision: 2,
     firstRevision: 0, markdown: [:], summary: nil, summaryText: nil)
-  func row(_ entry: TrunkEntry) -> TrunkRow {
+  func row(_ entry: TrunkEntry, asks: Bool = false) -> TrunkRow {
     TrunkRow(entry: entry, state: model.thread.row(entry.id), inspect: { _ in },
-      account: nil, effort: nil, lastUser: false, from: nil, decision: nil)
+      account: nil, effort: nil, lastUser: false, asks: asks, from: nil, decision: nil)
   }
   let before = row(first)
   let after = row(next)
   precondition(before != after && after == row(next))
+  // A request that starts waiting for the user redraws the role that asked.
+  precondition(row(next, asks: true) != after)
   precondition(before.state === after.state && after.state.expanded == true)
   precondition(after.state.opened == ["work-1"] && after.state.instructionOpen && after.state.arrivalConsumed)
   let renderedRow = Invalidations()

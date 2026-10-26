@@ -3,7 +3,7 @@ use super::*;
 use crate::content::{ContentOperation, ContentStatus};
 use crate::timeline::TimelinePage;
 use crate::timeline::TimelineStream;
-use crate::{timeline, Store};
+use crate::{timeline, Effort, Store};
 
 #[test]
 fn recorded_586_events_match_swift_items_in_full() {
@@ -299,13 +299,15 @@ fn questions_preserve_structured_choices_and_do_not_swallow_short_prefixes() {
         lead_role: Some("lead".into()),
         ..Default::default()
     };
-    let child = chapter_fixture(2, "lead", Some(1));
+    let mut child = chapter_fixture(2, "lead", Some(1));
     assert!(!input.is_lead(&child));
+    // The branch shows the effort its execution ran at, not the crew's current setting.
+    child.effort = Some(Effort::Level("high".into()));
     input.chapters.insert(2, child);
-    assert!(matches!(
-        projection::items(&input).first(),
-        Some(Item::Branch { .. })
-    ));
+    let Some(Item::Branch { branch }) = projection::items(&input).into_iter().next() else {
+        panic!("a role call under the Lead projects as a branch");
+    };
+    assert_eq!(branch.effort, Some(Effort::Level("high".into())));
 }
 
 #[test]
