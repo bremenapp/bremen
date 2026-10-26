@@ -67,10 +67,8 @@ impl NativePolicy {
         }
         // A denied read is preserved by Codex even after an approved command
         // fails in its sandbox. Without it, untrusted may retry unsandboxed.
-        let mut profile = json!({"extends":parent});
-        if !writes {
-            profile["network"] = json!({"enabled":false});
-        }
+        // Network is reversible work outside the task, so it never asks.
+        let mut profile = json!({"extends":parent, "network":{"enabled":true}});
         if !filesystem.is_empty() {
             profile["filesystem"] = json!(filesystem);
         }
@@ -86,12 +84,10 @@ impl NativePolicy {
             )
             .into(),
         ]);
-        if !writes {
-            spec.args.extend([
-                "-c".into(),
-                format!("permissions.{name}.network.enabled=false").into(),
-            ]);
-        }
+        spec.args.extend([
+            "-c".into(),
+            format!("permissions.{name}.network.enabled=true").into(),
+        ]);
         // One inline table: Codex splits a dotted -c key at every dot, so a
         // path such as tasks.sqlite can't be part of the key.
         if !filesystem.is_empty() {

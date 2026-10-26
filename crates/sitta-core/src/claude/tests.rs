@@ -1214,8 +1214,8 @@ fn long_completed_thinking_is_truncated_without_rejecting_the_turn() {
     assert!(session.close(&mut p.store).unwrap().confirmed());
 }
 
+mod conformance;
 mod native_tools;
-mod sandbox;
 mod subagents;
 
 fn dormant_quota_reply(weekly: f64) -> Value {

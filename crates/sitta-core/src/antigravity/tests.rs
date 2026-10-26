@@ -1,5 +1,7 @@
 use super::*;
 use crate::antigravity::isolation::Profile;
+#[path = "tests/conformance.rs"]
+mod conformance;
 use crate::provider_io::JsonLines;
 use crate::supervisor::ProcessCommand;
 use crate::supervisor::RunningProcess;
@@ -781,45 +783,6 @@ fn an_unsupported_window_without_reset_blocks_only_its_read() {
     q.authorize(&assignment(), &policy(&assignment()), 2000)
         .unwrap();
 }
-#[test]
-fn native_os_profile_keeps_hook_settings_socket_and_other_workspaces_immutable() {
-    for writes in [false, true] {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let private = root.join("private");
-        for dir in ["config", "antigravity-cli", "workspace"] {
-            fs::create_dir_all(private.join(dir)).unwrap();
-        }
-        let workspace = root.join("task");
-        fs::create_dir(&workspace).unwrap();
-        let settings = private.join("antigravity-cli/settings.json");
-        let hook = private.join("config/gate.sh");
-        let socket = private.join("config/g");
-        let outside = root.join("other");
-        for path in [&settings, &hook, &socket, &outside] {
-            fs::write(path, "original").unwrap();
-        }
-        let sandbox = isolation::native_sandbox(&private, &workspace, writes, &[]).unwrap();
-        let script = r#"for target in "$1" "$2" "$3" "$4"; do printf changed > "$target"; /bin/rm "$target"; done; printf workspace > "$5"; /usr/bin/true"#;
-        let output = Command::new("/usr/bin/sandbox-exec")
-            .args(["-p", &sandbox, "/bin/sh", "-c", script, "fixture"])
-            .args([
-                &settings,
-                &hook,
-                &socket,
-                &outside,
-                &workspace.join("result"),
-            ])
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        for path in [&settings, &hook, &socket, &outside] {
-            assert_eq!(fs::read_to_string(path).unwrap(), "original");
-        }
-        assert_eq!(workspace.join("result").exists(), writes);
-    }
-}
-
 use crate::test_support as provider_fixture;
 
 #[test]

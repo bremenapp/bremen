@@ -25,6 +25,8 @@ use tempfile::TempDir;
 const SERVER: &str = include_str!("../../tests/support/codex.py");
 #[path = "tests/cleanup.rs"]
 mod cleanup_tests;
+#[path = "tests/conformance.rs"]
+mod conformance;
 use crate::test_support::{codex_runtime as runtime_fixture, fixture_cache};
 
 #[test]
