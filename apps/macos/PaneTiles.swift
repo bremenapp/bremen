@@ -39,8 +39,7 @@ enum PaneEdge: CaseIterable {
 }
 
 struct PaneLayout: Equatable, Codable {
-  // Product decision: a tile splits only when both halves get at least 200×140pt;
-  // the number of tiles is not limited.
+  // Product decision: split only when both tiles get 200×140pt; no tile count limit.
   static let minTile = CGSize(width: 200, height: 140)
   static let gap: CGFloat = 8
 

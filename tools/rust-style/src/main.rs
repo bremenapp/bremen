@@ -1,5 +1,6 @@
 //! Syntax checks that stable rustfmt and Clippy do not cover.
 //! Operates on source before cfg expansion; macros and type aliases still need review.
+mod crate_deps;
 mod provider_uses;
 
 use proc_macro2::Span;
@@ -189,6 +190,15 @@ fn run() -> Result<bool, Box<dyn Error>> {
         if !excepted_uses.contains(*file) {
             eprintln!("{file}: no longer names a provider module; remove its exception");
             failed = true;
+        }
+    }
+    for (manifest, allowed) in crate_deps::LAYERS {
+        let source = fs::read_to_string(root.join(manifest))?;
+        for (line, path) in crate_deps::path_dependencies(&source) {
+            if !allowed.contains(&path.as_str()) {
+                eprintln!("{manifest}:{line}: depends on {path}; the host depends only on the core, and the core on no workspace crate");
+                failed = true;
+            }
         }
     }
     Ok(!failed)

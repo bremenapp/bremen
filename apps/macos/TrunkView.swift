@@ -133,8 +133,7 @@ struct TrunkView: View {
       position.scrollTo(y: max(0, frame.content - frame.container))
     }
   }
-  // Product decision: each side margin is 10% of the center width within 28–240pt,
-  // and the column stops at 1100pt for reading, leaving the extra width on the right.
+  // Product decision: side margins are 10% of the width (28–240pt); the column stops at 1100pt.
   nonisolated static func margin(for width: CGFloat) -> CGFloat { min(240, max(28, width * 0.1)) }
   nonisolated static func column(for width: CGFloat) -> CGFloat { min(1100, max(0, width - 2 * margin(for: width))) }
 
