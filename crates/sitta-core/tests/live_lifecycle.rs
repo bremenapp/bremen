@@ -155,9 +155,10 @@ macro_rules! exercise {
                     _ => {}
                 }
             }
-            // Codex grants in-workspace native commands through its verified
-            // sandbox. This fixture's commands still ask Claude and Antigravity hosts.
-            ensure!(approved || ($client.provider == Provider::Codex && observed_command.is_some()), "missing native command permission or observation");
+            // Codex and Claude run in-workspace commands inside their own sandboxes
+            // without a host approval; Antigravity asks for each one. An approval,
+            // when one comes, is still checked against the fixture command.
+            ensure!(approved || $client.provider == Provider::Claude || ($client.provider == Provider::Codex && observed_command.is_some()), "missing native command permission or observation");
             let writer_pid: i32 = fs::read_to_string($root.join("writer.pid"))?.trim().parse()?;
             let writer = identity(writer_pid)?.context("writer exited before observation")?.0;
             ensure!(!$root.join("late").exists(), "fixture intervention missed its deadline");
@@ -176,6 +177,9 @@ macro_rules! exercise {
                 ensure!(session.state().turn_status == Some(TurnStatus::Completed), "normal turn did not complete");
                 let tools = session.settle_native(&mut $store)?;
                 ensure!(tools.len() == 1 && tools[0].status == AgentToolStatus::Completed, "missing completed native command");
+                if !approved {
+                    ensure!(matches!(&tools[0].tool, AgentTool::Command { command, .. } if command == COMMAND), "unexpected sandboxed command");
+                }
                 ensure!(gone(&writer)? && fs::read_to_string($root.join("late"))? == "late", "normal writer has not completed");
                 session.confirm_native_stop(&mut $store, &AgentStop { scope: sitta_core::StopScope::AllWriters, attempt_id: $attempt.id, turn_id: session.state().turn_id.clone().context("missing turn")?, external_writers_stopped: true, detail: "Only the exact approved foreground fixture command ran; its writer identity exited and the terminal result was observed. The command does not detach or start remote work.".into() })?;
                 let stop = session.close(&mut $store)?;
