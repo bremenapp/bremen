@@ -82,7 +82,9 @@ struct TrunkView: View {
     memory.top = top
     let scrolling = memory.phase == .interacting || memory.phase == .decelerating
     switch memory.follow.update(new, scrolling: scrolling) {
-    case .end: position.scrollTo(edge: .bottom)
+    // An explicit offset: a request for the bottom edge sometimes waited for the
+    // next layout pass, and with none coming it never landed.
+    case .end: position.scrollTo(y: max(0, new.content - new.container))
     case .to(let y): position.scrollTo(y: y)
     case nil: break
     }
@@ -170,9 +172,10 @@ struct TrunkView: View {
     }
     .scrollPosition($position)
     .opacity(placed ? 1 : 0)
-    .task {
-      // Never leave the thread hidden, even if no frame settles.
-      try? await Task.sleep(for: .seconds(1))
+    .task(id: initialLoading) {
+      // Never leave the thread hidden: a second after it opens even if no frame
+      // settles, and three seconds while it is still opening, in case it never does.
+      do { try await Task.sleep(for: .seconds(initialLoading ? 3 : 1)) } catch { return }
       placed = true
     }
     .accessibilityScrollStatus(Text(verbatim: scrollStatus))
