@@ -1,6 +1,13 @@
 #![allow(clippy::unwrap_used)] // Test fixtures fail immediately when setup fails.
 
-use sitta_core::*;
+use sitta_core::orchestration;
+use sitta_core::{
+    Assignment, Attempt, Billing, Bucket, CompositionKind, Crew, CrewBinding, CrewConfig,
+    CrewFunction, CrewRevision, CrewRole, CrewSelection, Effort, EffortSupport, ExecutionOverrides,
+    ExecutionPreferences, ExecutionSelection, ModelCapabilities, ModelId, ModelPolicy, Outcome,
+    Policy, Preference, Progress, Purpose, QuotaLimit, QuotaObservation, RoleBinding,
+    RoleDefinition, RoleRef, RoleRevision, RoleSymbol, StopEvidence, Store, Task, TaskState,
+};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Barrier};

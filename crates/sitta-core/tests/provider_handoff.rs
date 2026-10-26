@@ -5,12 +5,18 @@ mod support;
 
 use anyhow::{ensure, Context, Result};
 use serde_json::json;
-use sitta_core::*;
+use sitta_core::commands;
+use sitta_core::{
+    Attempt, CheckResult, CommandPermission, CommandRequest, CommandStop, CrewConfig, Effort,
+    ExecutionPreferences, ExecutionSelection, Handoff, ModelCapabilities, Outcome, Preference,
+    ProcessPhase, QuotaLimitReached, StopEvidence, TaskReport, TaskState, TokenSubtotal,
+    Verification,
+};
 use std::collections::HashSet;
 use std::fs;
 use std::process::Command;
 use std::time::Duration;
-use support::*;
+use support::{Client, Discovery, Project, Provider, Terminal, PROVIDERS, QUOTA_MAX_AGE, ROUTE};
 
 const LOCAL_WAIT: Duration = Duration::from_secs(10);
 

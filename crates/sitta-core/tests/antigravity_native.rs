@@ -5,8 +5,11 @@
 mod antigravity_profile;
 mod support;
 use anyhow::{ensure, Context, Result};
-use sitta_core::antigravity::*;
-use sitta_core::*;
+use sitta_core::antigravity::{AntigravityAttempt, AntigravityEvent};
+use sitta_core::{
+    AgentStop, AgentTool, AgentToolRun, AgentToolStatus, Effort, ModelPolicy, Outcome, Policy,
+    QuotaLimit, StopScope, Store,
+};
 use std::fs;
 use std::time::{Duration, Instant};
 use support::{Project, Provider};

@@ -1,6 +1,6 @@
-use super::projection::*;
+use super::projection::{Input, Row, PROGRESS_ROWS};
 use super::*;
-use crate::content::*;
+use crate::content::{ContentOperation, ContentStatus};
 use crate::timeline::TimelinePage;
 use crate::timeline::TimelineStream;
 use crate::{timeline, Store};

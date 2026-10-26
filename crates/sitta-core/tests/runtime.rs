@@ -1,6 +1,11 @@
 #![allow(clippy::unwrap_used)] // Test fixtures fail immediately when setup fails.
 
-use sitta_core::*;
+use sitta_core::{
+    Assignment, Attempt, Billing, Bucket, CheckResult, Cost, CostBasis, Effort, EffortSupport,
+    EffortUnavailableReason, ExecutionPreferences, ExecutionSelection, ModelCapabilities, ModelId,
+    ModelPolicy, Outcome, Policy, Preference, Progress, QuotaLimit, QuotaObservation, StopEvidence,
+    Store, Task, TaskReport, TaskState, TokenSubtotal, UnavailableEffort, Usage, Verification,
+};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Barrier};
