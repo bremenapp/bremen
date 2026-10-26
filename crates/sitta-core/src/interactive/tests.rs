@@ -237,6 +237,46 @@ fn quota_wait_ends_on_input_cancellation_or_shutdown_and_clears_its_deadline() {
 }
 
 #[test]
+fn poisoned_policy_finishes_the_worker_without_admitting_execution() -> Result<()> {
+    let (_root, original, _) = fixture()?;
+    let mut runtime = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
+    let mut controller = runtime.open_task(original.task_id)?;
+    let config = controller.config.clone();
+    assert!(thread::spawn(move || {
+        let _policy = config.policy.write().unwrap();
+        panic!("policy update failed");
+    })
+    .join()
+    .is_err());
+
+    controller.apply(Action::Message {
+        session: controller.session.clone(),
+        message_id: "poisoned-policy".into(),
+        text: "Continue".into(),
+        reply_to: None,
+    })?;
+    let worker = controller.execution.worker.lock().unwrap().take().unwrap();
+    assert!(worker.join().is_ok(), "the worker must record its failure");
+    let snapshot = controller.snapshot()?;
+    assert!(!snapshot.running);
+    assert_eq!(
+        controller.execution.shared.lock().result_reason,
+        Some(TaskStatusReason::Error)
+    );
+    assert_eq!(
+        controller
+            .store
+            .db
+            .query_row("SELECT count(*) FROM attempts", [], |row| {
+                row.get::<_, i64>(0)
+            })?,
+        0
+    );
+    runtime.shutdown()?;
+    Ok(())
+}
+
+#[test]
 fn poisoned_runtime_state_still_serves_readers_and_shutdown() {
     let shared = Arc::new(Shared::default());
     let previous = std::panic::take_hook();

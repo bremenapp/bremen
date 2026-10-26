@@ -689,37 +689,40 @@ impl TaskController {
         let worker = thread::Builder::new()
             .name("sitta-task".into())
             .spawn(move || loop {
-                let waiting_policy = config
-                    .policy
-                    .read()
-                    .expect("Runtime settings must not be used after a panicking update")
-                    .clone();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(&path, task_id, &config, shared.clone(), revision)
-                }));
-                if let Ok(Ok(flow::Status::QuotaWait { resets_ms, reason })) = &result {
-                    if wait_for_reset(&shared, *resets_ms, reason, || {
-                        *config
-                            .policy
-                            .read()
-                            .expect("Runtime settings must not be used after a panicking update")
-                            != waiting_policy
-                            || Store::open(&path)
-                                .and_then(|store| store.limit_question(task_id))
-                                .map_or(true, |question| {
-                                    question.is_none_or(|q| !q.waiting || q.resets_ms != *resets_ms)
-                                })
-                    }) {
-                        // Cancellation or new input may have changed the workflow.
-                        let current = Store::open(&path)
-                            .and_then(|store| store.workflow(task_id))
-                            .ok()
-                            .flatten();
-                        if let Some(saved) = current {
-                            revision = saved.revision;
-                            continue;
+                    let waiting_policy = config
+                        .policy
+                        .read()
+                        .expect("Runtime settings must not be used after a panicking update")
+                        .clone();
+                    let status = run(&path, task_id, &config, shared.clone(), revision)?;
+                    if let flow::Status::QuotaWait { resets_ms, reason } = &status {
+                        if wait_for_reset(&shared, *resets_ms, reason, || {
+                            *config.policy.read().expect(
+                                "Runtime settings must not be used after a panicking update",
+                            ) != waiting_policy
+                                || Store::open(&path)
+                                    .and_then(|store| store.limit_question(task_id))
+                                    .map_or(true, |question| {
+                                        question
+                                            .is_none_or(|q| !q.waiting || q.resets_ms != *resets_ms)
+                                    })
+                        }) {
+                            // Cancellation or new input may have changed the workflow.
+                            let current = Store::open(&path)
+                                .and_then(|store| store.workflow(task_id))
+                                .ok()
+                                .flatten();
+                            if let Some(saved) = current {
+                                revision = saved.revision;
+                                return Ok::<_, anyhow::Error>(flow::Status::Advanced);
+                            }
                         }
                     }
+                    Ok(status)
+                }));
+                if matches!(result, Ok(Ok(flow::Status::Advanced))) {
+                    continue;
                 }
                 let mut result_reason = match &result {
                     Ok(Ok(flow::Status::Paused(_))) | Ok(Err(_)) | Err(_) => {
@@ -773,6 +776,8 @@ impl TaskController {
                     }
                 }
                 state.running = false;
+                state.waiting_until = None;
+                state.reset_ms = None;
                 state.pending = None;
                 state.answer = None;
                 state.status = Some(status);
