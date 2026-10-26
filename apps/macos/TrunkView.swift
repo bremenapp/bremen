@@ -41,6 +41,11 @@ struct TrunkView: View {
   @State private var position = ScrollPosition(edge: .bottom)
   @State private var atEnd = true
   @State private var atStart = false
+  // The window's height: a thread shorter than it is laid out at its bottom.
+  @State private var viewport: CGFloat = 0
+  // Hidden until the opened thread has reached its first place: it grows over
+  // a few layout passes, and each would otherwise show at another position.
+  @State private var placed = false
   // An automatic page that fills a short thread shows no loader.
   @State private var filling = false
   @State private var memory = ScrollMemory()
@@ -85,6 +90,8 @@ struct TrunkView: View {
     let start = new.offset < ThreadScroll.nearStart
     if atEnd != end { atEnd = end }
     if atStart != start { atStart = start }
+    if viewport != new.container { viewport = new.container }
+    if !placed && !initialLoading && memory.follow.settled { placed = true }
     // Back at the end, rows read back no longer need laying out.
     if end && memory.follow.following && !historyLoading {
       var settled = window
@@ -156,13 +163,20 @@ struct TrunkView: View {
       .frame(maxWidth: column.width, alignment: .leading)
       .padding(EdgeInsets(top: 16, leading: column.margin, bottom: 16, trailing: column.margin))
       .frame(maxWidth: .infinity, alignment: .leading)
+      // A thread shorter than the window sits at its bottom, by the message box.
+      // Not SwiftUI's alignment anchor: its content inset could outlast a short
+      // thread and send a move to the end one window short.
+      .frame(minHeight: viewport, alignment: .bottom)
     }
     .scrollPosition($position)
-    // A thread shorter than the window sits at its bottom, by the message box.
-    .defaultScrollAnchor(.bottom, for: .alignment)
+    .opacity(placed ? 1 : 0)
+    .task {
+      // Never leave the thread hidden, even if no frame settles.
+      try? await Task.sleep(for: .seconds(1))
+      placed = true
+    }
     .accessibilityScrollStatus(Text(verbatim: scrollStatus))
     .onScrollGeometryChange(for: ThreadScroll.Frame.self) { geometry in
-      // Not the visible rect: it includes the inset that sets a short thread at the bottom.
       ThreadScroll.Frame(offset: geometry.contentOffset.y, content: geometry.contentSize.height,
         container: geometry.containerSize.height)
     } action: { _, new in
