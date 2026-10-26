@@ -242,7 +242,7 @@ Claude 실행은 Claude Code의 명령 샌드박스를 `--settings`로 켜고 `f
 
 이전에는 Claude CLI 프로세스 전체를 Sitta의 macOS 샌드박스로 감쌌다. 바깥 샌드박스가 신호 규칙을 쓰면 안쪽 샌드박스를 적용할 수 없어(종료 코드 71) 두 방식은 겹칠 수 없다. 이번 전환으로 hook·MCP 서버의 쓰기·신호 격리와 실행별 임시 폴더를 잃었고, Claude 버전별 상태 경로 예외는 더 이상 필요 없다.
 
-2026-10-26에 설치된 Claude Code 2.1.305를 가짜 API 키와 로컬 Messages API로 실행해, 구독 없이 대본대로 Bash·Write·Read 호출을 실행하고 위 동작을 확인했다. 사용자·프로젝트 설정에는 샌드박스 끄기, `Bash(*)`·Write 허용, bypass 기본 모드, `allowWrite`, `excludedCommands`를 넣었다. 같은 날 사용자 승인으로 실제 구독(haiku 1회, 사용자 기본 모드 auto)에서 샌드박스 밖 재실행이 승인 카드로 오고 거부하면 실행되지 않는 것을 확인했다. `claude/tests/sandbox.rs`는 CLI가 설치된 환경에서 같은 방식으로 work·읽기 전용 경계를 검사한다. 모든 사용자 플러그인·hook·MCP 조합과 CLI 업데이트 이후 동작은 미검증이다.
+2026-10-26에 설치된 Claude Code 2.1.305를 가짜 API 키와 로컬 Messages API로 실행해, 구독 없이 대본대로 Bash·Write·Read 호출을 실행하고 위 동작을 확인했다. 사용자·프로젝트 설정에는 샌드박스 끄기, `Bash(*)`·Write 허용, bypass 기본 모드, `allowWrite`, `excludedCommands`를 넣었다. 같은 날 사용자 승인으로 실제 구독(haiku 1회, 사용자 기본 모드 auto)에서 샌드박스 밖 재실행이 승인 카드로 오고 거부하면 실행되지 않는 것을 확인했다. `claude/tests/sandbox.rs`는 CLI가 설치된 환경에서 같은 방식으로 work·읽기 전용 경계를 검사한다. 같은 날 `live_lifecycle`의 Claude 테스트(`claude-haiku-5-5`, effort low, 모델 턴 3번)로 Bremen 실행 경로 전체를 실제 구독에서 확인했다. 샌드박스 안 명령은 승인 요청 없이 실행됐고 정상 완료·중단·CLI 강제 종료 모두 통과했다. 정상 완료 턴은 입력 88,650토큰(캐시 읽기 43,131·생성 45,515)·출력 478토큰, 추정 $0.0098이었다. 강제 종료에서는 명령 프로세스가 CLI 종료 뒤에도 남아 지연 쓰기를 마쳤고, 작업은 Blocked와 작업 공간 소유를 유지했다. 모든 사용자 플러그인·hook·MCP 조합과 CLI 업데이트 이후 동작은 미검증이다.
 
 ## 공유 Git 보호
 
