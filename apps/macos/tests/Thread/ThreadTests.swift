@@ -106,9 +106,24 @@ private func batch(_ items: [ThreadItem], head: UInt64, deleted: [String] = [], 
     follow.grewAtTop = true
     precondition(follow.update(frame(1200, 4100, 400), scrolling: true) == .to(2100),
       "An earlier page keeps the rows on screen where they were")
+    precondition(follow.update(frame(1200, 4144, 400), scrolling: true) == .to(2144),
+      "A loader that joins before the move lands is measured from the settled position")
+    precondition(follow.update(frame(2144, 4144, 400), scrolling: false) == nil && !follow.grewAtTop,
+      "Once the rows are in place nothing more joins above")
     precondition(follow.update(frame(3700, 4100, 400), scrolling: true) == nil && follow.following,
       "Scrolling back to the end follows again")
     precondition(follow.update(frame(1000, 4100, 400), scrolling: false) == nil && !follow.following,
       "An assistive app moving the view away from the end stops following")
+
+    var window = ThreadScroll.Window()
+    precondition(window.count == 40)
+    precondition(!window.reveal(received: 40, automatically: false) && window.count == 80,
+      "With every received item shown, reading back asks the host for the page before")
+    precondition(window.reveal(received: 200, automatically: false) && window.count == 120,
+      "Items already received are shown without another request")
+    precondition(window.settle() && window.count == 40, "Back at the end, rows read back are dropped")
+    precondition(!window.settle(), "The latest page is never dropped")
+    _ = window.reveal(received: 40, automatically: true)
+    precondition(!window.settle() && window.count == 80, "Rows that fill a short window stay")
   }
 }

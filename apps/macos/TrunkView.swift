@@ -44,6 +44,9 @@ struct TrunkView: View {
   // An automatic page that fills a short thread shows no loader.
   @State private var filling = false
   @State private var memory = ScrollMemory()
+  @State private var window = ThreadScroll.Window()
+  // The received items that are laid out.
+  private var shown: ArraySlice<TrunkEntry> { items.suffix(window.count) }
 
   private var scrollStatus: String {
     if initialLoading { return "Loading history." }
@@ -52,21 +55,24 @@ struct TrunkView: View {
     if historyLoading { return "Loading earlier history. \(loaded)" }
     if atEnd { return "Latest history. \(loaded)" }
     if atStart {
-      return "\(earlier == nil ? "Start of history." : "Start of loaded history. Earlier history is available.") \(loaded)"
+      let more = earlier != nil || items.count > shown.count
+      return "\(more ? "Start of loaded history. Earlier history is available." : "Start of history.") \(loaded)"
     }
     return loaded
   }
 
   private func requestEarlier(automatically: Bool) {
-    guard !initialLoading && !historyLoading, let earlier, let first = items.first?.id,
-      first != memory.first else { return }
+    guard !initialLoading && !historyLoading, let first = shown.first?.id, first != memory.first,
+      earlier != nil || items.count > shown.count else { return }
     memory.first = first
+    // Items already received are shown first; only then is the host asked.
+    if window.reveal(received: items.count, automatically: automatically) { return }
     filling = automatically
-    earlier(40)
+    earlier?(ThreadScroll.Window.page)
   }
   private func scrolled(to new: ThreadScroll.Frame) {
     // An earlier page or the loader above the rows changes the thread's top.
-    let top = ScrollMemory.Top(first: items.first?.id, loader: historyLoading && !filling)
+    let top = ScrollMemory.Top(first: shown.first?.id, loader: historyLoading && !filling)
     if let seen = memory.top, seen.first != nil, seen != top { memory.follow.grewAtTop = true }
     memory.top = top
     let scrolling = memory.phase == .interacting || memory.phase == .decelerating
@@ -79,8 +85,15 @@ struct TrunkView: View {
     let start = new.offset < ThreadScroll.nearStart
     if atEnd != end { atEnd = end }
     if atStart != start { atStart = start }
+    // Back at the end, rows read back no longer need laying out.
+    if end && memory.follow.following && !historyLoading {
+      var settled = window
+      if settled.settle() { window = settled }
+    }
     // Leaving the start lets a page that never arrived be asked for again.
     if !start && !historyLoading { memory.first = nil }
+    // Wait until what joined above is in place: until then the offset is stale.
+    if memory.follow.grewAtTop { return }
     // Fill a thread shorter than the window; otherwise wait for the reader.
     if new.content <= new.container { requestEarlier(automatically: true) }
     else if scrolling && start { requestEarlier(automatically: false) }
@@ -91,14 +104,14 @@ struct TrunkView: View {
   var body: some View {
     // The trunk starts at the Lead's first node: the request that opens a task
     // sits above it, and a task with only that request draws no line yet.
-    let opening = items.prefix { item in
+    let opening = shown.prefix { item in
       switch item.value {
       case .user, .gap: true
       default: false
       }
     }
-    let rest = items.dropFirst(opening.count)
-    let lastUser = items.last { if case .user = $0.value { true } else { false } }?.id
+    let rest = shown.dropFirst(opening.count)
+    let lastUser = shown.last { if case .user = $0.value { true } else { false } }?.id
     // Eager on purpose: lazy rows at the live end of the thread could keep
     // re-placing themselves inside one SwiftUI update while an accessibility
     // client read the window, so the app never returned to its event loop

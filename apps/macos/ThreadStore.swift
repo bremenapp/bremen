@@ -139,40 +139,75 @@ enum ThreadScroll {
   static let nearStart: CGFloat = 300
   static func atEnd(_ frame: Frame) -> Bool { frame.offset + frame.container >= frame.content - 2 }
 
+  // How many of the received items to lay out: the latest page, and more as the
+  // reader scrolls back. Rows read back are dropped again once the reader returns
+  // to the end, so a long history costs layout only while it is being read.
+  struct Window {
+    static let page = 40
+    private(set) var count = page
+    // What filling a window shorter than the screen needed; never dropped.
+    private var kept = page
+    // Shows one more page. False when every received item is already shown and
+    // the host has to send the page before them.
+    mutating func reveal(received: Int, automatically: Bool) -> Bool {
+      let local = received > count
+      count = min(received, count) + Self.page
+      if automatically { kept = count }
+      return local
+    }
+    // Back at the end: lay out only what was kept. True when rows were dropped.
+    mutating func settle() -> Bool {
+      guard count > kept else { return false }
+      count = kept
+      return true
+    }
+  }
+
   // The thread follows its end until the reader scrolls away from it, and again
   // once they scroll back. New rows and a resized window never decide that.
   struct Follow {
     var following = true
-    // An earlier page or the loader joined above the rows; its height comes with a later frame.
+    // Rows or the loader are joining above; set by the view, cleared once
+    // a frame arrives with the content height unchanged.
     var grewAtTop = false
     private var last: Frame?
     // A move to the end that has not landed yet: SwiftUI can apply it against
     // the previous content height first.
     private var settling = false
+    // The reader's distance from the end in the last settled frame. Frames that
+    // arrive before a move lands still carry the offset from before it.
+    private var fromEnd: CGFloat = 0
     // `scrolling`: the reader is dragging or the view is coasting from their gesture.
     mutating func update(_ new: Frame, scrolling: Bool) -> Move? {
       let old = last ?? new
       last = new
-      if grewAtTop && new.content != old.content {
+      guard new.content != old.content || new.container != old.container else {
         grewAtTop = false
-        // What joined above leaves the rows on screen where they were.
-        if !following { return .to(old.offset + new.content - old.content) }
+        fromEnd = new.content - new.offset
+        if scrolling {
+          following = ThreadScroll.atEnd(new)
+          settling = false
+          return nil
+        }
+        // The view moved without the reader: a move still landing, or an assistive app.
+        if settling {
+          if ThreadScroll.atEnd(new) { settling = false; return nil }
+          return .end
+        }
+        following = ThreadScroll.atEnd(new)
+        return nil
       }
+      // What joined above leaves the rows on screen where they were.
+      if grewAtTop && !following { return .to(new.content - fromEnd) }
       if scrolling {
         following = ThreadScroll.atEnd(new)
         settling = false
-        return nil
-      }
-      if new.content != old.content || new.container != old.container {
+      } else {
         settling = following && !ThreadScroll.atEnd(new)
-        return settling ? .end : nil
+        if settling { return .end }
       }
-      // The view moved without the reader: a move still landing, or an assistive app.
-      if settling {
-        if ThreadScroll.atEnd(new) { settling = false; return nil }
-        return .end
-      }
-      following = ThreadScroll.atEnd(new)
+      // Rows changed below a reader further back; the view stays where it is.
+      fromEnd = new.content - new.offset
       return nil
     }
   }
