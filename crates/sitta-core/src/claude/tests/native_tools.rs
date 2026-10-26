@@ -187,20 +187,25 @@ fn native_commands_cannot_release_the_workspace_without_a_matching_writer_receip
 }
 
 #[test]
-fn native_read_only_assignment_denies_edits_and_launches_a_write_denying_sandbox() {
+fn native_read_only_assignment_denies_edits_and_launches_a_task_denying_sandbox() {
     let mut p = Project::with_access("low", false);
     let mut s = connect(&mut p);
     let settings: Value =
         serde_json::from_slice(&fs::read(p.root.path().join("launch-settings")).unwrap()).unwrap();
+    // Only the task is unwritten; the run's temporary directory stays usable.
     assert_eq!(
         settings["sandbox"],
         json!({"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,
                "network":{"allowedDomains":["*"]},"enableWeakerNetworkIsolation":true,
-               "filesystem":{"denyWrite":["/"]}})
+               "filesystem":{"denyWrite":[p.task.workspace]}})
     );
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    for tool in ["Edit", "Write", "NotebookEdit"] {
+        assert!(deny.contains(&json!(tool)), "{tool}");
+    }
     assert_eq!(
-        settings["permissions"],
-        json!({"deny":["Edit","Write","NotebookEdit"]})
+        settings["permissions"]["allow"],
+        json!(["Glob", "Grep", "Read", "WebFetch", "WebSearch"])
     );
     s.start_turn(&mut p.store, "read only").unwrap();
     let r = approval(&mut s, &mut p.store);
@@ -241,6 +246,10 @@ fn work_assignment_asks_before_leaving_the_sandbox_and_denies_user_settings_edit
         let rule = format!("Edit(/{}/{name})", profile.display());
         assert!(deny.iter().any(|v| v == &json!(rule)), "{rule}");
     }
+    // Edits inside the task pass; any other edit is a host approval request.
+    let allow = settings["permissions"]["allow"].as_array().unwrap();
+    let task = format!("Edit(/{}/**)", p.task.workspace.display());
+    assert!(allow.contains(&json!(task)), "{allow:?}");
 }
 
 #[test]

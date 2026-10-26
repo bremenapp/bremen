@@ -834,6 +834,7 @@ pub struct ClaudeAttempt {
     pub(super) last_prompt: Option<(String, i64)>,
     pub(super) session_instruction_bytes: u64,
     pub(crate) tools: crate::role_tools::Tools,
+    pub(super) _runtime: tempfile::TempDir,
 }
 impl ClaudeAttempt {
     pub(crate) fn before_role_result(&mut self, store: &mut Store) -> Result<()> {
@@ -926,9 +927,14 @@ impl ClaudeAttempt {
         if let Some(git) = &git {
             git.environment(&mut spec)?;
         }
+        let workspace = store.task(attempt.task_id)?.workspace;
+        // A short path keeps Claude's socket below macOS's length limit.
+        let runtime = tempfile::Builder::new().prefix("sc-").tempdir_in("/tmp")?;
         let forced = sandbox::apply(
             &mut spec,
-            &store.task(attempt.task_id)?.workspace,
+            &workspace,
+            &store.git_write_directories(attempt.task_id)?,
+            &runtime.path().canonicalize()?,
             a.writes_workspace,
         )?;
         let session_persisted = a.writes_workspace;
@@ -989,6 +995,7 @@ impl ClaudeAttempt {
             display: display::DisplayState::default(),
             native: native::NativeState::default(),
             usage_baseline: previous.map(|s| s.conversation_usage).unwrap_or_default(),
+            _runtime: runtime,
             requests: Default::default(),
             last_prompt: None,
             session_instruction_bytes: addition.len() as u64,
@@ -1000,7 +1007,13 @@ impl ClaudeAttempt {
         native::validate_mcp(&m)?;
         let dialog = this.rpc(store, "get_sandbox_dialog", json!({}))?;
         let rules = this.rpc(store, "list_permission_rules", json!({}))?;
-        sandbox::verify(&dialog, &rules, &forced, this.assignment.writes_workspace)?;
+        sandbox::verify(
+            &dialog,
+            &rules,
+            &forced,
+            &workspace,
+            this.assignment.writes_workspace,
+        )?;
         if this.tools.enabled() {
             wire::wait_tools(&m, || this.rpc(store, "mcp_status", json!({})))?;
         }

@@ -1,4 +1,9 @@
 pub(crate) mod codex_runtime;
+#[allow(
+    dead_code,
+    reason = "Only the crate's own provider tests run the containment scenarios."
+)]
+pub(crate) mod conformance;
 pub(crate) mod fixture_cache;
 use anyhow::{ensure, Context, Result};
 use sitta_core::antigravity::{AntigravityAttempt, AntigravityDiscovery, AntigravityEvent};

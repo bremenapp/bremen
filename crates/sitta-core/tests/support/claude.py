@@ -3,7 +3,7 @@ import json,sys,time,sqlite3,hashlib,os
 from pathlib import Path
 from datetime import datetime,timezone
 root=Path(__file__).parent
-state=Path(os.environ.get('CLAUDE_CODE_TMPDIR',str(root)))
+state=root
 profile = Path(os.environ['CLAUDE_CONFIG_DIR']) if os.environ.get('CLAUDE_CONFIG_DIR') else None
 fixture_mode=(root/'mode').read_text() if (root/'mode').exists() else ''
 fixture_version=fixture_mode.removeprefix('version-') if fixture_mode.startswith('version-') else '2.1.286'
@@ -294,7 +294,7 @@ for line in sys.stdin:
    while not (root/'quota-release').exists():time.sleep(.002)
   reply(i,quota())
  elif name=='list_permission_rules':
-  forced=[{'behavior':b,'source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-sandbox-rule'} for b,l in settings.get('permissions',{}).items() if b in ['ask','deny'] for t in l]
+  forced=[{'behavior':b,'source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-sandbox-rule'} for b,l in settings.get('permissions',{}).items() if b in ['ask','deny','allow'] for t in l]
   reply(i,{} if mode()=='missing-permission-metadata' else {'state':{'managedOnly':mode()=='managed-rules-only','rules':forced+[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
  elif name=='mcp_status':reply(i,{'mcpServers':([{'name':'sitta_crew','source':'sdk','status':'failed' if mode()=='no-crew-tools' else 'connected'}] if 'sitta_crew' in sdk_servers else []) + ([{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}])})
  elif name=='stop_task':

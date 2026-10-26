@@ -118,4 +118,4 @@ try:
     cli.wait(15)
 except subprocess.TimeoutExpired:
     cli.kill()
-json.dump({"dialog": (dialog or {}).get("response"), "rules": (rules or {}).get("response"), "forced": job["forced"], "permissions": permissions, "results": results}, sys.stdout)
+json.dump({"dialog": (dialog or {}).get("response"), "rules": (rules or {}).get("response"), "permissions": permissions, "results": results}, sys.stdout)
