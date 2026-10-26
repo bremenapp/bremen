@@ -1539,7 +1539,7 @@ private struct StopCard: View {
   }
 }
 
-private struct ApprovalCard: View {
+struct ApprovalCard: View {
   let kind: String
   let reason: String?
   let detail: String
