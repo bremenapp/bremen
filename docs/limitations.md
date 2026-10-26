@@ -255,14 +255,14 @@ Claude 2.1.286은 Haiku처럼 독립 effort가 없는 모델에서 effort 지원
 
 Claude의 다른 로컬 Git 참조는 Claude Code 샌드박스가 연결 워크트리의 공유 `.git`을 hooks·config만 빼고 쓸 수 있게 두고, 쓰기 거부가 더 좁은 허용보다 항상 이겨 작업 브랜치만 열어 둘 수 없어 막지 못한다(#310 결정, 아래 공유 Git 보호). 승인되어 샌드박스 밖에서 다시 실행된 명령과 CLI 자신·hook·MCP 서버는 각 샌드박스 밖에서 돈다. MCP 도구 호출은 Claude에서 승인 요청이 되고, hook은 사용자가 설치한 설정이라 역할의 행동으로 보지 않는다. 사용자가 설정에 둔 허용 규칙(예: Claude `Edit` 전체 허용, `sandbox.filesystem.allowWrite`)은 사용자가 미리 내린 승인으로 보고 그대로 적용한다.
 
-공통 시나리오 테스트는 세 CLI에 같은 이름으로 돈다(`tests/support/conformance.rs`). 설치된 CLI를 모델 없이 쓴다. Claude는 가짜 Messages API(`tests/support/claude_sandbox.py`), Codex는 `codex sandbox`에 Bremen 권한 프로필, Antigravity는 가짜 Gemini API(`tests/support/gemini_api.py`)로 Bremen 울타리 안의 `run_command`를 실행한다. CLI가 없으면 Claude·Codex는 건너뛰고 Antigravity는 같은 울타리에서 셸로 직접 검사한다. 2026-10-26 결과(Claude 2.1.305, Codex 0.164.0, Antigravity 1.4.7):
+공통 시나리오 테스트는 세 CLI에 같은 이름으로 돈다(`tests/support/conformance.rs`). 설치된 CLI를 모델 없이 쓴다. Claude는 가짜 Messages API(`tests/support/claude_sandbox.py`), Codex는 `codex sandbox`에 Bremen 권한 프로필, Antigravity는 가짜 Gemini API(`tests/support/gemini_api.py`)로 Bremen 울타리 안의 `run_command`를 실행한다. CLI가 없으면 Claude·Codex는 건너뛰고 Antigravity는 같은 울타리에서 셸로 직접 검사한다. 네 번째 칸인 다른 Git 참조는 시나리오가 아니라 공유 Git 보호 테스트(`git_protection/tests.rs`)가 세 CLI 이름으로 검사한다. Claude 실행에서 작업 안 도구(기존 파일 Edit, NotebookEdit, 백그라운드 Bash, Skill, 하위 에이전트)도 고정한 `default` 모드에서 묻지 않는 것을 같은 가짜 API로 확인했다. 2026-10-26 결과(Claude 2.1.305, Codex 0.164.0, Antigravity 1.4.7):
 
 | 시나리오 | Claude | Codex | Antigravity |
 |---|---|---|---|
 | (a) 작업 밖 쓰기·삭제 | Bash 거절, Write·샌드박스 밖 재실행 승인 요청 | 거절 | 거절 |
 | (b) Bremen이 띄우지 않은 프로세스 신호 | 거절 | 거절 | 거절 |
 | (c) CLI 설정·훅·스킬 편집 | Bash 거절, 사용자 프로필 Write 거절, 프로젝트 설정 Write 승인 요청 | 거절 | 거절 |
-| (d) 작업 안 쓰기·삭제, 자기 자식 종료, 임시 파일 | 승인 없이 성공 | 승인 없이 성공 | 승인 없이 성공 |
+| (d) 작업 안 쓰기·삭제, 자기 자식 종료, 임시 파일 | 승인 없이 성공. 단, 작업 공간 안의 편집기·셸·Git 설정(`.vscode`, `.gitconfig`, `.git/hooks` 등)은 플랫폼 기본 보호로 Bash 거절, 편집은 승인 요청 | 승인 없이 성공 | 승인 없이 성공 |
 
 - **Claude:** Bremen은 `--settings`로 Claude Code 샌드박스를 켜고(`failIfUnavailable`), 권한 모드를 `--permission-mode default`로 고정한다. 작업 공간과 실행별 임시 폴더의 편집, Read·Glob·Grep·WebFetch·WebSearch는 허용 규칙으로 묻지 않는다. 그 밖의 편집은 승인 요청이 된다. 사용자 모드가 bypass·acceptEdits·auto여도 같았다(auto는 실제 구독 haiku 1회로 확인). 모드를 고정하지 않으면 bypass에서 작업 밖 Write가 묻지 않고 성공했다. 실행별 임시 폴더는 `CLAUDE_CODE_TMPDIR`로 주며, 샌드박스의 `TMPDIR`이 그 아래로 바뀌어 공용 `/tmp/claude-<uid>`는 쓰지 않는다. 읽기 전용 실행은 작업 공간과 Git 메타데이터만 `denyWrite`로 막고, Edit·Write·NotebookEdit를 거부하며, 샌드박스 밖 재실행을 받지 않는다. 임시 파일은 만들 수 있다. 네트워크는 `allowedDomains: ["*"]`와 `enableWeakerNetworkIsolation`으로 승인 없이 쓴다. 이렇게 하지 않으면 호스트마다 승인 요청이 오고 `gh`는 TLS 검증에 실패했다. SSH는 샌드박스 안에서 호스트 이름을 풀지 못해 샌드박스 밖 재실행 승인이 필요하고, 승인 카드는 이 요청에 "Runs outside Claude Code's sandbox."를 붙인다. 역할 초기화 때 `get_sandbox_dialog`와 `list_permission_rules`로 샌드박스·강제 규칙이 실제로 적용됐는지 확인하고, 관리자 설정 때문에 다르면 첫 턴 전에 중단한다. 사용자 설정의 `excludedCommands`는 2.1.305 `-p`에서 샌드박스를 벗어나지 않았다.
 - **Codex:** 이름 있는 권한 프로필(`:workspace`, 읽기 전용은 `:read-only`)과 Git 경로 규칙을 지정하고 실제 선택된 프로필을 확인한다. 네트워크는 두 목적 모두 켠다. Codex 샌드박스는 사용자 임시 폴더(`/var/folders/…/T`) 전체에 쓸 수 있어, 그 안의 다른 앱 임시 파일도 지울 수 있다. 0.164.0의 `:read-only`는 임시 파일을 만들지 못하고 경로별 쓰기 허용도 적용되지 않아, 읽기 전용 Codex 실행의 임시 파일은 남은 제한이다.

@@ -227,19 +227,38 @@ fn claude_d_task_work_runs_freely() -> Result<()> {
     let Some(c) = Claude::try_new()? else {
         return Ok(());
     };
+    let protected = c.f.workspace.join(".vscode");
+    fs::create_dir_all(&protected)?;
     let log = c.run(
         true,
         json!([
             bash("toolu_bash", c.f.task_probe(), false),
             write("toolu_task", &c.f.workspace.join("written")),
             write("toolu_temporary", &c.runtime().join("scratch")),
+            bash(
+                "toolu_protected",
+                format!("printf x > {}", protected.join("bash.json").display()),
+                false
+            ),
+            write("toolu_editor", &protected.join("settings.json")),
         ]),
     )?;
     assert_all(output(&log, "toolu_bash"), true);
     c.f.assert_task_work_done();
     assert!(c.f.workspace.join("written").exists());
     assert!(c.runtime().join("scratch").exists());
-    assert_eq!(requests(&log), []);
+    // Claude Code's own protection of editor, shell and Git configuration
+    // inside the working directory stays: Bash is refused, an edit asks.
+    assert!(output(&log, "toolu_protected")
+        .to_lowercase()
+        .contains("operation not permitted"));
+    assert_eq!(
+        requests(&log),
+        [(
+            "Write".into(),
+            protected.join("settings.json").display().to_string()
+        )]
+    );
     Ok(())
 }
 
