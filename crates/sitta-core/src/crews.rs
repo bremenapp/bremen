@@ -217,12 +217,12 @@ impl CrewConfig {
             roles: [
                 ("orchestrator", "Lead", "Plan the next action from the request, saved progress and evidence. Answer simple questions yourself; give reading, commands and edits to the team's roles and decide from their results."),
                 ("architecture", "Architecture", "Investigate the relevant code, documents and history, then choose the structure and approach from the request and evidence. Use read-only subagents within this role when they help the investigation."),
-                ("implementation", "Implementation", "Implement the requested change and respond to verification failures."),
-                ("verification", "Verification", "Independently inspect the changes and propose checks grounded in the requested outcome."),
+                ("implementation", "Coding", "Implement the requested change and respond to verification failures."),
+                ("verification", "Review", "Independently inspect the changes and propose checks grounded in the requested outcome."),
                 ("computer_use", "Computer Use", "Operate the real app, browser or desktop when the work needs the screen: check a running UI, reproduce a reported problem, or complete a step no API covers. Use only computer use tools supplied by the provider CLI. Report what you observed with screenshots. Request approval through Sitta before signing in, buying, sending messages, deleting data or changing settings. If the tools are unavailable, report the limitation instead of claiming screen verification."),
                 ("design", "Design", "Design screen flows, UI and visual details around the user's goal and the product's established design. Check the result in its intended context."),
                 ("writing", "Writing", "Write and edit documents, pull requests and interface text. Preserve facts, decisions and the intended voice; make the meaning clear to the reader."),
-                ("diagram", "Diagram", "Create architecture diagrams, flow diagrams and data charts that explain the relevant relationships. Ground labels and values in evidence and choose a form suited to the audience."),
+                ("diagram", "Diagrams", "Create architecture diagrams, flow diagrams and data charts that explain the relevant relationships. Ground labels and values in evidence and choose a form suited to the audience."),
             ].into_iter()
             // Retain the definition until a screen path supports approval and cleanup.
             .filter(|(id, _, _)| *id != "computer_use")
@@ -231,10 +231,12 @@ impl CrewConfig {
 
                 symbol: match name {
                     "Architecture" => RoleSymbol::Layers,
+                    "Coding" => RoleSymbol::Code,
+                    "Review" => RoleSymbol::ShieldCheck,
                     "Computer Use" => RoleSymbol::Cursor,
                     "Design" => RoleSymbol::Brush,
                     "Writing" => RoleSymbol::Pen,
-                    "Diagram" => RoleSymbol::Nodes,
+                    "Diagrams" => RoleSymbol::Nodes,
                     _ => RoleSymbol::for_name(name),
                 },
                 definition: None,

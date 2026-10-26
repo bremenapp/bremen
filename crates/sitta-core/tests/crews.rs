@@ -1199,11 +1199,11 @@ fn symbols_survive_role_edits_and_legacy_snapshots_without_rewriting_history() {
     for (name, expected) in [
         ("Lead", RoleSymbol::Compass),
         ("Architecture", RoleSymbol::Layers),
-        ("Implementation", RoleSymbol::Code),
-        ("Verification", RoleSymbol::ShieldCheck),
+        ("Coding", RoleSymbol::Code),
+        ("Review", RoleSymbol::ShieldCheck),
         ("Design", RoleSymbol::Brush),
         ("Writing", RoleSymbol::Pen),
-        ("Diagram", RoleSymbol::Nodes),
+        ("Diagrams", RoleSymbol::Nodes),
     ] {
         assert_eq!(
             roles
@@ -1269,7 +1269,7 @@ fn symbols_survive_role_edits_and_legacy_snapshots_without_rewriting_history() {
         "Computer Use",
         "Design",
         "Writing",
-        "Diagram",
+        "Diagrams",
     ] {
         let mut custom = legacy["roles"][0].clone();
         custom["name"] = serde_json::json!(name);
@@ -1581,11 +1581,11 @@ fn fresh_install_has_seven_roles_and_four_default_crew_members() {
         [
             "Lead",
             "Architecture",
-            "Implementation",
-            "Verification",
+            "Coding",
+            "Review",
             "Design",
             "Writing",
-            "Diagram"
+            "Diagrams"
         ]
     );
     let crew = p.store.default_crew().unwrap();
@@ -1595,7 +1595,7 @@ fn fresh_install_has_seven_roles_and_four_default_crew_members() {
             .iter()
             .map(|r| r.name.as_str())
             .collect::<Vec<_>>(),
-        ["Lead", "Architecture", "Implementation", "Verification"]
+        ["Lead", "Architecture", "Coding", "Review"]
     );
     p.reopen();
     assert_eq!(p.store.roles().unwrap().len(), 7);

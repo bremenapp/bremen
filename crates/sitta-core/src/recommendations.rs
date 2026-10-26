@@ -389,11 +389,11 @@ mod tests {
             r.for_role("Lead").unwrap().model.as_ref().unwrap().model,
             "claude-opus-5-5"
         );
-        let implementation = r.for_role("Implementation").unwrap();
+        let implementation = r.for_role("Coding").unwrap();
         assert_eq!(implementation.effort, Some(Effort::from("low")));
         assert!(implementation.used_default_effort);
         assert_eq!(
-            r.for_role("Verification").unwrap().effort,
+            r.for_role("Review").unwrap().effort,
             Some(Effort::from("high"))
         );
         let r2 = super::calculate(
@@ -406,7 +406,7 @@ mod tests {
                 Some("xhigh"),
             )],
         );
-        assert!(r2.for_role("Implementation").is_none());
+        assert!(r2.for_role("Coding").is_none());
         assert!(!r2.roles[2].candidates[0].used_default_effort);
         assert!(r2.roles[2].candidates[0].effort.is_none());
         assert_eq!(
@@ -425,7 +425,7 @@ mod tests {
             None,
         )];
         let r = super::calculate(&clients, &catalog);
-        let verification = r.for_role("Verification").unwrap();
+        let verification = r.for_role("Review").unwrap();
         assert_eq!(verification.requested_effort, Effort::from("high"));
         assert_eq!(verification.effort, Some(Effort::from("medium")));
         assert!(verification.used_default_effort);
@@ -437,7 +437,7 @@ mod tests {
             None,
         )];
         assert!(super::calculate(&clients, &catalog)
-            .for_role("Verification")
+            .for_role("Review")
             .is_none());
     }
 
@@ -452,14 +452,14 @@ mod tests {
             None,
         )];
         let r = super::calculate(&clients, &catalog);
-        let diagram = r.for_role("Diagram").unwrap();
+        let diagram = r.for_role("Diagrams").unwrap();
         assert_eq!(
             diagram.model.as_ref().unwrap().model,
             "gemini-3.8-flash-medium"
         );
         assert_eq!(diagram.requested_effort, Effort::from("medium"));
         assert_eq!(diagram.effort, Some(Effort::ModelDefined));
-        assert!(r.for_role("Verification").is_none());
+        assert!(r.for_role("Review").is_none());
         let r = super::calculate(
             &clients,
             &[cap(

@@ -337,7 +337,7 @@ fn connection_and_first_open_fill_only_empty_roles_without_model_turns() -> Resu
         .is_some_and(|m| m.model == "gpt-6.1-sol")));
     assert!(filled
         .iter()
-        .filter(|r| matches!(r.definition.name.as_str(), "Lead" | "Implementation"))
+        .filter(|r| matches!(r.definition.name.as_str(), "Lead" | "Coding"))
         .all(|r| r.definition.effort == Some(Effort::from("low"))));
     assert!(!fixture
         .executable
