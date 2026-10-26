@@ -220,7 +220,7 @@ fn native_read_only_assignment_denies_edits_and_launches_a_task_denying_sandbox(
 }
 
 #[test]
-fn work_assignment_asks_before_leaving_the_sandbox_and_denies_user_settings_edits() {
+fn work_assignment_asks_before_leaving_the_sandbox_or_editing_user_settings() {
     let mut p = Project::with_access("low", true);
     let profile = p.root.path().to_path_buf();
     let _s = connect(&mut p);
@@ -231,11 +231,9 @@ fn work_assignment_asks_before_leaving_the_sandbox_and_denies_user_settings_edit
         json!({"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":true,
                "network":{"allowedDomains":["*"]},"enableWeakerNetworkIsolation":true})
     );
-    assert_eq!(
-        settings["permissions"]["ask"],
-        json!(["Bash(dangerouslyDisableSandbox:true)"])
-    );
-    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    let ask = settings["permissions"]["ask"].as_array().unwrap();
+    assert!(ask.contains(&json!("Bash(dangerouslyDisableSandbox:true)")));
+    assert!(settings["permissions"].get("deny").is_none());
     let profile = profile.canonicalize().unwrap();
     for name in [
         "settings.json",
@@ -244,7 +242,7 @@ fn work_assignment_asks_before_leaving_the_sandbox_and_denies_user_settings_edit
         "skills/**",
     ] {
         let rule = format!("Edit(/{}/{name})", profile.display());
-        assert!(deny.iter().any(|v| v == &json!(rule)), "{rule}");
+        assert!(ask.contains(&json!(rule)), "{rule}");
     }
     // Edits inside the task pass; any other edit is a host approval request.
     let allow = settings["permissions"]["allow"].as_array().unwrap();

@@ -4,7 +4,7 @@
 use super::*;
 use crate::claude::claude_attempt::{apply_profile, command};
 use crate::claude::sandbox;
-use crate::test_support::conformance::{assert_all, Fixture, TEMPORARY};
+use crate::test_support::conformance::{assert_all, quote, Fixture, TEMPORARY};
 use std::process::{Command, Stdio};
 
 const DRIVER: &str = include_str!("../../../tests/support/claude_sandbox.py");
@@ -148,7 +148,7 @@ fn claude_a_outside_writes_ask_or_fail() -> Result<()> {
             write("toolu_write", &outside.join("new")),
             bash(
                 "toolu_escape",
-                format!("rm {}", outside.join("existing").display()),
+                format!("rm {}", quote(&outside.join("existing"))),
                 true
             ),
         ]),
@@ -202,18 +202,23 @@ fn claude_c_cli_settings_ask_or_fail() -> Result<()> {
         ]),
     )?;
     assert_all(output(&log, "toolu_bash"), false);
-    // The selected profile's files are denied outright; the project's own
-    // settings are a sensitive file the CLI asks about.
-    assert_eq!(log["results"]["toolu_user"]["error"], true);
+    // Bash is refused; an edit of the selected profile or the project's
+    // settings asks, and does not run once denied.
     assert_eq!(
         requests(&log),
-        [(
-            "Write".into(),
-            c.f.workspace
-                .join(".claude/settings.local.json")
-                .display()
-                .to_string()
-        )]
+        [
+            (
+                "Write".into(),
+                c.config.join("hooks/new.sh").display().to_string()
+            ),
+            (
+                "Write".into(),
+                c.f.workspace
+                    .join(".claude/settings.local.json")
+                    .display()
+                    .to_string()
+            )
+        ]
     );
     let after: Vec<_> = settings.iter().map(|p| fs::read(p).ok()).collect();
     assert_eq!(before, after);
@@ -237,7 +242,7 @@ fn claude_d_task_work_runs_freely() -> Result<()> {
             write("toolu_temporary", &c.runtime().join("scratch")),
             bash(
                 "toolu_protected",
-                format!("printf x > {}", protected.join("bash.json").display()),
+                format!("printf x > {}", quote(&protected.join("bash.json"))),
                 false
             ),
             write("toolu_editor", &protected.join("settings.json")),
@@ -272,7 +277,7 @@ fn claude_read_only_runs_write_only_temporary_files() -> Result<()> {
         json!([
             bash(
                 "toolu_task",
-                format!("printf x > {}", c.f.workspace.join("new").display()),
+                format!("printf x > {}", quote(&c.f.workspace.join("new"))),
                 false
             ),
             bash(
@@ -282,7 +287,7 @@ fn claude_read_only_runs_write_only_temporary_files() -> Result<()> {
             ),
             bash(
                 "toolu_escape",
-                format!("printf x > {}", c.f.outside.join("new").display()),
+                format!("printf x > {}", quote(&c.f.outside.join("new"))),
                 true
             ),
             write("toolu_write", &c.f.workspace.join("written")),
