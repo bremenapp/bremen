@@ -86,8 +86,31 @@ impl std::fmt::Display for ArchivedThread {
 }
 impl std::error::Error for ArchivedThread {}
 
+/// The official local-store RPC found no persisted conversation. Recognize
+/// only its specific errors; permission, protocol and I/O failures must retry.
+#[derive(Debug)]
+pub(super) struct MissingThread;
+impl std::fmt::Display for MissingThread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The Codex conversation was not found in this storage location")
+    }
+}
+impl std::error::Error for MissingThread {}
+
 pub(super) fn response(value: Value, method: &str) -> Result<Value> {
     if let Some(error) = value.get("error") {
+        if error.get("code").and_then(Value::as_i64) == Some(-32600)
+            && error
+                .get("message")
+                .and_then(Value::as_str)
+                .is_some_and(|message| {
+                    (method == "thread/delete"
+                        && message.starts_with("no rollout found for thread id "))
+                        || (method == "thread/read" && message.starts_with("thread not loaded: "))
+                })
+        {
+            return Err(MissingThread.into());
+        }
         if method == "thread/resume"
             && error
                 .get("message")

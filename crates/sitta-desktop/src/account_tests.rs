@@ -335,6 +335,73 @@ fn account_removal_deletes_only_managed_profiles_for_both_providers() -> Result<
 }
 
 #[test]
+fn removing_codex_profile_retires_conversations_before_later_task_deletion() -> Result<()> {
+    for legacy in [false, true] {
+        let p = Project::new()?;
+        let fixture = p.fixture(FixtureProvider::Codex)?;
+        let mut host = AppHost::open(p.root.path())?;
+        host.connect(
+            Client::new(Provider::Codex, fixture.executable.clone()),
+            Some(&p.workspace),
+            73.,
+            &BTreeMap::new(),
+        )?;
+        let second = register_second(&mut host, &fixture.executable, Provider::Codex)?;
+        let sitta_core::providers::Discovery::Codex(discovery) =
+            second.discover(&mut host.store, &p.workspace)?
+        else {
+            unreachable!()
+        };
+        let discovery = support::Discovery::Codex(discovery);
+        let attempt = discovery.admit(&mut host.store, p.task.id, &fixture)?;
+        let mut session = discovery.connect(&mut host.store, attempt.id)?;
+        assert!(session.close(&mut host.store)?.confirmed());
+        if legacy {
+            let database = rusqlite::Connection::open(p.root.path().join("tasks.sqlite"))?;
+            database.execute(
+                "UPDATE provider_states SET data=json_remove(data,'$.storage') WHERE attempt_id=?1",
+                [attempt.id],
+            )?;
+        }
+        // Unsupported deletion must leave the connection and recovery UI usable.
+        let marker = fixture
+            .executable
+            .parent()
+            .unwrap()
+            .join("cleanup-delete-error");
+        fs::write(&marker, "")?;
+        assert!(remove(&mut host, &second, Some(vec![])).is_err());
+        assert!(second.profile.as_ref().unwrap().exists());
+        assert!(!p.root.path().join("account-removal.json").exists());
+        host.dispatch(Request::Home { before: None })?;
+        drop(host);
+        let mut host = AppHost::open(p.root.path())?;
+        host.dispatch(Request::Home { before: None })?;
+        assert!(host
+            .settings
+            .runtime
+            .clients
+            .iter()
+            .any(|client| client.provider == second.provider
+                && client.account == second.account
+                && client.profile == second.profile));
+        fs::remove_file(marker)?;
+        remove(&mut host, &second, Some(vec![]))?;
+        assert!(!second.profile.as_ref().unwrap().exists());
+        let state = serde_json::to_value(
+            sitta_core::codex::CodexAttempt::saved(&host.store, attempt.id)?.unwrap(),
+        )?;
+        assert_eq!(state["conversation_deleted"], true);
+        host.store.trash_task(p.task.id)?;
+        host.store.expire_trashed(Some(p.task.id))?;
+        assert!(host.store.purge_expired_tasks()?.is_empty());
+        assert!(host.store.trashed_tasks(None, 50)?.is_empty());
+        assert!(p.workspace.exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn account_removal_unlinks_default_logins_for_all_providers() -> Result<()> {
     for (provider, fixture_provider) in [
         (Provider::Codex, FixtureProvider::Codex),

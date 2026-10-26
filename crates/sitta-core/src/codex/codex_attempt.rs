@@ -24,8 +24,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) const CLI_VERSIONS: &[&str] = &["0.159.0", "0.159.2"];
-// The desktop catalog excludes this source while retaining durable history.
-// It is a desktop compatibility marker, not a permission or retention policy.
+// A best-effort desktop hint, not a visibility or access-control guarantee.
 pub(super) const HIDDEN_THREAD_SOURCE: &str = "chatgpt_hidden";
 pub(super) const DISABLED: &[&str] = &[
     "apps",
@@ -236,7 +235,7 @@ pub struct CodexDiscovery {
     /// Optional checks this connection could not confirm; see `CliCompatibility`.
     pub(crate) unverified: Vec<String>,
     /// New threads carry the hidden desktop source only when the schema declares it.
-    pub(crate) hidden_threads: bool,
+    pub(crate) source_tag_supported: bool,
     pub(crate) role_tools: bool,
     pub(super) executable: PathBuf,
     pub(super) codex_home: runtime::Home,
@@ -444,10 +443,12 @@ impl CodexDiscovery {
             "app-server initialization with Bremen isolation settings",
             initialize(&mut wire),
         )?;
-        let cli_version = check.require(
-            "code-mode host handshake and runtime identity",
-            runtime::check(&mut wire, &initialized, workspace),
-        )?;
+        let cli_version = check
+            .require(
+                "code-mode host handshake and runtime identity",
+                runtime::check(&mut wire, &initialized, workspace),
+            )?
+            .version;
         check.require(
             "stable CLI version metadata",
             if cli_version == check.version {
@@ -550,7 +551,7 @@ impl CodexDiscovery {
             allow_credits,
             cli_version,
             unverified: Vec::new(),
-            hidden_threads: schema.hidden_threads,
+            source_tag_supported: schema.source_tag_supported,
             role_tools: schema.role_tools,
             executable: executable.into(),
             codex_home: check.require("runtime home identity", runtime::home(&initialized))?,
@@ -683,12 +684,14 @@ impl CodexAttempt {
             running: Some(running),
             wire,
             state: CodexState {
-                hidden_thread: discovery.hidden_threads
+                hidden_thread: discovery.source_tag_supported
                     && previous_thread.as_ref().is_none_or(|s| s.hidden_thread),
                 attempt_id: id,
                 cli_version: String::new(),
                 account: discovery.account.clone(),
                 thread_id: None,
+                storage: None,
+                conversation_deleted: false,
                 turn_id: None,
                 turn_status: None,
                 plan: Vec::new(),
@@ -732,7 +735,8 @@ impl CodexAttempt {
             "Codex home changed after discovery"
         );
         let workspace = store.task(attempt.task_id)?.workspace;
-        let running_version = runtime::check(&mut this.wire, &initialized, &workspace)?;
+        let runtime = runtime::check(&mut this.wire, &initialized, &workspace)?;
+        let running_version = runtime.version;
         ensure!(
             running_version == discovery.cli_version,
             "Codex changed after capability verification; reconnect the CLI"
@@ -743,6 +747,12 @@ impl CodexAttempt {
             .get("config")
             .context("Codex effective configuration is unavailable")?;
         runtime::settings(config, false)?;
+        this.state.storage = Some(super::cleanup::Storage::capture(
+            &discovery.executable,
+            &initialized,
+            runtime.pid,
+        )?);
+        store.save_provider_state(id, &this.state)?;
         if let Some(policy) = &this.native_policy {
             policy.verify(config)?;
         }
@@ -778,7 +788,7 @@ impl CodexAttempt {
                         previous_thread = None;
                         this.state.resumed = false;
                         this.state.usage_baseline = None;
-                        this.state.hidden_thread = discovery.hidden_threads;
+                        this.state.hidden_thread = discovery.source_tag_supported;
                         this.start_thread(store, start)?
                     }
                     other => other?,
@@ -816,13 +826,12 @@ impl CodexAttempt {
         let thread = response
             .get("thread")
             .context("Codex thread is unavailable")?;
-        if this.state.hidden_thread {
-            ensure!(
-                thread.get("threadSource").and_then(Value::as_str) == Some(HIDDEN_THREAD_SOURCE)
-                    && thread.get("ephemeral").and_then(Value::as_bool) == Some(false),
-                "Codex did not preserve a durable hidden execution thread"
-            );
-        }
+        ensure!(
+            thread.get("ephemeral").and_then(Value::as_bool) == Some(false),
+            "Codex did not preserve a durable execution thread"
+        );
+        this.state.hidden_thread =
+            thread.get("threadSource").and_then(Value::as_str) == Some(HIDDEN_THREAD_SOURCE);
         let cli_version = protocol::text(thread, "cliVersion")?;
         ensure!(
             cli_version == running_version,

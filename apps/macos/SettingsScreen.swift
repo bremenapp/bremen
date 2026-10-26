@@ -70,8 +70,7 @@ struct SettingsScreen: View {
                   Button {
                     modal.confirm(
                       title: "Empty Trash?",
-                      message: "Every task in Trash is deleted now, with its history and the worktrees Bremen created. "
-                        + TrashScreen.kept,
+                      message: "Every task in Trash is permanently deleted. " + TrashScreen.removed + " " + TrashScreen.kept,
                       action: "Empty Trash"
                     ) { model.deleteTrashed() }
                   } label: {
@@ -317,9 +316,11 @@ struct AccountRow: View {
     return nil
   }
 
+  static let codexVisibility = "Bremen conversations may appear in the Codex app. Personal settings and conversation history are preserved."
+
   // What the connection could not confirm: an untested version, optional
   // checks that failed, or both. Nil when every check passed on a tested version.
-  static func caveat(_ compatibility: CLICompatibility) -> String? {
+  static func caveat(_ compatibility: CLICompatibility, provider: String? = nil) -> String? {
     var lines: [String] = []
     if compatibility.status == .capabilitiesVerified {
       let tested = compatibility.tested_versions.joined(separator: ", ")
@@ -328,7 +329,17 @@ struct AccountRow: View {
           + (tested.isEmpty ? "" : " Tested: \(tested)."))
     }
     if compatibility.unverified.contains("Crew tools") { lines.append("This CLI cannot lead") }
-    let other = compatibility.unverified.filter { $0 != "Crew tools" }
+    let visibility = ["Codex desktop visibility", "Codex source metadata", "durable hidden threads"]
+    if provider == "codex" || compatibility.unverified.contains(where: visibility.contains) {
+      lines.append(codexVisibility)
+    }
+    if compatibility.unverified.contains("Codex source metadata")
+      || compatibility.unverified.contains("durable hidden threads") {
+      lines.append("This CLI hasn't confirmed support for Bremen's visibility hint.")
+    }
+    let other = compatibility.unverified.filter {
+      $0 != "Crew tools" && !visibility.contains($0)
+    }
     if !other.isEmpty {
       lines.append("Connected without confirming: \(other.joined(separator: ", ")).")
     }
@@ -403,7 +414,8 @@ struct AccountRow: View {
           Text(([client.profile ?? client.executable, client.cli_version].compactMap { $0 }
             + (client.profile == nil ? ["default login"] : [])).joined(separator: " · "))
             .font(Typeface.mono(11)).foregroundStyle(Palette.fog).lineLimit(1).truncationMode(.middle)
-          if let compatibility = client.compatibility, let caveat = Self.caveat(compatibility) {
+          if let caveat = client.compatibility.flatMap({ Self.caveat($0, provider: client.provider) })
+            ?? (client.provider == "codex" ? Self.codexVisibility : nil) {
             Image(systemName: "info.circle").font(.system(size: 10)).foregroundStyle(Palette.fog)
               .tip(caveat).accessibilityLabel(caveat)
           }
@@ -487,12 +499,15 @@ struct AccountRow: View {
     let lines = AccountUseText.lines(uses)
     let login = client.profile == nil
       ? "Your CLI stays signed in." : "Bremen deletes this account's sign-in."
+    let history = client.provider == "codex" && client.profile != nil
+      ? "Linked Codex conversations are permanently deleted. Bremen task history stays."
+      : "Task history stays."
     modal.present {
       DialogCard(
         title: "Remove \(name)?",
         message: lines.isEmpty
-          ? "\(login) Task history stays."
-          : "These settings will need a new model. \(login) Task history stays.",
+          ? "\(login) \(history)"
+          : "These settings will need a new model. \(login) \(history)",
         extra: {
           if !lines.isEmpty {
             VStack(alignment: .leading, spacing: 4) {

@@ -353,7 +353,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(connectedHome.connection?.error == nil)
     precondition(connectedHome.connection?.compatibility?.status == .testedVersion)
     precondition(connectedHome.connection?.compatibility?.tested_versions == ["0.159.0", "0.159.2"])
-    precondition(connectedHome.connection?.compatibility?.unverified == [])
+    precondition(connectedHome.connection?.compatibility?.unverified == ["Codex desktop visibility"])
     precondition(connectedHome.clients[0].cli_version == "0.159.2")
     precondition(connectedHome.clients[0].compatibility == connectedHome.connection?.compatibility)
     precondition(connectedHome.connection?.model_catalog?.source == "codex_model_list")
@@ -373,7 +373,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(optionalHome.connection?.stage == .connected)
     precondition(optionalHome.connection?.error == nil)
     precondition(optionalHome.connection?.compatibility?.status == .testedVersion)
-    precondition(optionalHome.connection?.compatibility?.unverified == ["durable hidden threads"])
+    precondition(optionalHome.connection?.compatibility?.unverified == ["Codex desktop visibility", "Codex source metadata"])
     precondition(optionalHome.clients[0].compatibility == optionalHome.connection?.compatibility)
     try rejects(CLICompatibility.self,
       changing(fixtures["home_connected"]!["connection"]["compatibility"], "unverified", to: nil))

@@ -7,10 +7,9 @@ use crate::providers::compatibility::Check;
 /// members refuse the connection inside `validate` instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Schema {
-    /// `thread/start` accepts the hidden thread source and durable threads.
-    /// Without it new threads start without `threadSource` and may appear in
-    /// the Codex desktop's conversation list.
-    pub hidden_threads: bool,
+    /// `thread/start` accepts a source tag. This does not establish whether
+    /// another client receives the tag in listings or filters its sidebar.
+    pub source_tag_supported: bool,
     pub role_tools: bool,
 }
 
@@ -347,16 +346,26 @@ fn validate(requests: &Value, approvals: &Value, events: &Value, check: &Check) 
     // Hiding new threads from the desktop list is a display concern, so a
     // schema without it connects and names the gap instead.
     require(check, "thread resume", method(requests, "thread/resume"))?;
-    let hidden_threads = check
+    require(
+        check,
+        "durable conversation storage",
+        field(requests, "ThreadStartParams", "ephemeral", json!(false)),
+    )?;
+    // The schema and a thread/read echo cannot verify another app's sidebar.
+    // Keep this caveat even when the source tag is supported.
+    check.prefer::<()>(
+        "Codex desktop visibility",
+        Err(anyhow::anyhow!("External app visibility is not verified")),
+    );
+    let source_tag_supported = check
         .prefer(
-            "durable hidden threads",
+            "Codex source metadata",
             if field(
                 requests,
                 "ThreadStartParams",
                 "threadSource",
                 json!(HIDDEN_THREAD_SOURCE),
-            ) && field(requests, "ThreadStartParams", "ephemeral", json!(false))
-            {
+            ) {
                 Ok(())
             } else {
                 Err(anyhow::anyhow!("missing protocol member"))
@@ -404,7 +413,7 @@ fn validate(requests: &Value, approvals: &Value, events: &Value, check: &Check) 
         )
         .is_some();
     Ok(Schema {
-        hidden_threads,
+        source_tag_supported,
         role_tools,
     })
 }
