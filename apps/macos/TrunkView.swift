@@ -468,7 +468,8 @@ private struct BranchView: View {
       }
       .buttonStyle(.tactile)
       .tip(instructions ?? "")
-      .accessibilityLabel("\(branch.role), \(tone.spoken)")
+      // The button reads its parts (role, time, model, effort, account); the state follows.
+      .accessibilityValue(tone.spoken)
       if branch.redo > 0 {
         Label("Retry \(branch.redo)", systemImage: "arrow.clockwise").labelStyle(.titleAndIcon)
           .font(Typeface.text(11)).foregroundStyle(Palette.fog).fixedSize()
@@ -725,9 +726,9 @@ private struct ChipSheen: NSViewRepresentable {
   }
 }
 
-// The user's turn: an amber knot and the question with its choices. When a
-// choice comes with a file, the files sit side by side; a click opens one at
-// full size in the panel, and the line under it chooses.
+// The user's turn: the role it came from, then the question with its choices.
+// When a choice comes with a file, the files sit side by side; a click opens one
+// at full size in the panel, and the line under it chooses.
 private struct DecisionView: View {
   let text: String
   let author: ProseAuthor?
