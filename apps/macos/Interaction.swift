@@ -239,6 +239,27 @@ private final class TipPanel {
   }
 }
 
+// With macOS keyboard navigation on, every control takes focus, and a new
+// window or popover focuses its first control before any key is pressed. Focus
+// rings show from the first Tab until the next click, like the web's
+// :focus-visible.
+@MainActor @Observable final class KeyboardFocus {
+  static let shared = KeyboardFocus()
+  private(set) var visible = false
+  @ObservationIgnored private var monitor: Any?
+
+  func start() {
+    guard monitor == nil else { return }
+    monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) {
+      [weak self] event in
+      let tab = event.type == .keyDown && event.keyCode == 48
+      // Other keys type or act without moving focus.
+      if let self, tab || event.type != .keyDown, self.visible != tab { self.visible = tab }
+      return event
+    }
+  }
+}
+
 private struct TipLabel: View {
   let text: String
   var body: some View {

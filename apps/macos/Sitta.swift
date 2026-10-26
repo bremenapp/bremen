@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     installMenus()
+    KeyboardFocus.shared.start()
     showWindow()
     model.open()
     notifier.start()
