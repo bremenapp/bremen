@@ -82,6 +82,8 @@ struct WorkspaceView: View {
       guard !onboarding, !newTask, !settingsOpen, let id = model.selected else { return }
       withAnimation(Motion.ease) { paneBinding(id).wrappedValue.toggle() }
     }
+    // Popovers and modals inherit this.
+    .focusEffectDisabled(!KeyboardFocus.shared.visible)
   }
 
   private var displayedTask: Int64? {
@@ -607,7 +609,7 @@ private struct TaskUsageCard: View {
         }
         Spacer()
         Button("Full report", action: full).buttonStyle(.tactile(.ghost))
-          .font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink).focusEffectDisabled()
+          .font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink)
       }
       .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 6)
     }

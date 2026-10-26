@@ -1054,7 +1054,7 @@ private struct UsagePopover: View {
         HStack {
           Spacer()
           Button("Change caps", action: openLimits).buttonStyle(.tactile(.ghost))
-            .font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink).focusEffectDisabled()
+            .font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
       }
@@ -1082,7 +1082,7 @@ private struct UsagePopover: View {
         if let seen = usage.observedMS {
           Text(UsageAge.text(seen)).font(Typeface.text(11)).foregroundStyle(Palette.fog)
         }
-        UsageRefreshButton(model: model, usages: [usage]).focusEffectDisabled()
+        UsageRefreshButton(model: model, usages: [usage])
       }
       // A window without a reading, such as unused credits, says nothing here.
       ForEach(usage.windows.filter { $0.used_percent != nil }, id: \.window) { window in
