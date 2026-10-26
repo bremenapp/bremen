@@ -278,6 +278,10 @@ for line in sys.stdin:
   if mode()=='advisor-still-enabled':advisor='opus'
   if mode()=='ultracode-still-enabled':ultracode=True
   reply(i,{'effective':settings,'applied':{'model':'substituted' if mode()=='fast-model-probe-fails' and model=='opus-blocked' else model,'effort':'low' if mode()=='effort-drift' else effort,'advisor':advisor,'ultracode':ultracode}})
+ elif name=='get_sandbox_dialog':
+  # A managed policy can outrank the flag settings.
+  sandbox={} if mode()=='managed-sandbox-off' else settings.get('sandbox',{})
+  reply(i,{'supported':True,'enabled':sandbox.get('enabled',False),'unsandboxed_fallback':sandbox.get('allowUnsandboxedCommands',True),'restrictions':{'fs_deny_write':sandbox.get('filesystem',{}).get('denyWrite',[])}})
  elif name=='get_usage':
   usage_reads+=1
   count=state/'usage-reads';count.write_text(str(int(count.read_text())+1 if count.exists() else 1))
@@ -289,7 +293,9 @@ for line in sys.stdin:
    (state/'quota-ready').touch()
    while not (root/'quota-release').exists():time.sleep(.002)
   reply(i,quota())
- elif name=='list_permission_rules':reply(i,{} if mode()=='missing-permission-metadata' else {'state':{'rules':[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
+ elif name=='list_permission_rules':
+  forced=[{'behavior':b,'source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-sandbox-rule'} for b,l in settings.get('permissions',{}).items() if b in ['ask','deny'] for t in l]
+  reply(i,{} if mode()=='missing-permission-metadata' else {'state':{'managedOnly':mode()=='managed-rules-only','rules':forced+[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
  elif name=='mcp_status':reply(i,{'mcpServers':([{'name':'sitta_crew','source':'sdk','status':'failed' if mode()=='no-crew-tools' else 'connected'}] if 'sitta_crew' in sdk_servers else []) + ([{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}])})
  elif name=='stop_task':
   (state/'child-stop-request').write_text(json.dumps(r));reply(i,{})

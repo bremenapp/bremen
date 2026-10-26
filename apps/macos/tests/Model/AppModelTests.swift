@@ -126,13 +126,12 @@ final class FakeNative: NativeCalling {
     if CommandLine.arguments.contains("--scroll") { return }
     checkObservationAndRowState()
     checkPaneDragStorage()
-    let nestedSandbox = CLICompatibility(
-      status: .testedVersion, tested_versions: ["2.1.305"],
-      unverified: ["Claude Code sandbox enabled"])
-    precondition(AccountRow.caveat(nestedSandbox) ==
-      "Claude Code's own sandbox is on. Bremen runs Claude in its own sandbox, so turn it off in Claude Code settings.")
     precondition(AccountRow.caveat(CLICompatibility(
       status: .testedVersion, tested_versions: ["2.1.305"], unverified: [])) == nil)
+    precondition(ApprovalCard.reason(fixtureJSON(
+      #"{"input":{"command":"git push","description":"Push the branch","dangerouslyDisableSandbox":true}}"#))
+      == "Runs outside Claude Code's sandbox. Push the branch")
+    precondition(ApprovalCard.reason(fixtureJSON(#"{"input":{"description":"List files"}}"#)) == "List files")
 
     checkProviderMetadata()
     checkReportRevisions()

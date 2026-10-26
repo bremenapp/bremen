@@ -187,33 +187,86 @@ fn native_commands_cannot_release_the_workspace_without_a_matching_writer_receip
 }
 
 #[test]
-fn native_read_only_assignment_denies_edits_and_sandboxes_shell_writes() {
-    for shell in [false, true] {
-        let mut p = Project::with_access("low", false);
-        if shell {
-            p.mode("native-command");
-            fs::write(p.root.path().join("native-command"), "touch forbidden").unwrap();
-        }
-        let mut s = connect(&mut p);
-        s.start_turn(&mut p.store, "read only").unwrap();
-        let r = approval(&mut s, &mut p.store);
-        s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)
-            .unwrap();
-        super::completed(&mut s, &mut p.store);
-        assert!(settle(&mut s, &mut p.store).iter().all(|r| r.status
-            == if shell {
-                AgentToolStatus::Failed
-            } else {
-                AgentToolStatus::Declined
-            }));
-        assert!(s.close(&mut p.store).unwrap().confirmed());
-        assert!(!p.task.workspace.join("result.txt").exists());
-        assert!(!p.task.workspace.join("forbidden").exists());
+fn native_read_only_assignment_denies_edits_and_launches_a_write_denying_sandbox() {
+    let mut p = Project::with_access("low", false);
+    let mut s = connect(&mut p);
+    let settings: Value =
+        serde_json::from_slice(&fs::read(p.root.path().join("launch-settings")).unwrap()).unwrap();
+    assert_eq!(
+        settings["sandbox"],
+        json!({"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,
+               "network":{"allowedDomains":["*"]},"enableWeakerNetworkIsolation":true,
+               "filesystem":{"denyWrite":["/"]}})
+    );
+    assert_eq!(
+        settings["permissions"],
+        json!({"deny":["Edit","Write","NotebookEdit"]})
+    );
+    s.start_turn(&mut p.store, "read only").unwrap();
+    let r = approval(&mut s, &mut p.store);
+    s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)
+        .unwrap();
+    super::completed(&mut s, &mut p.store);
+    assert!(settle(&mut s, &mut p.store)
+        .iter()
+        .all(|r| r.status == AgentToolStatus::Declined));
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+    assert!(!p.task.workspace.join("result.txt").exists());
+}
+
+#[test]
+fn work_assignment_asks_before_leaving_the_sandbox_and_denies_user_settings_edits() {
+    let mut p = Project::with_access("low", true);
+    let profile = p.root.path().to_path_buf();
+    let _s = connect(&mut p);
+    let settings: Value =
+        serde_json::from_slice(&fs::read(profile.join("launch-settings")).unwrap()).unwrap();
+    assert_eq!(
+        settings["sandbox"],
+        json!({"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":true,
+               "network":{"allowedDomains":["*"]},"enableWeakerNetworkIsolation":true})
+    );
+    assert_eq!(
+        settings["permissions"]["ask"],
+        json!(["Bash(dangerouslyDisableSandbox:true)"])
+    );
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    let profile = profile.canonicalize().unwrap();
+    for name in [
+        "settings.json",
+        "settings.local.json",
+        "hooks/**",
+        "skills/**",
+    ] {
+        let rule = format!("Edit(/{}/{name})", profile.display());
+        assert!(deny.iter().any(|v| v == &json!(rule)), "{rule}");
     }
 }
 
 #[test]
-fn native_selected_profile_keeps_model_defined_effort_and_read_only_shell() {
+fn a_boundary_the_cli_does_not_apply_stops_the_run_before_any_turn() {
+    for (mode, reason) in [
+        ("managed-sandbox-off", "sandbox is not enabled"),
+        ("managed-rules-only", "ignore Bremen's permission rules"),
+        (
+            "inactive-sandbox-rule",
+            "does not apply the permission rule",
+        ),
+    ] {
+        for writes in [true, false] {
+            let mut p = Project::with_access("low", writes);
+            p.mode(mode);
+            let error = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)
+                .err()
+                .expect("the run must not start");
+            assert!(format!("{error:#}").contains(reason), "{mode}: {error:#}");
+            assert!(!p.root.path().join("submitted").exists());
+        }
+    }
+}
+
+#[test]
+fn native_selected_profile_keeps_model_defined_effort() {
     let mut p = Project::with_speed(
         Effort::ModelDefined,
         false,
@@ -227,7 +280,7 @@ fn native_selected_profile_keeps_model_defined_effort_and_read_only_shell() {
     fs::write(profile.join("fixture-account"), "test@example.invalid").unwrap();
     fs::write(
         p.root.path().join("native-command"),
-        "touch \"$CLAUDE_CONFIG_DIR/forbidden\"; printf '%s' \"$CLAUDE_CONFIG_DIR\"",
+        "printf '%s' \"$CLAUDE_CONFIG_DIR\"",
     )
     .unwrap();
     p.discovery = ClaudeDiscovery::read_with_profile(
@@ -256,45 +309,6 @@ fn native_selected_profile_keeps_model_defined_effort_and_read_only_shell() {
         panic!("missing command output");
     };
     assert!(output.contains(profile.to_str().unwrap()));
-    assert!(output.contains("Operation not permitted"));
-    assert!(!profile.join("forbidden").exists());
-    assert!(s.close(&mut p.store).unwrap().confirmed());
-}
-
-#[test]
-fn native_read_only_shell_reads_and_blocks_external_writes() {
-    let mut p = Project::with_access("low", false);
-    p.mode("native-command");
-    let external = p.root.path().join("external.txt");
-    fs::write(&external, "external original").unwrap();
-    fs::write(
-        p.root.path().join("native-command"),
-        format!(
-            "cat '{}'; printf changed > '{}'; cat '{}'",
-            external.display(),
-            external.display(),
-            external.display()
-        ),
-    )
-    .unwrap();
-    let mut s = connect(&mut p);
-    s.start_turn(&mut p.store, "inspect").unwrap();
-    let r = approval(&mut s, &mut p.store);
-    s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)
-        .unwrap();
-    super::completed(&mut s, &mut p.store);
-    let runs = settle(&mut s, &mut p.store);
-    assert_eq!(runs[0].status, AgentToolStatus::Completed);
-    let AgentTool::Command {
-        output: Some(output),
-        ..
-    } = &runs[0].tool
-    else {
-        panic!("missing command output");
-    };
-    assert!(output.contains("external original"));
-    assert!(output.contains("Operation not permitted"));
-    assert_eq!(fs::read_to_string(external).unwrap(), "external original");
     assert!(s.close(&mut p.store).unwrap().confirmed());
 }
 

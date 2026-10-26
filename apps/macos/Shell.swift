@@ -1556,7 +1556,10 @@ private struct ApprovalCard: View {
     return file ?? d.pretty
   }
   static func reason(_ d: JSON) -> String? {
-    [d["params"]["reason"].text, d["input"]["description"].text].first { !$0.isEmpty }
+    let reason = [d["params"]["reason"].text, d["input"]["description"].text].first { !$0.isEmpty }
+    // Claude runs sandboxed Bash without asking, so its Bash approvals are retries outside the sandbox.
+    guard d["input"]["dangerouslyDisableSandbox"].flag else { return reason }
+    return ["Runs outside Claude Code's sandbox.", reason].compactMap { $0 }.joined(separator: " ")
   }
   let allow: () -> Void
   let decline: () -> Void
