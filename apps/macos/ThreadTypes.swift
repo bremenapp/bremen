@@ -47,6 +47,8 @@ struct ThreadRole: Codable, NativeValue, Equatable {
 struct ThreadQuestionOrigin: Codable, NativeValue, Equatable {
   let role: String
   let symbol: RoleSymbol
+  // Whether that role's run ended in an error; nil in items stored before it was recorded.
+  var failed: Bool?
 }
 struct ThreadActivityLine: Codable, NativeValue, Equatable, Identifiable {
   let id: String
@@ -125,6 +127,8 @@ struct TrunkBranch: Codable, NativeValue, Equatable {
   let symbol: RoleSymbol
   let model: String
   let provider: String
+  // The effort the execution was admitted with; nil in items stored before it was recorded.
+  var effort: Effort?
   let state: State
   let startedMs: Int64?
   let endedMs: Int64?
@@ -143,6 +147,8 @@ struct TrunkLead: Codable, NativeValue, Equatable {
   // The model this Lead attempt ran on.
   var model = ""
   var provider = ""
+  // The effort the execution was admitted with; nil in items stored before it was recorded.
+  var effort: Effort?
   let kind: Kind
   let startedMs: Int64?
   let endedMs: Int64?

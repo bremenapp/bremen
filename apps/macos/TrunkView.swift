@@ -1,13 +1,14 @@
 import QuickLookThumbnailing
 import SwiftUI
 
-// Center panel: the Lead's trunk at x = 12 carries the work. Every role call is
-// a knot on it with the role's mark, so reading the knots shows how far a task
-// has come. Geometry follows the canvas (boards 58–63).
+// Center panel: the Lead's words run down the column and every role it calls
+// hangs under them on a short hook, as a chip that carries the role's state.
+// Marks keep one size however long a role works, so a long task grows no lines
+// beside its text.
 private enum Geometry {
-  static let trunkX: CGFloat = 12
-  static let leadInset: CGFloat = 40
-  static let node: CGFloat = 24
+  // How far a role hangs in from the Lead's words.
+  static let hang: CGFloat = 22
+  static let chip: CGFloat = 26
 }
 
 // The open question's choices, drawn as a card in the thread.
@@ -37,6 +38,9 @@ struct TrunkView: View {
   // Another request for the user (approval, stop check, limit), drawn at the
   // end of the thread in the same card as a question.
   var turn: AnyView? = nil
+  // A request waits for the user. The Lead waits on the role it called, so the
+  // role at work is the one that asked.
+  var waiting = false
   // Rows are laid out eagerly, so the thread's real heights decide where it scrolls.
   @State private var position = ScrollPosition(edge: .bottom)
   @State private var atEnd = true
@@ -111,15 +115,6 @@ struct TrunkView: View {
   nonisolated static func column(for width: CGFloat) -> CGFloat { min(1100, max(0, width - 2 * margin(for: width))) }
 
   var body: some View {
-    // The trunk starts at the Lead's first node: the request that opens a task
-    // sits above it, and a task with only that request draws no line yet.
-    let opening = shown.prefix { item in
-      switch item.value {
-      case .user, .gap: true
-      default: false
-      }
-    }
-    let rest = shown.dropFirst(opening.count)
     let lastUser = shown.last { if case .user = $0.value { true } else { false } }?.id
     // Eager on purpose: lazy rows at the live end of the thread could keep
     // re-placing themselves inside one SwiftUI update while an accessibility
@@ -131,17 +126,7 @@ struct TrunkView: View {
       if historyLoading && !filling {
         ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 28)
       }
-      ForEach(Array(opening)) { item in row(item, lastUser: lastUser) }
-      if !rest.isEmpty {
-        VStack(alignment: .leading, spacing: 16) {
-          ForEach(Array(rest)) { item in row(item, lastUser: lastUser) }
-        }
-        .background(alignment: .topLeading) {
-          Rectangle().fill(Palette.trunk).frame(width: 2)
-            .padding(.leading, Geometry.trunkX - 1)
-            .padding(.bottom, turn == nil ? 0 : -8)
-        }
-      }
+      ForEach(Array(shown)) { item in row(item, lastUser: lastUser) }
     }
     ScrollView {
       Group {
@@ -149,14 +134,9 @@ struct TrunkView: View {
           // The response card joins the end of the thread at its full height.
           VStack(alignment: .leading, spacing: 16) {
             if !items.isEmpty || historyLoading { rows }
-            TurnCard(mark: "!") { turn }
+            TurnCard { turn }
               .fixedSize(horizontal: false, vertical: true)
               .transition(.opacity.combined(with: .offset(y: 8)))
-              .background(alignment: .topLeading) {
-                Rectangle().fill(Palette.trunk).frame(width: 2)
-                  .padding(.leading, Geometry.trunkX - 1)
-                  .padding(.top, rest.isEmpty ? 0 : -8)
-              }
           }
         } else {
           rows
@@ -194,15 +174,17 @@ struct TrunkView: View {
 
   private func row(_ entry: TrunkEntry, lastUser: String?) -> some View {
     let attempt: Int64?
-    let role: String?
-    let name: String
+    let ran: Effort?
+    var asks = false
     switch entry.value {
-    case .lead(let lead): attempt = lead.attemptID; role = nil; name = lead.model
-    case .branch(let branch): attempt = branch.attemptID; role = branch.role; name = branch.model
-    default: attempt = nil; role = nil; name = ""
+    case .lead(let lead): attempt = lead.attemptID; ran = lead.effort ?? effort(nil, lead.model)
+    case .branch(let branch):
+      attempt = branch.attemptID; ran = branch.effort ?? effort(branch.role, branch.model)
+      asks = waiting && branch.state == .now
+    default: attempt = nil; ran = nil
     }
     return TrunkRow(entry: entry, state: state.row(entry.id), inspect: inspect,
-      account: attempt.flatMap(account), effort: effort(role, name), lastUser: lastUser == entry.id,
+      account: attempt.flatMap(account), effort: ran, lastUser: lastUser == entry.id, asks: asks,
       from: entry.render.question_from,
       decision: { if case .question = entry.value { return decision }; return nil }())
       .equatable()
@@ -257,11 +239,13 @@ struct TrunkRow: View, @MainActor Equatable {
   let account: String?
   let effort: Effort?
   let lastUser: Bool
+  // This role's request waits for the user.
+  let asks: Bool
   let from: ThreadQuestionOrigin?
   let decision: TrunkDecision?
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.entry == rhs.entry && lhs.state === rhs.state && lhs.account == rhs.account
-      && lhs.effort == rhs.effort && lhs.lastUser == rhs.lastUser && lhs.from == rhs.from
+      && lhs.effort == rhs.effort && lhs.lastUser == rhs.lastUser && lhs.asks == rhs.asks && lhs.from == rhs.from
       && lhs.decision?.options == rhs.decision?.options && lhs.decision?.root == rhs.decision?.root
       && lhs.decision?.enabled == rhs.decision?.enabled
   }
@@ -282,7 +266,6 @@ struct TrunkRow: View, @MainActor Equatable {
         RoundedRectangle(cornerRadius: 8).strokeBorder(
           Palette.branch, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
       )
-      .padding(.leading, Geometry.leadInset)
     case .user(let id, let text, let delivery):
       UserBubble(text: text, delivery: delivery, flight: lastUser ? UserBubble.flight(text) : "bubble-" + id)
     case .notice(_, let text):
@@ -302,7 +285,7 @@ struct TrunkRow: View, @MainActor Equatable {
     case .branch(let branch):
       BranchView(
         branch: branch, inspect: inspect, expanded: binding(default: false),
-        arrived: entry.firstRevision > 0, state: state, summary: entry.summary, render: entry.render, account: account, effort: effort)
+        arrived: entry.firstRevision > 0, asks: asks, state: state, summary: entry.summary, render: entry.render, account: account, effort: effort)
     }
   }
 
@@ -311,32 +294,17 @@ struct TrunkRow: View, @MainActor Equatable {
   }
 }
 
-// A small node on the trunk with content to its right.
+// A small ring before a line the thread notes on its own.
 private struct TrunkKnot<Content: View>: View {
   let fill: Color
   let edge: Color
-  var alignTop = false
   @ViewBuilder let content: Content
   var body: some View {
-    content
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.leading, Geometry.leadInset)
-      .frame(minHeight: 22)
-      .overlay(alignment: alignTop ? .topLeading : .leading) {
-        Circle().fill(fill).overlay(Circle().strokeBorder(edge, lineWidth: 1.5))
-          .frame(width: 11, height: 11)
-          .offset(x: Geometry.trunkX - 5.5, y: alignTop ? 4 : 0)
-      }
-  }
-}
-
-// The Lead's mark on the trunk, drawn with the trunk's own weight.
-private struct LeadNode: View {
-  var body: some View {
-    Circle().fill(Palette.sheet)
-      .overlay(Circle().strokeBorder(Palette.trunk, lineWidth: 2))
-      .overlay(RoleMark(symbol: .compass, size: 12, color: Palette.ink))
-      .frame(width: Geometry.node, height: Geometry.node)
+    HStack(spacing: 8) {
+      Circle().fill(fill).overlay(Circle().strokeBorder(edge, lineWidth: 1.5)).frame(width: 9, height: 9)
+      content
+    }
+    .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
   }
 }
 
@@ -351,17 +319,17 @@ private struct LeadView: View {
     switch lead.kind {
     case .conversation:
       // The writer line under the prose says who wrote it; no extra header.
-      BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live, liveLabel: lead.liveLabel).padding(.leading, Geometry.leadInset)
+      BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live, liveLabel: lead.liveLabel)
     case .check:
-      // Role calls carry their own collapsed instruction line.
-      BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live, liveLabel: lead.liveLabel).padding(.leading, Geometry.leadInset)
+      // The roles it calls hang under these words.
+      BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live, liveLabel: lead.liveLabel)
     case .plan, .final:
       VStack(alignment: .leading, spacing: 10) {
         Button {
           withAnimation(Motion.ease) { expanded.toggle() }
         } label: {
-          HStack(spacing: 10) {
-            // Its place on the trunk says whether the Lead plans or checks.
+          HStack(spacing: 8) {
+            RoleMark(symbol: .compass, size: 14, color: Palette.ink)
             Text("Lead").font(Typeface.text(15, .semibold)).foregroundStyle(Palette.black)
             if !lead.model.isEmpty {
               RunModel(model: lead.model, provider: lead.provider, effort: effort, account: account)
@@ -381,10 +349,6 @@ private struct LeadView: View {
           BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live, liveLabel: lead.liveLabel)
         }
       }
-      .padding(.leading, Geometry.leadInset)
-      .overlay(alignment: .topLeading) {
-        LeadNode().offset(x: Geometry.trunkX - Geometry.node / 2, y: 2)
-      }
     }
   }
 
@@ -393,16 +357,20 @@ private struct LeadView: View {
   }
 }
 
-// A role call: its knot on the trunk, the role with the model and effort it ran
-// on, the Lead's instructions under the name, then its work. A working role
-// shows its latest steps as they happen; a finished one keeps two lines of its
-// report and the files it changed, with every step one click away.
+// A role call hangs under the Lead's words on a short hook: a chip with the
+// role's mark, name and time, tinted by its state, and a tail with the model and
+// effort it ran on. A working role shows its latest steps as they happen; a
+// finished one keeps two lines of its report and the lines it changed. The chip
+// opens the Lead's instructions, the files and every step; its tip shows the
+// instructions too.
 private struct BranchView: View {
   let branch: TrunkBranch
   let inspect: (TimelineReference) -> Void
   @Binding var expanded: Bool
-  // Started while the user was watching: the knot grows onto the trunk.
+  // Started while the user was watching: the role fades in on its hook.
   var arrived = false
+  // Its request waits for the user: the light stops until they answer.
+  var asks = false
   let state: TrunkRowState
   let summary: AttributedString?
   let render: ThreadRender
@@ -413,10 +381,12 @@ private struct BranchView: View {
 
   private var now: Bool { branch.state == .now }
   private var failed: Bool { branch.endReason == .error }
+  private var tone: RoleTone { failed ? .failed : asks ? .waits : now ? .now : .done }
   private var steps: [TrunkBlock] { branch.blocks.steps }
   // The host prepares the current activity and changed-file summaries.
-  private var streaming: Bool { now && render.streaming }
   private var files: [FileTouch] { render.files }
+  private var work: ThreadWorkSummary { render.work["all"] ?? ThreadWorkSummary() }
+  private var instructions: String? { branch.title != branch.role ? branch.title : nil }
   // Failed checks and errors stay in view even while the steps are folded.
   private var problems: [TrunkBlock] {
     steps.filter { block in
@@ -427,47 +397,51 @@ private struct BranchView: View {
       }
     }
   }
+  // A failed or declined step keeps the work line in view on a finished role.
+  private var flagged: Bool { work.phrases.contains { $0.tone != .plain } }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 5) {
+    VStack(alignment: .leading, spacing: 6) {
       header
-      if branch.title != branch.role { InstructionLine(text: branch.title) }
-      if now {
-        ActivityLines(lines: render.activity, live: true).padding(.top, 2)
-      } else {
-        if let summary {
-          MarkdownLine(plain: summary).padding(.top, 2)
-        } else if let summary = branch.summary {
-          Text(summary).font(Typeface.text(13.5)).foregroundStyle(failed ? Palette.red : Palette.fog)
+      VStack(alignment: .leading, spacing: 5) {
+        if expanded, let instructions { InstructionLine(text: instructions) }
+        if now {
+          ActivityLines(lines: render.activity, live: !asks)
+        } else {
+          if let summary {
+            MarkdownLine(plain: summary)
+          } else if let summary = branch.summary {
+            Text(summary).font(Typeface.text(13.5)).foregroundStyle(failed ? Palette.red : Palette.fog)
+          }
+          if !problems.isEmpty && !expanded {
+            BlockList(blocks: problems, inspect: inspect, live: false).padding(.top, 2)
+          }
         }
-        if !problems.isEmpty && !expanded {
-          BlockList(blocks: problems, inspect: inspect, live: false).padding(.top, 4)
+        if expanded && !files.isEmpty { FlowChips(files: files).padding(.top, 2) }
+        if !steps.isEmpty && (expanded || (flagged && !now)) {
+          Button(action: toggle) {
+            // The same line as any folded work, over every step, report included.
+            WorkLine(summary: work, open: expanded, live: false, counts: !now).contentShape(Rectangle())
+          }
+          .buttonStyle(.tactile)
+          .accessibilityLabel(expanded ? "Hide \(branch.role)'s steps" : "Show \(branch.role)'s steps")
         }
-        if !files.isEmpty { FlowChips(files: files).padding(.top, 4) }
-      }
-      if !steps.isEmpty {
-        Button {
-          withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
-        } label: {
-          // The same line as any folded work, over every step, report included.
-          WorkLine(summary: render.work["all"] ?? ThreadWorkSummary(), open: expanded, live: false, counts: !now).contentShape(Rectangle())
+        if expanded {
+          BlockList(blocks: branch.blocks, inspect: inspect, live: now, liveLabel: branch.liveLabel)
+            .padding(.leading, 14).padding(.top, 2)
+            .overlay(alignment: .leading) { Rectangle().fill(Palette.branch).frame(width: 1) }
         }
-        .buttonStyle(.tactile)
-        .accessibilityLabel(expanded ? "Hide \(branch.role)'s steps" : "Show \(branch.role)'s steps")
       }
-      if expanded {
-        BlockList(blocks: branch.blocks, inspect: inspect, live: now, liveLabel: branch.liveLabel)
-          .padding(.leading, 14).padding(.top, 2)
-          .overlay(alignment: .leading) { Rectangle().fill(Palette.branch).frame(width: 1) }
-      }
+      .padding(.leading, 4)
     }
-    .padding(.leading, Geometry.leadInset)
-    .opacity(arrived && grown < 1 ? 0 : 1)
+    .padding(.leading, Geometry.hang)
     .overlay(alignment: .topLeading) {
-      RoleKnot(symbol: branch.symbol, tone: failed ? .failed : now ? .now : .done, turning: streaming)
-        .offset(x: Geometry.trunkX - Geometry.node / 2, y: 1)
-        .scaleEffect(arrived && grown < 1 ? 0.3 : 1, anchor: .center)
+      // From the gap above down into the chip: one size however long the role works.
+      Hook().stroke(tone.hook, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+        .frame(width: 12, height: Geometry.chip / 2 + 6)
+        .offset(x: Geometry.hang - 14, y: -6)
     }
+    .opacity(arrived && grown < 1 ? 0 : 1)
     .onAppear {
       guard arrived, !state.arrivalConsumed else { return }
       state.arrivalConsumed = true
@@ -477,20 +451,33 @@ private struct BranchView: View {
     }
   }
 
+  private func toggle() {
+    withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
+  }
+
   private var header: some View {
     HStack(spacing: 8) {
-      Text(branch.role).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black).fixedSize()
-      RunModel(model: branch.model, provider: branch.provider, effort: effort, account: account)
+      Button(action: toggle) {
+        // The tail tucks under the chip, so the two read as one part.
+        HStack(spacing: -14) {
+          RoleChip(symbol: branch.symbol, name: branch.role, tone: tone,
+            start: branch.startedMs, end: branch.endedMs).zIndex(1)
+          ModelTail(model: branch.model, provider: branch.provider, effort: effort, account: account)
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.tactile)
+      .tip(instructions ?? "")
+      // The button reads its parts (role, time, model, effort, account); the state follows.
+      .accessibilityValue(tone.spoken)
       if branch.redo > 0 {
         Label("Retry \(branch.redo)", systemImage: "arrow.clockwise").labelStyle(.titleAndIcon)
           .font(Typeface.text(11)).foregroundStyle(Palette.fog).fixedSize()
       }
       Spacer(minLength: 10)
       if !now { Changed(files: files) }
-      Elapsed(start: branch.startedMs, end: branch.endedMs, live: now)
     }
-    .frame(minHeight: 26)
-    .accessibilityElement(children: .combine)
+    .frame(minHeight: Geometry.chip)
   }
 }
 
@@ -580,44 +567,168 @@ private struct ActivityLines: View {
         SweepText(runs: [.init(text: "Starting")])
       }
     }
-    .padding(.leading, 13)
-    .overlay(alignment: .leading) { Rectangle().fill(Palette.branch).frame(width: 1) }
     .animation(Motion.ease, value: lines.map(\.id))
   }
 }
 
-// A role's knot on the trunk: ink when done, brass while it works, red when it failed.
-private struct RoleKnot: View {
-  enum Tone { case done, now, failed }
-  let symbol: RoleSymbol
-  let tone: Tone
-  var turning = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  private var color: Color {
-    switch tone {
-    case .done: Palette.ink
-    case .now: Palette.brass
+// A role's state: grey once done, brass while it works, red when its run failed.
+// Red means the run itself failed, not that the role found a problem; failed
+// steps show on the work line.
+enum RoleTone {
+  case done, now, waits, failed
+  var fill: AnyShapeStyle {
+    switch self {
+    case .done, .waits: AnyShapeStyle(Palette.soft)
+    case .now: AnyShapeStyle(LinearGradient(colors: [Palette.brass, Palette.brassFill], startPoint: .leading, endPoint: .trailing))
+    case .failed: AnyShapeStyle(Palette.red)
+    }
+  }
+  var text: Color {
+    switch self {
+    case .done, .waits: Palette.black
+    case .now: Palette.onBrass
+    case .failed: .white
+    }
+  }
+  var time: Color {
+    switch self {
+    case .done: Palette.fog
+    case .now, .waits: Palette.black
     case .failed: Palette.red
     }
   }
-  var body: some View {
-    Circle().fill(Palette.sheet)
-      .overlay(Circle().strokeBorder(color, lineWidth: 1.5))
-      .overlay(RoleMark(symbol: symbol, size: 12, color: color))
-      .frame(width: Geometry.node, height: Geometry.node)
-      .background {
-        if tone == .now {
-          Circle().fill(Palette.brass.opacity(0.14)).frame(width: Geometry.node + 8, height: Geometry.node + 8)
-        }
-      }
-      .overlay { if turning && !reduceMotion { NowRing() } }
-      .animation(reduceMotion ? nil : Motion.spring, value: tone)
+  var hook: Color {
+    switch self {
+    case .done: Palette.branch
+    case .now: Palette.brassFill
+    case .waits: Palette.Turn.edge.opacity(0.55)
+    case .failed: Palette.red.opacity(0.45)
+    }
+  }
+  var spoken: String {
+    switch self {
+    case .done: "done"
+    case .now: "working"
+    case .waits: "waiting for you"
+    case .failed: "failed"
+    }
   }
 }
 
-// The user's turn: an amber knot and the question with its choices. When a
-// choice comes with a file, the files sit side by side; a click opens one at
-// full size in the panel, and the line under it chooses.
+// The role's mark, name and time on one pill; a working one has light passing over it.
+private struct RoleChip: View {
+  let symbol: RoleSymbol
+  let name: String
+  let tone: RoleTone
+  let start: Int64?
+  let end: Int64?
+  var body: some View {
+    HStack(spacing: 6) {
+      if tone == .waits { TurnDot(size: 9) }
+      RoleMark(symbol: symbol, size: 12, color: tone.text)
+      Text(name).font(Typeface.text(14, .semibold)).foregroundStyle(tone.text).lineLimit(1).fixedSize()
+      Elapsed(start: start, end: end, live: tone == .now || tone == .waits, tint: tone.time, minWidth: 0)
+        .padding(.horizontal, 7).frame(height: 18)
+        .background(Capsule().fill(Palette.sheet))
+    }
+    .padding(.leading, 9).padding(.trailing, 4)
+    .frame(height: Geometry.chip)
+    .background {
+      Capsule().fill(tone.fill)
+      if tone == .now { ChipSheen().clipShape(Capsule()) }
+    }
+    .layoutPriority(1)
+  }
+}
+
+// The model and effort a role ran on, as a thin tail behind its chip.
+private struct ModelTail: View {
+  let model: String
+  let provider: String
+  let effort: Effort?
+  let account: String?
+  var body: some View {
+    HStack(spacing: 5) {
+      ProviderMark(provider: provider, size: 7)
+      Text(model).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.middle)
+      if let effort { Text(EffortLabel.text(effort)).foregroundStyle(Palette.fog).fixedSize() }
+      if let account { Text(account).foregroundStyle(Palette.fog).lineLimit(1) }
+    }
+    .font(Typeface.text(12.5))
+    .padding(.leading, 23).padding(.trailing, 10)
+    .frame(height: Geometry.chip)
+    .overlay(Capsule().strokeBorder(Palette.selection, lineWidth: 1))
+  }
+}
+
+// What the thread calls an effort: its level, or the picker's words when the model sets it.
+enum EffortLabel {
+  static func text(_ effort: Effort) -> String {
+    switch effort {
+    case .level(let value): value
+    case .modelDefined: "Set by model"
+    }
+  }
+}
+
+// The bend from the gap above a role down into its chip.
+private struct Hook: Shape {
+  func path(in rect: CGRect) -> Path {
+    var p = Path()
+    p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+    p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - 7))
+    p.addQuadCurve(to: CGPoint(x: rect.minX + 7, y: rect.maxY), control: CGPoint(x: rect.minX, y: rect.maxY))
+    p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+    return p
+  }
+}
+
+// Light passing over a working chip. Core Animation moves it, as with SweepText,
+// so a working role costs no SwiftUI frames; with Reduce Motion it stays away.
+private struct ChipSheen: NSViewRepresentable {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  func makeNSView(context: Context) -> SheenView { SheenView() }
+  func updateNSView(_ view: SheenView, context: Context) {
+    guard view.moving == reduceMotion else { return }
+    view.moving = !reduceMotion
+    view.animate()
+  }
+
+  final class SheenView: MotionView {
+    var moving = true
+    private let band = CAGradientLayer()
+    override func setUp() {
+      band.startPoint = CGPoint(x: 0, y: 0.5)
+      band.endPoint = CGPoint(x: 1, y: 0.5)
+      layer?.masksToBounds = true
+      layer?.addSublayer(band)
+    }
+    override func layout() {
+      super.layout()
+      still { band.frame = CGRect(x: -bounds.width, y: 0, width: bounds.width * 0.6, height: bounds.height) }
+      animate()
+    }
+    override func paint() {
+      let light = CGColor(gray: 1, alpha: 0.45)
+      still { band.colors = [light.copy(alpha: 0)!, light, light.copy(alpha: 0)!] }
+    }
+    override func animate() {
+      band.removeAllAnimations()
+      band.isHidden = !moving
+      guard moving, window != nil, bounds.width > 0 else { return }
+      let pass = CABasicAnimation(keyPath: "position.x")
+      pass.fromValue = -bounds.width * 0.3
+      pass.toValue = bounds.width * 1.3
+      pass.duration = 2.2
+      pass.repeatCount = .infinity
+      band.add(pass, forKey: "pass")
+    }
+  }
+}
+
+// The user's turn: the role it came from, then the question with its choices.
+// When a choice comes with a file, the files sit side by side; a click opens one
+// at full size in the panel, and the line under it chooses.
 private struct DecisionView: View {
   let text: String
   let author: ProseAuthor?
@@ -645,8 +756,16 @@ private struct DecisionView: View {
   }
 
   var body: some View {
-    TurnCard(mark: "?") {
+    TurnCard {
       VStack(alignment: .leading, spacing: 4) {
+        if let from {
+          HStack(spacing: 6) {
+            Text("from").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+            OriginChip(origin: from)
+          }
+          .padding(.bottom, 6)
+          .accessibilityElement(children: .combine)
+        }
         // A short question is the card's heading; a long one reads as a paragraph, so
         // ten bold lines do not crowd out the choices.
         if text.count <= TrunkItem.questionHeadingLength {
@@ -655,12 +774,6 @@ private struct DecisionView: View {
         } else {
           MarkdownText(text: text, size: 14, lineSpacing: 4, parsed: markdown[text]).foregroundStyle(Palette.black)
             .textSelection(.enabled)
-        }
-        if let from {
-          HStack(spacing: 6) {
-            RoleMark(symbol: from.symbol, size: 11, color: Palette.fog)
-            Text("From \(from.role)'s report")
-          }.font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
         }
         if let author { AuthorLine(author: author) }
         if let decision, !options.isEmpty {
@@ -708,29 +821,35 @@ private struct DecisionView: View {
   }
 }
 
-// Everything that waits for the user looks the same: an amber knot, "Your
-// turn", and the only bordered card in the thread.
+// Everything that waits for the user looks the same: the only card in the
+// thread with an amber border. The border says whose turn it is.
 struct TurnCard<Content: View>: View {
-  let mark: String
   @ViewBuilder let content: Content
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text("Your turn").font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black).frame(minHeight: 26)
-      content
-        .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Palette.sheet))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.Turn.edge, lineWidth: 1.5))
-    }
-    .padding(.leading, Geometry.leadInset)
-    .overlay(alignment: .topLeading) {
-      Circle().fill(Palette.Turn.fill).overlay(Circle().strokeBorder(Palette.Turn.edge, lineWidth: 1.5))
-        .overlay(Text(mark).font(Typeface.text(13, .bold)).foregroundStyle(Palette.onBrass))
-        .frame(width: Geometry.node, height: Geometry.node)
-        .offset(x: Geometry.trunkX - Geometry.node / 2, y: 1)
-    }
+    content
+      .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(RoundedRectangle(cornerRadius: 12).fill(Palette.sheet))
+      .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.Turn.edge, lineWidth: 1.5))
+      .accessibilityElement(children: .contain)
+      .accessibilityLabel("Waiting for you")
   }
 }
+
+// The role whose report raised a question, as a small chip in its state's color.
+private struct OriginChip: View {
+  let origin: ThreadQuestionOrigin
+  var body: some View {
+    let failed = origin.failed ?? false
+    HStack(spacing: 5) {
+      RoleMark(symbol: origin.symbol, size: 10, color: failed ? .white : Palette.ink)
+      Text(origin.role).font(Typeface.text(12, .semibold)).foregroundStyle(failed ? .white : Palette.black)
+    }
+    .padding(.leading, 6).padding(.trailing, 8).frame(height: 20)
+    .background(Capsule().fill(failed ? Palette.red : Palette.soft))
+  }
+}
+
 
 private struct ChoiceNumber: View {
   let index: Int
@@ -1357,6 +1476,8 @@ private struct Elapsed: View {
   let start: Int64?
   let end: Int64?
   let live: Bool
+  var tint: Color? = nil
+  var minWidth: CGFloat = 32
   var body: some View {
     if let start {
       if live {
@@ -1370,17 +1491,8 @@ private struct Elapsed: View {
   }
   private func label(_ ms: Int64) -> some View {
     Text(Clock.format(ms)).font(Typeface.text(11, live ? .medium : .regular)).monospacedDigit()
-      .foregroundStyle(live ? Palette.black : Palette.fog)
-      .frame(minWidth: 32, alignment: .trailing)
-  }
-}
-
-// An arc that turns around a role mark while output streams.
-private struct NowRing: View {
-  var body: some View {
-    TurningArc(length: 0.3, lineWidth: 1.5, period: 1, color: Palette.brass, moving: true)
-      .frame(width: Geometry.node + 8, height: Geometry.node + 8)
-      .allowsHitTesting(false)
+      .foregroundStyle(tint ?? (live ? Palette.black : Palette.fog))
+      .frame(minWidth: minWidth, alignment: .trailing)
   }
 }
 

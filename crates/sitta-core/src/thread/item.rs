@@ -1,5 +1,6 @@
 use super::render::RenderFacts;
 use crate::timeline::{AttemptEndReason, TimelineCheck, TimelineReference, ToolTarget};
+use crate::Effort;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -122,6 +123,8 @@ pub struct Lead {
     pub attempt_id: i64,
     pub model: String,
     pub provider: String,
+    #[serde(default)]
+    pub effort: Option<Effort>,
     pub kind: LeadKind,
     pub started_ms: Option<i64>,
     pub ended_ms: Option<i64>,
@@ -150,6 +153,8 @@ pub struct Branch {
     pub symbol: crate::RoleSymbol,
     pub model: String,
     pub provider: String,
+    #[serde(default)]
+    pub effort: Option<Effort>,
     pub state: BranchState,
     pub started_ms: Option<i64>,
     pub ended_ms: Option<i64>,
