@@ -334,6 +334,7 @@ impl Input {
                     attempt_id: chapter.attempt_id,
                     model: chapter.source.model.clone(),
                     provider: chapter.source.provider.clone(),
+                    effort: chapter.effort.clone(),
                     kind,
                     started_ms: Some(chapter.started_ms),
                     ended_ms: chapter.ended_ms,
@@ -365,6 +366,7 @@ impl Input {
                     symbol: chapter.role_symbol.unwrap_or(RoleSymbol::Sparkles),
                     model: chapter.source.model.clone(),
                     provider: chapter.source.provider.clone(),
+                    effort: chapter.effort.clone(),
                     state: if live {
                         BranchState::Now
                     } else {

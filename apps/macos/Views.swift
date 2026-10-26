@@ -438,7 +438,8 @@ struct TaskThread: View {
       decision: model.control?.question_options.isEmpty == false
         ? TrunkDecision(options: model.control?.question_options ?? [], root: model.workspace?.path,
           enabled: model.canAct, choose: model.answer) : nil,
-      turn: ResponseCard.shows(model) ? AnyView(ResponseCard(model: model)) : nil)
+      turn: ResponseCard.shows(model) ? AnyView(ResponseCard(model: model)) : nil,
+      waiting: ResponseCard.shows(model))
       .id(model.selected)
   }
 }

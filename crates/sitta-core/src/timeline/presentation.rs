@@ -4,6 +4,7 @@ use super::{
     Connection, Deserialize, Outcome, Purpose, Result, RoleSymbol, Serialize, StopEvidence, Store,
     TimelineEntry, TimelineKind, TimelineReference, TimelineSource,
 };
+use crate::Effort;
 use rusqlite::OptionalExtension;
 use std::collections::BTreeSet;
 
@@ -78,6 +79,9 @@ pub struct AttemptChapter {
     pub source: TimelineSource,
     pub role_name: Option<String>,
     pub role_symbol: Option<RoleSymbol>,
+    /// The effort this execution was admitted with; absent in chapters stored before it was recorded.
+    #[serde(default)]
+    pub effort: Option<Effort>,
     pub instructions: Option<String>,
     pub started_ms: i64,
     pub ended_ms: Option<i64>,
@@ -179,6 +183,7 @@ pub(crate) fn chapter(db: &Connection, a: &Attempt) -> Result<AttemptChapter> {
         source: super::source(db, id)?,
         role_name: role.as_ref().map(|r| r.name.clone()),
         role_symbol: role.map(|r| r.symbol),
+        effort: a.assignment.selection.as_ref().map(|s| s.effort.clone()),
         instructions: None,
         started_ms: a.started_ms,
         ended_ms: a.ended_ms,

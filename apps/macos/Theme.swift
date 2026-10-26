@@ -31,7 +31,8 @@ nonisolated enum Palette {
   static let onBrand = dynamic(light: 0xFFFFFF, dark: 0x141517)
 
   // Bremen's brass, from the statue's donkey legs rubbed gold by visitors. Only
-  // the mark, what Bremen recommends, and No cap use it, so it stays an accent.
+  // the mark, the role at work, what Bremen recommends, and No cap use it, so it
+  // stays an accent.
   // Text on brass is ink in both appearances.
   static let brass = dynamic(light: 0xB8842F, dark: 0xD9B26A)
   static let brassFill = dynamic(light: 0xE2BC6E, dark: 0xD9B26A)
