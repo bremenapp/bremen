@@ -690,9 +690,14 @@ pub struct CodexState {
     pub cli_version: String,
     pub account: String,
     pub thread_id: Option<String>,
-    /// Desktop list visibility only; older saved conversations remain resumable.
+    /// The source tag was echoed. The historical field name does not mean the
+    /// desktop hides this thread; missing metadata never prevents resumption.
     #[serde(default)]
     pub hidden_thread: bool,
+    #[serde(default)]
+    pub(crate) storage: Option<super::cleanup::Storage>,
+    #[serde(default)]
+    pub(crate) conversation_deleted: bool,
     pub turn_id: Option<String>,
     pub turn_status: Option<TurnStatus>,
     pub plan: Vec<(String, String)>,

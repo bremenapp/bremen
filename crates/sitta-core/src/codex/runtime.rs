@@ -25,7 +25,24 @@ pub(super) fn home(initialized: &Value) -> Result<Home> {
     })
 }
 
-pub(super) fn check(wire: &mut Wire, initialized: &Value, workspace: &Path) -> Result<String> {
+pub(super) struct Runtime {
+    pub version: String,
+    pub pid: i32,
+}
+
+pub(super) fn process_id(wire: &mut Wire) -> Result<i32> {
+    let diagnostics = wire
+        .call("server/diagnostics", json!({}), super::metadata_event)
+        .context("Codex runtime check could not locate the running app-server")?;
+    diagnostics
+        .pointer("/process/id")
+        .and_then(Value::as_u64)
+        .and_then(|v| v.try_into().ok())
+        .filter(|v| *v > 0)
+        .context("Codex runtime check received no app-server process ID")
+}
+
+pub(super) fn check(wire: &mut Wire, initialized: &Value, workspace: &Path) -> Result<Runtime> {
     let version = initialized
         .get("userAgent")
         .and_then(Value::as_str)
@@ -36,15 +53,7 @@ pub(super) fn check(wire: &mut Wire, initialized: &Value, workspace: &Path) -> R
         .context("Codex version metadata is unavailable")?;
     // Query the server's PID, not the launcher's: npm and shell wrappers may
     // start a binary from an entirely different installation directory.
-    let diagnostics = wire
-        .call("server/diagnostics", json!({}), super::metadata_event)
-        .context("Codex runtime check could not locate the running app-server")?;
-    let pid: i32 = diagnostics
-        .pointer("/process/id")
-        .and_then(Value::as_u64)
-        .and_then(|v| v.try_into().ok())
-        .filter(|v| *v > 0)
-        .context("Codex runtime check received no app-server process ID")?;
+    let pid = process_id(wire)?;
     let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: buffer is a writable byte allocation of the supplied length.
     // libproc writes only within it; std has no process executable lookup.
@@ -71,7 +80,10 @@ pub(super) fn check(wire: &mut Wire, initialized: &Value, workspace: &Path) -> R
     let host = host_program(&executable, home, managed)?;
     handshake(&host, workspace, RPC_WAIT).with_context(|| format!(
         "Codex runtime check failed for {}. Reinstall the complete Codex release, including codex-code-mode-host", host.display()))?;
-    Ok(version.to_owned())
+    Ok(Runtime {
+        version: version.to_owned(),
+        pid,
+    })
 }
 
 // Mirrors install-context's Unix resolution in the validated releases. Resolve

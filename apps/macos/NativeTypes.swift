@@ -745,8 +745,11 @@ struct ProviderConnectionInfo: Decodable, NativeValue, Identifiable {
 // "Untested version; required capabilities verified" next to cli_version.
 // tested_versions is an explicit list, not a promise about intervening releases.
 // unverified names optional capabilities the connection could not confirm (for
-// example hidden Codex desktop threads or Claude hook isolation during checks);
+// example Codex desktop visibility or Claude hook isolation during checks);
 // the account connected and the feature stays off or unconfirmed.
+// "Codex desktop visibility" is always unconfirmed: accepting/echoing source
+// metadata cannot prove another app's sidebar filters. "Codex source metadata"
+// means the CLI cannot accept that optional hint. Neither blocks resumption.
 // Required checks (billing, approval, termination, account, models) never appear here:
 // their failure is a connection error instead.
 // A failure includes the installed version when readable and a one-sentence

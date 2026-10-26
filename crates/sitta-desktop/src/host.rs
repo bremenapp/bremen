@@ -17,3 +17,18 @@ mod notifications;
 mod tests;
 use app_host::Settings;
 pub(super) use app_host::{AppHost, Request};
+
+/// Maintenance needs current launchers for CLI updates and legacy conversations.
+/// The conversation's saved storage location remains authoritative.
+pub(super) fn cleanup_clients(directory: &Path) -> Result<Vec<Client>> {
+    let path = directory.join("settings.json");
+    if !path.try_exists()? {
+        return Ok(Vec::new());
+    }
+    ensure!(
+        fs::metadata(&path)?.len() <= 1024 * 1024,
+        "The app settings file is too large"
+    );
+    let settings: Settings = serde_json::from_slice(&fs::read(path)?)?;
+    Ok(settings.runtime.clients)
+}

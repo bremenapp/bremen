@@ -132,6 +132,13 @@ final class FakeNative: NativeCalling {
       #"{"input":{"command":"git push","description":"Push the branch","dangerouslyDisableSandbox":true}}"#))
       == "Runs outside Claude Code's sandbox. Push the branch")
     precondition(ApprovalCard.reason(fixtureJSON(#"{"input":{"description":"List files"}}"#)) == "List files")
+    let visibility = "Bremen conversations may appear in the Codex app. Personal settings and conversation history are preserved."
+    for checks in [[], ["Codex desktop visibility"], ["Codex desktop visibility", "Codex source metadata"], ["durable hidden threads"]] {
+      let hint = checks.contains("Codex source metadata") || checks.contains("durable hidden threads")
+        ? "\nThis CLI hasn't confirmed support for Bremen's visibility hint." : ""
+      precondition(AccountRow.caveat(CLICompatibility(
+        status: .testedVersion, tested_versions: ["0.159.2"], unverified: checks), provider: "codex") == visibility + hint)
+    }
 
     checkProviderMetadata()
     checkReportRevisions()

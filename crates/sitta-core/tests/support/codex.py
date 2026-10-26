@@ -342,8 +342,6 @@ for line in sys.stdin:
         continue
     method = message['method']; p = message.get('params',{}); i = message.get('id')
     if method == 'initialized': continue
-    if runtime is not None:
-        runtime.terminate(); runtime.wait(); runtime = None
     if mode() == 'stderr': sys.stderr.write('x'*200000); sys.stderr.flush()
     if method == 'initialize':
         version = mode()[8:] if mode().startswith('version-') else '0.159.2'
@@ -354,7 +352,16 @@ for line in sys.stdin:
             while not (root/'runtime-release').exists(): time.sleep(.001)
             sys.exit(1)
         # Report a real native process path, as app-server does behind a wrapper.
-        runtime = subprocess.Popen([str(root/'native-runtime')], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        database_home = Path(os.environ.get('CODEX_SQLITE_HOME') or profile or root)
+        for arg in sys.argv:
+            if arg.startswith('sqlite_home='): database_home = Path(json.loads(arg.split('=',1)[1]))
+        if (root/'cleanup-storage-changed').exists(): database_home = root/'redirected'
+        database_home.mkdir(parents=True, exist_ok=True)
+        database_path = database_home/'state_5.sqlite'
+        database_path.touch()
+        if runtime is None:
+            runtime = subprocess.Popen([str(root/'native-runtime'), str(database_path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            assert runtime.stdout.readline() == b'ready\n'
         reply(i, {'process':{'id':runtime.pid}, 'gauges':[]})
     elif metadata(method, i): pass
     elif method == 'model/list':
@@ -389,6 +396,9 @@ for line in sys.stdin:
         else: reply(i, {'data':[row], 'nextCursor':None})
     elif method == 'config/read':
         config = {'permissions':permissions,'features':features,'mcp_servers':{'fixture':{'enabled':not mcp_disabled}},'notify':[] if 'notify=[]' in sys.argv else ['unexpected-command']}
+        for arg in sys.argv:
+            if arg.startswith('sqlite_home='): config['sqlite_home'] = json.loads(arg.split('=',1)[1])
+        if (root/'cleanup-storage-changed').exists(): config['sqlite_home'] = str(root/'redirected')
         config['forced_login_method'] = 'chatgpt'
         config['model_provider'] = 'openai'
         config['agents'] = {'enabled':'agents.enabled=false' not in sys.argv}
@@ -432,6 +442,10 @@ for line in sys.stdin:
                 sources_file.write_text(json.dumps(sources))
             with (root/'thread-requests').open('a') as log:
                 log.write(json.dumps({'method':method, 'thread':thread_id, 'pid':os.getpid(), 'threadSource':sources.get(thread_id), 'ephemeral':p.get('ephemeral'), 'developerInstructions':p.get('developerInstructions')})+'\n')
+            metadata_file = root/'native-thread-metadata.json'
+            thread_records = json.loads(metadata_file.read_text()) if metadata_file.exists() else {}
+            thread_records[thread_id] = {'id':thread_id, 'cwd':p['cwd'], 'originator':'sitta', 'status':{'type':'notLoaded'}}
+            metadata_file.write_text(json.dumps(thread_records))
         (root/'thread-params').write_text(json.dumps(p))
         version = mode().removeprefix('version-') if mode().startswith('version-') else ('0.158.0' if mode()=='old-version' else '0.159.2')
         t = {'id':thread_id,'cliVersion':version,'ephemeral':p.get('ephemeral',False) or mode()=='ephemeral-native'}
@@ -543,8 +557,30 @@ for line in sys.stdin:
         elif Path('background-process-exited').exists(): Path('background-empty-before-result').touch()
         reply(i, {'data':[{'processId':'unknown'}] if mode()=='unclean' else active_backgrounds,'nextCursor':None})
     elif method == 'thread/read':
-        if p['threadId'] in child_status: reply(i, {'thread':{'id':p['threadId'],'status':{'type':child_status[p['threadId']]},'turns':[{'id':'child-turn'}]}})
+        if p.get('includeTurns') is False and not native:
+            metadata_file = root/'native-thread-metadata.json'
+            thread_records = json.loads(metadata_file.read_text()) if metadata_file.exists() else {}
+            if (root/'cleanup-read-error').exists(): send({'id':i,'error':{'code':-32600,'message':'permission denied'}})
+            elif p['threadId'] in thread_records: reply(i, {'thread':thread_records[p['threadId']]})
+            else: send({'id':i,'error':{'code':-32600,'message':'thread not loaded: '+p['threadId']}})
+        elif p['threadId'] in child_status: reply(i, {'thread':{'id':p['threadId'],'status':{'type':child_status[p['threadId']]},'turns':[{'id':'child-turn'}]}})
         else: reply(i, {'thread':{'id':thread_id,'status':{'type':status}}})
+    elif method == 'thread/delete':
+        with (root/'delete-requests').open('a') as log: log.write(json.dumps({'id':p['threadId'],'home':str(profile or root)})+'\n')
+        if (root/'cleanup-delete-error').exists():
+            send({'id':i,'error':{'code':-32601,'message':'unsupported method'}});continue
+        metadata_file = root/'native-thread-metadata.json'
+        thread_records = json.loads(metadata_file.read_text()) if metadata_file.exists() else {}
+        if p['threadId'] not in thread_records:
+            send({'id':i,'error':{'code':-32600,'message':'no rollout found for thread id '+p['threadId']}});continue
+        del thread_records[p['threadId']]
+        thread_records = {k:v for k,v in thread_records.items() if v.get('parentThreadId') != p['threadId']}
+        metadata_file.write_text(json.dumps(thread_records))
+        if (root/'cleanup-lost-reply').exists():
+            (root/'cleanup-lost-reply').unlink();sys.exit(0)
+        reply(i,{})
     else: send({'id':i,'error':{'code':-32601,'message':'unsupported fixture RPC'}})
+if runtime is not None:
+    runtime.terminate(); runtime.wait()
 if mode() == 'late-usage': usage(350)
 if mode() == 'late-command': notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'commandExecution','id':'late-command'}})

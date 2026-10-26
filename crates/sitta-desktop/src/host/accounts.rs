@@ -205,6 +205,12 @@ impl AppHost {
             &next.runtime,
             client.account.as_deref().map(|a| (provider, a)),
             || {
+                // Keep the account and recovery UI available if a provider's
+                // deletion API fails. Successful per-thread receipts survive a
+                // retry; durable settings/profile removal begins only after it.
+                if new_intent {
+                    self.store.remove_codex_profile_conversations(client)?;
+                }
                 let persist = || -> Result<()> {
                     if new_intent {
                         let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;

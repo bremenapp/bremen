@@ -8,7 +8,8 @@ struct TrashScreen: View {
 
   private var rows: [TrashReply.Row] { model.trash?.tasks ?? [] }
   static let policy =
-    "After 30 days, Bremen removes the history and the worktrees it created. Your project folders and pushed branches stay. Restoring doesn't rerun a task."
+    "After 30 days, Bremen removes its history, worktrees, linked Codex conversations and task-owned Antigravity storage. Claude Code transcripts remain. Failed cleanup is retried. Restoring doesn't rerun a task."
+  static let removed = "Bremen's history, worktrees, linked Codex conversations and task-owned Antigravity storage are permanently removed. Claude Code transcripts remain."
   static let kept = "Your project folders and pushed branches stay. This can't be undone."
 
   // A section of the settings page; the page scrolls, so this does not.
@@ -22,6 +23,10 @@ struct TrashScreen: View {
         table
       }
       if let error = model.error {
+        Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
+          .padding(.top, 8)
+      }
+      if let error = model.storage?.error {
         Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
           .padding(.top, 8)
       }
@@ -105,7 +110,7 @@ private struct TrashRow: View {
       Button {
         modal.confirm(
           title: "Delete the task permanently?",
-          message: "Its history and the worktrees Bremen created are removed now. " + TrashScreen.kept,
+          message: TrashScreen.removed + " " + TrashScreen.kept,
           action: "Delete"
         ) { model.deleteTrashed(row.task.id) }
       } label: {

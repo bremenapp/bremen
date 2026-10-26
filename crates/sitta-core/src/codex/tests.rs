@@ -23,6 +23,8 @@ use tempfile::TempDir;
 // A protocol peer, not a model substitute. It exercises the product adapter's
 // framing, admission, storage and cleanup through actual child-process pipes.
 const SERVER: &str = include_str!("../../tests/support/codex.py");
+#[path = "tests/cleanup.rs"]
+mod cleanup_tests;
 use crate::test_support::{codex_runtime as runtime_fixture, fixture_cache};
 
 #[test]
@@ -70,7 +72,7 @@ fn node_launcher_connects_and_executes_with_gui_path() -> Result<()> {
 }
 
 #[test]
-fn hidden_native_threads_remain_durable_and_require_source_confirmation() -> Result<()> {
+fn source_metadata_is_optional_but_native_threads_must_remain_durable() -> Result<()> {
     for mode in [
         "normal",
         "missing-thread-source",
@@ -87,16 +89,16 @@ fn hidden_native_threads_remain_durable_and_require_source_confirmation() -> Res
         assert!(params.get("approvalPolicy").is_none());
         assert!(params.get("approvalsReviewer").is_none());
         assert!(!p.root.path().join("turn-requests").exists());
-        if mode == "normal" {
+        if matches!(mode, "normal" | "missing-thread-source") {
             let mut session = connected?;
-            assert!(session.state.hidden_thread);
+            assert_eq!(session.state.hidden_thread, mode == "normal");
             session.abort(&mut p.store, Outcome::Cancelled)?;
         } else {
             assert!(connected.err().unwrap().to_string().contains(
                 if mode.starts_with("changed-thread-") {
                     "different model or provider"
                 } else {
-                    "durable hidden execution thread"
+                    "durable execution thread"
                 }
             ));
         }
@@ -167,12 +169,18 @@ thread_id = 'fixture-thread'"#,
 }
 
 #[test]
-fn schema_without_hidden_threads_connects_and_starts_visible_threads() -> Result<()> {
+fn schema_without_source_metadata_connects_without_a_visibility_promise() -> Result<()> {
     let mut p = Project::new("missing-hidden-protocol");
-    assert!(!p.discovery.hidden_threads);
-    assert_eq!(p.discovery.unverified, ["durable hidden threads"]);
+    assert!(!p.discovery.source_tag_supported);
+    assert_eq!(
+        p.discovery.unverified,
+        ["Codex desktop visibility", "Codex source metadata"]
+    );
     let compatibility = crate::providers::Discovery::Codex(p.discovery.clone()).compatibility();
-    assert_eq!(compatibility.unverified, ["durable hidden threads"]);
+    assert_eq!(
+        compatibility.unverified,
+        ["Codex desktop visibility", "Codex source metadata"]
+    );
     let mut session = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
     assert!(!session.state.hidden_thread);
     let params: Value = serde_json::from_slice(&fs::read(p.root.path().join("thread-params"))?)?;
@@ -184,11 +192,12 @@ fn schema_without_hidden_threads_connects_and_starts_visible_threads() -> Result
 }
 
 #[test]
-fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> Result<()> {
+fn native_resume_preserves_history_when_source_metadata_is_missing() -> Result<()> {
     for mode in [
         "normal",
         "legacy",
         "archived",
+        "deleted",
         "missing-thread-source",
         "ephemeral-native",
         "changed-thread-model",
@@ -240,6 +249,9 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
             )?;
             fs::write(p.root.path().join("native-thread-sources.json"), "{}")?;
         }
+        if mode == "deleted" {
+            p.store.db.execute("UPDATE provider_states SET data=json_set(data,'$.conversation_deleted',json('true')) WHERE attempt_id=?1", [p.attempt.id])?;
+        }
         p.store = Store::open(&p.root.path().join("tasks.sqlite"))?;
         p.mode(mode);
         fs::write(
@@ -260,8 +272,8 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
         );
         let requests = fs::read_to_string(p.root.path().join("thread-requests"))?;
         let last: Value = serde_json::from_str(requests.lines().last().unwrap())?;
-        if mode == "archived" {
-            // An archived conversation can't resume; the role starts a new one.
+        if matches!(mode, "archived" | "deleted") {
+            // An archived or retired conversation starts fresh.
             assert_eq!(last["method"], "thread/start");
             let params: Value =
                 serde_json::from_slice(&fs::read(p.root.path().join("thread-params"))?)?;
@@ -288,7 +300,7 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
                 .count(),
             1
         );
-        if matches!(mode, "normal" | "legacy") {
+        if matches!(mode, "normal" | "legacy" | "missing-thread-source") {
             let mut session = connected?;
             assert_eq!(session.state.thread_id, thread);
             assert!(session.state.resumed);
@@ -299,7 +311,7 @@ fn native_resume_preserves_legacy_history_and_rejects_lost_hidden_metadata() -> 
                 if mode.starts_with("changed-thread-") {
                     "different model or provider"
                 } else {
-                    "durable hidden execution thread"
+                    "durable execution thread"
                 }
             ));
             assert!(

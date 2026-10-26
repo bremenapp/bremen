@@ -49,7 +49,7 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
                 ("wrong-account", "billing evidence"),
                 ("missing-reset", "billing evidence"),
             ],
-            vec![("missing-hidden-protocol", "durable hidden threads")],
+            vec![("missing-hidden-protocol", "Codex source metadata")],
         ),
         (
             Provider::Claude,
@@ -120,7 +120,12 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
             discovery.compatibility().status,
             CompatibilityStatus::CapabilitiesVerified
         );
-        assert!(discovery.compatibility().unverified.is_empty());
+        let baseline: Vec<&str> = if provider == Provider::Codex {
+            vec!["Codex desktop visibility"]
+        } else {
+            vec![]
+        };
+        assert_eq!(discovery.compatibility().unverified, baseline);
         // An optional capability connects and is named, with the status and
         // every required check unchanged.
         for (mode, feature) in optional {
@@ -130,7 +135,9 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
                 .map_err(|error| anyhow::anyhow!("{mode}: {error:#}"))?;
             let compatibility = discovery.compatibility();
             assert_eq!(compatibility.status, CompatibilityStatus::TestedVersion);
-            assert_eq!(compatibility.unverified, [feature], "{mode}");
+            let mut expected = baseline.clone();
+            expected.push(feature);
+            assert_eq!(compatibility.unverified, expected, "{mode}");
         }
         for (mode, missing) in failures {
             project.mode(fixture, mode)?;

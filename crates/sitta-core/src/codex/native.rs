@@ -193,8 +193,12 @@ pub(super) fn previous_thread(store: &Store, owner: &Attempt) -> Result<Option<C
             return Ok(None);
         }
         let state: Option<CodexState> = store.provider_state(previous.id)?;
-        return Ok(state
-            .filter(|s| !s.protocol_failed && s.settled_turn.is_some() && s.thread_id.is_some()));
+        return Ok(state.filter(|s| {
+            !s.protocol_failed
+                && !s.conversation_deleted
+                && s.settled_turn.is_some()
+                && s.thread_id.is_some()
+        }));
     }
     Ok(None)
 }

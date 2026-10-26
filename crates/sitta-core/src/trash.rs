@@ -137,13 +137,14 @@ impl Store {
     /// restore can never race deletion. A failed cleanup keeps all database data.
     #[cfg(target_os = "macos")]
     pub fn purge_expired_tasks(&mut self) -> Result<Vec<String>> {
-        self.purge_expired_tasks_while(|| true)
+        self.purge_expired_tasks_while(&[], || true)
     }
 
     /// Stop between tasks when the app closes; finish an in-flight Git removal.
     #[cfg(target_os = "macos")]
     pub fn purge_expired_tasks_while(
         &mut self,
+        clients: &[crate::providers::Client],
         keep_running: impl Fn() -> bool,
     ) -> Result<Vec<String>> {
         let ids = {
@@ -158,7 +159,7 @@ impl Store {
             if !keep_running() {
                 return Ok(errors);
             }
-            match self.purge_task(id) {
+            match self.purge_task_with_clients(id, clients) {
                 Ok(()) => {}
                 Err(e) => errors.push(format!("Task {id} cleanup: {e:#}")),
             }
@@ -213,7 +214,11 @@ impl Store {
     }
 
     #[cfg(target_os = "macos")]
-    fn purge_task(&mut self, id: i64) -> Result<()> {
+    fn purge_task_with_clients(
+        &mut self,
+        id: i64,
+        clients: &[crate::providers::Client],
+    ) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -237,6 +242,9 @@ impl Store {
             return Ok(());
         }
         tx.commit()?;
+        // Keep connection records and the workspace until the official
+        // provider cleanup succeeds. A retry can safely repeat partial work.
+        crate::codex::cleanup::purge(self, id, &task.workspace, clients)?;
         self.remove_trashed_git_workspace(id)?;
         self.remove_trashed_chat_workspace(id)?;
         self.remove_trashed_antigravity_sessions(id)?;
@@ -372,7 +380,7 @@ mod tests {
         }
         store.trash_task(task.id).unwrap();
         expire(&store, task.id);
-        store.purge_task(task.id).unwrap();
+        store.purge_task_with_clients(task.id, &[]).unwrap();
         assert!(store.trashed_tasks(None, 50).unwrap().is_empty());
         assert!(task.workspace.join("user.txt").exists());
     }
@@ -415,7 +423,7 @@ mod tests {
         fs::write(task.workspace.join("artifact"), "keep until expiry").unwrap();
         store.trash_task(task.id).unwrap();
         assert!(store.create_task("reuse", &task.workspace).is_err());
-        store.purge_task(task.id).unwrap();
+        store.purge_task_with_clients(task.id, &[]).unwrap();
         assert!(task.workspace.exists());
         store.restore_task(task.id).unwrap();
         assert_eq!(
@@ -426,7 +434,7 @@ mod tests {
         expire(&store, task.id);
         drop(store);
         let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
-        store.purge_task(task.id).unwrap();
+        store.purge_task_with_clients(task.id, &[]).unwrap();
         assert!(!task.workspace.exists());
         assert!(store.trashed_tasks(None, 50).unwrap().is_empty());
         assert!(external.workspace.join("user.txt").exists());
@@ -437,7 +445,7 @@ mod tests {
         let legacy = store.create_task("legacy", &legacy_dir).unwrap();
         store.trash_task(legacy.id).unwrap();
         expire(&store, legacy.id);
-        store.purge_task(legacy.id).unwrap();
+        store.purge_task_with_clients(legacy.id, &[]).unwrap();
         assert!(legacy_dir.join("keep").exists());
     }
 
@@ -450,14 +458,14 @@ mod tests {
         store.trash_task(task.id).unwrap();
         expire(&store, task.id);
         let lock = crate::git_workspace::Lock::at(&store.path.with_extension("git-lock")).unwrap();
-        assert!(store.purge_task(task.id).is_err());
+        assert!(store.purge_task_with_clients(task.id, &[]).is_err());
         assert!(task.workspace.exists());
         drop(lock);
         // Simulate a crash after file cleanup but before deleting database records.
         store.remove_trashed_chat_workspace(task.id).unwrap();
         assert!(!task.workspace.exists());
         assert!(external.workspace.join("user.txt").exists());
-        store.purge_task(task.id).unwrap();
+        store.purge_task_with_clients(task.id, &[]).unwrap();
         assert!(store.trashed_tasks(None, 50).unwrap().is_empty());
     }
 
@@ -510,7 +518,10 @@ mod tests {
                 }
                 _ => {}
             }
-            assert!(store.purge_task(task.id).is_err(), "{case}");
+            assert!(
+                store.purge_task_with_clients(task.id, &[]).is_err(),
+                "{case}"
+            );
             assert!(task.workspace.exists(), "{case}");
             assert_eq!(store.trashed_tasks(None, 50).unwrap().len(), 1, "{case}");
             assert!(external.workspace.join("user.txt").exists(), "{case}");
@@ -762,7 +773,22 @@ mod tests {
         }
         // An interrupted setup may have no provider state; its data still expires.
         store.trash_task(first.id).unwrap();
+        assert!(store.purge_expired_tasks().unwrap().is_empty());
+        assert!(account.join(first.id.to_string()).exists());
+        store.restore_task(first.id).unwrap();
+        assert!(account.join(first.id.to_string()).exists());
+        store.trash_task(first.id).unwrap();
         expire(&store, first.id);
+        // A replaced task root must not redirect cleanup to personal storage.
+        let task_root = account.join(first.id.to_string());
+        let original = account.join("held-original");
+        fs::rename(&task_root, &original).unwrap();
+        std::os::unix::fs::symlink(&first.workspace, &task_root).unwrap();
+        assert_eq!(store.purge_expired_tasks().unwrap().len(), 1);
+        assert!(first.workspace.join("user.txt").exists());
+        assert!(store.trashed_tasks(None, 50).unwrap()[0].purging);
+        fs::remove_file(&task_root).unwrap();
+        fs::rename(&original, &task_root).unwrap();
         assert!(store.purge_expired_tasks().unwrap().is_empty());
         assert!(!account.join(first.id.to_string()).exists());
         assert!(account.join(second.id.to_string()).exists());
@@ -807,7 +833,7 @@ mod tests {
         assert!(owned.workspace.exists());
         store.trash_task(borrower.id).unwrap();
         expire(&store, borrower.id);
-        store.purge_task(borrower.id).unwrap();
+        store.purge_task_with_clients(borrower.id, &[]).unwrap();
         // Simulate a crash after checkout removal, before Git removed registration.
         fs::remove_dir_all(&owned.workspace).unwrap();
         assert!(store.purge_expired_tasks().unwrap().is_empty());
@@ -913,7 +939,7 @@ mod tests {
         }
         store.trash_task(task.id).unwrap();
         expire(&store, task.id);
-        store.purge_task(task.id).unwrap();
+        store.purge_task_with_clients(task.id, &[]).unwrap();
         let free = |store: &Store| {
             store
                 .db
@@ -967,7 +993,7 @@ mod tests {
         let (_root, mut store, task) = fixture();
         store.trash_task(task.id).unwrap();
         expire(&store, task.id);
-        store.purge_task(task.id).unwrap();
+        store.purge_task_with_clients(task.id, &[]).unwrap();
         let mut reader = Connection::open(&store.path).unwrap();
         let read = reader.transaction().unwrap();
         read.query_row("SELECT reclaim_pending FROM task_sequence", [], |r| {
@@ -1048,7 +1074,7 @@ mod tests {
         let snapshot = ad_hoc.crew.unwrap();
         store.trash_task(ad_hoc.id).unwrap();
         expire(&store, ad_hoc.id);
-        store.purge_task(ad_hoc.id).unwrap();
+        store.purge_task_with_clients(ad_hoc.id, &[]).unwrap();
         assert!(store.crew_revision(snapshot).is_err());
         assert!(store.role_revision(role).is_ok());
         assert_eq!(store.saved_crews().unwrap().len(), 1);

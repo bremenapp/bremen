@@ -60,7 +60,8 @@ impl Maintenance {
                 }
                 let result = (|| -> Result<(u64, Vec<String>)> {
                     let mut store = Store::open(&directory.join("tasks.sqlite"))?;
-                    let errors = store.purge_expired_tasks_while(|| {
+                    let clients = crate::host::cleanup_clients(&directory)?;
+                    let errors = store.purge_expired_tasks_while(&clients, || {
                         !*signal
                             .0
                             .lock()
