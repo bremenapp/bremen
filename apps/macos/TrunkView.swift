@@ -30,30 +30,28 @@ struct TrunkView: View {
   @Environment(\.trunkColumn) private var column
   // Loads the page before the first one shown; nil once the start is shown.
   var earlier: ((Int) -> Void)? = nil
-  // Opening must finish before a visibility change can request earlier items.
+  // Opening must finish before scrolling can request earlier items.
   var initialLoading = false
   var historyLoading = false
   var decision: TrunkDecision? = nil
   // Another request for the user (approval, stop check, limit), drawn at the
   // end of the thread in the same card as a question.
   var turn: AnyView? = nil
-  @State private var scrollID: String?
-  @State private var visibleFirst: String?
-  @State private var bottomVisible = false
-  @State private var userScrolling = false
-  @State private var filling = true
-  @State private var requestedFirst: String?
-  @State private var restoreFirst: String?
-  @State private var requestedPosition: String?
-  private let bottomID = "thread-bottom"
+  // Rows are laid out eagerly, so the thread's real heights decide where it scrolls.
+  @State private var position = ScrollPosition(edge: .bottom)
+  @State private var atEnd = true
+  @State private var atStart = false
+  // An automatic page that fills a short thread shows no loader.
+  @State private var filling = false
+  @State private var memory = ScrollMemory()
 
   private var scrollStatus: String {
     if initialLoading { return "Loading history." }
     if items.isEmpty { return "No history yet." }
     let loaded = "\(items.count) of \(state.total) history items loaded."
     if historyLoading { return "Loading earlier history. \(loaded)" }
-    if bottomVisible { return "Latest history. \(loaded)" }
-    if visibleFirst == items.first?.id {
+    if atEnd { return "Latest history. \(loaded)" }
+    if atStart {
       return "\(earlier == nil ? "Start of history." : "Start of loaded history. Earlier history is available.") \(loaded)"
     }
     return loaded
@@ -61,17 +59,31 @@ struct TrunkView: View {
 
   private func requestEarlier(automatically: Bool) {
     guard !initialLoading && !historyLoading, let earlier, let first = items.first?.id,
-      first != requestedFirst else { return }
-    let count = automatically ? min(40, 200 - items.count) : 40
-    guard count > 0 else { return }
-    requestedFirst = first
-    restoreFirst = first
-    requestedPosition = scrollID
-    earlier(count)
+      first != memory.first else { return }
+    memory.first = first
+    filling = automatically
+    earlier(40)
   }
-  private func fillIfNeeded() {
-    guard filling && bottomVisible && visibleFirst == items.first?.id else { return }
-    requestEarlier(automatically: true)
+  private func scrolled(to new: ThreadScroll.Frame) {
+    // An earlier page or the loader above the rows changes the thread's top.
+    let top = ScrollMemory.Top(first: items.first?.id, loader: historyLoading && !filling)
+    if let seen = memory.top, seen.first != nil, seen != top { memory.follow.grewAtTop = true }
+    memory.top = top
+    let scrolling = memory.phase == .interacting || memory.phase == .decelerating
+    switch memory.follow.update(new, scrolling: scrolling) {
+    case .end: position.scrollTo(edge: .bottom)
+    case .to(let y): position.scrollTo(y: y)
+    case nil: break
+    }
+    let end = ThreadScroll.atEnd(new)
+    let start = new.offset < ThreadScroll.nearStart
+    if atEnd != end { atEnd = end }
+    if atStart != start { atStart = start }
+    // Leaving the start lets a page that never arrived be asked for again.
+    if !start && !historyLoading { memory.first = nil }
+    // Fill a thread shorter than the window; otherwise wait for the reader.
+    if new.content <= new.container { requestEarlier(automatically: true) }
+    else if scrolling && start { requestEarlier(automatically: false) }
   }
   nonisolated static func margin(for width: CGFloat) -> CGFloat { min(240, max(28, width * 0.1)) }
   nonisolated static func column(for width: CGFloat) -> CGFloat { min(1100, max(0, width - 2 * margin(for: width))) }
@@ -87,7 +99,11 @@ struct TrunkView: View {
     }
     let rest = items.dropFirst(opening.count)
     let lastUser = items.last { if case .user = $0.value { true } else { false } }?.id
-    let rows = LazyVStack(alignment: .leading, spacing: 16) {
+    // Eager on purpose: lazy rows at the live end of the thread could keep
+    // re-placing themselves inside one SwiftUI update while an accessibility
+    // client read the window, so the app never returned to its event loop
+    // (docs/limitations.md).
+    let rows = VStack(alignment: .leading, spacing: 16) {
       // Long tasks open on their latest page; scrolling near the top loads
       // the page before it, which joins above what is shown.
       if historyLoading && !filling {
@@ -95,86 +111,55 @@ struct TrunkView: View {
       }
       ForEach(Array(opening)) { item in row(item, lastUser: lastUser) }
       if !rest.isEmpty {
-        LazyVStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 16) {
           ForEach(Array(rest)) { item in row(item, lastUser: lastUser) }
         }
-        .scrollTargetLayout()
         .background(alignment: .topLeading) {
           Rectangle().fill(Palette.trunk).frame(width: 2)
             .padding(.leading, Geometry.trunkX - 1)
             .padding(.bottom, turn == nil ? 0 : -8)
         }
       }
-    }.scrollTargetLayout()
-    ScrollViewReader { proxy in
-      ScrollView {
-        Group {
-          if let turn {
-            // Response cards need an eager height to keep the bottom anchor inside
-            // the content. The historical rows retain their lazy layout.
-            VStack(alignment: .leading, spacing: 16) {
-              if !items.isEmpty || historyLoading { rows }
-              TurnCard(mark: "!") { turn }
-                .fixedSize(horizontal: false, vertical: true)
-                .transition(.opacity.combined(with: .offset(y: 8)))
-                .background(alignment: .topLeading) {
-                  Rectangle().fill(Palette.trunk).frame(width: 2)
-                    .padding(.leading, Geometry.trunkX - 1)
-                    .padding(.top, rest.isEmpty ? 0 : -8)
-                }
-            }
-          } else {
-            rows
-          }
-        }
-        .frame(maxWidth: column.width, alignment: .leading)
-        .padding(EdgeInsets(top: 16, leading: column.margin, bottom: 16, trailing: column.margin))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .bottom) {
-          Color.clear.frame(height: 1).id(bottomID)
-            .onScrollVisibilityChange(threshold: 1) { visible in
-              bottomVisible = visible
-              fillIfNeeded()
-            }
-        }
-      }
-      .defaultScrollAnchor(.bottom)
-      .scrollPosition(id: $scrollID, anchor: .bottom)
-      .accessibilityScrollStatus(Text(verbatim: scrollStatus))
-      .onChange(of: items.last?.id, initial: true) { before, after in
-        if before == nil || (bottomVisible && ThreadStore.followsNewItem(position: scrollID, previousLast: before)) {
-          scrollID = after
-          proxy.scrollTo(bottomID, anchor: .bottom)
-        }
-      }
-      .onChange(of: items.last?.revision) { _, _ in
-        if bottomVisible && ThreadStore.followsNewItem(position: scrollID, previousLast: items.last?.id) {
-          proxy.scrollTo(bottomID, anchor: .bottom)
-        }
-      }
-      .onChange(of: items.first?.id) { _, first in
-        if let requestedFirst, first != requestedFirst {
-          if let restoreFirst { proxy.scrollTo(restoreFirst, anchor: .top) }
-          self.restoreFirst = nil
-          self.requestedFirst = nil
-          fillIfNeeded()
-        }
-      }
-      .onChange(of: historyLoading) { _, loading in
-        if !loading {
-          if requestedFirst == items.first?.id { restoreFirst = nil; filling = false }
-          fillIfNeeded()
-        }
-      }
-      .onChange(of: scrollID) { _, position in
-        if userScrolling && historyLoading && position != requestedPosition { restoreFirst = nil }
-      }
-      .onScrollPhaseChange { _, phase in
-        userScrolling = phase == .interacting || phase == .decelerating
-        if userScrolling { filling = false }
-      }
-      .background(Palette.sheet)
     }
+    ScrollView {
+      Group {
+        if let turn {
+          // The response card joins the end of the thread at its full height.
+          VStack(alignment: .leading, spacing: 16) {
+            if !items.isEmpty || historyLoading { rows }
+            TurnCard(mark: "!") { turn }
+              .fixedSize(horizontal: false, vertical: true)
+              .transition(.opacity.combined(with: .offset(y: 8)))
+              .background(alignment: .topLeading) {
+                Rectangle().fill(Palette.trunk).frame(width: 2)
+                  .padding(.leading, Geometry.trunkX - 1)
+                  .padding(.top, rest.isEmpty ? 0 : -8)
+              }
+          }
+        } else {
+          rows
+        }
+      }
+      .frame(maxWidth: column.width, alignment: .leading)
+      .padding(EdgeInsets(top: 16, leading: column.margin, bottom: 16, trailing: column.margin))
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .scrollPosition($position)
+    // A thread shorter than the window sits at its bottom, by the message box.
+    .defaultScrollAnchor(.bottom, for: .alignment)
+    .accessibilityScrollStatus(Text(verbatim: scrollStatus))
+    .onScrollGeometryChange(for: ThreadScroll.Frame.self) { geometry in
+      // Not the visible rect: it includes the inset that sets a short thread at the bottom.
+      ThreadScroll.Frame(offset: geometry.contentOffset.y, content: geometry.contentSize.height,
+        container: geometry.containerSize.height)
+    } action: { _, new in
+      scrolled(to: new)
+    }
+    .onChange(of: historyLoading) { _, loading in
+      if !loading { filling = false }
+    }
+    .onScrollPhaseChange { _, phase in memory.phase = phase }
+    .background(Palette.sheet)
   }
 
   private func row(_ entry: TrunkEntry, lastUser: String?) -> some View {
@@ -191,23 +176,20 @@ struct TrunkView: View {
       from: entry.render.question_from,
       decision: { if case .question = entry.value { return decision }; return nil }())
       .equatable()
-      .overlay(alignment: .top) {
-        if entry.id == items.first?.id {
-          Color.clear.frame(height: 1)
-            .onScrollVisibilityChange(threshold: 1) { visible in
-              if visible {
-                visibleFirst = entry.id
-                if userScrolling { requestEarlier(automatically: false) }
-                else { fillIfNeeded() }
-              } else if visibleFirst == entry.id {
-                visibleFirst = nil
-                if !historyLoading { requestedFirst = nil }
-              }
-            }
-        }
-      }
-      .id(entry.id)
   }
+}
+
+// Scroll bookkeeping that never draws, so writing it does not re-render the thread.
+private final class ScrollMemory {
+  struct Top: Equatable {
+    var first: String?
+    var loader: Bool
+  }
+  // The first item when the page before it was asked for.
+  var first: String?
+  var follow = ThreadScroll.Follow()
+  var phase = ScrollPhase.idle
+  var top: Top?
 }
 
 struct TrunkColumn: Equatable {

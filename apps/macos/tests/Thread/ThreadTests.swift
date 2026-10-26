@@ -86,9 +86,29 @@ private func batch(_ items: [ThreadItem], head: UInt64, deleted: [String] = [], 
     questions.apply(batch([question(3, longQuestion)], head: 3), as: .changes)
     precondition(questionParses == [false], "Unchanged questions reuse parsed markdown across revisions")
 
-    precondition(ThreadStore.followsNewItem(position: "last", previousLast: "last"))
-    precondition(!ThreadStore.followsNewItem(position: "earlier", previousLast: "last"))
-    precondition(!ThreadStore.followsNewItem(position: nil, previousLast: "last"))
-    precondition(!ThreadStore.followsNewItem(position: nil, previousLast: nil))
+    // A 500-point window over a thread that grows.
+    func frame(_ offset: CGFloat, _ content: CGFloat, _ container: CGFloat = 500) -> ThreadScroll.Frame {
+      ThreadScroll.Frame(offset: offset, content: content, container: container)
+    }
+    var follow = ThreadScroll.Follow()
+    precondition(follow.update(frame(0, 0), scrolling: false) == nil)
+    precondition(follow.update(frame(0, 3000), scrolling: false) == .end, "Opening a thread lands at its end")
+    precondition(follow.update(frame(2300, 3000), scrolling: false) == .end,
+      "A move that lands short of the end is repeated")
+    precondition(follow.update(frame(2500, 3000), scrolling: false) == nil && follow.following)
+    precondition(follow.update(frame(2400, 3080), scrolling: false) == .end,
+      "Rows that arrive while an animation holds the view back still follow")
+    precondition(follow.update(frame(2580, 3080, 400), scrolling: false) == .end, "A shorter window keeps the end in view")
+    precondition(follow.update(frame(1200, 3080, 400), scrolling: true) == nil && !follow.following,
+      "Scrolling away from the end stops following")
+    precondition(follow.update(frame(1200, 3200, 400), scrolling: false) == nil,
+      "A reader further back is not moved by new rows")
+    follow.grewAtTop = true
+    precondition(follow.update(frame(1200, 4100, 400), scrolling: true) == .to(2100),
+      "An earlier page keeps the rows on screen where they were")
+    precondition(follow.update(frame(3700, 4100, 400), scrolling: true) == nil && follow.following,
+      "Scrolling back to the end follows again")
+    precondition(follow.update(frame(1000, 4100, 400), scrolling: false) == nil && !follow.following,
+      "An assistive app moving the view away from the end stops following")
   }
 }
