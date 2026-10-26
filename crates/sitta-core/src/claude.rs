@@ -1,8 +1,8 @@
 //! Claude Code subscription adapter. The selected official CLI owns authentication
 //! and native tools; Sitta owns admission, permission replies and stop evidence.
 mod display;
-mod inheritance;
 mod native;
+mod sandbox;
 mod session;
 mod subagents;
 use crate::providers::ApprovalDecision;
@@ -21,14 +21,11 @@ pub use protocol::{
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
-use std::path::{Path, PathBuf};
 use std::time::Instant;
 use wire::RPC_WAIT;
 mod claude_attempt;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-pub(crate) use claude_attempt::git_fixture_command;
 use claude_attempt::now;
 pub(crate) use claude_attempt::{login_command, CLI_VERSION};
 pub use claude_attempt::{ClaudeAttempt, ClaudeDiscovery};

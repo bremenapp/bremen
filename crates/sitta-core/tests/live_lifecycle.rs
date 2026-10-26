@@ -156,7 +156,7 @@ macro_rules! exercise {
                 }
             }
             // Codex grants in-workspace native commands through its verified
-            // sandbox. Claude and Antigravity require a host approval for each call.
+            // sandbox. This fixture's commands still ask Claude and Antigravity hosts.
             ensure!(approved || ($client.provider == Provider::Codex && observed_command.is_some()), "missing native command permission or observation");
             let writer_pid: i32 = fs::read_to_string($root.join("writer.pid"))?.trim().parse()?;
             let writer = identity(writer_pid)?.context("writer exited before observation")?.0;

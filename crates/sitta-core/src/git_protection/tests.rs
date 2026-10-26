@@ -142,25 +142,10 @@ impl Fixture {
             .insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
         spec.env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
         self.guard.environment(&mut spec)?;
-        let mut runtime = None;
         match provider {
-            "claude" => {
-                spec.env.insert(
-                    "CLAUDE_CONFIG_DIR".into(),
-                    self.home.join(".claude").into_os_string(),
-                );
-                runtime = Some(crate::claude::git_fixture_command(
-                    &mut spec,
-                    &self.workspace,
-                    &self.guard.metadata,
-                )?);
-                let profile = format!(
-                    "{}{}",
-                    spec.args[1].to_string_lossy(),
-                    self.guard.seatbelt()?
-                );
-                spec.args[1] = profile.into();
-            }
+            // Claude Code's own sandbox bounds local files; only the remote
+            // hook and gc settings travel with the child environment.
+            "claude" => {}
             "antigravity" => {
                 let profile = self.home.join("agy");
                 fs::create_dir_all(&profile)?;
@@ -206,7 +191,6 @@ impl Fixture {
             .envs(&spec.env)
             .current_dir(&self.workspace)
             .output()?;
-        drop(runtime);
         Ok(output)
     }
     fn succeeds(&self, provider: &str, args: &[&str]) -> Result<()> {
@@ -303,8 +287,25 @@ fn managed(provider: &str) -> Result<()> {
     Ok(())
 }
 #[test]
-fn claude_preserves_other_git_state() -> Result<()> {
-    managed("claude")
+fn claude_managed_worktree_keeps_the_remote_guard_and_gc_settings() -> Result<()> {
+    let f = Fixture::new(true, false)?;
+    let branch = f
+        .store
+        .git_workspace(f.task)?
+        .unwrap()
+        .worktree
+        .unwrap()
+        .branch;
+    f.succeeds("claude", &["commit", "--allow-empty", "-m", "task"])?;
+    f.succeeds("claude", &["push", "origin", &format!("HEAD:{branch}")])?;
+    f.denies("claude", &["push", "--delete", "origin", "other"])?;
+    git(&f.source, &["commit", "--allow-empty", "-m", "user"])?;
+    git(&f.source, &["push", "origin", "main"])?;
+    f.denies("claude", &["push", "--force", "origin", "HEAD:main"])?;
+    let gc = f.run("claude", &["config", "gc.auto"])?;
+    assert_eq!(String::from_utf8_lossy(&gc.stdout).trim(), "0");
+    f.succeeds("claude", &["push", "--delete", "origin", &branch])?;
+    Ok(())
 }
 #[test]
 fn antigravity_preserves_other_git_state() -> Result<()> {
@@ -347,15 +348,15 @@ fn hook_bypass_and_packed_task_ref_have_explicit_limits() -> Result<()> {
         .branch;
     // Hooks are auxiliary: an explicit --no-verify skips the remote guard.
     f.succeeds(
-        "claude",
+        "antigravity",
         &["push", "--no-verify", "--delete", "origin", "other"],
     )?;
     // Shared packed-refs cannot be edited safely with path-level permissions,
     // even when an external Git process has packed this task's own branch.
     git(&f.source, &["pack-refs", "--all"])?;
     let packed = fs::read(f.source.join(".git/packed-refs"))?;
-    f.succeeds("claude", &["checkout", "--detach"])?;
-    f.denies("claude", &["branch", "-D", &branch])?;
+    f.succeeds("antigravity", &["checkout", "--detach"])?;
+    f.denies("antigravity", &["branch", "-D", &branch])?;
     assert_eq!(fs::read(f.source.join(".git/packed-refs"))?, packed);
     Ok(())
 }

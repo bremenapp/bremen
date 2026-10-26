@@ -17,6 +17,7 @@ use crate::SpeedUnavailableReason;
 use crate::Task;
 use crate::TaskState;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -1211,6 +1212,7 @@ fn long_completed_thinking_is_truncated_without_rejecting_the_turn() {
 }
 
 mod native_tools;
+mod sandbox;
 mod subagents;
 
 fn dormant_quota_reply(weekly: f64) -> Value {
@@ -2283,20 +2285,4 @@ fn the_latest_usage_read_replaces_older_ones() {
     let mut unknown = old;
     unknown.block_reason = Some("a Claude rate limit event reported status unknown".into());
     assert!(!fresh.merge(Some(unknown), at).blocked);
-}
-
-#[test]
-fn connection_reports_the_selected_profiles_nested_sandbox_without_changing_it() -> Result<()> {
-    let mut p = Project::new();
-    let settings = p.root.path().join("settings.json");
-    let original = r#"{"sandbox":{"enabled":true},"permissions":{"defaultMode":"auto"}}"#;
-    fs::write(&settings, original)?;
-    let discovery = fixture_discovery(&mut p.store, &p.discovery.executable, &p.task.workspace)?;
-    assert!(discovery
-        .unverified
-        .iter()
-        .any(|value| value == "Claude Code sandbox enabled"));
-    assert_eq!(fs::read_to_string(settings)?, original);
-    assert!(!p.root.path().join("submitted").exists());
-    Ok(())
 }

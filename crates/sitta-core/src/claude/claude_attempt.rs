@@ -1,8 +1,8 @@
 use super::display;
-use super::inheritance;
 use super::native;
 use super::protocol;
 use super::protocol::{ClaudeEvent, ClaudeModel, ClaudeQuota, ClaudeState, TurnStatus};
+use super::sandbox;
 use super::session;
 use super::wire;
 use super::wire::{Wire, RPC_WAIT};
@@ -590,7 +590,6 @@ impl ClaudeDiscovery {
             spec.clone(),
             workspace,
         )?;
-        inheritance::check_nested_sandbox(&check, &spec, workspace);
         configure_speed(&mut spec, allow_credits)?;
         // Exercise the native approval transport without loading user hooks or
         // integrations during model-free discovery.
@@ -827,7 +826,6 @@ pub struct ClaudeAttempt {
     pub(super) seen_requests: VecDeque<String>,
     pub(super) display: display::DisplayState,
     pub(super) native: native::NativeState,
-    pub(super) _runtime: tempfile::TempDir,
     pub(super) usage_baseline: Vec<Usage>,
     /// Usage each API request of the current turn reported, by message id,
     /// as model and [input, cache read, cache creation, output].
@@ -868,7 +866,8 @@ impl ClaudeAttempt {
     pub fn state(&self) -> &ClaudeState {
         &self.state
     }
-    /// Native development tools; every tool requires a host permission reply.
+    /// Native development tools. Calls the platform allows, including Bash
+    /// inside its sandbox, run without a host permission reply.
     pub fn connect_native(store: &mut Store, id: i64, d: &ClaudeDiscovery) -> Result<Self> {
         let attempt = store.attempt(id)?;
         let tools = crate::role_tools::Tools::for_attempt(store, &attempt)?;
@@ -927,19 +926,11 @@ impl ClaudeAttempt {
         if let Some(git) = &git {
             git.environment(&mut spec)?;
         }
-        let runtime = if a.writes_workspace {
-            let workspace = store.task(attempt.task_id)?.workspace;
-            let git_metadata = store.git_write_directories(attempt.task_id)?;
-            let runtime = inheritance::writer(&mut spec, &workspace, &git_metadata)?;
-            if let Some(git) = &git {
-                let mut profile = spec.args[1].to_string_lossy().into_owned();
-                profile.push_str(&git.seatbelt()?);
-                spec.args[1] = profile.into();
-            }
-            runtime
-        } else {
-            inheritance::read_only(&mut spec)?
-        };
+        let forced = sandbox::apply(
+            &mut spec,
+            &store.task(attempt.task_id)?.workspace,
+            a.writes_workspace,
+        )?;
         let session_persisted = a.writes_workspace;
         if session_persisted {
             spec.args.retain(|arg| arg != "--no-session-persistence");
@@ -997,7 +988,6 @@ impl ClaudeAttempt {
             seen_requests: VecDeque::new(),
             display: display::DisplayState::default(),
             native: native::NativeState::default(),
-            _runtime: runtime,
             usage_baseline: previous.map(|s| s.conversation_usage).unwrap_or_default(),
             requests: Default::default(),
             last_prompt: None,
@@ -1008,6 +998,9 @@ impl ClaudeAttempt {
         this.refresh(store)?;
         let m = this.rpc(store, "mcp_status", json!({}))?;
         native::validate_mcp(&m)?;
+        let dialog = this.rpc(store, "get_sandbox_dialog", json!({}))?;
+        let rules = this.rpc(store, "list_permission_rules", json!({}))?;
+        sandbox::verify(&dialog, &rules, &forced, this.assignment.writes_workspace)?;
         if this.tools.enabled() {
             wire::wait_tools(&m, || this.rpc(store, "mcp_status", json!({})))?;
         }
@@ -1864,13 +1857,4 @@ impl ClaudeAttempt {
             .context("The Claude process is missing")?
             .stop(store, outcome, ProviderStop::default())
     }
-}
-
-#[cfg(test)]
-pub(crate) fn git_fixture_command(
-    spec: &mut ProcessCommand,
-    workspace: &Path,
-    metadata: &[PathBuf],
-) -> Result<tempfile::TempDir> {
-    inheritance::writer(spec, workspace, metadata)
 }
