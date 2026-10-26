@@ -20,6 +20,8 @@ pub(super) struct Profile {
     git_environment: std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString>,
     pub(super) native: bool,
     pub(super) allow_credits: bool,
+    /// The user's settings turned on the CLI's terminal sandbox.
+    pub(super) terminal_sandbox_replaced: bool,
 }
 pub(super) fn quoted(path: &Path) -> Result<String> {
     let value = path
@@ -208,7 +210,9 @@ impl Profile {
         let handler = json!({"type":"command","command":command,"timeout":86400});
         let post_command = format!("{command} post");
         let post_handler = json!({"type":"command","command":post_command,"timeout":86400});
-        let mut hooks = super::inheritance::inherit(&self.root, self.allow_credits, rules)?;
+        let (mut hooks, terminal_sandbox) =
+            super::inheritance::inherit(&self.root, self.allow_credits, rules)?;
+        self.terminal_sandbox_replaced = terminal_sandbox;
         let hooks_object = hooks.as_object_mut().context("Invalid Antigravity hooks")?;
         ensure!(
             !hooks_object.contains_key("sitta-gate"),
@@ -384,6 +388,7 @@ impl Profile {
             sandbox,
             native: false,
             allow_credits,
+            terminal_sandbox_replaced: false,
         })
     }
     pub fn command(&self, args: &[String]) -> ProcessCommand {
