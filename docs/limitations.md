@@ -252,7 +252,7 @@ Claude 실행은 Claude Code의 명령 샌드박스를 `--settings`로 켜고 `f
 
 샌드박스의 네트워크 허용 목록은 비어 있는 것이 기본이라 Bash가 새 호스트에 접속할 때마다 승인 요청(`SandboxNetworkAccess`)이 오고, auto 모드에서는 분류기 호출이 더해진다. Go 클라이언트(`gh`)는 승인해도 TLS 검증에 실패했다. 그래서 모든 Claude 실행에 `network.allowedDomains: ["*"]`와 `enableWeakerNetworkIsolation`을 강제해, 전환 전처럼 HTTPS·`git` HTTPS·`gh`가 승인 없이 동작하게 한다. 네트워크로의 데이터 유출은 전환 전과 마찬가지로 막지 않는다. SSH는 샌드박스 안에서 호스트 이름을 풀지 못해 실패하므로, SSH 원격 푸시는 샌드박스 밖 재실행 승인이 필요하다. 승인 카드는 이런 요청에 "Runs outside Claude Code's sandbox."를 붙인다.
 
-이전에는 Claude CLI 프로세스 전체를 Sitta의 macOS 샌드박스로 감쌌다. 바깥 샌드박스가 신호 규칙을 쓰면 안쪽 샌드박스를 적용할 수 없어(종료 코드 71) 두 방식은 겹칠 수 없다. 이번 전환으로 hook·MCP 서버의 쓰기·신호 격리와 실행별 임시 폴더를 잃었고, Claude 버전별 상태 경로 예외는 더 이상 필요 없다.
+이전에는 Claude CLI 프로세스 전체를 Sitta의 macOS 샌드박스로 감쌌다. macOS에서는 바깥 프로필이 `(allow default)` 하나뿐일 때만 안쪽 `sandbox-exec`가 적용되고, 신호·네트워크·쓰기 규칙이 하나라도 있으면 `sandbox_apply: Operation not permitted`(종료 코드 71)로 실패한다(2026-10-26 확인). 그래서 두 방식은 겹칠 수 없다. 이번 전환으로 hook·MCP 서버의 쓰기·신호 격리와 실행별 임시 폴더를 잃었고, Claude 버전별 상태 경로 예외는 더 이상 필요 없다.
 
 2026-10-26에 설치된 Claude Code 2.1.305를 가짜 API 키와 로컬 Messages API로 실행해, 구독 없이 대본대로 Bash·Write·Read 호출을 실행하고 위 동작을 확인했다. 사용자·프로젝트 설정에는 샌드박스 끄기, `Bash(*)`·Write 허용, bypass 기본 모드, `allowWrite`, `excludedCommands`를 넣었다. 같은 날 사용자 승인으로 실제 구독(haiku 1회, 사용자 기본 모드 auto)에서 샌드박스 밖 재실행이 승인 카드로 오고 거부하면 실행되지 않는 것을 확인했다. `claude/tests/sandbox.rs`는 CLI가 설치된 환경에서 같은 방식으로 work·읽기 전용 경계를 검사한다. 같은 날 `live_lifecycle`의 Claude 테스트(`claude-haiku-5-5`, effort low, 모델 턴 3번)로 Bremen 실행 경로 전체를 실제 구독에서 확인했다. 샌드박스 안 명령은 승인 요청 없이 실행됐고 정상 완료·중단·CLI 강제 종료 모두 통과했다. 정상 완료 턴은 입력 88,650토큰(캐시 읽기 43,131·생성 45,515)·출력 478토큰, 추정 $0.0098이었다. 강제 종료에서는 명령 프로세스가 CLI 종료 뒤에도 남아 지연 쓰기를 마쳤고, 작업은 Blocked와 작업 공간 소유를 유지했다. 모든 사용자 플러그인·hook·MCP 조합과 CLI 업데이트 이후 동작은 미검증이다.
 
@@ -293,6 +293,12 @@ Claude 실제 실행 검증에는 이미 설치된 2.1.286을 사용했다. Anti
 `session.rs`·`transcript.rs`는 테스트를 포함해 692→380줄이다. 377줄을 제거하고 65줄을 추가해 순감 312줄이며, 실행 시간·메모리 개선 수치는 측정하지 않았다.
 
 수정한 연결 검사도 공식 1.4.2로 모델 호출 없이 통과했다(`installed_cli_compatibility_without_model_calls`, `TestedVersion`, Gemini 3.8 Flash high·medium·low 3개). 실구독 검증은 CLI의 이벤트와 재개 경로에 한정했다. 검증용 Stop hook의 잘못된 중첩 형식은 실행 중 거절됐고, 어댑터와 같은 직접 handler 형식으로 고친 뒤에는 모델 호출 없는 `/hooks` 조회만 확인했다. 완성된 어댑터의 실구독 전체 흐름, 실제 계정 전환·동시 실행·휴지통 만료, 사용자 플러그인 전체 조합과 장기 실행은 미검증이다. 로컬 피어는 실제 CLI DB와 다른 저장 형식으로 재개·누적 사용량 차감·취소 뒤 재개 거절을 검사하고, 실제 OS sandbox로 다른 프로필·설정·소켓 보호를 검사한다. 설정 갱신과 작업별 만료 정리도 로컬 테스트로 검사한다.
+
+### Antigravity 터미널 샌드박스
+
+Antigravity CLI의 자체 터미널 샌드박스(설정 `enableTerminalSandbox`, 플래그 `--sandbox`)는 Bremen 울타리 안에서 동작하지 않는다. 사용자가 이 설정을 켜 두면 Bremen 전용 프로필로 설정을 복사할 때 `false`로 덮어쓰고, 사용자 설정 파일은 바꾸지 않는다. 연결 검사는 이 경우 `CLICompatibility.unverified`에 "Antigravity terminal sandbox"를 담고, 설정 화면은 Bremen 안에서는 agy 샌드박스가 꺼지며 Bremen 울타리는 파일 쓰기만 막고 네트워크·읽기는 막지 않는다고 알린다. 관리자 정책처럼 프로필 밖에서 켜 두면 `/config`의 적용값이 켜진 채로 남으므로, 연결 검사와 실행 직전 설정 확인이 그 이유로 실행을 거절한다. 실제 관리자 정책 환경은 검증하지 않았다.
+
+2026-10-26에 설치본 1.4.7을 가짜 `GEMINI_API_KEY`와 로컬 가짜 Gemini 서버로 실행해 확인했다. 쓰기·신호 규칙이 있는 울타리 안에서 샌드박스를 켜자, agy는 명령마다 임시 폴더에 프록시 인증서를 쓰고 `~/.gemini/sandbox/profiles`에 프로필을 쓴 뒤 `sandbox-exec`로 명령을 감쌌다. 앞의 두 쓰기는 Bremen 울타리가 막고, 둘을 허용해도 `run_command`는 종료 코드 71로 실패했다. 샌드박스를 끄면 같은 울타리 안에서 명령이 실행됐다. 울타리 없이 켠 `--sandbox`는 홈·작업 공간·작업 공간 밖 폴더·agy 프로필 쓰기를 모두 막고 `/tmp`만 허용했다. 작업 공간을 프로젝트로 등록하거나 `trustedWorkspaces`에 넣어도 같았다. 따라서 이 버전으로는 Bremen 울타리 대신 agy 샌드박스를 쓸 수 없다. 작업 공간 쓰기를 여는 방법은 찾지 못했다. 설정 키 `sandboxMode`는 효과가 없었다. 첫 시도에서 설정 파일 오류로 `modelProvider` 지정이 빠져 실제 계정으로 모델 요청이 1회 나갔다(입력 6,955·출력 198토큰). 이후 실행은 localhost 밖 네트워크를 막고 실제 서버 요청이 없음을 확인했다.
 
 ### Antigravity headless 권한 재현
 

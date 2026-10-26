@@ -79,6 +79,11 @@ pub(super) fn settings_with_credits(v: &Value, native: bool, allow_credits: bool
                 && c["gcp"].is_null(),
             "Antigravity did not apply subscription billing settings"
         );
+        // Only a policy outside the profile keeps it on; commands would all fail.
+        ensure!(
+            c["enableTerminalSandbox"].as_bool() != Some(true),
+            "Antigravity's terminal sandbox is still on and cannot run inside Bremen's sandbox"
+        );
         return Ok(());
     }
     let c = &v["config"];

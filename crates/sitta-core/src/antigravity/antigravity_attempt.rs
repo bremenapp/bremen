@@ -267,6 +267,13 @@ impl AntigravityDiscovery {
             "stream initialization and process exit",
             profile.verify_stream(&models[0], &account),
         )?;
+        check.prefer(
+            super::inheritance::TERMINAL_SANDBOX,
+            match super::inheritance::user_terminal_sandbox() {
+                Ok(true) => Err(anyhow::anyhow!("replaced by Bremen's sandbox")),
+                _ => Ok(()),
+            },
+        );
         let role_tools = check
             .prefer(
                 crate::role_tools::CAPABILITY,

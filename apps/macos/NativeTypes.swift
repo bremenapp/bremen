@@ -750,6 +750,9 @@ struct ProviderConnectionInfo: Decodable, NativeValue, Identifiable {
 // "Codex desktop visibility" is always unconfirmed: accepting/echoing source
 // metadata cannot prove another app's sidebar filters. "Codex source metadata"
 // means the CLI cannot accept that optional hint. Neither blocks resumption.
+// "Antigravity terminal sandbox" means the user's settings enable the CLI's own
+// terminal sandbox. It cannot run inside Bremen's sandbox, so Bremen's private
+// profile turns it off; the user's settings file is unchanged.
 // Required checks (billing, approval, termination, account, models) never appear here:
 // their failure is a connection error instead.
 // A failure includes the installed version when readable and a one-sentence

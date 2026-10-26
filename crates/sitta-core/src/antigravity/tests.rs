@@ -278,6 +278,14 @@ fn all_applicable_quota_windows_and_credits_must_be_known() {
                 key == "useG1Credits" || !native
             );
         }
+        if native {
+            // A policy that keeps the CLI's own sandbox on would fail every command.
+            let mut sandboxed = config.clone();
+            sandboxed["config"]["enableTerminalSandbox"] = true.into();
+            assert!(protocol::settings(&sandboxed, true).is_err());
+            sandboxed["config"]["enableTerminalSandbox"] = false.into();
+            protocol::settings(&sandboxed, true).unwrap();
+        }
         let mut missing = config;
         missing["config"]
             .as_object_mut()
