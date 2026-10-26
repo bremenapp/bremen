@@ -8,11 +8,33 @@ use std::path::{Path, PathBuf};
 /// of the same name would be shadowed, so the connection refuses it instead.
 const RULE_FILE: &str = "sitta-task-rules.md";
 
-pub(super) fn inherit(root: &Path, allow_credits: bool, rules: Option<&str>) -> Result<Value> {
-    let home =
+/// The connection check reports this capability when the user enabled the
+/// CLI's own terminal sandbox, which Bremen's profile turns off.
+pub(super) const TERMINAL_SANDBOX: &str = "Antigravity terminal sandbox";
+
+fn gemini_home() -> Result<PathBuf> {
+    Ok(
         PathBuf::from(std::env::var_os("HOME").context("The user home directory is unavailable")?)
-            .join(".gemini");
-    inherit_from(root, &home, allow_credits, rules)
+            .join(".gemini"),
+    )
+}
+
+pub(super) fn inherit(root: &Path, allow_credits: bool, rules: Option<&str>) -> Result<Value> {
+    inherit_from(root, &gemini_home()?, allow_credits, rules)
+}
+
+/// Whether the user's own settings turn on the CLI's terminal sandbox.
+pub(super) fn user_terminal_sandbox() -> Result<bool> {
+    terminal_sandbox_in(&gemini_home()?)
+}
+
+fn terminal_sandbox_in(home: &Path) -> Result<bool> {
+    let settings: Value = match fs::read(home.join("antigravity-cli/settings.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(settings["enableTerminalSandbox"].as_bool() == Some(true))
 }
 
 fn inherit_from(
@@ -81,6 +103,9 @@ fn inherit_from(
     object.insert("useG1Credits".into(), json!(allow_credits));
     object.insert("modelProvider".into(), json!(""));
     object.insert("gcp".into(), Value::Null);
+    // Bremen already contains the whole process, and macOS cannot apply the
+    // CLI's own sandbox inside another one: every command would fail.
+    object.insert("enableTerminalSandbox".into(), json!(false));
     fs::write(
         root.join("antigravity-cli/settings.json"),
         serde_json::to_vec(&settings)?,
@@ -114,7 +139,7 @@ mod tests {
         fs::create_dir_all(home.join("config/rules/nested"))?;
         fs::write(home.join("config/rules/style.md"), "user rule")?;
         fs::write(home.join("config/rules/nested/deep.md"), "nested rule")?;
-        let original = json!({"useG1Credits":true,"modelProvider":"external","gcp":{"project":"user"},"permissions":{"allow":["mcp(custom)"]},"toolPermission":"strict"});
+        let original = json!({"useG1Credits":true,"modelProvider":"external","gcp":{"project":"user"},"permissions":{"allow":["mcp(custom)"]},"toolPermission":"strict","enableTerminalSandbox":true});
         fs::write(
             home.join("antigravity-cli/settings.json"),
             original.to_string(),
@@ -150,6 +175,8 @@ mod tests {
         assert_eq!(settings["useG1Credits"], false);
         assert_eq!(settings["modelProvider"], "");
         assert!(settings["gcp"].is_null());
+        assert_eq!(settings["enableTerminalSandbox"], false);
+        assert!(terminal_sandbox_in(&home)?);
         assert_eq!(
             serde_json::from_slice::<Value>(&fs::read(
                 home.join("antigravity-cli/settings.json")

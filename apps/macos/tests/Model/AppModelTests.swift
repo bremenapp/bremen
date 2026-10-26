@@ -127,6 +127,9 @@ final class FakeNative: NativeCalling {
     checkObservationAndRowState()
     checkPaneDragStorage()
     precondition(AccountRow.caveat(CLICompatibility(
+      status: .testedVersion, tested_versions: ["1.4.7"], unverified: ["Antigravity terminal sandbox"]))
+      == "Your Antigravity terminal sandbox is off in Bremen. Bremen's sandbox limits file writes, not network access or reads.")
+    precondition(AccountRow.caveat(CLICompatibility(
       status: .testedVersion, tested_versions: ["2.1.305"], unverified: [])) == nil)
     precondition(ApprovalCard.reason(fixtureJSON(
       #"{"input":{"command":"git push","description":"Push the branch","dangerouslyDisableSandbox":true}}"#))

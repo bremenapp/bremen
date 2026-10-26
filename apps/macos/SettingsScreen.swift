@@ -337,8 +337,12 @@ struct AccountRow: View {
       || compatibility.unverified.contains("durable hidden threads") {
       lines.append("This CLI hasn't confirmed support for Bremen's visibility hint.")
     }
+    if compatibility.unverified.contains("Antigravity terminal sandbox") {
+      lines.append(
+        "Your Antigravity terminal sandbox is off in Bremen. Bremen's sandbox limits file writes, not network access or reads.")
+    }
     let other = compatibility.unverified.filter {
-      $0 != "Crew tools" && !visibility.contains($0)
+      $0 != "Crew tools" && $0 != "Antigravity terminal sandbox" && !visibility.contains($0)
     }
     if !other.isEmpty {
       lines.append("Connected without confirming: \(other.joined(separator: ", ")).")
