@@ -1,1 +1,10 @@
 allow-unwrap-in-tests = true
+
+disallowed-methods = [
+    { path = "std::panic::catch_unwind", reason = "Use Result for ordinary errors; isolate panics only at the documented execution or FFI boundary." },
+    { path = "std::sync::PoisonError::into_inner", reason = "Do not reuse poisoned data; only the documented shutdown state and owned handles may be recovered." },
+    { path = "std::sync::PoisonError::get_ref", reason = "Do not read poisoned data." },
+    { path = "std::sync::PoisonError::get_mut", reason = "Do not change poisoned data." },
+    { path = "std::sync::Mutex::clear_poison", reason = "Do not hide a panicking update." },
+    { path = "std::sync::RwLock::clear_poison", reason = "Do not hide a panicking update." },
+]

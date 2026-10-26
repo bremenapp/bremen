@@ -897,9 +897,11 @@ fn sealed_preparation_recovers_after_the_final_transaction_fails() {
 fn large_diff_is_bounded_without_staging_or_changing_files() {
     let mut p = Project::new();
     let task = p.create();
-    let content = (0..100_000)
-        .map(|i| format!("new content line {i:08}\n"))
-        .collect::<String>();
+    use std::fmt::Write as _;
+    let mut content = String::new();
+    for i in 0..100_000 {
+        writeln!(content, "new content line {i:08}").unwrap();
+    }
     fs::write(task.workspace.join("large.txt"), &content).unwrap();
     let index = fs::read(p.worktree(task.id).git_directory.join("index")).unwrap();
     let objects =
@@ -1221,6 +1223,7 @@ fn unrelated_child_host() {
     impl Drop for Child {
         fn drop(&mut self) {
             let _ = self.gate.write_all(&[1]);
+            // SAFETY: The guard owns this forked child; a null status pointer is allowed by waitpid.
             unsafe { libc::waitpid(self.pid, std::ptr::null_mut(), 0) };
         }
     }
@@ -1230,9 +1233,11 @@ fn unrelated_child_host() {
     let (parent, child) = UnixStream::pair().unwrap();
     // Like the supervisor's pre-exec gate, the unrelated child inherits the
     // lock descriptor and waits before exec. Only async-signal-safe calls run.
+    // SAFETY: The child below uses only async-signal-safe calls and exits without running Rust destructors.
     let pid = unsafe { libc::fork() };
     assert!(pid >= 0);
     if pid == 0 {
+        // SAFETY: Both descriptors predate fork; byte is writable for one byte. Only close/read/_exit run in the child.
         unsafe {
             libc::close(parent.as_raw_fd());
             let mut byte = 0u8;
@@ -1278,6 +1283,7 @@ fn killed_host_keeps_lock_until_its_actual_git_child_exits() {
     let p = Project::new();
     let fifo = p.root.path().join("git-input");
     let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: name is a live, NUL-terminated CString for this fixture path.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
     let mut host = Host(
         Command::new(std::env::current_exe().unwrap())

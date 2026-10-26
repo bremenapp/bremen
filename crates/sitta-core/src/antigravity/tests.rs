@@ -472,7 +472,7 @@ impl SessionFixture {
             tools: None,
             running: Some(running),
             wire,
-            profile: Profile::new(Path::new("/bin/bash")).unwrap(),
+            profile: Profile::try_new(Path::new("/bin/bash")).unwrap(),
             assignment: a,
             policy: p,
             state,
@@ -817,7 +817,7 @@ use crate::test_support as provider_fixture;
 #[test]
 fn role_result_rechecks_live_quota_policy_before_resuming_the_lead() -> Result<()> {
     use provider_fixture::{Discovery, Project, Provider};
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     let client = p.fixture(Provider::Antigravity)?;
     p.mode(Provider::Antigravity, "native")?;
     let discovery = client.discover(&mut p.store, &p.workspace)?;
@@ -853,9 +853,9 @@ fn role_result_rechecks_live_quota_policy_before_resuming_the_lead() -> Result<(
 #[test]
 fn rejected_metadata_stream_stops_children_after_leader_exit() -> Result<()> {
     use provider_fixture::{Project, Provider};
-    let p = Project::new()?;
+    let p = Project::try_new()?;
     let client = p.fixture(Provider::Antigravity)?;
-    let mut profile = Profile::new(&client.executable)?;
+    let mut profile = Profile::try_new(&client.executable)?;
     let (account, _) = profile.metadata("config")?;
     let workspace = profile.cwd.clone();
     let _bridge = profile.enable_native(&workspace, false, None, &account, None)?;
@@ -865,14 +865,17 @@ fn rejected_metadata_stream_stops_children_after_leader_exit() -> Result<()> {
     struct ChildCleanup(i32);
     impl Drop for ChildCleanup {
         fn drop(&mut self) {
+            // SAFETY: The guard owns cleanup of the fixture child PID; kill takes no pointers.
             unsafe { libc::kill(self.0, libc::SIGKILL) };
         }
     }
     let cleanup = ChildCleanup(pid);
     let deadline = Instant::now() + Duration::from_secs(2);
+    // SAFETY: Signal 0 only probes the fixture child PID and does not deliver a signal.
     while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
+    // SAFETY: Signal 0 probes the fixture child without delivering a signal.
     let gone = unsafe { libc::kill(pid, 0) } == -1
         && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
     if gone {
@@ -885,7 +888,7 @@ fn rejected_metadata_stream_stops_children_after_leader_exit() -> Result<()> {
 #[test]
 fn async_command_done_does_not_authorize_message_interruption() -> Result<()> {
     use provider_fixture::{Discovery, Project, Provider};
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     let client = p.fixture(Provider::Antigravity)?;
     p.mode(Provider::Antigravity, "native-command-async")?;
     fs::write(
@@ -958,7 +961,7 @@ fn async_command_done_does_not_authorize_message_interruption() -> Result<()> {
 fn expired_quota_stops_native_tools_without_duplicate_permission_requests() -> Result<()> {
     use provider_fixture::{Discovery, Project, Provider};
     for child in [false, true] {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         fs::write(p.workspace.join("fixture.txt"), "child observation")?;
         let client = p.fixture(Provider::Antigravity)?;
         p.mode(
@@ -1282,7 +1285,7 @@ fn antigravity_credits_require_own_permission_and_fresh_settings_evidence() {
 
 #[test]
 fn antigravity_connection_applies_credits_only_in_private_profile_and_checks_effective_value() {
-    let mut p = crate::test_support::Project::new().unwrap();
+    let mut p = crate::test_support::Project::try_new().unwrap();
     let client = p
         .fixture(crate::test_support::Provider::Antigravity)
         .unwrap();
@@ -1371,7 +1374,7 @@ fn model_catalog_keeps_antigravity_rows_when_another_row_is_invalid() {
 fn validated_versions_are_recorded_and_version_drift_blocks_launch() -> Result<()> {
     use provider_fixture::{Project, Provider};
     for version in ["1.2.14", "1.4.2", "1.4.1", "1.4.3"] {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let client = p.fixture(Provider::Antigravity)?;
         p.mode(Provider::Antigravity, &format!("version-{version}"))?;
         let discovery = AntigravityDiscovery::read(&mut p.store, &client.executable);

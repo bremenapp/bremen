@@ -626,7 +626,7 @@ impl CodexAttempt {
 
     /// Use Codex's own development tools within its workspace sandbox. Native
     /// permission requests must be answered by the trusted host; cleanup requires
-    /// a fresh AgentStop receipt before another writer can own the workspace.
+    /// a fresh `AgentStop` receipt before another writer can own the workspace.
     pub fn connect_native(store: &mut Store, id: i64, discovery: &CodexDiscovery) -> Result<Self> {
         let attempt = store.attempt(id)?;
         let tools = crate::role_tools::Tools::for_attempt(store, &attempt)?;

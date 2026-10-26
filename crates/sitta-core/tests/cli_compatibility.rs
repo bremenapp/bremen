@@ -1,5 +1,8 @@
 #![cfg(target_os = "macos")]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "Each test target uses only part of the shared fixtures."
+)]
 mod support;
 use anyhow::Result;
 use sitta_core::providers::{Client, CompatibilityError, CompatibilityStatus, Provider};
@@ -105,7 +108,7 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
             vec![],
         ),
     ] {
-        let mut project = support::Project::new()?;
+        let mut project = support::Project::try_new()?;
         let fixture_client = project.fixture(fixture)?;
         let client = Client::new(provider, fixture_client.executable);
         let discovery = client.discover(&mut project.store, &project.workspace)?;
@@ -173,7 +176,7 @@ fn catalog_exclusions_preserve_valid_models_and_connection_evidence() -> Result<
         (Provider::Claude, support::Provider::Claude, 2),
         (Provider::Antigravity, support::Provider::Antigravity, 1),
     ] {
-        let mut project = support::Project::new()?;
+        let mut project = support::Project::try_new()?;
         let fixture_client = project.fixture(fixture)?;
         let client = Client::new(provider, fixture_client.executable);
         project.mode(fixture, "mixed-models")?;
@@ -214,7 +217,7 @@ fn catalog_exclusions_preserve_valid_models_and_connection_evidence() -> Result<
 #[test]
 fn codex_catalog_rejects_invalid_pagination_and_preserves_diagnostics() -> Result<()> {
     use sitta_core::providers::ModelExclusionReason;
-    let mut project = support::Project::new()?;
+    let mut project = support::Project::try_new()?;
     let fixture = support::Provider::Codex;
     let fixture_client = project.fixture(fixture)?;
     let client = Client::new(Provider::Codex, fixture_client.executable);

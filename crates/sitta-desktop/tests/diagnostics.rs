@@ -1,4 +1,7 @@
-#![allow(clippy::unwrap_used)] // Test fixtures fail immediately when setup fails.
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test fixtures fail immediately when setup fails."
+)]
 
 //! The diagnostics log as the app sees it: one process, one data folder, the
 //! C entry point. Runs alone in this binary so no other host retargets the log.
@@ -17,11 +20,14 @@ extern "C" {
 
 fn request(body: Value) -> Value {
     let input = CString::new(body.to_string()).unwrap();
+    // SAFETY: input is a live NUL-terminated CString for the duration of the request.
     let output = unsafe { sitta_desktop_request(input.as_ptr()) };
+    // SAFETY: the bridge returns an owned NUL-terminated response, kept alive until free below.
     let response = unsafe { CStr::from_ptr(output) }
         .to_str()
         .unwrap()
         .to_owned();
+    // SAFETY: output is the original bridge allocation and is freed exactly once after copying.
     unsafe { sitta_desktop_free(output) };
     serde_json::from_str(&response).unwrap()
 }

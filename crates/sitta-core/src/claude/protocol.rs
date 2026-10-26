@@ -173,7 +173,7 @@ pub struct OverageEvidence {
 pub struct ClaudeQuota {
     #[serde(default)]
     pub plan: Option<String>,
-    /// Explicit get_usage configuration, not inferred from non-use or a switch.
+    /// Explicit `get_usage` configuration, not inferred from non-use or a switch.
     #[serde(default)]
     pub credits_enabled: Option<bool>,
     /// Display-only meters; never consulted by authorization.

@@ -103,6 +103,10 @@ impl Drop for ThreadSignals {
 /// the user restarts the app, but the quit path must still reach the host:
 /// otherwise the app can neither stop its CLI children nor quit, and they keep
 /// running on the user's subscription until the next launch recovers them.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Only the closing path recovers the host so it can stop owned CLI children."
+)]
 fn host_guard(
     app: &Mutex<Option<AppHost>>,
     closing: bool,
@@ -196,10 +200,11 @@ pub(crate) fn failure_response(error: &anyhow::Error) -> Value {
 }
 
 /// The native app serializes calls off its UI thread. Returned JSON must be freed
-/// with sitta_desktop_free. Model/project content never calls this native bridge.
+/// with `sitta_desktop_free`. Model/project content never calls this native bridge.
 ///
 /// # Safety
-/// `input` must point to a valid NUL-terminated UTF-8 string for this call.
+/// `input` is null or points to a NUL-terminated string readable for this call.
+/// Null and invalid UTF-8 inputs return an error response.
 #[no_mangle]
 pub unsafe extern "C" fn sitta_desktop_request(input: *const c_char) -> *mut c_char {
     // Acknowledge before reading. A write during this request must produce the
@@ -208,6 +213,10 @@ pub unsafe extern "C" fn sitta_desktop_request(input: *const c_char) -> *mut c_c
     if let Ok(mut observer) = OBSERVER.lock() {
         observer.pending = 0;
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Rust panics must not cross the C ABI."
+    )]
     let result = std::panic::catch_unwind(|| {
         anyhow::ensure!(!input.is_null(), "The app request is empty");
         let _signals = ThreadSignals::unblocked()?;
@@ -237,7 +246,7 @@ pub unsafe extern "C" fn sitta_desktop_request(input: *const c_char) -> *mut c_c
 }
 
 /// # Safety
-/// `value` must be a live pointer returned by sitta_desktop_request, freed once.
+/// `value` must be a live pointer returned by `sitta_desktop_request`, freed once.
 #[no_mangle]
 pub unsafe extern "C" fn sitta_desktop_free(value: *mut c_char) {
     if !value.is_null() {
@@ -303,17 +312,22 @@ mod tests {
         );
     }
 
-    unsafe fn call(input: *const c_char) -> Value {
-        let output = unsafe { super::sitta_desktop_request(input) };
+    fn call(input: Option<&CStr>) -> Value {
+        // SAFETY: input is null or a borrowed C string that lives through the call.
+        let output =
+            unsafe { super::sitta_desktop_request(input.map_or(std::ptr::null(), CStr::as_ptr)) };
+        // SAFETY: request returns an owned, NUL-terminated response until freed below.
         let result = serde_json::from_slice(unsafe { CStr::from_ptr(output) }.to_bytes()).unwrap();
+        // SAFETY: output came from request and is freed exactly once after reading.
         unsafe { super::sitta_desktop_free(output) };
         result
     }
 
     #[test]
     fn queue_signal_mask_does_not_reach_workers_or_their_children() -> Result<()> {
-        let mut blocked = unsafe { std::mem::zeroed() };
-        let mut original = unsafe { std::mem::zeroed() };
+        let mut blocked: libc::sigset_t = 0;
+        let mut original: libc::sigset_t = 0;
+        // SAFETY: all mask pointers refer to live sigset_t values on this thread.
         unsafe {
             libc::sigemptyset(&mut blocked);
             libc::sigaddset(&mut blocked, libc::SIGTERM);
@@ -332,7 +346,8 @@ mod tests {
             }).join().unwrap()?;
             assert!(status.success());
         }
-        let mut current = unsafe { std::mem::zeroed() };
+        let mut current: libc::sigset_t = 0;
+        // SAFETY: current is writable; null input queries this thread without changing it.
         unsafe {
             assert_eq!(
                 libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut current),
@@ -345,10 +360,10 @@ mod tests {
 
     #[test]
     fn ffi_owns_responses_rejects_invalid_input_and_reopens_after_shutdown() -> Result<()> {
-        assert_eq!(unsafe { call(std::ptr::null()) }["ok"], false);
+        assert_eq!(call(None)["ok"], false);
         let status = CString::new(r#"{"op":"shutdown_status"}"#)?;
         assert_eq!(
-            unsafe { call(status.as_ptr()) },
+            call(Some(&status)),
             json!({"ok": true, "data": {
                 "running_tasks": 0, "creating_task": false, "connecting": false
             }})
@@ -359,12 +374,13 @@ mod tests {
             r#"{"op":"shutdown","unrecognized":true}"#.into(),
         ] {
             let input = CString::new(input)?;
-            assert_eq!(unsafe { call(input.as_ptr()) }["ok"], false);
+            assert_eq!(call(Some(&input))["ok"], false);
         }
-        let project = crate::test_support::Project::new()?;
+        let project = crate::test_support::Project::try_new()?;
         let client = project.fixture(crate::test_support::Provider::Codex)?;
-        let mut blocked = unsafe { std::mem::zeroed() };
-        let mut previous = unsafe { std::mem::zeroed() };
+        let mut blocked: libc::sigset_t = 0;
+        let mut previous: libc::sigset_t = 0;
+        // SAFETY: all mask pointers refer to live sigset_t values on this thread.
         unsafe {
             libc::sigemptyset(&mut blocked);
             libc::sigaddset(&mut blocked, libc::SIGTERM);
@@ -375,14 +391,15 @@ mod tests {
         }
         let _restore_test_thread = ThreadSignals(previous);
         let input = CString::new(json!({"op":"open","directory":project.root.path()}).to_string())?;
-        assert_eq!(unsafe { call(input.as_ptr()) }["ok"], true);
-        assert_eq!(unsafe { call(input.as_ptr()) }["ok"], false);
+        assert_eq!(call(Some(&input))["ok"], true);
+        assert_eq!(call(Some(&input))["ok"], false);
         // Discovery starts and stops a native child. A borrowed queue mask must
         // not leak into that child, even though the caller blocks SIGTERM.
         let connect = CString::new(json!({"op":"connect", "client":{"provider":"codex","executable":client.executable}, "workspace":project.workspace, "max_percent":90.0}).to_string())?;
-        let connected = unsafe { call(connect.as_ptr()) };
+        let connected = call(Some(&connect));
         assert_eq!(connected["ok"], true, "{connected}");
-        let mut current = unsafe { std::mem::zeroed() };
+        let mut current: libc::sigset_t = 0;
+        // SAFETY: current is writable; null input queries this thread without changing it.
         unsafe {
             assert_eq!(
                 libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut current),
@@ -391,10 +408,11 @@ mod tests {
             assert_eq!(libc::sigismember(&current, libc::SIGTERM), 1);
         }
         let shutdown = CString::new(r#"{"op":"shutdown"}"#)?;
-        assert_eq!(unsafe { call(shutdown.as_ptr()) }["ok"], true);
-        assert_eq!(unsafe { call(shutdown.as_ptr()) }["ok"], true);
-        assert_eq!(unsafe { call(input.as_ptr()) }["ok"], true);
-        assert_eq!(unsafe { call(shutdown.as_ptr()) }["ok"], true);
+        assert_eq!(call(Some(&shutdown))["ok"], true);
+        assert_eq!(call(Some(&shutdown))["ok"], true);
+        assert_eq!(call(Some(&input))["ok"], true);
+        assert_eq!(call(Some(&shutdown))["ok"], true);
+        // SAFETY: the bridge explicitly accepts null as a no-op.
         unsafe { super::sitta_desktop_free(std::ptr::null_mut()) };
         Ok(())
     }

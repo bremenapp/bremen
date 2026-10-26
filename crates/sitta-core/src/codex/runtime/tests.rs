@@ -91,15 +91,18 @@ fn handshake_is_bounded_and_reaps_the_host_on_success_and_failure() {
             .unwrap();
         if result.is_ok() {
             assert_eq!(
+                // SAFETY: Signal 0 probes the host PID reported by this fixture without delivering a signal.
                 unsafe { libc::kill(pid, 0) },
                 -1,
                 "successful handshake must reap the host"
             );
         }
         let deadline = Instant::now() + Duration::from_secs(3);
+        // SAFETY: Signal 0 probes the fixture host; kill takes only scalar arguments.
         while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
+        // SAFETY: Signal 0 probes the fixture host without delivering a signal.
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "host survived {mode}");
     }
 }

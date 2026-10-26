@@ -240,6 +240,10 @@ impl Shared {
     /// of truth and every action revalidates on receipt, so later readers,
     /// the worker's final status write and shutdown keep using the state
     /// instead of turning one caught panic into a runtime that cannot stop.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Shared control state must remain reachable for cancellation and worker finalization."
+    )]
     pub(super) fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -664,6 +668,10 @@ impl TaskController {
                     )),
             "Confirm termination and resume the interrupted task before running"
         );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The owned worker handle must remain reachable for joining after a panic."
+        )]
         if let Some(worker) = self
             .execution
             .worker
@@ -689,6 +697,10 @@ impl TaskController {
         let worker = thread::Builder::new()
             .name("sitta-task".into())
             .spawn(move || loop {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "The task worker must finalize its state after a panic."
+                )]
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let waiting_policy = config
                         .policy
@@ -787,6 +799,10 @@ impl TaskController {
                 break;
             });
         match worker {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "Keep the owned worker handle reachable for shutdown."
+            )]
             Ok(worker) => {
                 *self
                     .execution

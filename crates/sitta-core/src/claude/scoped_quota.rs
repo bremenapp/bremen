@@ -1,5 +1,5 @@
 //! The official Fable plan allowance applies to the Fable family, not every
-//! Claude model. Check every supplied projection. Claude's cached get_usage
+//! Claude model. Check every supplied projection. Claude's cached `get_usage`
 //! reply omits limits; its named model projection still carries the meter.
 //! Unknown scopes retain the existing unsupported-protocol guard.
 use super::{ensure, Context, QuotaObservation, Result, Value};

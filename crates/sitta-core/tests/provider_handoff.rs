@@ -1,4 +1,7 @@
-#![allow(clippy::unwrap_used)] // Test fixtures fail immediately when setup fails.
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test fixtures fail immediately when setup fails."
+)]
 #![cfg(target_os = "macos")]
 
 mod support;
@@ -40,7 +43,7 @@ fn capabilities(d: &Discovery) -> Vec<ModelCapabilities> {
 #[test]
 fn equivalent_catalog_rows_allow_execution_for_all_providers() -> Result<()> {
     for provider in PROVIDERS {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let client = p.fixture(provider)?;
         p.mode(provider, "duplicate-models")?;
         let d = client.discover(&mut p.store, &p.workspace)?;
@@ -67,7 +70,7 @@ fn equivalent_catalog_rows_allow_execution_for_all_providers() -> Result<()> {
 #[test]
 fn selected_team_settings_reach_all_three_provider_adapters() -> Result<()> {
     for provider in PROVIDERS {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let client = p.fixture(provider)?;
         let d = client.discover(&mut p.store, &p.workspace)?;
         let proposal = d.assignment(&client);
@@ -122,7 +125,7 @@ fn selected_team_settings_reach_all_three_provider_adapters() -> Result<()> {
 #[test]
 fn conflicting_catalog_rows_and_invalid_model_ids_remain_blocked() -> Result<()> {
     for provider in [Provider::Codex, Provider::Claude] {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let client = p.fixture(provider)?;
         p.mode(provider, "conflicting-models")?;
         let d = client.discover(&mut p.store, &p.workspace)?;
@@ -140,7 +143,7 @@ fn conflicting_catalog_rows_and_invalid_model_ids_remain_blocked() -> Result<()>
         )
         .is_err());
     }
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     let client = p.fixture(Provider::Antigravity)?;
     p.mode(Provider::Antigravity, "invalid-models")?;
     let d = client.discover(&mut p.store, &p.workspace)?;
@@ -209,7 +212,7 @@ fn edit_fixture(p: &mut Project, client: &Client, stage: usize) -> Result<Attemp
 #[test]
 fn provider_edit_failed_local_check_repair_and_verified_completion() -> Result<()> {
     for provider in PROVIDERS {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let source = p.workspace.clone();
         for arguments in [
             vec!["init", "--quiet", "--initial-branch=main"],
@@ -360,7 +363,7 @@ fn provider_edit_failed_local_check_repair_and_verified_completion() -> Result<(
 
 #[test]
 fn all_six_adapter_handoffs_preserve_artifacts_checkpoints_and_usage_after_reopen() -> Result<()> {
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     let mut edges = HashSet::new();
     for (stage, provider) in ROUTE.into_iter().enumerate() {
         let client = p.fixture(provider)?;
@@ -399,7 +402,7 @@ fn all_six_adapter_handoffs_preserve_artifacts_checkpoints_and_usage_after_reope
 #[test]
 fn quota_fallback_skips_an_exhausted_candidate_and_retains_every_attempt() -> Result<()> {
     for (i, source) in PROVIDERS.into_iter().enumerate() {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let from = p.fixture(source)?;
         let blocked = p.fixture(PROVIDERS[(i + 1) % 3])?;
         let available = p.fixture(PROVIDERS[(i + 2) % 3])?;
@@ -470,7 +473,7 @@ fn quota_fallback_skips_an_exhausted_candidate_and_retains_every_attempt() -> Re
 #[test]
 fn cancellation_blocks_other_providers_until_cleanup_and_explicit_resume() -> Result<()> {
     for (i, source) in PROVIDERS.into_iter().enumerate() {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let from = p.fixture(source)?;
         let next = p.fixture(PROVIDERS[(i + 1) % 3])?;
         let next_d = next.discover(&mut p.store, &p.workspace)?;
@@ -527,7 +530,7 @@ fn cancellation_blocks_other_providers_until_cleanup_and_explicit_resume() -> Re
 #[test]
 fn uncertain_provider_shutdown_keeps_handoff_blocked_after_reopen() -> Result<()> {
     for (i, source) in PROVIDERS.into_iter().enumerate() {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let from = p.fixture(source)?;
         let next = p.fixture(PROVIDERS[(i + 1) % 3])?;
         let d = from.discover(&mut p.store, &p.workspace)?;
@@ -564,7 +567,7 @@ fn uncertain_provider_shutdown_keeps_handoff_blocked_after_reopen() -> Result<()
 fn missing_terminal_frames_never_complete_or_release_an_adapter() -> Result<()> {
     for (i, source) in PROVIDERS.into_iter().enumerate() {
         for mode in ["early-eof", "truncated-eof"] {
-            let mut p = Project::new()?;
+            let mut p = Project::try_new()?;
             let client = p.fixture(source)?;
             let next = p.fixture(PROVIDERS[(i + 1) % 3])?;
             let d = client.discover(&mut p.store, &p.workspace)?;
@@ -605,7 +608,7 @@ fn missing_terminal_frames_never_complete_or_release_an_adapter() -> Result<()> 
 #[test]
 fn claude_request_usage_stands_in_until_the_turn_reports_its_total() -> Result<()> {
     for lost in [false, true] {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let client = p.fixture(Provider::Claude)?;
         let d = client.discover(&mut p.store, &p.workspace)?;
         let a = d.admit(&mut p.store, p.task.id, &client)?;
@@ -654,7 +657,7 @@ fn claude_request_usage_stands_in_until_the_turn_reports_its_total() -> Result<(
 fn missing_final_usage_preserves_unknown_or_prior_totals_for_every_adapter() -> Result<()> {
     for source in PROVIDERS {
         for prior_usage in [false, true] {
-            let mut p = Project::new()?;
+            let mut p = Project::try_new()?;
             let client = p.fixture(source)?;
             let d = client.discover(&mut p.store, &p.workspace)?;
             let a = d.admit(&mut p.store, p.task.id, &client)?;
@@ -723,7 +726,7 @@ fn verify_pipeline(p: &Project, expression: &str) -> Result<CheckResult> {
 #[test]
 #[ignore = "requires SITTA_{CODEX,GEMINI,CLAUDE}_{BIN,MODEL}; uses all three real subscriptions"]
 fn live_all_six_adapter_handoffs() -> Result<()> {
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     // Fail before any provider call if a selected executable/model is missing.
     let clients = PROVIDERS
         .into_iter()
@@ -832,7 +835,7 @@ fn live_all_six_adapter_handoffs() -> Result<()> {
 #[test]
 fn preflight_rejects_provider_specific_blocks_before_admission() -> Result<()> {
     for provider in PROVIDERS {
-        let mut p = Project::new()?;
+        let mut p = Project::try_new()?;
         let client = p.fixture(provider)?;
         let mut discovery = client.discover(&mut p.store, &p.workspace)?;
         match &mut discovery {

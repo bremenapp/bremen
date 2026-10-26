@@ -138,6 +138,10 @@ impl Connection {
             }
         }
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "A pending owned CLI child must keep new work blocked until shutdown retries cleanup."
+    )]
     pub fn busy(&self) -> bool {
         self.worker.is_some()
             || self
@@ -171,6 +175,10 @@ impl Connection {
         let (sender, receiver) = mpsc::channel();
         self.result = Some(receiver);
         self.worker = Some(thread::spawn(move || {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "The connection worker must return its failure to the host."
+            )]
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let client = Client {
                     provider: pending.provider,
@@ -342,6 +350,10 @@ impl Connection {
             let _ = worker.join();
         }
         self.result = None;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Shutdown must retain access to the owned CLI child after a panic."
+        )]
         let mut pending = self
             .cleanup_pending
             .lock()
@@ -376,6 +388,10 @@ impl LoginChild {
 }
 impl Drop for LoginChild {
     fn drop(&mut self) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Retain the unreaped child for a later explicit shutdown retry."
+        )]
         if self.stop().is_err() {
             // Keep the unreaped leader and block another login or model run.
             // Explicit host shutdown retries cleanup and reports uncertainty.
@@ -706,6 +722,7 @@ pathlib.Path('signin-started').touch()
         assert!(cancelled_at.elapsed() < Duration::from_secs(3));
         assert!(cleanup_pending.lock().unwrap().is_none());
         let pid: i32 = fs::read_to_string(workspace.join("help-ready"))?.parse()?;
+        // SAFETY: signal zero only probes the fixture PID; it sends no signal.
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
         let last_write = fs::read(workspace.join("help-writes"))?;
         thread::sleep(Duration::from_millis(100));
@@ -748,6 +765,10 @@ pathlib.Path('signin-started').touch()
         assert!(snapshot.error.is_none());
         assert!(connection.busy());
         assert!(connection.login_active());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The test retrieves its deliberately poisoned owned child to guarantee cleanup."
+        )]
         let mut pending = connection
             .cleanup_pending
             .lock()

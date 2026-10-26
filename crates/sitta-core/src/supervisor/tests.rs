@@ -351,6 +351,7 @@ fn signal_permission_error_rechecks_exit_after_group_snapshot() {
             until(|| {
                 let mut info = MaybeUninit::<libc::siginfo_t>::zeroed();
                 assert_eq!(
+                    // SAFETY: info is aligned writable siginfo_t storage; WNOWAIT preserves ownership of the child for cleanup.
                     unsafe {
                         libc::waitid(
                             libc::P_PID,
@@ -361,6 +362,7 @@ fn signal_permission_error_rechecks_exit_after_group_snapshot() {
                     },
                     0
                 );
+                // SAFETY: The storage was zero-initialized and waitid succeeded; WNOHANG may leave the zero PID.
                 unsafe { info.assume_init().si_pid == pid }
             });
         }
@@ -839,6 +841,7 @@ fn claim_inheritance_host() {
     impl Drop for ChildGuard {
         fn drop(&mut self) {
             let _ = self.gate.write_all(&[1]);
+            // SAFETY: This guard owns the forked child; waitpid permits a null status pointer.
             unsafe { libc::waitpid(self.pid, std::ptr::null_mut(), 0) };
         }
     }
@@ -853,9 +856,11 @@ fn claim_inheritance_host() {
         "startup worker still owns the claim"
     );
     let (parent, child) = UnixStream::pair().unwrap();
+    // SAFETY: The child below uses only async-signal-safe calls and exits without Rust destructors.
     let pid = unsafe { libc::fork() };
     assert!(pid >= 0);
     if pid == 0 {
+        // SAFETY: The inherited descriptors are valid; byte is writable for one byte. Only close/read/_exit run after fork.
         unsafe {
             libc::close(parent.as_raw_fd());
             let mut byte = 0u8;
@@ -954,6 +959,7 @@ if os.fork() == 0:
                 .flatten()
                 .is_some_and(|p| p.identity == self.0)
             {
+                // SAFETY: The process identity was checked above against the child owned by this guard; kill takes no pointers.
                 unsafe {
                     libc::kill(self.0.pid, libc::SIGKILL);
                 }
@@ -1314,6 +1320,7 @@ while True: time.sleep(.01)
         .filter(|p| p.identity == identity);
     // Clean even if this regression fails on an older implementation.
     if survivor.as_ref().is_some_and(|p| !p.zombie) {
+        // SAFETY: The observed identity still matches this test child; kill takes only scalar arguments.
         unsafe {
             libc::kill(identity.pid, libc::SIGKILL);
         }
@@ -1392,6 +1399,7 @@ fn utility_stop_confirms_descendants_before_reaping_leader() {
     assert!(!super::observe(descendant).unwrap().unwrap().zombie);
     let result = super::stop_utility_child(&mut child);
     if result.is_err() {
+        // SAFETY: The unreaped child anchors the process group created by this test; kill takes no pointers.
         unsafe {
             libc::kill(-(child.id() as i32), libc::SIGKILL);
         }
@@ -1480,7 +1488,9 @@ fn member_leaving_the_group_after_snapshot_is_not_a_cleanup_failure() {
     let _hook = SnapshotHook::install(move || {
         if !left {
             left = true;
+            // SAFETY: This is the live fixture child whose handler moves it into its own process group.
             assert_eq!(unsafe { libc::kill(pid, libc::SIGUSR1) }, 0);
+            // SAFETY: getpgid only queries the fixture PID and takes no pointers.
             until(|| unsafe { libc::getpgid(pid) } == pid);
         }
     });

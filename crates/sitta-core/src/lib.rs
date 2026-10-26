@@ -10,7 +10,11 @@ extern crate self as sitta_core;
 
 #[cfg(all(test, target_os = "macos"))]
 #[path = "../tests/support/mod.rs"]
-#[allow(dead_code, unused_imports)]
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "Each test target uses only part of the shared fixtures."
+)]
 mod test_support;
 
 mod accounts;

@@ -302,7 +302,7 @@ fn account_removal_deletes_only_managed_profiles_for_both_providers() -> Result<
         (Provider::Codex, FixtureProvider::Codex),
         (Provider::Claude, FixtureProvider::Claude),
     ] {
-        let p = Project::new()?;
+        let p = Project::try_new()?;
         let fixture = p.fixture(fixture_provider)?;
         let mut host = AppHost::open(p.root.path())?;
         host.connect(
@@ -337,7 +337,7 @@ fn account_removal_deletes_only_managed_profiles_for_both_providers() -> Result<
 #[test]
 fn removing_codex_profile_retires_conversations_before_later_task_deletion() -> Result<()> {
     for legacy in [false, true] {
-        let p = Project::new()?;
+        let p = Project::try_new()?;
         let fixture = p.fixture(FixtureProvider::Codex)?;
         let mut host = AppHost::open(p.root.path())?;
         host.connect(
@@ -408,7 +408,7 @@ fn account_removal_unlinks_default_logins_for_all_providers() -> Result<()> {
         (Provider::Claude, FixtureProvider::Claude),
         (Provider::Antigravity, FixtureProvider::Antigravity),
     ] {
-        let p = Project::new()?;
+        let p = Project::try_new()?;
         let fixture = p.fixture(fixture_provider)?;
         let mut host = AppHost::open(p.root.path())?;
         host.connect(
@@ -581,7 +581,7 @@ fn account_removal_keeps_unconfirmed_owners_after_restart() -> Result<()> {
 
 #[test]
 fn account_removal_cleans_a_failed_registration_without_discovery() -> Result<()> {
-    let p = Project::new()?;
+    let p = Project::try_new()?;
     let fixture = p.fixture(FixtureProvider::Codex)?;
     fs::write(fixture.executable.parent().unwrap().join("login-fails"), "")?;
     let mut host = AppHost::open(p.root.path())?;
@@ -636,7 +636,7 @@ fn account_credits_isolate_settings_catalog_and_new_registrations() -> Result<()
         (Provider::Codex, FixtureProvider::Codex),
         (Provider::Claude, FixtureProvider::Claude),
     ] {
-        let p = Project::new()?;
+        let p = Project::try_new()?;
         let fixture = p.fixture(fixture_provider)?;
         if provider == Provider::Claude {
             fs::write(
@@ -812,7 +812,7 @@ fn legacy_provider_credits_migrate_once_to_existing_accounts() -> Result<()> {
         ),
     ] {
         for allowed in [false, true] {
-            let p = Project::new()?;
+            let p = Project::try_new()?;
             let fixture = p.fixture(fixture_provider)?;
             let mut host = AppHost::open(p.root.path())?;
             host.connect(
@@ -912,7 +912,7 @@ fn credit_requests_require_an_explicit_account() {
 
 #[test]
 fn retired_gemini_keys_are_not_migrated_or_granted_credit_permission() -> Result<()> {
-    let p = Project::new()?;
+    let p = Project::try_new()?;
     let fixture = p.fixture(FixtureProvider::Antigravity)?;
     let mut host = AppHost::open(p.root.path())?;
     host.connect(

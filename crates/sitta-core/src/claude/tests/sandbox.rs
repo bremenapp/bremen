@@ -29,7 +29,7 @@ struct Fixture {
 impl Fixture {
     /// User and project settings try to switch the sandbox off, allow every
     /// command and file edit, widen writes and bypass permission prompts.
-    fn new() -> Result<Self> {
+    fn try_new() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let base = root.path().canonicalize()?;
         let (workspace, config, outside, granted) = (
@@ -104,7 +104,7 @@ fn installed_cli_keeps_work_inside_its_sandbox_unless_the_host_approves() -> Res
     let Some(program) = installed() else {
         return Ok(());
     };
-    let f = Fixture::new()?;
+    let f = Fixture::try_new()?;
     let outside = f.outside.display();
     let calls = json!([
         bash("toolu_inside", "printf x > inside".into(), false),
@@ -143,7 +143,7 @@ fn installed_cli_keeps_read_only_runs_from_writing() -> Result<()> {
     let Some(program) = installed() else {
         return Ok(());
     };
-    let f = Fixture::new()?;
+    let f = Fixture::try_new()?;
     let outside = f.outside.display();
     let calls = json!([
         bash("toolu_inside", "printf x > inside".into(), false),

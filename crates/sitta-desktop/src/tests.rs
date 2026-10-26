@@ -31,7 +31,7 @@ mod notifications;
 mod recommendations;
 
 fn fixture() -> Result<(Project, AppHost)> {
-    let mut p = Project::new()?;
+    let mut p = Project::try_new()?;
     let client = p.fixture(FixtureProvider::Codex)?;
     let mut host = AppHost::open(p.root.path())?;
     host.dispatch(Request::Connect {
@@ -1571,6 +1571,7 @@ fn host_claim_inheritance_fixture() -> Result<()> {
     impl Drop for ChildGuard {
         fn drop(&mut self) {
             let _ = self.gate.write_all(&[1]);
+            // SAFETY: pid is the owned child; null discards its exit status.
             unsafe { libc::waitpid(self.pid, std::ptr::null_mut(), 0) };
         }
     }
@@ -1578,9 +1579,11 @@ fn host_claim_inheritance_fixture() -> Result<()> {
     let host = AppHost::open(root.path())?;
     assert!(AppHost::open(root.path()).is_err());
     let (parent, child) = UnixStream::pair()?;
+    // SAFETY: the child only calls async-signal-safe functions before _exit.
     let pid = unsafe { libc::fork() };
     ensure!(pid >= 0, "fork failed");
     if pid == 0 {
+        // SAFETY: descriptors are inherited, byte is writable, and _exit skips destructors.
         unsafe {
             libc::close(parent.as_raw_fd());
             let mut byte = 0u8;
@@ -4007,7 +4010,7 @@ fn legacy_cleanup_cannot_block_saved_connections_or_traverse_a_relocated_cache()
 
 #[test]
 fn credit_permissions_are_independent_persisted_and_revocable_offline() -> Result<()> {
-    let p = Project::new()?;
+    let p = Project::try_new()?;
     let mut host = AppHost::open(p.root.path())?;
     let mut accounts = Vec::new();
     for (provider, fixture_provider) in [
@@ -4209,7 +4212,7 @@ fn multiple_accounts_preserve_policies_and_reconnect_by_identity() -> Result<()>
         (Provider::Codex, FixtureProvider::Codex),
         (Provider::Claude, FixtureProvider::Claude),
     ] {
-        let p = Project::new()?;
+        let p = Project::try_new()?;
         let fixture = p.fixture(fixture_provider)?;
         let root = fixture.executable.parent().unwrap();
         let mut host = AppHost::open(p.root.path())?;
@@ -4329,7 +4332,7 @@ fn cancelled_account_login_stops_child_and_keeps_a_retryable_registration() -> R
         (Provider::Codex, FixtureProvider::Codex),
         (Provider::Claude, FixtureProvider::Claude),
     ] {
-        let p = Project::new()?;
+        let p = Project::try_new()?;
         let fixture = p.fixture(fixture_provider)?;
         let root = fixture.executable.parent().unwrap();
         let mut host = AppHost::open(p.root.path())?;
@@ -4353,6 +4356,7 @@ fn cancelled_account_login_stops_child_and_keeps_a_retryable_registration() -> R
         assert_eq!(cancelled["connection"]["stage"], "cancelled");
         assert!(cancelled["connection"]["error"].is_null());
         assert!(cancelled["connection"]["failed_stage"].is_null());
+        // SAFETY: signal zero only probes the fixture PID; it sends no signal.
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
         let last_write = fs::read(root.join("login-writes"))?;
         std::thread::sleep(Duration::from_millis(100));
@@ -4388,7 +4392,7 @@ fn account_migration_and_failed_or_duplicate_login_preserve_existing_authority()
         (Provider::Codex, FixtureProvider::Codex),
         (Provider::Claude, FixtureProvider::Claude),
     ] {
-        let p = Project::new()?;
+        let p = Project::try_new()?;
         let fixture = p.fixture(fixture_provider)?;
         let root = fixture.executable.parent().unwrap();
         let mut host = AppHost::open(p.root.path())?;
@@ -4828,7 +4832,7 @@ fn usage_refresh_reads_in_the_background_without_changing_settings() -> Result<(
 
 #[test]
 fn home_connections_supply_the_ordered_provider_presentation_contract() -> Result<()> {
-    let p = Project::new()?;
+    let p = Project::try_new()?;
     let mut host = AppHost::open(p.root.path())?;
     let home = host.dispatch(Request::Home { before: None })?;
     let rows = home["connections"].as_array().unwrap();

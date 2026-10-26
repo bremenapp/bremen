@@ -108,6 +108,7 @@ if [ -n "$all" ]; then
   trap 'exit 130' INT TERM
 
   step fmt cargo fmt --all --check
+  step rust-style cargo run -p sitta-rust-style --locked --quiet
   step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
   step rust-tests rust_tests
   step serial-tests serial_tests
@@ -142,6 +143,7 @@ for path in $changed; do
       esac ;;
     crates/sitta-desktop/*) rust=1 desktop=1 swift=1 ;;
     apps/macos/* | Package.swift | scripts/test-macos.sh | scripts/build-macos.sh) swift=1 ;;
+    tools/rust-style/*) rust=1 ;;
     scripts/check.sh | .github/workflows/core.yml) rust=1 swift=1 ;;
     *) printf '%s\n' "$path changes the build or checks; running --all."; exec "$0" --all ;;
   esac
@@ -153,6 +155,8 @@ if [ -z "$rust$swift" ]; then
 fi
 if [ -n "$rust" ]; then
   step fmt cargo fmt --all --check
+  step rust-style cargo run -p sitta-rust-style --locked --quiet
+  step style-tests cargo test -p sitta-rust-style --locked
   step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
 fi
 if [ "$core_lib" = all ]; then

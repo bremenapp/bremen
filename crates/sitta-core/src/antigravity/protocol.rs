@@ -417,6 +417,8 @@ pub(super) fn permission_denied(step: &Value) -> bool {
 /// The role's report of what the platform refused. Commands come from the
 /// denied tool steps; other actions are named by their kind.
 pub(super) fn denial_report(actions: &[String], commands: &[String]) -> Option<String> {
+    use std::fmt::Write as _;
+
     if actions.is_empty() {
         return None;
     }
@@ -443,7 +445,7 @@ pub(super) fn denial_report(actions: &[String], commands: &[String]) -> Option<S
                 format!("`{short}`{}", if short.len() < c.len() { "…" } else { "" })
             })
             .collect();
-        text.push_str(&format!(": {}", shown.join(", ")));
+        write!(text, ": {}", shown.join(", ")).expect("Writing to a String cannot fail");
     }
     text.push_str(". Allow it in Antigravity's permissions or change the approach.");
     Some(text)

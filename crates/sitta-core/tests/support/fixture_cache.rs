@@ -22,7 +22,10 @@ pub fn script(dest: &Path, contents: &str) -> Result<()> {
 
 /// Replaces the fixture at `dest` with a script with these contents, leaving
 /// the cached file that other tests link unchanged.
-#[allow(dead_code)] // Only unit tests replace a fixture.
+#[allow(
+    dead_code,
+    reason = "Each test target uses only part of the shared fixtures."
+)] // Only unit tests replace a fixture.
 pub fn replace(dest: &Path, contents: &str) -> Result<()> {
     fs::remove_file(dest)?;
     script(dest, contents)

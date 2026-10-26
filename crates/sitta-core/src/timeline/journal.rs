@@ -317,6 +317,8 @@ impl TimelineReader {
     }
 
     pub fn reference(&self, task_id: i64, reference: &TimelineReference) -> Result<String> {
+        use std::fmt::Write as _;
+
         crate::trash::ensure_active(&self.db, task_id)?;
         match reference {
             TimelineReference::Message(id) => Ok(self.db.query_row(
@@ -379,14 +381,12 @@ impl TimelineReader {
                     let (stream, bytes, total) = row?;
                     let text = String::from_utf8_lossy(&bytes);
                     let (text, cut) = clip(&text, 16 * 1024);
-                    output.push_str(&format!(
-                        "\n{stream}:\n{text}{}",
+                    write!(output, "\n{stream}:\n{text}{}",
                         if cut || total > bytes.len() as i64 {
                             "\n[Output truncated]"
                         } else {
                             ""
-                        }
-                    ));
+                        }).expect("Writing to a String cannot fail");
                 }
                 Ok(output)
             }

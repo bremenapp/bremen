@@ -65,13 +65,13 @@ pub(super) fn native_sandbox(
     writes: bool,
     git_metadata: &[PathBuf],
 ) -> Result<String> {
+    use std::fmt::Write as _;
+
     let write_workspace = if writes {
         let mut allowed = format!("(allow file-write* (subpath {}))", quoted(workspace)?);
         for path in git_metadata {
-            allowed.push_str(&format!(
-                "\n(allow file-write* (subpath {}))",
-                quoted(path)?
-            ));
+            write!(allowed, "\n(allow file-write* (subpath {}))", quoted(path)?)
+                .expect("Writing to a String cannot fail");
         }
         allowed
     } else {
@@ -156,16 +156,22 @@ impl Profile {
     }
 
     pub fn protect_other_profiles(&mut self, storage: &Path) -> Result<()> {
-        self.sandbox.push_str(&format!(
-            "(deny file-write* (require-all (subpath {}) (require-not (subpath {}))))\n",
+        use std::fmt::Write as _;
+
+        writeln!(
+            self.sandbox,
+            "(deny file-write* (require-all (subpath {}) (require-not (subpath {}))))",
             quoted(storage)?,
             quoted(&self.root)?
-        ));
-        self.sandbox.push_str(&format!(
-            "(deny file-write* (literal {}) (literal {}))\n",
+        )
+        .expect("Writing to a String cannot fail");
+        writeln!(
+            self.sandbox,
+            "(deny file-write* (literal {}) (literal {}))",
             quoted(&self.root)?,
             quoted(&self.root.join("antigravity-cli"))?
-        ));
+        )
+        .expect("Writing to a String cannot fail");
         Ok(())
     }
     /// Native execution inherits user configuration and adds a lifecycle observer.
@@ -179,6 +185,8 @@ impl Profile {
         expected_account: &str,
         rules: Option<&str>,
     ) -> Result<super::bridge::Bridge> {
+        use std::fmt::Write as _;
+
         let workspace = workspace.canonicalize()?;
         let runtime_root = self.runtime.path().canonicalize()?;
         let socket = runtime_root.join("g");
@@ -230,11 +238,13 @@ impl Profile {
             git.environment(&mut spec)?;
             self.git_environment = spec.env;
         }
-        self.sandbox.push_str(&format!(
-            "(deny file-write* (literal {}) (literal {}))\n",
+        writeln!(
+            self.sandbox,
+            "(deny file-write* (literal {}) (literal {}))",
             quoted(&socket)?,
             quoted(&runtime_root)?
-        ));
+        )
+        .expect("Writing to a String cannot fail");
         self.cwd = workspace;
         fs::create_dir_all(self.root.join("tmp"))?;
         self.native = true;
@@ -273,7 +283,7 @@ impl Profile {
         Ok(bridge)
     }
     #[cfg(test)]
-    pub fn new(executable: &Path) -> Result<Self> {
+    pub fn try_new(executable: &Path) -> Result<Self> {
         Self::with_credits(executable, false)
     }
     pub fn with_credits(executable: &Path, allow_credits: bool) -> Result<Self> {

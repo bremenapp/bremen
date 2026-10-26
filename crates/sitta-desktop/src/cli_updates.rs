@@ -334,6 +334,10 @@ impl Update {
             .expect("Shared state must not be used after a panicking update")
             .clone()
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "A pending owned CLI child must keep new work blocked until shutdown retries cleanup."
+    )]
     pub fn busy(&self) -> bool {
         self.worker.is_some()
             || self
@@ -463,6 +467,10 @@ impl Update {
             }
             Err(error) => {
                 state.error = Some(error.to_string());
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "Retained child ownership prevents reconnecting before cleanup succeeds."
+                )]
                 if self
                     .cleanup_pending
                     .lock()
@@ -526,6 +534,10 @@ impl Update {
             let _ = worker.join();
         }
         self.result = None;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Shutdown must retain access to the owned CLI child after a panic."
+        )]
         let mut pending = self
             .cleanup_pending
             .lock()
@@ -637,6 +649,10 @@ fn run_update(
             }
         }
     })();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Retain the unreaped child for a later explicit shutdown retry."
+    )]
     if let Err(error) = supervisor::stop_utility_child(&mut child) {
         *cleanup.lock().unwrap_or_else(PoisonError::into_inner) = Some(child);
         return Err(error);

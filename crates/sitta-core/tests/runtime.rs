@@ -1,4 +1,7 @@
-#![allow(clippy::unwrap_used)] // Test fixtures fail immediately when setup fails.
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test fixtures fail immediately when setup fails."
+)]
 
 use sitta_core::{
     Assignment, Attempt, Billing, Bucket, CheckResult, Cost, CostBasis, Effort, EffortSupport,

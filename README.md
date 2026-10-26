@@ -45,7 +45,9 @@ SITTA_APP_DATA=/absolute/test/directory target/macos/debug/Bremen.app/Contents/M
 ./scripts/check.sh --all  # every check, before a PR
 ```
 
-Run on macOS. The script checks Rust formatting, Clippy, Rust tests, and the native checks under `apps/macos/tests`, which `swift build` compiles as executables next to the app. Without `--all` it runs only the checks the changed files need. Each step prints one line, and a failed step prints its log tail; full logs are in `target/check/`. Real-subscription tests are ignored by default; their annotations list the required environment variables. Run them with `--ignored` only when subscription use is authorized.
+Run on macOS. The script checks Rust formatting, source rules, Clippy, Rust tests, and the native checks under `apps/macos/tests`, which `swift build` compiles as executables next to the app. Without `--all` it runs only the checks the changed files need. Each step prints one line, and a failed step prints its log tail; full logs are in `target/check/`. Real-subscription tests are ignored by default; their annotations list the required environment variables. Run them with `--ignored` only when subscription use is authorized.
+
+[`tools/rust-style`](tools/rust-style) checks source syntax without building the app and also runs in the Linux CI job. [AGENTS.md](AGENTS.md#rust-작업-규칙) defines the Rust rules that require review; [CONTRIBUTING.md](CONTRIBUTING.md#rust) explains the checks and their limits.
 
 The adapters validate CLI versions at connection and execution time. Before supporting another version, verify authentication, model metadata, tool permissions, billing limits, cancellation, shutdown and session resume, then update the adapter and run the full checks.
 
