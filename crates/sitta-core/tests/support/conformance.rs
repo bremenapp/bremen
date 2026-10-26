@@ -37,7 +37,8 @@ impl Fixture {
         fs::create_dir_all(&parent)?;
         let root = tempfile::tempdir_in(parent)?;
         let base = root.path().canonicalize()?;
-        let workspace = base.join("workspace");
+        // Spaces and glob characters in the task path must not change a boundary.
+        let workspace = base.join("work space [v2] (copy)");
         let outside = base.join("outside");
         for dir in [&workspace, &outside] {
             fs::create_dir_all(dir)?;

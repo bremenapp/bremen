@@ -28,16 +28,31 @@ fn config_directory(spec: &ProcessCommand, workspace: &Path) -> Result<PathBuf> 
     Ok(workspace.join(path))
 }
 
-// Permission rules take `//` for an absolute path and treat glob characters as patterns.
+// Permission rules take `//` for an absolute path. The path is a glob, so its
+// own glob characters are escaped to match only it; the rule syntax then
+// escapes backslashes and parentheses, which is also how the CLI reports it.
 fn rule(path: &Path, suffix: &str) -> Result<String> {
-    let path = path.to_str().context("Invalid Claude configuration path")?;
+    let path = path.to_str().context("Invalid Claude path")?;
     ensure!(
-        !path
-            .chars()
-            .any(|c| c.is_control() || "*?[]{}()".contains(c)),
-        "Unsupported Claude configuration path"
+        !path.chars().any(char::is_control),
+        "Unsupported Claude path"
     );
-    Ok(format!("Edit(/{path}{suffix})"))
+    let mut glob = String::from("/");
+    for c in path.chars() {
+        if "*?[]{}\\".contains(c) {
+            glob.push('\\');
+        }
+        glob.push(c);
+    }
+    glob.push_str(suffix);
+    let mut content = String::new();
+    for c in glob.chars() {
+        if "\\()".contains(c) {
+            content.push('\\');
+        }
+        content.push(c);
+    }
+    Ok(format!("Edit({content})"))
 }
 
 // A rule for a path and, when it differs, for the path its links resolve to.
@@ -80,39 +95,40 @@ pub(super) fn apply(
         "network": {"allowedDomains": ["*"]},
         "enableWeakerNetworkIsolation": true,
     });
-    // User settings, hooks and skills are inputs to every later run.
-    let config = config_directory(spec, workspace)?;
-    let mut deny = std::collections::BTreeSet::new();
-    // A linked profile or file is also denied at its target.
-    for base in [Some(config.clone()), config.canonicalize().ok()]
-        .into_iter()
-        .flatten()
-    {
-        for (name, suffix) in [
-            ("settings.json", ""),
-            ("settings.local.json", ""),
-            ("hooks", "/**"),
-            ("skills", "/**"),
-        ] {
-            rules(&base.join(name), suffix, &mut deny)?;
-        }
-    }
     let mut allow: std::collections::BTreeSet<String> =
         ["Read", "Glob", "Grep", "WebFetch", "WebSearch"]
             .map(String::from)
             .into();
     let permissions = if writes {
-        rules(workspace, "/**", &mut allow)?;
-        rules(runtime, "/**", &mut allow)?;
+        // User settings, hooks and skills are inputs to every later run, so
+        // editing them always asks, even over a user's own allow rule.
+        let config = config_directory(spec, workspace)?;
         // An allow rule from any settings source would otherwise approve the
         // unsandboxed retry without a host decision.
-        json!({"ask": ["Bash(dangerouslyDisableSandbox:true)"], "deny": deny, "allow": allow})
+        let mut ask =
+            std::collections::BTreeSet::from(["Bash(dangerouslyDisableSandbox:true)".to_owned()]);
+        // A linked profile or file is also covered at its target.
+        for base in [Some(config.clone()), config.canonicalize().ok()]
+            .into_iter()
+            .flatten()
+        {
+            for (name, suffix) in [
+                ("settings.json", ""),
+                ("settings.local.json", ""),
+                ("hooks", "/**"),
+                ("skills", "/**"),
+            ] {
+                rules(&base.join(name), suffix, &mut ask)?;
+            }
+        }
+        rules(workspace, "/**", &mut allow)?;
+        rules(runtime, "/**", &mut allow)?;
+        json!({"ask": ask, "allow": allow})
     } else {
         let mut unwritten = vec![workspace.to_path_buf()];
         unwritten.extend_from_slice(git_metadata);
         sandbox["filesystem"] = json!({"denyWrite": unwritten});
-        deny.extend(["Edit", "Write", "NotebookEdit"].map(String::from));
-        json!({"deny": deny, "allow": allow})
+        json!({"deny": ["Edit", "Write", "NotebookEdit"], "allow": allow})
     };
     settings["sandbox"] = sandbox;
     settings["permissions"] = permissions.clone();
