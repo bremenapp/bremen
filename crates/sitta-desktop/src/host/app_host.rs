@@ -1393,12 +1393,12 @@ impl AppHost {
                 .saved_crews()?
                 .into_iter()
                 .find(|t| t.reference == *crew)
-                .context("The crew configuration changed. Select it again.")?;
+                .context("The team configuration changed. Select it again.")?;
             let role = selected
                 .config
                 .orchestrator
                 .as_deref()
-                .context("Select the crew's orchestration role")?;
+                .context("Select the team's orchestration role")?;
             flow::ModelRequest::configured(
                 &selected,
                 role,
@@ -1602,18 +1602,18 @@ impl AppHost {
         );
         let crew = self
             .store
-            .crew_revision(task.crew.context("The task has no crew")?)?;
+            .crew_revision(task.crew.context("The task has no team")?)?;
         let role = crew
             .config
             .orchestrator
             .as_deref()
-            .context("Select the crew's orchestration role")?;
+            .context("Select the team's orchestration role")?;
         let bootstrap = flow::ModelRequest::configured(
             &crew,
             role,
             None,
             task.request,
-            "Prepared the task with the user's selected crew".into(),
+            "Prepared the task with the user's selected team".into(),
         )?;
         self.store.start_workflow(task_id, bootstrap)?;
         Ok(())
@@ -2072,7 +2072,7 @@ impl AppHost {
                 bindings,
                 planner,
             } => {
-                ensure!(name.len() <= 256, "Enter a crew name within 256 bytes");
+                ensure!(name.len() <= 256, "Enter a team name within 256 bytes");
                 self.store
                     .create_crew_from_roles(name, &bindings, planner, &self.settings.catalog)?
                     .crew_display_value()
@@ -2119,7 +2119,7 @@ impl AppHost {
                 self.store.task_crew_revision(task_id)?.display_value()
             }
             Request::CopyCrew { source, name } => {
-                ensure!(name.len() <= 256, "Enter a crew name within 256 bytes");
+                ensure!(name.len() <= 256, "Enter a team name within 256 bytes");
                 self.store.copy_crew(source, name)?;
                 self.home(None)
             }

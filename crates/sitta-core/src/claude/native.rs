@@ -48,7 +48,7 @@ pub(super) struct Tool {
 /// the conversation, and a resumed conversation keeps the prompt it started
 /// with until compaction.
 pub(super) fn system_prompt_addition(rules: &str) -> String {
-    format!("Sitta coordinates this task's crew, usage and handoffs. Use the platform's tools, skills, integrations and internal delegation within the assigned role and user authorization. Follow existing permission settings and approval requests. Report actual results separately from your assessment. A review or read-only role must remain read-only.\n\n{rules}")
+    format!("Sitta coordinates this task's team, usage and handoffs. Use the platform's tools, skills, integrations and internal delegation within the assigned role and user authorization. Follow existing permission settings and approval requests. Report actual results separately from your assessment. A review or read-only role must remain read-only.\n\n{rules}")
 }
 
 /// `addition` is the whole text appended to the system prompt.
@@ -392,7 +392,7 @@ impl ClaudeAttempt {
             let response = if allow {
                 json!({"behavior":"allow","updatedInput":tool.input,"toolUseID":key})
             } else {
-                json!({"behavior":"deny","message":"Only the active lead can call crew tools","toolUseID":key})
+                json!({"behavior":"deny","message":"Only the active lead can call team tools","toolUseID":key})
             };
             self.native
                 .tools

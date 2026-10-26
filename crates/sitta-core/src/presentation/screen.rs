@@ -11,16 +11,16 @@ impl CrewRevision {
         let mut value = self.display_value()?;
         let config = value["config"]
             .as_object_mut()
-            .expect("A serialized crew revision contains a config object");
+            .expect("A serialized team revision contains a config object");
         config.remove("preferences");
         config.remove("functions");
         for role in config["roles"]
             .as_array_mut()
-            .expect("Serialized crew roles form an array")
+            .expect("Serialized team roles form an array")
         {
             let member = role
                 .as_object_mut()
-                .expect("A serialized crew role is an object");
+                .expect("A serialized team role is an object");
             member.remove("execution");
             member.remove("conversation");
         }

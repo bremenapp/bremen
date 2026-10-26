@@ -146,7 +146,7 @@ fn wait_tools_until(
                 Some("connected") => return Ok(()),
                 Some("pending") => "pending",
                 state => anyhow::bail!(
-                    "Claude crew tools server is unavailable (status: {:?})",
+                    "Claude team tools server is unavailable (status: {:?})",
                     state
                         .unwrap_or("unknown")
                         .chars()
@@ -157,7 +157,7 @@ fn wait_tools_until(
         };
         ensure!(
             Instant::now() < deadline,
-            "Claude did not connect the Sitta crew tools before the connection deadline (last state: {last})"
+            "Claude did not connect the Sitta team tools before the connection deadline (last state: {last})"
         );
         std::thread::sleep(Duration::from_millis(100));
         status = refresh()?;

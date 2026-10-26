@@ -129,7 +129,7 @@ impl Profile {
             .context("Invalid Antigravity MCP configuration")?;
         ensure!(
             !servers.contains_key(crate::role_tools::SERVER),
-            "A user MCP server conflicts with Sitta's crew server name"
+            "A user MCP server conflicts with Sitta's team server name"
         );
         servers.insert(
             crate::role_tools::SERVER.into(),
@@ -152,7 +152,7 @@ impl Profile {
         self.verify_stream(model, expected_account)?;
         ensure!(
             server.listed(),
-            "Antigravity did not list the Sitta crew tools"
+            "Antigravity did not list the Sitta team tools"
         );
         Ok(())
     }

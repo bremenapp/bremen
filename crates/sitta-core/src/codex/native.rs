@@ -245,7 +245,7 @@ impl CodexAttempt {
             if let Some(call) = self.tools.pending.pop_front() {
                 self.tool_result(
                     &call.receipt,
-                    "A native agent or its command is still running. Wait for it to finish or close it before calling a crew role.",
+                    "A native agent or its command is still running. Wait for it to finish or close it before calling a team role.",
                     false,
                 )?;
             }

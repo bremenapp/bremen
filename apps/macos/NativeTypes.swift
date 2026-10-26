@@ -152,6 +152,8 @@ enum CrewSelection: Encodable, NativeValue {
   }
 }
 
+// One pickable team: a single role or a saved team. Screens call it a team;
+// "crew" is the code and wire name.
 enum Crew: Decodable, NativeValue, Identifiable {
   case role(RoleRevision)
   case team(ExecutionSnapshot)

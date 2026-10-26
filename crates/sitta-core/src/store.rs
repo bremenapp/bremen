@@ -1735,7 +1735,7 @@ pub(crate) fn complete_task(db: &Connection, id: i64, verification_id: i64) -> R
     );
     ensure!(
         crate::orchestration::storage::read(db, task.id)?.is_none(),
-        "Crew tasks finish through the lead tool"
+        "Team tasks finish through the lead tool"
     );
     state(db, id, TaskState::Completed)?;
     audit(db, id, None, "completed", &verification_id)?;

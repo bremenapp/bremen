@@ -11,7 +11,7 @@ let pickerSymbols: [RoleSymbol] = [
   .nodes, .magnifyingGlass, .sparkles, .flask, .book, .bug,
 ]
 
-// Roles as rows and crews as columns (the Roles & crews board). A role's model,
+// Roles as rows and crews as columns (the Roles & teams board). A role's model,
 // effort and speed change here for every crew using it; a crew is the roles
 // checked in its column. The Lead belongs to every crew. The role columns stay
 // put and the crew columns scroll sideways once they outgrow the page.
@@ -100,11 +100,11 @@ struct RolesCrewsScreen: View {
       Button {
         model.makeDefaultCrew(team)
       } label: {
-        if isDefault { Label("Default Crew", systemImage: "checkmark") } else { Text("Make Default") }
+        if isDefault { Label("Default Team", systemImage: "checkmark") } else { Text("Make Default") }
       }
       .disabled(isDefault)
       Button("Duplicate…") {
-        ask(NamePrompt(title: "Duplicate crew", action: "Duplicate", text: team.config.name + " copy") {
+        ask(NamePrompt(title: "Duplicate team", action: "Duplicate", text: team.config.name + " copy") {
           model.copyCrew(team, name: $0)
         })
       }
@@ -121,12 +121,12 @@ struct RolesCrewsScreen: View {
     .frame(width: Self.crewWidth)
     .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
     .padding(.bottom, 4)
-    .accessibilityLabel("\(team.config.name) crew menu")
+    .accessibilityLabel("\(team.config.name) team menu")
   }
 
   private var newCrewButton: some View {
     Button {
-      ask(NamePrompt(title: "New crew", action: "Create") { name in
+      ask(NamePrompt(title: "New team", action: "Create") { name in
         guard let lead = model.leadRoleReference else { return }
         model.createCrew(name: name, bindings: [RoleBinding(role: lead, required: true)])
       })
@@ -137,7 +137,7 @@ struct RolesCrewsScreen: View {
     .frame(width: 36).padding(.bottom, 5)
     .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
     .padding(.bottom, 4)
-    .tip("New crew").accessibilityLabel("New crew").disabled(model.busy)
+    .tip("New team").accessibilityLabel("New team").disabled(model.busy)
   }
 
   // A role is in a crew when its column is checked. The Lead is always in.
@@ -205,7 +205,7 @@ struct RolesCrewsScreen: View {
 }
 
 // Names a new or copied crew.
-// Opens the recommended models card; it sits at the end of the Roles & crews heading.
+// Opens the recommended models card; it sits at the end of the Roles & teams heading.
 struct RecommendationsButton: View {
   let model: AppModel
   @Environment(ModalCenter.self) private var modal
@@ -279,7 +279,7 @@ struct DefaultTag: View {
   var body: some View {
     Text("Default").font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.ink)
       .padding(.horizontal, 6).frame(height: 18).background(Capsule().fill(Palette.selection))
-      .tip("Default crew for new tasks").accessibilityLabel("Default crew")
+      .tip("Default team for new tasks").accessibilityLabel("Default team")
   }
 }
 
@@ -669,13 +669,13 @@ private struct DeleteCrewDialog: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Text("Delete the ‘\(team.config.name)’ crew?").font(Typeface.text(14, .semibold))
+      Text("Delete the ‘\(team.config.name)’ team?").font(Typeface.text(14, .semibold))
         .foregroundStyle(Palette.black)
-      Text("Tasks started with this crew and its roles stay. You can't undo this.")
+      Text("Tasks started with this team and its roles stay. You can't undo this.")
         .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
         .fixedSize(horizontal: false, vertical: true)
       if choosing {
-        Text("New default crew").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.black)
+        Text("New default team").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.black)
           .padding(.top, 4)
         VStack(spacing: 0) {
           ForEach(others) { other in
@@ -699,7 +699,7 @@ private struct DeleteCrewDialog: View {
         }
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
       } else if isDefault, let next = others.first {
-        Text("‘\(next.config.name)’ becomes the default crew.").font(Typeface.text(12))
+        Text("‘\(next.config.name)’ becomes the default team.").font(Typeface.text(12))
           .foregroundStyle(Palette.fog)
       }
       HStack(spacing: 8) {
@@ -752,7 +752,7 @@ private struct RoleEditor: View {
         // Every crew this role is in takes the change.
         if !usedBy.isEmpty {
           Text(usedBy.map(\.config.name).joined(separator: ", ")).font(Typeface.text(12)).foregroundStyle(Palette.fog)
-            .lineLimit(1).truncationMode(.tail).tip("Crews using this role")
+            .lineLimit(1).truncationMode(.tail).tip("Teams using this role")
         }
       }
       Field(label: "Name") {
@@ -814,7 +814,7 @@ private struct RoleEditor: View {
   }
 
   private var joinList: some View {
-    Field(label: "Add to crews") {
+    Field(label: "Add to teams") {
       HStack(spacing: 14) {
         ForEach(model.savedTeams) { team in
           Toggle(isOn: Binding(
@@ -1148,7 +1148,7 @@ private struct RecommendationsCard: View {
   @ViewBuilder private func action(_ role: RoleRevision?, key: String, pick: RoleRecommendationCandidate?, same: Bool) -> some View {
     if let role { action(role, pick: pick, same: same) } else if pick != nil {
       SoftButton(title: "Add") { model.addRecommendedRole(key) }.disabled(model.busy)
-        .tip("Add this role with its recommendation. It joins no crew.")
+        .tip("Add this role with its recommendation. It joins no team.")
     }
   }
 

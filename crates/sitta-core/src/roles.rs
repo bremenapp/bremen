@@ -309,7 +309,7 @@ fn normalize_definitions(db: &Connection, config: &mut CrewConfig) -> Result<()>
     config.validate()?;
     ensure!(
         config.runtime_models.is_empty(),
-        "task model changes cannot be saved as crew settings"
+        "task model changes cannot be saved as team settings"
     );
     let mut seen = std::collections::HashSet::new();
     for index in 0..config.roles.len() {
@@ -319,7 +319,7 @@ fn normalize_definitions(db: &Connection, config: &mut CrewConfig) -> Result<()>
             let saved = current(db, reference.id)?;
             ensure!(
                 saved.reference == reference,
-                "role changed; reload before saving the crew"
+                "role changed; reload before saving the team"
             );
             // Role defaults are independent of this crew's resolved values.
             value.model = saved.definition.model.clone();
@@ -327,7 +327,7 @@ fn normalize_definitions(db: &Connection, config: &mut CrewConfig) -> Result<()>
             value.speed = saved.definition.speed;
             ensure!(
                 saved.definition == value,
-                "edit the independent role instead of its crew snapshot"
+                "edit the independent role instead of its team snapshot"
             );
             ensure!(
                 role.execution == overrides(saved.execution()),
@@ -342,7 +342,7 @@ fn normalize_definitions(db: &Connection, config: &mut CrewConfig) -> Result<()>
                         .execution
                         .as_ref()
                         .is_none_or(|e| *e == ExecutionOverrides::default())),
-                "Crew functions cannot override role settings"
+                "Team functions cannot override role settings"
             );
             reference
         } else {
@@ -544,7 +544,7 @@ pub(crate) fn restore_composition(db: &Connection, saved: SavedComposition) -> R
         )?)?;
         ensure!(
             member.functions.len() == role.definition.functions.len(),
-            "Crew role functions changed"
+            "Team role functions changed"
         );
         for (id, function) in member.functions.iter().zip(&role.definition.functions) {
             if !config.functions.iter().any(|f| f.id == *id) {
@@ -752,7 +752,7 @@ impl Store {
         )?;
         ensure!(
             !in_use,
-            "remove the role from saved crews before deleting it"
+            "remove the role from saved teams before deleting it"
         );
         tx.execute("UPDATE roles SET deleted=1 WHERE id=?1", [expected.id])?;
         tx.commit()?;
@@ -840,7 +840,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure!(
             crate::crews::choose(&tx, Some(expected.id))? == expected,
-            "crew changed; reload before editing"
+            "team changed; reload before editing"
         );
         let previous = crate::crews::revision(&tx, expected)?.config;
         let selected: Vec<_> = bindings.iter().map(|b| b.role).collect();

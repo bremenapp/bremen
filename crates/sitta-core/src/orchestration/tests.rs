@@ -184,7 +184,7 @@ fn review_is_optional_and_required_is_only_a_tool_description() -> Result<()> {
             spec["description"]
                 .as_str()
                 .unwrap()
-                .contains("the user marked this role as required for this crew"),
+                .contains("the user marked this role as required for this team"),
             role.required
         );
         assert_eq!(
