@@ -122,7 +122,7 @@ extension View {
       else { return .ignored }
       draft.wrappedValue = suggestion
       // The text view takes the new string on the next update; move the caret after it.
-      DispatchQueue.main.async {
+      Task {
         editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
       }
       return .handled
@@ -154,7 +154,7 @@ private struct TipAnchor: NSViewRepresentable {
 
 final class TipView: NSView {
   var text: String { didSet { if TipPanel.shared.owner === self { TipPanel.shared.show(text, under: self) } } }
-  private var pending: DispatchWorkItem?
+  private var pending: Task<Void, Never>?
   init(text: String) {
     self.text = text
     super.init(frame: .zero)
@@ -170,13 +170,13 @@ final class TipView: NSView {
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
   override func mouseEntered(with event: NSEvent) {
     pending?.cancel()
-    let work = DispatchWorkItem { [weak self] in
-      guard let self, self.window?.isKeyWindow == true else { return }
+    // A tip already showing moves at once, as the system's tooltips do.
+    let delay = Duration.milliseconds(TipPanel.shared.isVisible ? 50 : 600)
+    pending = Task { [weak self] in
+      do { try await Task.sleep(for: delay, clock: .suspending) } catch { return }
+      guard !Task.isCancelled, let self, self.window?.isKeyWindow == true else { return }
       TipPanel.shared.show(self.text, under: self)
     }
-    pending = work
-    // A tip already showing moves at once, as the system's tooltips do.
-    DispatchQueue.main.asyncAfter(deadline: .now() + (TipPanel.shared.isVisible ? 0.05 : 0.6), execute: work)
     TipPanel.shared.watchClicks()
   }
   override func mouseExited(with event: NSEvent) { hide() }
@@ -190,7 +190,7 @@ final class TipView: NSView {
   }
 }
 
-@MainActor private final class TipPanel {
+private final class TipPanel {
   static let shared = TipPanel()
   private(set) weak var owner: TipView?
   private let panel: NSPanel

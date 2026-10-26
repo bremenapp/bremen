@@ -92,7 +92,7 @@ struct SettingsScreen: View {
         }
       }
       // The sections lay out on the first pass; scroll once they are there.
-      .onAppear { DispatchQueue.main.async { scroll(proxy, to: page, animated: false) } }
+      .onAppear { Task { scroll(proxy, to: page, animated: false) } }
       .onChange(of: page) { _, page in scroll(proxy, to: page) }
     }
     .background(Palette.sheet)
@@ -261,7 +261,7 @@ private struct ProviderCard: View {
 }
 
 // Picks a CLI executable for a provider; Sitta then checks it like a found one.
-@MainActor func chooseExecutable(_ provider: String, use: (String) -> Void) {
+func chooseExecutable(_ provider: String, use: (String) -> Void) {
   let panel = NSOpenPanel()
   panel.canChooseFiles = true
   panel.canChooseDirectories = false

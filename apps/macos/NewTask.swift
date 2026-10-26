@@ -201,12 +201,13 @@ struct NewTaskScreen: View {
     Chooser(width: 320, filterPrompt: "Filter branches") {
       let git = model.projectInfo?.git
       let branches = git?.branches ?? []
+      let selectedReference = selectedBranch?.reference
       let remote = { (branch: GitBranchRow) in branch.reference.hasPrefix("refs/remotes/") }
       func choices(_ rows: [GitBranchRow]) -> [Choice] {
         rows.map { branch in
           Choice(
             id: branch.reference, title: branch.name, tag: branch.default ? "default" : nil, mono: true,
-            selected: branch.reference == selectedBranch?.reference
+            selected: branch.reference == selectedReference
           ) { model.base = branch.default ? "" : branch.reference }
         }
       }

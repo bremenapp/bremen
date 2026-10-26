@@ -4,7 +4,7 @@ Sitta is a local macOS ADE that connects AI coding agents by role and preserves 
 
 ## Build and run
 
-Use macOS 26 or later, Swift 6 or later, and the [pinned Rust toolchain](rust-toolchain.toml).
+Use macOS 26 or later, a macOS 26 SDK with Swift 6.2 or later (Xcode 26 or its Command Line Tools), and the [pinned Rust toolchain](rust-toolchain.toml).
 
 ```sh
 ./scripts/build-macos.sh --debug
@@ -12,6 +12,8 @@ open target/macos/debug/Bremen.app
 ```
 
 Omit `--debug` for a release build at `target/macos/release/Bremen.app`. The script builds the Rust core with `cargo build -p sitta-desktop`, builds the Swift package declared in [Package.swift](Package.swift) with `swift build`, and assembles and signs the bundle. `swift build` recompiles only the changed Swift files, but it does not notice a rebuilt Rust library, so after a Rust change run the script, which removes executables older than the library to force a relink.
+
+The app and native checks use Swift 6 with main actor isolation by default. The Rust bridge keeps requests on its serial background queue. The bundle retains the existing system appearance through `UIDesignRequiresCompatibility`; adopting Liquid Glass is a separate design change.
 
 macOS ties folder access to the app's code signature. The script signs with the `BREMEN_SIGN_IDENTITY` code signing identity (default `Bremen Dev`) when the keychain has it, so access you allow once survives rebuilds; otherwise it signs ad hoc, and macOS asks again after each build. After switching identities, macOS asks once more. To create a local self-signed identity once (keep the key out of the repository):
 

@@ -15,7 +15,7 @@ struct TrunkEntry: Identifiable, Equatable {
   static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id && lhs.revision == rhs.revision }
 }
 
-@MainActor @Observable final class TrunkRowState {
+@Observable final class TrunkRowState {
   var expanded: Bool?
   var opened: Set<String> = []
   var instructionOpen = false
@@ -25,7 +25,7 @@ struct TrunkEntry: Identifiable, Equatable {
 
 // One task's received display items and view choices. No event assembly, chapter
 // projection, retention window or interpretation of provider text lives here.
-@MainActor @Observable final class ThreadStore {
+@Observable final class ThreadStore {
   enum Delivery { case open, changes, earlier }
   private(set) var entries: [String: TrunkEntry] = [:]
   private(set) var order: [String] = []

@@ -8,7 +8,6 @@ import SwiftUI
 // One modal card at a time, drawn over the whole window by the root view.
 // Any screen presents through the environment, so a card is never clipped to
 // the panel that asked for it.
-@MainActor
 @Observable
 final class ModalCenter {
   fileprivate var card: AnyView?
@@ -269,7 +268,7 @@ struct CapSlider: View {
     .onChange(of: free) { was, now in
       guard now, !was, !reduceMotion else { return }
       withAnimation(.spring(response: 0.18, dampingFraction: 0.5)) { ignite = true }
-      Task { @MainActor in
+      Task {
         try? await Task.sleep(for: .milliseconds(160))
         withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) { ignite = false }
       }
@@ -304,7 +303,7 @@ struct CapSlider: View {
     value = min(max(value + delta, range.lowerBound), range.upperBound)
     // Held arrow keys save once, shortly after the last step.
     pendingCommit?.cancel()
-    pendingCommit = Task { @MainActor in
+    pendingCommit = Task {
       try? await Task.sleep(for: .milliseconds(400))
       guard !Task.isCancelled else { return }
       commit()

@@ -2,7 +2,6 @@ import AppKit
 import Observation
 import SwiftUI
 
-@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
   let model = AppModel()
   let modal = ModalCenter()
@@ -13,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
   private var quitConfirmed = false
   private var quitDialog = false
   private let notifier = TaskNotifier()
+  private var homeObservation: Task<Void, Never>?
   private var appearance: NSKeyValueObservation?
   private var closeNoticeShown: Bool {
     get { UserDefaults.standard.bool(forKey: "closeNoticeShown") }
@@ -34,19 +34,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     observeHome()
   }
   private func observeHome() {
-    withObservationTracking {
-      let home = model.home
-      let count = home?.response_needed ?? 0
-      NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
-      if let home {
-        notifier.observe(
-          home.notification_tasks, preferences: home.notifications,
-          showing: window?.isVisible == true && window?.isMiniaturized == false
-            ? model.displayedTask : nil)
+    homeObservation = Task { [weak self, model] in
+      let updates = Observations { [weak self] in
+        let home = model.home
+        let showing = home != nil && self?.window?.isVisible == true && self?.window?.isMiniaturized == false
+          ? model.displayedTask : nil
+        return (home, showing)
       }
-    } onChange: { [weak self] in
-      Task { @MainActor [weak self] in self?.observeHome() }
+      for await (home, showing) in updates {
+        guard let self else { return }
+        let count = home?.response_needed ?? 0
+        NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
+        if let home {
+          self.notifier.observe(
+            home.notification_tasks, preferences: home.notifications,
+            showing: showing)
+        }
+      }
     }
+  }
+  func applicationWillTerminate(_ notification: Notification) {
+    homeObservation?.cancel()
   }
 
   @objc func showWindow() {
@@ -74,7 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     window.contentView = content
     appearance = window.observe(\.effectiveAppearance) { window, _ in
       // AppKit lays out the title bar again when its appearance changes.
-      DispatchQueue.main.async { Toolbar.placeLights(window) }
+      Task { @MainActor in Toolbar.placeLights(window) }
     }
     window.center()
     window.makeKeyAndOrderFront(nil)
@@ -325,7 +333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 }
 
 public struct SittaApplication {
-  @MainActor public static func main() {
+  public static func main() {
     let app = NSApplication.shared
     let delegate = AppDelegate()
     app.delegate = delegate

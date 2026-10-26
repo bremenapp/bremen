@@ -14,7 +14,7 @@ enum PaneTab: String, CaseIterable, Codable {
 
 enum ReviewPane {
   static let minWidth: CGFloat = 280
-  static let defaultWidth: CGFloat = 320
+  nonisolated static let defaultWidth: CGFloat = 320
   // An open file widens the panel to a reading width without changing the saved one.
   static let readingWidth: CGFloat = 560
   // The panel grows until the conversation keeps only its minimum column; `room` is that width.
@@ -27,7 +27,7 @@ enum ReviewPane {
 }
 
 // Facts the panel reads from the task.
-@MainActor struct ReviewFacts {
+struct ReviewFacts {
   let files: [FileChange]
 
   init(_ model: AppModel) { files = model.changes?.files ?? [] }
@@ -94,7 +94,7 @@ struct TaskPane: View {
         PaneTileFrame(
           title: title(tile), symbol: symbol(tile), id: tile.id, tab: tile.tab,
           pick: { tab in pick(tab, for: tile.id) },
-          fullDiff: tile.tab == .changes && !facts.files.isEmpty ? { model.diff() } : nil,
+          fullDiff: tile.tab == .changes && !facts.files.isEmpty ? { @MainActor in model.diff() } : nil,
           chrome: !layout.single,
           ownHeader: tile.tab == .files && model.previews[tile.id] != nil,
           atTop: top.contains(tile.id), door: tile.id == corner,
@@ -367,9 +367,9 @@ private struct FileRow: View {
           Text(status.letter).font(Typeface.mono(11, .semibold)).foregroundStyle(status.color)
             .frame(width: 16)
             .tip([status.word, authorTip].filter { !$0.isEmpty }.joined(separator: ". "))
-          (Text(folder).foregroundColor(Palette.fog)
-            + Text((file.display_path as NSString).lastPathComponent)
-            .foregroundColor(file.status == .deleted ? Palette.fog : Palette.black))
+          let name = Text((file.display_path as NSString).lastPathComponent)
+            .foregroundColor(file.status == .deleted ? Palette.fog : Palette.black)
+          Text("\(Text(folder).foregroundColor(Palette.fog))\(name)")
             .font(Typeface.text(12.5)).strikethrough(file.status == .deleted)
             .lineLimit(1).truncationMode(.head)
           Spacer(minLength: 4)

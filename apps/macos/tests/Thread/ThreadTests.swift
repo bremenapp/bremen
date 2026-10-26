@@ -13,7 +13,7 @@ private func batch(_ items: [ThreadItem], head: UInt64, deleted: [String] = [], 
 }
 
 @main struct ThreadTests {
-  @MainActor static func main() {
+  static func main() {
     let store = ThreadStore()
     store.apply(batch([item(9, revision: 9), item(10, revision: 10)], head: 10, earlier: true), as: .open)
     precondition(store.order == ["item-9", "item-10"] && store.headRevision == 10)

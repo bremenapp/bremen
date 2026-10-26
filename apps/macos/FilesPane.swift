@@ -246,8 +246,7 @@ private struct FileTreeRow: View {
     let weight: Font.Weight = change == nil ? .regular : .semibold
     if flat {
       let folder = (node.entry.display_path as NSString).deletingLastPathComponent
-      (Text(folder.isEmpty ? "" : folder + "/").foregroundColor(Palette.fog)
-        + Text(node.name).foregroundColor(Palette.black))
+      Text("\(Text(folder.isEmpty ? "" : folder + "/").foregroundColor(Palette.fog))\(Text(node.name).foregroundColor(Palette.black))")
         .font(Typeface.text(12.5, weight)).lineLimit(1).truncationMode(.head)
     } else {
       Text(node.name).font(Typeface.text(12.5, weight)).foregroundStyle(Palette.black).lineLimit(1)
@@ -330,8 +329,7 @@ private struct FilePreviewView: View {
       .buttonStyle(.tactile(.ghost, radius: 6)).foregroundStyle(Palette.fog)
       .accessibilityLabel("Back to files")
       let folder = (preview.name as NSString).deletingLastPathComponent
-      (Text(folder.isEmpty ? "" : folder + "/").foregroundColor(Palette.fog)
-        + Text((preview.name as NSString).lastPathComponent).foregroundColor(Palette.black))
+      Text("\(Text(folder.isEmpty ? "" : folder + "/").foregroundColor(Palette.fog))\(Text((preview.name as NSString).lastPathComponent).foregroundColor(Palette.black))")
         .font(Typeface.mono(11.5)).lineLimit(1).truncationMode(.head).tip(preview.name)
       Spacer(minLength: 4)
       if let change, change.additions != nil || change.deletions != nil {
@@ -454,7 +452,7 @@ private struct CodeView: View {
 
 // A small tokenizer for keywords, strings, comments and numbers in common
 // languages, line by line with block comments carried across lines.
-enum Highlighter {
+nonisolated enum Highlighter {
   enum Family { case slash, hash, dash }
 
   static func family(_ ext: String) -> Family? {

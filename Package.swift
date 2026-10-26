@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 import PackageDescription
 
 // The Swift app links the Rust core as a static library. Build it first with
@@ -11,7 +11,7 @@ let rustTarget = "\(Context.packageDirectory)/target"
 
 let package = Package(
   name: "Sitta",
-  platforms: [.macOS("26.0")],
+  platforms: [.macOS(.v26)],
   targets: [
     // C declarations of the Rust bridge; the module map links libsitta_desktop.
     .systemLibrary(name: "CSittaDesktop", path: "apps/macos/Bridge"),
@@ -22,6 +22,7 @@ let package = Package(
       dependencies: ["CSittaDesktop"],
       path: "apps/macos",
       exclude: ["App", "AppIcon.icns", "Bridge", "Fonts", "Info.plist", "tests"],
+      swiftSettings: [.defaultIsolation(MainActor.self)],
       linkerSettings: [
         .unsafeFlags(["-L", "\(rustTarget)/debug"], .when(configuration: .debug)),
         .unsafeFlags(["-L", "\(rustTarget)/release"], .when(configuration: .release)),
@@ -32,18 +33,23 @@ let package = Package(
         .linkedFramework("WebKit"),
         .unsafeFlags(["-Xlinker", "-dead_strip"]),
       ]),
-    .executableTarget(name: "SittaApp", dependencies: ["Sitta"], path: "apps/macos/App"),
+    .executableTarget(name: "SittaApp", dependencies: ["Sitta"], path: "apps/macos/App",
+      swiftSettings: [.defaultIsolation(MainActor.self)]),
     // Native checks are plain executables that stop on the first failed
     // precondition; scripts/test-macos.sh runs them, and the Rust host test
     // runs NativeProtocolTests with its fixture file.
-    .target(name: "NativeFixtures", dependencies: ["Sitta"], path: "apps/macos/tests/Fixtures"),
+    .target(name: "NativeFixtures", dependencies: ["Sitta"], path: "apps/macos/tests/Fixtures",
+      swiftSettings: [.defaultIsolation(MainActor.self)]),
     .executableTarget(
-      name: "ThreadTests", dependencies: ["Sitta", "NativeFixtures"], path: "apps/macos/tests/Thread"),
+      name: "ThreadTests", dependencies: ["Sitta", "NativeFixtures"], path: "apps/macos/tests/Thread",
+      swiftSettings: [.defaultIsolation(MainActor.self)]),
     .executableTarget(
       name: "NativeProtocolTests", dependencies: ["Sitta", "NativeFixtures"],
-      path: "apps/macos/tests/Protocol"),
+      path: "apps/macos/tests/Protocol",
+      swiftSettings: [.defaultIsolation(MainActor.self)]),
     .executableTarget(
-      name: "AppModelTests", dependencies: ["Sitta", "NativeFixtures"], path: "apps/macos/tests/Model"),
+      name: "AppModelTests", dependencies: ["Sitta", "NativeFixtures"], path: "apps/macos/tests/Model",
+      swiftSettings: [.defaultIsolation(MainActor.self)]),
   ],
   swiftLanguageModes: [.v6]
 )

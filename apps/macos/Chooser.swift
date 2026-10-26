@@ -175,7 +175,7 @@ struct ChoiceList: View {
 }
 
 // Models grouped by provider and account, in the order every model list uses.
-@MainActor enum ModelChoices {
+enum ModelChoices {
   static func sections(
     _ capabilities: [ModelCapability], checked: ModelIdentity?, choose: @escaping @MainActor (ModelCapability) -> Void
   ) -> [ChoiceSection] {

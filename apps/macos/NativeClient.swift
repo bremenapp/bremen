@@ -10,17 +10,16 @@ struct ChangeHints: OptionSet, Sendable {
   static let storage = Self(rawValue: 4)
   static let all: Self = [.task, .home, .storage]
 }
-private func desktopDidChange(_ scopes: UInt32) {
+nonisolated private func desktopDidChange(_ scopes: UInt32) {
   // Rust may call from any writer thread. Never reenter Rust from its callback.
-  DispatchQueue.main.async { NotificationCenter.default.post(name: desktopChanges, object: nil, userInfo: ["scopes": scopes]) }
+  Task { @MainActor in NotificationCenter.default.post(name: desktopChanges, object: nil, userInfo: ["scopes": scopes]) }
 }
-private final class NotificationObservation {
+nonisolated private final class NotificationObservation {
   let token: NSObjectProtocol
   init(_ token: NSObjectProtocol) { self.token = token }
   deinit { NotificationCenter.default.removeObserver(token) }
 }
 
-@MainActor
 protocol NativeCalling {
   func setChangeHandler(_ handler: (@MainActor @Sendable (ChangeHints) -> Void)?)
   func call<Request: NativeRequest>(
@@ -28,7 +27,7 @@ protocol NativeCalling {
     completion: @escaping @MainActor @Sendable (Result<Request.Reply, NativeFailure>) -> Void)
 }
 
-@MainActor final class NativeClient: NativeCalling {
+final class NativeClient: NativeCalling {
   private var observation: NotificationObservation?
   func setChangeHandler(_ handler: (@MainActor @Sendable (ChangeHints) -> Void)?) {
     observation = nil
@@ -72,7 +71,7 @@ protocol NativeCalling {
       } catch let error as NativeFailure { result = .failure(error) } catch {
         result = .failure(NativeFailure(message: error.localizedDescription))
       }
-      DispatchQueue.main.async { completion(result) }
+      Task { @MainActor in completion(result) }
     }
   }
 }

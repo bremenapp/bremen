@@ -7,7 +7,7 @@ import SwiftUI
 // dot waits for the user, a red triangle marks a problem, and nothing shows
 // when there is nothing to look at. Ink marks actions, never a status. Provider
 // colors appear only beside model names and usage meters.
-enum Palette {
+nonisolated enum Palette {
   // The window's frame under the sheets, the sidebar on it, and quiet fills.
   static let paper = dynamic(light: 0xF6F6F7, dark: 0x141517)
   static let sheet = dynamic(light: 0xFFFFFF, dark: 0x1D1E21)
@@ -186,7 +186,7 @@ enum Elevation {
   case card, sheet, floating, modal
 
   // The paper margin around a sheet and the gap between two sheets.
-  static let margin: CGFloat = 8
+  nonisolated static let margin: CGFloat = 8
   static let radius: CGFloat = 12
 
   fileprivate typealias Layer = (light: Double, dark: Double, radius: CGFloat, y: CGFloat)

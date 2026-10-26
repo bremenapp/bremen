@@ -571,9 +571,9 @@ struct ModelCells: View {
       } label: {
         Cell {
           if speeds, let value = shown.speed, value != .standard {
-            tuneText + Text(" · " + value.label).foregroundColor(Palette.ink)
+            Text("\(tuneText)\(Text(" · " + value.label).foregroundColor(Palette.ink))")
           } else if speeds, shown.speed == nil {
-            tuneText + Text(" · Speed").foregroundColor(Palette.red)
+            Text("\(tuneText)\(Text(" · Speed").foregroundColor(Palette.red))")
           } else {
             tuneText
           }
@@ -1192,9 +1192,8 @@ private struct CandidateChip: View {
   private var label: Text {
     guard picked || inUse, let level = EffortText.text(effort) else { return Text(name) }
     guard let changedEffort else { return Text(name + " · " + level) }
-    return Text(name + " · ")
-      + Text(changedEffort).strikethrough().foregroundColor(Palette.fog).fontWeight(.regular)
-      + Text(" " + level)
+    let previous = Text(changedEffort).strikethrough().foregroundColor(Palette.fog).fontWeight(.regular)
+    return Text("\(name) · \(previous) \(level)")
   }
   var body: some View {
     HStack(spacing: 6) {
