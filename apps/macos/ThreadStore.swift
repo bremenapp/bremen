@@ -92,9 +92,6 @@ struct TrunkEntry: Identifiable, Equatable {
     opened = true
   }
 
-  static func followsNewItem(position: String?, previousLast: String?) -> Bool {
-    previousLast != nil && position == previousLast
-  }
   private static func entry(_ item: ThreadItem, previous old: TrunkEntry?, arrival: UInt64, parse: (String, Bool) -> ParsedMarkdown) -> TrunkEntry {
     let value = item.value
     var markdown: [String: ParsedMarkdown] = [:]
@@ -126,5 +123,57 @@ struct TrunkEntry: Identifiable, Equatable {
     }
     return TrunkEntry(id: item.id, ordinal: item.ordinal, value: value, revision: item.revision, firstRevision: old?.firstRevision ?? arrival,
       markdown: markdown, summary: summary, summaryText: summaryText, render: item.render)
+  }
+}
+
+// How the thread keeps its place. Rows are laid out eagerly, so the heights are
+// real and there are no estimates to correct.
+enum ThreadScroll {
+  struct Frame: Equatable {
+    var offset: CGFloat = 0
+    var content: CGFloat = 0
+    var container: CGFloat = 0
+  }
+  enum Move: Equatable { case end, to(CGFloat) }
+  // Scrolling up within this distance of the start asks for the page before it.
+  static let nearStart: CGFloat = 300
+  static func atEnd(_ frame: Frame) -> Bool { frame.offset + frame.container >= frame.content - 2 }
+
+  // The thread follows its end until the reader scrolls away from it, and again
+  // once they scroll back. New rows and a resized window never decide that.
+  struct Follow {
+    var following = true
+    // An earlier page or the loader joined above the rows; its height comes with a later frame.
+    var grewAtTop = false
+    private var last: Frame?
+    // A move to the end that has not landed yet: SwiftUI can apply it against
+    // the previous content height first.
+    private var settling = false
+    // `scrolling`: the reader is dragging or the view is coasting from their gesture.
+    mutating func update(_ new: Frame, scrolling: Bool) -> Move? {
+      let old = last ?? new
+      last = new
+      if grewAtTop && new.content != old.content {
+        grewAtTop = false
+        // What joined above leaves the rows on screen where they were.
+        if !following { return .to(old.offset + new.content - old.content) }
+      }
+      if scrolling {
+        following = ThreadScroll.atEnd(new)
+        settling = false
+        return nil
+      }
+      if new.content != old.content || new.container != old.container {
+        settling = following && !ThreadScroll.atEnd(new)
+        return settling ? .end : nil
+      }
+      // The view moved without the reader: a move still landing, or an assistive app.
+      if settling {
+        if ThreadScroll.atEnd(new) { settling = false; return nil }
+        return .end
+      }
+      following = ThreadScroll.atEnd(new)
+      return nil
+    }
   }
 }
