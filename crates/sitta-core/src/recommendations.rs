@@ -24,9 +24,6 @@ struct Model {
 struct Role {
     role: String,
     name: String,
-    /// Earlier default names; roles saved under them keep their recommendation.
-    #[serde(default)]
-    previous_names: Vec<String>,
     reason: Option<String>,
     candidates: Vec<Candidate>,
 }
@@ -52,7 +49,6 @@ pub struct Recommendations {
 pub struct RoleRecommendation {
     pub role: String,
     pub name: String,
-    pub previous_names: Vec<String>,
     pub reason: Option<String>,
     pub candidates: Vec<RecommendationCandidate>,
     /// Zero-based candidate position; null when none can be selected.
@@ -82,10 +78,7 @@ pub struct RecommendationUnavailable {
 impl Recommendations {
     #[must_use]
     pub fn for_role(&self, name: &str) -> Option<&RecommendationCandidate> {
-        let role = self
-            .roles
-            .iter()
-            .find(|r| r.name == name || r.previous_names.iter().any(|n| n == name))?;
+        let role = self.roles.iter().find(|r| r.name == name)?;
         role.candidates.get(role.selected?)
     }
 }
@@ -287,7 +280,6 @@ pub fn calculate(clients: &[Client], catalog: &[ModelCapabilities]) -> Recommend
                 RoleRecommendation {
                     role: role.role.clone(),
                     name: role.name.clone(),
-                    previous_names: role.previous_names.clone(),
                     reason: role.reason.clone(),
                     candidates,
                     selected,
@@ -398,11 +390,6 @@ mod tests {
             "claude-opus-5-5"
         );
         let implementation = r.for_role("Coding").unwrap();
-        assert_eq!(
-            r.for_role("Implementation").unwrap().model,
-            implementation.model,
-            "a role saved under the previous default name keeps its recommendation"
-        );
         assert_eq!(implementation.effort, Some(Effort::from("low")));
         assert!(implementation.used_default_effort);
         assert_eq!(

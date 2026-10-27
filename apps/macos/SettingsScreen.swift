@@ -328,7 +328,7 @@ struct AccountRow: View {
         "Untested version. Required checks passed when this account connected."
           + (tested.isEmpty ? "" : " Tested: \(tested)."))
     }
-    if compatibility.unverified.contains("Crew tools") { lines.append("This CLI cannot lead") }
+    if compatibility.unverified.contains("Team tools") { lines.append("This CLI cannot lead") }
     let visibility = ["Codex desktop visibility", "Codex source metadata", "durable hidden threads"]
     if provider == "codex" || compatibility.unverified.contains(where: visibility.contains) {
       lines.append(codexVisibility)
@@ -342,7 +342,7 @@ struct AccountRow: View {
         "Your Antigravity terminal sandbox is off in Bremen. Bremen's sandbox limits file writes, not network access or reads.")
     }
     let other = compatibility.unverified.filter {
-      $0 != "Crew tools" && $0 != "Antigravity terminal sandbox" && !visibility.contains($0)
+      $0 != "Team tools" && $0 != "Antigravity terminal sandbox" && !visibility.contains($0)
     }
     if !other.isEmpty {
       lines.append("Connected without confirming: \(other.joined(separator: ", ")).")

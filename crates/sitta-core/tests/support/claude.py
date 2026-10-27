@@ -171,7 +171,7 @@ def next_crew_call():
  if not crew_pending:complete();return
  crew_serial+=1;crew_key='crew-tool-'+str(crew_serial)
  crew_call=crew_pending.pop(0)
- name='mcp__sitta_crew__'+crew_call['name'];args=crew_call.get('arguments',{})
+ name='mcp__sitta_team__'+crew_call['name'];args=crew_call.get('arguments',{})
  send({'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':crew_key,'name':name,'input':args}]}})
  send({'type':'control_request','request_id':'crew-permission-'+str(crew_serial),'request':{'subtype':'can_use_tool','tool_name':name,'tool_use_id':crew_key,'input':args}})
 
@@ -180,7 +180,7 @@ for line in sys.stdin:
  if m['type']=='control_response':
   if m['response']['request_id'].startswith('crew-permission-'):
    if m['response'].get('response',{}).get('behavior')=='allow':
-    send({'type':'control_request','request_id':'crew-call-'+str(crew_serial),'request':{'subtype':'mcp_message','server_name':'sitta_crew','message':{'jsonrpc':'2.0','id':crew_serial,'method':'tools/call','params':{'name':crew_call['name'],'arguments':crew_call.get('arguments',{})}}}})
+    send({'type':'control_request','request_id':'crew-call-'+str(crew_serial),'request':{'subtype':'mcp_message','server_name':'sitta_team','message':{'jsonrpc':'2.0','id':crew_serial,'method':'tools/call','params':{'name':crew_call['name'],'arguments':crew_call.get('arguments',{})}}}})
    else:complete(True)
   if m['response']['request_id'].startswith('crew-call-'):
    import crew_fixture
@@ -262,8 +262,8 @@ for line in sys.stdin:
  if mode()=='stderr':sys.stderr.write('x'*200000);sys.stderr.flush()
  if name=='initialize':
   sdk_servers=r.get('sdkMcpServers',[])
-  if 'sitta_crew' in sdk_servers and mode()!='no-crew-tools':
-   send({'type':'control_request','request_id':'crew-list-'+str(i),'request':{'subtype':'mcp_message','server_name':'sitta_crew','message':{'jsonrpc':'2.0','id':1,'method':'tools/list'}}})
+  if 'sitta_team' in sdk_servers and mode()!='no-crew-tools':
+   send({'type':'control_request','request_id':'crew-list-'+str(i),'request':{'subtype':'mcp_message','server_name':'sitta_team','message':{'jsonrpc':'2.0','id':1,'method':'tools/list'}}})
   (state/'initialize').write_text(json.dumps(r))
   if mode() in ['fast-model-specific','fast-model-probe-fails']:
    with (state/'metadata-models').open('a') as log:log.write(model+'\n')
@@ -296,7 +296,7 @@ for line in sys.stdin:
  elif name=='list_permission_rules':
   forced=[{'behavior':b,'source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-sandbox-rule'} for b,l in settings.get('permissions',{}).items() if b in ['ask','deny','allow'] for t in l]
   reply(i,{} if mode()=='missing-permission-metadata' else {'state':{'managedOnly':mode()=='managed-rules-only','rules':forced+[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
- elif name=='mcp_status':reply(i,{'mcpServers':([{'name':'sitta_crew','source':'sdk','status':'failed' if mode()=='no-crew-tools' else 'connected'}] if 'sitta_crew' in sdk_servers else []) + ([{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}])})
+ elif name=='mcp_status':reply(i,{'mcpServers':([{'name':'sitta_team','source':'sdk','status':'failed' if mode()=='no-crew-tools' else 'connected'}] if 'sitta_team' in sdk_servers else []) + ([{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'sitta','source':'sdk','status':'connected','tools':[{'name':'sitta_read_file'},{'name':'sitta_write_file'}]}])})
  elif name=='stop_task':
   (state/'child-stop-request').write_text(json.dumps(r));reply(i,{})
   if mode()=='native-child-background-late-tool':

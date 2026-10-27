@@ -4,11 +4,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 
-pub(crate) const SERVER: &str = "sitta_crew";
+pub(crate) const SERVER: &str = "sitta_team";
 pub(crate) const FINISH: &str = "sitta_finish";
 pub(crate) const TITLE: &str = "sitta_title";
 pub(crate) const ASK: &str = "sitta_ask";
-pub(crate) const CAPABILITY: &str = "Crew tools";
+pub(crate) const CAPABILITY: &str = "Team tools";
 
 #[derive(Clone, Debug)]
 pub(crate) struct Call {

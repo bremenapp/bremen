@@ -165,7 +165,7 @@ Antigravity의 [CLI reference](https://antigravity.google/docs/cli/reference)는
 |---|---|---|
 | Codex | app-server `thread/start.dynamicTools` → `item/tool/call` → `contentItems`·`success` | 선언과 서버 요청을 연결 검사에서 확인한다. 동적 도구는 공식 문서상 실험 API다. |
 | Claude Code | stream-json `initialize`의 SDK MCP 서버 → `mcp_message` → MCP 텍스트 결과 | 도구 목록을 SDK 제어 채널로 제공하고 기존 권한 요청과 함께 처리한다. |
-| Antigravity | 작업 프로필의 `mcpServers.sitta_crew.serverUrl` → 연결 수명의 로컬 HTTP MCP 서버 | 공식 PreToolUse hook에서 확인한 주 세션의 호출만 실행한다. 리드가 명령을 실행한 턴에서는 역할 호출을 거절하며, 다음 턴 자동 재개는 아직 없다. |
+| Antigravity | 작업 프로필의 `mcpServers.sitta_team.serverUrl` → 연결 수명의 로컬 HTTP MCP 서버 | 공식 PreToolUse hook에서 확인한 주 세션의 호출만 실행한다. 리드가 명령을 실행한 턴에서는 역할 호출을 거절하며, 다음 턴 자동 재개는 아직 없다. |
 
 근거: [Codex 동적 도구](https://learn.chatgpt.com/docs/app-server#dynamic-tool-calls-experimental), [Claude SDK 도구](https://code.claude.com/docs/en/agent-sdk/custom-tools), [Antigravity MCP](https://antigravity.google/docs/mcp). HTTP 리스너는 해당 연결에서만 실행하는 스레드이며 별도 상주 프로세스·설정은 없다. 도구 경로를 확인하지 못하면 계정 연결과 작업자 기능을 유지하고 `This CLI cannot lead`를 표시한다.
 
@@ -416,7 +416,7 @@ SQLite는 WAL 모드에서 여러 연결의 읽기·쓰기와 체크포인트를
 
 저장소 스키마는 `user_version` 2 하나다(2026-10-19 `prompt_inputs` 추가로 1에서 올림). 릴리즈 전이라 마이그레이션 사슬을 두지 않고 모든 테이블·인덱스·트리거와 기본 역할·팀을 첫 열기에서 한 번에 만든다. 이전 개발 빌드가 만든 `tasks.sqlite`(v1, v3~v36)는 열지 않고 삭제 뒤 다시 시작하라는 오류를 낸다. 저장 데이터 호환용 코드도 함께 제거했다: 역할에 고정 권한을 두던 `legacy_roles` 계약과 역할 종류, 워크플로 계약 1·2를 3으로 올리던 Lead 재채택 경로, 퇴역한 `publish` 액션과 고정 게시 실행 기록, 과거 작업에만 남아 있던 호스트의 검사 명령 승인 프롬프트, 앱 설정의 `project_modes`. 첫 번째 릴리즈 뒤의 스키마 변경은 새 마이그레이션을 추가해야 한다.
 
-화면과 문서는 팀이라 부르지만 코드는 아직 크루(`crews.rs`의 `CrewRef`·`CrewRevision`·`CrewConfig`·`CrewSelection::Saved`)와 `Crew`(역할 하나 또는 저장 팀 선택)로 부른다. MCP 서버 ID `sitta_crew`, 연결 확인 항목 `Crew tools`, 테이블 `teams`·`team_revisions`·`team_default`·`team_roles`·`task_teams`, 저장 JSON과 와이어의 `team`·`saved_team`·`default_team`·`teams`, 관련 요청 이름은 유지한다.
+화면과 문서는 팀이라 부르지만 코드는 아직 크루(`crews.rs`의 `CrewRef`·`CrewRevision`·`CrewConfig`·`CrewSelection::Saved`)와 `Crew`(역할 하나 또는 저장 팀 선택)로 부른다. 테이블 `teams`·`team_revisions`·`team_default`·`team_roles`·`task_teams`, 저장 JSON과 와이어의 `team`·`saved_team`·`default_team`·`teams`, 관련 요청 이름은 유지한다.
 
 Antigravity의 CLI 제공사 키는 저장 JSON·호스트 응답·Swift 모두 `antigravity`이며, 예전 제공사 단위 크레딧 필드를 읽는 키는 `allow_antigravity_credits`다. 릴리즈 전이므로 `gemini` 값을 변환하는 마이그레이션이나 serde 별칭은 추가하지 않았다. `Policy`의 알 수 없는 필드인 `allow_gemini_credits`는 무시되고, 계정별 허용값이 없으면 크레딧 사용은 기본값 false다.
 

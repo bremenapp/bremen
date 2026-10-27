@@ -143,7 +143,7 @@ impl ClaudeAttempt {
         // Claude runs a message's tools in order and sends a crew call only when
         // it reaches it, so the call and tools listed after it have not started.
         let call = self.tools.pending.front().and_then(|call| {
-            let name = format!("mcp__sitta_crew__{}", call.name);
+            let name = format!("mcp__sitta_team__{}", call.name);
             self.native
                 .tools
                 .values()
@@ -157,7 +157,7 @@ impl ClaudeAttempt {
                 || tool.permission == Some(false)
                 || tool
                     .name
-                    .strip_prefix("mcp__sitta_crew__")
+                    .strip_prefix("mcp__sitta_team__")
                     .is_some_and(|name| self.tools.contains(name))
         }) && self.native.background.is_empty()
             && self.native.unlinked_tasks.is_empty()
@@ -286,7 +286,7 @@ impl ClaudeAttempt {
             };
             if tool.is_none()
                 && !name
-                    .strip_prefix("mcp__sitta_crew__")
+                    .strip_prefix("mcp__sitta_team__")
                     .is_some_and(|name| self.tools.contains(name))
             {
                 store.observe_native_tool(
@@ -382,7 +382,7 @@ impl ClaudeAttempt {
         );
         if tool
             .name
-            .strip_prefix("mcp__sitta_crew__")
+            .strip_prefix("mcp__sitta_team__")
             .is_some_and(|name| self.tools.contains(name))
         {
             let attempt = store.attempt(self.state.attempt_id)?;
@@ -704,7 +704,7 @@ impl ClaudeAttempt {
             if tool.run.is_none()
                 && !tool
                     .name
-                    .strip_prefix("mcp__sitta_crew__")
+                    .strip_prefix("mcp__sitta_team__")
                     .is_some_and(|name| self.tools.contains(name))
             {
                 let status = if tool.permission == Some(false) {

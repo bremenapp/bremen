@@ -38,7 +38,7 @@ if '-p' in sys.argv and arg('-p') == '/hooks':
 def mcp(method, params=None):
     import urllib.request
     config=json.loads((root/'config/mcp_config.json').read_text())
-    url=config['mcpServers']['sitta_crew']['serverUrl']
+    url=config['mcpServers']['sitta_team']['serverUrl']
     data=json.dumps({'jsonrpc':'2.0','id':1,'method':method,'params':params or {}}).encode()
     request=urllib.request.Request(url,data=data,headers={'Content-Type':'application/json'})
     return json.load(urllib.request.urlopen(request,timeout=120))['result']
@@ -47,7 +47,7 @@ if '-p' in sys.argv and arg('-p')=='/mcp':
     sys.exit(2)
 mcp_path=root/'config/mcp_config.json'
 mcp_config=json.loads(mcp_path.read_text().strip() or '{}') if mcp_path.exists() else {}
-if 'sitta_crew' in mcp_config.get('mcpServers',{}) and mode()!='no-crew-tools':
+if 'sitta_team' in mcp_config.get('mcpServers',{}) and mode()!='no-crew-tools':
     mcp('initialize',{'protocolVersion':'2024-11-05'});mcp('tools/list')
 
 assert '--dangerously-skip-permissions' not in sys.argv
@@ -116,8 +116,8 @@ def tool(name, args):
         error = f'permission check failed for command "{command}": user denied permission to run command:\n{command}\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action.'
     elif allowed:
         try:
-            if name.startswith('mcp_sitta_crew_'):
-                result=mcp('tools/call',{'name':name.removeprefix('mcp_sitta_crew_'),'arguments':args})
+            if name.startswith('mcp_sitta_team_'):
+                result=mcp('tools/call',{'name':name.removeprefix('mcp_sitta_team_'),'arguments':args})
                 sys.path.insert(0,str(base));import crew_fixture
                 crew_fixture.record(root,result);output=json.dumps(result)
             elif name == 'write_to_file': Path(args['TargetFile']).write_text(args['CodeContent'])
@@ -223,7 +223,7 @@ for line in sys.stdin:
         sys.path.insert(0,str(base));import crew_fixture
         crew_plan=crew_fixture.plan(base);crew_fixture.record_input(root,crew_plan,message)
         if crew_plan.get('command'):tool('run_command',{'CommandLine':crew_plan['command'],'Cwd':str(workspace),'WaitMsBeforeAsync':5000})
-        for call in crew_plan.get('calls',[]):tool('mcp_sitta_crew_'+call['name'],call.get('arguments',{}))
+        for call in crew_plan.get('calls',[]):tool('mcp_sitta_team_'+call['name'],call.get('arguments',{}))
         if crew_plan.get('write'):tool('write_to_file',{'TargetFile':str(workspace/crew_plan['write']['path']),'CodeContent':crew_plan['write']['content'],'Overwrite':True})
     elif m == 'workflow':
         command_file = base / 'workflow-native-command'

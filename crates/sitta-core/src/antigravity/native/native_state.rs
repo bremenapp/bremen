@@ -113,7 +113,7 @@ pub(super) fn recorded_tool(
 }
 
 pub(super) fn crew_name(name: &str) -> Option<&str> {
-    name.strip_prefix("mcp_sitta_crew_")
+    name.strip_prefix("mcp_sitta_team_")
 }
 impl AntigravityAttempt {
     pub(crate) fn take_role_call(

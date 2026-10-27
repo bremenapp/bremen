@@ -139,7 +139,6 @@
     {
       "role": "implementation",
       "name": "Coding",
-      "previous_names": ["Implementation"],
       "reason": "Close to the top model at lower cost; fits changes to existing code.",
       "candidates": [
         {
@@ -163,7 +162,6 @@
     {
       "role": "verification",
       "name": "Review",
-      "previous_names": ["Verification"],
       "reason": "Aimed at the hardest work; thorough on missed conditions and regressions.",
       "candidates": [
         {
@@ -245,7 +243,6 @@
     {
       "role": "diagram",
       "name": "Diagrams",
-      "previous_names": ["Diagram"],
       "reason": "Fast multimodal model; medium effort leaves room to check labels and data.",
       "candidates": [
         {
