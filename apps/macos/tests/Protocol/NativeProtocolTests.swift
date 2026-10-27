@@ -1,7 +1,7 @@
 import Foundation
 
 @testable import NativeFixtures
-@testable import Sitta
+@testable import DesktopUI
 
 private func changing(_ object: JSON, _ key: String, to value: JSON?) -> JSON {
   guard case .object(var fields) = object else { preconditionFailure("Expected object") }
@@ -464,12 +464,12 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let syncCatalog = try decode(HomeReply.self, "sync_catalog_verified")
     precondition(syncCatalog.connection == nil)
     precondition(syncCatalog.model_catalog?.observed == true)
-    precondition(syncCatalog.model_catalog?.excluded.map(\.reason) == ["not_enabled_in_sitta"])
+    precondition(syncCatalog.model_catalog?.excluded.map(\.reason) == ["not_enabled_by_policy"])
     let legacyHome = try JSONDecoder().decode(HomeReply.self, from:
       JSONEncoder().encode(changing(fixtures["sync_catalog_verified"]!, "model_catalog", to: nil)))
     precondition(legacyHome.model_catalog == nil)
     for (name, reason) in [
-      ("sync_catalog_not_permitted", "not_enabled_in_sitta"),
+      ("sync_catalog_not_permitted", "not_enabled_by_policy"),
       ("sync_catalog_invalid", "invalid_metadata"),
     ] {
       do {
@@ -636,7 +636,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let blockedTeam = try NativeResponse<ExecutionSnapshot>.decode(responseData(changing(fixtures["task_execution"]!, "config", to: blockedConfig)))
     precondition(blockedTeam.config.effort(for: blockedTeam.config.roles[0]) == nil)
     let runtimeConfig = changing(fixtures["task_execution"]!["config"], "runtime_models", to: .object([
-      taskExecution.config.roles[0].id: fixtureJSON(#"{"model":{"mode":"sitta"},"effort":{"mode":"fixed","value":{"kind":"level","value":"low"}}}"#)
+      taskExecution.config.roles[0].id: fixtureJSON(#"{"model":{"mode":"auto"},"effort":{"mode":"fixed","value":{"kind":"level","value":"low"}}}"#)
     ]))
     let runtimeTeam = try NativeResponse<ExecutionSnapshot>.decode(responseData(changing(fixtures["task_execution"]!, "config", to: runtimeConfig)))
     precondition(runtimeTeam.config.effort(for: runtimeTeam.config.roles[0]) == .level("low"))

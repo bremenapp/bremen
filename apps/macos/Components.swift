@@ -33,7 +33,7 @@ final class ModalCenter {
       title: "Move the task to Trash?",
       message: model.isChat(id)
         ? "A running chat stops. It can be restored for 30 days."
-        : "A running task stops. History and Bremen's worktrees can be restored for 30 days; your project folder stays as it is.",
+        : "A running task stops. History and \(Product.name)'s worktrees can be restored for 30 days; your project folder stays as it is.",
       action: "Move to Trash"
     ) { model.trashTask(id) }
   }
@@ -110,7 +110,7 @@ struct DialogCard<Buttons: View, Extra: View>: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      BremenBadge(size: 32)
+      ProductBadge(size: 32)
       Text(title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black)
         .fixedSize(horizontal: false, vertical: true)
       Text(message).font(Typeface.text(12.5)).foregroundStyle(Palette.ink).lineSpacing(2)

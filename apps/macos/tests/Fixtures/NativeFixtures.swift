@@ -1,6 +1,6 @@
 import Foundation
 
-@testable import Sitta
+@testable import DesktopUI
 
 func fixtureJSON(_ text: String) -> JSON {
   try! JSONDecoder().decode(JSON.self, from: Data(text.utf8))

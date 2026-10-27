@@ -5,7 +5,7 @@ use proc_macro2::Span;
 use syn::visit::{self, Visit};
 use syn::{ItemMod, ItemUse, Path, UseTree};
 
-const CORE_SOURCE: &str = "crates/sitta-core/src/";
+const CORE_SOURCE: &str = "crates/app-core/src/";
 const PROVIDERS: [&str; 3] = ["codex", "claude", "antigravity"];
 
 /// Provider modules a core file may name: every one in `lib.rs` and
@@ -160,31 +160,25 @@ mod tests {
     fn rejects_provider_modules_outside_providers() {
         let source = "use crate::codex::CodexEvent; use crate::{claude, roles};
             fn f(_: &crate::antigravity::Approval) { super::codex::purge(); }";
-        assert_eq!(errors("crates/sitta-core/src/trash.rs", source), 4);
+        assert_eq!(errors("crates/app-core/src/trash.rs", source), 4);
         // Nested modules resolve `super` from their own depth.
         let nested = "mod tests { use super::super::codex::X; use super::helper; }";
-        assert_eq!(errors("crates/sitta-core/src/trash.rs", nested), 1);
-        assert_eq!(
-            errors("crates/sitta-core/src/timeline/capture.rs", nested),
-            0
-        );
+        assert_eq!(errors("crates/app-core/src/trash.rs", nested), 1);
+        assert_eq!(errors("crates/app-core/src/timeline/capture.rs", nested), 0);
     }
 
     #[test]
     fn allows_providers_own_adapters_and_unrelated_paths() {
         let source = "use crate::codex::X; use crate::claude::Y; use crate::antigravity::Z;";
-        assert_eq!(
-            errors("crates/sitta-core/src/providers/client.rs", source),
-            0
-        );
-        assert_eq!(errors("crates/sitta-core/src/lib.rs", "use codex::X;"), 0);
-        assert_eq!(errors("crates/sitta-core/src/codex/session.rs", source), 2);
+        assert_eq!(errors("crates/app-core/src/providers/client.rs", source), 0);
+        assert_eq!(errors("crates/app-core/src/lib.rs", "use codex::X;"), 0);
+        assert_eq!(errors("crates/app-core/src/codex/session.rs", source), 2);
         let unrelated =
             "use super::codex::X; use std::codex; fn f() { let codex = 1; codex::g(); }";
         assert_eq!(
-            errors("crates/sitta-core/src/timeline/capture.rs", unrelated),
+            errors("crates/app-core/src/timeline/capture.rs", unrelated),
             0
         );
-        assert!(ProviderUses::for_file("crates/sitta-desktop/src/lib.rs").is_none());
+        assert!(ProviderUses::for_file("crates/app-desktop/src/lib.rs").is_none());
     }
 }

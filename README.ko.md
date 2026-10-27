@@ -34,3 +34,5 @@ macOS 26, Swift 6.2가 든 Xcode 26 또는 그 Command Line Tools, [고정한 Ru
 ./scripts/build-macos.sh
 open target/macos/release/Bremen.app
 ```
+
+빌드는 [product.json](product.json)에서 표시명과 고정 설치 식별자를 읽는다. 별도 테스트 데이터로 실행하려면 `DESKTOP_APP_DATA`에 절대 경로를 지정한다.

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/sitta-core", "crates/sitta-desktop", "tools/rust-style"]
+members = ["crates/app-core", "crates/app-desktop", "tools/rust-style"]
 resolver = "2"
 
 [workspace.lints.rust]

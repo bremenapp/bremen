@@ -715,7 +715,7 @@ private struct UsageRow: View {
         Text("\(ProviderDirectory.name(row.id.assigned.provider)) \(row.id.assigned.product), \(row.id.billing.label), effort \(row.effortLabel)")
         Text("Requested speed \(row.id.speed?.label ?? "not reported")")
         if let bytes = row.sentBytes {
-          Text("Bremen sent \(bytes.formatted()) bytes in \(row.sentTurns) \(row.sentTurns == 1 ? "turn" : "turns")")
+          Text("\(Product.name) sent \(bytes.formatted()) bytes in \(row.sentTurns) \(row.sentTurns == 1 ? "turn" : "turns")")
         }
         if row.speedObservations.isEmpty { Text("Applied speed can't be confirmed") }
         ForEach(Array(row.speedLines.enumerated()), id: \.offset) { _, line in

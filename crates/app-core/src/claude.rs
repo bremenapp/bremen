@@ -1,0 +1,33 @@
+//! Claude Code subscription adapter. The selected official CLI owns authentication
+//! and native tools; the app owns admission, permission replies and stop evidence.
+mod display;
+mod native;
+mod sandbox;
+mod session;
+mod subagents;
+use crate::providers::ApprovalDecision;
+pub use native::ClaudeApproval;
+mod protocol;
+mod scoped_quota;
+mod wire;
+use crate::supervisor::ProcessCommand;
+use crate::{
+    AgentStop, AgentTool, AgentToolRun, AgentToolStatus, Attempt, Cost, Outcome, QuotaObservation,
+    StopEvidence, StopScope, Store, Usage,
+};
+use anyhow::{ensure, Context, Result};
+pub use protocol::{
+    ClaudeEvent, ClaudeModel, ClaudeQuota, ClaudeState, OverageEvidence, TurnStatus,
+};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, VecDeque};
+use std::time::Instant;
+use wire::RPC_WAIT;
+mod claude_attempt;
+#[cfg(test)]
+mod tests;
+use claude_attempt::now;
+pub(crate) use claude_attempt::{login_command, CLI_VERSION};
+pub use claude_attempt::{ClaudeAttempt, ClaudeDiscovery};
+
+pub(crate) use claude_attempt::read_usage;

@@ -1,4 +1,4 @@
-# Sitta 작업 지침
+# Bremen 작업 지침
 
 ## 글쓰기
 
@@ -33,10 +33,10 @@ PR·커밋, 문서·이슈·릴리스 노트, UI·오류·도움말 문구는 `$
 
 ## 검사
 
-작업 중에는 `./scripts/check.sh`, PR 직전에 `./scripts/check.sh --all`을 한 번 돌린다. 실구독 테스트는 승인받았을 때만 `--ignored`로 돌린다. 앱 데이터는 `~/Library/Application Support/Sitta`에 있고, 별도 데이터로 실행하려면 다음과 같이 한다.
+작업 중에는 `./scripts/check.sh`, PR 직전에 `./scripts/check.sh --all`을 한 번 돌린다. 실구독 테스트는 승인받았을 때만 `--ignored`로 돌린다. 앱 데이터는 `~/Library/Application Support/io.github.bremenapp.desktop`에 있고, 별도 데이터로 실행하려면 다음과 같이 한다.
 
 ```sh
-SITTA_APP_DATA=/absolute/test/directory target/macos/debug/Bremen.app/Contents/MacOS/Sitta
+DESKTOP_APP_DATA=/absolute/test/directory target/macos/debug/Bremen.app/Contents/MacOS/DesktopApp
 ```
 
 ## 변경 검토

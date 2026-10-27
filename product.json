@@ -1,0 +1,7 @@
+{
+  "display_name": "Bremen",
+  "repository_url": "https://github.com/bremenapp/bremen",
+  "bundle_id": "io.github.bremenapp.desktop.development",
+  "storage_id": "io.github.bremenapp.desktop",
+  "signing_identity": "Bremen Dev"
+}

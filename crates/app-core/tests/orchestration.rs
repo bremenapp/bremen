@@ -1,0 +1,1094 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test fixtures fail immediately when setup fails."
+)]
+#![cfg(target_os = "macos")]
+#[path = "support/antigravity_profile.rs"]
+mod antigravity_profile;
+#[allow(
+    dead_code,
+    reason = "Each test target uses only part of the shared fixtures."
+)]
+mod support;
+use anyhow::{ensure, Context, Result};
+use app_core::providers::NativeApproval;
+use app_core::{
+    codex, orchestration as flow, AgentStop, AgentTool, AgentToolRun, AgentToolStatus, Attempt,
+    CommandPermission, CommandRequest, CommandRun, CommandStop, Effort, ExecutionPreferences,
+    ModelCapabilities, ModelPolicy, Policy, Preference, QuotaLimit, StopEvidence, TaskState,
+};
+use serde_json::json;
+use std::fs;
+use std::process::Command;
+use support::{Project, Provider, PROVIDERS};
+
+const BAD: &str = "def greet(name):\n    return {'message': 'Hello, ' + name + '!'}\n";
+const GOOD: &str = "def greet(name):\n    return {'message': 'Hello, ' + name.strip() + '!'}\n";
+fn check() -> CommandRequest {
+    CommandRequest {
+        program: "/usr/bin/python3".into(),
+        args: vec![
+            "-B".into(),
+            "-c".into(),
+            "import api; assert api.greet(' Ada ') == {'message': 'Hello, Ada!'}".into(),
+        ],
+        directory: ".".into(),
+    }
+}
+struct Host {
+    allow: bool,
+    allow_children: bool,
+    native_command: Option<String>,
+    cancel: bool,
+    calls: usize,
+    cleanup_requests: usize,
+    command: CommandRequest,
+    activity: Vec<String>,
+}
+impl Host {
+    fn new() -> Self {
+        Self {
+            allow: true,
+            allow_children: false,
+            native_command: None,
+            cancel: false,
+            calls: 0,
+            cleanup_requests: 0,
+            command: check(),
+            activity: Vec::new(),
+        }
+    }
+}
+impl flow::Host for Host {
+    fn approval(&mut self, request: &NativeApproval) -> Result<Option<codex::ApprovalDecision>> {
+        let approve = match request {
+            NativeApproval::Codex(_) => self.allow,
+            NativeApproval::Claude(r) => {
+                r.params["tool_name"] == "Write"
+                    || (r.params["tool_name"] == "Bash"
+                        && self
+                            .native_command
+                            .as_ref()
+                            .is_some_and(|command| r.params["input"]["command"] == *command))
+                    || (self.allow_children
+                        && matches!(r.params["tool_name"].as_str(), Some("Agent" | "Read")))
+            }
+            NativeApproval::Antigravity(r) => matches!(
+                r.params["tool_name"].as_str(),
+                Some("write_to_file" | "view_file")
+            ),
+        };
+        Ok(Some(if approve {
+            codex::ApprovalDecision::Approve
+        } else {
+            codex::ApprovalDecision::Decline
+        }))
+    }
+    fn activity(&mut self, activity: flow::Activity<'_>) {
+        use flow::{Activity, ProviderEvent};
+        let label = match activity {
+            Activity::Preparing { task_id, .. } => format!("preparing:{task_id}"),
+            Activity::Assigned(a) => format!("assigned:{}", a.id),
+            Activity::Provider { attempt, event } => {
+                let detail = match event {
+                    ProviderEvent::Codex(codex::CodexEvent::ReasoningSummaryDelta {
+                        text, ..
+                    }) => format!("summary:{text}"),
+                    ProviderEvent::Codex(codex::CodexEvent::CommandOutputDelta {
+                        text, ..
+                    }) => format!("output:{text}"),
+                    ProviderEvent::Codex(_) => "codex".into(),
+                    ProviderEvent::Claude(_) => "claude".into(),
+                    ProviderEvent::Antigravity(_) => "antigravity".into(),
+                };
+                format!("provider:{}:{detail}", attempt.id)
+            }
+            Activity::Settling(a) => format!("settling:{}", a.id),
+            Activity::Stopped { attempt, evidence } => {
+                format!("stopped:{}:{}", attempt.id, evidence.confirmed())
+            }
+            Activity::RoleCall { parent, request } => {
+                format!("role:{}:{}", parent.id, request.role)
+            }
+            Activity::Status { status, .. } => format!("status:{status:?}"),
+        };
+        self.activity.push(label);
+    }
+
+    fn command_permission(
+        &mut self,
+        request: &CommandRequest,
+    ) -> Result<Option<CommandPermission>> {
+        self.calls += 1;
+        Ok(Some(CommandPermission {
+            policy_revision: "fixture".into(),
+            allowed: self.allow && *request == self.command,
+            reason: "independent fixture invocation".into(),
+        }))
+    }
+    fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
+        self.cleanup_requests += 1;
+        Ok(CommandStop { scope: app_core::StopScope::AllWriters, command_id: Some(command.id), external_writers_stopped: true,
+            detail: "the independently fixed fixture check only imports the temporary API and creates no detached or remote work".into(), confirmed_by: None })
+    }
+    fn agent_stop(
+        &mut self,
+        attempt: &Attempt,
+        turn_id: &str,
+        _: &[AgentToolRun],
+    ) -> Result<Option<AgentStop>> {
+        self.cleanup_requests += 1;
+        Ok(Some(AgentStop { scope: app_core::StopScope::AllWriters, attempt_id: attempt.id, turn_id: turn_id.into(), external_writers_stopped: true,
+            detail: "this protocol peer runs only the fixture's fixed local subprocesses, which create no detached or remote work".into() }))
+    }
+    fn cancelled(&mut self, active: flow::Active) -> Result<bool> {
+        Ok(self.cancel && !matches!(active, flow::Active::Task(_)))
+    }
+}
+struct Models {
+    clients: Vec<flow::Client>,
+    catalog: Vec<ModelCapabilities>,
+    policy: Policy,
+}
+impl Models {
+    fn advance(&self, p: &mut Project, host: &mut impl flow::Host) -> Result<flow::Status> {
+        flow::advance(
+            &mut p.store,
+            p.task.id,
+            &self.clients,
+            &self.catalog,
+            &self.policy,
+            host,
+        )
+    }
+}
+fn setup(p: &mut Project, providers: &[Provider]) -> Result<Models> {
+    let mut clients = Vec::new();
+    let mut catalog = Vec::new();
+    let mut policies = Vec::new();
+    for &provider_id in providers {
+        let client = p.fixture(provider_id)?;
+        let mut configured = client.configured();
+        let d = configured.discover(&mut p.store, &p.workspace)?;
+        let caps = d.capabilities();
+        configured.accept_discovery(&d)?;
+        for cap in &caps {
+            policies.push(ModelPolicy {
+                model: cap.model.clone(),
+                allow_workspace_write: true,
+                limits: d
+                    .observations()
+                    .iter()
+                    .map(|o| QuotaLimit {
+                        continue_until_reset: None,
+                        window: o.bucket.window.clone(),
+                        max_percent: 80.,
+                        max_age_ms: 60_000,
+                    })
+                    .collect(),
+            });
+        }
+        clients.push(configured);
+        catalog.extend(caps);
+    }
+    Ok(Models {
+        clients,
+        catalog,
+        policy: Policy {
+            account_credits: Default::default(),
+            revision: "fixture".into(),
+            models: policies,
+        },
+    })
+}
+fn request(
+    catalog: &[ModelCapabilities],
+    which: Provider,
+    role: &str,
+    purpose: flow::Purpose,
+) -> flow::ModelRequest {
+    let (provider, _) = which.identity();
+    let cap = catalog
+        .iter()
+        .find(|c| c.model.provider == provider)
+        .unwrap();
+    flow::ModelRequest {
+    speed: Default::default(),
+        role: role.into(), function: None, model: cap.model.clone(),
+        effort: if which == Provider::Antigravity { Effort::ModelDefined } else { Effort::Level("high".into()) },
+        purpose, instructions: "Fix the API greeting so whitespace around a name is stripped, then verify independently.".into(), reason: "fixture model decision".into(),
+    }
+}
+fn start(
+    p: &mut Project,
+    initial: flow::ModelRequest,
+    roles: &[flow::ModelRequest],
+) -> Result<flow::Workflow> {
+    let crew = p.store.default_crew()?;
+    let mut config = crew.config;
+    config.preferences = ExecutionPreferences {
+        speed: Default::default(),
+        model: Preference::Fixed(initial.model.clone()),
+        effort: Preference::Fixed(initial.effort.clone()),
+    };
+    for role in &mut config.roles {
+        role.definition = None;
+        role.execution.model = Some(Preference::Fixed(initial.model.clone()));
+        role.execution.effort = Some(Preference::Fixed(initial.effort.clone()));
+    }
+    let requests = std::iter::once(&initial).chain(roles);
+    for request in requests {
+        let role = config
+            .roles
+            .iter_mut()
+            .find(|r| r.id == request.role)
+            .unwrap();
+        role.definition = None;
+
+        role.execution.model = Some(Preference::Fixed(request.model.clone()));
+        role.execution.effort = Some(Preference::Fixed(request.effort.clone()));
+        role.required = true;
+    }
+    let saved = p.store.update_crew(crew.reference, config)?;
+    p.pin_fixture_team(saved.reference)?;
+    p.store.start_workflow(p.task.id, initial)
+}
+
+fn git(p: &Project, args: &[&str]) -> Result<()> {
+    let output = Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(&p.workspace)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "Fixture")
+        .env("GIT_AUTHOR_EMAIL", "fixture@example.test")
+        .env("GIT_COMMITTER_NAME", "Fixture")
+        .env("GIT_COMMITTER_EMAIL", "fixture@example.test")
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an explicitly selected Claude subscription; consumes model usage"]
+fn live_claude_orchestration_measures_input_and_cache() -> Result<()> {
+    // Measures the app's share of each model call next to the provider's token
+    // and cache report on a real subscription. Fixture bounds only.
+    use std::time::{Duration, Instant};
+    struct LiveHost {
+        workspace: std::path::PathBuf,
+        deadline: Instant,
+    }
+    impl flow::Host for LiveHost {
+        fn approval(
+            &mut self,
+            request: &NativeApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            let NativeApproval::Claude(request) = request else {
+                return Ok(Some(codex::ApprovalDecision::Decline));
+            };
+            Ok(Some(match request.params["tool_name"].as_str() {
+                Some("Read" | "Edit" | "Write" | "MultiEdit" | "Glob" | "Grep") => {
+                    codex::ApprovalDecision::Approve
+                }
+                Some("Bash") => {
+                    let expected = "python3 -B -c \"import api; assert api.greet(' Ada ') == {'message': 'Hello, Ada!'}\"";
+                    let command = request.params["input"]["command"]
+                        .as_str()
+                        .unwrap_or_default();
+                    if command == expected || command == format!("/usr/bin/{expected}") {
+                        let output = Command::new("/usr/bin/python3").args(["-B", "-c", "import ast,pathlib,sys; assert ast.dump(ast.parse(pathlib.Path(sys.argv[1]).read_text())) == ast.dump(ast.parse(sys.argv[2]))"])
+                            .arg(self.workspace.join("api.py")).arg(GOOD).output()?;
+                        ensure!(
+                            output.status.success(),
+                            "generated API exceeded the fixture's allowed syntax"
+                        );
+                        codex::ApprovalDecision::Approve
+                    } else {
+                        codex::ApprovalDecision::Decline
+                    }
+                }
+                _ => codex::ApprovalDecision::Decline,
+            }))
+        }
+        fn command_permission(
+            &mut self,
+            request: &CommandRequest,
+        ) -> Result<Option<CommandPermission>> {
+            let output = Command::new("/usr/bin/python3").args(["-B", "-c",
+                "import ast,pathlib,sys; assert ast.dump(ast.parse(pathlib.Path(sys.argv[1]).read_text())) == ast.dump(ast.parse(sys.argv[2]))"])
+                .arg(self.workspace.join("api.py")).arg(GOOD).output()?;
+            ensure!(
+                output.status.success(),
+                "generated API exceeded the fixture's allowed syntax"
+            );
+            Host::new().command_permission(request)
+        }
+        fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
+            Host::new().command_stop(command)
+        }
+        fn cancelled(&mut self, _: flow::Active) -> Result<bool> {
+            Ok(Instant::now() >= self.deadline)
+        }
+    }
+    let mut p = Project::try_new()?;
+    fs::write(p.workspace.join("api.py"), BAD)?;
+    git(&p, &["init", "-q"])?;
+    git(&p, &["add", "api.py"])?;
+    git(&p, &["commit", "-qm", "fixture"])?;
+    let instructions = format!("Use the implementation and verification role tools. Have the implementation role fix api.py so greet strips surrounding whitespace before greeting. The exact required Python source is {GOOD:?}; edit the file with the native Edit or Write tool and do not run other commands in this fixture. The independently authorized fixture command is {}. Have a fresh read-only verification session inspect the implementation and run exactly this command; no other command is authorized. No clarification is needed.", "python3 -B -c \"import api; assert api.greet(' Ada ') == {'message': 'Hello, Ada!'}\"");
+    p.task = p.store.create_git_task(&instructions, &p.workspace)?;
+    p.workspace = p.task.workspace.clone();
+    let live = support::Client::live(Provider::Claude)?;
+    let mut configured = live.configured();
+    let discovery = configured.discover(&mut p.store, &p.workspace)?;
+    configured.accept_discovery(&discovery)?;
+    let caps = discovery.capabilities();
+    let available: Vec<_> = caps.iter().map(|c| c.model.model.clone()).collect();
+    let selected = caps
+        .into_iter()
+        .find(|c| c.model.model == live.model)
+        .ok_or_else(|| {
+            anyhow::anyhow!("explicit live model is not discovered; available: {available:?}")
+        })?;
+    let policy = Policy {
+        account_credits: Default::default(),
+        revision: "orchestration-live-claude-fixture".into(),
+        models: vec![ModelPolicy {
+            model: selected.model.clone(),
+            allow_workspace_write: true,
+            // No the app cap for the measurement: the subscription's own limit
+            // still applies, and the observed usage is printed for the record.
+            limits: discovery
+                .observations()
+                .iter()
+                .map(|o| QuotaLimit {
+                    continue_until_reset: None,
+                    window: o.bucket.window.clone(),
+                    max_percent: 100.,
+                    max_age_ms: 60_000,
+                })
+                .collect(),
+        }],
+    };
+    for o in discovery.observations() {
+        eprintln!(
+            "LIVE_QUOTA window={} used_percent={} resets_ms={}",
+            o.bucket.window, o.used_percent, o.resets_ms
+        );
+    }
+    let catalog = vec![selected];
+    let mut first = request(
+        &catalog,
+        Provider::Claude,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    first.effort = Effort::Level("low".into());
+    first.instructions = instructions;
+    first.reason =
+        "explicit live fixture bootstrap; subsequent roles are native crew tool calls".into();
+    let mut implementation = first.clone();
+    implementation.role = "implementation".into();
+    let mut review = first.clone();
+    review.role = "verification".into();
+    review.purpose = flow::Purpose::Review;
+    start(&mut p, first, &[implementation, review])?;
+    let clients = vec![configured];
+    let mut host = LiveHost {
+        workspace: p.workspace.clone(),
+        deadline: Instant::now() + Duration::from_secs(600),
+    };
+    let mut outcome = None;
+    // Fixture-only step bound, never a product task limit.
+    for _ in 0..10 {
+        match flow::advance(
+            &mut p.store,
+            p.task.id,
+            &clients,
+            &catalog,
+            &policy,
+            &mut host,
+        )? {
+            flow::Status::Advanced => p.reopen()?,
+            status => {
+                outcome = Some(format!("{status:?}"));
+                break;
+            }
+        }
+    }
+    let report = p.store.report(p.task.id)?;
+    eprintln!(
+        "LIVE_MEASUREMENT outcome={outcome:?} state={:?}",
+        report.task.state
+    );
+    eprintln!("LIVE_REPORT {}", serde_json::to_string(&report)?);
+    // Diagnostics for a stalled run: every native tool run with its status and
+    // the task timeline, plus a copy of the database when APP_LIVE_KEEP names
+    // a directory, so a failure can be read after the fixture is gone.
+    for run in p.store.agent_tools(p.task.id, 0, 200)? {
+        eprintln!(
+            "LIVE_TOOL attempt={} turn={} status={:?} tool={}",
+            run.attempt_id,
+            run.turn_id,
+            run.status,
+            serde_json::to_string(&run.tool)?
+                .chars()
+                .take(300)
+                .collect::<String>()
+        );
+    }
+    let timeline = app_core::timeline::TimelineReader::open(&p.db)?;
+    for entry in timeline.history(p.task.id, None, 200)?.entries {
+        eprintln!(
+            "LIVE_EVENT seq={} kind={:?} text={} detail={}",
+            entry.seq,
+            entry.kind,
+            entry.text.chars().take(200).collect::<String>(),
+            entry.detail.chars().take(300).collect::<String>()
+        );
+    }
+    if let Some(keep) = std::env::var_os("APP_LIVE_KEEP") {
+        let keep = std::path::PathBuf::from(keep);
+        fs::create_dir_all(&keep)?;
+        for suffix in ["", "-wal", "-shm"] {
+            let source = std::path::PathBuf::from(format!("{}{suffix}", p.db.display()));
+            if source.exists() {
+                fs::copy(&source, keep.join(format!("tasks.sqlite{suffix}")))?;
+            }
+        }
+        eprintln!("LIVE_KEEP {}", keep.display());
+    }
+    ensure!(
+        report.task.state == TaskState::Completed,
+        "live workflow did not complete: {outcome:?}"
+    );
+    Ok(())
+}
+
+fn call(p: &Project, role: &str, purpose: &str) -> serde_json::Value {
+    let crew = p.store.task_crew_revision(p.task.id).unwrap();
+    let index = crew.config.roles.iter().position(|r| r.id == role).unwrap();
+    json!({"name":format!("team_role_{index}"),"arguments":{"instructions":format!("Plain instruction for {role}"),"purpose":purpose}})
+}
+fn script(p: &Project, which: Provider, rows: serde_json::Value) -> Result<()> {
+    fs::write(
+        p.root.path().join(which.name()).join("crew-workflow.json"),
+        serde_json::to_vec(&rows)?,
+    )?;
+    p.mode(which, "crew-tools")
+}
+fn evidence(p: &Project, which: Provider, name: &str) -> Result<String> {
+    if which != Provider::Antigravity {
+        return Ok(fs::read_to_string(
+            p.root.path().join(which.name()).join(name),
+        )?);
+    }
+    let mut paths = std::collections::BTreeSet::new();
+    let mut contents = String::new();
+    for attempt in p.store.report(p.task.id)?.attempts {
+        if attempt.attempt.assignment.model.provider != "google" {
+            continue;
+        }
+        if let Some(state) =
+            app_core::antigravity::AntigravityAttempt::saved(&p.store, attempt.attempt.id)?
+        {
+            let path = p.antigravity_profile(&state).join(name);
+            if path.exists() && paths.insert(path.clone()) {
+                contents.push_str(&fs::read_to_string(path)?);
+            }
+        }
+    }
+    Ok(contents)
+}
+fn results(p: &Project, which: Provider) -> Result<Vec<serde_json::Value>> {
+    evidence(p, which, "crew-results")?
+        .lines()
+        .map(|line| Ok(serde_json::from_str(line)?))
+        .collect()
+}
+fn succeeded(which: Provider, result: &serde_json::Value) -> bool {
+    if which == Provider::Codex {
+        result["success"] == true
+    } else {
+        result["isError"] == false
+    }
+}
+
+#[test]
+fn lead_tools_save_titles_ask_choices_and_offer_a_next_instruction() -> Result<()> {
+    use app_core::interactive::{RuntimeConfig, TaskRuntime};
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        let mut runtime = TaskRuntime::try_new(
+            &p.db,
+            RuntimeConfig {
+                catalog: Vec::new(),
+                clients: vec![],
+                policy: models.policy.clone(),
+            },
+        )?;
+        let view = runtime.open_task(p.task.id)?;
+        assert!(runtime.overview(None, 10)?.tasks[0].title.is_none());
+        script(
+            &p,
+            which,
+            json!({"orchestrator":[
+                {"calls":[
+                    {"name":"team_title","arguments":{"title":"인사 함수 수정"}},
+                    {"name":"team_title","arguments":{"title":42}},
+                    {"name":"team_ask","arguments":{"question":"Bad index","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}],"recommended":2}},
+                    {"name":"team_finish","arguments":{"suggestion":"Two\nlines"}},
+                    {"name":"team_ask","arguments":{"question":"어느 쪽을 바꿀까요?","options":[{"label":"Keep","description":"Keep the current behavior"},{"label":"Trim","description":"Trim surrounding whitespace"}],"recommended":1}}
+                ],"text":"The tool question takes precedence"},
+                {"calls":[
+                    {"name":"team_title","arguments":{"title":"공백 처리 수정"}},
+                    {"name":"team_finish","arguments":{"suggestion":"Add a regression test"}}
+                ],"record_input":true,"text":"Completed after your choice"},
+                {"calls":[{"name":"team_finish","arguments":{}}],"text":"Completed without a suggestion"},
+                {"calls":[{"name":"team_finish","arguments":{"suggestion":"  "}}],"text":"Completed with an empty suggestion"}
+            ]}),
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::AwaitingInput("어느 쪽을 바꿀까요?".into()),
+            "{which:?}"
+        );
+        let question = view.snapshot()?;
+        assert_eq!(question.question.as_deref(), Some("어느 쪽을 바꿀까요?"));
+        assert_eq!(
+            question
+                .question_options
+                .iter()
+                .map(|o| o.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Trim", "Keep"]
+        );
+        assert!(
+            question.question_options[0].recommended && !question.question_options[1].recommended
+        );
+        assert_eq!(
+            question.question_options[0].description,
+            "Trim surrounding whitespace"
+        );
+        assert!(question.next_instruction.is_none());
+        assert_eq!(
+            runtime.overview(None, 10)?.tasks[0].title.as_deref(),
+            Some("인사 함수 수정")
+        );
+        assert_eq!(
+            p.store.report(p.task.id)?.attempts.len(),
+            1,
+            "No repair turn or worker"
+        );
+        let replies = results(&p, which)?;
+        assert_eq!(
+            replies
+                .iter()
+                .map(|r| succeeded(which, r))
+                .collect::<Vec<_>>(),
+            [true, false, false, false, true],
+            "{which:?}: {replies:?}"
+        );
+        let saved_question = |p: &Project| -> Result<()> {
+            let page = p.store.timeline(p.task.id, None, 200)?;
+            let entry = page
+                .entries
+                .iter()
+                .find(|e| {
+                    e.kind == app_core::timeline::TimelineKind::Response
+                        && e.text == "어느 쪽을 바꿀까요?"
+                })
+                .expect("The tool question remains in the conversation history");
+            assert!(entry.detail.contains("Trim: Trim surrounding whitespace"));
+            assert!(entry.detail.contains("Keep: Keep the current behavior"));
+            assert_eq!(
+                entry.source.as_ref().unwrap().attempt_id,
+                p.store.report(p.task.id)?.attempts[0].attempt.id
+            );
+            Ok(())
+        };
+        saved_question(&p)?;
+        p.reopen()?;
+        saved_question(&p)?;
+        if which == Provider::Codex {
+            fs::write(p.root.path().join(which.name()).join("archive-resume"), "")?;
+        }
+        p.store.send_message_at(
+            p.task.id,
+            "choice",
+            &question.question_options[0].label,
+            Some(question.workflow_revision),
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed,
+            "{which:?}"
+        );
+        let complete = view.snapshot()?;
+        assert!(complete.question.is_none() && complete.question_options.is_empty());
+        assert_eq!(
+            complete.next_instruction.as_deref(),
+            Some("Add a regression test")
+        );
+        assert_eq!(
+            runtime.overview(None, 10)?.tasks[0].title.as_deref(),
+            Some("인사 함수 수정"),
+            "The first title stays after a follow-up turn"
+        );
+        let inputs = evidence(&p, which, "crew-inputs")?;
+        assert!(
+            inputs.lines().last().unwrap().contains("Trim"),
+            "The selected label reaches the native lead: {which:?}"
+        );
+        assert!(
+            inputs
+                .lines()
+                .last()
+                .unwrap()
+                .contains("Trim surrounding whitespace"),
+            "The choice meaning reaches the native lead: {which:?}"
+        );
+        if which == Provider::Codex {
+            assert!(!p.store.report(p.task.id)?.attempts[1].inputs[0].resumed);
+            fs::remove_file(p.root.path().join(which.name()).join("archive-resume"))?;
+        }
+        p.reopen()?;
+        saved_question(&p)?;
+        p.store
+            .send_message(p.task.id, "followup", "Continue without a suggestion")?;
+        assert!(view.snapshot()?.next_instruction.is_none());
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed,
+            "{which:?}: tool results {:?}",
+            results(&p, which)?
+        );
+        assert!(view.snapshot()?.next_instruction.is_none());
+        p.store
+            .send_message(p.task.id, "empty", "Finish with an empty suggestion")?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed,
+            "{which:?}: tool results {:?}",
+            results(&p, which)?
+        );
+        assert!(view.snapshot()?.next_instruction.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn codex_lead_keeps_its_session_through_notifications_sent_while_a_role_works() -> Result<()> {
+    // A Codex lead keeps reporting usage and rate limits while it waits for a
+    // role's result. The app reads none of it until the role ends, then reads it
+    // all while refreshing quota before the result goes back.
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[Provider::Codex])?;
+    let first = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first, &[])?;
+    let calls = json!([call(&p, "implementation", "work"), {"name":"team_finish","arguments":{}}]);
+    script(
+        &p,
+        Provider::Codex,
+        json!({
+            "orchestrator":[{"calls":calls,"chatter":200,"text":"Final plain response"}],
+            "implementation":[{"delay":2,"text":"Plain implementation report"}]
+        }),
+    )?;
+    let status = models.advance(&mut p, &mut Host::new())?;
+    assert_eq!(status, flow::Status::Completed, "{status:?}");
+    let replies = results(&p, Provider::Codex)?;
+    assert_eq!(replies.len(), 2, "{replies:#?}");
+    assert!(replies[0]
+        .to_string()
+        .contains("Plain implementation report"));
+    Ok(())
+}
+
+#[test]
+fn a_role_that_reaches_its_limit_asks_about_that_role_with_the_workspace_free() -> Result<()> {
+    // The lead's own session is stopped without a provider report when a role
+    // it called cannot be admitted. The limit question must still reach the
+    // user, about the role and its model, not the lead's.
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
+    let lead = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    let review = request(
+        &models.catalog,
+        Provider::Claude,
+        "verification",
+        flow::Purpose::Review,
+    );
+    start(&mut p, lead, std::slice::from_ref(&review))?;
+    let calls = json!([call(&p, "verification", "review"), {"name":"team_finish","arguments":{}}]);
+    script(
+        &p,
+        Provider::Codex,
+        json!({"orchestrator":[{"calls":calls,"text":"Final plain response"}]}),
+    )?;
+    p.mode(Provider::Claude, "high")?;
+    let status = models.advance(&mut p, &mut Host::new())?;
+    let question = p
+        .store
+        .limit_question(p.task.id)?
+        .with_context(|| format!("no limit question after {status:?}"))?;
+    assert_eq!(question.role, "verification");
+    assert_eq!(question.model, review.model);
+    assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
+    // The app confirmed the lead's stop by its scan; the user did not.
+    let texts: Vec<_> = p
+        .store
+        .timeline(p.task.id, None, 200)?
+        .entries
+        .into_iter()
+        .map(|e| e.text)
+        .collect();
+    assert!(
+        texts.iter().any(|t| t == "Stop confirmed by scan"),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|t| t == "Stop confirmed"), "{texts:?}");
+    Ok(())
+}
+
+#[test]
+fn role_tools_round_trip_review_guards_and_reuse_work_sessions() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        let calls = json!([
+            call(&p,"implementation","work"),
+            call(&p,"implementation","review"),
+            call(&p,"verification","review"),
+            call(&p,"implementation","work"),
+            {"name":"team_finish","arguments":{}},
+            call(&p,"verification","review"),
+            {"name":"team_finish","arguments":{}}
+        ]);
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[{"calls":calls,"text":"Final plain response"}],
+                "implementation":[{"write":{"path":"api.py","content":GOOD},"text":"Plain implementation report"}],
+                "verification":[{"text":"Plain review report"}]
+            }),
+        )?;
+        let mut host = Host::new();
+        let status = models.advance(&mut p, &mut host)?;
+        if status != flow::Status::Completed {
+            eprintln!(
+                "FAILURE {which:?} activities={:?} report={}",
+                host.activity,
+                serde_json::to_string(&p.store.report(p.task.id)?)?
+            );
+        }
+        assert_eq!(status, flow::Status::Completed, "{which:?}: {status:?}");
+        let replies = results(&p, which)?;
+        assert_eq!(replies.len(), 7, "{which:?}: {replies:#?}");
+        assert_eq!(
+            replies
+                .iter()
+                .map(|r| succeeded(which, r))
+                .collect::<Vec<_>>(),
+            vec![true, false, true, true, false, true, true],
+            "{which:?}: {replies:#?}"
+        );
+        assert!(replies[0]
+            .to_string()
+            .contains("Plain implementation report"));
+        let workflow = p.store.workflow(p.task.id)?.unwrap();
+        assert_eq!(
+            workflow.last_response.as_deref(),
+            Some("Final plain response")
+        );
+        assert_eq!(workflow.calls.len(), 4);
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.calls.repairs, 0);
+        let work: Vec<_> = report
+            .attempts
+            .iter()
+            .filter(|a| a.attempt.assignment.role == "implementation")
+            .collect();
+        assert_eq!(work.len(), 2);
+        assert!(
+            work[1].inputs[0].resumed,
+            "{which:?}: repeated work session did not resume"
+        );
+        assert!(report.attempts.iter().all(|a| a
+            .attempt
+            .stop
+            .as_ref()
+            .is_some_and(StopEvidence::confirmed)));
+        let page = p.store.timeline(p.task.id, None, 200)?;
+        assert!(!page
+            .entries
+            .iter()
+            .any(|e| e.kind == app_core::timeline::TimelineKind::Gap));
+        assert!(page.entries.iter().any(|e| matches!(
+            e.payload,
+            Some(app_core::timeline::TimelinePayload::RoleCall { .. })
+        )));
+    }
+    Ok(())
+}
+
+#[test]
+fn only_antigravity_refuses_and_audits_role_calls_after_a_command_in_the_same_turn() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[{
+                    "command":"/usr/bin/printf before-role",
+                    "calls":[call(&p,"implementation","work"),call(&p,"implementation","work"),
+                        {"name":"team_finish","arguments":{}}],
+                    "text":"Finished the boundary check"
+                }],
+                "implementation":[{"text":"Role ran after the lead command"}]
+            }),
+        )?;
+        let mut host = Host::new();
+        host.native_command = Some("/usr/bin/printf before-role".into());
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            flow::Status::Completed,
+            "{which:?}"
+        );
+        let report = p.store.report(p.task.id)?;
+        let lead = report
+            .attempts
+            .iter()
+            .find(|a| a.attempt.parent_attempt.is_none())
+            .unwrap();
+        assert!(
+            p.store.agent_tools(p.task.id, 0, 100)?.iter().any(|run| {
+                run.attempt_id == lead.attempt.id
+                    && run.status == AgentToolStatus::Completed
+                    && matches!(&run.tool, AgentTool::Command { output: Some(output), .. }
+                    if output.contains("before-role"))
+            }),
+            "{which:?}: the lead command must finish before the role calls"
+        );
+        let replies = results(&p, which)?;
+        assert_eq!(replies.len(), 3, "{which:?}");
+        let refused = which == Provider::Antigravity;
+        assert_eq!(
+            replies
+                .iter()
+                .map(|r| succeeded(which, r))
+                .collect::<Vec<_>>(),
+            vec![!refused, !refused, true],
+            "{which:?}: {replies:#?}"
+        );
+        let events = p.store.events(p.task.id)?;
+        let refusals: Vec<_> = events
+            .iter()
+            .filter(|e| e.kind == "role_call_refused")
+            .collect();
+        assert_eq!(refusals.len(), if refused { 2 } else { 0 }, "{which:?}");
+        assert_eq!(
+            report.attempts.len(),
+            if refused { 1 } else { 3 },
+            "{which:?}"
+        );
+        for (reply, event) in replies.iter().zip(refusals) {
+            assert_eq!(reply["content"][0]["text"], "This role call was refused because a command you ran in this turn has no termination evidence yet. Call roles before running commands in a turn, or in a new turn.");
+            assert_eq!(event.attempt_id, Some(lead.attempt.id));
+            assert_eq!(event.data["provider"], "antigravity");
+            assert_eq!(event.data["reason"], "command_termination_unconfirmed");
+            assert!(event.data["turn_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()));
+            assert_eq!(
+                event.data["tool"],
+                call(&p, "implementation", "work")["name"]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn plain_question_resumes_the_lead_without_parsing_control_json() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        let text = r#"A quoted example: {"action":{"kind":"complete"}}. Which file?"#;
+        script(
+            &p,
+            which,
+            json!({"orchestrator":[{"text":text},{"calls":[{"name":"team_finish","arguments":{}}],"text":"Done after your answer"}]}),
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::AwaitingInput(text.into()),
+            "{which:?}"
+        );
+        assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
+        p.reopen()?;
+        p.store.answer_workflow(p.task.id, "api.py")?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.attempts.len(), 2);
+        assert!(report.attempts[1].inputs[0].resumed, "{which:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_tool_protocol_keeps_connection_and_worker_capabilities() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let mut models = setup(&mut p, &[which])?;
+        p.mode(which, "no-crew-tools")?;
+        // This fixture represents a connection without the optional role protocol.
+        models.clients[0].rehearsal = None;
+        let discovery = models.clients[0].discover(&mut p.store, &p.workspace)?;
+        assert!(!discovery.capabilities().is_empty());
+        models.clients[0].accept_discovery(&discovery)?;
+        models.catalog = discovery.capabilities();
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        let status = models.advance(&mut p, &mut Host::new())?;
+        assert!(
+            matches!(status,flow::Status::Paused(ref reason) if reason.contains("This CLI cannot lead")),
+            "{which:?}: {status:?}"
+        );
+        assert!(p.store.report(p.task.id)?.attempts.iter().all(|a| a
+            .attempt
+            .stop
+            .as_ref()
+            .is_some_and(StopEvidence::confirmed)));
+    }
+    Ok(())
+}
+
+#[test]
+fn cancellation_during_role_execution_stops_both_sessions() -> Result<()> {
+    struct Cancel {
+        host: Host,
+        child: Option<i64>,
+    }
+    impl flow::Host for Cancel {
+        fn activity(&mut self, event: flow::Activity<'_>) {
+            if let flow::Activity::Assigned(a) = event {
+                if a.parent_attempt.is_some() {
+                    self.child = Some(a.id);
+                }
+            }
+        }
+        fn cancelled(&mut self, active: flow::Active) -> Result<bool> {
+            Ok(matches!(active,flow::Active::Model(id) if self.child==Some(id)))
+        }
+        fn command_permission(&mut self, r: &CommandRequest) -> Result<Option<CommandPermission>> {
+            self.host.command_permission(r)
+        }
+        fn command_stop(&mut self, r: &CommandRun) -> Result<CommandStop> {
+            self.host.command_stop(r)
+        }
+    }
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, first, &[])?;
+        script(
+            &p,
+            which,
+            json!({"orchestrator":[{"calls":[call(&p,"implementation","work")],"text":"stale final"}],"implementation":[{"text":"interrupted report"}]}),
+        )?;
+        let status = models.advance(
+            &mut p,
+            &mut Cancel {
+                host: Host::new(),
+                child: None,
+            },
+        )?;
+        assert_eq!(status, flow::Status::Interrupted, "{which:?}: {status:?}");
+        assert!(p.store.report(p.task.id)?.attempts.iter().all(|a| a
+            .attempt
+            .stop
+            .as_ref()
+            .is_some_and(StopEvidence::confirmed)));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_workspace_change_after_finish_pauses_without_leaving_a_closed_execution_active() -> Result<()>
+{
+    let which = Provider::Antigravity;
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[which])?;
+    let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+    start(&mut p, first, &[])?;
+    let calls = json!([
+        call(&p, "verification", "review"),
+        {"name":"team_finish", "arguments":{}}
+    ]);
+    script(
+        &p,
+        which,
+        json!({
+            "orchestrator":[
+                {"calls":calls, "write":{"path":"late.txt", "content":"changed after finish"}, "text":"Premature final response"},
+                {"calls":calls, "text":"Reviewed the updated files"}
+            ],
+            "verification":[{"text":"Reviewed the current workspace"}]
+        }),
+    )?;
+    let status = models.advance(&mut p, &mut Host::new())?;
+    assert!(
+        matches!(status, flow::Status::Paused(ref reason) if reason.contains("workspace changed")),
+        "{status:?}"
+    );
+    assert!(results(&p, which)?.iter().all(|r| succeeded(which, r)));
+    let saved = p.store.workflow(p.task.id)?.unwrap();
+    assert!(
+        saved.active.is_none(),
+        "A closed lead cannot require execution cleanup"
+    );
+    assert!(!matches!(saved.action, flow::Action::Complete));
+    assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
+    assert!(p.store.report(p.task.id)?.attempts.iter().all(|a| a
+        .attempt
+        .stop
+        .as_ref()
+        .is_some_and(StopEvidence::confirmed)));
+    p.reopen()?;
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Completed
+    );
+    Ok(())
+}

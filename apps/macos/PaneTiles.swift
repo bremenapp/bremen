@@ -213,7 +213,7 @@ nonisolated enum PaneDrag: Codable, Equatable {
   case tile(Int)
 
   // Declared in Info.plist; an undeclared type is not offered to drop targets.
-  static let type = UTType(exportedAs: "app.bremen.pane-item")
+  static let type = UTType(exportedAs: Product.paneItemType)
 
   func provider() -> NSItemProvider {
     let provider = NSItemProvider()

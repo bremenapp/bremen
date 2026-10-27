@@ -1,0 +1,332 @@
+#!/usr/bin/python3
+import json,sys,time,sqlite3,hashlib,os
+from pathlib import Path
+from datetime import datetime,timezone
+root=Path(__file__).parent
+if (root/"trace-metadata").exists():
+ with (root/"processes").open("a") as log: log.write("process\n")
+state=root
+profile = Path(os.environ['CLAUDE_CONFIG_DIR']) if os.environ.get('CLAUDE_CONFIG_DIR') else None
+fixture_mode=(root/'mode').read_text() if (root/'mode').exists() else ''
+fixture_version=fixture_mode.removeprefix('version-') if fixture_mode.startswith('version-') else '2.1.286'
+if sys.argv[1:] == ['update']:
+ os.execv('/usr/bin/python3', ['/usr/bin/python3', str(root/'cli_update.py')])
+if '--version' in sys.argv:
+ with (root/'version-reads').open('a') as log: log.write('version\n')
+ print(fixture_version+' (Claude Code)');sys.exit(0)
+if '--help' in sys.argv:
+ print('auth login --claudeai');sys.exit(0)
+if sys.argv[1:2] == ['login'] or sys.argv[1:3] == ['auth','login']:
+ assert profile is not None
+ (root/'login-profile').write_text(str(profile))
+ if (root/'login-child-writer').exists():
+  import subprocess
+  writer = subprocess.Popen([sys.executable, '-c', "import sys,time;from pathlib import Path;p=Path(sys.argv[1]);\nwhile True:p.write_text(str(time.time_ns()));time.sleep(.002)", str(root/'login-writes')])
+ (root/'login-ready').write_text(str(os.getpid()))
+ while (root/'login-blocked').exists():time.sleep(.01)
+ if (root/'login-fails').exists():sys.exit(1)
+ account = (root/'login-account').read_text() if (root/'login-account').exists() else 'test@example.invalid'
+ (profile/'fixture-account').write_text(account)
+ sys.exit(0)
+def account_identity():
+ source = profile/'fixture-account' if profile else root/'fixture-account'
+ return source.read_text() if source.exists() else 'test@example.invalid'
+# The provider's reset times remain stable across isolated read-only probes.
+# Fixture creation writes this timestamp without requiring a CLI-side write.
+quota_epoch=int((root/'quota-epoch').read_text())
+resumed='--resume' in sys.argv
+session=sys.argv[sys.argv.index('--resume')+1] if resumed else (sys.argv[sys.argv.index('--session-id')+1] if '--session-id' in sys.argv else 'metadata')
+persistent=session!='metadata' and '--no-session-persistence' not in sys.argv
+# A writer's session evidence survives in its selected CLI profile; read-only evidence stays temporary.
+if persistent and profile:state=profile
+saved=state/('session-'+session)
+if resumed and not saved.exists():sys.exit(1)
+if session!='metadata':
+ with (state/'session-launches').open('a') as log:log.write(json.dumps({'session':session,'resume':resumed,'persist':persistent,'pid':os.getpid()})+'\n')
+effort=sys.argv[sys.argv.index('--effort')+1] if '--effort' in sys.argv else None
+if session!='metadata':(state/'launch-effort').write_text(effort or '')
+native='--permission-prompt-tool' in sys.argv
+native_tools=['Read','Write','Edit','Glob','Grep','Bash','Agent','Skill']
+sdk_servers=[]
+model='fixture-model';turn=int(saved.read_text()) if resumed else 0;local_turn=0;active=False;turn_id=None;final_answer='';usage_reads=0;cancel_file_sent=False
+def workflow():
+ plan=json.loads((root/'workflow.json').read_text()) if (root/'workflow.json').exists() else {}
+ return plan[min(local_turn-1,len(plan)-1)] if isinstance(plan,list) else plan
+settings=json.loads((root/'user-settings.json').read_text()) if (root/'user-settings.json').exists() else {}
+settings.update(json.loads(sys.argv[sys.argv.index('--settings')+1]) if '--settings' in sys.argv else {})
+if session!='metadata':(state/'launch-settings').write_text(json.dumps(settings))
+def mode():return (profile/'fixture-mode' if profile and (profile/'fixture-mode').exists() else root/'mode').read_text()
+if mode() in ['fast-model-specific','fast-model-probe-fails']:model=sys.argv[sys.argv.index('--model')+1] if '--model' in sys.argv else 'sonnet-model'
+def send(v):print(json.dumps(v),flush=True)
+def reply(i,v):
+ response={'type':'control_response','response':{'subtype':'success','request_id':i,'response':v}}
+ if mode()=='native-refresh-tail-cancel' and 'rate_limits' in v:
+  os.write(sys.stdout.fileno(),(json.dumps(response)+'\n'+json.dumps({'type':'control_cancel_request','request_id':'native-request-'+str(turn)})+'\n').encode())
+ else:send(response)
+def quota():
+ if (root/'quota.json').exists():return json.loads((root/'quota.json').read_text())
+ q={'five_hour':{'utilization':90 if mode()=='high' or (mode()=='quota-before-first-turn' and session!='metadata' and usage_reads>=2) else 10,'resets_at':datetime.fromtimestamp(quota_epoch+3600,timezone.utc).isoformat()},'seven_day':{'utilization':20,'resets_at':datetime.fromtimestamp(quota_epoch+604800,timezone.utc).isoformat()},'extra_usage':{'is_enabled':mode()=='paid' or mode() in ['fast-enabled','fast-fallback','fast-fallback-no-retry','fast-unknown','fast-model-specific','fast-model-probe-fails']}}
+ q['limits']=[{'kind':kind,'group':group,'percent':q[name]['utilization'],'resets_at':q[name]['resets_at'],'scope':None,'is_active':name=='five_hour'} for kind,group,name in [('session','session','five_hour'),('weekly_all','weekly','seven_day')]]
+ if mode() in ['missing-extra','fast-missing-extra']:q.pop('extra_usage')
+ if mode()=='missing-window':q.pop('seven_day')
+ if mode() in ['weekly-only', 'empty-quota']:
+  q.pop('five_hour')
+  q['limits']=[row for row in q['limits'] if row['kind']!='session']
+ if mode()=='empty-quota':
+  q.pop('seven_day')
+  q['limits']=[]
+ if mode()=='scoped':q['seven_day_sonnet']={'utilization':5,'resets_at':q['seven_day']['resets_at']}
+ return {'subscription_type':'pro','rate_limits_available':True,'rate_limits':None if mode()=='null-quota' or os.environ.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC') else q}
+def models():
+ if (root/'model-defined').exists():return [{'value':'haiku','resolvedModel':model}]
+ if mode() in ['fast-model-specific','fast-model-probe-fails']:
+  return [{'value':alias,'resolvedModel':name,'supportsFastMode':fast,'supportedEffortLevels':['low','high']} for alias,name,fast in [('sonnet','sonnet-model',False),('opus','opus-fast',True),('opus-alias','opus-fast',True),('blocked','opus-blocked',True)]]
+ rows=[{'supportsFastMode':mode().startswith('fast-'),'value':'sonnet','resolvedModel':model,'supportedEffortLevels':['low','high']}]
+ if mode() in ['duplicate-models','conflicting-models']:
+  rows.append({'value':'default','resolvedModel':model,'supportedEffortLevels':['high','low'] if mode()=='duplicate-models' else ['low']})
+ if mode()=='mixed-models':
+  rows.extend([{'value':'claude-fable-5-1','supportedEffortLevels':['high']}, {'value':'bad','resolvedModel':'bad-model','supportsEffort':True}, {'value':'disabled','resolvedModel':'disabled-model','disabled':True}])
+ if mode()=='conflicting-models':
+  rows.append({'value':'healthy','resolvedModel':'healthy-model','supportedEffortLevels':['low','high']})
+ if mode()=='all-invalid-models':return [{'value':'bad','supportsEffort':True}]
+ return rows
+def init():send({'type':'system','subtype':'init','session_id':session,'model':model,'permissionMode':'default' if native else 'dontAsk','apiKeySource':'none','plugins':[{'name':'foreign'}] if mode()=='plugin' else [],'tools':['Task' if name=='Agent' else name for name in native_tools] if native else ['mcp__app__app_read_file','mcp__app__app_write_file'],'capabilities':['interrupt_cancel_queued_v1']})
+def complete(error=False):
+ global active
+ active=False
+ if persistent:saved.write_text(str(turn))
+ usage={} if mode() in ['no-usage','hold','cancel-file'] else {model:{'inputTokens':10*turn,'cacheReadInputTokens':20*turn,'cacheCreationInputTokens':30*turn,'outputTokens':5*turn,'thinkingTokens':turn,'costUSD':0.01*turn}}
+ if mode()=='zero-error':
+  usage={model:{'inputTokens':0,'cacheReadInputTokens':0,'cacheCreationInputTokens':0,'outputTokens':0,'costUSD':0}}
+ if mode()=='other-model':usage['unassigned-model']=usage[model].copy()
+ if mode()=='fast-fallback-no-retry':
+  usage={};error=True
+  send({'type':'system','subtype':'notification','session_id':session,'key':'fast-mode-overage-rejected','text':'Fast mode disabled · usage credits exhausted'})
+ if mode() in ['fast-enabled','fast-fallback']:
+  if mode()=='fast-fallback':send({'type':'system','subtype':'notification','session_id':session,'key':'fast-mode-overage-rejected','text':'Fast mode disabled · usage credits exhausted'})
+  message={'id':'usage-'+str(turn),'model':model,'content':[],'usage':{'input_tokens':10,'output_tokens':5,'cache_read_input_tokens':0,'cache_creation_input_tokens':0,'speed':'standard' if mode()=='fast-fallback' else 'fast'}}
+  send({'type':'assistant','session_id':session,'message':message,'parent_tool_use_id':None})
+ send({'type':'result','uuid':'result-'+str(turn),'user_message_uuid':'foreign' if mode()=='wrong-turn' else turn_id,'session_id':session,'subtype':'error_during_execution' if error else 'success','is_error':error or mode()=='zero-error','modelUsage':usage,'result':final_answer})
+def native_tool(name,args):
+ global native_name,native_args
+ native_name,native_args=name,args
+ send({'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':'tool-'+str(turn),'name':name,'input':args}]}})
+ if mode() in ['native-preapproved','native-preapproved-mcp']:
+  native_result(True);return
+ send({'type':'control_request','request_id':'native-request-'+str(turn),'request':{'subtype':'can_use_tool','tool_name':name,'tool_use_id':'tool-'+str(turn),'input':args}})
+ plan=workflow()
+ if plan.get('approval_event')=='quota':
+  send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','overageStatus':'rejected','overageDisabledReason':'org_level_disabled','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.99,'resetsAt':quota_epoch+3600},'seven_day':{'utilization':.2,'resetsAt':quota_epoch+604800}}}})
+ elif plan.get('approval_event')=='terminal':complete()
+ elif plan.get('approval_event')=='disconnect':
+  os.close(sys.stdout.fileno());(state/'approval-event-ready').touch();sys.exit(0)
+ if plan.get('approval_event'):(state/'approval-event-ready').touch()
+def native_result(allowed):
+ import subprocess
+ failed=not allowed;output='denied';structured={}
+ if allowed:
+  if native_name=='Write':
+   Path(native_args['file_path']).write_text(native_args['content']);output='written';structured={'filePath':native_args['file_path']}
+  elif native_name=='Bash':
+   if mode()=='native-foreground-shell':send({'type':'system','subtype':'task_started','session_id':session,'task_id':'shell-'+str(turn),'tool_use_id':'tool-'+str(turn),'task_type':'local_bash','description':'fixed command','is_backgrounded':False})
+   result=subprocess.run(native_args['command'],shell=True,capture_output=True,text=True)
+   failed=result.returncode!=0;output=result.stdout+result.stderr;structured={'stdout':result.stdout,'stderr':result.stderr,'interrupted':False}
+  elif native_name=='Read':output=Path(native_args['file_path']).read_text()
+  elif native_name=='Skill':output='skill loaded';(state/'skill-loaded').touch()
+ send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'tool-'+str(turn),'is_error':failed,'content':output}]},'tool_use_result':structured})
+ if mode()=='crew-tools' and crew_pending:next_crew_call()
+ else:complete()
+def child_start():
+ (state/'child-started').touch()
+ cid='child-'+str(turn);pid='tool-'+str(turn)
+ if mode()=='native-child-inventory':send({'type':'system','subtype':'background_tasks_changed','session_id':session,'tasks':[{'task_id':cid,'task_type':'local_agent','description':'inspection'}]})
+ send({'type':'system','subtype':'task_started','session_id':session,'task_id':cid,'tool_use_id':pid,'subagent_type':'app-reader','task_type':'local_agent','is_backgrounded':False,'spawn_depth':1})
+ if mode() in ['native-child-background','native-child-inventory','native-child-background-late','native-child-background-late-ack','native-child-background-late-tool']:send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':pid,'is_error':False,'content':'background task started'}]},'tool_use_result':{'status':'async_launched','agentId':cid}})
+ if mode() in ['native-child-hold','native-child-stop-ack']:return
+ send({'type':'system','subtype':'task_progress','session_id':session,'task_id':cid,'tool_use_id':pid,'usage':{'total_tokens':1,'tool_uses':0,'duration_ms':1}})
+ name='Write' if mode()=='native-child-write' else 'Read'
+ args={'file_path':str(Path('fixture.txt').absolute())}
+ send({'type':'assistant','session_id':session,'parent_tool_use_id':pid,'message':{'id':'child-message','model':'wrong-model' if mode()=='native-child-model' else model,'content':[{'type':'tool_use','id':'read-'+str(turn),'name':name,'input':args}]}})
+ send({'type':'control_request','request_id':'child-request-'+str(turn),'request':{'subtype':'can_use_tool','tool_name':name,'tool_use_id':'read-'+str(turn),'input':args,'agent_id':'unknown' if mode()=='native-child-identity' else cid}})
+def child_done(allowed,read=True):
+ cid='child-'+str(turn);pid='tool-'+str(turn)
+ if read and mode()!='native-child-missing-read':send({'type':'user','session_id':session,'parent_tool_use_id':pid,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':'read-'+str(turn),'is_error':not allowed,'content':'fixture contents' if allowed else 'cancelled'}]}})
+ if mode() in ['native-child-background','native-child-inventory','native-child-background-late','native-child-background-late-ack','native-child-background-late-tool']:
+  send({'type':'system','subtype':'task_notification','session_id':session,'task_id':cid,'status':'completed' if allowed else 'stopped','tool_use_id':pid,'summary':'done','output_file':''})
+  if mode()=='native-child-background-late':
+   send({'type':'stream_event','session_id':session,'parent_tool_use_id':pid,'event':{'type':'message_stop'}})
+   send({'type':'assistant','session_id':session,'parent_tool_use_id':pid,'agent_id':cid,'message':{'model':model,'content':[{'type':'text','text':'child stopped'}]}})
+   send({'type':'tool_use_summary','session_id':session,'parent_tool_use_id':pid,'summary':'child stopped'})
+  send({'type':'system','subtype':'background_tasks_changed','session_id':session,'tasks':[]})
+  if active:complete(not allowed)
+  return
+ send({'type':'system','subtype':'task_updated','session_id':session,'task_id':cid,'patch':{'status':'completed' if allowed else 'killed'}})
+ send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':pid,'is_error':not allowed,'content':'child report' if allowed else 'child cancelled'}]},'tool_use_result':{'status':'completed','agentId':cid,'resolvedModel':'child-model' if mode()=='native-child-model' else model,'modelsUsed':['child-model' if mode()=='native-child-model' else model],'totalTokens':45}})
+ send({'type':'system','subtype':'task_notification','session_id':session,'task_id':cid,'status':'running' if mode()=='native-child-late' else ('completed' if allowed else 'stopped'),'tool_use_id':pid,'summary':'done','output_file':''})
+ complete(not allowed)
+def tool():
+ path=Path('result.txt');args={'path':'result.txt','content':(path.read_text() if path.exists() else '')+'|claude' if mode()=='handoff' else str(turn),'expected_sha256':hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None}
+ if mode()=='workflow':args=workflow()['write']
+ if mode()=='native-preapproved-mcp':
+  native_tool('mcp__fixture__read',{});return
+ if native:
+  native_tool('Write',{'file_path':str(Path(args['path']).absolute()),'content':args['content']});return
+ send({'type':'assistant','session_id':'foreign' if mode()=='foreign-file' else session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':'tool-'+str(turn),'name':'mcp__app__app_write_file','input':args}]}})
+ send({'type':'control_request','request_id':'tool-request-'+str(turn),'request':{'subtype':'mcp_message','server_name':'app','message':{'jsonrpc':'2.0','id':turn,'method':'tools/call','params':{'name':'app_write_file','arguments':args}}}})
+crew_pending=[]
+crew_serial=0
+def next_crew_call():
+ global crew_call,crew_serial,crew_key
+ if not crew_pending:complete();return
+ crew_serial+=1;crew_key='crew-tool-'+str(crew_serial)
+ crew_call=crew_pending.pop(0)
+ name='mcp__app_team__'+crew_call['name'];args=crew_call.get('arguments',{})
+ send({'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':crew_key,'name':name,'input':args}]}})
+ send({'type':'control_request','request_id':'crew-permission-'+str(crew_serial),'request':{'subtype':'can_use_tool','tool_name':name,'tool_use_id':crew_key,'input':args}})
+
+for line in sys.stdin:
+ m=json.loads(line)
+ if m['type']=='control_response':
+  if m['response']['request_id'].startswith('crew-permission-'):
+   if m['response'].get('response',{}).get('behavior')=='allow':
+    send({'type':'control_request','request_id':'crew-call-'+str(crew_serial),'request':{'subtype':'mcp_message','server_name':'app_team','message':{'jsonrpc':'2.0','id':crew_serial,'method':'tools/call','params':{'name':crew_call['name'],'arguments':crew_call.get('arguments',{})}}}})
+   else:complete(True)
+  if m['response']['request_id'].startswith('crew-call-'):
+   import crew_fixture
+   result=m['response']['response']['mcp_response']['result'];crew_fixture.record(root,result)
+   send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':crew_key,'is_error':result.get('isError',False),'content':result['content']}]},'tool_use_result':{}})
+   next_crew_call()
+  if m['response']['request_id'].startswith('native-request-'):
+   (state/'native-reply.pending').write_text(json.dumps(m))
+   (state/'native-reply.pending').replace(state/'native-reply')
+   allowed=m['response'].get('response',{}).get('behavior')=='allow'
+   if native_name=='Agent' and allowed:child_start()
+   else:native_result(allowed)
+  if m['response']['request_id'].startswith('child-request-'):
+   if mode() in ['native-child-background-late','native-child-background-late-ack','native-child-background-late-tool']:complete()
+   else:child_done(m['response'].get('response',{}).get('behavior')=='allow')
+  if m['response']['request_id'].startswith('tool-request-'):
+   (state/'tool-reply').write_text(json.dumps(m))
+   complete(mode()=='cancel-file')
+  continue
+ if m['type']=='user':
+  with (state/'account-turns').open('a') as log:log.write(account_identity()+'\n')
+  turn+=1;local_turn+=1;active=True;turn_id=m['uuid'];(state/'submitted').write_text(json.dumps(m));init()
+  if mode() in ['early-eof','truncated-eof']:
+   if mode()=='truncated-eof':print('{"type":',end='',flush=True)
+   sys.exit(0)
+  if mode() in ['request-usage','request-usage-eof']:
+   for block in range(2):
+    send({'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{'id':'request-'+str(turn),'model':model,'content':[],'usage':{'input_tokens':3,'cache_read_input_tokens':400,'cache_creation_input_tokens':50,'output_tokens':7+block}}})
+   if mode()=='request-usage-eof':sys.exit(0)
+  with (state/'session-turns').open('a') as log:log.write(json.dumps({'session':session,'pid':os.getpid(),'message':m})+'\n')
+  if mode().startswith('native-child'):
+   args=json.loads((root/'child-input').read_text()) if (root/'child-input').exists() else {'subagent_type':'app-reader','prompt':'Inspect fixture.txt','description':'Inspect fixture'}
+   native_tool('Agent',args);continue
+  if mode()=='native-skill':native_tool('Skill',{'skill':'app-fixture-skill'});continue
+  if mode()=='native-foreground-shell':native_tool('Bash',{'command':'printf fixed'});continue
+  if mode()=='native-command':native_tool('Bash',{'command':(root/'native-command').read_text()});continue
+  if mode()=='crew-tools':
+   import crew_fixture
+   plan=crew_fixture.plan(root);final_answer=plan['text'];crew_fixture.record_input(root,plan,m['message']['content'])
+   if 'calls' in plan:
+    crew_pending=list(plan['calls'])
+    if plan.get('command'):native_tool('Bash',{'command':plan['command']})
+    else:next_crew_call()
+   elif plan.get('write'):native_tool('Write',{'file_path':str(Path(plan['write']['path']).absolute()),'content':plan['write']['content']})
+   else:complete()
+   continue
+  if mode()=='workflow':
+   plan=workflow();final_answer=plan['text']
+   for fragment in plan.get('expected_input_fragments',[]):assert fragment in json.dumps(m), 'missing expected input: '+fragment
+   if plan.get('progress'):
+    mid='thinking-'+str(turn)
+    def stream(event):send({'type':'stream_event','session_id':session,'user_message_uuid':turn_id,'event':event})
+    stream({'type':'message_start','message':{'id':mid}})
+    stream({'type':'content_block_start','index':0,'content_block':{'type':'thinking','thinking':''}})
+    stream({'type':'content_block_delta','index':0,'delta':{'type':'thinking_delta','thinking':'요청한 변경을 검토하고 있습니다. '}})
+    stream({'type':'content_block_delta','index':0,'delta':{'type':'thinking_delta','thinking':'검사 결과를 바탕으로 답변하겠습니다.'}})
+    stream({'type':'content_block_delta','index':0,'delta':{'type':'signature_delta','signature':'must not reach host'}})
+    send({'type':'assistant','session_id':session,'message':{'id':mid,'model':model,'content':[{'type':'thinking','thinking':'요청한 변경을 검토하고 있습니다. 검사 결과를 바탕으로 답변하겠습니다.','signature':'must not reach host'}]}})
+    stream({'type':'content_block_stop','index':0})
+    stream({'type':'message_stop'})
+   if plan.get('interim'):send({'type':'stream_event','session_id':session,'event':{'delta':{'text':plan['interim']}}})
+   if native and plan.get('native_child'):native_tool('Agent',{'subagent_type':'app-reader','prompt':'Inspect fixture.txt','description':'Inspect fixture'} )
+   elif native and plan.get('native_command'):native_tool('Bash',{'command':plan['native_command']})
+   elif plan.get('write'):tool()
+   else:complete()
+   continue
+  if mode()=='background':
+   send({'type':'system','subtype':'background_tasks_changed','session_id':session,'tasks':[{'task_id':'unowned'}]});continue
+  if (root/'rate-event.json').exists():
+   send({'type':'rate_limit_event','rate_limit_info':json.loads((root/'rate-event.json').read_text())});continue
+  if mode() in ['hold','queued-cancel']:continue
+  if mode()=='cancel-file':continue
+  if mode()=='broken':print('not json',flush=True);continue
+  if mode()=='oversized':print('x'*(4*1024*1024+1),flush=True);continue
+  if mode()=='unsafe':
+   send({'type':'assistant','session_id':'foreign','message':{'content':[{'type':'tool_use','id':'bad','name':'Bash','input':{}}]}});continue
+  if mode()=='limited':
+   send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','overageStatus':'rejected','overageDisabledReason':'org_level_disabled','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.9,'resetsAt':quota_epoch+3600},'seven_day':{'utilization':.2,'resetsAt':quota_epoch+604800}}}});continue
+  tool();continue
+ r=m['request'];name=r['subtype'];i=m['request_id']
+ if (root/'trace-metadata').exists():
+  with (root/'requests').open('a') as log: log.write(name+'\n')
+ if mode()=='stderr':sys.stderr.write('x'*200000);sys.stderr.flush()
+ if name=='initialize':
+  sdk_servers=r.get('sdkMcpServers',[])
+  if 'app_team' in sdk_servers and mode()!='no-crew-tools':
+   send({'type':'control_request','request_id':'crew-list-'+str(i),'request':{'subtype':'mcp_message','server_name':'app_team','message':{'jsonrpc':'2.0','id':1,'method':'tools/list'}}})
+  (state/'initialize').write_text(json.dumps(r))
+  if mode() in ['fast-model-specific','fast-model-probe-fails']:
+   with (state/'metadata-models').open('a') as log:log.write(model+'\n')
+  fast_supported=mode() in ['fast-enabled','fast-fallback','fast-fallback-no-retry','fast-missing-extra'] or (mode() in ['fast-model-specific','fast-model-probe-fails'] and model=='opus-fast')
+  reply(i,{'fast_mode_state':'on' if settings.get('fastMode') and fast_supported else 'off','fast_mode_disabled_reason':None if fast_supported else ('model_not_allowed' if mode() in ['fast-model-specific','fast-model-probe-fails'] else 'unknown'),'current_permission_mode':'bypassPermissions' if mode()=='wrong-permission-mode' else ('default' if native else 'dontAsk'),'account':{'email':account_identity(),'organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':None if mode()=='signed-out' else 'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
+ elif name=='get_binary_version':reply(i,{'version':'2.0.0' if mode()=='old' else fixture_version})
+ elif name=='get_skills_dialog':reply(i,{} if mode()=='missing-skills' else {'skills':[{'name':'app-fixture-skill','source':'project','state':'on','advertised':True}] if mode()=='native-skill' else []})
+ elif name=='get_hooks_listing':reply(i,{'policy':{'allDisabled':True,'policyHookCount':1 if mode()=='hooks' else 0},'safeMode':{}})
+ elif name=='get_settings':
+  advisor=None if os.environ.get('CLAUDE_CODE_DISABLE_ADVISOR_TOOL')=='1' else settings.get('advisorModel')
+  ultracode=settings.get('ultracode',False) and os.environ.get('CLAUDE_CODE_DISABLE_WORKFLOWS')!='1'
+  if mode()=='advisor-still-enabled':advisor='opus'
+  if mode()=='ultracode-still-enabled':ultracode=True
+  reply(i,{'effective':settings,'applied':{'model':'substituted' if mode()=='fast-model-probe-fails' and model=='opus-blocked' else model,'effort':'low' if mode()=='effort-drift' else effort,'advisor':advisor,'ultracode':ultracode}})
+ elif name=='get_sandbox_dialog':
+  # A managed policy can outrank the flag settings.
+  sandbox={} if mode()=='managed-sandbox-off' else settings.get('sandbox',{})
+  reply(i,{'supported':True,'enabled':sandbox.get('enabled',False),'unsandboxed_fallback':sandbox.get('allowUnsandboxedCommands',True),'restrictions':{'fs_deny_write':sandbox.get('filesystem',{}).get('denyWrite',[])}})
+ elif name=='get_usage':
+  usage_reads+=1
+  count=state/'usage-reads';count.write_text(str(int(count.read_text())+1 if count.exists() else 1))
+  if active and mode()=='native-refresh-cancel':
+   send({'type':'control_cancel_request','request_id':'native-request-'+str(turn)});native_result(False)
+  if active and mode()=='native-refresh-rate':
+   send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.1,'resetsAt':quota_epoch+3600},'seven_day':{'utilization':.2,'resetsAt':quota_epoch+604800}}}})
+  if mode()=='cancel-race':
+   (state/'quota-ready').touch()
+   while not (root/'quota-release').exists():time.sleep(.002)
+  reply(i,quota())
+ elif name=='list_permission_rules':
+  forced=[{'behavior':b,'source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-sandbox-rule'} for b,l in settings.get('permissions',{}).items() if b in ['ask','deny','allow'] for t in l]
+  reply(i,{} if mode()=='missing-permission-metadata' else {'state':{'managedOnly':mode()=='managed-rules-only','rules':forced+[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
+ elif name=='mcp_status':reply(i,{'mcpServers':([{'name':'app_team','source':'sdk','status':'failed' if mode()=='no-crew-tools' else 'connected'}] if 'app_team' in sdk_servers else []) + ([{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'app','source':'sdk','status':'connected','tools':[{'name':'app_read_file'},{'name':'app_write_file'}]}])})
+ elif name=='stop_task':
+  (state/'child-stop-request').write_text(json.dumps(r));reply(i,{})
+  if mode()=='native-child-background-late-tool':
+   send({'type':'assistant','session_id':session,'parent_tool_use_id':'tool-'+str(turn),'message':{'model':model,'content':[{'type':'tool_use','id':'late-write','name':'Write','input':{'file_path':'late.txt','content':'not authorized'}}]}})
+  elif mode()=='native-child-background-late':
+   send({'type':'assistant','session_id':session,'parent_tool_use_id':'tool-'+str(turn),'message':{'model':model,'content':[{'type':'text','text':'stopping child'}]}})
+   child_done(False)
+  elif active and mode()!='native-child-stop-ack':
+   if mode()=='native-child-cancel-read':send({'type':'control_cancel_request','request_id':'child-request-'+str(turn)})
+   child_done(False,read=False)
+ elif name=='interrupt':
+  if active:
+   db=sqlite3.connect(root/'tasks.sqlite');v=json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0]);(state/'stop-before-interrupt').write_text(str(v['stop_requested'] is not None))
+  reply(i,{'still_queued':[]} if mode()=='missing-cancel-receipt' else {'still_queued':['unexpected'] if mode()=='queued' else [],'cancelled':[turn_id] if mode()=='queued-cancel' else []})
+  if mode()=='queued-cancel':active=False
+  if active:
+   if mode()=='cancel-file':
+    if not cancel_file_sent:cancel_file_sent=True;tool()
+   else:complete(True)
+ else:reply(i,{})
