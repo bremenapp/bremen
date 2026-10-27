@@ -2,6 +2,8 @@ use super::catalog::ModelCatalogDiagnostics;
 use super::compatibility;
 use super::compatibility::CliCompatibility;
 use super::launcher;
+use super::metadata_probe::MetadataProbe;
+use super::usage_session::UsageSession;
 use crate::antigravity::{
     AntigravityApproval, AntigravityAttempt, AntigravityDiscovery, AntigravityEvent,
 };
@@ -65,6 +67,8 @@ pub struct Client {
     pub cli_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compatibility: Option<CliCompatibility>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rehearsal: Option<super::Rehearsal>,
     /// Last accepted catalog diagnostics, used without launching the CLI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_catalog: Option<ModelCatalogDiagnostics>,
@@ -116,6 +120,7 @@ impl Client {
             label: None,
             cli_version: None,
             compatibility: None,
+            rehearsal: None,
             model_catalog: None,
         }
     }
@@ -189,6 +194,41 @@ impl Client {
         )
     }
 
+    /// Reads only account usage metadata; saved connection compatibility is unchanged.
+    pub fn read_usage(&self, store: &mut Store, workspace: &Path) -> Result<()> {
+        let probe = MetadataProbe::start(self.provider, "usage");
+        let result = (|| {
+            self.validate()?;
+            let account = self
+                .account
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("Connect an account before reading usage."))?;
+            if UsageSession::contains(store, self.provider, account) {
+                return Ok(());
+            }
+            match self.provider {
+                Provider::Codex => codex::read_usage(
+                    store,
+                    &self.executable,
+                    workspace,
+                    self.profile.as_deref(),
+                    account,
+                ),
+                Provider::Claude => claude::read_usage(
+                    store,
+                    &self.executable,
+                    workspace,
+                    self.profile.as_deref(),
+                    account,
+                ),
+                Provider::Antigravity => {
+                    antigravity::read_account_usage(store, &self.executable, account)
+                }
+            }
+        })();
+        probe.finish(result)
+    }
+
     pub fn discover(&self, store: &mut Store, workspace: &Path) -> Result<Discovery> {
         self.discover_with_credits(store, workspace, false)
     }
@@ -208,18 +248,31 @@ impl Client {
         allow_credits: bool,
         progress: &mut dyn FnMut(ConnectionStage),
     ) -> Result<Discovery> {
+        let probe = MetadataProbe::start(self.provider, "connection");
+        let result = self.discover_metadata(store, workspace, allow_credits, progress);
+        probe.finish(result)
+    }
+
+    fn discover_metadata(
+        &self,
+        store: &mut Store,
+        workspace: &Path,
+        allow_credits: bool,
+        progress: &mut dyn FnMut(ConnectionStage),
+    ) -> Result<Discovery> {
         self.validate()?;
         if let Some(profile) = &self.profile {
             ensure!(profile.is_dir(), "The account profile folder was not found");
         }
         progress(ConnectionStage::CheckingLogin);
         let discovery = match self.provider {
-            Provider::Codex => CodexDiscovery::read_with_profile(
+            Provider::Codex => CodexDiscovery::read_with_rehearsal(
                 store,
                 &self.executable,
                 workspace,
                 allow_credits,
                 self.profile.as_deref(),
+                self.rehearsal.as_ref(),
                 progress,
             )
             .map(Discovery::Codex),
@@ -232,10 +285,11 @@ impl Client {
                 progress,
             )
             .map(Discovery::Claude),
-            Provider::Antigravity => AntigravityDiscovery::read_with_progress(
+            Provider::Antigravity => AntigravityDiscovery::read_with_rehearsal(
                 store,
                 &self.executable,
                 allow_credits,
+                self.rehearsal.as_ref(),
                 progress,
             )
             .map(Discovery::Antigravity),
@@ -255,6 +309,15 @@ pub enum Discovery {
     Antigravity(AntigravityDiscovery),
 }
 impl Discovery {
+    #[must_use]
+    pub fn rehearsal(&self) -> Option<&super::Rehearsal> {
+        match self {
+            Self::Codex(discovery) => discovery.rehearsal.as_ref(),
+            Self::Claude(_) => None,
+            Self::Antigravity(discovery) => discovery.rehearsal.as_ref(),
+        }
+    }
+
     #[must_use]
     pub fn account(&self) -> &str {
         match self {
@@ -322,12 +385,24 @@ impl Discovery {
     }
     pub(crate) fn connect(&self, store: &mut Store, id: i64) -> Result<NativeSession> {
         match self {
-            Self::Codex(d) => CodexAttempt::connect_native(store, id, d)
-                .map(|s| NativeSession::Codex(Box::new(s))),
-            Self::Claude(d) => ClaudeAttempt::connect_native(store, id, d)
-                .map(|s| NativeSession::Claude(Box::new(s))),
-            Self::Antigravity(d) => AntigravityAttempt::connect_native(store, id, d)
-                .map(|s| NativeSession::Antigravity(Box::new(s))),
+            Self::Codex(d) => CodexAttempt::connect_native(store, id, d).map(|s| {
+                NativeSession::Codex(
+                    Box::new(s),
+                    UsageSession::register(store, Provider::Codex, &d.account),
+                )
+            }),
+            Self::Claude(d) => ClaudeAttempt::connect_native(store, id, d).map(|s| {
+                NativeSession::Claude(
+                    Box::new(s),
+                    UsageSession::register(store, Provider::Claude, &d.account),
+                )
+            }),
+            Self::Antigravity(d) => AntigravityAttempt::connect_native(store, id, d).map(|s| {
+                NativeSession::Antigravity(
+                    Box::new(s),
+                    UsageSession::register(store, Provider::Antigravity, &d.account),
+                )
+            }),
         }
     }
 }
@@ -378,9 +453,9 @@ pub enum NativeApproval {
 }
 
 pub(crate) enum NativeSession {
-    Codex(Box<CodexAttempt>),
-    Claude(Box<ClaudeAttempt>),
-    Antigravity(Box<AntigravityAttempt>),
+    Codex(Box<CodexAttempt>, UsageSession),
+    Claude(Box<ClaudeAttempt>, UsageSession),
+    Antigravity(Box<AntigravityAttempt>, UsageSession),
 }
 
 pub(crate) enum Event {
@@ -464,9 +539,9 @@ impl Event {
 impl NativeSession {
     pub(crate) fn before_role_result(&mut self, store: &mut Store) -> Result<()> {
         match self {
-            Self::Codex(run) => run.before_role_result(store),
-            Self::Claude(run) => run.before_role_result(store),
-            Self::Antigravity(run) => run.before_role_result(store),
+            Self::Codex(run, _) => run.before_role_result(store),
+            Self::Claude(run, _) => run.before_role_result(store),
+            Self::Antigravity(run, _) => run.before_role_result(store),
         }
     }
 
@@ -475,11 +550,11 @@ impl NativeSession {
         store: &mut Store,
     ) -> Result<Option<crate::role_tools::Call>> {
         match self {
-            Self::Codex(run) => run.take_role_call(store),
+            Self::Codex(run, _) => run.take_role_call(store),
             // Only a role session waits for the lead's native tools. Claude runs
             // a batch's tools in order, so holding the lead's own title, ask or
             // finish behind a later tool in the same batch would never resolve.
-            Self::Claude(run) => {
+            Self::Claude(run, _) => {
                 let lead_tool = run
                     .tools
                     .pending
@@ -491,7 +566,7 @@ impl NativeSession {
                     None
                 })
             }
-            Self::Antigravity(run) => run.take_role_call(store),
+            Self::Antigravity(run, _) => run.take_role_call(store),
         }
     }
     pub(crate) fn role_result(
@@ -501,9 +576,9 @@ impl NativeSession {
         success: bool,
     ) -> Result<()> {
         match self {
-            Self::Codex(run) => run.tool_result(receipt, text, success),
-            Self::Claude(run) => run.tool_result(receipt, text, success),
-            Self::Antigravity(run) => run
+            Self::Codex(run, _) => run.tool_result(receipt, text, success),
+            Self::Claude(run, _) => run.tool_result(receipt, text, success),
+            Self::Antigravity(run, _) => run
                 .tools
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("This CLI cannot lead"))?
@@ -514,32 +589,32 @@ impl NativeSession {
     /// The connection reopened an earlier attempt's conversation of this execution.
     pub fn resumed(&self) -> bool {
         match self {
-            Self::Codex(s) => s.state().resumed,
-            Self::Claude(s) => s.state().resumed,
-            Self::Antigravity(s) => s.state().resumed,
+            Self::Codex(s, _) => s.state().resumed,
+            Self::Claude(s, _) => s.state().resumed,
+            Self::Antigravity(s, _) => s.state().resumed,
         }
     }
     pub fn turns_started(&self) -> u64 {
         match self {
-            Self::Codex(s) => s.state().turns_started,
-            Self::Claude(s) => s.state().turns_started,
-            Self::Antigravity(s) => s.state().turns_started,
+            Self::Codex(s, _) => s.state().turns_started,
+            Self::Claude(s, _) => s.state().turns_started,
+            Self::Antigravity(s, _) => s.state().turns_started,
         }
     }
     /// Bytes of the rules this connection handed to the CLI's session-level
     /// instructions, excluding the user's own inherited instructions.
     pub fn session_instruction_bytes(&self) -> u64 {
         match self {
-            Self::Codex(s) => s.session_instruction_bytes(),
-            Self::Claude(s) => s.session_instruction_bytes(),
-            Self::Antigravity(s) => s.session_instruction_bytes(),
+            Self::Codex(s, _) => s.session_instruction_bytes(),
+            Self::Claude(s, _) => s.session_instruction_bytes(),
+            Self::Antigravity(s, _) => s.session_instruction_bytes(),
         }
     }
     pub fn start(&mut self, store: &mut Store, prompt: &str) -> Result<()> {
         match self {
-            Self::Codex(s) => s.start_turn(store, prompt).map(drop),
-            Self::Claude(s) => s.start_turn(store, prompt).map(drop),
-            Self::Antigravity(s) => s.start_turn(store, prompt).map(drop),
+            Self::Codex(s, _) => s.start_turn(store, prompt).map(drop),
+            Self::Claude(s, _) => s.start_turn(store, prompt).map(drop),
+            Self::Antigravity(s, _) => s.start_turn(store, prompt).map(drop),
         }
     }
     pub fn poll(
@@ -549,29 +624,31 @@ impl NativeSession {
         draining: bool,
     ) -> Result<(Option<Event>, bool)> {
         match self {
-            Self::Codex(s) => s
+            Self::Codex(s, _) => s
                 .poll_event(store, wait, draining)
                 .map(|(event, idle)| (event.map(Event::Codex), idle)),
-            Self::Claude(s) => s
+            Self::Claude(s, _) => s
                 .poll_event(store, wait, draining)
                 .map(|(event, idle)| (event.map(Event::Claude), idle)),
-            Self::Antigravity(s) => s
+            Self::Antigravity(s, _) => s
                 .poll_event(store, wait, draining)
                 .map(|(event, idle)| (event.map(Event::Antigravity), idle)),
         }
     }
     pub fn running(&self) -> bool {
         match self {
-            Self::Codex(s) => s.state().turn_status == Some(codex::TurnStatus::Running),
-            Self::Claude(s) => s.state().turn_status == Some(claude::TurnStatus::Running),
-            Self::Antigravity(s) => s.state().turn_status == Some(antigravity::TurnStatus::Running),
+            Self::Codex(s, _) => s.state().turn_status == Some(codex::TurnStatus::Running),
+            Self::Claude(s, _) => s.state().turn_status == Some(claude::TurnStatus::Running),
+            Self::Antigravity(s, _) => {
+                s.state().turn_status == Some(antigravity::TurnStatus::Running)
+            }
         }
     }
     pub fn pending_approval(&self) -> Option<NativeApproval> {
         match self {
-            Self::Codex(s) => s.pending_approval().cloned().map(NativeApproval::Codex),
-            Self::Claude(s) => s.pending_approval().cloned().map(NativeApproval::Claude),
-            Self::Antigravity(s) => s
+            Self::Codex(s, _) => s.pending_approval().cloned().map(NativeApproval::Codex),
+            Self::Claude(s, _) => s.pending_approval().cloned().map(NativeApproval::Claude),
+            Self::Antigravity(s, _) => s
                 .pending_approval()
                 .cloned()
                 .map(NativeApproval::Antigravity),
@@ -579,15 +656,15 @@ impl NativeSession {
     }
     pub fn message_background_running(&mut self, store: &mut Store) -> Result<bool> {
         match self {
-            Self::Codex(s) => s.message_background_running(store),
-            Self::Claude(_) | Self::Antigravity(_) => Ok(false),
+            Self::Codex(s, _) => s.message_background_running(store),
+            Self::Claude(_, _) | Self::Antigravity(_, _) => Ok(false),
         }
     }
     pub fn message_boundary_ready(&self, store: &Store) -> Result<bool> {
         match self {
-            Self::Codex(s) => s.message_boundary_ready(store),
-            Self::Claude(s) => s.message_boundary_ready(store),
-            Self::Antigravity(s) => s.message_boundary_ready(store),
+            Self::Codex(s, _) => s.message_boundary_ready(store),
+            Self::Claude(s, _) => s.message_boundary_ready(store),
+            Self::Antigravity(s, _) => s.message_boundary_ready(store),
         }
     }
     pub fn answer_approval(
@@ -597,9 +674,11 @@ impl NativeSession {
         decision: ApprovalDecision,
     ) -> Result<()> {
         match (self, request) {
-            (Self::Codex(s), NativeApproval::Codex(r)) => s.answer_approval(store, r, decision),
-            (Self::Claude(s), NativeApproval::Claude(r)) => s.answer_approval(store, r, decision),
-            (Self::Antigravity(s), NativeApproval::Antigravity(r)) => {
+            (Self::Codex(s, _), NativeApproval::Codex(r)) => s.answer_approval(store, r, decision),
+            (Self::Claude(s, _), NativeApproval::Claude(r)) => {
+                s.answer_approval(store, r, decision)
+            }
+            (Self::Antigravity(s, _), NativeApproval::Antigravity(r)) => {
                 s.answer_approval(store, r, decision)
             }
             _ => anyhow::bail!("approval belongs to another provider"),
@@ -611,7 +690,7 @@ impl NativeSession {
         request: &NativeApproval,
         response: &ApprovalResponse,
     ) -> Result<()> {
-        if let (Self::Codex(s), NativeApproval::Codex(r)) = (&mut *self, request) {
+        if let (Self::Codex(s, _), NativeApproval::Codex(r)) = (&mut *self, request) {
             return s.answer_approval_content(
                 store,
                 r,
@@ -627,17 +706,17 @@ impl NativeSession {
     }
     pub fn settled(&self) -> bool {
         match self {
-            Self::Codex(s) => {
+            Self::Codex(s, _) => {
                 !s.state().protocol_failed
                     && s.state().turn_id.is_some()
                     && s.state().settled_turn == s.state().turn_id
             }
-            Self::Claude(s) => {
+            Self::Claude(s, _) => {
                 !s.state().protocol_failed
                     && s.state().turn_id.is_some()
                     && s.state().settled_turn == s.state().turn_id
             }
-            Self::Antigravity(s) => {
+            Self::Antigravity(s, _) => {
                 !s.state().protocol_failed
                     && s.state().turn_id.is_some()
                     && s.state().settled_turn == s.state().turn_id
@@ -646,44 +725,62 @@ impl NativeSession {
     }
     pub fn turn_id(&self) -> Option<&str> {
         match self {
-            Self::Codex(s) => s.state().turn_id.as_deref(),
-            Self::Claude(s) => s.state().turn_id.as_deref(),
-            Self::Antigravity(s) => s.state().turn_id.as_deref(),
+            Self::Codex(s, _) => s.state().turn_id.as_deref(),
+            Self::Claude(s, _) => s.state().turn_id.as_deref(),
+            Self::Antigravity(s, _) => s.state().turn_id.as_deref(),
         }
     }
     pub fn deferred_turns(&self) -> &[String] {
         match self {
-            Self::Codex(s) => &s.state().deferred_turns,
-            Self::Claude(s) => &s.state().deferred_turns,
-            Self::Antigravity(s) => &s.state().deferred_turns,
+            Self::Codex(s, _) => &s.state().deferred_turns,
+            Self::Claude(s, _) => &s.state().deferred_turns,
+            Self::Antigravity(s, _) => &s.state().deferred_turns,
         }
     }
     pub fn attempt_id(&self) -> i64 {
         match self {
-            Self::Codex(s) => s.state().attempt_id,
-            Self::Claude(s) => s.state().attempt_id,
-            Self::Antigravity(s) => s.state().attempt_id,
+            Self::Codex(s, _) => s.state().attempt_id,
+            Self::Claude(s, _) => s.state().attempt_id,
+            Self::Antigravity(s, _) => s.state().attempt_id,
         }
     }
     pub fn settle_native(&mut self, store: &mut Store) -> Result<Vec<AgentToolRun>> {
         match self {
-            Self::Codex(s) => s.settle_native(store),
-            Self::Claude(s) => s.settle_native(store),
-            Self::Antigravity(s) => s.settle_native(store),
+            Self::Codex(s, _) => s.settle_native(store),
+            Self::Claude(s, _) => s.settle_native(store),
+            Self::Antigravity(s, _) => s.settle_native(store),
         }
     }
     pub fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
         match self {
-            Self::Codex(s) => s.interrupt(store, outcome),
-            Self::Claude(s) => s.interrupt(store, outcome),
-            Self::Antigravity(s) => s.interrupt(store, outcome),
+            Self::Codex(s, _) => s.interrupt(store, outcome),
+            Self::Claude(s, _) => s.interrupt(store, outcome),
+            Self::Antigravity(s, _) => s.interrupt(store, outcome),
         }
     }
     pub fn close(&mut self, store: &mut Store) -> Result<StopEvidence> {
         match self {
-            Self::Codex(s) => s.close(store),
-            Self::Claude(s) => s.close(store),
-            Self::Antigravity(s) => s.close(store),
+            Self::Codex(s, usage) => {
+                let result = s.close(store);
+                if result.is_ok() {
+                    usage.release();
+                }
+                result
+            }
+            Self::Claude(s, usage) => {
+                let result = s.close(store);
+                if result.is_ok() {
+                    usage.release();
+                }
+                result
+            }
+            Self::Antigravity(s, usage) => {
+                let result = s.close(store);
+                if result.is_ok() {
+                    usage.release();
+                }
+                result
+            }
         }
     }
     pub(crate) fn close_observed(
@@ -692,16 +789,52 @@ impl NativeSession {
         cleanup: &mut WriterCleanup<'_>,
     ) -> Result<StopEvidence> {
         match self {
-            Self::Codex(s) => s.close_with_cleanup(store, Some(cleanup)),
-            Self::Claude(s) => s.close_with_cleanup(store, Some(cleanup)),
-            Self::Antigravity(s) => s.close_with_cleanup(store, Some(cleanup)),
+            Self::Codex(s, usage) => {
+                let result = s.close_with_cleanup(store, Some(cleanup));
+                if result.is_ok() {
+                    usage.release();
+                }
+                result
+            }
+            Self::Claude(s, usage) => {
+                let result = s.close_with_cleanup(store, Some(cleanup));
+                if result.is_ok() {
+                    usage.release();
+                }
+                result
+            }
+            Self::Antigravity(s, usage) => {
+                let result = s.close_with_cleanup(store, Some(cleanup));
+                if result.is_ok() {
+                    usage.release();
+                }
+                result
+            }
         }
     }
     pub fn abort(&mut self, store: &mut Store) -> Result<StopEvidence> {
         match self {
-            Self::Codex(s) => s.abort(store, Outcome::Failed),
-            Self::Claude(s) => s.abort(store, Outcome::Failed),
-            Self::Antigravity(s) => s.abort(store, Outcome::Failed),
+            Self::Codex(s, usage) => {
+                let result = s.abort(store, Outcome::Failed);
+                if result.is_ok() {
+                    usage.release();
+                }
+                result
+            }
+            Self::Claude(s, usage) => {
+                let result = s.abort(store, Outcome::Failed);
+                if result.is_ok() {
+                    usage.release();
+                }
+                result
+            }
+            Self::Antigravity(s, usage) => {
+                let result = s.abort(store, Outcome::Failed);
+                if result.is_ok() {
+                    usage.release();
+                }
+                result
+            }
         }
     }
 }
@@ -725,3 +858,7 @@ pub(crate) fn native_plan(attempt: &Attempt, raw: &str) -> Result<Option<NativeP
 
 pub(crate) type WriterCleanup<'a> =
     dyn FnMut(&mut Store, &mut crate::supervisor::RunningProcess) -> Result<AgentStop> + 'a;
+
+#[cfg(test)]
+#[path = "client_tests.rs"]
+mod tests;

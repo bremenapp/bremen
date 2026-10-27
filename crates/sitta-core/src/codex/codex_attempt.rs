@@ -23,6 +23,55 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Reads subscription metadata without verifying execution capabilities.
+pub(crate) fn read_usage(
+    store: &mut Store,
+    executable: &Path,
+    workspace: &Path,
+    profile: Option<&Path>,
+    expected_account: &str,
+) -> Result<()> {
+    let mut spec = command(executable, true)?;
+    apply_profile(&mut spec, profile);
+    let mut command = Command::new(&spec.program);
+    command
+        .args(spec.args)
+        .envs(spec.env)
+        .current_dir(workspace)
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for name in spec.env_remove {
+        command.env_remove(name);
+    }
+    let mut child = crate::providers::metadata_probe::spawn(&mut command)?;
+    let wire = Wire::try_new(
+        child.stdin.take().context("missing Codex stdin")?,
+        child.stdout.take().context("missing Codex stdout")?,
+        child.stderr.take().context("missing Codex stderr")?,
+    );
+    let guard = MetadataProcess(Some(child));
+    let mut wire = wire?;
+    initialize(&mut wire)?;
+    let value = wire.call(
+        "account/read",
+        json!({"refreshToken":false}),
+        metadata_event,
+    )?;
+    let (account, plan) = protocol::account(&value)?;
+    ensure!(
+        account == expected_account,
+        "The Codex account changed while reading usage."
+    );
+    let usage = wire.call("account/rateLimits/read", json!({}), metadata_event)?;
+    // Screen read failures preserve the entire last snapshot, including display-only windows.
+    protocol::quota(&account, &usage, now()?)?;
+    guard.stop()?;
+    read_quota_snapshot(store, &account, &usage, Some(&plan))?;
+    Ok(())
+}
+
 pub(crate) const CLI_VERSIONS: &[&str] = &["0.159.0", "0.159.2"];
 // A best-effort desktop hint, not a visibility or access-control guarantee.
 pub(super) const HIDDEN_THREAD_SOURCE: &str = "chatgpt_hidden";
@@ -245,6 +294,7 @@ pub(super) fn update_quota_snapshot(
 #[derive(Clone, Debug)]
 pub struct CodexDiscovery {
     pub(crate) cli_version: String,
+    pub(crate) rehearsal: Option<crate::providers::Rehearsal>,
     /// Optional checks this connection could not confirm; see `CliCompatibility`.
     pub(crate) unverified: Vec<String>,
     /// New threads carry the hidden desktop source only when the schema declares it.
@@ -422,6 +472,25 @@ impl CodexDiscovery {
         profile: Option<&Path>,
         progress: &mut dyn FnMut(crate::providers::ConnectionStage),
     ) -> Result<Self> {
+        Self::read_with_rehearsal(
+            store,
+            executable,
+            workspace,
+            allow_credits,
+            profile,
+            None,
+            progress,
+        )
+    }
+    pub(crate) fn read_with_rehearsal(
+        store: &mut Store,
+        executable: &Path,
+        workspace: &Path,
+        allow_credits: bool,
+        profile: Option<&Path>,
+        saved: Option<&crate::providers::Rehearsal>,
+        progress: &mut dyn FnMut(crate::providers::ConnectionStage),
+    ) -> Result<Self> {
         let mut spec = command(executable, true)?;
         apply_profile(&mut spec, profile);
         let mut check = crate::providers::compatibility::Check::version(
@@ -443,7 +512,7 @@ impl CodexDiscovery {
         }
         let mut child = check.require(
             "app-server metadata process",
-            cmd.spawn().map_err(Into::into),
+            crate::providers::metadata_probe::spawn(&mut cmd).map_err(Into::into),
         )?;
         let wire = Wire::try_new(
             child.stdin.take().context("missing Codex stdin")?,
@@ -456,12 +525,18 @@ impl CodexDiscovery {
             "app-server initialization with Bremen isolation settings",
             initialize(&mut wire),
         )?;
-        let cli_version = check
-            .require(
-                "code-mode host handshake and runtime identity",
-                runtime::check(&mut wire, &initialized, workspace),
-            )?
-            .version;
+        let runtime = check.require(
+            "code-mode host handshake and runtime identity",
+            runtime::check_with_rehearsal(
+                &mut wire,
+                &initialized,
+                workspace,
+                Some(executable),
+                saved,
+            ),
+        )?;
+        let cli_version = runtime.version;
+        let rehearsal = Some(runtime.rehearsal);
         check.require(
             "stable CLI version metadata",
             if cli_version == check.version {
@@ -561,6 +636,7 @@ impl CodexDiscovery {
             runtime::settings(&config["config"], true),
         )?;
         let mut discovery = Self {
+            rehearsal,
             allow_credits,
             cli_version,
             unverified: Vec::new(),

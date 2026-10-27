@@ -7,7 +7,7 @@ use sitta_core::providers::{
 };
 use sitta_core::supervisor;
 use sitta_core::Store;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -88,14 +88,21 @@ pub(super) struct Pending {
     pub limits: BTreeMap<String, f64>,
     pub policy_revision: String,
     pub preserve_policy: bool,
+    pub rehearsal: Option<sitta_core::providers::Rehearsal>,
 }
 pub(super) struct Connected {
     pub pending: Pending,
     pub client: Client,
     pub discovery: Discovery,
 }
+struct QueuedConnection {
+    pending: Pending,
+    database: PathBuf,
+    allow_credits: bool,
+}
 #[derive(Default)]
 pub(super) struct Connection {
+    queued: VecDeque<QueuedConnection>,
     state: Arc<Mutex<Option<Snapshot>>>,
     worker: Option<JoinHandle<()>>,
     result: Option<mpsc::Receiver<Result<Connected>>>,
@@ -143,7 +150,8 @@ impl Connection {
         reason = "A pending owned CLI child must keep new work blocked until shutdown retries cleanup."
     )]
     pub fn busy(&self) -> bool {
-        self.worker.is_some()
+        !self.queued.is_empty()
+            || self.worker.is_some()
             || self
                 .cleanup_pending
                 .lock()
@@ -156,7 +164,48 @@ impl Connection {
         database: PathBuf,
         allow_credits: bool,
     ) -> Result<()> {
-        ensure!(!self.busy(), "Another CLI connection is being verified");
+        if self.worker.is_some() || !self.queued.is_empty() {
+            if self.queued.iter().any(|queued| {
+                queued.pending.provider == pending.provider
+                    && queued.pending.account == pending.account
+                    && queued.pending.profile == pending.profile
+            }) {
+                return Ok(());
+            }
+            self.queued.push_back(QueuedConnection {
+                pending,
+                database,
+                allow_credits,
+            });
+            return Ok(());
+        }
+        self.start_now(pending, database, allow_credits)
+    }
+
+    pub fn start_next(&mut self, revision: &str) -> Result<()> {
+        if self.worker.is_none() {
+            if let Some(mut queued) = self.queued.pop_front() {
+                // Accepting the previous queued connection legitimately changes this revision.
+                queued.pending.policy_revision = revision.to_owned();
+                self.start_now(queued.pending, queued.database, queued.allow_credits)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn start_now(
+        &mut self,
+        pending: Pending,
+        database: PathBuf,
+        allow_credits: bool,
+    ) -> Result<()> {
+        ensure!(
+            self.cleanup_pending
+                .lock()
+                .expect("Connection cleanup must remain owned")
+                .is_none(),
+            "Wait for the previous CLI process to stop."
+        );
         self.cancelled.store(false, Ordering::Release);
         self.login_active = pending.login;
         let mut snapshot = Snapshot::new(pending.provider);
@@ -188,6 +237,7 @@ impl Connection {
                     label: pending.label.clone(),
                     cli_version: None,
                     compatibility: None,
+                    rehearsal: pending.rehearsal.clone(),
                     model_catalog: None,
                 };
                 state
@@ -345,6 +395,7 @@ impl Connection {
         self.cancelled.load(Ordering::Acquire)
     }
     pub fn stop(&mut self) -> Result<()> {
+        self.queued.clear();
         self.cancel();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();

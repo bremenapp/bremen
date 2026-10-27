@@ -69,7 +69,6 @@ struct LimitCard: View {
       pick = nil
       effort = nil
     }
-    .onAppear { if let usage { model.refreshUsage([usage]) } }
   }
 
   // What happens now: waiting, usage back, or paused for the user.

@@ -656,6 +656,7 @@ impl AppHost {
             }))),
             "connection": self.connection.snapshot(), "storage": self.maintenance.as_ref().map(|m|m.status()),
             "cli_updates_blocked": cli_updates_blocked, "cli_health": self.cli_health(), "cli_update": self.cli_update.snapshot(),
+            "usage_failures": self.usage_refresh.failures(),
             "usage_refreshing": self.usage_refresh.running().into_iter().map(|(provider, account)| json!({"provider": provider, "account": account})).collect::<Vec<_>>() }),
         )
     }
@@ -901,6 +902,7 @@ impl AppHost {
         client.account = Some(account.to_owned());
         client.cli_version = Some(discovery.cli_version().to_owned());
         client.compatibility = Some(discovery.compatibility());
+        client.rehearsal = discovery.rehearsal().cloned();
         client.model_catalog = Some(discovery.model_catalog().clone());
         if client.label.is_none() {
             client.label = Some("Existing account".into());
@@ -1085,6 +1087,7 @@ impl AppHost {
                 limits,
                 policy_revision: self.settings.runtime.policy.revision.clone(),
                 preserve_policy: saved.is_some(),
+                rehearsal: saved.and_then(|client| client.rehearsal.clone()),
             },
             self.directory.join("tasks.sqlite"),
             self.settings.runtime.policy.allows_credits(
@@ -1110,10 +1113,6 @@ impl AppHost {
         ensure!(
             !self.runtime.has_active_work(),
             "Finish running tasks before registering an account"
-        );
-        ensure!(
-            !self.connection.busy(),
-            "Finish or cancel the current account connection"
         );
         ensure!(
             self.creation.as_ref().is_none_or(|c| c.response.is_some()),
@@ -1199,6 +1198,7 @@ impl AppHost {
                 label: Some(label),
                 cli_version: None,
                 compatibility: None,
+                rehearsal: None,
                 model_catalog: None,
             }
         };
@@ -1229,6 +1229,7 @@ impl AppHost {
                 limits: BTreeMap::new(),
                 policy_revision: self.settings.runtime.policy.revision.clone(),
                 preserve_policy: client.account.is_some(),
+                rehearsal: client.rehearsal.clone(),
             },
             self.directory.join("tasks.sqlite"),
             self.settings
@@ -1284,6 +1285,12 @@ impl AppHost {
             .finish(&result, version, compatibility, model_catalog);
         self.record_cli_connection(required_error);
         self.cli_update.reconnected(&result);
+        if let Err(error) = self
+            .connection
+            .start_next(&self.settings.runtime.policy.revision)
+        {
+            self.connection.finish(&Err(error), None, None, None);
+        }
         if !self.cli_update.busy() {
             let _ = self.runtime.set_cli_updating(None);
         }
@@ -1338,6 +1345,7 @@ impl AppHost {
                 .context("The registered account was not found")?;
             saved.cli_version = Some(discovery.cli_version().to_owned());
             saved.compatibility = Some(discovery.compatibility());
+            saved.rehearsal = discovery.rehearsal().cloned();
         }
         next.runtime.policy.set_credits(provider, account, allowed);
         next.runtime.policy.revision = format!(
@@ -1771,7 +1779,7 @@ impl AppHost {
             self.connection.cancel();
         }
         self.finish_connection();
-        self.cli_checks.finish();
+        self.finish_cli_checks()?;
         self.finish_cli_update();
         if self.cli_update.busy()
             && matches!(
@@ -2007,17 +2015,11 @@ impl AppHost {
                     .context("Connect a provider first")?;
                 let workspace = self.directory.join("discovery");
                 fs::create_dir_all(&workspace)?;
-                let allow_credits = self
-                    .settings
-                    .runtime
-                    .policy
-                    .allows_credits(client.provider, &account);
                 self.usage_refresh.start(
                     (provider, account),
                     client,
                     self.directory.join("tasks.sqlite"),
                     workspace,
-                    allow_credits,
                     self.runtime.metadata_policy(),
                 );
                 self.home(None)

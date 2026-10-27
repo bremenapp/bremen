@@ -184,7 +184,9 @@ pub(crate) fn output(spec: ProcessCommand, workspace: &Path) -> Result<String> {
         command.env_remove(key);
     }
     let mut process = Process(None);
-    let child = process.0.insert(command.spawn()?);
+    let child = process
+        .0
+        .insert(super::metadata_probe::spawn(&mut command)?);
     let mut wire = JsonLines::try_new(
         child
             .stdin

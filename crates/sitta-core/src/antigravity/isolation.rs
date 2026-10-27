@@ -99,9 +99,7 @@ pub(super) fn native_sandbox(
     ))
 }
 impl Profile {
-    /// Overlay only the MCP document in the private profile; never write
-    /// through the inherited symlink into the user's configuration.
-    pub fn role_server(&self, server: &crate::role_tools::http::Server) -> Result<()> {
+    fn role_config(&self) -> Result<Value> {
         let path = self.root.join("config/mcp_config.json");
         let mut config: Value = match fs::read(&path) {
             Ok(bytes) => {
@@ -131,6 +129,16 @@ impl Profile {
             !servers.contains_key(crate::role_tools::SERVER),
             "A user MCP server conflicts with Sitta's team server name"
         );
+        Ok(config)
+    }
+    /// Overlay only the MCP document in the private profile; never write
+    /// through the inherited symlink into the user's configuration.
+    pub fn role_server(&self, server: &crate::role_tools::http::Server) -> Result<()> {
+        let path = self.root.join("config/mcp_config.json");
+        let mut config = self.role_config()?;
+        let servers = config["mcpServers"]
+            .as_object_mut()
+            .expect("role_config validates the server map");
         servers.insert(
             crate::role_tools::SERVER.into(),
             json!({"serverUrl":server.url()}),
@@ -176,6 +184,28 @@ impl Profile {
         .expect("Writing to a String cannot fail");
         Ok(())
     }
+    /// Configuration depends on the current user, so it is checked even after a cached rehearsal.
+    pub fn verify_inherited_settings(&mut self, expected_account: &str) -> Result<()> {
+        let (hooks, terminal_sandbox) =
+            super::inheritance::inherit(&self.root, self.allow_credits, None)?;
+        ensure!(
+            !hooks
+                .as_object()
+                .context("Invalid Antigravity hooks")?
+                .contains_key("sitta-gate"),
+            "A user hook conflicts with Bremen's lifecycle observer name"
+        );
+        self.terminal_sandbox_replaced = terminal_sandbox;
+        // Validate inherited MCP shape and reserved names without starting any server process.
+        self.role_config()?;
+        let (account, settings) = self.metadata("config")?;
+        ensure!(
+            account == expected_account,
+            "The Antigravity account changed while reading settings"
+        );
+        protocol::settings_with_credits(&settings, true, self.allow_credits)
+    }
+
     /// Native execution inherits user configuration and adds a lifecycle observer.
     /// `rules` is the task rule file the profile's global rules carry for
     /// every turn; the model-free connection check passes none.
@@ -299,6 +329,28 @@ impl Profile {
         let directory = tempfile::Builder::new().prefix("sitta-gemini-").tempdir()?;
         let root = directory.path().canonicalize()?;
         Self::prepare(executable, allow_credits, directory, root)
+    }
+    /// A dedicated metadata profile is prepared once, including migration of existing accounts.
+    pub fn usage(executable: &Path, root: PathBuf) -> Result<Self> {
+        if !root.try_exists()? {
+            return Self::persistent(executable, false, root, false);
+        }
+        ensure!(
+            root.canonicalize()? == root,
+            "The Antigravity profile path changed"
+        );
+        let executable = executable.canonicalize()?;
+        Ok(Self {
+            runtime: tempfile::Builder::new().prefix("sitta-agy-").tempdir()?,
+            cwd: root.join("workspace"),
+            sandbox: sandbox(&executable, &root)?,
+            root,
+            executable,
+            git_environment: Default::default(),
+            native: false,
+            allow_credits: false,
+            terminal_sandbox_replaced: false,
+        })
     }
     pub fn persistent(
         executable: &Path,
@@ -550,8 +602,7 @@ impl Profile {
         for key in &spec.env_remove {
             command.env_remove(key);
         }
-        let child = command
-            .spawn()
+        let child = crate::providers::metadata_probe::spawn(&mut command)
             .context("Could not start the Antigravity query")?;
         let mut guard = MetadataProcess(Some(child));
         let child = guard

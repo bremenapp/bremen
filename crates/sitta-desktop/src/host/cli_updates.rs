@@ -2,6 +2,41 @@ use super::{bail, ensure, fs, AppHost, BTreeMap, PathBuf, Provider, Result, Valu
 use crate::cli_updates::{Health, Recovery};
 
 impl AppHost {
+    pub(super) fn finish_cli_checks(&mut self) -> Result<()> {
+        self.cli_checks.finish();
+        if !self
+            .cli_checks
+            .rows
+            .iter()
+            .any(|row| row.rehearsal.is_some())
+        {
+            return Ok(());
+        }
+        let mut next = self.settings.clone();
+        let mut changed = false;
+        for row in &mut self.cli_checks.rows {
+            let Some(receipt) = row.rehearsal.take() else {
+                continue;
+            };
+            if let Some(client) = next.runtime.clients.iter_mut().find(|client| {
+                client.provider == row.recovery.provider
+                    && client.account == row.recovery.account
+                    && client.profile == row.recovery.profile
+                    && Some(&client.executable) == row.recovery.executable.as_ref()
+            }) {
+                if client.rehearsal.as_ref() != Some(&receipt) {
+                    client.rehearsal = Some(receipt);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.save_settings(&next)?;
+            self.settings = next;
+        }
+        Ok(())
+    }
+
     pub(super) fn check_cli_versions(&mut self) {
         if self.cli_update.busy() || self.connection.busy() {
             return;
@@ -152,6 +187,7 @@ impl AppHost {
                 max_percent: 90.0,
                 limits: BTreeMap::new(),
                 policy_revision: self.settings.runtime.policy.revision.clone(),
+                rehearsal: None,
                 preserve_policy: saved.is_some_and(|c| c.account.is_some()),
             },
             self.directory.join("tasks.sqlite"),

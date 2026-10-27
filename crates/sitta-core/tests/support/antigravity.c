@@ -95,6 +95,12 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "-p") && i + 1 < argc) prompt = argv[++i];
     }
     if (!root) return 2;
+    if (prompt) {
+        char trace[PATH_MAX];
+        snprintf(trace, sizeof(trace), "%s/metadata-requests", root);
+        FILE *log = fopen(trace, "a");
+        if (log) { fprintf(log, "%s\n", prompt); fclose(log); }
+    }
     snprintf(marker, sizeof(marker), "%s/quota-high", root);
     fprintf(stderr, "I1001 00:00:00.000001 123 server_oauth.go:%d] applyAuthResult: email=fixture@example.test, authMethod=%s, quotaProject=\n", !strcmp(mode, "version-1.4.0") ? 224 : 198, !strcmp(mode, "api-auth") ? "api" : "consumer");
     if (!strcmp(argv[argc - 1], "models")) {
@@ -114,7 +120,7 @@ int main(int argc, char **argv) {
         const char *credits = strstr(settings, "\"useG1Credits\":true") ? "true" : "false";
         if (!strcmp(mode, "credits-mismatch")) credits = !strcmp(credits, "true") ? "false" : "true";
         snprintf(gate, sizeof(gate), "%s/config/gate.sh", root);
-        printf("{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"config\",\"data\":{\"config\":{\"useG1Credits\":%s,\"toolPermission\":\"strict\",\"modelProvider\":\"\",\"allowNonWorkspaceAccess\":false,\"permissions\":{\"deny\":[%s\"mcp(*)\",\"execute_url(*)\"]}}}}}", credits, access(gate, F_OK) ? "\"command(*)\",\"unsandboxed(*)\",\"write_file(*)\",\"read_url(*)\"," : "");
+        printf("{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"config\",\"data\":{\"config\":{\"useG1Credits\":%s,\"enableTerminalSandbox\":%s,\"toolPermission\":\"strict\",\"modelProvider\":\"\",\"allowNonWorkspaceAccess\":false,\"permissions\":{\"deny\":[%s\"mcp(*)\",\"execute_url(*)\"]}}}}}", credits, !strcmp(mode, "terminal-sandbox") ? "true" : "false", access(gate, F_OK) ? "\"command(*)\",\"unsandboxed(*)\",\"write_file(*)\",\"read_url(*)\"," : "");
         puts("");
         return 0;
     }

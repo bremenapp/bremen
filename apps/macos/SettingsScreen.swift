@@ -97,7 +97,6 @@ struct SettingsScreen: View {
     .background(Palette.sheet)
     .onAppear {
       model.refreshHome()
-      model.refreshUsage(model.activeUsage)
     }
   }
 
@@ -159,8 +158,9 @@ private struct ProviderCard: View {
   private var update: CLIUpdateProgress? {
     model.home?.cli_update.flatMap { $0.recovery.provider == provider ? $0 : nil }
   }
-  // One connection runs at a time, across providers.
+  // Mutations wait for all connections; another provider may queue a connection.
   private var busyElsewhere: Bool { (model.home?.connection?.running ?? false) || (model.home?.cli_update?.running ?? false) }
+  private var connectionBlocked: Bool { (progress?.running ?? false) || (model.home?.cli_update?.running ?? false) }
   private var multiple: Bool { connection.multiple_accounts }
   private var usageProvider: String { ProviderDirectory.usage(provider) }
 
@@ -185,7 +185,7 @@ private struct ProviderCard: View {
                 .padding(.horizontal, 8).frame(height: 26).contentShape(Rectangle())
             }
             .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
-            .disabled(adding || busyElsewhere || model.busy)
+            .disabled(adding || connectionBlocked || model.busy)
           }
         }
       }
@@ -224,10 +224,10 @@ private struct ProviderCard: View {
       // When the CLI isn't where Sitta looks, the user points at it.
       if progress?.failed_stage == .findingExecutable {
         SoftButton(title: "Choose CLI…") { chooseExecutable(provider) { model.beginConnection(provider, executable: $0) } }
-          .disabled(busyElsewhere || model.busy)
+          .disabled(connectionBlocked || model.busy)
       }
       SoftButton(title: progress?.stage == .failed ? "Try again" : "Connect") { model.beginConnection(provider) }
-        .disabled(busyElsewhere || model.busy)
+        .disabled(connectionBlocked || model.busy)
     }
   }
 
@@ -280,6 +280,7 @@ struct AccountRow: View {
   let client: ClientConfiguration
   let progress: CLIConnectionProgress?
   let busyElsewhere: Bool
+  private var connectionBlocked: Bool { (progress?.running ?? false) || (model.home?.cli_update?.running ?? false) }
   @Environment(ModalCenter.self) private var modal
   @State private var details = false
   @State private var renaming = false
@@ -441,7 +442,7 @@ struct AccountRow: View {
       SoftButton(title: "Sign in again") {
         model.beginAccountLogin(client.provider, label: name, profile: client.profile)
       }
-      .disabled(busyElsewhere || model.busy)
+      .disabled(connectionBlocked || model.busy)
       menu
     } else if let account = client.account {
       CreditsSwitch(model: model, provider: client.provider, account: account, label: name)
@@ -454,7 +455,7 @@ struct AccountRow: View {
     Menu {
       if client.account != nil {
         Button("Check again") { model.beginConnection(client.provider, account: client.account) }
-          .disabled(busyElsewhere)
+          .disabled(connectionBlocked)
       }
       Button("Update and reconnect") {
         model.prepareCLIUpdate(client) { plan in
@@ -469,7 +470,7 @@ struct AccountRow: View {
         Button("Change CLI…") {
           chooseExecutable(client.provider) { model.beginConnection(client.provider, account: client.account, executable: $0) }
         }
-        .disabled(busyElsewhere)
+        .disabled(connectionBlocked)
       }
       Divider()
       Button("Remove…", role: .destructive) {
@@ -559,6 +560,7 @@ private struct AccountCaps: View {
       if let usage, let seen = usage.observedMS {
         HStack(spacing: 4) {
           Text(UsageAge.text(seen)).font(Typeface.text(11)).foregroundStyle(Palette.fog)
+            .help(model.usageReadHelp(usage))
           UsageRefreshButton(model: model, usages: [usage])
         }
       }

@@ -32,3 +32,5 @@ use antigravity_attempt::{now, refresh};
 #[cfg(test)]
 use antigravity_attempt::{observe_quota, CLI_VERSION};
 pub use antigravity_attempt::{AntigravityAttempt, AntigravityDiscovery};
+
+pub(crate) use antigravity_attempt::read_account_usage;

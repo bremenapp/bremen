@@ -294,3 +294,115 @@ fn closing_survives_a_panicking_metadata_writer() -> Result<()> {
     AppHost::open(p.root.path())?;
     Ok(())
 }
+
+#[test]
+fn failed_lightweight_read_preserves_usage_and_reports_reason_and_time() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let before = host.dispatch(Request::Home { before: None })?;
+    let compatibility = before["clients"].clone();
+    p.mode(FixtureProvider::Codex, "wrong-account")?;
+    let failed = refresh(&mut host)?;
+    assert_eq!(failed["usage"], before["usage"]);
+    assert_eq!(failed["clients"], compatibility);
+    let failure = &failed["usage_failures"][0];
+    assert_eq!(failure["provider"], "openai");
+    assert_eq!(
+        failure["reason"],
+        "The CLI is signed in to a different account."
+    );
+    assert!(failure["failed_ms"].as_i64().unwrap() > 0);
+    p.mode(FixtureProvider::Codex, "version-99.0.0")?;
+    let recovered = refresh(&mut host)?;
+    assert!(recovered["usage_failures"].as_array().unwrap().is_empty());
+    assert_eq!(recovered["clients"], compatibility);
+    Ok(())
+}
+
+#[test]
+fn connection_requests_wait_for_the_previous_provider() -> Result<()> {
+    let p = Project::try_new()?;
+    let codex = p.fixture(FixtureProvider::Codex)?;
+    let claude = p.fixture(FixtureProvider::Claude)?;
+    p.mode(FixtureProvider::Codex, "cancel-before-submit")?;
+    let root = codex.executable.parent().unwrap();
+    let claude_root = claude.executable.parent().unwrap();
+    fs::write(claude_root.join("trace-metadata"), "")?;
+    let mut host = AppHost::open(p.root.path())?;
+    for (provider, executable) in [
+        (Provider::Codex, codex.executable.clone()),
+        (Provider::Claude, claude.executable.clone()),
+    ] {
+        host.dispatch(Request::BeginConnection {
+            provider,
+            account: None,
+            executable: Some(executable),
+            workspace: Some(p.workspace.clone()),
+            max_percent: 90.,
+            limits: BTreeMap::new(),
+        })?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !root.join("quota-ready").exists() {
+        ensure!(Instant::now() < deadline, "First connection did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !claude_root.join("processes").exists(),
+        "Queued provider started before the first finished"
+    );
+    fs::write(root.join("quota-release"), "")?;
+    p.mode(FixtureProvider::Codex, "")?;
+    while host.connection.busy() {
+        ensure!(
+            Instant::now() < deadline,
+            "Queued connections did not finish"
+        );
+        host.dispatch(Request::ConnectionStatus {})?;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(host.settings.runtime.clients.len(), 2);
+    assert_eq!(
+        host.connection.snapshot().unwrap().stage,
+        sitta_core::providers::ConnectionStage::Connected
+    );
+    assert!(claude_root.join("processes").exists());
+    Ok(())
+}
+
+#[test]
+fn lightweight_reads_add_claude_and_antigravity_caps() -> Result<()> {
+    for (provider, fixture_provider, initial, changed, window) in [
+        (
+            Provider::Claude,
+            FixtureProvider::Claude,
+            "weekly-only",
+            "handoff",
+            "300m",
+        ),
+        (
+            Provider::Antigravity,
+            FixtureProvider::Antigravity,
+            "handoff",
+            "new-window",
+            "daily",
+        ),
+    ] {
+        let p = Project::try_new()?;
+        let fixture = p.fixture(fixture_provider)?;
+        p.mode(fixture_provider, initial)?;
+        let mut host = AppHost::open(p.root.path())?;
+        host.dispatch(Request::Connect {
+            client: fixture.configured(),
+            workspace: Some(p.workspace.clone()),
+            max_percent: 90.,
+            limits: BTreeMap::new(),
+        })?;
+        assert_eq!(cap(&saved_policy(&p)?, window), None);
+        p.mode(fixture_provider, changed)?;
+        let home = refresh(&mut host)?;
+        assert!(home["usage_failures"].as_array().unwrap().is_empty());
+        assert_eq!(cap(&saved_policy(&p)?, window), Some(90.));
+        assert_eq!(host.settings.runtime.clients[0].provider, provider);
+    }
+    Ok(())
+}

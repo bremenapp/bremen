@@ -2,20 +2,39 @@
 //! metadata path runs without a model call; the result lands in the saved
 //! provider snapshot and Home is told to refresh. One read per account at a
 //! time, and a refresh request never waits for it, so the screen stays responsive.
+use serde::Serialize;
 use sitta_core::providers::Client;
 use sitta_core::Store;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
+
+#[derive(Clone, Serialize)]
+pub(crate) struct UsageReadFailure {
+    provider: String,
+    account: String,
+    reason: String,
+    failed_ms: i64,
+}
 
 #[derive(Default)]
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct UsageRefresh {
     running: Arc<Mutex<BTreeSet<(String, String)>>>,
+    failures: Arc<Mutex<BTreeMap<(String, String), UsageReadFailure>>>,
 }
 
 impl UsageRefresh {
+    pub(crate) fn failures(&self) -> Vec<UsageReadFailure> {
+        self.failures
+            .lock()
+            .expect("Usage failures must not be poisoned")
+            .values()
+            .cloned()
+            .collect()
+    }
+
     /// Accounts being read now, as (usage provider, account).
     pub(crate) fn running(&self) -> Vec<(String, String)> {
         self.running
@@ -32,7 +51,6 @@ impl UsageRefresh {
         client: Client,
         database: PathBuf,
         workspace: PathBuf,
-        allow_credits: bool,
         policy: Option<sitta_core::MetadataPolicy>,
     ) {
         if !self
@@ -45,6 +63,7 @@ impl UsageRefresh {
         }
         crate::bridge::changed();
         let running = self.running.clone();
+        let failures = self.failures.clone();
         // The host revokes metadata settings writes before closing; a slow
         // CLI read need not delay shutdown or retain the instance lock.
         thread::spawn(move || {
@@ -59,15 +78,39 @@ impl UsageRefresh {
                     if let Some(policy) = policy {
                         store.set_metadata_policy(policy);
                     }
-                    client.discover_with_credits(&mut store, &workspace, allow_credits)
+                    client.read_usage(&mut store, &workspace)
                 })
             }));
-            match read {
-                Ok(Ok(_)) => {}
+            let reason = match read {
+                Ok(Ok(_)) => None,
                 Ok(Err(error)) => {
-                    sitta_core::diagnostic!("usage", "{} usage read failed: {error:#}", key.0)
+                    sitta_core::diagnostic!("usage", "{} usage read failed: {error:#}", key.0);
+                    Some(failure_reason(&error))
                 }
-                Err(_) => sitta_core::diagnostic!("usage", "{} usage read panicked", key.0),
+                Err(_) => {
+                    sitta_core::diagnostic!("usage", "{} usage read panicked", key.0);
+                    Some("The usage read stopped unexpectedly.".into())
+                }
+            };
+            {
+                let mut failures = failures
+                    .lock()
+                    .expect("Usage failures must not be poisoned");
+                if let Some(reason) = reason {
+                    failures.insert(
+                        key.clone(),
+                        UsageReadFailure {
+                            provider: key.0.clone(),
+                            account: key.1.clone(),
+                            reason,
+                            failed_ms: std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0, |duration| duration.as_millis() as i64),
+                        },
+                    );
+                } else {
+                    failures.remove(&key);
+                }
             }
             running
                 .lock()
@@ -76,4 +119,21 @@ impl UsageRefresh {
             crate::bridge::changed();
         });
     }
+}
+
+// Keep CLI output and credentials out of the tooltip; diagnostics retain the error chain.
+fn failure_reason(error: &anyhow::Error) -> String {
+    let chain = format!("{error:#}").to_ascii_lowercase();
+    if chain.contains("could not save usage limits") {
+        "The new usage limits could not be saved."
+    } else if chain.contains("timed out") || chain.contains("timeout") {
+        "The CLI did not respond before the usage read timed out."
+    } else if chain.contains("account changed") || chain.contains("another account") {
+        "The CLI is signed in to a different account."
+    } else if chain.contains("no such file") || chain.contains("executable") {
+        "The CLI could not be started to read usage."
+    } else {
+        "The CLI did not return valid usage for this account."
+    }
+    .into()
 }

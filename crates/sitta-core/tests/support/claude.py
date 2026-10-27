@@ -3,6 +3,8 @@ import json,sys,time,sqlite3,hashlib,os
 from pathlib import Path
 from datetime import datetime,timezone
 root=Path(__file__).parent
+if (root/"trace-metadata").exists():
+ with (root/"processes").open("a") as log: log.write("process\n")
 state=root
 profile = Path(os.environ['CLAUDE_CONFIG_DIR']) if os.environ.get('CLAUDE_CONFIG_DIR') else None
 fixture_mode=(root/'mode').read_text() if (root/'mode').exists() else ''
@@ -268,6 +270,8 @@ for line in sys.stdin:
    send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','overageStatus':'rejected','overageDisabledReason':'org_level_disabled','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.9,'resetsAt':quota_epoch+3600},'seven_day':{'utilization':.2,'resetsAt':quota_epoch+604800}}}});continue
   tool();continue
  r=m['request'];name=r['subtype'];i=m['request_id']
+ if (root/'trace-metadata').exists():
+  with (root/'requests').open('a') as log: log.write(name+'\n')
  if mode()=='stderr':sys.stderr.write('x'*200000);sys.stderr.flush()
  if name=='initialize':
   sdk_servers=r.get('sdkMcpServers',[])
