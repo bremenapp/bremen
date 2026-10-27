@@ -48,6 +48,66 @@ fn rename(host: &mut AppHost, client: &Client, label: &str) -> Result<Value> {
     })
 }
 
+#[test]
+fn completed_cli_checks_preserve_account_renames() -> Result<()> {
+    use crate::cli_updates::{Health, Recovery};
+
+    for required_error in [None, Some("Required settings check failed".to_owned())] {
+        let (p, mut host) = fixture()?;
+        host.cli_checks.stop();
+        let mut checked = host.settings.runtime.clients[0].clone();
+        let discovery = checked.discover(&mut host.store, &p.workspace)?;
+        rename(&mut host, &checked, "Renamed during verification")?;
+        match &required_error {
+            Some(reason) => checked.reject_connection(reason.clone())?,
+            None => checked.accept_discovery(&discovery)?,
+        }
+        let mut row = Health::new(
+            Recovery::client(&checked),
+            checked.cli_version.clone(),
+            required_error.clone(),
+        );
+        row.connection = Some(checked);
+        row.catalog = discovery.capabilities();
+        host.cli_checks.record(row);
+        let home = host.dispatch(Request::Home { before: None })?;
+        assert_eq!(home["clients"][0]["label"], "Renamed during verification");
+        assert_eq!(
+            host.runtime.configuration()?.clients[0].label.as_deref(),
+            Some("Renamed during verification")
+        );
+        let saved: Value = serde_json::from_slice(&fs::read(p.root.path().join("settings.json"))?)?;
+        assert_eq!(
+            saved["runtime"]["clients"][0]["label"],
+            "Renamed during verification"
+        );
+        assert_eq!(
+            host.settings.runtime.clients[0].connection_error,
+            required_error
+        );
+        let current = host.runtime.configuration()?;
+        let mut stale = current.clients[0].clone();
+        stale.connection_checked_at_ns -= 1;
+        stale.cli_version = Some("0.0.0".into());
+        stale.label = Some("Original name".into());
+        let mut row = Health::new(Recovery::client(&stale), stale.cli_version.clone(), None);
+        row.connection = Some(stale);
+        host.cli_checks.record(row);
+        host.dispatch(Request::Home { before: None })?;
+        assert_eq!(
+            serde_json::to_value(host.runtime.configuration()?)?,
+            serde_json::to_value(&current)?
+        );
+        let saved: Value = serde_json::from_slice(&fs::read(p.root.path().join("settings.json"))?)?;
+        assert_eq!(saved["runtime"], serde_json::to_value(&current)?);
+        assert_eq!(
+            serde_json::to_value(&host.settings.runtime)?,
+            serde_json::to_value(&current)?
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
     let (mut p, mut host) = fixture()?;
     let first = host.settings.runtime.clients[0].clone();

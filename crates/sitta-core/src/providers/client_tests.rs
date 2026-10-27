@@ -305,6 +305,137 @@ fn selected_execution_reads_only_fresh_account_billing_and_settings() -> Result<
 }
 
 #[test]
+fn thin_execution_read_rejects_connection_evidence_invalidated_during_io() -> Result<()> {
+    use std::sync::{Arc, RwLock};
+
+    let mut project = Project::try_new()?;
+    let fixture = project.fixture(Provider::Codex)?;
+    let mut client = fixture.configured();
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    client.accept_discovery(&discovery)?;
+    let assignment = assignment(&discovery);
+    {
+        let mut connections = project.store.connections.write().unwrap();
+        connections.clients.push(client.clone());
+        connections.catalog = discovery.capabilities();
+    }
+    let connections = project.store.connections.clone();
+    let reason = "Required subscription settings could not be verified.";
+    let metadata = crate::MetadataPolicy::new(
+        Arc::new(RwLock::new(policy(&discovery, &assignment))),
+        Box::new(move |_, _| {
+            connections.write().unwrap().clients[0].reject_connection(reason.into())
+        }),
+    );
+    project.store.set_metadata_policy(metadata);
+    let error = client
+        .discover_for_execution(&mut project.store, &project.workspace, false, &assignment)
+        .err()
+        .expect("A completed failure must invalidate evidence from the in-flight read");
+    assert_eq!(error.to_string(), reason);
+    let connections = project.store.connections.read().unwrap();
+    assert!(connections.clients[0].compatibility.is_none());
+    assert_eq!(
+        connections.clients[0].connection_error.as_deref(),
+        Some(reason)
+    );
+    Ok(())
+}
+
+#[test]
+fn execution_fallback_keeps_a_label_changed_during_metadata_read() -> Result<()> {
+    use std::sync::{Arc, RwLock};
+
+    let mut project = Project::try_new()?;
+    let fixture = project.fixture(Provider::Codex)?;
+    let mut client = fixture.configured();
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    client.accept_discovery(&discovery)?;
+    client.label = Some("Original".into());
+    let assignment = assignment(&discovery);
+    {
+        let mut connections = project.store.connections.write().unwrap();
+        connections.clients.push(client.clone());
+        connections.catalog = discovery.capabilities();
+    }
+    let connections = project.store.connections.clone();
+    let metadata = crate::MetadataPolicy::new(
+        Arc::new(RwLock::new(policy(&discovery, &assignment))),
+        Box::new(move |_, _| {
+            connections.write().unwrap().clients[0].label = Some("Renamed".into());
+            Ok(())
+        }),
+    );
+    metadata.set_connection_writer(Box::new(|_, client, _| {
+        assert_eq!(client.label.as_deref(), Some("Renamed"));
+        Ok(())
+    }))?;
+    project.store.set_metadata_policy(metadata);
+    project.mode(Provider::Codex, "version-99.0.0")?;
+    client.discover_for_execution(&mut project.store, &project.workspace, false, &assignment)?;
+    let connections = project.store.connections.read().unwrap();
+    assert_eq!(connections.clients[0].label.as_deref(), Some("Renamed"));
+    assert_eq!(
+        connections.clients[0].cli_version.as_deref(),
+        Some("99.0.0")
+    );
+    Ok(())
+}
+
+#[test]
+fn execution_fallback_cannot_replace_a_newer_failed_connection_check() -> Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, RwLock};
+
+    let mut project = Project::try_new()?;
+    let fixture = project.fixture(Provider::Codex)?;
+    let mut client = fixture.configured();
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    client.accept_discovery(&discovery)?;
+    let assignment = assignment(&discovery);
+    {
+        let mut connections = project.store.connections.write().unwrap();
+        connections.clients.push(client.clone());
+        connections.catalog = discovery.capabilities();
+    }
+    let mut rejected = client.clone();
+    rejected.reject_connection("Required subscription settings could not be verified.".into())?;
+    // Model a check completed after the fallback but published before it takes the cache lock.
+    rejected.connection_checked_at_ns = u128::from(u64::MAX);
+    let expected = serde_json::to_value(&rejected)?;
+    let connections = project.store.connections.clone();
+    let metadata = crate::MetadataPolicy::new(
+        Arc::new(RwLock::new(policy(&discovery, &assignment))),
+        Box::new(move |_, _| {
+            connections.write().unwrap().clients[0] = rejected.clone();
+            Ok(())
+        }),
+    );
+    let saved = Arc::new(AtomicBool::new(false));
+    let writer_called = saved.clone();
+    metadata.set_connection_writer(Box::new(move |_, _, _| {
+        writer_called.store(true, Ordering::SeqCst);
+        Ok(())
+    }))?;
+    project.store.set_metadata_policy(metadata);
+    project.mode(Provider::Codex, "version-99.0.0")?;
+    let result =
+        client.discover_for_execution(&mut project.store, &project.workspace, false, &assignment);
+    assert!(
+        !saved.load(Ordering::SeqCst),
+        "Older evidence must not reach the settings writer"
+    );
+    let error = result
+        .err()
+        .expect("Older connection evidence must be rejected");
+    assert!(error.to_string().contains("a newer check finished"));
+    let connections = project.store.connections.read().unwrap();
+    assert_eq!(serde_json::to_value(&connections.clients[0])?, expected);
+    assert_eq!(connections.catalog, discovery.capabilities());
+    Ok(())
+}
+
+#[test]
 fn changed_execution_evidence_falls_back_once_then_uses_the_new_connection() -> Result<()> {
     for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
         let mut project = Project::try_new()?;

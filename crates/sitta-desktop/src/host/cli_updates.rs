@@ -16,7 +16,10 @@ impl AppHost {
                     && client.profile == update.profile
                     && client.executable == update.executable
             }) {
+                // The check captured metadata before the user may have renamed this account.
+                let label = client.label.clone();
                 *client = update.clone();
+                client.label = label;
                 if client.compatibility.is_some() {
                     next.runtime.catalog.retain(|entry| {
                         !(entry.model.provider == client.provider.identity().0

@@ -417,7 +417,26 @@ impl Client {
                 };
                 match read {
                     Err(error) if error.is::<super::ChangedConnection>() => {}
-                    result => return result,
+                    Err(error) => return Err(error),
+                    Ok(discovery) => {
+                        let connections = store.connections.read().map_err(|_| {
+                            anyhow::anyhow!(
+                                "Connection evidence is unavailable after a failed update"
+                            )
+                        })?;
+                        // A completed check may invalidate saved evidence while the CLI is read.
+                        if let Some(current) = connections.clients.iter().find(|current| {
+                            client.same_connection(current)
+                                && current.connection_checked_at_ns
+                                    > client.connection_checked_at_ns
+                        }) {
+                            if let Some(reason) = &current.connection_error {
+                                anyhow::bail!("{reason}");
+                            }
+                            anyhow::bail!("Check the connection again because a newer check finished while this read was running.");
+                        }
+                        return Ok(discovery);
+                    }
                 }
             }
             let discovery =
@@ -429,6 +448,18 @@ impl Client {
             let mut connections = store.connections.write().map_err(|_| {
                 anyhow::anyhow!("Connection evidence is unavailable after a failed update")
             })?;
+            if let Some(saved) = connections
+                .clients
+                .iter()
+                .find(|saved| client.same_connection(saved))
+            {
+                ensure!(
+                    saved.connection_checked_at_ns <= updated.connection_checked_at_ns,
+                    "Check the connection again because a newer check finished before this result could be saved."
+                );
+                // Metadata cannot replace a name edited while the CLI was being read.
+                updated.label = saved.label.clone();
+            }
             if let Some(policy) = &store.metadata_policy {
                 policy.save_connection(&updated, &catalog)?;
             }
