@@ -337,8 +337,17 @@ pub(super) fn merge_quota(
     let at = now()?;
     store.merge_provider_snapshot("anthropic", account, |old| {
         let credits_enabled = quota.credits_enabled;
+        let reported: Vec<_> = quota
+            .observations
+            .iter()
+            .map(|o| o.bucket.clone())
+            .collect();
         let mut merged = quota.merge(old, at);
         if full_metadata {
+            merged.observations.retain(|o| {
+                reported.contains(&o.bucket)
+                    || (merged.blocked && merged.exhaustion_only && o.used_percent == 100.0)
+            });
             // A fresh unknown setting revokes previous opt-in evidence.
             // Only sparse rate events may retain the previous setting.
             merged.credits_enabled = credits_enabled;
@@ -388,10 +397,16 @@ pub(super) fn observe_quota(
     value: &Value,
     at: i64,
 ) -> Result<ClaudeQuota> {
+    // Only the full CLI metadata path can add policy. Rate events below share
+    // snapshot storage, but never enter this settings-writing boundary.
+    let quota = protocol::quota(account, value, at).and_then(|quota| {
+        store.observe_quota_metadata(&quota.observations)?;
+        Ok(quota)
+    });
     save_quota_snapshot(
         store,
         account,
-        protocol::quota(account, value, at),
+        quota,
         true,
         value
             .get("subscription_type")
@@ -1118,6 +1133,10 @@ impl ClaudeAttempt {
     pub(super) fn refresh_quota_observation(&mut self, store: &mut Store) -> Result<()> {
         let value = self.rpc(store, "get_usage", json!({"skip_behaviors":true}))?;
         self.state.quota = observe_quota(store, &self.state.account, &value, now()?)?;
+        store.refresh_policy(
+            store.attempt(self.state.attempt_id)?.task_id,
+            &mut self.policy,
+        )?;
         store.save_provider_state(self.state.attempt_id, &self.state)?;
         Ok(())
     }

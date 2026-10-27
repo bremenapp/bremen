@@ -222,13 +222,19 @@ impl ClaudeQuota {
             return false;
         }
         let mut stale = false;
-        for limit in &rule.limits {
-            let Some(observation) = self.observations.iter().find(|o| {
-                o.bucket.provider == a.model.provider
-                    && o.bucket.account == a.model.account
-                    && o.bucket.product == a.model.product
-                    && o.bucket.window == limit.window
-            }) else {
+        for observation in &self.observations {
+            let bucket = &observation.bucket;
+            if bucket.provider != a.model.provider
+                || bucket.account != a.model.account
+                || bucket.product != a.model.product
+            {
+                continue;
+            }
+            let Some(limit) = rule
+                .limits
+                .iter()
+                .find(|limit| limit.window == bucket.window)
+            else {
                 return false;
             };
             let ceiling = limit.ceiling(observation.resets_ms);
@@ -255,7 +261,7 @@ impl ClaudeQuota {
         stale
     }
 
-    /// Check provider-specific subscription evidence and every configured quota cap.
+    /// Check billing and mapping evidence, then every reported quota window.
     pub fn authorize(&self, a: &Assignment, p: &Policy, now: i64) -> Result<()> {
         ensure!(
             a.model.provider == "anthropic" && a.model.product == "claude-code",
@@ -263,7 +269,7 @@ impl ClaudeQuota {
         );
         ensure!(
             self.unsupported.is_empty(),
-            "Claude reported usage limits Bremen cannot interpret: {}",
+            "The model-to-quota mapping for these Claude limits is unverified: {}",
             self.unsupported.join(", ")
         );
         ensure!(
@@ -278,20 +284,13 @@ impl ClaudeQuota {
             .iter()
             .find(|m| m.model == a.model)
             .context("The Claude model policy is missing")?;
-        for name in ["300m", "10080m"] {
-            ensure!(
-                rule.limits.iter().any(|l| l.window == name),
-                "Both the Claude five-hour and weekly usage caps are required"
-            );
-        }
         ensure!(
             self.observations
                 .iter()
                 .all(|o| o.bucket.account == a.model.account
                     && o.bucket.provider == a.model.provider
-                    && o.bucket.product == a.model.product
-                    && rule.limits.iter().any(|l| l.window == o.bucket.window)),
-            "The Claude usage limit has no matching policy"
+                    && o.bucket.product == a.model.product),
+            "The Claude account or product does not match"
         );
         if a.selection
             .as_ref()
@@ -497,6 +496,27 @@ pub(super) fn observation(
         window_not_started: false,
     })
 }
+
+fn merge_observation(
+    observations: &mut Vec<QuotaObservation>,
+    observed: QuotaObservation,
+) -> Result<()> {
+    if let Some(previous) = observations
+        .iter_mut()
+        .find(|o| o.bucket == observed.bucket)
+    {
+        ensure!(
+            previous.resets_ms.abs_diff(observed.resets_ms) <= 1000,
+            "The Claude usage limit row and window have different reset times"
+        );
+        previous.used_percent = previous.used_percent.max(observed.used_percent);
+        previous.resets_ms = previous.resets_ms.min(observed.resets_ms);
+    } else {
+        observations.push(observed);
+    }
+    Ok(())
+}
+
 pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
     ensure!(
         v.get("rate_limits_available").and_then(Value::as_bool) == Some(true),
@@ -520,9 +540,9 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
         ..ClaudeQuota::default()
     };
     for (name, key) in [("five_hour", "300m"), ("seven_day", "10080m")] {
-        let w = q
-            .get(name)
-            .context("A required Claude usage window is missing")?;
+        let Some(w) = q.get(name).filter(|w| !w.is_null()) else {
+            continue;
+        };
         let used = w
             .get("utilization")
             .and_then(Value::as_f64)
@@ -587,8 +607,8 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
             | "member_dashboard_available"
             | "seven_day_breakdown" => {}
             "limits" => {
-                // New CLI replies also carry server-defined rows. Only accept
-                // rows equivalent to the two supported account-wide meters.
+                // Account-wide rows apply to the product regardless of duration.
+                // Scoped rows still require a verified model mapping.
                 let rows = value
                     .as_array()
                     .context("Invalid Claude usage limit row format")?;
@@ -604,18 +624,16 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
                     let (key, group) = match kind {
                         "session" => ("300m", "session"),
                         "weekly_all" => ("10080m", "weekly"),
-                        _ => {
-                            result.unsupported.push(format!("limits.{kind}"));
-                            continue;
-                        }
+                        _ => (kind, text(row, "group")?),
                     };
-                    ensure!(seen.insert(key), "Duplicate Claude usage limit row");
-                    if !row.get("scope").is_none_or(Value::is_null)
+                    if kind == "weekly_scoped"
+                        || !row.get("scope").is_none_or(Value::is_null)
                         || row.get("group").and_then(Value::as_str) != Some(group)
                     {
                         result.unsupported.push(format!("limits.{kind}.scope"));
                         continue;
                     }
+                    ensure!(seen.insert(key), "Duplicate Claude usage limit row");
                     let percent = row
                         .get("percent")
                         .and_then(Value::as_f64)
@@ -633,17 +651,7 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
                         .unix_timestamp_nanos()
                         / 1_000_000;
                     let observed = observation(account, key, percent, reset.try_into()?, now)?;
-                    let legacy = result
-                        .observations
-                        .iter_mut()
-                        .find(|o| o.bucket.window == key)
-                        .expect("required meter parsed above");
-                    ensure!(
-                        legacy.resets_ms.abs_diff(observed.resets_ms) <= 1000,
-                        "The Claude usage limit row and window have different reset times"
-                    );
-                    legacy.used_percent = legacy.used_percent.max(observed.used_percent);
-                    legacy.resets_ms = legacy.resets_ms.min(observed.resets_ms);
+                    merge_observation(&mut result.observations, observed)?;
                     // is_active selects the displayed headline; false does not
                     // mean the weekly limit has stopped applying.
                 }
@@ -651,6 +659,27 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
             "model_scoped" | "weekly_scoped_shares" if validated_fable.is_some() => {}
             "model_scoped" | "weekly_scoped_shares"
                 if value.as_array().is_some_and(Vec::is_empty) => {}
+            "seven_day_opus" | "seven_day_sonnet" => result.unsupported.push(name.clone()),
+            _ if value.get("utilization").is_some()
+                && value.get("scope").is_none_or(Value::is_null) =>
+            {
+                let used = value["utilization"]
+                    .as_f64()
+                    .context("The Claude usage percentage is missing")?;
+                let reset = OffsetDateTime::parse(text(value, "resets_at")?, &Rfc3339)?
+                    .unix_timestamp_nanos()
+                    / 1_000_000;
+                merge_observation(
+                    &mut result.observations,
+                    observation(account, name, used, reset.try_into()?, now)?,
+                )?;
+                if let Some(reason) = value.get("locked_reason").filter(|v| !v.is_null()) {
+                    result.block(&format!(
+                        "Claude locked the {name} window ({})",
+                        reason.as_str().unwrap_or("no reason given")
+                    ));
+                }
+            }
             _ => result.unsupported.push(name.clone()),
         }
     }
@@ -736,6 +765,12 @@ pub(super) fn display_quota(
         .flatten()
     {
         let kind = row.get("kind").and_then(Value::as_str).unwrap_or("unknown");
+        if row.get("scope").is_none_or(Value::is_null)
+            && kind != "weekly_scoped"
+            && observations.iter().any(|o| o.bucket.window == kind)
+        {
+            continue;
+        }
         let common = match (kind, row.get("scope").is_none_or(Value::is_null)) {
             ("session", true) => Some(("300m", 300)),
             ("weekly_all", true) => Some(("10080m", 10080)),
@@ -842,6 +877,14 @@ pub(super) fn display_rate_event(
     display
 }
 
+fn event_window_id(name: &str) -> &str {
+    match name {
+        "five_hour" => "300m",
+        "seven_day" => "10080m",
+        _ => name,
+    }
+}
+
 pub(super) fn rate_event(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
     let mut result = ClaudeQuota {
         exhaustion_only: v.get("status").and_then(Value::as_str) == Some("rejected"),
@@ -857,54 +900,62 @@ pub(super) fn rate_event(account: &str, v: &Value, now: i64) -> Result<ClaudeQuo
             v.get("status").and_then(Value::as_str).unwrap_or("missing")
         ));
     }
-    if !matches!(
-        v.get("rateLimitType").and_then(Value::as_str),
-        Some("five_hour" | "seven_day")
-    ) {
-        result.unsupported.push("rateLimitType".into());
-    }
     let windows = v
         .get("unifiedWindows")
         .and_then(Value::as_object)
         .context("The combined Claude usage limit event is missing")?;
-    for (name, key) in [("five_hour", "300m"), ("seven_day", "10080m")] {
-        let w = windows
-            .get(name)
-            .context("A required usage window is missing from the Claude event")?;
-        let used = w
+    for (name, window) in windows {
+        if window.is_null() {
+            continue;
+        }
+        if matches!(name.as_str(), "seven_day_opus" | "seven_day_sonnet")
+            || !window.get("scope").is_none_or(Value::is_null)
+        {
+            result.unsupported.push(name.clone());
+            continue;
+        }
+        ensure!(
+            !name.trim().is_empty(),
+            "The Claude usage window name is missing"
+        );
+        let used = window
             .get("utilization")
             .and_then(Value::as_f64)
             .filter(|n| (0.0..=1.0).contains(n))
             .context("Invalid Claude event usage unit")?;
-        let reset = w
+        let reset = window
             .get("resetsAt")
             .and_then(Value::as_i64)
             .and_then(|s| s.checked_mul(1000))
             .context("The Claude event reset time is missing")?;
-        result
-            .observations
-            .push(observation(account, key, used * 100.0, reset, now)?);
+        result.observations.push(observation(
+            account,
+            event_window_id(name),
+            used * 100.0,
+            reset,
+            now,
+        )?);
     }
-    result.unsupported.extend(
-        windows
-            .keys()
-            .filter(|k| !matches!(k.as_str(), "five_hour" | "seven_day"))
-            .cloned(),
+    ensure!(
+        !result.observations.is_empty() || !result.unsupported.is_empty(),
+        "The Claude event usage windows are unavailable"
     );
-    // A rejection names the window it ran out; that window is spent until it resets.
-    if result.exhaustion_only {
-        let spent = match v.get("rateLimitType").and_then(Value::as_str) {
-            Some("five_hour") => Some("300m"),
-            Some("seven_day") => Some("10080m"),
-            _ => None,
-        };
-        if let Some(o) = result
-            .observations
-            .iter_mut()
-            .find(|o| Some(o.bucket.window.as_str()) == spent)
-        {
-            o.used_percent = 100.0;
+    // A rejection names the window it ran out, including new account-wide IDs.
+    // The event must carry that window's reset evidence; it cannot invent policy.
+    let reported = v
+        .get("rateLimitType")
+        .and_then(Value::as_str)
+        .map(event_window_id);
+    if let Some(observation) = result
+        .observations
+        .iter_mut()
+        .find(|observation| Some(observation.bucket.window.as_str()) == reported)
+    {
+        if result.exhaustion_only {
+            observation.used_percent = 100.0;
         }
+    } else {
+        result.unsupported.push("rateLimitType".into());
     }
     result.display_windows = Some(display_rate_event(v, now, &result.observations));
     let not_using = v.get("isUsingOverage").and_then(Value::as_bool) == Some(false)

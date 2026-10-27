@@ -1,0 +1,296 @@
+use super::*;
+
+fn refresh(host: &mut AppHost) -> Result<Value> {
+    let model = host.settings.catalog[0].model.clone();
+    host.dispatch(Request::RefreshUsage {
+        provider: model.provider,
+        account: model.account,
+    })?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !host.usage_refresh.running().is_empty() {
+        ensure!(
+            Instant::now() < deadline,
+            "The metadata peer did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    host.dispatch(Request::Home { before: None })
+}
+fn cap(policy: &sitta_core::Policy, window: &str) -> Option<f64> {
+    policy.models[0]
+        .limits
+        .iter()
+        .find(|limit| limit.window == window)
+        .map(|limit| limit.max_percent)
+}
+fn saved_policy(p: &Project) -> Result<sitta_core::Policy> {
+    let saved: Value = serde_json::from_slice(&fs::read(p.root.path().join("settings.json"))?)?;
+    Ok(serde_json::from_value(saved["runtime"]["policy"].clone())?)
+}
+fn run_local_turn(host: &mut AppHost) -> Result<()> {
+    run(host)?;
+    approve_fixture_file(host)?;
+    let state = wait(host, settled)?;
+    ensure!(
+        state.limit_question.is_none() && state.waiting_until.is_none(),
+        "Unexpected quota stop: {state:?}"
+    );
+    ensure!(
+        !host
+            .store
+            .report(host.view.as_ref().unwrap().0)?
+            .attempts
+            .is_empty(),
+        "The local peer never started"
+    );
+    Ok(())
+}
+
+#[test]
+fn new_windows_from_background_reads_are_saved_and_keep_user_caps() -> Result<()> {
+    for override_percent in [None, Some(65.0)] {
+        let overrides = override_percent
+            .map(|value| [("300m".into(), value)].into())
+            .unwrap_or_default();
+        let (p, mut host) = quota_fixture("quota-weekly", overrides)?;
+        assert_eq!(cap(&saved_policy(&p)?, "300m"), None);
+        p.mode(FixtureProvider::Codex, "")?;
+        let home = refresh(&mut host)?;
+        let policy: sitta_core::Policy = serde_json::from_value(home["policy"].clone())?;
+        assert_eq!(cap(&policy, "300m"), Some(override_percent.unwrap_or(90.0)));
+        assert_eq!(cap(&saved_policy(&p)?, "300m"), cap(&policy, "300m"));
+        assert!(home["usage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|account| account["windows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|window| window["window"] == "300m")));
+        host.dispatch(Request::SetLimits {
+            provider: Provider::Codex,
+            account: Some(policy.models[0].model.account.clone()),
+            limits: [("300m".into(), 73.0)].into(),
+        })?;
+        let saved = fs::read(p.root.path().join("settings.json"))?;
+        refresh(&mut host)?;
+        assert_eq!(cap(&saved_policy(&p)?, "300m"), Some(73.0));
+        assert_eq!(
+            fs::read(p.root.path().join("settings.json"))?,
+            saved,
+            "An unchanged read must not rewrite settings"
+        );
+        run_local_turn(&mut host)?;
+        drop(host);
+        let reopened = AppHost::open(p.root.path())?;
+        assert_eq!(cap(&reopened.settings.runtime.policy, "300m"), Some(73.0));
+    }
+    Ok(())
+}
+
+#[test]
+fn preflight_reads_add_windows_without_a_home_refresh_or_reconnection() -> Result<()> {
+    for override_percent in [None, Some(67.0)] {
+        let overrides = override_percent
+            .map(|value| [("300m".into(), value)].into())
+            .unwrap_or_default();
+        let (p, mut host) = quota_fixture("quota-weekly", overrides)?;
+        p.mode(FixtureProvider::Codex, "")?;
+        run_local_turn(&mut host)?;
+        assert_eq!(
+            cap(&saved_policy(&p)?, "300m"),
+            Some(override_percent.unwrap_or(90.0))
+        );
+        let home = host.home(None)?;
+        let policy: sitta_core::Policy = serde_json::from_value(home["policy"].clone())?;
+        assert_eq!(cap(&policy, "300m"), cap(&saved_policy(&p)?, "300m"));
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_windows_keep_the_saved_cap_and_display_but_do_not_block_execution() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let account = host.settings.catalog[0].model.account.clone();
+    host.dispatch(Request::SetLimits {
+        provider: Provider::Codex,
+        account: Some(account),
+        limits: [("300m".into(), 5.0)].into(),
+    })?;
+    p.mode(FixtureProvider::Codex, "quota-weekly")?;
+    let home = refresh(&mut host)?;
+    assert_eq!(cap(&saved_policy(&p)?, "300m"), Some(5.0));
+    assert!(home["usage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|account| account["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|window| window["window"] == "300m" && window["used_percent"] == 10.0)));
+    run_local_turn(&mut host)?;
+    Ok(())
+}
+
+#[test]
+fn a_full_read_with_no_windows_cannot_reuse_previous_capacity() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "quota-empty")?;
+    run(&mut host)?;
+    let state = wait(&host, |state| !state.running)?;
+    assert!(
+        state
+            .status
+            .as_deref()
+            .is_some_and(|status| status.contains("quota observations are unavailable")),
+        "{state:?}"
+    );
+    assert!(host.store.report(p.task.id)?.attempts.is_empty());
+    Ok(())
+}
+
+#[test]
+fn metadata_caps_survive_a_settings_edit_prepared_before_the_read() -> Result<()> {
+    let (p, mut host) = quota_fixture("quota-weekly", BTreeMap::new())?;
+    let mut stale = host.settings.clone();
+    p.mode(FixtureProvider::Codex, "")?;
+    refresh(&mut host)?;
+    stale.runtime.policy.models[0].limits[0].max_percent = 71.0;
+    host.save_settings(&stale)?;
+    let saved = saved_policy(&p)?;
+    assert_eq!(cap(&saved, "300m"), Some(90.0));
+    assert_eq!(cap(&saved, "10080m"), Some(71.0));
+    assert_eq!(saved, host.runtime.policy()?);
+    Ok(())
+}
+
+#[test]
+fn unreadable_settings_do_not_publish_caps_or_admit_work() -> Result<()> {
+    let (p, mut host) = quota_fixture("quota-weekly", BTreeMap::new())?;
+    let path = p.root.path().join("settings.json");
+    let saved = fs::read(&path)?;
+    // A broken settings file must not be replaced with an incomplete snapshot.
+    fs::write(&path, b"invalid settings")?;
+    p.mode(FixtureProvider::Codex, "")?;
+    run(&mut host)?;
+    let state = wait(&host, |state| !state.running)?;
+    assert!(
+        state
+            .status
+            .as_deref()
+            .is_some_and(|s| s.contains("Execution stopped:")),
+        "{state:?}"
+    );
+    assert!(host.store.report(p.task.id)?.attempts.is_empty());
+    assert_eq!(cap(&host.runtime.policy()?, "300m"), None);
+    assert_eq!(fs::read(&path)?, b"invalid settings");
+    fs::write(&path, saved)?;
+    refresh(&mut host)?;
+    assert_eq!(cap(&saved_policy(&p)?, "300m"), Some(90.0));
+    Ok(())
+}
+
+#[test]
+fn closing_does_not_wait_for_metadata_or_let_it_overwrite_the_next_host() -> Result<()> {
+    for check_cli in [false, true] {
+        for explicit_shutdown in [false, true] {
+            let (p, mut host) = quota_fixture("quota-weekly", BTreeMap::new())?;
+            let usage_reader = host.usage_refresh.clone();
+            let model = host.settings.catalog[0].model.clone();
+            p.mode(FixtureProvider::Codex, "cancel-before-submit")?;
+            let check_reader = if check_cli {
+                host.settings.runtime.clients[0].compatibility = None;
+                host.cli_checks.expire();
+                host.dispatch(Request::CheckCliVersions {})?;
+                Some(host.cli_checks.worker_lifetime())
+            } else {
+                host.dispatch(Request::RefreshUsage {
+                    provider: model.provider,
+                    account: model.account.clone(),
+                })?;
+                None
+            };
+            let running = || match &check_reader {
+                Some(reader) => reader.strong_count() > 0,
+                None => !usage_reader.running().is_empty(),
+            };
+            let peer = p.root.path().join("codex");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !peer.join("quota-ready").exists() {
+                ensure!(Instant::now() < deadline, "The metadata peer did not block");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let (closed, completion) = std::sync::mpsc::channel();
+            let closer = std::thread::spawn(move || {
+                let result = if explicit_shutdown {
+                    host.dispatch(Request::Shutdown {}).map(|_| ())
+                } else {
+                    Ok(())
+                };
+                drop(host);
+                closed.send(result).unwrap();
+            });
+            // The peer cannot reply until after closure is observed. The deadline
+            // only rescues a regressed join so the test can clean up its process.
+            let result = completion.recv_timeout(Duration::from_secs(5));
+            if result.is_err() {
+                fs::write(peer.join("quota-release"), "")?;
+            }
+            closer.join().unwrap();
+            result.context("Host closure waited for a blocked CLI metadata read")??;
+            assert!(running());
+            let mut next = AppHost::open(p.root.path())?;
+            next.dispatch(Request::SetLimits {
+                provider: Provider::Codex,
+                account: Some(model.account),
+                limits: [("10080m".into(), 63.0)].into(),
+            })?;
+            let saved = fs::read(p.root.path().join("settings.json"))?;
+            fs::write(peer.join("quota-release"), "")?;
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while running() {
+                ensure!(
+                    Instant::now() < deadline,
+                    "The old metadata reader did not finish"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+            assert_eq!(cap(&saved_policy(&p)?, "300m"), None);
+            assert_eq!(cap(&saved_policy(&p)?, "10080m"), Some(63.0));
+            // A fresh host can still learn the delayed window on its next read.
+            refresh(&mut next)?;
+            assert_eq!(cap(&saved_policy(&p)?, "300m"), Some(90.0));
+            assert_eq!(cap(&saved_policy(&p)?, "10080m"), Some(63.0));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn closing_survives_a_panicking_metadata_writer() -> Result<()> {
+    let p = Project::try_new()?;
+    let mut host = AppHost::open(p.root.path())?;
+    host.runtime.configure_metadata_policy(Box::new(|_, _| {
+        panic!("Metadata writer failed while holding the policy lock");
+    }))?;
+    let mut reader = sitta_core::Store::open(&p.db)?;
+    reader.set_metadata_policy(host.runtime.metadata_policy().unwrap());
+    assert!(
+        std::thread::spawn(move || reader.observe_quota_metadata(&[]))
+            .join()
+            .is_err()
+    );
+    assert!(host.runtime.policy().is_err());
+    assert!(host.dispatch(Request::Home { before: None }).is_err());
+    assert_eq!(
+        host.dispatch(Request::ShutdownStatus {})?["running_tasks"],
+        0
+    );
+    assert_eq!(host.dispatch(Request::Shutdown {})?["stopped"], true);
+    drop(host);
+    AppHost::open(p.root.path())?;
+    Ok(())
+}

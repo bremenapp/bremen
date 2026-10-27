@@ -69,7 +69,6 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
                     "missing-cancel-receipt",
                     "queued-input cancellation receipt",
                 ),
-                ("missing-window", "billing evidence"),
                 ("missing-extra", "additional-billing status"),
             ],
             vec![
@@ -141,6 +140,16 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
             let mut expected = baseline.clone();
             expected.push(feature);
             assert_eq!(compatibility.unverified, expected, "{mode}");
+        }
+        if provider == Provider::Claude {
+            for mode in ["weekly-only", "missing-window"] {
+                project.mode(fixture, mode)?;
+                let discovery = client.discover(&mut project.store, &project.workspace)?;
+                assert_eq!(
+                    discovery.observations().len(),
+                    if mode == "weekly-only" { 1 } else { 2 }
+                );
+            }
         }
         for (mode, missing) in failures {
             project.mode(fixture, mode)?;

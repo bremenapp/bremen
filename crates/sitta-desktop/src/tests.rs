@@ -22,6 +22,8 @@ use support::{Project, Provider as FixtureProvider};
 
 #[path = "cli_update_tests.rs"]
 mod cli_updates;
+#[path = "quota_tests.rs"]
+mod quotas;
 
 #[path = "account_tests.rs"]
 mod accounts;
@@ -31,14 +33,18 @@ mod notifications;
 mod recommendations;
 
 fn fixture() -> Result<(Project, AppHost)> {
+    quota_fixture("", BTreeMap::new())
+}
+fn quota_fixture(mode: &str, limits: BTreeMap<String, f64>) -> Result<(Project, AppHost)> {
     let mut p = Project::try_new()?;
     let client = p.fixture(FixtureProvider::Codex)?;
+    p.mode(FixtureProvider::Codex, mode)?;
     let mut host = AppHost::open(p.root.path())?;
     host.dispatch(Request::Connect {
         client: Client::new(Provider::Codex, client.executable),
         workspace: Some(p.workspace.clone()),
         max_percent: 90.0,
-        limits: BTreeMap::new(),
+        limits,
     })?;
     for member in host.store.default_crew()?.config.roles {
         let role = host.store.role_revision(member.definition.unwrap())?;

@@ -24,6 +24,59 @@ pub struct TaskRuntime {
 }
 
 impl TaskRuntime {
+    /// Install the desktop settings writer before creating task controllers.
+    pub fn configure_metadata_policy(
+        &mut self,
+        update: Box<crate::MetadataPolicyUpdate>,
+    ) -> Result<()> {
+        let config = Arc::get_mut(&mut self.config)
+            .context("Configure usage policy before opening tasks")?;
+        config.metadata_policy = Some(crate::MetadataPolicy::new(config.policy.clone(), update));
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn metadata_policy(&self) -> Option<crate::MetadataPolicy> {
+        self.config.metadata_policy.clone()
+    }
+
+    pub fn policy(&self) -> Result<Policy> {
+        Ok(self
+            .config
+            .policy
+            .read()
+            .map_err(|_| {
+                anyhow::anyhow!("Execution policy is unavailable after a failed settings update")
+            })?
+            .clone())
+    }
+
+    /// Save trusted settings and publish their policy under one admission lock.
+    /// A failed save leaves the live policy unchanged.
+    pub fn save_policy(
+        &self,
+        next: &Policy,
+        save: impl FnOnce(&Policy) -> Result<()>,
+    ) -> Result<()> {
+        let mut current = self.config.policy.write().map_err(|_| {
+            anyhow::anyhow!("Execution policy is unavailable after a failed settings update")
+        })?;
+        let mut next = next.clone();
+        next.retain_quota_limits(&current);
+        save(&next)?;
+        let changed = *current != next;
+        *current = next;
+        drop(current);
+        if changed {
+            for task in self.tasks.values() {
+                let mut state = task.execution.shared.lock();
+                state.changed();
+                task.execution.shared.ready.notify_all();
+            }
+        }
+        Ok(())
+    }
+
     pub fn ensure_provider_idle(&self, provider: flow::Provider) -> Result<()> {
         let clients = self
             .config
@@ -122,7 +175,7 @@ impl TaskRuntime {
         &mut self,
         next: &RuntimeConfig,
         removing: Option<(&str, &str)>,
-        save: impl FnOnce() -> Result<()>,
+        save: impl FnOnce(&Policy) -> Result<()>,
     ) -> Result<()> {
         ensure!(!self.closed, "The app runtime has stopped.");
         for client in &next.clients {
@@ -136,14 +189,8 @@ impl TaskRuntime {
         if let Some((provider, account)) = removing {
             self.ensure_account_idle(provider, account)?;
         }
-        save()?;
+        self.save_policy(&next.policy, save)?;
         *clients = next.clients.clone();
-        *self
-            .config
-            .policy
-            .write()
-            .expect("Runtime settings must not be used after a panicking update") =
-            next.policy.clone();
         Ok(())
     }
 

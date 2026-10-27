@@ -66,13 +66,19 @@ impl CodexQuota {
             && self.credits_observed_ms.is_some_and(|at| {
                 at >= 0 && at <= now && rule.limits.iter().any(|limit| now - at > limit.max_age_ms)
             });
-        for limit in &rule.limits {
-            let Some(observation) = self.observations.iter().find(|o| {
-                o.bucket.provider == a.model.provider
-                    && o.bucket.account == a.model.account
-                    && o.bucket.product == a.model.product
-                    && o.bucket.window == limit.window
-            }) else {
+        for observation in &self.observations {
+            let bucket = &observation.bucket;
+            if bucket.provider != a.model.provider
+                || bucket.account != a.model.account
+                || bucket.product != a.model.product
+            {
+                continue;
+            }
+            let Some(limit) = rule
+                .limits
+                .iter()
+                .find(|limit| limit.window == bucket.window)
+            else {
                 return false;
             };
             let ceiling = limit.ceiling(observation.resets_ms);
@@ -87,7 +93,7 @@ impl CodexQuota {
         stale
     }
 
-    /// Check provider-specific subscription evidence and every configured quota cap.
+    /// Check billing and mapping evidence, then every reported quota window.
     pub fn authorize(&self, assignment: &Assignment, policy: &Policy, now: i64) -> Result<()> {
         self.check_usage(
             policy.allows_credits(crate::providers::Provider::Codex, &assignment.model.account),
@@ -106,16 +112,6 @@ impl CodexQuota {
             .iter()
             .find(|p| p.model == assignment.model)
             .context("missing model policy")?;
-        ensure!(
-            self.observations
-                .iter()
-                .filter(|o| o.bucket.product == assignment.model.product)
-                .all(|o| rule
-                    .limits
-                    .iter()
-                    .any(|limit| limit.window == o.bucket.window)),
-            "a reported Codex quota window has no configured cap"
-        );
         if self.ordinary_usage_allowed != Some(true)
             || assignment.selection.as_ref().is_some_and(|selection| {
                 !super::included_speed(

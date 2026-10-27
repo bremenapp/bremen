@@ -167,7 +167,7 @@ impl AntigravityQuotaRejection {
 }
 impl std::fmt::Display for AntigravityQuotaRejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Unverified Antigravity usage window")
+        f.write_str("The Antigravity usage response contains an unknown model group")
     }
 }
 impl std::error::Error for AntigravityQuotaRejection {}
@@ -187,7 +187,7 @@ pub struct AntigravityQuota {
     pub unsupported: Option<AntigravityQuotaRejection>,
 }
 impl AntigravityQuota {
-    /// Check provider-specific subscription evidence and every configured quota cap.
+    /// Check billing and mapping evidence, then every reported quota window.
     pub fn authorize(&self, assignment: &Assignment, policy: &Policy, at: i64) -> Result<()> {
         ensure!(
             assignment.model.provider == "google"
@@ -196,8 +196,8 @@ impl AntigravityQuota {
             "The Antigravity account or product does not match"
         );
         ensure!(
-            self.unsupported.as_ref().is_none_or(|r| !r.active(at)) && self.observations.len() == 1,
-            "Refresh the Antigravity usage limits"
+            self.unsupported.as_ref().is_none_or(|r| !r.active(at)),
+            "The Antigravity usage response contains an unknown model group"
         );
         ensure!(
             !self.credits_enabled
@@ -214,20 +214,19 @@ impl AntigravityQuota {
             .find(|r| r.model == assignment.model)
             .context("The Antigravity model policy is missing")?;
         ensure!(
-            rule.limits.len() == 1
-                && rule.limits[0].window == "gemini-weekly"
-                && self.observations[0].bucket.window == "gemini-weekly"
-                && self.credits_checked_ms >= 0
+            self.credits_checked_ms >= 0
                 && self.credits_checked_ms <= at
-                && at - self.credits_checked_ms <= rule.limits[0].max_age_ms,
+                && rule
+                    .limits
+                    .iter()
+                    .all(|limit| at - self.credits_checked_ms <= limit.max_age_ms),
             "Verify the actual Antigravity usage windows and additional billing settings"
         );
         Ok(())
     }
-    /// The latest read is the account's usage; a read without the usage
-    /// window keeps the last one until it resets. Nothing Sitta inferred from
-    /// comparing reads blocks the next one.
-    pub(super) fn merge(mut self, old: Option<Self>, at: i64) -> Self {
+    /// The latest read supplies admission evidence; only display history keeps
+    /// missing windows until reset. Empty usage never reuses old capacity.
+    pub(super) fn merge(mut self, old: Option<Self>, _at: i64) -> Self {
         if let Some(old) = old {
             crate::presentation::merge_display_windows(
                 &mut self.display_windows,
@@ -235,13 +234,6 @@ impl AntigravityQuota {
                 old.display_windows.clone(),
                 &old.observations,
             );
-            if self.observations.is_empty() {
-                self.observations = old
-                    .observations
-                    .into_iter()
-                    .filter(|o| o.resets_ms > at)
-                    .collect();
-            }
         }
         self
     }
@@ -295,64 +287,61 @@ pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<AntigravityQuot
     let groups = v["groups"]
         .as_array()
         .context("The Antigravity account usage limit is missing")?;
-    let mut observation = None;
-    let mut third_party = false;
-    let display_windows = display_windows(v, at);
+    // Only gemini- models enter the catalog and admission path. The other
+    // known group remains visible without supplying quota for those models.
+    if groups
+        .iter()
+        .any(|group| group["name"] != "Gemini Models" && group["name"] != "Claude and GPT models")
+    {
+        return Err(AntigravityQuotaRejection::observed(v, at).into());
+    }
+    let mut observations = Vec::new();
+    let mut names = std::collections::HashSet::new();
+    let mut windows = std::collections::HashSet::new();
     for group in groups {
-        let (expected, relevant) = match text(group, "name")? {
-            "Gemini Models" => ("gemini-weekly", true),
-            "Claude and GPT models" => {
-                ensure!(!third_party, "Duplicate Antigravity usage limit group");
-                third_party = true;
-                ("3p-weekly", false)
-            }
-            _ => return Err(AntigravityQuotaRejection::observed(v, at).into()),
-        };
+        let name = text(group, "name")?;
+        ensure!(
+            names.insert(name),
+            "Duplicate Antigravity usage limit group"
+        );
+        if name == "Claude and GPT models" {
+            continue;
+        }
         let buckets = group["buckets"]
             .as_array()
             .context("The Antigravity usage window is missing")?;
-        if buckets.len() != 1
-            || text(&buckets[0], "id")? != expected
-            || text(&buckets[0], "window")? != "weekly"
-        {
-            return Err(AntigravityQuotaRejection::observed(v, at).into());
+        for bucket in buckets {
+            let window = text(bucket, "id")?;
+            ensure!(windows.insert(window), "Duplicate Antigravity usage window");
+            let remaining = bucket["remaining_fraction"]
+                .as_f64()
+                .context("The remaining Antigravity allowance is missing")?;
+            ensure!(
+                remaining.is_finite() && (0.0..=1.0).contains(&remaining),
+                "Invalid remaining Antigravity allowance"
+            );
+            let reset: i64 = (OffsetDateTime::parse(text(bucket, "reset_time")?, &Rfc3339)?
+                .unix_timestamp_nanos()
+                / 1_000_000)
+                .try_into()?;
+            ensure!(reset > at, "The Antigravity usage limit expired");
+            observations.push(QuotaObservation {
+                bucket: Bucket {
+                    provider: "google".into(),
+                    account: account.into(),
+                    product: "antigravity-cli".into(),
+                    window: window.into(),
+                },
+                used_percent: (1.0 - remaining) * 100.0,
+                observed_ms: at,
+                resets_ms: reset,
+                window_not_started: false,
+            });
         }
-        if !relevant {
-            continue;
-        }
-        ensure!(
-            observation.is_none(),
-            "Duplicate Antigravity weekly usage limit"
-        );
-        let b = &buckets[0];
-        let remaining = b["remaining_fraction"]
-            .as_f64()
-            .context("The remaining Antigravity allowance is missing")?;
-        ensure!(
-            remaining.is_finite() && (0.0..=1.0).contains(&remaining),
-            "Invalid remaining Antigravity allowance"
-        );
-        let reset: i64 = (OffsetDateTime::parse(text(b, "reset_time")?, &Rfc3339)?
-            .unix_timestamp_nanos()
-            / 1_000_000)
-            .try_into()?;
-        ensure!(reset > at, "The Antigravity usage limit expired");
-        observation = Some(QuotaObservation {
-            bucket: Bucket {
-                provider: "google".into(),
-                account: account.into(),
-                product: "antigravity-cli".into(),
-                window: expected.into(),
-            },
-            used_percent: (1.0 - remaining) * 100.0,
-            observed_ms: at,
-            resets_ms: reset,
-            window_not_started: false,
-        });
     }
     Ok(AntigravityQuota {
-        display_windows: Some(display_windows),
-        observations: vec![observation.context("The Antigravity weekly usage limit is missing")?],
+        display_windows: Some(display_windows(v, at)),
+        observations,
         credits_checked_ms: at,
         credits_enabled: false,
         unsupported: None,

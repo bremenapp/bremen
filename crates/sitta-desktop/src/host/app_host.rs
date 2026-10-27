@@ -7,7 +7,7 @@ use sitta_core::orchestration::{self as flow, Client, Provider};
 use sitta_core::timeline::{TimelineReader, TimelineReference};
 use sitta_core::{
     AccountUse, Crew, CrewRef, CrewRevision, CrewSelection, GitStart, ModelCapabilities,
-    ModelPolicy, Policy, QuotaLimit, RoleBinding, RoleDefinition, RoleRef, Store, Task,
+    ModelPolicy, Policy, RoleBinding, RoleDefinition, RoleRef, Store, Task,
 };
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -289,6 +289,9 @@ pub(super) struct Settings {
     pub(super) version: u32,
     pub(super) runtime: RuntimeConfig,
     pub(super) catalog: Vec<ModelCapabilities>,
+    /// Connection-time overrides, including windows not yet reported.
+    #[serde(default)]
+    pub(super) quota_overrides: BTreeMap<String, BTreeMap<String, BTreeMap<String, f64>>>,
     #[serde(default)]
     pub(super) role_defaults_initialized: bool,
     pub(super) projects: Vec<PathBuf>,
@@ -310,6 +313,7 @@ impl Default for Settings {
                 },
             },
             catalog: vec![],
+            quota_overrides: BTreeMap::new(),
             role_defaults_initialized: false,
             projects: vec![],
             project_preferences: BTreeMap::new(),
@@ -346,6 +350,9 @@ pub(crate) struct AppHost {
 
 impl Drop for AppHost {
     fn drop(&mut self) {
+        if let Some(policy) = self.runtime.metadata_policy() {
+            policy.close();
+        }
         // Stop workers before the host's file claim is released by field drop.
         // Explicit Shutdown reports failures; this is only the unwind fallback.
         if let Some(maintenance) = &self.maintenance {
@@ -360,7 +367,8 @@ impl Drop for AppHost {
         self.cli_checks.stop();
         self.maintenance.take();
         // A forked child may still hold this file description before exec.
-        // Release the claim explicitly after our workers have joined.
+        // Release the claim after execution workers stop and metadata settings
+        // writes are revoked.
         // SAFETY: the File owns a live descriptor for this call. flock has no
         // pointer arguments; std does not expose the required nonblocking advisory lock.
         unsafe { libc::flock(self._claim.as_raw_fd(), libc::LOCK_UN) };
@@ -495,9 +503,16 @@ impl AppHost {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
-        let store = Store::open(&database)?;
+        let mut store = Store::open(&database)?;
         let reader = TimelineReader::open(&database)?;
-        let runtime = TaskRuntime::try_new(&database, settings.runtime.clone())?;
+        let mut runtime = TaskRuntime::try_new(&database, settings.runtime.clone())?;
+        let settings_directory = directory.clone();
+        runtime.configure_metadata_policy(Box::new(move |policy, observations| {
+            super::quota_settings::observe(&settings_directory, policy, observations)
+        }))?;
+        if let Some(policy) = runtime.metadata_policy() {
+            store.set_metadata_policy(policy);
+        }
         let changes = store.observe_changes(crate::bridge::store_changed);
         let maintenance = Some(crate::storage::Maintenance::start(
             directory.clone(),
@@ -546,7 +561,12 @@ impl AppHost {
     }
 
     pub(super) fn save_settings(&self, settings: &Settings) -> Result<()> {
-        Self::write_settings(&self.directory, settings)?;
+        self.runtime
+            .save_policy(&settings.runtime.policy, |policy| {
+                let mut saved = settings.clone();
+                saved.runtime.policy = policy.clone();
+                Self::write_settings(&self.directory, &saved)
+            })?;
         self.sync_account_labels(settings)
     }
 
@@ -611,8 +631,9 @@ impl AppHost {
             }
         }
         let usage = self.store.usage_windows()?;
-        let mut policy = serde_json::to_value(&self.settings.runtime.policy)?;
-        policy["windows"] = serde_json::to_value(self.settings.runtime.policy.windows())?;
+        let current_policy = self.runtime.policy()?;
+        let mut policy = serde_json::to_value(&current_policy)?;
+        policy["windows"] = serde_json::to_value(current_policy.windows())?;
         Ok(
             json!({ "tasks": tasks, "chats": chats, "next_before": next_before, "response_needed": overview.response_needed, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.saved_crews()?.iter().map(CrewRevision::crew_display_value).collect::<Result<Vec<_>>>()?,
             "default_team": self.store.default_crew()?.reference,
@@ -780,6 +801,8 @@ impl AppHost {
         );
         let catalog = discovery.capabilities();
         let observations = discovery.observations();
+        self.store.observe_quota_metadata(observations)?;
+        self.settings.runtime.policy = self.runtime.policy()?;
         ensure!(
             !catalog.is_empty(),
             "Could not find supported models for the connected account"
@@ -799,49 +822,37 @@ impl AppHost {
         next.catalog
             .retain(|c| c.model.provider != provider || c.model.account != account);
         next.catalog.extend(catalog.clone());
+        let previous = next.runtime.policy.clone();
         next.runtime
             .policy
             .models
             .retain(|p| p.model.provider != provider || p.model.account != account);
         for entry in catalog {
-            let mut limits = vec![];
-            for observation in observations {
-                let bucket = &observation.bucket;
-                if bucket.provider == entry.model.provider
-                    && bucket.product == entry.model.product
-                    && bucket.account == entry.model.account
-                    && !limits
-                        .iter()
-                        .any(|limit: &QuotaLimit| limit.window == bucket.window)
-                {
-                    limits.push(QuotaLimit {
-                        continue_until_reset: None,
-                        window: bucket.window.clone(),
-                        max_percent: overrides
-                            .get(&bucket.window)
-                            .copied()
-                            .unwrap_or(max_percent),
-                        max_age_ms: 60_000,
-                    });
-                }
-            }
-            // Empty/unknown quota stays unavailable. Core admission never
-            // interprets missing windows as unused quota or enables API billing.
             next.runtime.policy.models.push(ModelPolicy {
                 model: entry.model,
                 allow_workspace_write: true,
-                limits,
+                limits: Vec::new(),
             });
         }
+        next.runtime.policy.retain_quota_limits(&previous);
+        next.quota_overrides
+            .entry(provider.into())
+            .or_default()
+            .entry(account.into())
+            .or_default()
+            .extend(overrides.clone());
+        next.add_quota_limits(observations, max_percent);
         next.runtime.policy.revision = format!(
             "desktop-{}",
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         );
-        let replacement =
-            TaskRuntime::try_new(&self.directory.join("tasks.sqlite"), next.runtime.clone())?;
-        self.save_settings(&next)?;
+        self.runtime.edit_accounts(&next.runtime, None, |policy| {
+            let mut saved = next.clone();
+            saved.runtime.policy = policy.clone();
+            Self::write_settings(&self.directory, &saved)
+        })?;
+        self.sync_account_labels(&next)?;
         self.view = None;
-        self.runtime = replacement;
         self.settings = next;
         self.fill_recommended_roles()?;
         Ok(
@@ -936,6 +947,9 @@ impl AppHost {
         model_catalog: &mut sitta_core::providers::ModelCatalogDiagnostics,
     ) -> Result<()> {
         self.runtime.ensure_provider_idle(client.provider)?;
+        self.store
+            .observe_quota_metadata(discovery.observations())?;
+        self.settings.runtime.policy = self.runtime.policy()?;
         let catalog = discovery.capabilities();
         let client = self.bind_client(client, discovery)?;
         let provider = client.provider.identity().0;
@@ -999,8 +1013,10 @@ impl AppHost {
         {
             saved.model_catalog = Some(model_catalog.clone());
         }
-        self.runtime.edit_accounts(&next.runtime, None, || {
-            Self::write_settings(&self.directory, &next)
+        self.runtime.edit_accounts(&next.runtime, None, |policy| {
+            let mut saved = next.clone();
+            saved.runtime.policy = policy.clone();
+            Self::write_settings(&self.directory, &saved)
         })?;
         self.sync_account_labels(&next)?;
         self.settings = next;
@@ -1188,14 +1204,16 @@ impl AppHost {
         };
         if new_registration {
             next.runtime.clients.push(client.clone());
-            let replacement =
-                TaskRuntime::try_new(&self.directory.join("tasks.sqlite"), next.runtime.clone())?;
-            self.save_settings(&next)?;
+            self.runtime.edit_accounts(&next.runtime, None, |policy| {
+                let mut saved = next.clone();
+                saved.runtime.policy = policy.clone();
+                Self::write_settings(&self.directory, &saved)
+            })?;
+            self.sync_account_labels(&next)?;
             if let Some(profile) = new_profile {
                 let _ = profile.keep();
             }
             self.view = None;
-            self.runtime = replacement;
             self.settings = next;
         }
         self.connection.start(
@@ -1327,7 +1345,6 @@ impl AppHost {
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         );
         self.save_settings(&next)?;
-        self.runtime.set_policy(next.runtime.policy.clone())?;
         self.settings = next;
         self.home(None)
     }
@@ -1340,6 +1357,7 @@ impl AppHost {
         account: Option<&str>,
         limits: &BTreeMap<String, f64>,
     ) -> Result<Value> {
+        self.settings.runtime.policy = self.runtime.policy()?;
         let provider = provider.identity().0;
         let mut next = self.settings.clone();
         let mut found = Vec::new();
@@ -1360,12 +1378,22 @@ impl AppHost {
             limits.keys().all(|window| found.contains(window)),
             "This account has not reported that usage window"
         );
+        for model in &next.runtime.policy.models {
+            if model.model.provider == provider && account.is_none_or(|a| model.model.account == a)
+            {
+                next.quota_overrides
+                    .entry(provider.into())
+                    .or_default()
+                    .entry(model.model.account.clone())
+                    .or_default()
+                    .extend(limits.clone());
+            }
+        }
         next.runtime.policy.revision = format!(
             "desktop-{}",
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         );
         self.save_settings(&next)?;
-        self.runtime.set_policy(next.runtime.policy.clone())?;
         self.settings = next;
         self.home(None)
     }
@@ -1703,6 +1731,9 @@ impl AppHost {
         }
         if matches!(request, Request::Shutdown {}) {
             self.closing = true;
+            if let Some(policy) = self.runtime.metadata_policy() {
+                policy.close();
+            }
             if let Some(maintenance) = &self.maintenance {
                 maintenance.request_stop();
             }
@@ -1733,6 +1764,9 @@ impl AppHost {
             !self.closing,
             "App shutdown is in progress. Try shutting down again."
         );
+        // Cleanup must remain reachable even if a metadata writer poisoned the
+        // policy. Ordinary requests still reject that state.
+        self.settings.runtime.policy = self.runtime.policy()?;
         if matches!(request, Request::CancelConnection {}) {
             self.connection.cancel();
         }
@@ -1820,7 +1854,7 @@ impl AppHost {
                     let mut next = self.settings.clone();
                     next.notifications = notifications;
                     // Notification preferences have no effect on accounts or execution.
-                    Self::write_settings(&self.directory, &next)?;
+                    self.save_settings(&next)?;
                     self.settings = next;
                 }
                 self.home(None)
@@ -1984,6 +2018,7 @@ impl AppHost {
                     self.directory.join("tasks.sqlite"),
                     workspace,
                     allow_credits,
+                    self.runtime.metadata_policy(),
                 );
                 self.home(None)
             }

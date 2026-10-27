@@ -25,6 +25,7 @@ pub struct RuntimeConfig {
 }
 
 pub(super) struct RuntimeSettings {
+    pub(super) metadata_policy: Option<crate::MetadataPolicy>,
     pub(super) clients: RwLock<Vec<flow::Client>>,
     pub(super) policy: Arc<RwLock<Policy>>,
     pub(super) updating: RwLock<Option<flow::Provider>>,
@@ -32,6 +33,7 @@ pub(super) struct RuntimeSettings {
 impl RuntimeSettings {
     pub(super) fn new(config: RuntimeConfig) -> Self {
         Self {
+            metadata_policy: None,
             clients: RwLock::new(config.clients),
             policy: Arc::new(RwLock::new(config.policy)),
             updating: RwLock::new(None),
@@ -912,6 +914,9 @@ pub(super) fn run(
 ) -> Result<flow::Status> {
     let mut store = Store::open(path)?;
     store.live_policy = Some(shared_config.policy.clone());
+    if let Some(policy) = &shared_config.metadata_policy {
+        store.set_metadata_policy(policy.clone());
+    }
     let mut config = shared_config.snapshot();
     let mut host = InteractiveHost {
         shared,

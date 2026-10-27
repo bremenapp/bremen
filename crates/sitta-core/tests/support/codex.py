@@ -131,6 +131,8 @@ def metadata(method, i):
             bucket['credits'] = {'hasCredits':True, 'unlimited':False, 'balance':'10'}
             bucket['spendControlReached'] = False
         if mode() == 'missing-reset': bucket['primary']['resetsAt'] = None
+        if mode() == 'quota-weekly': bucket['primary'] = None
+        if mode() == 'quota-empty': bucket['primary'] = bucket['secondary'] = None
         allowed = None if mode()=='ordinary-unknown-high' else mode()!='ordinary-block-high'
         reply(i, {'accountId':'wrong' if mode()=='wrong-account' else account_identity(),'ordinaryUsageAllowed':allowed,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
     else: return False

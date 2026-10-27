@@ -161,8 +161,14 @@ pub(super) struct Checks {
     last_started: Option<Instant>,
     result: Option<mpsc::Receiver<Vec<Health>>>,
     worker: Option<JoinHandle<()>>,
+    cancelled: Arc<AtomicBool>,
 }
 impl Checks {
+    #[cfg(test)]
+    pub fn worker_lifetime(&self) -> std::sync::Weak<AtomicBool> {
+        Arc::downgrade(&self.cancelled)
+    }
+
     #[cfg(test)]
     pub fn expire(&mut self) {
         self.last_started = Some(Instant::now() - DAY);
@@ -200,12 +206,19 @@ impl Checks {
             self.record(row);
         }
     }
-    pub fn start(&mut self, clients: Vec<(Client, bool)>, directory: PathBuf) {
+    pub fn start(
+        &mut self,
+        clients: Vec<(Client, bool)>,
+        directory: PathBuf,
+        policy: Option<sitta_core::MetadataPolicy>,
+    ) {
         self.finish();
         if self.busy() || self.last_started.is_some_and(|last| last.elapsed() < DAY) {
             return;
         }
         self.last_started = Some(Instant::now());
+        self.cancelled = Arc::new(AtomicBool::new(false));
+        let cancelled = self.cancelled.clone();
         let checked_at = now();
         let previous = self.rows.clone();
         let (sender, receiver) = mpsc::channel();
@@ -216,11 +229,17 @@ impl Checks {
             let mut versions = std::collections::BTreeMap::new();
             if fs::create_dir_all(&workspace).is_ok() {
                 for (client, credits) in clients {
+                    if cancelled.load(Ordering::Acquire) {
+                        break;
+                    }
                     let recovery = Recovery::client(&client);
                     let version = versions
                         .entry(client.executable.clone())
                         .or_insert_with(|| client.installed_version(&workspace).ok())
                         .clone();
+                    if cancelled.load(Ordering::Acquire) {
+                        break;
+                    }
                     let required_error = if version.is_some()
                         && (version != client.cli_version
                             || client.compatibility.is_none()
@@ -239,6 +258,9 @@ impl Checks {
                                 continue;
                             }
                         };
+                        if let Some(policy) = &policy {
+                            store.set_metadata_policy(policy.clone());
+                        }
                         client
                             .discover_with_credits(&mut store, &workspace, credits)
                             .err()
@@ -256,9 +278,11 @@ impl Checks {
         }));
     }
     pub fn stop(&mut self) {
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        // The host revokes metadata settings writes before stopping checks.
+        // Discard late results and prevent another account check; an in-flight
+        // CLI read must not hold shutdown until its timeout.
+        self.cancelled.store(true, Ordering::Release);
+        self.worker.take();
         self.result = None;
     }
 }

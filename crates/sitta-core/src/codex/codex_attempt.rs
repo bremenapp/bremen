@@ -174,6 +174,7 @@ pub(super) fn read_quota_snapshot(
     let at = now()?;
     match protocol::quota(account, value, at) {
         Ok(mut quota) => {
+            store.observe_quota_metadata(&quota.observations)?;
             // Resolve this read's metadata before merging historical evidence.
             // A sparse quota reply must not hide a freshly changed account plan.
             if quota.plan.is_none() {
@@ -182,8 +183,20 @@ pub(super) fn read_quota_snapshot(
                     .map(str::to_owned);
             }
             let plan = quota.plan.clone();
+            let reported: Vec<_> = quota
+                .observations
+                .iter()
+                .map(|o| o.bucket.clone())
+                .collect();
             store.merge_provider_snapshot("openai", account, |old| {
                 let mut merged = quota.merge(old, at);
+                // Display history survives independently. Only a provider's
+                // explicit exhaustion can retain missing admission evidence.
+                merged.observations.retain(|o| {
+                    reported.contains(&o.bucket)
+                        || (o.used_percent == 100.0
+                            && merged.exhausted_products.contains(&o.bucket.product))
+                });
                 // This is a full read; unknown current metadata must not retain
                 // a historical plan. Sparse rate events retain it separately.
                 merged.plan = plan;
@@ -916,6 +929,10 @@ impl CodexAttempt {
         );
         let value = self.rpc(store, "account/rateLimits/read", json!({}))?;
         self.state.quota = read_quota_snapshot(store, &account, &value, Some(&plan))?;
+        store.refresh_policy(
+            store.attempt(self.state.attempt_id)?.task_id,
+            &mut self.policy,
+        )?;
         // A policy rejection must not hide the observation that caused it.
         store.save_provider_state(self.state.attempt_id, &self.state)?;
         ensure!(

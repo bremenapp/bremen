@@ -62,10 +62,17 @@ def reply(i,v):
   os.write(sys.stdout.fileno(),(json.dumps(response)+'\n'+json.dumps({'type':'control_cancel_request','request_id':'native-request-'+str(turn)})+'\n').encode())
  else:send(response)
 def quota():
+ if (root/'quota.json').exists():return json.loads((root/'quota.json').read_text())
  q={'five_hour':{'utilization':90 if mode()=='high' or (mode()=='quota-before-first-turn' and session!='metadata' and usage_reads>=2) else 10,'resets_at':datetime.fromtimestamp(quota_epoch+3600,timezone.utc).isoformat()},'seven_day':{'utilization':20,'resets_at':datetime.fromtimestamp(quota_epoch+604800,timezone.utc).isoformat()},'extra_usage':{'is_enabled':mode()=='paid' or mode() in ['fast-enabled','fast-fallback','fast-fallback-no-retry','fast-unknown','fast-model-specific','fast-model-probe-fails']}}
  q['limits']=[{'kind':kind,'group':group,'percent':q[name]['utilization'],'resets_at':q[name]['resets_at'],'scope':None,'is_active':name=='five_hour'} for kind,group,name in [('session','session','five_hour'),('weekly_all','weekly','seven_day')]]
  if mode() in ['missing-extra','fast-missing-extra']:q.pop('extra_usage')
  if mode()=='missing-window':q.pop('seven_day')
+ if mode() in ['weekly-only', 'empty-quota']:
+  q.pop('five_hour')
+  q['limits']=[row for row in q['limits'] if row['kind']!='session']
+ if mode()=='empty-quota':
+  q.pop('seven_day')
+  q['limits']=[]
  if mode()=='scoped':q['seven_day_sonnet']={'utilization':5,'resets_at':q['seven_day']['resets_at']}
  return {'subscription_type':'pro','rate_limits_available':True,'rate_limits':None if mode()=='null-quota' or os.environ.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC') else q}
 def models():
@@ -249,6 +256,8 @@ for line in sys.stdin:
    continue
   if mode()=='background':
    send({'type':'system','subtype':'background_tasks_changed','session_id':session,'tasks':[{'task_id':'unowned'}]});continue
+  if (root/'rate-event.json').exists():
+   send({'type':'rate_limit_event','rate_limit_info':json.loads((root/'rate-event.json').read_text())});continue
   if mode() in ['hold','queued-cancel']:continue
   if mode()=='cancel-file':continue
   if mode()=='broken':print('not json',flush=True);continue

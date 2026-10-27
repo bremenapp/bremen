@@ -271,7 +271,11 @@ fn cli_health_keeps_previous_observation_when_local_data_cannot_open() -> Result
     fs::create_dir(unavailable.path().join("tasks.sqlite"))?;
     let mut checks = crate::cli_updates::Checks::default();
     checks.record(previous.clone());
-    checks.start(vec![(client, false)], unavailable.path().to_path_buf());
+    checks.start(
+        vec![(client, false)],
+        unavailable.path().to_path_buf(),
+        None,
+    );
     let deadline = Instant::now() + Duration::from_secs(60);
     while checks.busy() {
         checks.finish();

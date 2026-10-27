@@ -22,7 +22,11 @@ impl AppHost {
                 )
             })
             .collect();
-        self.cli_checks.start(clients, self.directory.clone());
+        self.cli_checks.start(
+            clients,
+            self.directory.clone(),
+            self.runtime.metadata_policy(),
+        );
     }
 
     pub(super) fn cli_update_blocked(&self, provider: Provider) -> Option<String> {

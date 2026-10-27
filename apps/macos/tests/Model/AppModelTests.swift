@@ -190,6 +190,7 @@ final class FakeNative: NativeCalling {
     native.reply("shutdown", .object(["stopped": .bool(true)]))
     checkLimitAnswer()
     checkUsageAccountSelection()
+    checkUsageWithoutDuration()
     checkNewDraft()
     checkThreadDoesNotWaitForExecution()
     checkQueuedMessageEdits()
@@ -365,6 +366,34 @@ private func checkUsageAccountSelection() {
   fields["catalog"] = .array([])
   model.home = fixtureDecode(HomeReply.self, .object(fields))
   precondition(model.activeUsage.isEmpty && model.usage(for: old)?.windows.first?.used_percent == 20)
+}
+
+// New provider IDs retain their usage in settings and the sidebar even before
+// Rust knows their duration. Credit meters do not become subscription gauges.
+private func checkUsageWithoutDuration() {
+  let model = AppModel(native: FakeNative())
+  guard case .object(var fields) = fixtureHome() else { preconditionFailure() }
+  fields["catalog"] = fixtureJSON(#"[{"model":{"provider":"anthropic","account":"a","product":"claude-code","model":"claude"}}]"#)
+  fields["usage"] = fixtureJSON(#"""
+    [{"provider":"anthropic","account":"a","windows":[
+      {"product":"claude-code","window":"provider_new","duration_minutes":null,"used_percent":15,"resets_ms":100,"observed_ms":1},
+      {"product":"claude-code","window":"short","duration_minutes":300,"used_percent":10,"resets_ms":100,"observed_ms":1},
+      {"product":"claude-code","window":"extra_usage","duration_minutes":null,"used_percent":25,"resets_ms":100,"observed_ms":1},
+      {"product":"claude-code","window":"other_account_window","duration_minutes":null,"used_percent":30,"resets_ms":100,"observed_ms":1}]}]
+    """#)
+  fields["policy"] = fixtureJSON(#"""
+    {"revision":"fixture","models":[],"windows":[
+      {"provider":"anthropic","account":"a","product":"claude-code","window":"provider_new","duration_minutes":null,"percent":90},
+      {"provider":"anthropic","account":"b","product":"claude-code","window":"other_account_window","duration_minutes":null,"percent":90}]}
+    """#)
+  model.home = fixtureDecode(HomeReply.self, .object(fields))
+  let usage = model.activeUsage[0]
+  precondition(model.sharedWindows(usage).map(\.window) == ["short", "provider_new"])
+  let windows = model.accountWindows(provider: "anthropic", account: "a")
+  precondition(windows.map(\.window) == ["short", "provider_new"])
+  let added = windows[1]
+  precondition(added.label == "provider_new" && added.used == 15 && added.cap == 90)
+  precondition(usage.windows.count == 4, "The popover keeps all observed meters")
 }
 
 // A limit answer carries the current question revision and selected effort.
