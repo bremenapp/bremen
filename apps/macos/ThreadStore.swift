@@ -164,8 +164,9 @@ enum ThreadScroll {
     }
   }
 
-  // The thread follows its end until the reader scrolls away from it, and again
-  // once they scroll back. New rows and a resized window never decide that.
+  // The thread follows its end until the reader scrolls away from it or opens
+  // part of a row, and again once they scroll back or ask for the end. New rows
+  // and a resized window never decide that.
   struct Follow {
     var following = true
     // Rows or the loader are joining above; set by the view, cleared once
@@ -180,6 +181,18 @@ enum ThreadScroll {
     private var fromEnd: CGFloat = 0
     // The last frame left nothing to move: the view is where it belongs.
     private(set) var settled = false
+    // The reader opened or closed part of a row: it grows or shrinks below
+    // what they clicked, and the view stays where it is.
+    mutating func hold() {
+      following = false
+      settling = false
+    }
+    // The reader asked for the end: the move counts as landing until the view
+    // reaches it, so rows that arrive meanwhile are followed too.
+    mutating func jump() {
+      following = true
+      settling = true
+    }
     // `scrolling`: the reader is dragging or the view is coasting from their gesture.
     mutating func update(_ new: Frame, scrolling: Bool) -> Move? {
       let old = last ?? new

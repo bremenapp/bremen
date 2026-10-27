@@ -126,12 +126,12 @@ struct TrunkView: View {
     }
     return nil
   }
+  // At once rather than animated: a role at work keeps adding rows, and a move
+  // still on its way would land short of an end that has moved on.
   private func backToLatest() {
     guard let frame = memory.frame else { return }
-    memory.follow.following = true
-    withAnimation(reduceMotion ? nil : Motion.ease) {
-      position.scrollTo(y: max(0, frame.content - frame.container))
-    }
+    memory.follow.jump()
+    position.scrollTo(y: max(0, frame.content - frame.container))
   }
   // Product decision: side margins are 10% of the width (28–240pt); the column stops at 1100pt.
   nonisolated static func margin(for width: CGFloat) -> CGFloat { min(240, max(28, width * 0.1)) }
@@ -172,6 +172,7 @@ struct TrunkView: View {
       // Not SwiftUI's alignment anchor: its content inset could outlast a short
       // thread and send a move to the end one window short.
       .frame(minHeight: viewport, alignment: .bottom)
+      .environment(\.threadScroll, memory)
     }
     .scrollPosition($position)
     .overlay(alignment: .bottom) {
@@ -224,7 +225,7 @@ struct TrunkView: View {
 }
 
 // Scroll bookkeeping that never draws, so writing it does not re-render the thread.
-private final class ScrollMemory {
+fileprivate final class ScrollMemory {
   struct Top: Equatable {
     var first: String?
     var loader: Bool
@@ -250,7 +251,13 @@ private struct TrunkColumnKey: EnvironmentKey { static let defaultValue = TrunkC
 private struct TrunkRowStateKey: EnvironmentKey { static let defaultValue: TrunkRowState? = nil }
 private struct ThreadRenderKey: EnvironmentKey { static let defaultValue = ThreadRender() }
 private struct TrunkMarkdownKey: EnvironmentKey { static let defaultValue: [String: ParsedMarkdown] = [:] }
+private struct ThreadScrollKey: EnvironmentKey { static let defaultValue: ScrollMemory? = nil }
 extension EnvironmentValues {
+  // The thread's scroll bookkeeping, so a row the reader opens or closes keeps
+  // the view in place. One object for the thread's life: rows never redraw for it.
+  fileprivate var threadScroll: ScrollMemory? {
+    get { self[ThreadScrollKey.self] } set { self[ThreadScrollKey.self] = newValue }
+  }
   var threadRender: ThreadRender {
     get { self[ThreadRenderKey.self] } set { self[ThreadRenderKey.self] = newValue }
   }
@@ -342,6 +349,7 @@ private struct TrunkKnot<Content: View>: View {
 }
 
 private struct LeadView: View {
+  @Environment(\.threadScroll) private var scroll
   let lead: TrunkLead
   let inspect: (TimelineReference) -> Void
   @Binding var expanded: Bool
@@ -359,6 +367,7 @@ private struct LeadView: View {
     case .plan, .final:
       VStack(alignment: .leading, spacing: 10) {
         Button {
+          scroll?.follow.hold()
           withAnimation(Motion.ease) { expanded.toggle() }
         } label: {
           HStack(spacing: 8) {
@@ -373,6 +382,7 @@ private struct LeadView: View {
         }.buttonStyle(.tactile)
         if !expanded {
           Button {
+            scroll?.follow.hold()
             withAnimation(Motion.ease) { expanded.toggle() }
           } label: {
             FoldLine(text: reason).contentShape(Rectangle())
@@ -397,6 +407,7 @@ private struct LeadView: View {
 // opens the Lead's instructions, the files and every step; its tip shows the
 // instructions too.
 private struct BranchView: View {
+  @Environment(\.threadScroll) private var scroll
   let branch: TrunkBranch
   let inspect: (TimelineReference) -> Void
   @Binding var expanded: Bool
@@ -485,6 +496,7 @@ private struct BranchView: View {
   }
 
   private func toggle() {
+    scroll?.follow.hold()
     withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
   }
 
@@ -532,6 +544,7 @@ private struct Changed: View {
 private struct InstructionLine: View {
   let text: String
   @Environment(\.trunkRowState) private var state
+  @Environment(\.threadScroll) private var scroll
   private var open: Bool { state?.instructionOpen ?? false }
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 7) {
@@ -539,7 +552,10 @@ private struct InstructionLine: View {
         .frame(width: 9, height: 9).offset(y: -2)
       Text(text).font(Typeface.text(13)).foregroundStyle(Palette.ink.opacity(0.85))
         .lineLimit(open ? nil : 2).textSelection(.enabled)
-        .onTapGesture { state?.instructionOpen.toggle() }
+        .onTapGesture {
+          scroll?.follow.hold()
+          state?.instructionOpen.toggle()
+        }
     }
   }
 }
@@ -1064,6 +1080,7 @@ private struct PreviewThumbnail: View {
 }
 
 private struct BlockList: View {
+  @Environment(\.threadScroll) private var scroll
   let blocks: [TrunkBlock]
   let inspect: (TimelineReference) -> Void
   let live: Bool
@@ -1182,13 +1199,14 @@ private struct BlockList: View {
     case .check(let check):
       CheckBlock(check: check)
     case .roleCall:
-      // The role's own knot carries the instructions, under its name.
+      // The role's chip carries the instructions, in its tip and when opened.
       EmptyView()
 
     case .work(let id, let steps):
       let open = opened.contains(id)
       VStack(alignment: .leading, spacing: 8) {
         Button {
+          scroll?.follow.hold()
           if open { opened.remove(id) } else { opened.insert(id) }
         } label: {
           WorkLine(summary: render.work[id] ?? ThreadWorkSummary(), open: open, live: live && block.id == blocks.last?.id, label: liveLabel)
@@ -1369,6 +1387,7 @@ private struct FlowLayout: Layout {
 }
 
 private struct CheckBlock: View {
+  @Environment(\.threadScroll) private var scroll
   let check: TimelineCheck
   // A check that fails on screen flushes red once; its edge stays, and its
   // output opens on Show log.
@@ -1395,7 +1414,10 @@ private struct CheckBlock: View {
           if let ms = check.duration_ms { Text(Clock.format(ms)).font(Typeface.mono(11.5)) }
         }.foregroundStyle(check.state == .failed ? Palette.checkFailure : Palette.checkMuted)
         if check.state == .failed, !tail.isEmpty {
-          LogToggle(open: log, tint: Palette.checkText) { withAnimation(reduceMotion ? nil : Motion.ease) { log.toggle() } }
+          LogToggle(open: log, tint: Palette.checkText) {
+            scroll?.follow.hold()
+            withAnimation(reduceMotion ? nil : Motion.ease) { log.toggle() }
+          }
         }
       }
       .padding(.horizontal, 14).frame(height: 38)
@@ -1595,6 +1617,7 @@ private struct CommandTools: View {
   let tally: ToolTally
   @Environment(\.threadRender) private var render
   @Environment(\.trunkRowState) private var rowState
+  @Environment(\.threadScroll) private var scroll
   private var expanded: Bool {
     get { rowState?.opened.contains(id) == true }
     nonmutating set {
@@ -1603,7 +1626,10 @@ private struct CommandTools: View {
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Button { expanded.toggle() } label: {
+      Button {
+        scroll?.follow.hold()
+        expanded.toggle()
+      } label: {
         HStack(spacing: 6) {
           if !tally.records.isEmpty { Chevron(open: expanded) }
           PhraseRow(phrases: render.work[id]?.phrases ?? [])
