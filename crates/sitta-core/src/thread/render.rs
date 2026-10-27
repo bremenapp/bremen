@@ -248,7 +248,9 @@ impl RenderFacts {
                             ActivityLine::new(
                                 format!("{id}{}", record.id),
                                 if record.running { "Running" } else { "Ran" },
-                                (record.command.as_deref().unwrap_or("a command")).into(),
+                                // One line, like every activity line; the record
+                                // keeps the whole command.
+                                first(record.command.as_deref().unwrap_or("a command")).into(),
                             )
                             .mono(),
                         );
