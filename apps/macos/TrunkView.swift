@@ -54,6 +54,7 @@ struct TrunkView: View {
   @State private var filling = false
   @State private var memory = ScrollMemory()
   @State private var window = ThreadScroll.Window()
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   // The received items that are laid out.
   private var shown: ArraySlice<TrunkEntry> { items.suffix(window.count) }
 
@@ -80,6 +81,7 @@ struct TrunkView: View {
     earlier?(ThreadScroll.Window.page)
   }
   private func scrolled(to new: ThreadScroll.Frame) {
+    memory.frame = new
     // An earlier page or the loader above the rows changes the thread's top.
     let top = ScrollMemory.Top(first: shown.first?.id, loader: historyLoading && !filling)
     if let seen = memory.top, seen.first != nil, seen != top { memory.follow.grewAtTop = true }
@@ -110,6 +112,26 @@ struct TrunkView: View {
     // Fill a thread shorter than the window; otherwise wait for the reader.
     if new.content <= new.container { requestEarlier(automatically: true) }
     else if scrolling && start { requestEarlier(automatically: false) }
+  }
+  // The role at work, or the Lead while it works on its own.
+  private var live: LiveChip.Part? {
+    for item in items.reversed() {
+      switch item.value {
+      case .branch(let branch) where branch.state == .now:
+        return .init(symbol: branch.symbol, name: branch.role, start: branch.startedMs, waits: waiting)
+      case .lead(let lead) where lead.live:
+        return .init(symbol: .compass, name: "Lead", start: lead.startedMs, waits: waiting)
+      default: continue
+      }
+    }
+    return nil
+  }
+  private func backToLatest() {
+    guard let frame = memory.frame else { return }
+    memory.follow.following = true
+    withAnimation(reduceMotion ? nil : Motion.ease) {
+      position.scrollTo(y: max(0, frame.content - frame.container))
+    }
   }
   nonisolated static func margin(for width: CGFloat) -> CGFloat { min(240, max(28, width * 0.1)) }
   nonisolated static func column(for width: CGFloat) -> CGFloat { min(1100, max(0, width - 2 * margin(for: width))) }
@@ -151,6 +173,15 @@ struct TrunkView: View {
       .frame(minHeight: viewport, alignment: .bottom)
     }
     .scrollPosition($position)
+    .overlay(alignment: .bottom) {
+      // Away from the end while work goes on, the work floats above the message box.
+      if placed && !atEnd, let live {
+        LiveChip(part: live, action: backToLatest)
+          .padding(.bottom, 14)
+          .transition(.opacity.combined(with: .offset(y: 8)))
+      }
+    }
+    .animation(reduceMotion ? nil : Motion.ease, value: placed && !atEnd && live != nil)
     .opacity(placed ? 1 : 0)
     .task(id: initialLoading) {
       // Never leave the thread hidden: a second after it opens even if no frame
@@ -200,6 +231,7 @@ private final class ScrollMemory {
   // The first item when the page before it was asked for.
   var first: String?
   var follow = ThreadScroll.Follow()
+  var frame: ThreadScroll.Frame?
   var phase = ScrollPhase.idle
   var top: Top?
 }
@@ -638,6 +670,37 @@ private struct RoleChip: View {
       if tone == .now { ChipSheen().clipShape(Capsule()) }
     }
     .layoutPriority(1)
+  }
+}
+
+// The work in progress while the reader is further back: its chip with a tail
+// that says what a click does.
+private struct LiveChip: View {
+  struct Part {
+    let symbol: RoleSymbol
+    let name: String
+    let start: Int64?
+    let waits: Bool
+  }
+  let part: Part
+  let action: () -> Void
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: -14) {
+        RoleChip(symbol: part.symbol, name: part.name, tone: part.waits ? .waits : .now, start: part.start, end: nil)
+          .zIndex(1)
+        Text("Back to latest").font(Typeface.text(12.5)).foregroundStyle(Palette.ink).fixedSize()
+          .padding(.leading, 23).padding(.trailing, 11)
+          .frame(height: Geometry.chip)
+      }
+      // The shadow belongs to the capsule, not to the chip and words inside it.
+      .background(Capsule().fill(Palette.sheet).elevation(.floating))
+      .overlay(Capsule().strokeBorder(Palette.rule, lineWidth: 1))
+      .contentShape(Capsule())
+    }
+    .buttonStyle(.tactile)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel("Back to latest, \(part.name) \(part.waits ? RoleTone.waits.spoken : RoleTone.now.spoken)")
   }
 }
 
