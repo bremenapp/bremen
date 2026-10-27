@@ -12,6 +12,7 @@ mod accounts;
 mod app_host;
 mod cli_updates;
 mod notifications;
+mod quota_settings;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;

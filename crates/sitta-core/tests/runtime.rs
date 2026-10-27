@@ -1041,7 +1041,7 @@ fn fingerprint_detects_names_deletions_and_symlinks_but_not_git_admin_changes() 
 }
 
 #[test]
-fn all_quota_windows_account_identity_and_policy_permissions_are_enforced() {
+fn reported_quota_windows_account_identity_and_policy_permissions_are_enforced() {
     let mut p = Project::new();
     let mut values = observations();
     values[0].used_percent = 90.0;
@@ -1063,7 +1063,9 @@ fn all_quota_windows_account_identity_and_policy_permissions_are_enforced() {
     assert!(sitta_core::authorize(&policy(), &assignment("primary"), &values, now()).is_err());
     assert!(sitta_core::authorize(&policy(), &assignment("fallback"), &values, now()).is_ok());
     values = observations();
-    values[0].bucket.account = "another account".into();
+    for value in &mut values {
+        value.bucket.account = "another account".into();
+    }
     assert!(sitta_core::authorize(&policy(), &assignment("primary"), &values, now()).is_err());
     let mut api = assignment("primary");
     api.billing = Billing::Api;
@@ -1085,8 +1087,8 @@ fn all_quota_windows_account_identity_and_policy_permissions_are_enforced() {
 
 #[test]
 fn quota_observations_fail_closed_on_expiry_ambiguity_and_invalid_numbers() {
-    let time = now();
     let original = observations();
+    let time = now();
     for mode in 0..7 {
         let mut values = original.clone();
         match mode {
@@ -1099,7 +1101,7 @@ fn quota_observations_fail_closed_on_expiry_ambiguity_and_invalid_numbers() {
                 values.push(values[0].clone());
             }
             _ => {
-                values.remove(0);
+                values.retain(|value| value.bucket.provider != "primary");
             }
         }
         assert!(
@@ -1107,6 +1109,9 @@ fn quota_observations_fail_closed_on_expiry_ambiguity_and_invalid_numbers() {
             "mode {mode}"
         );
     }
+    let mut partial = original.clone();
+    partial.remove(0);
+    assert!(sitta_core::authorize(&policy(), &assignment("primary"), &partial, time).is_ok());
     let mut invalid = policy();
     invalid.models[0].limits.clear();
     assert!(sitta_core::authorize(&invalid, &assignment("primary"), &original, time).is_err());

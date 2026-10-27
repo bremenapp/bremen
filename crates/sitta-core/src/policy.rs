@@ -65,6 +65,44 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// Preserve caps added by a concurrent metadata read for models still in
+    /// these settings. Explicit edits to existing caps take precedence.
+    pub fn retain_quota_limits(&mut self, previous: &Self) {
+        for rule in &mut self.models {
+            if let Some(saved) = previous
+                .models
+                .iter()
+                .find(|saved| saved.model == rule.model)
+            {
+                for limit in &saved.limits {
+                    if !rule
+                        .limits
+                        .iter()
+                        .any(|existing| existing.window == limit.window)
+                    {
+                        rule.limits.push(limit.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn has_unconfigured_quota(&self, observations: &[QuotaObservation]) -> bool {
+        self.models.iter().any(|rule| {
+            observations.iter().any(|observation| {
+                let bucket = &observation.bucket;
+                bucket.provider == rule.model.provider
+                    && bucket.account == rule.model.account
+                    && bucket.product == rule.model.product
+                    && !rule
+                        .limits
+                        .iter()
+                        .any(|limit| limit.window == bucket.window)
+            })
+        })
+    }
+
     #[must_use]
     pub fn allows_credits(&self, provider: Provider, account: &str) -> bool {
         !account.is_empty()
@@ -175,7 +213,6 @@ pub fn authorize(
     );
     ensure!(!rule.limits.is_empty(), "quota windows are unavailable");
     let mut names = HashSet::new();
-    let mut reached: Option<QuotaLimitReached> = None;
     for limit in &rule.limits {
         ensure!(
             !limit.window.trim().is_empty() && names.insert(&limit.window),
@@ -188,19 +225,26 @@ pub fn authorize(
                 && limit.max_age_ms >= 0,
             "invalid quota policy"
         );
-        let bucket = Bucket {
-            provider: model.provider.clone(),
-            account: model.account.clone(),
-            product: model.product.clone(),
-            window: limit.window.clone(),
-        };
-        let values: Vec<_> = observations.iter().filter(|o| o.bucket == bucket).collect();
+    }
+    let mut reached: Option<QuotaLimitReached> = None;
+    let mut observed_names = HashSet::new();
+    for value in observations {
+        let bucket = &value.bucket;
+        if bucket.provider != model.provider
+            || bucket.account != model.account
+            || bucket.product != model.product
+        {
+            continue;
+        }
         ensure!(
-            values.len() == 1,
-            "{}: missing or duplicate quota observation",
-            limit.window
+            observed_names.insert(&bucket.window),
+            "duplicate quota observation"
         );
-        let value = values[0];
+        let limit = rule
+            .limits
+            .iter()
+            .find(|limit| limit.window == bucket.window)
+            .context("The usage policy needs refreshing")?;
         ensure!(
             value.used_percent.is_finite() && (0.0..=100.0).contains(&value.used_percent),
             "{}: invalid quota observation",
@@ -235,6 +279,10 @@ pub fn authorize(
             }
         }
     }
+    ensure!(
+        !observed_names.is_empty(),
+        "quota observations are unavailable"
+    );
     if let Some(limit) = reached {
         return Err(limit.into());
     }

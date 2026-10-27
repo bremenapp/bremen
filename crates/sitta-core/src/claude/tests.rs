@@ -463,7 +463,7 @@ fn rejected_observations_are_durable_and_never_submit_a_turn() {
 }
 #[test]
 fn unsupported_auth_versions_and_account_changes_block_calls() {
-    for mode in ["apikey", "old", "wrong-account", "missing-window"] {
+    for mode in ["apikey", "old", "wrong-account"] {
         let mut p = Project::new();
         p.mode(mode);
         assert!(
@@ -2288,4 +2288,108 @@ fn the_latest_usage_read_replaces_older_ones() {
     let mut unknown = old;
     unknown.block_reason = Some("a Claude rate limit event reported status unknown".into());
     assert!(!fresh.merge(Some(unknown), at).blocked);
+}
+
+#[test]
+fn metadata_peers_admit_reported_windows_and_reject_empty_usage() {
+    for mode in ["weekly-only", "missing-window", "empty-quota"] {
+        let mut p = Project::new();
+        p.mode(mode);
+        if mode == "empty-quota" {
+            let error = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)
+                .err()
+                .expect("Empty usage must reject the connection before a turn");
+            assert!(error
+                .to_string()
+                .contains("quota observations are unavailable"));
+            assert!(!p.root.path().join("submitted").exists());
+        } else {
+            let mut session = p.connect();
+            session
+                .start_turn(&mut p.store, "Use the reported windows")
+                .unwrap();
+            assert_eq!(
+                session.state.quota.observations.len(),
+                if mode == "weekly-only" { 1 } else { 2 }
+            );
+            session.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
+            finished(&mut session, &mut p.store);
+            assert!(session.close(&mut p.store).unwrap().confirmed());
+        }
+    }
+}
+
+#[test]
+fn new_account_windows_keep_their_id_and_enforce_their_cap_and_age() {
+    let p = Project::new();
+    let at = super::now().unwrap();
+    let mut raw = quota_reply(10.0, 20.0);
+    raw["rate_limits"]["daily"] = json!({"utilization":15,"resets_at":"2099-01-01T00:00:00Z"});
+    let quota = protocol::quota(&p.discovery.account, &raw, at).unwrap();
+    assert!(quota.unsupported.is_empty());
+    assert_eq!(
+        quota
+            .display_windows
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|w| w.window == "daily")
+            .unwrap()
+            .duration_minutes,
+        None
+    );
+    let mut policy = p.policy.clone();
+    policy.models[0].limits.push(QuotaLimit {
+        window: "daily".into(),
+        max_percent: 90.0,
+        max_age_ms: 60_000,
+        continue_until_reset: None,
+    });
+    quota.authorize(&p.attempt.assignment, &policy, at).unwrap();
+    policy.models[0].limits.last_mut().unwrap().max_percent = 15.0;
+    assert!(quota
+        .authorize(&p.attempt.assignment, &policy, at)
+        .unwrap_err()
+        .is::<QuotaLimitReached>());
+    policy.models[0].limits.last_mut().unwrap().max_percent = 90.0;
+    assert!(quota
+        .authorize(&p.attempt.assignment, &policy, at + 60_001)
+        .is_err());
+}
+
+#[test]
+fn metadata_peer_merges_fable_usage_into_the_saved_weekly_cap() {
+    let mut p = Project::new();
+    let mut assignment = p.attempt.assignment.clone();
+    assignment.model.model = "claude-fable-5-1".into();
+    let mut policy = p.policy.clone();
+    policy.models[0].model = assignment.model.clone();
+    for used in [40.0, 85.0, 100.0] {
+        fs::write(
+            p.root.path().join("quota.json"),
+            serde_json::to_vec(&fable_quota_reply(used)).unwrap(),
+        )
+        .unwrap();
+        let discovery = fixture_discovery(
+            &mut p.store,
+            &p.root.path().join("claude"),
+            &p.task.workspace,
+        )
+        .unwrap();
+        let at = super::now().unwrap();
+        discovery
+            .quota
+            .authorize(&p.attempt.assignment, &p.policy, at)
+            .unwrap();
+        let result = discovery.quota.authorize(&assignment, &policy, at);
+        if used == 40.0 {
+            result.unwrap();
+        } else {
+            let error = result.unwrap_err();
+            let limit = error.downcast_ref::<QuotaLimitReached>().unwrap();
+            assert_eq!(limit.window, "10080m");
+            assert_eq!(limit.can_continue, used < 100.0);
+        }
+    }
+    assert!(!p.root.path().join("submitted").exists());
 }

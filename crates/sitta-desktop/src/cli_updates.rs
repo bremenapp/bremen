@@ -200,7 +200,12 @@ impl Checks {
             self.record(row);
         }
     }
-    pub fn start(&mut self, clients: Vec<(Client, bool)>, directory: PathBuf) {
+    pub fn start(
+        &mut self,
+        clients: Vec<(Client, bool)>,
+        directory: PathBuf,
+        policy: Option<sitta_core::MetadataPolicy>,
+    ) {
         self.finish();
         if self.busy() || self.last_started.is_some_and(|last| last.elapsed() < DAY) {
             return;
@@ -239,6 +244,9 @@ impl Checks {
                                 continue;
                             }
                         };
+                        if let Some(policy) = &policy {
+                            store.set_metadata_policy(policy.clone());
+                        }
                         client
                             .discover_with_credits(&mut store, &workspace, credits)
                             .err()

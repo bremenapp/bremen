@@ -51,10 +51,12 @@ mod identity;
 pub mod interactive;
 mod limits;
 mod messages;
+mod metadata_policy;
 mod model;
 #[cfg(target_os = "macos")]
 pub mod orchestration;
 mod policy;
+pub use metadata_policy::{MetadataPolicy, MetadataPolicyUpdate};
 mod presentation;
 pub use presentation::*;
 mod native_plan;

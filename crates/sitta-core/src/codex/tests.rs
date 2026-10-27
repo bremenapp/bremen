@@ -811,7 +811,7 @@ fn quota_identity_missing_values_and_new_uncapped_windows_are_rejected() {
     assert_eq!(quota.observations[0].bucket.window, "10080m");
     assert!(quota
         .authorize(&p.attempt.assignment, &p.policy, super::now().unwrap())
-        .is_err());
+        .is_ok());
     let mut quota = p.discovery.quota.clone();
     let mut additional = quota.observations[0].clone();
     additional.bucket.product = "unmapped-product".into();

@@ -222,13 +222,19 @@ impl ClaudeQuota {
             return false;
         }
         let mut stale = false;
-        for limit in &rule.limits {
-            let Some(observation) = self.observations.iter().find(|o| {
-                o.bucket.provider == a.model.provider
-                    && o.bucket.account == a.model.account
-                    && o.bucket.product == a.model.product
-                    && o.bucket.window == limit.window
-            }) else {
+        for observation in &self.observations {
+            let bucket = &observation.bucket;
+            if bucket.provider != a.model.provider
+                || bucket.account != a.model.account
+                || bucket.product != a.model.product
+            {
+                continue;
+            }
+            let Some(limit) = rule
+                .limits
+                .iter()
+                .find(|limit| limit.window == bucket.window)
+            else {
                 return false;
             };
             let ceiling = limit.ceiling(observation.resets_ms);
@@ -255,7 +261,7 @@ impl ClaudeQuota {
         stale
     }
 
-    /// Check provider-specific subscription evidence and every configured quota cap.
+    /// Check billing and mapping evidence, then every reported quota window.
     pub fn authorize(&self, a: &Assignment, p: &Policy, now: i64) -> Result<()> {
         ensure!(
             a.model.provider == "anthropic" && a.model.product == "claude-code",
@@ -263,7 +269,7 @@ impl ClaudeQuota {
         );
         ensure!(
             self.unsupported.is_empty(),
-            "Claude reported usage limits Bremen cannot interpret: {}",
+            "The model-to-quota mapping for these Claude limits is unverified: {}",
             self.unsupported.join(", ")
         );
         ensure!(
@@ -278,20 +284,13 @@ impl ClaudeQuota {
             .iter()
             .find(|m| m.model == a.model)
             .context("The Claude model policy is missing")?;
-        for name in ["300m", "10080m"] {
-            ensure!(
-                rule.limits.iter().any(|l| l.window == name),
-                "Both the Claude five-hour and weekly usage caps are required"
-            );
-        }
         ensure!(
             self.observations
                 .iter()
                 .all(|o| o.bucket.account == a.model.account
                     && o.bucket.provider == a.model.provider
-                    && o.bucket.product == a.model.product
-                    && rule.limits.iter().any(|l| l.window == o.bucket.window)),
-            "The Claude usage limit has no matching policy"
+                    && o.bucket.product == a.model.product),
+            "The Claude account or product does not match"
         );
         if a.selection
             .as_ref()
@@ -520,9 +519,9 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
         ..ClaudeQuota::default()
     };
     for (name, key) in [("five_hour", "300m"), ("seven_day", "10080m")] {
-        let w = q
-            .get(name)
-            .context("A required Claude usage window is missing")?;
+        let Some(w) = q.get(name).filter(|w| !w.is_null()) else {
+            continue;
+        };
         let used = w
             .get("utilization")
             .and_then(Value::as_f64)
@@ -587,8 +586,8 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
             | "member_dashboard_available"
             | "seven_day_breakdown" => {}
             "limits" => {
-                // New CLI replies also carry server-defined rows. Only accept
-                // rows equivalent to the two supported account-wide meters.
+                // Account-wide rows apply to the product regardless of duration.
+                // Scoped rows still require a verified model mapping.
                 let rows = value
                     .as_array()
                     .context("Invalid Claude usage limit row format")?;
@@ -604,18 +603,16 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
                     let (key, group) = match kind {
                         "session" => ("300m", "session"),
                         "weekly_all" => ("10080m", "weekly"),
-                        _ => {
-                            result.unsupported.push(format!("limits.{kind}"));
-                            continue;
-                        }
+                        _ => (kind, text(row, "group")?),
                     };
-                    ensure!(seen.insert(key), "Duplicate Claude usage limit row");
-                    if !row.get("scope").is_none_or(Value::is_null)
+                    if kind == "weekly_scoped"
+                        || !row.get("scope").is_none_or(Value::is_null)
                         || row.get("group").and_then(Value::as_str) != Some(group)
                     {
                         result.unsupported.push(format!("limits.{kind}.scope"));
                         continue;
                     }
+                    ensure!(seen.insert(key), "Duplicate Claude usage limit row");
                     let percent = row
                         .get("percent")
                         .and_then(Value::as_f64)
@@ -633,17 +630,20 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
                         .unix_timestamp_nanos()
                         / 1_000_000;
                     let observed = observation(account, key, percent, reset.try_into()?, now)?;
-                    let legacy = result
+                    if let Some(legacy) = result
                         .observations
                         .iter_mut()
                         .find(|o| o.bucket.window == key)
-                        .expect("required meter parsed above");
-                    ensure!(
-                        legacy.resets_ms.abs_diff(observed.resets_ms) <= 1000,
-                        "The Claude usage limit row and window have different reset times"
-                    );
-                    legacy.used_percent = legacy.used_percent.max(observed.used_percent);
-                    legacy.resets_ms = legacy.resets_ms.min(observed.resets_ms);
+                    {
+                        ensure!(
+                            legacy.resets_ms.abs_diff(observed.resets_ms) <= 1000,
+                            "The Claude usage limit row and window have different reset times"
+                        );
+                        legacy.used_percent = legacy.used_percent.max(observed.used_percent);
+                        legacy.resets_ms = legacy.resets_ms.min(observed.resets_ms);
+                    } else {
+                        result.observations.push(observed);
+                    }
                     // is_active selects the displayed headline; false does not
                     // mean the weekly limit has stopped applying.
                 }
@@ -651,6 +651,26 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
             "model_scoped" | "weekly_scoped_shares" if validated_fable.is_some() => {}
             "model_scoped" | "weekly_scoped_shares"
                 if value.as_array().is_some_and(Vec::is_empty) => {}
+            "seven_day_opus" | "seven_day_sonnet" => result.unsupported.push(name.clone()),
+            _ if value.get("utilization").is_some()
+                && value.get("scope").is_none_or(Value::is_null) =>
+            {
+                let used = value["utilization"]
+                    .as_f64()
+                    .context("The Claude usage percentage is missing")?;
+                let reset = OffsetDateTime::parse(text(value, "resets_at")?, &Rfc3339)?
+                    .unix_timestamp_nanos()
+                    / 1_000_000;
+                result
+                    .observations
+                    .push(observation(account, name, used, reset.try_into()?, now)?);
+                if let Some(reason) = value.get("locked_reason").filter(|v| !v.is_null()) {
+                    result.block(&format!(
+                        "Claude locked the {name} window ({})",
+                        reason.as_str().unwrap_or("no reason given")
+                    ));
+                }
+            }
             _ => result.unsupported.push(name.clone()),
         }
     }

@@ -748,9 +748,9 @@ fn approval_drain_waits_for_partial_frames_and_rejects_eof() {
 }
 
 #[test]
-// An unreadable window refuses the read that reported it; the next readable
+// An unmapped group refuses the read that reported it; the next mapped
 // read, after a reopen too, is the usage.
-fn unsupported_windows_block_only_the_read_that_reported_them() {
+fn unmapped_groups_block_only_the_read_that_reported_them() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("state.sqlite");
     let mut store = Store::open(&path).unwrap();
@@ -759,7 +759,7 @@ fn unsupported_windows_block_only_the_read_that_reported_them() {
     let good = quota_value(0.9);
     super::observe_quota(&mut store, "fixture", &good, 1000).unwrap();
     let mut unsupported = good.clone();
-    unsupported["groups"][0]["buckets"].as_array_mut().unwrap().push(json!({"id":"five-hour","window":"five-hour","remaining_fraction":0.,"reset_time":"2030-01-07T00:00:00Z"}));
+    unsupported["groups"].as_array_mut().unwrap().push(json!({"name":"Unmapped models","buckets":[{"id":"new-window","window":"daily","remaining_fraction":0.9,"reset_time":"2030-01-07T00:00:00Z"}]}));
     assert!(super::observe_quota(&mut store, "fixture", &unsupported, 2000).is_err());
     drop(store);
     let mut store = Store::open(&path).unwrap();
@@ -991,8 +991,12 @@ fn screen_windows_keep_one_window_and_observed_third_party_without_authorizing_i
         Some(25.)
     );
     raw["groups"].as_array_mut().unwrap().push(json!({"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2030-01-08T00:00:00Z"}]}));
-    let next = protocol::quota("display", &raw, 200).unwrap();
-    assert_eq!(next.observations.len(), 1);
+    let root = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
+    let error = super::observe_quota(&mut store, "display", &raw, 200).unwrap_err();
+    assert!(error.to_string().contains("model-to-quota group mapping"));
+    let next: AntigravityQuota = serde_json::from_str(&store.db.query_row("SELECT data FROM provider_snapshots WHERE provider='google:antigravity-cli' AND account='display'", [], |row| row.get::<_, String>(0)).unwrap()).unwrap();
+    assert!(next.observations.is_empty());
     assert_eq!(next.display_windows.as_ref().unwrap().len(), 2);
     assert_eq!(
         next.display_windows.as_ref().unwrap()[1].used_percent,
@@ -1065,12 +1069,10 @@ fn screen_partial_antigravity_observations_survive_strict_errors_without_changin
             if previous {
                 let mut raw = quota_value(0.5);
                 raw["groups"].as_array_mut().unwrap().push(json!({"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2030-01-08T00:00:00Z"}]}));
-                before = protocol::quota("fixture", &raw, 100).unwrap();
-                store
-                    .merge_provider_snapshot("google:antigravity-cli", "fixture", |_| {
-                        Ok(before.clone())
-                    })
-                    .unwrap();
+                assert!(super::observe_quota(&mut store, "fixture", &raw, 100)
+                    .unwrap_err()
+                    .is::<AntigravityQuotaRejection>());
+                before = serde_json::from_str(&store.db.query_row("SELECT data FROM provider_snapshots WHERE provider='google:antigravity-cli' AND account='fixture'", [], |row| row.get::<_, String>(0)).unwrap()).unwrap();
             }
             let mut raw = quota_value(0.8);
             raw["groups"][0]["buckets"][0][field] = value;
@@ -1382,5 +1384,56 @@ fn validated_versions_are_recorded_and_version_drift_blocks_launch() -> Result<(
         );
         assert!(p.store.process(attempt.id)?.is_none());
     }
+    Ok(())
+}
+
+#[test]
+fn all_reported_gemini_windows_are_checked_without_a_weekly_shape_requirement() {
+    let a = assignment();
+    let mut policy = policy(&a);
+    let mut raw = quota_value(0.9);
+    raw["groups"][0]["buckets"].as_array_mut().unwrap().push(json!({"id":"daily","window":"daily","remaining_fraction":0.8,"reset_time":"2030-01-08T00:00:00Z"}));
+    policy.models[0].limits.push(QuotaLimit {
+        window: "daily".into(),
+        max_percent: 90.0,
+        max_age_ms: 60_000,
+        continue_until_reset: None,
+    });
+    let quota = protocol::quota("fixture", &raw, 1000).unwrap();
+    quota.authorize(&a, &policy, 1000).unwrap();
+    policy.models[0].limits[1].max_percent = 10.0;
+    assert!(quota
+        .authorize(&a, &policy, 1000)
+        .unwrap_err()
+        .is::<crate::QuotaLimitReached>());
+    raw["groups"][0]["buckets"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    policy.models[0].limits[1].max_percent = 90.0;
+    let quota = protocol::quota("fixture", &raw, 1000).unwrap();
+    quota.authorize(&a, &policy, 1000).unwrap();
+    assert!(quota.authorize(&a, &policy, 61_001).is_err());
+}
+
+#[test]
+fn metadata_peer_rejects_unmapped_groups_and_empty_usage() -> Result<()> {
+    let mut p = provider_fixture::Project::try_new()?;
+    let client = p.fixture(provider_fixture::Provider::Antigravity)?;
+    let discovery = AntigravityDiscovery::read(&mut p.store, &client.executable)?;
+    let mut a = assignment();
+    a.model.account = discovery.account.clone();
+    discovery.quota.authorize(&a, &policy(&a), super::now()?)?;
+    p.mode(provider_fixture::Provider::Antigravity, "two-groups")?;
+    let error = AntigravityDiscovery::read(&mut p.store, &client.executable).unwrap_err();
+    assert!(error.is::<AntigravityQuotaRejection>(), "{error:#}");
+    assert!(error.to_string().contains("model-to-quota group mapping"));
+    p.mode(provider_fixture::Provider::Antigravity, "empty-quota")?;
+    let empty = AntigravityDiscovery::read(&mut p.store, &client.executable)?;
+    assert!(empty.quota.observations.is_empty());
+    assert!(empty
+        .quota
+        .authorize(&a, &policy(&a), super::now()?)
+        .is_err());
     Ok(())
 }

@@ -129,6 +129,7 @@ pub(super) fn observe_quota_with_credits(
             return Err(error);
         }
     };
+    store.observe_quota_metadata(&quota.observations)?;
     store.merge_provider_snapshot("google:antigravity-cli", account, |old| {
         Ok(quota.merge(old, at))
     })
@@ -217,10 +218,10 @@ impl AntigravityDiscovery {
                 Err(anyhow::anyhow!("account changed"))
             },
         )?;
-        let quota = check.require(
-            "subscription usage and billing evidence",
-            read_usage(store, &profile, &account, settings_at),
-        )?;
+        let quota = match read_usage(store, &profile, &account, settings_at) {
+            Err(error) if error.is::<AntigravityQuotaRejection>() => return Err(error),
+            result => check.require("subscription usage and billing evidence", result)?,
+        };
         // Exercise the same on-disk profile preparation and reopen as execution,
         // but remove this metadata-only probe when discovery ends.
         let probe = check.require(
@@ -515,6 +516,10 @@ impl AntigravityAttempt {
         )?;
         // A separate admission query cannot invalidate a terminal execution receipt.
         self.state.quota = refresh(store, &self.profile, &self.state.account)?;
+        store.refresh_policy(
+            store.attempt(self.state.attempt_id)?.task_id,
+            &mut self.policy,
+        )?;
         store.save_provider_state(self.state.attempt_id, &self.state)?;
         self.state
             .quota

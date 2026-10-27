@@ -553,6 +553,7 @@ pub(crate) fn insert_verification(
 }
 
 pub struct Store {
+    pub(crate) metadata_policy: Option<crate::MetadataPolicy>,
     pub(crate) live_policy: Option<std::sync::Arc<std::sync::RwLock<Policy>>>,
     pub(crate) db: Connection,
     pub(crate) path: PathBuf,
@@ -643,6 +644,7 @@ impl Store {
         let notifications = crate::changes::install(&db, &path)?;
         Ok(Self {
             live_policy: None,
+            metadata_policy: None,
             db,
             path,
             #[cfg(target_os = "macos")]

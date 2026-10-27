@@ -1,7 +1,7 @@
 //! Reads an account's usage in the background for the screen. The CLI's own
 //! metadata path runs without a model call; the result lands in the saved
 //! provider snapshot and Home is told to refresh. One read per account at a
-//! time, and a request never waits for it, so the screen stays responsive.
+//! time, and a refresh request never waits for it, so the screen stays responsive.
 use sitta_core::providers::Client;
 use sitta_core::Store;
 use std::collections::BTreeSet;
@@ -12,6 +12,7 @@ use std::thread;
 #[derive(Default)]
 pub(crate) struct UsageRefresh {
     running: Arc<Mutex<BTreeSet<(String, String)>>>,
+    workers: Mutex<Vec<thread::JoinHandle<()>>>,
 }
 
 impl UsageRefresh {
@@ -32,6 +33,7 @@ impl UsageRefresh {
         database: PathBuf,
         workspace: PathBuf,
         allow_credits: bool,
+        policy: Option<sitta_core::MetadataPolicy>,
     ) {
         if !self
             .running
@@ -43,7 +45,12 @@ impl UsageRefresh {
         }
         crate::bridge::changed();
         let running = self.running.clone();
-        thread::spawn(move || {
+        let mut workers = self
+            .workers
+            .lock()
+            .expect("Usage workers must not be used after a panicking update");
+        workers.retain(|worker| !worker.is_finished());
+        workers.push(thread::spawn(move || {
             // A failed read keeps the last value; the screen shows its age, and
             // the reason goes to the diagnostics log.
             #[expect(
@@ -52,6 +59,9 @@ impl UsageRefresh {
             )]
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 Store::open(&database).and_then(|mut store| {
+                    if let Some(policy) = policy {
+                        store.set_metadata_policy(policy);
+                    }
                     client.discover_with_credits(&mut store, &workspace, allow_credits)
                 })
             }));
@@ -67,6 +77,20 @@ impl UsageRefresh {
                 .expect("Shared state must not be used after a panicking update")
                 .remove(&key);
             crate::bridge::changed();
-        });
+        }));
+    }
+
+    /// Metadata readers can now save settings. Join them before releasing the
+    /// desktop instance lock so a later host cannot race an old settings writer.
+    pub(crate) fn finish(&self) {
+        let workers = std::mem::take(
+            &mut *self
+                .workers
+                .lock()
+                .expect("Usage workers must not be used after a panicking update"),
+        );
+        for worker in workers {
+            let _ = worker.join();
+        }
     }
 }
