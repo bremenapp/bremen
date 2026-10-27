@@ -28,6 +28,7 @@ pub(super) fn home(initialized: &Value) -> Result<Home> {
 pub(super) struct Runtime {
     pub version: String,
     pub pid: i32,
+    pub rehearsal: crate::providers::Rehearsal,
 }
 
 pub(super) fn process_id(wire: &mut Wire) -> Result<i32> {
@@ -43,6 +44,16 @@ pub(super) fn process_id(wire: &mut Wire) -> Result<i32> {
 }
 
 pub(super) fn check(wire: &mut Wire, initialized: &Value, workspace: &Path) -> Result<Runtime> {
+    check_with_rehearsal(wire, initialized, workspace, None, None)
+}
+
+pub(super) fn check_with_rehearsal(
+    wire: &mut Wire,
+    initialized: &Value,
+    workspace: &Path,
+    launcher: Option<&Path>,
+    saved: Option<&crate::providers::Rehearsal>,
+) -> Result<Runtime> {
     let version = initialized
         .get("userAgent")
         .and_then(Value::as_str)
@@ -78,11 +89,19 @@ pub(super) fn check(wire: &mut Wire, initialized: &Value, workspace: &Path) -> R
     .iter()
     .any(|name| std::env::var_os(name).is_some());
     let host = host_program(&executable, home, managed)?;
-    handshake(&host, workspace, RPC_WAIT).with_context(|| format!(
+    let receipt = crate::providers::Rehearsal::read(
+        version,
+        &[launcher.unwrap_or(&executable), &executable, &host],
+    )?;
+    // The host handshake depends only on these resolved executables and their version.
+    if saved != Some(&receipt) {
+        handshake(&host, workspace, RPC_WAIT).with_context(|| format!(
         "Codex runtime check failed for {}. Reinstall the complete Codex release, including codex-code-mode-host", host.display()))?;
+    }
     Ok(Runtime {
         version: version.to_owned(),
         pid,
+        rehearsal: receipt,
     })
 }
 
@@ -140,7 +159,8 @@ fn handshake(host: &Path, workspace: &Path, timeout: Duration) -> Result<()> {
     for name in ["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"] {
         cmd.env_remove(name);
     }
-    let mut child = cmd.spawn().context("cannot start codex-code-mode-host")?;
+    let mut child = crate::providers::metadata_probe::spawn(&mut cmd)
+        .context("cannot start codex-code-mode-host")?;
     let mut stdin = child.stdin.take().context("missing host input")?;
     let mut stdout = child.stdout.take().context("missing host output")?;
     let guard = MetadataProcess(Some(child));

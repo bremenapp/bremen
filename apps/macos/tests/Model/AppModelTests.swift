@@ -455,6 +455,11 @@ private func checkUsageRefresh() {
        "duration_minutes":300,"used_percent":10,"resets_ms":\(now + 3_600_000),"observed_ms":\(observed)}]}
       """))
   }
+  var schedule = UsageReadSchedule()
+  let key = UsageAccount(provider: "openai", account: "old")
+  schedule.begin(key, now: Double(now))
+  precondition(schedule.due(key, observed: now - 600_000, now: Double(now) + 299_999) > Double(now) + 299_999)
+  precondition(schedule.due(key, observed: now - 600_000, now: Double(now) + 300_000) == Double(now) + 300_000)
   let fresh = usage("fresh", now), old = usage("old", now - 10 * 60 * 1000)
   model.refreshUsage([fresh, old])
   precondition(native.count("refresh_usage") == 1 && !model.busy)
@@ -463,6 +468,11 @@ private func checkUsageRefresh() {
   model.refreshUsage([old], force: true)
   precondition(native.count("refresh_usage") == 1)
   model.refreshUsage([fresh], force: true)
+  precondition(native.count("refresh_usage") == 2)
+  native.reply("refresh_usage", error: "The CLI did not respond.")
+  model.refreshUsage([old])
+  precondition(native.count("refresh_usage") == 1)
+  model.refreshUsage([old], force: true)
   precondition(native.count("refresh_usage") == 2)
 }
 

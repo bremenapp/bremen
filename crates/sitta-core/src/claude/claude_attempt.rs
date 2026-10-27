@@ -21,6 +21,35 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+/// The initial control handshake identifies the account without a model turn.
+pub(crate) fn read_usage(
+    store: &mut Store,
+    executable: &Path,
+    workspace: &Path,
+    profile: Option<&Path>,
+    expected_account: &str,
+) -> Result<()> {
+    let mut spec = command(executable, None, None)?;
+    apply_profile(&mut spec, profile);
+    let (guard, mut wire) = metadata_wire(spec, workspace)?;
+    let init = wire.call(
+        "initialize",
+        json!({"sdkMcpServers":[],"hooks":{}}),
+        wire::metadata,
+    )?;
+    let (account, _) = protocol::account(&init)?;
+    ensure!(
+        account == expected_account,
+        "The Claude account changed while reading usage."
+    );
+    let usage = wire.call("get_usage", json!({}), wire::metadata)?;
+    // Screen read failures preserve the entire last snapshot, including display-only windows.
+    protocol::quota(&account, &usage, now()?)?;
+    guard.stop()?;
+    observe_quota(store, &account, &usage, now()?)?;
+    Ok(())
+}
+
 pub(crate) const CLI_VERSION: &str = "2.1.286";
 pub(super) fn validate_version(value: &Value, expected: &str) -> Result<()> {
     ensure!(
@@ -212,7 +241,8 @@ pub(super) fn metadata_wire(
     for key in spec.env_remove {
         cmd.env_remove(key);
     }
-    let mut child = cmd.spawn().context("Could not start the Claude query")?;
+    let mut child = crate::providers::metadata_probe::spawn(&mut cmd)
+        .context("Could not start the Claude query")?;
     let wire = Wire::try_new(
         child.stdin.take().context("Claude input is unavailable")?,
         child
@@ -397,12 +427,13 @@ pub(super) fn observe_quota(
     value: &Value,
     at: i64,
 ) -> Result<ClaudeQuota> {
-    // Only the full CLI metadata path can add policy. Rate events below share
+    // Only CLI usage metadata can add policy. Rate events below share
     // snapshot storage, but never enter this settings-writing boundary.
-    let quota = protocol::quota(account, value, at).and_then(|quota| {
+    let quota = protocol::quota(account, value, at);
+    if let Ok(quota) = &quota {
+        // A failed settings write must not publish even display-only metadata.
         store.observe_quota_metadata(&quota.observations)?;
-        Ok(quota)
-    });
+    }
     save_quota_snapshot(
         store,
         account,

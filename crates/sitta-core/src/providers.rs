@@ -13,6 +13,7 @@ mod inheritance;
 pub use compatibility::{CliCompatibility, CompatibilityError, CompatibilityStatus};
 pub(crate) mod launcher;
 pub use launcher::user_path;
+pub(crate) mod metadata_probe;
 mod properties;
 mod state;
 use crate::antigravity::AntigravityState;
@@ -40,3 +41,8 @@ pub use client::{
     NativeApproval, Provider, ProviderEvent, TurnStatus,
 };
 pub(crate) use event_view::EventView;
+
+pub(crate) mod usage_session;
+
+mod rehearsal;
+pub use rehearsal::Rehearsal;

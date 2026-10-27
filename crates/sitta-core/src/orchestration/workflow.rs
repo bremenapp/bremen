@@ -213,7 +213,7 @@ pub fn discover(
         .iter()
         .filter(|c| c.account.is_some() || c.profile.is_none());
     for client in discoverable_clients {
-        match client.discover_with_credits(
+        match client.discover_for_catalog(
             store,
             &workspace,
             policy.allows_credits(client.provider, client.account.as_deref().unwrap_or("")),
@@ -482,7 +482,7 @@ impl<H: Host> Runner<'_, H> {
                 == 1,
             "The selected account has duplicate connections"
         );
-        let discovery = client.discover_with_credits(
+        let discovery = client.discover_for_execution(
             store,
             &store.task(flow.task_id)?.workspace,
             policy.allows_credits(client.provider, &request.model.account),

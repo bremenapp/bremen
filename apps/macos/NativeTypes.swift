@@ -963,6 +963,8 @@ struct HomeReply: Decodable, NativeValue {
   var recommendations: RoleRecommendations? = nil
   let connections: [ProviderConnectionInfo]?
   let connection: CLIConnectionProgress?
+  // Last completed check per provider, retained while another provider connects.
+  var connection_results: [CLIConnectionProgress]? = nil
   // Evidence for this synchronous VerifyCLIConnection response. It is not saved
   // account state; asynchronous connections carry evidence in connection instead.
   var model_catalog: CLIModelCatalog? = nil
@@ -973,6 +975,8 @@ struct HomeReply: Decodable, NativeValue {
   let usage: [ProviderUsage]
   // Accounts whose usage the core is reading now.
   var usage_refreshing: [UsageAccount]? = nil
+  // Last background read failure; cleared by a successful read, without replacing usage values.
+  var usage_failures: [UsageReadFailure]? = nil
   let tasks: [TaskRow]
   // Folderless tasks and legacy internal tasks. Their workspaces are managed by
   // Sitta and never appear in projects or project_preferences. Existing IDs stay intact.
@@ -1280,7 +1284,23 @@ struct UsageAccount: Codable, Equatable, Hashable, NativeValue {
   let provider: String
   let account: String
 }
-// How old a usage reading may be before a screen showing it reads it again.
+struct UsageReadFailure: Codable, Equatable, Sendable {
+  let provider: String
+  let account: String
+  let reason: String
+  let failed_ms: Int64
+}
+
+// A failed read also waits five minutes before another automatic attempt.
+struct UsageReadSchedule {
+  private var requested: [UsageAccount: Double] = [:]
+  func due(_ account: UsageAccount, observed: Int64?, now: Double) -> Double {
+    let last = max(observed.map(Double.init) ?? -.infinity, requested[account] ?? -.infinity)
+    return max(now, last + UsageAge.fresh)
+  }
+  mutating func begin(_ account: UsageAccount, now: Double) { requested[account] = now }
+}
+// How old a usage reading may be before the active app reads it again.
 // Older readings are shown faded with their age; a run always reads fresh.
 enum UsageAge {
   // Product decision: 5 minutes.

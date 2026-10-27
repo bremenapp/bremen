@@ -9,6 +9,7 @@ Bremen은 세 계층이며 의존은 위에서 아래로만 흐른다.
 | Swift 앱 | `apps/macos` | 화면과 앱 수명주기. 요청 정의는 `apps/macos/NativeRequests.swift`, 응답 필드의 의미는 `apps/macos/NativeTypes.swift` |
 
 - 제공사 어댑터는 `crates/sitta-core/src/codex`, `crates/sitta-core/src/claude`, `crates/sitta-core/src/antigravity`이고, 제공사 정체성과 dispatch는 `crates/sitta-core/src/providers/client.rs`, CLI 성질은 `crates/sitta-core/src/providers/properties.rs`에 있다.
+- 사용량 전용 읽기와 연결 검사는 `crates/sitta-core/src/providers/client.rs`에서 따로 dispatch하며, `crates/sitta-core/src/providers/rehearsal.rs`는 실행 파일별 리허설 결과를 식별한다. 화면 갱신은 `apps/macos/AppModel.swift`의 스케줄러와 `crates/sitta-desktop/src/usage_refresh.rs`를 거쳐 기존 메타데이터 파서에 저장한다.
 - 역할 도구와 리드 실행은 `crates/sitta-core/src/role_tools`와 `crates/sitta-core/src/orchestration`, 표시 항목은 `crates/sitta-core/src/thread`에 있다.
 - 모델 추천 표는 `crates/sitta-core/data/role-recommendations.json`이다.
 - 테스트: Rust 단위 테스트는 각 모듈 옆에, 제공사 프로토콜 피어와 통합 테스트는 `crates/sitta-core/tests`, 네이티브 검사는 `apps/macos/tests`에 있다.

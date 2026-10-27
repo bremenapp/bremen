@@ -74,6 +74,7 @@ fn model_defined_effort_rejects_a_separate_level_before_launch() {
     a.selection.as_mut().unwrap().effort = Effort::Level("high".into());
     let quota = protocol::quota("fixture", &quota_value(0.9), super::now().unwrap()).unwrap();
     let discovery = AntigravityDiscovery {
+        rehearsal: None,
         role_tools: false,
         unverified: Vec::new(),
         model_catalog: crate::providers::Provider::Antigravity.model_catalog(),
@@ -110,6 +111,7 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
         let mut a = assignment();
         a.model.model = "gemini-3.8-flash-low".into();
         let discovery = AntigravityDiscovery {
+            rehearsal: None,
             role_tools: false,
             unverified: Vec::new(),
             model_catalog: crate::providers::Provider::Antigravity.model_catalog(),
@@ -1504,5 +1506,35 @@ fn connection_preflight_uses_caps_added_by_its_own_metadata_read() -> Result<()>
             .abort(&mut p.store, Outcome::Cancelled)?
             .owned_processes_stopped
     );
+    Ok(())
+}
+
+#[test]
+fn lightweight_usage_reads_only_the_prepared_profile_and_preserves_billing_evidence() -> Result<()>
+{
+    let p = provider_fixture::Project::try_new()?;
+    let fixture = p.fixture(provider_fixture::Provider::Antigravity)?;
+    let mut client = fixture.configured();
+    let mut store = Store::open(&p.db)?;
+    let discovery = client.discover(&mut store, &p.workspace)?;
+    client.account = Some(discovery.account().into());
+    let before: AntigravityQuota = store
+        .provider_snapshot("google:antigravity-cli", discovery.account())?
+        .unwrap();
+    p.mode(provider_fixture::Provider::Antigravity, "version-99.0.0")?;
+    let probe = crate::providers::metadata_probe::MetadataProbe::start(client.provider, "test");
+    client.read_usage(&mut store, &p.workspace)?;
+    assert_eq!(crate::providers::metadata_probe::process_count(), 1);
+    drop(probe);
+    let root = super::session::account_directory(&store, discovery.account())?.join("usage");
+    assert_eq!(
+        fs::read_to_string(root.join("metadata-requests"))?,
+        "/usage\n"
+    );
+    let after: AntigravityQuota = store
+        .provider_snapshot("google:antigravity-cli", discovery.account())?
+        .unwrap();
+    assert_eq!(after.credits_checked_ms, before.credits_checked_ms);
+    assert_eq!(after.credits_enabled, before.credits_enabled);
     Ok(())
 }

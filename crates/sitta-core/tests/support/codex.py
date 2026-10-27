@@ -2,6 +2,8 @@
 import json, os, sys, time, sqlite3, hashlib, subprocess, shlex, threading, re
 from pathlib import Path
 root = Path(__file__).parent
+if (root/"trace-metadata").exists():
+ with (root/"processes").open("a") as log: log.write("process\n")
 profile = Path(os.environ['CODEX_HOME']) if os.environ.get('CODEX_HOME') else None
 fixture_mode_path = profile/'fixture-mode' if profile and (profile/'fixture-mode').exists() else root/'mode'
 fixture_mode = fixture_mode_path.read_text() if fixture_mode_path.exists() else ''
@@ -353,6 +355,8 @@ for line in sys.stdin:
             if mode() == 'early-events': reply(start_request_id, {'turn':{'id':turn,'status':'completed','items':[]}})
         continue
     method = message['method']; p = message.get('params',{}); i = message.get('id')
+    if (root/'trace-metadata').exists():
+        with (root/'requests').open('a') as log: log.write(method+'\n')
     if method == 'initialized': continue
     if mode() == 'stderr': sys.stderr.write('x'*200000); sys.stderr.flush()
     if method == 'initialize':

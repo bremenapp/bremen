@@ -784,6 +784,23 @@ impl Store {
         raw.map(decode).transpose()
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn provider_snapshot<T: DeserializeOwned>(
+        &self,
+        provider: &str,
+        account: &str,
+    ) -> Result<Option<T>> {
+        let raw: Option<String> = self
+            .db
+            .query_row(
+                "SELECT data FROM provider_snapshots WHERE provider=?1 AND account=?2",
+                params![provider, account],
+                |row| row.get(0),
+            )
+            .optional()?;
+        raw.map(decode).transpose()
+    }
+
     /// Account observations survive attempts. Merge under the write transaction
     /// so concurrent connections cannot replace newer evidence with an older read.
     #[cfg(target_os = "macos")]

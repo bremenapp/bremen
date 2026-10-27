@@ -75,7 +75,6 @@ struct NewTaskScreen: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Palette.sheet)
     .onAppear {
-      model.refreshUsage(model.activeUsage)
       model.loadCrews()
       focused = true
     }

@@ -1111,12 +1111,19 @@ fn crew_calls_wait_only_for_native_tools_listed_before_them() {
     };
     s.tools.pending.push_back(call(crate::role_tools::TITLE));
     s.tools.pending.push_back(call("sitta_role_1"));
-    let mut session = crate::providers::NativeSession::Claude(Box::new(s));
+    let mut session = crate::providers::NativeSession::Claude(
+        Box::new(s),
+        crate::providers::usage_session::UsageSession::register(
+            &p.store,
+            crate::providers::Provider::Claude,
+            "test",
+        ),
+    );
     assert_eq!(
         session.take_role_call(&mut p.store).unwrap().unwrap().name,
         crate::role_tools::TITLE
     );
-    let crate::providers::NativeSession::Claude(s) = &mut session else {
+    let crate::providers::NativeSession::Claude(s, _) = &mut session else {
         unreachable!()
     };
     let role = |order| crate::claude::native::Tool {
@@ -1142,7 +1149,7 @@ fn crew_calls_wait_only_for_native_tools_listed_before_them() {
         session.take_role_call(&mut p.store).unwrap().unwrap().name,
         "sitta_role_1"
     );
-    let crate::providers::NativeSession::Claude(s) = &mut session else {
+    let crate::providers::NativeSession::Claude(s, _) = &mut session else {
         unreachable!()
     };
     s.abort(&mut p.store, Outcome::Failed).unwrap();

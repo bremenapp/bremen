@@ -29,3 +29,5 @@ mod tests;
 use claude_attempt::now;
 pub(crate) use claude_attempt::{login_command, CLI_VERSION};
 pub use claude_attempt::{ClaudeAttempt, ClaudeDiscovery};
+
+pub(crate) use claude_attempt::read_usage;

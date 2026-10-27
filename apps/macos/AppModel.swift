@@ -243,26 +243,56 @@ final class AppModel {
   /// The shared rule for every usage screen: read again what is older than
   /// UsageAge.fresh, or everything shown when the user asks. Reads run in the
   /// background and never mark the model busy.
+  @ObservationIgnored private var usageSchedule = UsageReadSchedule()
+  @ObservationIgnored private var appActive = NSApplication.shared.isActive
+
+  func activityChanged(_ active: Bool) {
+    appActive = active
+    scheduleRefresh()
+  }
+
+  private var usageAccounts: [UsageAccount] {
+    Array(Set((home?.clients ?? []).compactMap { client in
+      client.account.map { UsageAccount(provider: ProviderDirectory.usage(client.provider), account: $0) }
+    }))
+  }
+  private var scheduledUsage: [ProviderUsage] {
+    let accounts = Set(usageAccounts)
+    return (home?.usage ?? []).filter { accounts.contains(UsageAccount(provider: $0.provider, account: $0.account)) }
+  }
+  private func usageDue(_ key: UsageAccount, now: Double) -> Double {
+    let observed = home?.usage.first { $0.provider == key.provider && $0.account == key.account }?.observedMS
+    return usageSchedule.due(key, observed: observed, now: now)
+  }
+  private var nextUsageRead: ContinuousClock.Instant? {
+    guard visible && appActive else { return nil }
+    let now = Date().timeIntervalSince1970 * 1000
+    guard let due = usageAccounts.filter({ !refreshingUsage.contains($0) })
+      .map({ usageDue($0, now: now) }).min() else { return nil }
+    return .now + .milliseconds(due - now)
+  }
   func refreshUsage(_ usages: [ProviderUsage], force: Bool = false) {
     guard opened && !closing else { return }
-    var keys = usages.filter { force || UsageAge.stale($0.observedMS) }
-      .map { UsageAccount(provider: $0.provider, account: $0.account) }
-    // A connected account the core has not read yet, as after a new store or
-    // a new connection, has no usage to show until it is read.
+    let now = Date().timeIntervalSince1970 * 1000
+    var keys = usages.map { UsageAccount(provider: $0.provider, account: $0.account) }
     let read = Set((home?.usage ?? []).map { UsageAccount(provider: $0.provider, account: $0.account) })
-    for model in catalog {
-      let key = UsageAccount(provider: model["model"]["provider"].text, account: model["model"]["account"].text)
-      guard !key.provider.isEmpty && !key.account.isEmpty else { continue }
-      if !read.contains(key) && !keys.contains(key) { keys.append(key) }
-    }
+    keys += usageAccounts.filter { !read.contains($0) && !keys.contains($0) }
     for key in keys where !refreshingUsage.contains(key) {
+      let observed = usages.first { $0.provider == key.provider && $0.account == key.account }?.observedMS
+      guard force || usageSchedule.due(key, observed: observed, now: now) <= now else { continue }
+      usageSchedule.begin(key, now: now)
       usageAsked.insert(key)
       native.call(NativeRequests.RefreshUsage(provider: key.provider, account: key.account)) { [weak self] result in
         guard let self else { return }
         self.usageAsked.remove(key)
         if case .success(let value) = result, !self.closing { self.updateHome(value) }
+        self.scheduleRefresh()
       }
     }
+  }
+
+  func usageReadHelp(_ usage: ProviderUsage) -> String {
+    home?.usage_failures?.first { $0.provider == usage.provider && $0.account == usage.account }?.reason ?? ""
   }
 
   func usage(for identity: ModelIdentity) -> ProviderUsage? {
@@ -292,6 +322,7 @@ final class AppModel {
         self.opened = true
         self.scheduleCLICheck()
         self.updateHome(home)
+        self.refreshUsage(self.scheduledUsage, force: true)
         self.startObserving()
         self.openPendingNotificationTask()
       case .failure(let failure): self.failed(failure)
@@ -355,7 +386,8 @@ final class AppModel {
     let reads = [homeRefresh, storageRefresh]
       + (visible && selected != nil ? [taskRefresh] : [])
       + (visible && connected && control != nil ? [changesRefresh, executionRefresh, filesRefresh] : [])
-    guard let due = reads.filter({ $0.needed && !$0.inFlight }).map(\.readyAt).min() else { return }
+    let deadlines = reads.filter({ $0.needed && !$0.inFlight }).map(\.readyAt) + [nextUsageRead].compactMap { $0 }
+    guard let due = deadlines.min() else { return }
     let deadline = max(due, .now + .milliseconds(100))
     if let scheduled = refreshDeadline, scheduled <= deadline { return }
     refreshTimer?.cancel()
@@ -368,6 +400,7 @@ final class AppModel {
       self.refreshTimer = nil
       self.refreshDeadline = nil
       guard self.opened && !self.closing && !self.busy else { return }
+      if self.visible && self.appActive { self.refreshUsage(self.scheduledUsage) }
       if self.homeRefresh.ready { self.readHome() }
       if self.storageRefresh.ready { self.readStorage() }
       if self.taskRefresh.ready && self.visible { self.poll() }

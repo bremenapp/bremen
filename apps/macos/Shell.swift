@@ -43,10 +43,6 @@ struct Sidebar: View {
     .frame(width: compact ? Self.railWidth : 256)
     .background(Palette.paper)
     // Usage on screen is read again when it is old and the app comes forward.
-    .onAppear { model.refreshUsage(model.activeUsage) }
-    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-      model.refreshUsage(model.activeUsage)
-    }
     .onChange(of: searchRequested, initial: true) { _, requested in
       guard requested, !compact else { return }
       searchRequested = false
@@ -1065,7 +1061,6 @@ private struct UsagePopover: View {
     }
     .frame(width: 340)
     .background(Palette.sheet)
-    .onAppear { model.refreshUsage(model.activeUsage) }
   }
   private func provider(_ usage: ProviderUsage, now: Date) -> some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -1085,6 +1080,7 @@ private struct UsagePopover: View {
         Spacer()
         if let seen = usage.observedMS {
           Text(UsageAge.text(seen)).font(Typeface.text(11)).foregroundStyle(Palette.fog)
+            .help(model.usageReadHelp(usage))
         }
         UsageRefreshButton(model: model, usages: [usage])
       }

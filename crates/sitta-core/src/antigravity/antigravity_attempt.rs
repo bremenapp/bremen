@@ -18,6 +18,30 @@ use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+/// Usage is account-bound by the CLI's metadata envelope, without a config read.
+pub(crate) fn read_account_usage(
+    store: &mut Store,
+    executable: &Path,
+    account: &str,
+) -> Result<()> {
+    let root = session::account_directory(store, account)?.join("usage");
+    let profile = Profile::usage(executable, root)?;
+    let (observed, value) = profile.metadata("usage")?;
+    ensure!(
+        observed == account,
+        "The Antigravity account changed while reading usage."
+    );
+    protocol::quota(account, &value, now()?)?;
+    let previous: Option<AntigravityQuota> =
+        store.provider_snapshot("google:antigravity-cli", account)?;
+    // A usage response cannot renew billing-setting evidence from a connection or live session.
+    let (enabled, checked) = previous.map_or((false, -1), |quota| {
+        (quota.credits_enabled, quota.credits_checked_ms)
+    });
+    observe_quota_with_credits(store, account, &value, now()?, enabled, checked)?;
+    Ok(())
+}
+
 pub(crate) const CLI_VERSIONS: &[&str] = &["1.2.14", "1.4.2"];
 #[cfg(test)]
 pub(super) const CLI_VERSION: &str = "1.2.14";
@@ -141,6 +165,7 @@ pub(super) fn user_message(input: &str) -> Value {
 pub struct AntigravityDiscovery {
     pub(super) executable: PathBuf,
     pub cli_version: String,
+    pub(crate) rehearsal: Option<crate::providers::Rehearsal>,
     /// Every Antigravity check guards billing, approval, termination or the
     /// account, so this stays empty; the field keeps the connection evidence
     /// shape identical across providers.
@@ -183,6 +208,15 @@ impl AntigravityDiscovery {
         allow_credits: bool,
         progress: &mut dyn FnMut(crate::providers::ConnectionStage),
     ) -> Result<Self> {
+        Self::read_with_rehearsal(store, executable, allow_credits, None, progress)
+    }
+    pub(crate) fn read_with_rehearsal(
+        store: &mut Store,
+        executable: &Path,
+        allow_credits: bool,
+        saved: Option<&crate::providers::Rehearsal>,
+        progress: &mut dyn FnMut(crate::providers::ConnectionStage),
+    ) -> Result<Self> {
         use crate::providers::compatibility::Check;
         use crate::providers::Provider;
         let mut profile = Profile::with_credits(executable, allow_credits)?;
@@ -222,71 +256,102 @@ impl AntigravityDiscovery {
             Err(error) if error.is::<AntigravityQuotaRejection>() => return Err(error),
             result => check.require("subscription usage and billing evidence", result)?,
         };
-        // Exercise the same on-disk profile preparation and reopen as execution,
-        // but remove this metadata-only probe when discovery ends.
-        let probe = check.require(
-            "account profile storage",
-            (|| -> Result<_> {
-                let account_root = session::account_directory(store, &account)?;
-                Ok(tempfile::Builder::new()
-                    .prefix("probe-")
-                    .tempdir_in(account_root)?)
-            })(),
-        )?;
-        let root = probe.path().join("profile");
-        let created = check.require(
-            "persistent profile creation",
-            Profile::persistent(executable, allow_credits, root.clone(), false),
-        )?;
-        drop(created);
-        profile = check.require(
-            "persistent profile reopening",
-            Profile::persistent(executable, allow_credits, root, true),
-        )?;
-        let workspace = profile.cwd.clone();
-        let _bridge = check.require(
-            "per-tool approval, completion and Stop hooks",
-            profile.enable_native(&workspace, false, None, &account, None),
-        )?;
-        let (native_account, settings) = check.require(
-            "persistent profile settings and account identity",
-            profile.metadata("config"),
-        )?;
-        check.require(
-            "persistent profile subscription billing and settings isolation",
-            protocol::settings_with_credits(&settings, true, allow_credits),
-        )?;
-        check.require(
-            "stable account identity",
-            if native_account == account {
-                Ok(())
-            } else {
-                Err(anyhow::anyhow!("account changed"))
-            },
-        )?;
-        check.require(
-            "stream initialization and process exit",
-            profile.verify_stream(&models[0], &account),
-        )?;
-        check.prefer(
-            super::inheritance::TERMINAL_SANDBOX,
-            if profile.terminal_sandbox_replaced {
-                Err(anyhow::anyhow!("replaced by Bremen's sandbox"))
-            } else {
-                Ok(())
-            },
-        );
-        let role_tools = check
-            .prefer(
-                crate::role_tools::CAPABILITY,
-                (|| {
-                    let server = crate::role_tools::http::Server::bind(vec![])?;
-                    profile.role_server(&server)?;
-                    profile.verify_role_server(&server, &models[0], &account)
+        let receipt = crate::providers::Rehearsal::read(&cli_version, &[executable])?;
+        // Profile reopen and empty-stream support are executable/version capabilities; hooks use current settings.
+        let role_tools = if saved == Some(&receipt) {
+            check.require(
+                "current inherited subscription settings",
+                profile.verify_inherited_settings(&account),
+            )?;
+            check.prefer(
+                super::inheritance::TERMINAL_SANDBOX,
+                if profile.terminal_sandbox_replaced {
+                    Err(anyhow::anyhow!("replaced by Bremen's sandbox"))
+                } else {
+                    Ok(())
+                },
+            );
+            check
+                .prefer(
+                    crate::role_tools::CAPABILITY,
+                    profile.verify_role_configuration(),
+                )
+                .is_some()
+        } else {
+            // Exercise the same on-disk profile preparation and reopen as execution,
+            // but remove this metadata-only probe when discovery ends.
+            let probe = check.require(
+                "account profile storage",
+                (|| -> Result<_> {
+                    let account_root = session::account_directory(store, &account)?;
+                    Ok(tempfile::Builder::new()
+                        .prefix("probe-")
+                        .tempdir_in(account_root)?)
                 })(),
-            )
-            .is_some();
+            )?;
+            let root = probe.path().join("profile");
+            let created = check.require(
+                "persistent profile creation",
+                Profile::persistent(executable, allow_credits, root.clone(), false),
+            )?;
+            drop(created);
+            profile = check.require(
+                "persistent profile reopening",
+                Profile::persistent(executable, allow_credits, root, true),
+            )?;
+            let workspace = profile.cwd.clone();
+            let _bridge = check.require(
+                "per-tool approval, completion and Stop hooks",
+                profile.enable_native(&workspace, false, None, &account, None),
+            )?;
+            let (native_account, settings) = check.require(
+                "persistent profile settings and account identity",
+                profile.metadata("config"),
+            )?;
+            check.require(
+                "persistent profile subscription billing and settings isolation",
+                protocol::settings_with_credits(&settings, true, allow_credits),
+            )?;
+            check.require(
+                "stable account identity",
+                if native_account == account {
+                    Ok(())
+                } else {
+                    Err(anyhow::anyhow!("account changed"))
+                },
+            )?;
+            check.require(
+                "stream initialization and process exit",
+                profile.verify_stream(&models[0], &account),
+            )?;
+            check.prefer(
+                super::inheritance::TERMINAL_SANDBOX,
+                if profile.terminal_sandbox_replaced {
+                    Err(anyhow::anyhow!("replaced by Bremen's sandbox"))
+                } else {
+                    Ok(())
+                },
+            );
+            check
+                .prefer(
+                    crate::role_tools::CAPABILITY,
+                    (|| {
+                        let server = crate::role_tools::http::Server::bind(vec![])?;
+                        profile.role_server(&server)?;
+                        profile.verify_role_server(&server, &models[0], &account)
+                    })(),
+                )
+                .is_some()
+        };
+        // A current optional configuration failure does not invalidate an earlier executable check.
+        let rehearsal = (saved == Some(&receipt) || role_tools).then_some(receipt);
+        // This private metadata profile never contains execution hooks or a task conversation.
+        Profile::usage(
+            executable,
+            session::account_directory(store, &account)?.join("usage"),
+        )?;
         Ok(Self {
+            rehearsal,
             role_tools,
             unverified: check.unverified(),
             cli_version: check.version,

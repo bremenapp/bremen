@@ -194,6 +194,37 @@ impl TaskRuntime {
         Ok(())
     }
 
+    /// Publish saved rehearsal evidence to future task preparation. Returns false
+    /// while another metadata reader holds the account list, so the host can retry.
+    pub fn cache_rehearsals(
+        &self,
+        updates: &[crate::providers::Client],
+        save: impl FnOnce() -> Result<()>,
+    ) -> Result<bool> {
+        use std::sync::TryLockError;
+
+        ensure!(!self.closed, "The app runtime has stopped.");
+        let mut clients = match self.config.clients.try_write() {
+            Ok(clients) => clients,
+            Err(TryLockError::WouldBlock) => return Ok(false),
+            Err(TryLockError::Poisoned(_)) => {
+                anyhow::bail!("CLI account metadata is unavailable after a failed update")
+            }
+        };
+        save()?;
+        for client in &mut *clients {
+            if let Some(update) = updates.iter().find(|update| {
+                update.provider == client.provider
+                    && update.account == client.account
+                    && update.profile == client.profile
+                    && update.executable == client.executable
+            }) {
+                client.rehearsal = update.rehearsal.clone();
+            }
+        }
+        Ok(true)
+    }
+
     pub fn try_new(path: &Path, config: RuntimeConfig) -> Result<Self> {
         for client in &config.clients {
             client.validate()?;

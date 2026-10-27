@@ -54,6 +54,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
       }
     }
   }
+  func applicationDidBecomeActive(_ notification: Notification) {
+    model.activityChanged(window?.isVisible == true && window?.isMiniaturized == false)
+  }
+  func applicationDidResignActive(_ notification: Notification) { model.activityChanged(false) }
+  func windowDidMiniaturize(_ notification: Notification) { model.activityChanged(false) }
+  func windowDidDeminiaturize(_ notification: Notification) { model.activityChanged(NSApp.isActive) }
+
   func applicationWillTerminate(_ notification: Notification) {
     homeObservation?.cancel()
   }

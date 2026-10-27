@@ -87,6 +87,8 @@ pub(super) struct Health {
     pub status: HealthStatus,
     pub required_error: Option<String>,
     pub checked_at: u64,
+    #[serde(skip)]
+    pub rehearsal: Option<sitta_core::providers::Rehearsal>,
 }
 fn now() -> u64 {
     SystemTime::now()
@@ -145,6 +147,7 @@ impl Health {
             status,
             required_error,
             checked_at: now(),
+            rehearsal: None,
         }
     }
     fn same_target(&self, other: &Recovery) -> bool {
@@ -240,9 +243,14 @@ impl Checks {
                     if cancelled.load(Ordering::Acquire) {
                         break;
                     }
+                    let mut rehearsal = None;
                     let required_error = if version.is_some()
                         && (version != client.cli_version
                             || client.compatibility.is_none()
+                            || (matches!(client.provider, Provider::Codex | Provider::Antigravity)
+                                && client.rehearsal.as_ref().is_none_or(|receipt| {
+                                    !receipt.is_current(version.as_deref().unwrap_or(""))
+                                }))
                             || previous.iter().any(|row| {
                                 row.same_target(&recovery) && row.required_error.is_some()
                             })) {
@@ -261,15 +269,19 @@ impl Checks {
                         if let Some(policy) = &policy {
                             store.set_metadata_policy(policy.clone());
                         }
-                        client
-                            .discover_with_credits(&mut store, &workspace, credits)
-                            .err()
-                            .map(|error| error.to_string())
+                        match client.discover_with_credits(&mut store, &workspace, credits) {
+                            Ok(discovery) => {
+                                rehearsal = discovery.rehearsal().cloned();
+                                None
+                            }
+                            Err(error) => Some(error.to_string()),
+                        }
                     } else {
                         None
                     };
                     let mut row = Health::new(recovery, version, required_error);
                     row.checked_at = checked_at;
+                    row.rehearsal = rehearsal;
                     rows.push(row);
                 }
             }
