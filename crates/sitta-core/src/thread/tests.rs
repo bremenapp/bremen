@@ -460,6 +460,30 @@ fn work_summary_counts_paths_once_and_keeps_failure_tone() {
     );
     assert!(matches!(phrases.last().unwrap().tone, Tone::Failed));
 }
+#[test]
+fn a_running_multi_line_command_shows_its_first_line() {
+    let mut event = row_fixture(1, 2, TimelineKind::Tool, "");
+    event.payload = Some(
+        serde_json::from_value(serde_json::json!({"kind":"tool","activity":{
+            "turn_id":"t","item_id":"c","status":"Running","metadata":{"kind":"command",
+            "targets":[],"working_directory":".","command":"cat <<'EOF' > notes.md\nfirst\nEOF"}
+        }}))
+        .unwrap(),
+    );
+    let mut row = Row::new(&event);
+    row.apply(&event);
+    let chapter = chapter_fixture(2, "worker", Some(1));
+    let input = Input {
+        chapters: BTreeMap::from([(2, chapter.clone())]),
+        ..Default::default()
+    };
+    let item = input.section(&chapter, &[&row], true, true);
+    let line = RenderFacts::new(&item).activity.pop().unwrap();
+    assert_eq!(
+        (line.verb.as_str(), line.text.as_str()),
+        ("Running", "cat <<'EOF' > notes.md")
+    );
+}
 #[path = "contract_tests.rs"]
 mod contracts;
 
