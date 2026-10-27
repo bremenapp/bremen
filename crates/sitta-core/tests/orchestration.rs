@@ -10,7 +10,7 @@ mod antigravity_profile;
     reason = "Each test target uses only part of the shared fixtures."
 )]
 mod support;
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use serde_json::json;
 use sitta_core::providers::NativeApproval;
 use sitta_core::{
@@ -129,7 +129,7 @@ impl flow::Host for Host {
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
         self.cleanup_requests += 1;
         Ok(CommandStop { scope: sitta_core::StopScope::AllWriters, command_id: Some(command.id), external_writers_stopped: true,
-            detail: "the independently fixed fixture check only imports the temporary API and creates no detached or remote work".into() })
+            detail: "the independently fixed fixture check only imports the temporary API and creates no detached or remote work".into(), confirmed_by: None })
     }
     fn agent_stop(
         &mut self,
@@ -718,6 +718,57 @@ fn codex_lead_keeps_its_session_through_notifications_sent_while_a_role_works() 
     assert!(replies[0]
         .to_string()
         .contains("Plain implementation report"));
+    Ok(())
+}
+
+#[test]
+fn a_role_that_reaches_its_limit_asks_about_that_role_with_the_workspace_free() -> Result<()> {
+    // The lead's own session is stopped without a provider report when a role
+    // it called cannot be admitted. The limit question must still reach the
+    // user, about the role and its model, not the lead's.
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[Provider::Codex, Provider::Claude])?;
+    let lead = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    let review = request(
+        &models.catalog,
+        Provider::Claude,
+        "verification",
+        flow::Purpose::Review,
+    );
+    start(&mut p, lead, std::slice::from_ref(&review))?;
+    let calls = json!([call(&p, "verification", "review"), {"name":"sitta_finish","arguments":{}}]);
+    script(
+        &p,
+        Provider::Codex,
+        json!({"orchestrator":[{"calls":calls,"text":"Final plain response"}]}),
+    )?;
+    p.mode(Provider::Claude, "high")?;
+    let status = models.advance(&mut p, &mut Host::new())?;
+    let question = p
+        .store
+        .limit_question(p.task.id)?
+        .with_context(|| format!("no limit question after {status:?}"))?;
+    assert_eq!(question.role, "verification");
+    assert_eq!(question.model, review.model);
+    assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
+    // Bremen confirmed the lead's stop by its scan; the user did not.
+    let texts: Vec<_> = p
+        .store
+        .timeline(p.task.id, None, 200)?
+        .entries
+        .into_iter()
+        .map(|e| e.text)
+        .collect();
+    assert!(
+        texts.iter().any(|t| t == "Stop confirmed by scan"),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|t| t == "Stop confirmed"), "{texts:?}");
     Ok(())
 }
 

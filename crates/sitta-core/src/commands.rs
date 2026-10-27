@@ -105,6 +105,7 @@ fn proof(id: i64, owned: bool, finished: bool, external: CommandStop) -> StopEvi
                 "unconfirmed"
             }
         ),
+        confirmed_by: external.confirmed_by.filter(|_| described),
     }
 }
 
@@ -277,6 +278,7 @@ pub fn recover(store: &mut Store, id: i64, external: CommandStop) -> Result<Comm
             owned_processes_stopped: true,
             external_writers_stopped: true,
             detail: "command launch never passed the exec gate".into(),
+            confirmed_by: None,
         }
     } else {
         proof(id, owned, owned, external)

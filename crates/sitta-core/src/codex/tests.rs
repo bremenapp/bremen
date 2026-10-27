@@ -1475,6 +1475,7 @@ fn native_approvals_preserve_cancellation_read_only_roles_and_actual_results() {
                         owned_processes_stopped: true,
                         external_writers_stopped: true,
                         detail: "unused fixture admission launched no process".into(),
+                        confirmed_by: None,
                     },
                 )
                 .unwrap();

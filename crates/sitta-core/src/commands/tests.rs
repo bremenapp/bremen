@@ -75,6 +75,7 @@ fn local_only(id: i64) -> CommandStop {
         command_id: Some(id),
         external_writers_stopped: true,
         detail: "reviewed fixture does not detach children or delegate remote work".into(),
+        confirmed_by: None,
     }
 }
 fn until(mut condition: impl FnMut() -> bool) {

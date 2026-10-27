@@ -558,7 +558,7 @@ pub(super) fn blocks(
     let mut tools = Tools::default();
     let stop_confirmed = rows
         .iter()
-        .any(|r| r.kind == TimelineKind::Cleanup && r.text == "Stop confirmed");
+        .any(|r| r.kind == TimelineKind::Cleanup && r.text.starts_with("Stop confirmed"));
     for row in rows {
         let id = row.id.clone();
         if let Some(TimelinePayload::Tool { activity }) = &row.payload {
@@ -660,11 +660,16 @@ pub(super) fn blocks(
                     },
                 );
             }
-            TimelineKind::Cleanup if text == "Stop confirmed" => {
+            TimelineKind::Cleanup if text.starts_with("Stop confirmed") => {
                 tools.flush(&mut out, ended);
                 out.push(Block::Status {
                     id,
-                    text: "You confirmed the run stopped".into(),
+                    text: if text == "Stop confirmed by scan" {
+                        "Bremen checked that the run stopped"
+                    } else {
+                        "You confirmed the run stopped"
+                    }
+                    .into(),
                 });
             }
             TimelineKind::Error => {

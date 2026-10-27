@@ -303,6 +303,7 @@ fn provider_edit_failed_local_check_repair_and_verified_completion() -> Result<(
                     external_writers_stopped: true,
                     detail: "reviewed fixture only reads result.txt and starts no other work"
                         .into(),
+                    confirmed_by: None,
                 },
             )?;
             assert_eq!(
@@ -336,6 +337,7 @@ fn provider_edit_failed_local_check_repair_and_verified_completion() -> Result<(
                         owned_processes_stopped: true,
                         external_writers_stopped: true,
                         detail: "fixture admission was never connected or launched".into(),
+                        confirmed_by: None,
                     },
                 )?;
                 edit_fixture(&mut p, &client, 1)?;

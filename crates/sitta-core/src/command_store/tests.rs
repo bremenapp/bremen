@@ -125,6 +125,7 @@ impl Fixture {
                 owned_processes_stopped: true,
                 external_writers_stopped: true,
                 detail: "Storage fixture never spawned a process".into(),
+                confirmed_by: None,
             },
         )
     }

@@ -247,6 +247,7 @@ fn local_only(id: i64) -> ProviderStop {
         provider_finished: true,
         external_writers_stopped: true,
         detail: "reviewed local fixture creates only children in its owned group".into(),
+        confirmed_by: None,
     }
 }
 pub(crate) fn until(mut condition: impl FnMut() -> bool) {
@@ -1191,6 +1192,7 @@ fn command_inspection_failure_blocks_poll_settle_cancel_and_recovery() {
                 command_id: Some(id),
                 external_writers_stopped: true,
                 detail: "reviewed local fixture does not start other writers".into(),
+                confirmed_by: None,
             },
         )
         .unwrap();

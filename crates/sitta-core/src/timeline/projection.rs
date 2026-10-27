@@ -181,10 +181,12 @@ pub(crate) fn audit(
                 } else {
                     TimelineKind::Error
                 },
-                (if evidence.confirmed() {
-                    "Stop confirmed"
-                } else {
+                (if !evidence.confirmed() {
                     "Termination confirmation needed"
+                } else if evidence.confirmed_by == Some(crate::StopConfirmer::Scan) {
+                    "Stop confirmed by scan"
+                } else {
+                    "Stop confirmed"
                 })
                 .into(),
             )

@@ -151,6 +151,7 @@ fn stopped() -> StopEvidence {
         owned_processes_stopped: true,
         external_writers_stopped: true,
         detail: "Fixture did not launch processes".into(),
+        confirmed_by: None,
     }
 }
 

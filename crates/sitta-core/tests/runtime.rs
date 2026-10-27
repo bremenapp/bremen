@@ -99,6 +99,7 @@ fn stopped() -> StopEvidence {
         owned_processes_stopped: true,
         external_writers_stopped: true,
         detail: "test supervisor confirmed all writers stopped".into(),
+        confirmed_by: None,
     }
 }
 

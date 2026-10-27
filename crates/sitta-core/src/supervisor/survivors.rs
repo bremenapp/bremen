@@ -29,6 +29,31 @@ const ALL_PIDS: u32 = 1;
 // PROC_PIDFDVNODEPATHINFO from Apple's public proc_info.h.
 const FD_VNODE_PATH: i32 = 2;
 
+/// What a scan right after a run's group stop shows.
+pub enum Scan {
+    /// Nothing the run started still uses the workspace; the receipt says what
+    /// the scan covered.
+    Clear(String),
+    Found(Vec<Survivor>),
+}
+
+/// Scans for what a run started at `since_ms` left using `workspace`.
+///
+/// # Errors
+///
+/// Fails when the process table cannot be read.
+pub fn scan(workspace: &Path, since_ms: i64) -> Result<Scan> {
+    let found = survivors(workspace, since_ms)?;
+    Ok(if found.is_empty() {
+        Scan::Clear(format!(
+            "After the process group stopped, no process started since {since_ms} had its working directory or an open file under {}. Work outside the workspace and remote provider work are not covered.",
+            workspace.display()
+        ))
+    } else {
+        Scan::Found(found)
+    })
+}
+
 /// Processes started at or after `since_ms` that use `workspace`.
 ///
 /// # Errors

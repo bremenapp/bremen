@@ -236,6 +236,7 @@ fn proof(id: i64) -> CommandStop {
         command_id: Some(id),
         external_writers_stopped: true,
         detail: "reviewed fixture starts no detached or remote work".into(),
+        confirmed_by: None,
     }
 }
 fn run(store: &mut Store, task: i64, script: &str) -> CommandRun {
@@ -768,6 +769,7 @@ fn diff_scan_rejects_overlapping_execution_even_after_it_finishes() {
                             owned_processes_stopped: true,
                             external_writers_stopped: true,
                             detail: "Storage fixture never launched a process".into(),
+                            confirmed_by: None,
                         },
                     )
                     .unwrap();
