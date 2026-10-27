@@ -1120,7 +1120,7 @@ fn crew_calls_wait_only_for_native_tools_listed_before_them() {
         unreachable!()
     };
     let role = |order| crate::claude::native::Tool {
-        name: "mcp__sitta_crew__sitta_role_1".into(),
+        name: "mcp__sitta_team__sitta_role_1".into(),
         input: json!({}),
         permission: None,
         run: None,

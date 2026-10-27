@@ -1057,7 +1057,7 @@ private struct RecommendationsCard: View {
   // of Apply.
   private var rows: [(role: RoleRevision?, recommendation: RoleRecommendation)] {
     (model.recommendations?.roles ?? []).filter { !$0.candidates.isEmpty }.map { recommendation in
-      (model.roleList.first { recommendation.names($0.definition.name) }, recommendation)
+      (model.roleList.first { $0.definition.name == recommendation.name }, recommendation)
     }
   }
   private var differing: [RoleRevision] {
@@ -1101,7 +1101,7 @@ private struct RecommendationsCard: View {
     return HStack(alignment: .top, spacing: 0) {
       HStack(spacing: 9) {
         RoleMark(symbol: role?.definition.symbol ?? StarterSymbol.symbol(recommendation.role), size: 13, color: Palette.ink)
-        Text(role?.definition.name ?? recommendation.name).font(Typeface.text(13.5, .medium))
+        Text(recommendation.name).font(Typeface.text(13.5, .medium))
           .foregroundStyle(role == nil ? Palette.fog : Palette.black)
       }
       .frame(width: 150, height: 26, alignment: .leading)

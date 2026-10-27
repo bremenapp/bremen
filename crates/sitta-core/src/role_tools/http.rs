@@ -42,7 +42,7 @@ impl Server {
         let (shared, seen, stop, route) =
             (state.clone(), listed.clone(), stopped.clone(), path.clone());
         let thread = std::thread::Builder::new()
-            .name("sitta-crew-mcp".into())
+            .name("sitta-team-mcp".into())
             .spawn(move || {
                 let mut pending: Vec<(TcpStream, Value, mpsc::Receiver<Value>)> = vec![];
                 while !stop.load(Ordering::Acquire) {

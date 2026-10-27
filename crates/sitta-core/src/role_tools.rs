@@ -1,4 +1,4 @@
-//! Crew tools transport plain instructions and reports. The CLI owns planning.
+//! Team tools transport plain instructions and reports. The CLI owns planning.
 pub(crate) mod http;
 use anyhow::{ensure, Result};
 use serde_json::{json, Value};
