@@ -54,6 +54,20 @@ pub(super) fn check_with_rehearsal(
     launcher: Option<&Path>,
     saved: Option<&crate::providers::Rehearsal>,
 ) -> Result<Runtime> {
+    let (runtime, host) = identity(wire, initialized, launcher)?;
+    // The host handshake depends only on these resolved executables and their version.
+    if saved != Some(&runtime.rehearsal) {
+        handshake(&host, workspace, RPC_WAIT).with_context(|| format!(
+            "Codex runtime check failed for {}. Reinstall the complete Codex release, including codex-code-mode-host", host.display()))?;
+    }
+    Ok(runtime)
+}
+
+pub(super) fn identity(
+    wire: &mut Wire,
+    initialized: &Value,
+    launcher: Option<&Path>,
+) -> Result<(Runtime, PathBuf)> {
     let version = initialized
         .get("userAgent")
         .and_then(Value::as_str)
@@ -93,16 +107,14 @@ pub(super) fn check_with_rehearsal(
         version,
         &[launcher.unwrap_or(&executable), &executable, &host],
     )?;
-    // The host handshake depends only on these resolved executables and their version.
-    if saved != Some(&receipt) {
-        handshake(&host, workspace, RPC_WAIT).with_context(|| format!(
-        "Codex runtime check failed for {}. Reinstall the complete Codex release, including codex-code-mode-host", host.display()))?;
-    }
-    Ok(Runtime {
-        version: version.to_owned(),
-        pid,
-        rehearsal: receipt,
-    })
+    Ok((
+        Runtime {
+            version: version.to_owned(),
+            pid,
+            rehearsal: receipt,
+        },
+        host,
+    ))
 }
 
 // Mirrors install-context's Unix resolution in the validated releases. Resolve

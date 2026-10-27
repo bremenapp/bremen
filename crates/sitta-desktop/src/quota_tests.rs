@@ -1,7 +1,7 @@
 use super::*;
 
 fn refresh(host: &mut AppHost) -> Result<Value> {
-    let model = host.settings.catalog[0].model.clone();
+    let model = host.settings.runtime.catalog[0].model.clone();
     host.dispatch(Request::RefreshUsage {
         provider: model.provider,
         account: model.account,
@@ -112,7 +112,7 @@ fn preflight_reads_add_windows_without_a_home_refresh_or_reconnection() -> Resul
 #[test]
 fn missing_windows_keep_the_saved_cap_and_display_but_do_not_block_execution() -> Result<()> {
     let (p, mut host) = fixture()?;
-    let account = host.settings.catalog[0].model.account.clone();
+    let account = host.settings.runtime.catalog[0].model.account.clone();
     host.dispatch(Request::SetLimits {
         provider: Provider::Codex,
         account: Some(account),
@@ -198,7 +198,7 @@ fn closing_does_not_wait_for_metadata_or_let_it_overwrite_the_next_host() -> Res
         for explicit_shutdown in [false, true] {
             let (p, mut host) = quota_fixture("quota-weekly", BTreeMap::new())?;
             let usage_reader = host.usage_refresh.clone();
-            let model = host.settings.catalog[0].model.clone();
+            let model = host.settings.runtime.catalog[0].model.clone();
             p.mode(FixtureProvider::Codex, "cancel-before-submit")?;
             let check_reader = if check_cli {
                 host.settings.runtime.clients[0].compatibility = None;
@@ -449,5 +449,119 @@ fn lightweight_reads_add_claude_and_antigravity_caps() -> Result<()> {
         assert_eq!(cap(&saved_policy(&p)?, window), Some(90.));
         assert_eq!(host.settings.runtime.clients[0].provider, provider);
     }
+    Ok(())
+}
+
+fn selected_assignment(host: &AppHost) -> Assignment {
+    let cap = &host.settings.runtime.catalog[0];
+    Assignment {
+        purpose: None,
+        model: cap.model.clone(),
+        role: "implementation".into(),
+        crew: None,
+        selection: Some(ExecutionSelection {
+            preferences: Default::default(),
+            effort: match &cap.effort {
+                EffortSupport::Levels(levels) => Effort::Level(levels[0].clone()),
+                EffortSupport::ModelDefined => Effort::ModelDefined,
+            },
+            reason: "fixture".into(),
+        }),
+        billing: Billing::Subscription,
+        writes_workspace: true,
+    }
+}
+
+#[test]
+fn execution_fallback_persists_and_a_stale_settings_edit_keeps_new_evidence() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    host.cli_checks.stop();
+    let assignment = selected_assignment(&host);
+    let client = host.settings.runtime.clients[0].clone();
+    let mut old = host.settings.clone();
+    p.mode(FixtureProvider::Codex, "version-99.0.0")?;
+    let discovery =
+        client.discover_for_execution(&mut host.store, &p.workspace, false, &assignment)?;
+    assert_eq!(discovery.cli_version(), "99.0.0");
+    let path = p.root.path().join("settings.json");
+    let saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    assert_eq!(saved["runtime"]["clients"][0]["cli_version"], "99.0.0");
+    assert!(saved["runtime"]["clients"][0]["connection_evidence"].is_object());
+    old.runtime.clients[0].label = Some("Renamed during verification".into());
+    host.save_settings(&old)?;
+    let saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    assert_eq!(saved["runtime"]["clients"][0]["cli_version"], "99.0.0");
+    assert_eq!(
+        saved["runtime"]["clients"][0]["label"],
+        "Renamed during verification"
+    );
+    let root = client.executable.parent().unwrap();
+    fs::write(root.join("trace-metadata"), "")?;
+    let again = client.discover_for_execution(&mut host.store, &p.workspace, false, &assignment)?;
+    assert_eq!(again.cli_version(), "99.0.0");
+    assert_eq!(fs::read_to_string(root.join("processes"))?, "process\n");
+    assert!(!fs::read_to_string(root.join("requests"))?.contains("model/list"));
+    drop(host);
+    let reopened = AppHost::open(p.root.path())?;
+    assert_eq!(
+        reopened.settings.runtime.clients[0].cli_version.as_deref(),
+        Some("99.0.0")
+    );
+    Ok(())
+}
+
+#[test]
+fn failed_connection_evidence_save_cannot_publish_a_successful_fallback() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    host.cli_checks.stop();
+    let assignment = selected_assignment(&host);
+    let client = host.settings.runtime.clients[0].clone();
+    let before = fs::read(p.root.path().join("settings.json"))?;
+    host.runtime
+        .configure_connection_writer(Box::new(|_, _, _| {
+            anyhow::bail!("Connection settings disk is unavailable")
+        }))?;
+    p.mode(FixtureProvider::Codex, "version-99.0.0")?;
+    let error = client
+        .discover_for_execution(&mut host.store, &p.workspace, false, &assignment)
+        .err()
+        .unwrap();
+    assert!(error
+        .to_string()
+        .contains("Connection settings disk is unavailable"));
+    assert_eq!(fs::read(p.root.path().join("settings.json"))?, before);
+    assert_eq!(
+        host.runtime.configuration()?.clients[0].cli_version,
+        client.cli_version
+    );
+    Ok(())
+}
+
+#[test]
+fn previous_settings_catalog_migrates_without_guessing_connection_features() -> Result<()> {
+    let (p, host) = fixture()?;
+    let catalog = host.settings.runtime.catalog.clone();
+    drop(host);
+    let path = p.root.path().join("settings.json");
+    let mut previous: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    previous["catalog"] = previous["runtime"]
+        .as_object_mut()
+        .unwrap()
+        .remove("catalog")
+        .unwrap();
+    previous["runtime"]["clients"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("connection_evidence");
+    fs::write(&path, serde_json::to_vec(&previous)?)?;
+    let mut reopened = AppHost::open(p.root.path())?;
+    reopened.cli_checks.stop();
+    assert_eq!(reopened.settings.runtime.catalog, catalog);
+    assert!(reopened.settings.runtime.clients[0]
+        .connection_evidence
+        .is_none());
+    let saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    assert!(saved.get("catalog").is_none());
+    assert_eq!(saved["runtime"]["catalog"], serde_json::to_value(catalog)?);
     Ok(())
 }

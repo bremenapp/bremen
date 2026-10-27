@@ -63,6 +63,7 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, TaskController, Value)> {
         session: "view".into(),
         task_id: task.id,
         config: Arc::new(RuntimeSettings::new(RuntimeConfig {
+            catalog: Vec::new(),
             clients: vec![],
             policy: Policy {
                 account_credits: Default::default(),

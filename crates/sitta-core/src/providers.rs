@@ -44,5 +44,11 @@ pub(crate) use event_view::EventView;
 
 pub(crate) mod usage_session;
 
+mod connection_cache;
+pub(crate) use connection_cache::ConnectionCache;
+mod connection_evidence;
+pub(crate) use connection_evidence::ChangedConnection;
+pub use connection_evidence::ConnectionEvidence;
+
 mod rehearsal;
 pub use rehearsal::Rehearsal;

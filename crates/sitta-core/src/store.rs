@@ -1,4 +1,5 @@
 use crate::policy;
+use crate::providers::ConnectionCache;
 use crate::{
     Assignment, Attempt, Checkpoint, CrewRef, Event, FileIdentity, GitWorkspace, Handoff, Outcome,
     Policy, ProcessOwner, ProcessPhase, ProcessRecord, Progress, PromptInput, QuotaObservation,
@@ -9,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::{RwLock, RwLockReadGuard};
+use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "macos")]
@@ -553,6 +554,7 @@ pub(crate) fn insert_verification(
 }
 
 pub struct Store {
+    pub(crate) connections: Arc<RwLock<ConnectionCache>>,
     pub(crate) metadata_policy: Option<crate::MetadataPolicy>,
     pub(crate) live_policy: Option<std::sync::Arc<std::sync::RwLock<Policy>>>,
     pub(crate) db: Connection,
@@ -644,6 +646,7 @@ impl Store {
         let notifications = crate::changes::install(&db, &path)?;
         Ok(Self {
             live_policy: None,
+            connections: Default::default(),
             metadata_policy: None,
             db,
             path,

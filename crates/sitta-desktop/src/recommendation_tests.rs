@@ -43,7 +43,7 @@ fn catalog_contract_replies() -> Result<BTreeMap<String, Value>> {
         client(Provider::Claude),
         client(Provider::Antigravity),
     ];
-    host.settings.catalog = vec![
+    host.settings.runtime.catalog = vec![
         cap(
             Provider::Codex,
             "gpt-6.1-sol",
@@ -65,12 +65,16 @@ fn catalog_contract_replies() -> Result<BTreeMap<String, Value>> {
         "excluded":[{"model":"claude-fable-5-1","reason":"disabled_by_cli"}]
     }))?);
     host.settings
+        .runtime
         .catalog
         .retain(|c| c.model.model != "claude-fable-5-1");
     replies.insert("recommendations_excluded".into(), host.home(None)?);
-    host.settings
-        .catalog
-        .push(cap(Provider::Antigravity, "gemini-4-argon-high", &[], None));
+    host.settings.runtime.catalog.push(cap(
+        Provider::Antigravity,
+        "gemini-4-argon-high",
+        &[],
+        None,
+    ));
     replies.insert("recommendations_argon".into(), host.home(None)?);
     Ok(replies)
 }
@@ -99,7 +103,7 @@ fn host() -> Result<(tempfile::TempDir, AppHost)> {
     let mut client = Client::new(Provider::Codex, root.path().join("must-not-launch"));
     client.account = Some("fixture".into());
     host.settings.runtime.clients = vec![client];
-    host.settings.catalog = catalog();
+    host.settings.runtime.catalog = catalog();
     Ok((root, host))
 }
 
@@ -112,13 +116,13 @@ pub(super) fn contract_replies() -> Result<BTreeMap<String, Value>> {
         .find(|r| r.definition.name == "Lead")
         .unwrap();
     let mut definition = lead.definition;
-    definition.model = Some(host.settings.catalog[1].model.clone());
+    definition.model = Some(host.settings.runtime.catalog[1].model.clone());
     definition.effort = Some("low".into());
     definition.speed = Speed::Fast;
     definition.instructions = "Keep these instructions".into();
-    let before = host
-        .store
-        .update_role(lead.reference, definition, &host.settings.catalog)?;
+    let before =
+        host.store
+            .update_role(lead.reference, definition, &host.settings.runtime.catalog)?;
     let crew = host.store.default_crew()?;
     let copy = host.store.copy_crew(crew.reference, "Second crew".into())?;
     let workspace = root.path().join("work");
@@ -244,13 +248,13 @@ fn recommendation_batch_rolls_back_invalid_ids_or_speed_and_restores_empty_roles
         .find(|r| r.reference.id == lead.reference.id)
         .unwrap();
     let mut def = lead.definition;
-    def.model = Some(host.settings.catalog[1].model.clone());
+    def.model = Some(host.settings.runtime.catalog[1].model.clone());
     def.effort = Some("low".into());
     def.speed = Speed::Fast;
     let lead = host
         .store
-        .update_role(lead.reference, def, &host.settings.catalog)?;
-    host.settings.catalog[0].speeds = vec![Speed::Standard];
+        .update_role(lead.reference, def, &host.settings.runtime.catalog)?;
+    host.settings.runtime.catalog[0].speeds = vec![Speed::Standard];
     let before = host.store.roles()?;
     let architecture = before
         .iter()
@@ -292,15 +296,15 @@ fn initialization_fills_only_empty_role_models_and_preserves_existing_values() -
     let mut definition = lead.definition;
     definition.effort = Some("low".into());
     definition.instructions = "Keep me".into();
-    let lead = host
-        .store
-        .update_role(lead.reference, definition, &host.settings.catalog)?;
+    let lead =
+        host.store
+            .update_role(lead.reference, definition, &host.settings.runtime.catalog)?;
     let recommendations = sitta_core::recommendations::calculate(
         &host.settings.runtime.clients,
-        &host.settings.catalog,
+        &host.settings.runtime.catalog,
     );
     host.store
-        .fill_recommended_roles(&recommendations, &host.settings.catalog)?;
+        .fill_recommended_roles(&recommendations, &host.settings.runtime.catalog)?;
     let filled = host
         .store
         .roles()?
@@ -312,7 +316,7 @@ fn initialization_fills_only_empty_role_models_and_preserves_existing_values() -
     assert_eq!(filled.definition.instructions, "Keep me");
     let before = host.store.roles()?;
     host.store
-        .fill_recommended_roles(&recommendations, &host.settings.catalog)?;
+        .fill_recommended_roles(&recommendations, &host.settings.runtime.catalog)?;
     assert_eq!(host.store.roles()?, before);
     Ok(())
 }
@@ -364,7 +368,7 @@ fn connection_and_first_open_fill_only_empty_roles_without_model_turns() -> Resu
         .iter()
         .all(|r| r.definition.model.is_none()));
     uninitialized.settings.runtime.clients = host.settings.runtime.clients.clone();
-    uninitialized.settings.catalog = host.settings.catalog.clone();
+    uninitialized.settings.runtime.catalog = host.settings.runtime.catalog.clone();
     uninitialized.settings.role_defaults_initialized = false;
     uninitialized.save_settings(&uninitialized.settings)?;
     drop(uninitialized);
@@ -394,7 +398,7 @@ fn batch_recommendations_refresh_each_crew_once_and_skip_unchanged_roles() -> Re
     assert_eq!(current.reference.revision, before.reference.revision + 1);
     host.dispatch(Request::ApplyRoleRecommendations { roles: ids.clone() })?;
     assert_eq!(host.store.default_crew()?, current);
-    host.settings.catalog.clear();
+    host.settings.runtime.catalog.clear();
     let roles = host.store.roles()?;
     host.dispatch(Request::ApplyRoleRecommendations { roles: ids })?;
     assert_eq!(host.store.roles()?, roles);
@@ -423,7 +427,7 @@ fn a_missing_default_role_is_added_with_its_recommendation_and_only_once() -> Re
     assert_eq!(added.definition.symbol, starter.symbol);
     let choice = sitta_core::recommendations::calculate(
         &host.settings.runtime.clients,
-        &host.settings.catalog,
+        &host.settings.runtime.catalog,
     );
     let choice = choice.for_role("Design").unwrap();
     assert_eq!(added.definition.model, choice.model);

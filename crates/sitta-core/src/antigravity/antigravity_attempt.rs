@@ -8,6 +8,8 @@ use super::protocol::{
 use super::session;
 use crate::provider_io;
 use crate::provider_io::{JsonLines, RPC_WAIT};
+use crate::providers::compatibility::Check;
+use crate::providers::{ChangedConnection, Client, Provider};
 use crate::supervisor::{ProviderStop, RunningProcess};
 use crate::{
     Assignment, Effort, EffortSupport, ModelCapabilities, ModelId, Outcome, Policy, StopEvidence,
@@ -177,6 +179,82 @@ pub struct AntigravityDiscovery {
     pub quota: AntigravityQuota,
 }
 impl AntigravityDiscovery {
+    pub(crate) fn read_for_execution(
+        store: &mut Store,
+        client: &Client,
+        allow_credits: bool,
+    ) -> Result<Self> {
+        let evidence = client
+            .connection_evidence
+            .as_ref()
+            .context("Missing connection evidence")?;
+        let version = client
+            .cli_version
+            .as_deref()
+            .context("Missing connection version")?;
+        let check = Check::new(Provider::Antigravity, version);
+        let mut profile = Profile::with_credits(&client.executable, allow_credits)?;
+        let (account, usage) = profile.metadata("usage")?;
+        ensure!(
+            client.account.as_deref() == Some(&account),
+            "The signed-in account differs from the registered account. Check the connection."
+        );
+        let usage_at = now()?;
+        // Account/settings/hooks affect billing and termination; only executable rehearsals are saved.
+        // Preserve discovery's usage -> inherited hooks -> inherited config order on one prepared profile.
+        check.require(
+            "current inherited subscription settings",
+            profile.verify_inherited_settings(&account),
+        )?;
+        let settings_at = now()?;
+        check.prefer(
+            super::inheritance::TERMINAL_SANDBOX,
+            if profile.terminal_sandbox_replaced {
+                Err(anyhow::anyhow!("replaced by Bremen's sandbox"))
+            } else {
+                Ok(())
+            },
+        );
+        let role_tools = check
+            .prefer(
+                crate::role_tools::CAPABILITY,
+                if evidence.role_tools {
+                    profile.verify_role_configuration()
+                } else {
+                    Err(anyhow::anyhow!(
+                        "The saved connection has no team-tool capability"
+                    ))
+                },
+            )
+            .is_some();
+        let quota = observe_quota_with_credits(
+            store,
+            &account,
+            &usage,
+            usage_at,
+            allow_credits,
+            settings_at,
+        )?;
+        // Slash metadata has no version field; stat the verified executable again after all three reads.
+        if !evidence.identity.is_current(version) {
+            return Err(ChangedConnection.into());
+        }
+        Ok(Self {
+            executable: client.executable.canonicalize()?,
+            cli_version: version.to_owned(),
+            rehearsal: client.rehearsal.clone(),
+            unverified: check.unverified(),
+            role_tools,
+            account,
+            models: serde_json::from_value(evidence.models.clone())?,
+            model_catalog: client
+                .model_catalog
+                .clone()
+                .context("Missing model catalog evidence")?,
+            quota,
+        })
+    }
+
     #[must_use]
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
         crate::selection::normalize_capabilities(self.models.iter().map(|model| {

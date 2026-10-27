@@ -21,35 +21,37 @@ use std::thread::{self, JoinHandle};
 #[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
     pub clients: Vec<flow::Client>,
+    #[serde(default)]
+    pub catalog: Vec<ModelCapabilities>,
     pub policy: Policy,
 }
 
 pub(super) struct RuntimeSettings {
     pub(super) metadata_policy: Option<crate::MetadataPolicy>,
-    pub(super) clients: RwLock<Vec<flow::Client>>,
+    pub(super) connections: Arc<RwLock<crate::providers::ConnectionCache>>,
     pub(super) policy: Arc<RwLock<Policy>>,
     pub(super) updating: RwLock<Option<flow::Provider>>,
-    /// The host's connected-model catalog. A usage-limit question offers its
-    /// other models; switching to one re-checks that account before it runs.
-    pub(super) catalog: RwLock<Vec<ModelCapabilities>>,
 }
 impl RuntimeSettings {
     pub(super) fn new(config: RuntimeConfig) -> Self {
         Self {
             metadata_policy: None,
-            clients: RwLock::new(config.clients),
+            connections: Arc::new(RwLock::new(crate::providers::ConnectionCache {
+                clients: config.clients,
+                catalog: config.catalog,
+            })),
             policy: Arc::new(RwLock::new(config.policy)),
             updating: RwLock::new(None),
-            catalog: RwLock::new(Vec::new()),
         }
     }
     pub(super) fn snapshot(&self) -> RuntimeConfig {
+        let connections = self
+            .connections
+            .read()
+            .expect("Runtime settings must not be used after a panicking update");
         RuntimeConfig {
-            clients: self
-                .clients
-                .read()
-                .expect("Runtime settings must not be used after a panicking update")
-                .clone(),
+            clients: connections.clients.clone(),
+            catalog: connections.catalog.clone(),
             policy: self
                 .policy
                 .read()
@@ -921,6 +923,7 @@ pub(super) fn run(
 ) -> Result<flow::Status> {
     let mut store = Store::open(path)?;
     store.live_policy = Some(shared_config.policy.clone());
+    store.connections = shared_config.connections.clone();
     if let Some(policy) = &shared_config.metadata_policy {
         store.set_metadata_policy(policy.clone());
     }
@@ -972,9 +975,10 @@ pub(super) fn run(
         host.policy_revision = config.policy.revision.clone();
         // A copy, so a turn never holds the lock the host updates through.
         let catalog = shared_config
-            .catalog
+            .connections
             .read()
             .expect("Runtime settings must not be used after a panicking update")
+            .catalog
             .clone();
         let status = flow::advance_at(
             &mut store,

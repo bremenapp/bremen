@@ -631,9 +631,10 @@ struct ClientConfiguration: Codable, Equatable, NativeValue {
   // Rename changes this display name and catalog.account_label. Execution
   // identity, model choices, permissions, limits and saved history stay intact.
   var label: String? = nil
-  // Last successful connection, persisted per account and returned by HomeReply.
+  // Connection metadata persisted per account and returned by HomeReply.
   // These are historical results, not a live CLI probe or execution permission.
-  // Failed/cancelled connections retain them; older settings/hosts omit them.
+  // A failed required check clears compatibility; cancellation retains it.
+  // Version and catalog retain the last successful result; older hosts omit them.
   // A successful credit-permission metadata refresh updates them with its catalog;
   // disabling credits retains the last result without probing the CLI.
   // Never infer verification from a version alone. Model recommendation reasons

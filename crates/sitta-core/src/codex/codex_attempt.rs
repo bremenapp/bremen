@@ -8,6 +8,8 @@ use super::runtime;
 use super::wire;
 use super::wire::{Wire, RPC_WAIT};
 use crate::provider_io;
+use crate::providers::compatibility::Check;
+use crate::providers::{ChangedConnection, Client, Provider};
 use crate::supervisor::{self, ProcessCommand, ProviderStop, RunningProcess};
 use crate::{
     AgentTool, AgentToolStatus, Assignment, Attempt, Effort, EffortSupport, ModelCapabilities,
@@ -390,6 +392,113 @@ impl Store {
 }
 
 impl CodexDiscovery {
+    pub(crate) fn read_for_execution(
+        store: &mut Store,
+        client: &Client,
+        workspace: &Path,
+        allow_credits: bool,
+    ) -> Result<Self> {
+        let executable = &client.executable;
+        let profile = client.profile.as_deref();
+        let evidence = client
+            .connection_evidence
+            .as_ref()
+            .context("Missing connection evidence")?;
+        let mut spec = command(executable, true)?;
+        apply_profile(&mut spec, profile);
+        let mut command = Command::new(&spec.program);
+        command
+            .args(spec.args)
+            .envs(spec.env)
+            .current_dir(workspace)
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for name in spec.env_remove {
+            command.env_remove(name);
+        }
+        let mut child = crate::providers::metadata_probe::spawn(&mut command)?;
+        let wire = Wire::try_new(
+            child.stdin.take().context("missing Codex stdin")?,
+            child.stdout.take().context("missing Codex stdout")?,
+            child.stderr.take().context("missing Codex stderr")?,
+        );
+        let guard = MetadataProcess(Some(child));
+        let mut wire = wire?;
+        let initialized = initialize(&mut wire)?;
+        let (runtime, _) = runtime::identity(&mut wire, &initialized, Some(executable))?;
+        if runtime.rehearsal != evidence.identity
+            || client.cli_version.as_deref() != Some(&runtime.version)
+        {
+            guard.stop()?;
+            return Err(ChangedConnection.into());
+        }
+        let check = Check::new(Provider::Codex, &runtime.version);
+        let value = wire.call(
+            "account/read",
+            json!({"refreshToken":false}),
+            metadata_event,
+        )?;
+        let (account, plan) = check.require(
+            "subscription account identity and API-key exclusion",
+            protocol::account(&value),
+        )?;
+        ensure!(
+            client.account.as_deref() == Some(&account),
+            "The signed-in account differs from the registered account. Check the connection."
+        );
+        // Account, billing and user configuration can change without a new executable.
+        let usage = wire.call("account/rateLimits/read", json!({}), metadata_event)?;
+        let quota = check.require(
+            "account usage and billing evidence",
+            read_quota_snapshot(store, &account, &usage, Some(&plan)),
+        )?;
+        check.require(
+            "allowed subscription billing",
+            quota.check_usage(allow_credits),
+        )?;
+        let config = wire.call(
+            "config/read",
+            json!({"includeLayers":false}),
+            metadata_event,
+        )?;
+        check.require(
+            "effective settings and feature isolation",
+            runtime::settings(&config["config"], true),
+        )?;
+        let codex_home = check.require("runtime home identity", runtime::home(&initialized))?;
+        if !runtime.rehearsal.is_current(&runtime.version) {
+            guard.stop()?;
+            return Err(ChangedConnection.into());
+        }
+        guard.stop()?;
+        Ok(Self {
+            cli_version: runtime.version,
+            rehearsal: client.rehearsal.clone(),
+            unverified: client
+                .compatibility
+                .as_ref()
+                .context("Missing connection compatibility")?
+                .unverified
+                .clone(),
+            source_tag_supported: evidence.source_tag_supported,
+            role_tools: evidence.role_tools,
+            executable: executable.clone(),
+            codex_home,
+            profile: client.profile.clone(),
+            account,
+            plan,
+            models: serde_json::from_value(evidence.models.clone())?,
+            model_catalog: client
+                .model_catalog
+                .clone()
+                .context("Missing model catalog evidence")?,
+            quota,
+            allow_credits,
+        })
+    }
+
     #[must_use]
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
         crate::selection::normalize_capabilities(self.models.iter().map(|model| {

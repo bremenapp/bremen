@@ -30,6 +30,13 @@ impl Rehearsal {
         Self::read(version, &paths).is_ok_and(|current| current == *self)
     }
 
+    pub(crate) fn matches_executable(&self, executable: &Path, version: &str) -> bool {
+        self.files
+            .first()
+            .is_some_and(|file| file.path == executable)
+            && self.is_current(version)
+    }
+
     pub(crate) fn read(version: &str, paths: &[&Path]) -> Result<Self> {
         let mut files = Vec::new();
         for path in paths {

@@ -32,6 +32,7 @@ fn runtime(p: &Project) -> Result<TaskRuntime> {
     TaskRuntime::try_new(
         &p.store.path,
         RuntimeConfig {
+            catalog: vec![],
             clients: vec![],
             policy: Policy {
                 account_credits: Default::default(),

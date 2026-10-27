@@ -58,6 +58,7 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
         host.set_account_credits(second.provider, second.account.as_deref().unwrap(), false)?;
     let first_model = host
         .settings
+        .runtime
         .catalog
         .iter()
         .find(|c| Some(&c.model.account) == first.account.as_ref())
@@ -66,6 +67,7 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
         .clone();
     let second_model = host
         .settings
+        .runtime
         .catalog
         .iter()
         .find(|c| Some(&c.model.account) == second.account.as_ref())
@@ -102,9 +104,9 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
     let lead = configured_host_lead(&mut host)?;
     let mut definition = lead.definition.clone();
     definition.model = Some(first_model.clone());
-    let lead = host
-        .store
-        .update_role(lead.reference, definition, &host.settings.catalog)?;
+    let lead =
+        host.store
+            .update_role(lead.reference, definition, &host.settings.runtime.catalog)?;
     let role = create_host_role(&mut host, "Other account default")?;
     let mut definition = role.definition;
     definition.model = Some(second_model.clone());
@@ -114,9 +116,9 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
         instructions: "Inspect".into(),
         calls_model: true,
     });
-    let role = host
-        .store
-        .update_role(role.reference, definition, &host.settings.catalog)?;
+    let role =
+        host.store
+            .update_role(role.reference, definition, &host.settings.runtime.catalog)?;
     let crew = host.store.create_crew_from_roles(
         "Explicit override".into(),
         &[
@@ -127,7 +129,7 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
             },
         ],
         None,
-        &host.settings.catalog,
+        &host.settings.runtime.catalog,
     )?;
     let before_settings = serde_json::to_value(&host.settings)?;
     let before_roles = serde_json::to_value(host.store.roles()?)?;
@@ -171,16 +173,16 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
     let old_uses = serde_json::from_value(preview["uses"].clone())?;
     let mut definition = role.definition.clone();
     definition.instructions.push_str(" Keep this instruction.");
-    let updated = host
-        .store
-        .update_role(role.reference, definition, &host.settings.catalog)?;
+    let updated =
+        host.store
+            .update_role(role.reference, definition, &host.settings.runtime.catalog)?;
     // Only an affected role revision belongs to the account-removal receipt.
     let mut definition = lead.definition.clone();
     definition
         .instructions
         .push_str(" Keep the affected role instruction.");
     host.store
-        .update_role(lead.reference, definition, &host.settings.catalog)?;
+        .update_role(lead.reference, definition, &host.settings.runtime.catalog)?;
     assert!(remove(&mut host, &first, Some(old_uses)).is_err());
     let preview = remove(&mut host, &first, None)?;
     let uses: Vec<AccountUse> = serde_json::from_value(preview["uses"].clone())?;
@@ -256,9 +258,12 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
             required: r.required,
         })
         .collect();
-    let rebuilt =
-        host.store
-            .update_crew_roles(cleared.reference, &bindings, None, &host.settings.catalog)?;
+    let rebuilt = host.store.update_crew_roles(
+        cleared.reference,
+        &bindings,
+        None,
+        &host.settings.runtime.catalog,
+    )?;
     assert!(rebuilt
         .config
         .selected_models()?
@@ -436,7 +441,7 @@ fn account_removal_unlinks_default_logins_for_all_providers() -> Result<()> {
         fs::write(&settings, "user settings")?;
         remove(&mut host, &client, Some(vec![]))?;
         assert!(host.settings.runtime.clients.is_empty());
-        assert!(host.settings.catalog.is_empty());
+        assert!(host.settings.runtime.catalog.is_empty());
         assert!(host.settings.runtime.policy.models.is_empty());
         assert!(host.store.usage_windows()?.is_empty());
         assert!(!host
@@ -670,14 +675,14 @@ fn account_credits_isolate_settings_catalog_and_new_registrations() -> Result<()
         let first = host.settings.runtime.clients[0].clone();
         let first_id = first.account.as_deref().unwrap();
         host.set_account_credits(provider, first_id, true)?;
-        let granted_catalog = host.settings.catalog.clone();
+        let granted_catalog = host.settings.runtime.catalog.clone();
         host.connect(
             Client::new(provider, fixture.executable.clone()),
             Some(&p.workspace),
             73.,
             &BTreeMap::new(),
         )?;
-        assert_eq!(host.settings.catalog, granted_catalog);
+        assert_eq!(host.settings.runtime.catalog, granted_catalog);
         let second = register_second(&mut host, &fixture.executable, provider)?;
         let second_id = second.account.as_deref().unwrap();
         assert!(host
@@ -692,6 +697,7 @@ fn account_credits_isolate_settings_catalog_and_new_registrations() -> Result<()
             .allows_credits(provider, second_id));
         let first_catalog: Vec<_> = host
             .settings
+            .runtime
             .catalog
             .iter()
             .filter(|c| c.model.account == first_id)
@@ -701,6 +707,7 @@ fn account_credits_isolate_settings_catalog_and_new_registrations() -> Result<()
         host.set_account_credits(provider, second_id, true)?;
         assert_eq!(
             host.settings
+                .runtime
                 .catalog
                 .iter()
                 .filter(|c| c.model.account == first_id)
@@ -710,6 +717,7 @@ fn account_credits_isolate_settings_catalog_and_new_registrations() -> Result<()
         );
         let second_catalog: Vec<_> = host
             .settings
+            .runtime
             .catalog
             .iter()
             .filter(|c| c.model.account == second_id)
@@ -729,6 +737,7 @@ fn account_credits_isolate_settings_catalog_and_new_registrations() -> Result<()
             .allows_credits(provider, second_id));
         assert_eq!(
             host.settings
+                .runtime
                 .catalog
                 .iter()
                 .filter(|c| c.model.account == second_id)

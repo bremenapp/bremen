@@ -115,13 +115,13 @@ impl AppHost {
         );
         let mut next = self.settings.clone();
         next.runtime.clients[index].label = Some(label.into());
-        self.runtime.edit_accounts(&next.runtime, None, |policy| {
+        self.runtime.edit_accounts(&next.runtime, None, |runtime| {
             let mut saved = next.clone();
-            saved.runtime.policy = policy.clone();
+            saved.runtime = runtime.clone();
             Self::write_settings(&self.directory, &saved)?;
             self.store.set_account_labels(&labels(&next))
         })?;
-        self.replace_settings(next);
+        self.replace_settings(next)?;
         self.connection
             .account_changed(&self.settings.runtime.clients[index], false);
         self.home(None)
@@ -194,7 +194,8 @@ impl AppHost {
             if let Some(accounts) = next.quota_overrides.get_mut(provider) {
                 accounts.remove(account);
             }
-            next.catalog
+            next.runtime
+                .catalog
                 .retain(|m| m.model.provider != provider || &m.model.account != account);
             next.runtime
                 .policy
@@ -209,7 +210,7 @@ impl AppHost {
         self.runtime.edit_accounts(
             &next.runtime,
             client.account.as_deref().map(|a| (provider, a)),
-            |policy| {
+            |runtime| {
                 // Keep the account and recovery UI available if a provider's
                 // deletion API fails. Successful per-thread receipts survive a
                 // retry; durable settings/profile removal begins only after it.
@@ -235,7 +236,7 @@ impl AppHost {
                     persist()?;
                 }
                 let mut saved = next.clone();
-                saved.runtime.policy = policy.clone();
+                saved.runtime = runtime.clone();
                 Self::write_settings(&self.directory, &saved)?;
                 self.store.set_account_labels(&labels(&next))?;
                 if let Some(profile) = &client.profile {
@@ -258,7 +259,7 @@ impl AppHost {
                 Ok(())
             },
         )?;
-        self.replace_settings(next);
+        self.replace_settings(next)?;
         self.connection.account_changed(client, true);
         Ok(())
     }

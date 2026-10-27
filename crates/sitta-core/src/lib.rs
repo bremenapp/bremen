@@ -56,7 +56,7 @@ mod model;
 #[cfg(target_os = "macos")]
 pub mod orchestration;
 mod policy;
-pub use metadata_policy::{MetadataPolicy, MetadataPolicyUpdate};
+pub use metadata_policy::{MetadataConnectionUpdate, MetadataPolicy, MetadataPolicyUpdate};
 mod presentation;
 pub use presentation::*;
 mod native_plan;
