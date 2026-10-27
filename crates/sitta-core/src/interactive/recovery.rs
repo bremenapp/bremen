@@ -3,6 +3,7 @@ use super::{
     cleanup, commands, ensure, json, supervisor, thread, Arc, CommandStop, Context,
     InteractiveHost, Path, ProcessOwner, Result, Shared, StopEvidence, Store, TaskController,
 };
+use crate::supervisor::survivors;
 
 pub(super) fn owner(store: &Store, task_id: i64) -> Result<Option<ProcessOwner>> {
     let mut query = store.db.prepare(
@@ -43,12 +44,23 @@ fn check(store: &Store, task_id: i64, revision: i64, expected: ProcessOwner) -> 
     Ok(())
 }
 
-fn reconcile(store: &mut Store, target: ProcessOwner, confirmed: bool) -> Result<StopEvidence> {
-    let detail = if confirmed {
-        "The user confirmed that provider tasks and queues, and all external or detached file writes, have stopped"
-    } else {
-        "Owned local processes have been cleaned up. Provider tasks, queues, and external or detached work still require termination confirmation."
-    }.to_owned();
+/// What stands behind a release beyond the stopped process group.
+enum Evidence {
+    /// Only the group stop; the workspace stays owned.
+    GroupOnly,
+    /// A scan right after the group stop found nothing left using the workspace.
+    Scanned(String),
+    /// The user said the work stopped.
+    UserConfirmed,
+}
+
+fn reconcile(store: &mut Store, target: ProcessOwner, evidence: Evidence) -> Result<StopEvidence> {
+    let confirmed = !matches!(evidence, Evidence::GroupOnly);
+    let detail = match evidence {
+        Evidence::GroupOnly => "Owned local processes have been cleaned up. Provider tasks, queues, and external or detached work still require termination confirmation.".to_owned(),
+        Evidence::Scanned(detail) => detail,
+        Evidence::UserConfirmed => "The user confirmed that provider tasks and queues, and all external or detached file writes, have stopped".to_owned(),
+    };
     match target {
         ProcessOwner::Attempt { attempt_id } => supervisor::recover(
             store,
@@ -154,6 +166,22 @@ impl TaskController {
     }
 }
 
+/// Run as a task worker ends. A run that stopped without the provider's stop
+/// report still owns the workspace; checking it here means a clean stop needs
+/// no answer from the user, and a process left behind is asked about once.
+pub(super) fn after_run(path: &Path, task_id: i64, shared: Arc<Shared>) -> Result<bool> {
+    let store = Store::open(path)?;
+    let Some(target) = owner(&store, task_id)? else {
+        return Ok(true);
+    };
+    let revision = store
+        .workflow(task_id)?
+        .context("The task execution record was not found")?
+        .revision;
+    drop(store);
+    recover(path, task_id, revision, target, shared)
+}
+
 fn recover(
     path: &Path,
     task_id: i64,
@@ -165,7 +193,7 @@ fn recover(
     check(&store, task_id, revision, target)?;
     // The persistent supervisor claim rejects another live owner before cleanup.
     // Positive evidence that exec never happened can release without a receipt.
-    let proof = reconcile(&mut store, target, false)?;
+    let proof = reconcile(&mut store, target, Evidence::GroupOnly)?;
     if proof.confirmed() {
         return Ok(true);
     }
@@ -174,22 +202,44 @@ fn recover(
         "Could not confirm termination of the owned processes"
     );
     check(&store, task_id, revision, target)?;
-    let execution = match target {
+    let (started_ms, execution) = match target {
         ProcessOwner::Attempt { attempt_id } => {
             let attempt = store.attempt(attempt_id)?;
-            json!({"provider": attempt.assignment.model.provider, "model": attempt.assignment.model.model, "role": attempt.assignment.role, "started_ms": attempt.started_ms, "outcome": attempt.outcome, "stop": attempt.stop})
+            (
+                attempt.started_ms,
+                json!({"provider": attempt.assignment.model.provider, "model": attempt.assignment.model.model, "role": attempt.assignment.role, "started_ms": attempt.started_ms, "outcome": attempt.outcome, "stop": attempt.stop}),
+            )
         }
         ProcessOwner::Command { command_id } => {
             let command = store.command(command_id)?;
-            json!({"request": command.request, "working_directory": command.working_directory, "started_ms": command.started_ms, "outcome": command.outcome, "stop": command.stop})
+            (
+                command.started_ms,
+                json!({"request": command.request, "working_directory": command.working_directory, "started_ms": command.started_ms, "outcome": command.outcome, "stop": command.stop}),
+            )
         }
     };
+    // Anything the run left behind started after it did. A process that kept
+    // its working directory or a file in the workspace could still write there.
+    let workspace = store.task(task_id)?.workspace;
+    let found = survivors::survivors(&workspace, started_ms)?;
+    if found.is_empty() {
+        let detail = format!(
+            "After the process group stopped, no process started since {started_ms} had its working directory or an open file under {}. Work outside the workspace and remote provider work are not covered.",
+            workspace.display()
+        );
+        let proof = reconcile(&mut store, target, Evidence::Scanned(detail))?;
+        ensure!(
+            proof.confirmed(),
+            "Could not confirm that file writes have stopped"
+        );
+        return Ok(true);
+    }
     let host = InteractiveHost {
         shared: shared.clone(),
         policy_revision: String::new(),
         input_request: None,
     };
-    let mut detail = cleanup::recovered(&store, target)?;
+    let mut detail = cleanup::survivors(&found);
     detail.as_object_mut().expect("The display detail was constructed as a JSON object").extend(json!({"owner": target, "workspace": store.task(task_id)?.workspace, "execution": execution}).as_object().expect("The display detail was constructed as a JSON object").clone());
     if !host.ask("recovery_cleanup", detail)? {
         return Ok(false);
@@ -201,7 +251,7 @@ fn recover(
         return Ok(false);
     }
     check(&store, task_id, revision, target)?;
-    let proof = reconcile(&mut store, target, true)?;
+    let proof = reconcile(&mut store, target, Evidence::UserConfirmed)?;
     ensure!(
         proof.confirmed(),
         "Could not confirm that file writes have stopped"

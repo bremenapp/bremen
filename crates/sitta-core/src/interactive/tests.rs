@@ -588,3 +588,105 @@ fn elicitation_rejects_invalid_or_stale_answers_and_keeps_user_content() -> Resu
     assert!(controller.snapshot()?.pending.is_none());
     Ok(())
 }
+
+/// A run whose process group stopped without the provider's stop report, so
+/// it still owns the workspace, as after Stop or an error mid-turn.
+fn stopped_without_report(script: &str) -> Result<crate::supervisor::tests::Project> {
+    let mut p = crate::supervisor::tests::Project::new();
+    let flow = json!({
+        "task_id":p.task.id, "revision":1, "team":{"id":1,"revision":1},
+        "checkpoint":null, "action":{"kind":"ask","question":"Before the stop"},
+        "source":{"role":"orchestrator","model":{"provider":"fixture","account":"local",
+            "product":"fixture","model":"fixture"}, "effort":"low", "purpose":"work",
+            "instructions":"Inspect", "reason":"Fixture"},
+        "active":null, "feedback":"", "verification":null
+    });
+    p.store.db.execute(
+        "INSERT INTO orchestrations(task_id,revision,data) VALUES(?1,1,?2)",
+        params![p.task.id, flow.to_string()],
+    )?;
+    let mut running = crate::supervisor::RunningProcess::spawn(
+        &mut p.store,
+        p.attempt.id,
+        crate::supervisor::tests::command(script),
+    )?;
+    crate::supervisor::tests::until(|| running.poll(&mut p.store).unwrap().is_some());
+    let proof = running.finish(&mut p.store, crate::supervisor::ProviderStop::default())?;
+    assert!(proof.owned_processes_stopped && !proof.confirmed());
+    Ok(p)
+}
+
+#[test]
+fn a_stopped_run_with_nothing_left_in_the_workspace_releases_it_without_asking() -> Result<()> {
+    let p = stopped_without_report("pass")?;
+    let shared: Arc<Shared> = Arc::default();
+    assert!(recovery::after_run(
+        &p.store.path,
+        p.task.id,
+        shared.clone()
+    )?);
+    assert!(shared.lock().pending.is_none());
+    assert_eq!(recovery::owner(&p.store, p.task.id)?, None);
+    let stop = p
+        .store
+        .attempt(p.attempt.id)?
+        .stop
+        .context("the release keeps its evidence")?;
+    assert!(stop.confirmed());
+    assert!(
+        stop.detail
+            .contains("had its working directory or an open file under"),
+        "{}",
+        stop.detail
+    );
+    Ok(())
+}
+
+#[test]
+fn a_process_the_run_left_in_the_workspace_is_named_and_keeps_the_workspace() -> Result<()> {
+    // The child leaves the run's group, as a daemon or `nohup` would, and stays
+    // in the workspace after the group stops.
+    let p = stopped_without_report(
+        "import subprocess; subprocess.Popen(['/bin/sleep', '30'], start_new_session=True)",
+    )?;
+    let (path, task_id) = (p.store.path.clone(), p.task.id);
+    let shared: Arc<Shared> = Arc::default();
+    let worker = {
+        let shared = shared.clone();
+        std::thread::spawn(move || recovery::after_run(&path, task_id, shared))
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let prompt = loop {
+        if let Some(prompt) = shared.lock().pending.as_ref() {
+            break (prompt.kind, prompt.detail.clone());
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no question about the process"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(prompt.0, "recovery_cleanup");
+    let command = prompt.1["targets"][0]["command"]
+        .as_str()
+        .context("the process is named")?
+        .to_owned();
+    assert!(command.contains("sleep (PID "), "{command}");
+    let pid: i32 = command
+        .rsplit("(PID ")
+        .next()
+        .and_then(|s| s.strip_suffix(')'))
+        .context("the PID is shown")?
+        .parse()?;
+    {
+        let mut state = shared.lock();
+        state.answer = Some(ApprovalResponse::from(ApprovalDecision::Decline));
+        shared.ready.notify_all();
+    }
+    let released = worker.join().expect("the check does not panic")?;
+    // SAFETY: kill takes no pointers; pid is the sleep this test started.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    assert!(!released);
+    assert!(recovery::owner(&p.store, p.task.id)?.is_some());
+    Ok(())
+}

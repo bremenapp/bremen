@@ -552,7 +552,20 @@ fn account_removal_recovers_a_committed_intent_after_restart() -> Result<()> {
 fn account_removal_keeps_unconfirmed_owners_after_restart() -> Result<()> {
     let (p, mut host) = fixture()?;
     let first = host.settings.runtime.clients[0].clone();
-    command(&p, &host, "print('cleanup target')")?;
+    // A process that left the run's group keeps using the workspace, so the
+    // stop cannot be confirmed without the user.
+    let survivor = p.root.path().join("survivor.pid");
+    command(
+        &p,
+        &host,
+        &format!(
+            "import subprocess\n\
+             s=subprocess.Popen(['/bin/sleep','60'],start_new_session=True,\
+             stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n\
+             open({:?},'w').write(str(s.pid))",
+            survivor.display().to_string()
+        ),
+    )?;
     let plan = p.root.path().join("codex/workflow.json");
     let mut payload: Value = serde_json::from_slice(&fs::read(&plan)?)?;
     // The platform runs this command without a host prompt and then waits.
@@ -576,6 +589,9 @@ fn account_removal_keeps_unconfirmed_owners_after_restart() -> Result<()> {
     assert!(remove(&mut host, &first, None).is_err());
     assert!(remove(&mut host, &first, Some(vec![])).is_err());
     assert_eq!(host.settings.runtime.clients.len(), 1);
+    let pid: i32 = fs::read_to_string(survivor)?.parse()?;
+    // SAFETY: the PID belongs to the sleep this test started and still owns.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
     Ok(())
 }
 

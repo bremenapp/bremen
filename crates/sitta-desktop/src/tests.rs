@@ -1461,13 +1461,10 @@ fn failed_trash_can_reopen_without_losing_cancellation_or_replaying_approval() -
             owner,
         },
     )?;
-    let cleanup = wait(&host, |s| {
-        s.pending
-            .as_ref()
-            .is_some_and(|p| p.kind == "recovery_cleanup")
-    })?;
-    respond(&mut host, &cleanup)?;
-    wait(&host, |s| !s.running)?;
+    // Nothing the run started is left in the workspace, so the stop is
+    // confirmed without asking again.
+    let s = wait(&host, |s| !s.running && s.recovery.is_none())?;
+    assert!(s.pending.is_none());
     assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
     host.dispatch(Request::TrashTask { task_id: p.task.id })?;
     host.dispatch(Request::RestoreTask { task_id: p.task.id })?;

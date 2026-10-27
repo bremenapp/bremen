@@ -1108,5 +1108,6 @@ pub fn recover(store: &mut Store, id: i64, provider: ProviderStop) -> Result<Sto
     Ok(proof)
 }
 
+pub mod survivors;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
