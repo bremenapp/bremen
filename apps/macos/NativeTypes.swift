@@ -1283,6 +1283,7 @@ struct UsageAccount: Codable, Equatable, Hashable, NativeValue {
 // How old a usage reading may be before a screen showing it reads it again.
 // Older readings are shown faded with their age; a run always reads fresh.
 enum UsageAge {
+  // Product decision: 5 minutes.
   static let fresh: Double = 5 * 60 * 1000
   static func stale(_ observed: Int64?) -> Bool {
     observed.map { Date().timeIntervalSince1970 * 1000 - Double($0) > fresh } ?? true

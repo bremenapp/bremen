@@ -1,5 +1,25 @@
 #!/bin/sh
 set -eu
+
+# Usage: scripts/build-macos.sh [--debug]
+#
+# Builds the Rust library and the Swift app, then assembles and signs
+# target/macos/<release|debug>/Bremen.app. Run this script rather than a bare
+# swift build after a Rust change, since SwiftPM does not notice a rebuilt
+# library.
+#
+# macOS ties folder access to the code signature. The app is signed with the
+# BREMEN_SIGN_IDENTITY identity (default "Bremen Dev") when the keychain has it,
+# so access granted once survives rebuilds; otherwise it is signed ad hoc and
+# macOS asks again after each build. To create the local identity once, keeping
+# the key out of the repository:
+#
+#   openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 3650 -subj "/CN=Bremen Dev" -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
+#   openssl pkcs12 -export -legacy -inkey key.pem -in cert.pem -name "Bremen Dev" -passout pass:bremen -out bremen-dev.p12
+#   security import bremen-dev.p12 -k ~/Library/Keychains/login.keychain-db -P bremen -T /usr/bin/codesign
+#   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -l "Bremen Dev" ~/Library/Keychains/login.keychain-db
+#   security add-trusted-cert -r trustRoot -p codeSign -k ~/Library/Keychains/login.keychain-db cert.pem
+#   rm key.pem bremen-dev.p12
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] || { printf '%s\n' 'Build the native app on macOS.' >&2; exit 1; }
 export MACOSX_DEPLOYMENT_TARGET=26.0

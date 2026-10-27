@@ -16,6 +16,7 @@ enum ReviewPane {
   static let minWidth: CGFloat = 280
   nonisolated static let defaultWidth: CGFloat = 320
   // An open file widens the panel to a reading width without changing the saved one.
+  // Product decision: 560pt, and only while the conversation keeps its minimum column.
   static let readingWidth: CGFloat = 560
   // The panel grows until the conversation keeps only its minimum column; `room` is that width.
   static func clamp(_ width: Double, room: CGFloat) -> CGFloat {

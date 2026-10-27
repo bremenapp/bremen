@@ -143,6 +143,7 @@ enum ThreadScroll {
   // reader scrolls back. Rows read back are dropped again once the reader returns
   // to the end, so a long history costs layout only while it is being read.
   struct Window {
+    // Product decision: a task opens on its latest 40 items, and each page adds 40.
     static let page = 40
     private(set) var count = page
     // What filling a window shorter than the screen needed; never dropped.

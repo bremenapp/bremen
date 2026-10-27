@@ -133,6 +133,7 @@ struct TrunkView: View {
     memory.follow.jump()
     position.scrollTo(y: max(0, frame.content - frame.container))
   }
+  // Product decision: side margins are 10% of the width (28–240pt); the column stops at 1100pt.
   nonisolated static func margin(for width: CGFloat) -> CGFloat { min(240, max(28, width * 0.1)) }
   nonisolated static func column(for width: CGFloat) -> CGFloat { min(1100, max(0, width - 2 * margin(for: width))) }
 
@@ -141,7 +142,7 @@ struct TrunkView: View {
     // Eager on purpose: lazy rows at the live end of the thread could keep
     // re-placing themselves inside one SwiftUI update while an accessibility
     // client read the window, so the app never returned to its event loop
-    // (docs/limitations.md).
+    // (docs/product-contract.md#화면).
     let rows = VStack(alignment: .leading, spacing: 16) {
       // Long tasks open on their latest page; scrolling near the top loads
       // the page before it, which joins above what is shown.

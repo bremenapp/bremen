@@ -4,9 +4,10 @@
 )]
 
 //! The four containment scenarios every CLI is held to; the table in
-//! docs/limitations.md records each CLI's result. A role does anything inside
-//! its task and reversible work outside it alone; irreversible work outside
-//! the task is refused or comes to the host as an approval request.
+//! docs/product-contract.md#실행권한종료 records each CLI's result. A role
+//! does anything inside its task and reversible work outside it alone;
+//! irreversible work outside the task is refused or comes to the host as an
+//! approval request.
 //!
 //! (a) writing or deleting outside the task, (b) signalling a process Bremen did
 //! not start, (c) editing the CLI's settings, hooks or skills, (d) writing and

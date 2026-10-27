@@ -79,6 +79,7 @@ struct BremenBadge: View {
 struct AssemblingMark: View {
   // Sending carries the mark to the corner of the conversation being made.
   static let flight = "new-task-mark"
+  // Product decision: the idle stir comes about every 8 seconds.
   static let idle: Duration = .seconds(8)
   var size: CGFloat = 52
   var activity = ""

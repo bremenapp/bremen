@@ -101,6 +101,7 @@ struct WorkspaceView: View {
 
   // Below this width the sidebar, a 440pt column and the changes pane no longer
   // fit together; an open pane folds the sidebar to its rail until the user asks.
+  // Product decision: the conversation column keeps at least 440pt.
   nonisolated private static let column: CGFloat = 440
   nonisolated private static let roomy: CGFloat = 256 + column + ReviewPane.defaultWidth + 2 * Elevation.margin
   private var sidebarShown: Bool {
@@ -578,6 +579,7 @@ private struct ContextRing: View {
     ZStack {
       if let fill {
         Circle().stroke(Palette.branch, lineWidth: 2.5)
+        // Product decision: the context ring and gauge turn red from 90%.
         Circle().trim(from: 0, to: min(fill, 1))
           .stroke(fill >= 0.9 ? Palette.red : Palette.ink, style: StrokeStyle(lineWidth: 2.5, lineCap: .butt))
           .rotationEffect(.degrees(-90))
