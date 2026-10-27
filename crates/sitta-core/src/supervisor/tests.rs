@@ -690,7 +690,7 @@ fn crash_host() {
         thread::park();
     }
 }
-fn host(p: &Project, stage: &str) -> Child {
+pub(crate) fn host(p: &Project, stage: &str) -> Child {
     Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -708,7 +708,7 @@ fn host(p: &Project, stage: &str) -> Child {
         .spawn()
         .unwrap()
 }
-struct HostGuard(Child);
+pub(crate) struct HostGuard(pub(crate) Child);
 impl Drop for HostGuard {
     fn drop(&mut self) {
         let _ = self.0.kill();
