@@ -12,10 +12,6 @@ const PROVIDERS: [&str; 3] = ["codex", "claude", "antigravity"];
 /// An entry whose file no longer needs it fails the check, so the list only shrinks.
 pub const EXCEPTIONS: &[(&str, &str)] = &[
     (
-        "crates/sitta-core/src/timeline/capture.rs",
-        "the timeline matches each provider's events; there is no shared event model yet",
-    ),
-    (
         "crates/sitta-core/src/timeline/tests.rs",
         "builds provider events for the timeline capture above",
     ),

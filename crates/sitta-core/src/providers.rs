@@ -29,8 +29,10 @@ use serde::{Deserialize, Serialize};
 pub(crate) use state::{saved_usage, State};
 mod client;
 pub(crate) mod elicitation;
+mod event_view;
 pub(crate) use client::{native_plan, NativeSession, Terminal, WriterCleanup};
 pub use client::{
     ApprovalDecision, ApprovalPendingInput, ApprovalResponse, Client, ConnectionStage, Discovery,
     NativeApproval, Provider, ProviderEvent, TurnStatus,
 };
+pub(crate) use event_view::EventView;
