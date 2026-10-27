@@ -143,14 +143,15 @@ fn admit(store: &mut Store, task: i64) -> Attempt {
         )
         .unwrap()
 }
-struct Project {
-    root: TempDir,
-    store: Store,
-    task: Task,
-    attempt: Attempt,
+/// A task with one admitted execution; interactive recovery tests reuse it.
+pub(crate) struct Project {
+    pub(crate) root: TempDir,
+    pub(crate) store: Store,
+    pub(crate) task: Task,
+    pub(crate) attempt: Attempt,
 }
 impl Project {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
@@ -173,7 +174,7 @@ impl Project {
         self.task.workspace.join(name)
     }
 }
-fn command(script: &str) -> ProcessCommand {
+pub(crate) fn command(script: &str) -> ProcessCommand {
     let mut spec = ProcessCommand::new("/usr/bin/python3".into());
     spec.args = vec!["-c".into(), script.into()];
     spec
@@ -248,7 +249,7 @@ fn local_only(id: i64) -> ProviderStop {
         detail: "reviewed local fixture creates only children in its owned group".into(),
     }
 }
-fn until(mut condition: impl FnMut() -> bool) {
+pub(crate) fn until(mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !condition() {
         assert!(Instant::now() < deadline, "condition timed out");

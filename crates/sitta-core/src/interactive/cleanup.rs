@@ -44,6 +44,22 @@ fn details(mut targets: Vec<Target>, omitted: bool) -> Value {
     json!({"targets": targets, "targets_omitted": omitted})
 }
 
+/// Processes found still using the workspace, each with its PID and the path it holds.
+pub(super) fn survivors(found: &[crate::supervisor::survivors::Survivor]) -> Value {
+    let targets = found
+        .iter()
+        .take(TARGET_LIMIT)
+        .map(|s| {
+            Target::new(
+                None,
+                &format!("{} (PID {})", s.command, s.pid),
+                &s.path.display().to_string(),
+            )
+        })
+        .collect();
+    details(targets, found.len() > TARGET_LIMIT)
+}
+
 pub(super) fn agent(tools: &[AgentToolRun]) -> Value {
     let mut count = 0;
     let mut targets = Vec::new();

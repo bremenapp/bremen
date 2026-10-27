@@ -761,6 +761,9 @@ impl TaskController {
                         "The worker exited. Confirm termination before resuming the task.".into()
                     }
                 };
+                if let Err(error) = recovery::after_run(&path, task_id, shared.clone()) {
+                    status = format!("{status}. Checking that the run stopped failed: {error:#}");
+                }
                 let mut state = shared.lock();
                 // Serialize the final inbox check with receipt, so a message
                 // racing worker shutdown either joins this worker or starts the next.
