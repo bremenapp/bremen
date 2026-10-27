@@ -689,6 +689,39 @@ fn lead_tools_save_titles_ask_choices_and_offer_a_next_instruction() -> Result<(
 }
 
 #[test]
+fn codex_lead_keeps_its_session_through_notifications_sent_while_a_role_works() -> Result<()> {
+    // A Codex lead keeps reporting usage and rate limits while it waits for a
+    // role's result. Bremen reads none of it until the role ends, then reads it
+    // all while refreshing quota before the result goes back.
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[Provider::Codex])?;
+    let first = request(
+        &models.catalog,
+        Provider::Codex,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first, &[])?;
+    let calls = json!([call(&p, "implementation", "work"), {"name":"sitta_finish","arguments":{}}]);
+    script(
+        &p,
+        Provider::Codex,
+        json!({
+            "orchestrator":[{"calls":calls,"chatter":200,"text":"Final plain response"}],
+            "implementation":[{"delay":2,"text":"Plain implementation report"}]
+        }),
+    )?;
+    let status = models.advance(&mut p, &mut Host::new())?;
+    assert_eq!(status, flow::Status::Completed, "{status:?}");
+    let replies = results(&p, Provider::Codex)?;
+    assert_eq!(replies.len(), 2, "{replies:#?}");
+    assert!(replies[0]
+        .to_string()
+        .contains("Plain implementation report"));
+    Ok(())
+}
+
+#[test]
 fn role_tools_round_trip_review_guards_and_reuse_work_sessions() -> Result<()> {
     for which in PROVIDERS {
         let mut p = Project::try_new()?;

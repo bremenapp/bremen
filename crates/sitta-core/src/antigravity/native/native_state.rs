@@ -203,7 +203,7 @@ impl AntigravityAttempt {
         if stale {
             self.state.quota = super::super::refresh(store, &self.profile, &self.state.account)?;
             store.save_provider_state(self.state.attempt_id, &self.state)?;
-            self.emit(AntigravityEvent::Quota(self.state.quota.clone()))?;
+            self.emit(AntigravityEvent::Quota(self.state.quota.clone()));
         }
         if let Err(error) =
             self.state
@@ -384,7 +384,7 @@ impl AntigravityAttempt {
                         }
                     }
                     let run = store.record_agent_tool(run.clone())?;
-                    self.emit(AntigravityEvent::Tool(run))?;
+                    self.emit(AntigravityEvent::Tool(run));
                 }
             }
             _ => anyhow::bail!("Unverified Antigravity tool status"),
@@ -589,7 +589,7 @@ impl AntigravityAttempt {
                 .bridge
                 .reply(channel, if denied { bridge::DENY } else { bridge::ALLOW })?;
             if let Some(run) = run {
-                self.emit(AntigravityEvent::Tool(run))?;
+                self.emit(AntigravityEvent::Tool(run));
             }
         }
         Ok(())

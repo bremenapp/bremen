@@ -86,7 +86,7 @@ impl AntigravityAttempt {
                 } else {
                     AgentToolStatus::Declined
                 };
-                self.emit(AntigravityEvent::Tool(store.record_agent_tool(run)?))?;
+                self.emit(AntigravityEvent::Tool(store.record_agent_tool(run)?));
             }
             return Ok(());
         }
@@ -168,7 +168,7 @@ impl AntigravityAttempt {
             events.push(AntigravityEvent::Usage(usage));
         }
         for event in events {
-            self.emit(event)?;
+            self.emit(event);
         }
         Ok(())
     }
@@ -249,7 +249,7 @@ impl AntigravityAttempt {
             }
             let run = store.record_agent_tool(child.run)?;
             native.bridge.reply(channel, bridge::STOP)?;
-            self.emit(AntigravityEvent::Tool(run))?;
+            self.emit(AntigravityEvent::Tool(run));
             return Ok(true);
         }
         let call = &value["toolCall"];

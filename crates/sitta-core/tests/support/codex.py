@@ -192,6 +192,8 @@ def native_permission(plan, item, method):
 
 crew_pending=[]
 crew_call=None
+# plan 'chatter': notifications a real lead keeps sending while a role call waits for its result.
+chatter=0
 def next_crew_call():
     global crew_call
     if not crew_pending:
@@ -202,9 +204,17 @@ def next_crew_call():
     name=crew_call['name'];args=crew_call.get('arguments',{})
     notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'dynamicToolCall','id':'crew-request','tool':name}})
     send({'id':'crew-request','method':'item/tool/call','params':{'threadId':thread_id,'turnId':turn,'callId':'crew-request','tool':name,'arguments':args}})
+    if chatter:
+        # Sent while the host is busy with the role, as a real lead keeps reporting.
+        def report(n=chatter, total=count*100):
+            time.sleep(.5)
+            for _ in range(n): usage(total)
+        threading.Thread(target=report, daemon=True).start()
 
 def native_work(plan):
-    global crew_pending
+    global crew_pending, chatter
+    chatter = plan.get('chatter', 0)
+    time.sleep(plan.get('delay', 0))
     for item in plan.get('platform_items', []):
         if item.get('tool') == 'spawnAgent':
             for child in item.get('receiverThreadIds', []): child_status[child] = 'active'
@@ -480,6 +490,7 @@ for line in sys.stdin:
             if plan.get('command'):
                 native_work({'native_commands':[['/bin/sh','-c',plan['command']]],'calls':plan.get('calls',[])})
             elif 'calls' in plan:
+                chatter=plan.get('chatter',0)
                 crew_pending=list(plan['calls']);next_crew_call()
             else:native_work(plan)
             continue
