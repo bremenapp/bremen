@@ -486,6 +486,46 @@ fn detached_approval_requires_new_session_and_shutdown_stops_hidden_writer() -> 
 }
 
 #[test]
+fn shutdown_ends_a_turn_the_provider_never_stops() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    response(&p, &host, flow::Action::Complete)?;
+    let plan = p.root.path().join("codex/workflow.json");
+    let mut payload: Value = serde_json::from_slice(&fs::read(&plan)?)?;
+    // The fixture blocks before reading the interrupt and is never released.
+    payload["wait_before_complete"] = json!(true);
+    fs::write(plan, serde_json::to_vec(&payload)?)?;
+    run(&mut host)?;
+    wait(&host, |_| p.root.path().join("codex/turn-ready").exists())?;
+    let (done, ended) = std::sync::mpsc::channel();
+    let quit = std::thread::spawn(move || {
+        let result = host.dispatch(Request::Shutdown {}).map(|_| ());
+        let _ = done.send(());
+        (host, result)
+    });
+    // The stop wait, the group stop and the workspace scan.
+    let stopped = ended.recv_timeout(Duration::from_secs(60)).is_ok();
+    if !stopped {
+        // Release the fixture so a failing run does not leave it behind.
+        fs::write(p.root.path().join("codex/turn-release"), "release")?;
+    }
+    ensure!(stopped, "shutdown kept waiting for the provider");
+    let (host, result) = quit.join().unwrap();
+    result?;
+    assert!(!host.runtime.has_active_work());
+    let attempt = host.store.report(p.task.id)?.attempts.remove(0).attempt;
+    assert_eq!(attempt.outcome, Some(Outcome::Cancelled));
+    let stop = attempt.stop.unwrap();
+    assert!(stop.confirmed(), "{stop:?}");
+    assert!(
+        stop.detail
+            .contains("had its working directory or an open file under"),
+        "{}",
+        stop.detail
+    );
+    Ok(())
+}
+
+#[test]
 fn failed_shutdown_keeps_claim_and_retries_persistence() -> Result<()> {
     let (p, mut host) = fixture()?;
     command(&p, &host, "print('check')")?;

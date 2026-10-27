@@ -15,8 +15,12 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 pub(super) const POLL: Duration = Duration::from_millis(50);
+/// How long a provider may take to end its turn after Stop. Past it the run
+/// fails, so its process group is stopped and the stop is checked as for any
+/// run that ended without the provider's report.
+const STOP_WAIT: Duration = Duration::from_secs(20);
 
 pub(super) fn observe(
     store: &mut Store,
@@ -659,14 +663,21 @@ impl<H: Host> Runner<'_, H> {
         let mut finished = false;
         let mut question = None;
         let mut stopping = false;
+        let mut cancelled_at = None;
         loop {
             if (!stopping || question.is_some()) && self.host.cancelled(Active::Model(id))? {
                 question = None;
                 session.interrupt(store)?;
                 stopping = true;
+                cancelled_at = Some(Instant::now());
             }
             store.flush_timeline_due()?;
             let (update, terminal) = session.poll(store, POLL, attempt, self.host)?;
+            ensure!(
+                terminal.is_some() || cancelled_at.is_none_or(|at| at.elapsed() < STOP_WAIT),
+                "The provider did not stop within {} seconds",
+                STOP_WAIT.as_secs()
+            );
             if let Some(update) = update {
                 text = update;
             }
