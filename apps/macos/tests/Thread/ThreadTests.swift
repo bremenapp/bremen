@@ -115,6 +115,22 @@ private func batch(_ items: [ThreadItem], head: UInt64, deleted: [String] = [], 
       "Scrolling back to the end follows again")
     precondition(follow.update(frame(1000, 4100, 400), scrolling: false) == nil && !follow.following,
       "An assistive app moving the view away from the end stops following")
+    follow.jump()
+    precondition(follow.update(frame(1000, 4180, 400), scrolling: false) == .end,
+      "Rows that arrive before a jump to the end lands are followed")
+    precondition(follow.update(frame(3780, 4180, 400), scrolling: false) == nil && follow.following && follow.settled,
+      "The jump lands at the end and keeps following")
+    follow.hold()
+    precondition(follow.update(frame(3780, 4420, 400), scrolling: false) == nil && !follow.following,
+      "A row opened at the end grows below it and the view stays where it is")
+    precondition(follow.update(frame(3780, 4420, 400), scrolling: false) == nil && !follow.following,
+      "The view stays once the row is open")
+    var short = ThreadScroll.Follow()
+    _ = short.update(frame(0, 300), scrolling: false)
+    short.hold()
+    _ = short.update(frame(0, 360), scrolling: false)
+    precondition(short.update(frame(0, 360), scrolling: false) == nil && short.following,
+      "A thread that still fits the window follows again")
 
     var window = ThreadScroll.Window()
     precondition(window.count == 40)
