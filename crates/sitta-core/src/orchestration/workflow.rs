@@ -156,20 +156,17 @@ pub trait Host {
     /// cleanup. Historical tasks retain the host receipt for every command.
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop>;
     fn cancelled(&mut self, active: Active) -> Result<bool>;
-    /// Authorize the exact live request, preserving its provider-defined scope.
-    /// Return promptly with None while input is pending. The default forwards
-    /// to the original provider hooks for existing hosts; new hosts need only
-    /// implement this method and `approval_resolved`.
+    /// Authorize the exact live request, preserving its provider-defined scope:
+    /// Codex's command, file and permission requests, every enabled Claude tool
+    /// call (a grant runs only this call and never adds a persistent rule), and
+    /// the call Antigravity's immutable `PreToolUse` hook waits on. Return
+    /// promptly with None while input is pending so the core can still enforce
+    /// cancellation and new instructions. A host that does not answer declines.
     fn approval(
         &mut self,
-        request: &crate::providers::NativeApproval,
+        _request: &crate::providers::NativeApproval,
     ) -> Result<Option<crate::providers::ApprovalDecision>> {
-        use crate::providers::NativeApproval;
-        match request {
-            NativeApproval::Codex(r) => self.codex_approval(r),
-            NativeApproval::Claude(r) => self.claude_approval(r),
-            NativeApproval::Antigravity(r) => self.antigravity_approval(r),
-        }
+        Ok(Some(crate::providers::ApprovalDecision::Decline))
     }
     /// Form-capable hosts return user content with the same live receipt.
     fn approval_response(
@@ -178,52 +175,10 @@ pub trait Host {
     ) -> Result<Option<crate::providers::ApprovalResponse>> {
         Ok(self.approval(request)?.map(Into::into))
     }
-    /// Retire this exact request, including provider revocation or supersession.
-    fn approval_resolved(&mut self, request: &crate::providers::NativeApproval) -> Result<()> {
-        use crate::providers::NativeApproval;
-        match request {
-            NativeApproval::Codex(r) => self.codex_approval_resolved(r),
-            NativeApproval::Claude(r) => self.claude_approval_resolved(r),
-            NativeApproval::Antigravity(r) => self.antigravity_approval_resolved(r),
-        }
-    }
-    /// Native permission requests retain their provider context, including
-    /// ordinary commands and file changes. Return promptly with None while input
-    /// is pending so the core can still enforce cancellation and new instructions.
-    fn codex_approval(
-        &mut self,
-        _request: &crate::codex::CodexApproval,
-    ) -> Result<Option<crate::providers::ApprovalDecision>> {
-        Ok(Some(crate::providers::ApprovalDecision::Decline))
-    }
-    /// Retire this exact permission prompt and any queued answer after the core
-    /// resolves it, including when newer user intent supersedes the request.
-    /// A later cleanup confirmation must obtain its own fresh host input.
-    fn codex_approval_resolved(&mut self, _request: &crate::codex::CodexApproval) -> Result<()> {
-        Ok(())
-    }
-    /// Claude routes every enabled native tool through this exact-request gate.
-    /// A grant executes only this call, never a persistent permission rule.
-    fn claude_approval(
-        &mut self,
-        _request: &crate::claude::ClaudeApproval,
-    ) -> Result<Option<crate::providers::ApprovalDecision>> {
-        Ok(Some(crate::providers::ApprovalDecision::Decline))
-    }
-    fn claude_approval_resolved(&mut self, _request: &crate::claude::ClaudeApproval) -> Result<()> {
-        Ok(())
-    }
-    /// Antigravity's immutable `PreToolUse` hook waits for this exact call.
-    fn antigravity_approval(
-        &mut self,
-        _request: &crate::antigravity::AntigravityApproval,
-    ) -> Result<Option<crate::providers::ApprovalDecision>> {
-        Ok(Some(crate::providers::ApprovalDecision::Decline))
-    }
-    fn antigravity_approval_resolved(
-        &mut self,
-        _request: &crate::antigravity::AntigravityApproval,
-    ) -> Result<()> {
+    /// Retire this exact request and any queued answer after the core resolves
+    /// it, including provider revocation or newer user intent superseding it. A
+    /// later cleanup confirmation must obtain its own fresh host input.
+    fn approval_resolved(&mut self, _request: &crate::providers::NativeApproval) -> Result<()> {
         Ok(())
     }
     /// Fresh evidence for detached/remote writers beyond provider terminal

@@ -1,7 +1,10 @@
 //! The supported CLI adapters and their shared application boundary.
 //! Protocols, quota evidence and physical cleanup remain adapter-owned.
+#[cfg(test)]
+mod capture_tests;
 pub(crate) mod catalog;
 pub(crate) mod compatibility;
+pub(crate) mod conversations;
 pub use catalog::{
     MissingModelReason, ModelCatalogDiagnostics, ModelCatalogSource, ModelExclusion,
     ModelExclusionReason,
@@ -26,8 +29,14 @@ use serde::{Deserialize, Serialize};
 pub(crate) use state::{saved_usage, State};
 mod client;
 pub(crate) mod elicitation;
+mod event_view;
+#[cfg(test)]
+pub(crate) mod fixtures;
+#[cfg(test)]
+pub(crate) use client::Event;
 pub(crate) use client::{native_plan, NativeSession, Terminal, WriterCleanup};
 pub use client::{
     ApprovalDecision, ApprovalPendingInput, ApprovalResponse, Client, ConnectionStage, Discovery,
     NativeApproval, Provider, ProviderEvent, TurnStatus,
 };
+pub(crate) use event_view::EventView;

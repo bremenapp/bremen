@@ -3,7 +3,8 @@ use super::{
     TimelineKind, TimelinePayload, TimelineReference, TimelineSource, TimelineStream, TEXT_LIMIT,
 };
 use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentStatus};
-use crate::orchestration::{Activity, ProviderEvent, Status};
+use crate::orchestration::{Activity, Status};
+use crate::providers::EventView;
 use rusqlite::OptionalExtension;
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -385,221 +386,78 @@ impl Store {
                 });
                 self.observe_timeline(parent.task_id, e)?;
             }
-            Activity::Provider { attempt: a, event } => {
-                use crate::codex::CodexEvent as C;
-                match event {
-                    ProviderEvent::Codex(C::Content(content))
-                    | ProviderEvent::Claude(crate::claude::ClaudeEvent::Content(content))
-                    | ProviderEvent::Antigravity(crate::antigravity::AntigravityEvent::Content(
-                        content,
-                    )) => {
-                        self.capture_content(a, content)?;
-                    }
-                    ProviderEvent::Codex(C::Plan(plan)) => {
-                        let mut e =
-                            super::entry(TimelineKind::Explanation, "Agent work plan".into());
-                        e.detail = plan
-                            .iter()
-                            .take(16)
-                            .map(|(step, status)| {
-                                format!(
-                                    "{} · {}",
-                                    super::clip(step, 128).0,
-                                    super::clip(status, 32).0
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        e.source = Some(super::source(&self.db, a.id)?);
-                        self.observe_timeline(a.task_id, e)?;
-                    }
-                    ProviderEvent::Claude(crate::claude::ClaudeEvent::Approval(request)) => {
-                        let mut e = super::entry(
-                            TimelineKind::Approval,
-                            "Awaiting Claude tool approval".into(),
-                        );
-                        e.detail = request.params.to_string();
-                        e.source = Some(super::source(&self.db, a.id)?);
-                        self.observe_timeline(a.task_id, e)?;
-                    }
-                    ProviderEvent::Claude(crate::claude::ClaudeEvent::SubagentProgress {
-                        run_id,
-                        text,
-                    }) => {
-                        let mut e = super::entry(TimelineKind::Tool, "Subagent progress".into());
-                        e.detail = text.clone();
-                        e.source = Some(super::source(&self.db, a.id)?);
-                        e.reference = Some(TimelineReference::Tool(*run_id));
-                        self.observe_timeline(a.task_id, e)?;
-                    }
-                    ProviderEvent::Claude(crate::claude::ClaudeEvent::ApprovalResolved {
-                        decision,
-                        ..
-                    }) => {
-                        let mut e = super::entry(
-                            TimelineKind::Approval,
-                            (match decision {
-                                Some(crate::providers::ApprovalDecision::Approve) => {
-                                    "Claude approval sent"
-                                }
-                                Some(crate::providers::ApprovalDecision::Decline) => {
-                                    "Claude denial sent"
-                                }
-                                _ => "Claude approval request cancelled",
-                            })
-                            .into(),
-                        );
-                        e.source = Some(super::source(&self.db, a.id)?);
-                        self.observe_timeline(a.task_id, e)?;
-                    }
-                    ProviderEvent::Antigravity(crate::antigravity::AntigravityEvent::Approval(
-                        request,
-                    )) => {
-                        let mut e = super::entry(
-                            TimelineKind::Approval,
-                            "Awaiting Antigravity tool approval".into(),
-                        );
-                        e.detail = request.params.to_string();
-                        e.source = Some(super::source(&self.db, a.id)?);
-                        self.observe_timeline(a.task_id, e)?;
-                    }
-                    ProviderEvent::Antigravity(
-                        crate::antigravity::AntigravityEvent::ApprovalResolved { decision, .. },
-                    ) => {
-                        let mut e = super::entry(
-                            TimelineKind::Approval,
-                            (match decision {
-                                Some(crate::providers::ApprovalDecision::Approve) => {
-                                    "Antigravity approval sent"
-                                }
-                                Some(crate::providers::ApprovalDecision::Decline) => {
-                                    "Antigravity denial sent"
-                                }
-                                _ => "Antigravity approval request cancelled",
-                            })
-                            .into(),
-                        );
-                        e.source = Some(super::source(&self.db, a.id)?);
-                        self.observe_timeline(a.task_id, e)?;
-                    }
-                    ProviderEvent::Codex(C::Approval(request)) => {
-                        let mut e =
-                            super::entry(TimelineKind::Approval, "Awaiting approval".into());
-                        e.detail = request
-                            .params
-                            .get("command")
-                            .or_else(|| request.params.get("reason"))
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or(&request.method)
-                            .into();
-                        e.source = Some(super::source(&self.db, a.id)?);
-                        self.observe_timeline(a.task_id, e)?;
-                    }
-                    ProviderEvent::Codex(C::ApprovalRevoked(_)) => {
-                        let mut e = super::entry(
-                            TimelineKind::Approval,
-                            "Provider resolved approval request".into(),
-                        );
-                        e.source = Some(super::source(&self.db, a.id)?);
-                        self.observe_timeline(a.task_id, e)?;
-                    }
-                    ProviderEvent::Codex(C::ApprovalResolved { decision, .. }) => {
-                        use crate::providers::ApprovalDecision;
-                        let mut e = super::entry(
-                            TimelineKind::Approval,
-                            (match decision {
-                                ApprovalDecision::Approve => "Approval sent",
-                                ApprovalDecision::Decline => "Denial sent",
-                                ApprovalDecision::Cancel => "Approval request cancelled",
-                            })
-                            .into(),
-                        );
-                        e.source = Some(super::source(&self.db, a.id)?);
-                        self.observe_timeline(a.task_id, e)?;
-                    }
-                    ProviderEvent::Codex(C::Turn { status, .. }) => {
-                        if *status != crate::codex::TurnStatus::Running {
-                            self.finish_content(
-                                a.task_id,
-                                if *status == crate::codex::TurnStatus::Completed {
-                                    ContentStatus::Complete
-                                } else {
-                                    ContentStatus::Interrupted
-                                },
-                            )?;
-                        }
-                    }
-                    ProviderEvent::Claude(crate::claude::ClaudeEvent::Turn { status, .. }) => {
-                        if *status != crate::claude::TurnStatus::Running {
-                            self.finish_content(
-                                a.task_id,
-                                if *status == crate::claude::TurnStatus::Completed {
-                                    ContentStatus::Complete
-                                } else {
-                                    ContentStatus::Interrupted
-                                },
-                            )?;
-                        }
-                    }
-                    ProviderEvent::Codex(C::Message {
-                        item_id,
-                        text,
-                        complete: true,
-                        final_answer: true,
-                    }) => {
-                        self.capture_content(
-                            a,
-                            &ContentEvent::new(
-                                "response".into(),
-                                item_id.into(),
-                                ContentKind::Commentary,
-                                ContentOperation::Replace,
-                                text.into(),
-                            ),
-                        )?;
-                    }
-                    ProviderEvent::Claude(crate::claude::ClaudeEvent::FinalAnswer { text }) => {
-                        self.capture_content(
-                            a,
-                            &ContentEvent::new(
-                                "response".into(),
-                                "final".into(),
-                                ContentKind::Commentary,
-                                ContentOperation::Replace,
-                                text.into(),
-                            ),
-                        )?;
-                    }
-                    ProviderEvent::Antigravity(crate::antigravity::AntigravityEvent::Turn {
-                        number,
-                        status: crate::antigravity::TurnStatus::Completed,
-                        summary,
-                    }) => {
-                        self.capture_content(
-                            a,
-                            &ContentEvent::new(
-                                number.to_string(),
-                                "final".into(),
-                                ContentKind::Commentary,
-                                ContentOperation::Replace,
-                                summary.into(),
-                            ),
-                        )?;
-                    }
-                    // Commentary and command output already have Content events.
-                    // Partial text without an item identity cannot replace the
-                    // completed response saved above.
-                    ProviderEvent::Codex(
-                        C::Message { .. }
-                        | C::ReasoningSummaryDelta { .. }
-                        | C::CommandOutputDelta { .. },
-                    )
-                    | ProviderEvent::Claude(crate::claude::ClaudeEvent::Message { .. })
-                    | ProviderEvent::Antigravity(crate::antigravity::AntigravityEvent::Text(_)) => {
-                    }
-                    _ => self.flush_timeline_due()?,
+            Activity::Provider { attempt: a, event } => match event.view() {
+                EventView::Content(content) => self.capture_content(a, content)?,
+                EventView::Plan(plan) => {
+                    let mut e = super::entry(TimelineKind::Explanation, "Agent work plan".into());
+                    e.detail = plan
+                        .iter()
+                        .take(16)
+                        .map(|(step, status)| {
+                            format!(
+                                "{} · {}",
+                                super::clip(step, 128).0,
+                                super::clip(status, 32).0
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    e.source = Some(super::source(&self.db, a.id)?);
+                    self.observe_timeline(a.task_id, e)?;
                 }
-            }
+                EventView::ApprovalRequested { title, detail } => {
+                    let mut e = super::entry(TimelineKind::Approval, title.into());
+                    e.detail = detail;
+                    e.source = Some(super::source(&self.db, a.id)?);
+                    self.observe_timeline(a.task_id, e)?;
+                }
+                EventView::ApprovalRevoked => {
+                    let mut e = super::entry(
+                        TimelineKind::Approval,
+                        "Provider resolved approval request".into(),
+                    );
+                    e.source = Some(super::source(&self.db, a.id)?);
+                    self.observe_timeline(a.task_id, e)?;
+                }
+                EventView::ApprovalResolved { title } => {
+                    let mut e = super::entry(TimelineKind::Approval, title.into());
+                    e.source = Some(super::source(&self.db, a.id)?);
+                    self.observe_timeline(a.task_id, e)?;
+                }
+                EventView::SubagentProgress { run_id, text } => {
+                    let mut e = super::entry(TimelineKind::Tool, "Subagent progress".into());
+                    e.detail = text.into();
+                    e.source = Some(super::source(&self.db, a.id)?);
+                    e.reference = Some(TimelineReference::Tool(run_id));
+                    self.observe_timeline(a.task_id, e)?;
+                }
+                EventView::TurnEnded { completed } => {
+                    let status = if completed {
+                        ContentStatus::Complete
+                    } else {
+                        ContentStatus::Interrupted
+                    };
+                    self.finish_content(a.task_id, status)?;
+                }
+                EventView::FinalAnswer {
+                    turn_id,
+                    item_id,
+                    text,
+                } => {
+                    self.capture_content(
+                        a,
+                        &ContentEvent::new(
+                            turn_id,
+                            item_id.into(),
+                            ContentKind::Commentary,
+                            ContentOperation::Replace,
+                            text.into(),
+                        ),
+                    )?;
+                }
+                EventView::Pending => {}
+                EventView::Other => self.flush_timeline_due()?,
+            },
             _ => self.flush_timeline()?,
         }
         Ok(())

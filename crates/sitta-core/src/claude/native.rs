@@ -17,6 +17,20 @@ pub struct ClaudeApproval {
     pub params: Value,
 }
 
+#[cfg(test)]
+impl ClaudeApproval {
+    /// A request for tests outside the adapter, which never sees one emitted.
+    pub(crate) fn fixture(params: Value) -> Self {
+        Self {
+            identity: "fixture".into(),
+            request_id: "fixture-request".into(),
+            attempt_id: 42,
+            turn_id: "fixture-turn".into(),
+            params,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct NativeState {
     approvals: Vec<ClaudeApproval>,

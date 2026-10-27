@@ -196,14 +196,14 @@ fn unfinished_capture_remains_visible_after_reopen() {
 #[cfg(target_os = "macos")]
 #[test]
 fn stream_chunks_are_batched_without_losing_utf8_at_chunk_boundaries() {
-    use crate::orchestration::{Activity, ProviderEvent};
+    use crate::orchestration::Activity;
     let (_root, mut store, task) = project();
     // No provider process is needed to exercise presentation transport.
     let attempt = observed_attempt(task.id);
     let before = store.timeline(task.id, None, 10).unwrap().cursor;
     store.capture.since = std::time::Instant::now() + Duration::from_secs(60);
     for _ in 0..100 {
-        let event = crate::codex::CodexEvent::Content(crate::content::ContentEvent::new(
+        let event = crate::providers::Event::content(crate::content::ContentEvent::new(
             "turn".into(),
             "summary".into(),
             crate::content::ContentKind::Thinking,
@@ -213,7 +213,7 @@ fn stream_chunks_are_batched_without_losing_utf8_at_chunk_boundaries() {
         store
             .capture_activity(&Activity::Provider {
                 attempt: &attempt,
-                event: ProviderEvent::Codex(&event),
+                event: event.as_ref(),
             })
             .unwrap();
     }
@@ -223,7 +223,7 @@ fn stream_chunks_are_batched_without_losing_utf8_at_chunk_boundaries() {
         .entries
         .is_empty());
     let text = "한".repeat(6000);
-    let event = crate::codex::CodexEvent::Content(crate::content::ContentEvent::new(
+    let event = crate::providers::Event::content(crate::content::ContentEvent::new(
         "turn".into(),
         "summary".into(),
         crate::content::ContentKind::Thinking,
@@ -233,7 +233,7 @@ fn stream_chunks_are_batched_without_losing_utf8_at_chunk_boundaries() {
     store
         .capture_activity(&Activity::Provider {
             attempt: &attempt,
-            event: ProviderEvent::Codex(&event),
+            event: event.as_ref(),
         })
         .unwrap();
     store.flush_timeline().unwrap();
@@ -253,7 +253,7 @@ fn stream_chunks_are_batched_without_losing_utf8_at_chunk_boundaries() {
 #[test]
 fn streamed_output_storage_and_replay_bytes_grow_with_new_text() {
     use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentStatus};
-    use crate::orchestration::{Activity, ProviderEvent};
+    use crate::orchestration::Activity;
 
     fn measure(chunks: usize) -> (usize, usize) {
         let (root, mut store, task) = project();
@@ -264,7 +264,7 @@ fn streamed_output_storage_and_replay_bytes_grow_with_new_text() {
         for _ in 0..chunks {
             // Control the time boundary so this checks byte batching, not machine speed.
             store.capture.since = std::time::Instant::now() + Duration::from_secs(60);
-            let event = crate::codex::CodexEvent::Content(ContentEvent::new(
+            let event = crate::providers::Event::content(ContentEvent::new(
                 "turn".into(),
                 "output".into(),
                 ContentKind::Output,
@@ -274,7 +274,7 @@ fn streamed_output_storage_and_replay_bytes_grow_with_new_text() {
             store
                 .capture_activity(&Activity::Provider {
                     attempt: &attempt,
-                    event: ProviderEvent::Codex(&event),
+                    event: event.as_ref(),
                 })
                 .unwrap();
         }
@@ -387,76 +387,14 @@ fn role_call_label_uses_the_tasks_saved_role_name() {
 }
 #[cfg(target_os = "macos")]
 #[test]
-fn native_final_responses_are_prose_and_command_output_stays_output() {
-    use crate::content::{ContentEvent, ContentKind, ContentOperation};
-    use crate::orchestration::{Activity, ProviderEvent};
-    let (_root, mut store, task) = project();
-    let attempt = observed_attempt(task.id);
-    let codex = crate::codex::CodexEvent::Message {
-        item_id: "final-message".into(),
-        text: "Codex final response".into(),
-        complete: true,
-        final_answer: true,
-    };
-    let claude = crate::claude::ClaudeEvent::FinalAnswer {
-        text: "Claude role report".into(),
-    };
-    let agy = crate::antigravity::AntigravityEvent::Turn {
-        number: 1,
-        status: crate::antigravity::TurnStatus::Completed,
-        summary: "Antigravity final response".into(),
-    };
-    let output = crate::codex::CodexEvent::Content(ContentEvent::new(
-        "turn".into(),
-        "command".into(),
-        ContentKind::Output,
-        ContentOperation::Replace,
-        "command stdout".into(),
-    ));
-    for event in [
-        ProviderEvent::Codex(&codex),
-        ProviderEvent::Claude(&claude),
-        ProviderEvent::Antigravity(&agy),
-        ProviderEvent::Codex(&output),
-    ] {
-        store
-            .capture_activity(&Activity::Provider {
-                attempt: &attempt,
-                event,
-            })
-            .unwrap();
-    }
-    let page = store.timeline(task.id, None, 100).unwrap();
-    let prose: Vec<_> = page
-        .entries
-        .iter()
-        .filter(|e| e.kind == TimelineKind::Explanation)
-        .map(|e| e.text.as_str())
-        .collect();
-    assert_eq!(
-        prose,
-        [
-            "Codex final response",
-            "Claude role report",
-            "Antigravity final response"
-        ]
-    );
-    assert!(page
-        .entries
-        .iter()
-        .any(|e| e.kind == TimelineKind::Output && e.text == "command stdout"));
-    assert!(!page.entries.iter().any(|e| e.kind == TimelineKind::Answer));
-}
-#[cfg(target_os = "macos")]
-#[test]
 fn snapshots_commit_atomically_and_unfinished_blocks_end_as_interrupted() {
     use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentStatus};
-    use crate::orchestration::{Activity, ProviderEvent};
+    use crate::orchestration::Activity;
     let (_root, mut store, task) = project();
     let attempt = observed_attempt(task.id);
     store.begin_timeline_turn(task.id).unwrap();
     let send = |store: &mut Store, operation, text: &str| {
-        let event = crate::codex::CodexEvent::Content(ContentEvent::new(
+        let event = crate::providers::Event::content(ContentEvent::new(
             "turn-1".into(),
             "thought".into(),
             ContentKind::Thinking,
@@ -465,7 +403,7 @@ fn snapshots_commit_atomically_and_unfinished_blocks_end_as_interrupted() {
         ));
         store.capture_activity(&Activity::Provider {
             attempt: &attempt,
-            event: ProviderEvent::Codex(&event),
+            event: event.as_ref(),
         })
     };
     send(&mut store, ContentOperation::Start, "").unwrap();
@@ -523,11 +461,11 @@ fn snapshots_commit_atomically_and_unfinished_blocks_end_as_interrupted() {
 #[test]
 fn restarting_capture_persists_interruption_of_saved_streams() {
     use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentStatus};
-    use crate::orchestration::{Activity, ProviderEvent};
+    use crate::orchestration::Activity;
     let (root, mut store, task) = project();
     let attempt = observed_attempt(task.id);
     store.begin_timeline_turn(task.id).unwrap();
-    let event = crate::codex::CodexEvent::Content(ContentEvent::new(
+    let event = crate::providers::Event::content(ContentEvent::new(
         "crashed-turn".into(),
         "thought".into(),
         ContentKind::Thinking,
@@ -537,7 +475,7 @@ fn restarting_capture_persists_interruption_of_saved_streams() {
     store
         .capture_activity(&Activity::Provider {
             attempt: &attempt,
-            event: ProviderEvent::Codex(&event),
+            event: event.as_ref(),
         })
         .unwrap();
     store.flush_timeline().unwrap();
@@ -815,7 +753,7 @@ fn screen_checks_refresh_output_without_a_new_entry_and_return_to_the_actual_rol
 #[test]
 fn screen_thinking_boundaries_and_native_reads_never_invent_missing_facts() {
     use crate::content::{ContentEvent, ContentKind, ContentOperation};
-    use crate::orchestration::{Activity, ProviderEvent};
+    use crate::orchestration::Activity;
     let (_root, mut store, task) = project();
     let a = saved_attempt(&store, task.id, 42);
     for operation in [
@@ -823,7 +761,7 @@ fn screen_thinking_boundaries_and_native_reads_never_invent_missing_facts() {
         ContentOperation::Append,
         ContentOperation::End,
     ] {
-        let event = crate::claude::ClaudeEvent::Content(ContentEvent::new(
+        let event = crate::providers::Event::content(ContentEvent::new(
             "turn".into(),
             "thought".into(),
             ContentKind::Thinking,
@@ -833,11 +771,11 @@ fn screen_thinking_boundaries_and_native_reads_never_invent_missing_facts() {
         store
             .capture_activity(&Activity::Provider {
                 attempt: &a,
-                event: ProviderEvent::Claude(&event),
+                event: event.as_ref(),
             })
             .unwrap();
     }
-    let event = crate::antigravity::AntigravityEvent::Content(ContentEvent::new(
+    let event = crate::providers::Event::content(ContentEvent::new(
         "gemini-turn".into(),
         "snapshot".into(),
         ContentKind::Thinking,
@@ -847,7 +785,7 @@ fn screen_thinking_boundaries_and_native_reads_never_invent_missing_facts() {
     store
         .capture_activity(&Activity::Provider {
             attempt: &a,
-            event: ProviderEvent::Antigravity(&event),
+            event: event.as_ref(),
         })
         .unwrap();
     for (name, input, kind) in [
