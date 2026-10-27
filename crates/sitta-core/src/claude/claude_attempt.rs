@@ -1213,13 +1213,11 @@ impl ClaudeAttempt {
         result?;
         Ok(id)
     }
-    pub(super) fn emit(&mut self, e: ClaudeEvent) -> Result<()> {
-        ensure!(
-            self.events.len() < 64,
-            "Consume the pending Claude event first"
-        );
+    /// Queues an event for the next `poll_event`. A lead waiting on a role is not
+    /// polled until the role ends; the first request after that reads what the
+    /// lead sent meanwhile, and all of it stays queued, in order.
+    pub(super) fn emit(&mut self, e: ClaudeEvent) {
         self.events.push_back(e);
-        Ok(())
     }
     pub fn next_event(&mut self, store: &mut Store, wait: Duration) -> Result<Option<ClaudeEvent>> {
         Ok(self.poll_event(store, wait, false)?.0)
@@ -1311,7 +1309,7 @@ impl ClaudeAttempt {
                     now()?,
                 )?;
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
-                self.emit(ClaudeEvent::Quota(self.state.quota.clone()))?;
+                self.emit(ClaudeEvent::Quota(self.state.quota.clone()));
                 if self.state.turn_status == Some(TurnStatus::Running)
                     && !self
                         .state
@@ -1364,7 +1362,7 @@ impl ClaudeAttempt {
                 }
                 self.stream_display(&value)?;
                 if let Some(t) = value.pointer("/event/delta/text").and_then(Value::as_str) {
-                    self.emit(ClaudeEvent::Message { text: t.into() })?;
+                    self.emit(ClaudeEvent::Message { text: t.into() });
                 }
                 // Display deltas carry no durable provider state.
                 return Ok(());
@@ -1662,7 +1660,7 @@ impl ClaudeAttempt {
         self.audit_unexpected(store, "control_request", protocol::text(r, "subtype")?)?;
         self.emit(ClaudeEvent::RequestDenied {
             method: protocol::text(r, "subtype")?.into(),
-        })?;
+        });
         self.interrupt(store, Outcome::Fallback)
     }
     pub(super) fn result(&mut self, store: &mut Store, v: &Value) -> Result<()> {
@@ -1707,7 +1705,7 @@ impl ClaudeAttempt {
             usage.context_tokens = self.prompt_of(&usage.model);
             let seq = store.attempt(self.state.attempt_id)?.last_seq + 1;
             store.record_usage(self.state.attempt_id, seq, usage.clone())?;
-            self.emit(ClaudeEvent::Usage(usage.clone()))?;
+            self.emit(ClaudeEvent::Usage(usage.clone()));
             usages.push(usage);
         }
         if !usages.is_empty() && !failed {
@@ -1733,7 +1731,7 @@ impl ClaudeAttempt {
                     text.len() <= 64 * 1024,
                     "Claude final answer exceeds size limit"
                 );
-                self.emit(ClaudeEvent::FinalAnswer { text: text.into() })?;
+                self.emit(ClaudeEvent::FinalAnswer { text: text.into() });
             }
         }
         self.emit(ClaudeEvent::Turn {
@@ -1743,7 +1741,7 @@ impl ClaudeAttempt {
                 .clone()
                 .context("The Claude turn number is missing")?,
             status,
-        })?;
+        });
         Ok(())
     }
     pub(super) fn check_receipt(&mut self, v: &Value) -> Result<()> {
@@ -1766,7 +1764,7 @@ impl ClaudeAttempt {
                     .clone()
                     .context("The Claude turn number is missing")?,
                 status: TurnStatus::Interrupted,
-            })?;
+            });
         }
         Ok(())
     }

@@ -196,7 +196,7 @@ impl ClaudeAttempt {
             store.save_provider_state(self.state.attempt_id, &self.state)?;
             return Err(error);
         }
-        self.emit(ClaudeEvent::Quota(self.state.quota.clone()))?;
+        self.emit(ClaudeEvent::Quota(self.state.quota.clone()));
         if self.state.turn_status == Some(TurnStatus::Running) {
             if let Err(error) =
                 self.state
@@ -330,7 +330,7 @@ impl ClaudeAttempt {
                 })
                 .transpose()?;
             if let Some(run) = &run {
-                self.emit(ClaudeEvent::Tool(run.clone()))?;
+                self.emit(ClaudeEvent::Tool(run.clone()));
             }
             self.native.tools.insert(
                 id.into(),
@@ -428,7 +428,8 @@ impl ClaudeAttempt {
         };
         self.native.approvals.push(request.clone());
         store.save_provider_state(self.state.attempt_id, &self.state)?;
-        self.emit(ClaudeEvent::Approval(request))
+        self.emit(ClaudeEvent::Approval(request));
+        Ok(())
     }
 
     /// `ApprovalPendingInput` means no answer was sent: poll events, then retry
@@ -524,7 +525,8 @@ impl ClaudeAttempt {
         self.emit(ClaudeEvent::ApprovalResolved {
             request: request.clone(),
             decision: Some(decision),
-        })
+        });
+        Ok(())
     }
 
     pub(super) fn cancel_permission(&mut self, value: &Value) -> Result<()> {
@@ -546,7 +548,7 @@ impl ClaudeAttempt {
             self.emit(ClaudeEvent::ApprovalResolved {
                 request,
                 decision: None,
-            })?;
+            });
         }
         Ok(())
     }
@@ -562,7 +564,7 @@ impl ClaudeAttempt {
             self.emit(ClaudeEvent::ApprovalResolved {
                 request,
                 decision: None,
-            })?;
+            });
         }
         Ok(())
     }
@@ -776,7 +778,7 @@ impl ClaudeAttempt {
                     "A read-only Claude role changed files"
                 );
                 let run = store.record_agent_tool(run.clone())?;
-                self.emit(ClaudeEvent::Tool(run))?;
+                self.emit(ClaudeEvent::Tool(run));
             }
         }
         Ok(())

@@ -119,7 +119,7 @@ impl ClaudeAttempt {
                 ContentKind::Thinking,
                 operation,
                 text.into(),
-            )))?;
+            )));
         }
         Ok(())
     }

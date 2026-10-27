@@ -164,7 +164,8 @@ impl ClaudeAttempt {
         self.emit(ClaudeEvent::SubagentProgress {
             run_id: run.id,
             text,
-        })
+        });
+        Ok(())
     }
 
     pub(super) fn child_system(&mut self, store: &mut Store, value: &Value) -> Result<()> {
@@ -257,7 +258,7 @@ impl ClaudeAttempt {
                                 AgentToolStatus::Failed
                             };
                             let run = store.record_agent_tool(run)?;
-                            self.emit(ClaudeEvent::Tool(run))?;
+                            self.emit(ClaudeEvent::Tool(run));
                         }
                     }
                     self.retire_child(id);

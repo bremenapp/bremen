@@ -508,7 +508,8 @@ impl CodexAttempt {
         self.approvals.push(request.clone());
         // Retain turn identity before handing the request to an external UI.
         store.save_provider_state(self.state.attempt_id, &self.state)?;
-        self.emit(CodexEvent::Approval(request))
+        self.emit(CodexEvent::Approval(request));
+        Ok(())
     }
 
     /// Answer the complete request received from this connection, including its
@@ -653,7 +654,7 @@ impl CodexAttempt {
         self.emit(CodexEvent::ApprovalResolved {
             request_id: request.request_id.clone(),
             decision,
-        })?;
+        });
         Ok(())
     }
 

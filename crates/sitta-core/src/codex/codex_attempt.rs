@@ -1101,13 +1101,12 @@ impl CodexAttempt {
         }
     }
 
-    pub(super) fn emit(&mut self, event: CodexEvent) -> Result<()> {
-        ensure!(
-            self.events.len() < 64,
-            "Codex consumer did not drain normalized events"
-        );
+    /// Queues an event for the next `poll_event`. A lead waiting on a role is not
+    /// polled until the role ends, and the first request after that, such as the
+    /// quota refresh before the result goes back, reads everything the lead sent
+    /// meanwhile; all of it stays queued, in order, for the poll that follows.
+    pub(super) fn emit(&mut self, event: CodexEvent) {
         self.events.push_back(event);
-        Ok(())
     }
 
     pub(super) fn handle(&mut self, store: &mut Store, value: Value) -> Result<()> {
@@ -1151,14 +1150,14 @@ impl CodexAttempt {
                     && request.params["threadId"] == params["threadId"]
             }) {
                 let request = self.approvals.remove(index);
-                self.emit(CodexEvent::ApprovalRevoked(request))?;
+                self.emit(CodexEvent::ApprovalRevoked(request));
             }
             return Ok(());
         }
         if self.wire.deny_request(&value)? {
             self.emit(CodexEvent::RequestDenied {
                 method: protocol::text(&value, "method")?.into(),
-            })?;
+            });
             return Ok(());
         }
         if value.get("method").is_none() {
@@ -1266,7 +1265,7 @@ impl CodexAttempt {
                 .state
                 .quota
                 .authorize(&self.assignment, &self.policy, now()?);
-            self.emit(CodexEvent::Quota(self.state.quota.clone()))?;
+            self.emit(CodexEvent::Quota(self.state.quota.clone()));
             if let Err(error) = admission {
                 if self.state.turn_status == Some(TurnStatus::Running) {
                     store.record_quota_stop(self.state.attempt_id, &error)?;
@@ -1319,7 +1318,7 @@ impl CodexAttempt {
                     self.emit(CodexEvent::Turn {
                         id: id.into(),
                         status,
-                    })?;
+                    });
                     if method == "turn/started" {
                         self.turn_started = true;
                         if let Some(outcome) = store.attempt(self.state.attempt_id)?.stop_requested
@@ -1362,7 +1361,7 @@ impl CodexAttempt {
                     self.state.usage = Some(usage.clone());
                     self.state.usage_turn_id = self.state.turn_id.clone();
                     state_changed = true;
-                    self.emit(CodexEvent::Usage(usage))?;
+                    self.emit(CodexEvent::Usage(usage));
                 }
                 "turn/plan/updated" => {
                     if params.get("turnId").and_then(Value::as_str) != self.state.turn_id.as_deref()
@@ -1385,7 +1384,7 @@ impl CodexAttempt {
                             Ok((step.to_owned(), status.to_owned()))
                         })
                         .collect::<Result<_>>()?;
-                    self.emit(CodexEvent::Plan(self.state.plan.clone()))?;
+                    self.emit(CodexEvent::Plan(self.state.plan.clone()));
                     state_changed = true;
                 }
                 "item/reasoning/summaryTextDelta" | "item/commandExecution/outputDelta" => {
@@ -1426,7 +1425,7 @@ impl CodexAttempt {
                                 .context("invalid Codex summary index")?
                                 as u32;
                         }
-                        self.emit(CodexEvent::Content(content))?;
+                        self.emit(CodexEvent::Content(content));
                         self.emit(if method == "item/reasoning/summaryTextDelta" {
                             CodexEvent::ReasoningSummaryDelta {
                                 item_id,
@@ -1441,7 +1440,7 @@ impl CodexAttempt {
                                 item_id,
                                 text: delta.into(),
                             }
-                        })?;
+                        });
                     }
                 }
                 "item/agentMessage/delta" => {
@@ -1471,14 +1470,14 @@ impl CodexAttempt {
                             crate::content::ContentKind::Commentary,
                             crate::content::ContentOperation::Append,
                             delta.into(),
-                        )))?;
+                        )));
                     }
                     self.emit(CodexEvent::Message {
                         item_id: item_id.into(),
                         text: delta.into(),
                         complete: false,
                         final_answer: false,
-                    })?;
+                    });
                 }
                 "item/started" | "item/completed" => {
                     if params.get("turnId").and_then(Value::as_str) != self.state.turn_id.as_deref()
@@ -1536,7 +1535,7 @@ impl CodexAttempt {
                                     content.operation = ContentOperation::Replace;
                                 }
                             }
-                            self.emit(CodexEvent::Content(content))?;
+                            self.emit(CodexEvent::Content(content));
                         }
                         "agentMessage"
                             if method == "item/started"
@@ -1559,7 +1558,7 @@ impl CodexAttempt {
                                     crate::content::ContentKind::Commentary,
                                     crate::content::ContentOperation::Start,
                                     "".into(),
-                                )))?;
+                                )));
                             }
                         }
                         "commandExecution" | "fileChange" => {
@@ -1595,7 +1594,7 @@ impl CodexAttempt {
                             if method == "item/completed" {
                                 self.native_inflight.remove(id);
                             }
-                            self.emit(CodexEvent::Tool(run))?;
+                            self.emit(CodexEvent::Tool(run));
                             if protocol::text(item, "type")? == "commandExecution" {
                                 self.emit(CodexEvent::Content(crate::content::ContentEvent::new(
                                     (self
@@ -1612,7 +1611,7 @@ impl CodexAttempt {
                                         crate::content::ContentOperation::End
                                     },
                                     "".into(),
-                                )))?;
+                                )));
                             }
                             state_changed = true;
                         }
@@ -1638,7 +1637,7 @@ impl CodexAttempt {
                                     crate::content::ContentKind::Commentary,
                                     crate::content::ContentOperation::Replace,
                                     message.into(),
-                                )))?;
+                                )));
                             }
                             self.emit(CodexEvent::Message {
                                 item_id: id.into(),
@@ -1646,7 +1645,7 @@ impl CodexAttempt {
                                 complete: true,
                                 final_answer: item.get("phase").and_then(Value::as_str)
                                     == Some("final_answer"),
-                            })?;
+                            });
                         }
                         kind if !matches!(
                             kind,

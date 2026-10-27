@@ -604,13 +604,10 @@ impl AntigravityAttempt {
         result?;
         Ok(self.state.turns_started)
     }
-    pub(super) fn emit(&mut self, event: AntigravityEvent) -> Result<()> {
-        ensure!(
-            self.events.len() < 64,
-            "Consume the pending Antigravity event first"
-        );
+    /// Queues an event for the next `poll_event`. A lead waiting on a role is not
+    /// polled until the role ends, so everything read meanwhile stays queued, in order.
+    pub(super) fn emit(&mut self, event: AntigravityEvent) {
         self.events.push_back(event);
-        Ok(())
     }
     pub fn next_event(
         &mut self,
@@ -727,7 +724,7 @@ impl AntigravityAttempt {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    self.emit(AntigravityEvent::Text(delta.into()))?;
+                    self.emit(AntigravityEvent::Text(delta.into()));
                 }
                 // Text and informational steps do not change durable state.
                 return Ok(());
@@ -774,7 +771,7 @@ impl AntigravityAttempt {
                 self.state.conversation_usage = Some(total);
                 let seq = store.attempt(self.state.attempt_id)?.last_seq + 1;
                 store.record_usage(self.state.attempt_id, seq, usage.clone())?;
-                self.emit(AntigravityEvent::Usage(usage.clone()))?;
+                self.emit(AntigravityEvent::Usage(usage.clone()));
                 self.state.usage = Some(usage);
                 self.state.usage_current = status == "SUCCESS";
             }
@@ -812,7 +809,8 @@ impl AntigravityAttempt {
             number: self.state.turns_started,
             status: turn_status,
             summary,
-        })
+        });
+        Ok(())
     }
     pub fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
         if self.state.turn_status == Some(TurnStatus::Running) {
