@@ -12,16 +12,8 @@ const PROVIDERS: [&str; 3] = ["codex", "claude", "antigravity"];
 /// An entry whose file no longer needs it fails the check, so the list only shrinks.
 pub const EXCEPTIONS: &[(&str, &str)] = &[
     (
-        "crates/sitta-core/src/orchestration/workflow.rs",
-        "the lead's run observer takes each provider's approval type",
-    ),
-    (
         "crates/sitta-core/src/timeline/capture.rs",
         "the timeline matches each provider's events; there is no shared event model yet",
-    ),
-    (
-        "crates/sitta-core/src/trash.rs",
-        "permanent deletion calls Codex's conversation cleanup directly",
     ),
     (
         "crates/sitta-core/src/timeline/tests.rs",

@@ -12,11 +12,11 @@ mod antigravity_profile;
 mod support;
 use anyhow::{ensure, Result};
 use serde_json::json;
+use sitta_core::providers::NativeApproval;
 use sitta_core::{
-    antigravity, claude, codex, orchestration as flow, AgentStop, AgentTool, AgentToolRun,
-    AgentToolStatus, Attempt, CommandPermission, CommandRequest, CommandRun, CommandStop, Effort,
-    ExecutionPreferences, ModelCapabilities, ModelPolicy, Policy, Preference, QuotaLimit,
-    StopEvidence, TaskState,
+    codex, orchestration as flow, AgentStop, AgentTool, AgentToolRun, AgentToolStatus, Attempt,
+    CommandPermission, CommandRequest, CommandRun, CommandStop, Effort, ExecutionPreferences,
+    ModelCapabilities, ModelPolicy, Policy, Preference, QuotaLimit, StopEvidence, TaskState,
 };
 use std::fs;
 use std::process::Command;
@@ -60,11 +60,25 @@ impl Host {
     }
 }
 impl flow::Host for Host {
-    fn codex_approval(
-        &mut self,
-        _: &codex::CodexApproval,
-    ) -> Result<Option<codex::ApprovalDecision>> {
-        Ok(Some(if self.allow {
+    fn approval(&mut self, request: &NativeApproval) -> Result<Option<codex::ApprovalDecision>> {
+        let approve = match request {
+            NativeApproval::Codex(_) => self.allow,
+            NativeApproval::Claude(r) => {
+                r.params["tool_name"] == "Write"
+                    || (r.params["tool_name"] == "Bash"
+                        && self
+                            .native_command
+                            .as_ref()
+                            .is_some_and(|command| r.params["input"]["command"] == *command))
+                    || (self.allow_children
+                        && matches!(r.params["tool_name"].as_str(), Some("Agent" | "Read")))
+            }
+            NativeApproval::Antigravity(r) => matches!(
+                r.params["tool_name"].as_str(),
+                Some("write_to_file" | "view_file")
+            ),
+        };
+        Ok(Some(if approve {
             codex::ApprovalDecision::Approve
         } else {
             codex::ApprovalDecision::Decline
@@ -111,41 +125,6 @@ impl flow::Host for Host {
             allowed: self.allow && *request == self.command,
             reason: "independent fixture invocation".into(),
         }))
-    }
-    fn claude_approval(
-        &mut self,
-        request: &claude::ClaudeApproval,
-    ) -> Result<Option<codex::ApprovalDecision>> {
-        Ok(Some(
-            if request.params["tool_name"] == "Write"
-                || (request.params["tool_name"] == "Bash"
-                    && self
-                        .native_command
-                        .as_ref()
-                        .is_some_and(|command| request.params["input"]["command"] == *command))
-                || (self.allow_children
-                    && matches!(request.params["tool_name"].as_str(), Some("Agent" | "Read")))
-            {
-                codex::ApprovalDecision::Approve
-            } else {
-                codex::ApprovalDecision::Decline
-            },
-        ))
-    }
-    fn antigravity_approval(
-        &mut self,
-        request: &antigravity::AntigravityApproval,
-    ) -> Result<Option<codex::ApprovalDecision>> {
-        Ok(Some(
-            if matches!(
-                request.params["tool_name"].as_str(),
-                Some("write_to_file" | "view_file")
-            ) {
-                codex::ApprovalDecision::Approve
-            } else {
-                codex::ApprovalDecision::Decline
-            },
-        ))
     }
     fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
         self.cleanup_requests += 1;
@@ -308,10 +287,13 @@ fn live_claude_orchestration_measures_input_and_cache() -> Result<()> {
         deadline: Instant,
     }
     impl flow::Host for LiveHost {
-        fn claude_approval(
+        fn approval(
             &mut self,
-            request: &claude::ClaudeApproval,
+            request: &NativeApproval,
         ) -> Result<Option<codex::ApprovalDecision>> {
+            let NativeApproval::Claude(request) = request else {
+                return Ok(Some(codex::ApprovalDecision::Decline));
+            };
             Ok(Some(match request.params["tool_name"].as_str() {
                 Some("Read" | "Edit" | "Write" | "MultiEdit" | "Glob" | "Grep") => {
                     codex::ApprovalDecision::Approve
