@@ -244,7 +244,7 @@ impl Store {
         tx.commit()?;
         // Keep connection records and the workspace until the official
         // provider cleanup succeeds. A retry can safely repeat partial work.
-        crate::codex::cleanup::purge(self, id, &task.workspace, clients)?;
+        crate::providers::conversations::purge(self, id, &task.workspace, clients)?;
         self.remove_trashed_git_workspace(id)?;
         self.remove_trashed_chat_workspace(id)?;
         self.remove_trashed_antigravity_sessions(id)?;

@@ -2,6 +2,7 @@
 //! Protocols, quota evidence and physical cleanup remain adapter-owned.
 pub(crate) mod catalog;
 pub(crate) mod compatibility;
+pub(crate) mod conversations;
 pub use catalog::{
     MissingModelReason, ModelCatalogDiagnostics, ModelCatalogSource, ModelExclusion,
     ModelExclusionReason,
