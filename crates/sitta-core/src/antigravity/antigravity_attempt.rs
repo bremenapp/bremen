@@ -961,6 +961,7 @@ impl AntigravityAttempt {
                 && writers_settled,
             external_writers_stopped: false,
             detail: "Provider terminal state, pending tools and queues checked; Bremen-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.".into(),
+            confirmed_by: None,
         };
         if provider.provider_finished
             && (provider.scope == StopScope::OwnedProcesses || provider.external_writers_stopped)

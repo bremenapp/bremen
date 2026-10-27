@@ -159,6 +159,7 @@ fn stopped() -> StopEvidence {
         owned_processes_stopped: true,
         external_writers_stopped: true,
         detail: "fixture never launches a provider".into(),
+        confirmed_by: None,
     }
 }
 fn start(store: &mut Store, task: i64, proposal: Assignment) -> anyhow::Result<Attempt> {

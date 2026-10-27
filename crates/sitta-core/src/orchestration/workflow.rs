@@ -526,6 +526,7 @@ impl<H: Host> Runner<'_, H> {
                             owned_processes_stopped: true,
                             external_writers_stopped: true,
                             detail: "Connection rejected before supervised launch".into(),
+                            confirmed_by: None,
                         },
                     )?;
                 }
@@ -586,9 +587,32 @@ impl<H: Host> Runner<'_, H> {
             Err(error) => {
                 // A nested role must return the workspace lease before the lead
                 // can receive a result or be stopped through its native path.
-                let evidence = session
+                let mut evidence = session
                     .abort(store)
                     .map_err(|cleanup| anyhow::anyhow!("{error:#}; cleanup: {cleanup:#}"))?;
+                // The provider rarely reports a stop it was not asked for. With
+                // its group stopped and nothing it started left in the workspace,
+                // the stop is confirmed here, so the caller can still handle the
+                // original error, a usage limit included.
+                if !evidence.confirmed() && evidence.owned_processes_stopped {
+                    let workspace = store.task(flow.task_id)?.workspace;
+                    if let crate::supervisor::survivors::Scan::Clear(detail) =
+                        crate::supervisor::survivors::scan(&workspace, attempt.started_ms)?
+                    {
+                        evidence = crate::supervisor::recover(
+                            store,
+                            attempt.id,
+                            crate::supervisor::ProviderStop {
+                                scope: crate::StopScope::AllWriters,
+                                attempt_id: Some(attempt.id),
+                                provider_finished: true,
+                                external_writers_stopped: true,
+                                detail,
+                                confirmed_by: Some(crate::StopConfirmer::Scan),
+                            },
+                        )?;
+                    }
+                }
                 observe(
                     store,
                     self.host,

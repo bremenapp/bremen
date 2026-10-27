@@ -180,6 +180,7 @@ fn stopped() -> StopEvidence {
         owned_processes_stopped: true,
         external_writers_stopped: true,
         detail: "No process was spawned by this storage fixture".into(),
+        confirmed_by: None,
     }
 }
 

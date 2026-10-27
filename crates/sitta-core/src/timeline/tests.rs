@@ -584,6 +584,7 @@ fn screen_limit_transition_requires_confirmed_stop_and_preserves_cancellation() 
         owned_processes_stopped: true,
         external_writers_stopped: true,
         detail: "No process launched".into(),
+        confirmed_by: None,
     });
     let mut transition = super::entry(TimelineKind::Task, "Question accepted".into());
     transition.source = Some(super::source(&store.db, a.id).unwrap());

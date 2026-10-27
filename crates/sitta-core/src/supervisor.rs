@@ -82,6 +82,7 @@ pub struct ProviderStop {
     pub provider_finished: bool,
     pub external_writers_stopped: bool,
     pub detail: String,
+    pub confirmed_by: Option<crate::StopConfirmer>,
 }
 
 pub(crate) struct Claim {
@@ -647,6 +648,7 @@ fn evidence(id: i64, owned: bool, provider: ProviderStop) -> StopEvidence {
                 "unavailable"
             }
         ),
+        confirmed_by: provider.confirmed_by.filter(|_| described),
     }
 }
 fn never_executed(store: &mut Store, record: &mut ProcessRecord) -> Result<()> {
@@ -659,6 +661,7 @@ fn never_executed(store: &mut Store, record: &mut ProcessRecord) -> Result<()> {
         owned_processes_stopped: true,
         external_writers_stopped: true,
         detail: "launch gate never reached exec; no command or provider work started".into(),
+        confirmed_by: None,
     };
     match record.owner {
         ProcessOwner::Command { command_id } => {

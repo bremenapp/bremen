@@ -1231,6 +1231,7 @@ impl flow::Host for InteractiveHost {
                 "Could not confirm that external or detached writes have stopped"
             }
             .into(),
+            confirmed_by: None,
         })
     }
     fn agent_stop(

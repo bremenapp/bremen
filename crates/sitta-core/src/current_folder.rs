@@ -500,6 +500,7 @@ mod tests {
                                 owned_processes_stopped: true,
                                 external_writers_stopped: true,
                                 detail: "Storage fixture never launched a process".into(),
+                                confirmed_by: None,
                             },
                         )
                         .unwrap();

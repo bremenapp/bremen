@@ -55,12 +55,12 @@ enum Evidence {
 }
 
 fn reconcile(store: &mut Store, target: ProcessOwner, evidence: Evidence) -> Result<StopEvidence> {
-    let confirmed = !matches!(evidence, Evidence::GroupOnly);
-    let detail = match evidence {
-        Evidence::GroupOnly => "Owned local processes have been cleaned up. Provider tasks, queues, and external or detached work still require termination confirmation.".to_owned(),
-        Evidence::Scanned(detail) => detail,
-        Evidence::UserConfirmed => "The user confirmed that provider tasks and queues, and all external or detached file writes, have stopped".to_owned(),
+    let (confirmed_by, detail) = match evidence {
+        Evidence::GroupOnly => (None, "Owned local processes have been cleaned up. Provider tasks, queues, and external or detached work still require termination confirmation.".to_owned()),
+        Evidence::Scanned(detail) => (Some(crate::StopConfirmer::Scan), detail),
+        Evidence::UserConfirmed => (Some(crate::StopConfirmer::User), "The user confirmed that provider tasks and queues, and all external or detached file writes, have stopped".to_owned()),
     };
+    let confirmed = confirmed_by.is_some();
     match target {
         ProcessOwner::Attempt { attempt_id } => supervisor::recover(
             store,
@@ -71,6 +71,7 @@ fn reconcile(store: &mut Store, target: ProcessOwner, evidence: Evidence) -> Res
                 provider_finished: confirmed,
                 external_writers_stopped: confirmed,
                 detail,
+                confirmed_by,
             },
         ),
         ProcessOwner::Command { command_id } => commands::recover(
@@ -81,6 +82,7 @@ fn reconcile(store: &mut Store, target: ProcessOwner, evidence: Evidence) -> Res
                 command_id: Some(command_id),
                 external_writers_stopped: confirmed,
                 detail,
+                confirmed_by,
             },
         )?
         .stop
@@ -221,19 +223,17 @@ fn recover(
     // Anything the run left behind started after it did. A process that kept
     // its working directory or a file in the workspace could still write there.
     let workspace = store.task(task_id)?.workspace;
-    let found = survivors::survivors(&workspace, started_ms)?;
-    if found.is_empty() {
-        let detail = format!(
-            "After the process group stopped, no process started since {started_ms} had its working directory or an open file under {}. Work outside the workspace and remote provider work are not covered.",
-            workspace.display()
-        );
-        let proof = reconcile(&mut store, target, Evidence::Scanned(detail))?;
-        ensure!(
-            proof.confirmed(),
-            "Could not confirm that file writes have stopped"
-        );
-        return Ok(true);
-    }
+    let found = match survivors::scan(&workspace, started_ms)? {
+        survivors::Scan::Clear(detail) => {
+            let proof = reconcile(&mut store, target, Evidence::Scanned(detail))?;
+            ensure!(
+                proof.confirmed(),
+                "Could not confirm that file writes have stopped"
+            );
+            return Ok(true);
+        }
+        survivors::Scan::Found(found) => found,
+    };
     let host = InteractiveHost {
         shared: shared.clone(),
         policy_revision: String::new(),

@@ -202,6 +202,18 @@ pub struct StopEvidence {
     pub owned_processes_stopped: bool,
     pub external_writers_stopped: bool,
     pub detail: String,
+    /// Set when a workspace scan or the user, not the provider, confirmed
+    /// that work outside the owned processes stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_by: Option<StopConfirmer>,
+}
+/// Who confirmed a stop the provider did not report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopConfirmer {
+    /// Nothing the run started still used the workspace after its group stopped.
+    Scan,
+    User,
 }
 impl StopEvidence {
     #[must_use]
@@ -597,6 +609,7 @@ pub struct CommandStop {
     pub command_id: Option<i64>,
     pub external_writers_stopped: bool,
     pub detail: String,
+    pub confirmed_by: Option<StopConfirmer>,
 }
 
 #[cfg(test)]

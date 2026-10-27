@@ -2862,6 +2862,7 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
             owned_processes_stopped: true,
             external_writers_stopped: true,
             detail: "Historical supervisor evidence".into(),
+            confirmed_by: None,
         });
         db.execute(
             "UPDATE attempts SET data=?1 WHERE id=?2",
