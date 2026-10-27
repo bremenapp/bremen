@@ -1437,3 +1437,58 @@ fn metadata_peer_rejects_unmapped_groups_and_empty_usage() -> Result<()> {
         .is_err());
     Ok(())
 }
+
+#[test]
+fn connection_preflight_uses_caps_added_by_its_own_metadata_read() -> Result<()> {
+    use provider_fixture::{Discovery, Project, Provider};
+    let mut p = Project::try_new()?;
+    let client = p.fixture(Provider::Antigravity)?;
+    let discovery = client.discover(&mut p.store, &p.workspace)?;
+    let assignment = discovery.assignment(&client);
+    let initial = policy(&assignment);
+    let attempt = p.store.start_attempt(
+        p.task.id,
+        assignment,
+        &initial,
+        discovery.observations(),
+        "metadata policy boundary",
+    )?;
+    let shared = std::sync::Arc::new(std::sync::RwLock::new(initial));
+    p.store.set_metadata_policy(crate::MetadataPolicy::new(
+        shared.clone(),
+        Box::new(|policy, observations| {
+            for observation in observations {
+                let rule = &mut policy.models[0];
+                if !rule
+                    .limits
+                    .iter()
+                    .any(|limit| limit.window == observation.bucket.window)
+                {
+                    rule.limits.push(QuotaLimit {
+                        window: observation.bucket.window.clone(),
+                        max_percent: 90.0,
+                        max_age_ms: 60_000,
+                        continue_until_reset: None,
+                    });
+                }
+            }
+            Ok(())
+        }),
+    ));
+    p.mode(Provider::Antigravity, "new-window")?;
+    let Discovery::Antigravity(discovery) = discovery else {
+        unreachable!()
+    };
+    let result = AntigravityAttempt::connect_native(&mut p.store, attempt.id, &discovery);
+    assert!(shared.read().unwrap().models[0]
+        .limits
+        .iter()
+        .any(|limit| limit.window == "daily"));
+    let mut session = result?;
+    assert!(
+        session
+            .abort(&mut p.store, Outcome::Cancelled)?
+            .owned_processes_stopped
+    );
+    Ok(())
+}

@@ -888,10 +888,14 @@ struct AccountWindow {
 }
 
 extension AppModel {
-  // Windows every model shares, shortest first: 5h above 7d.
+  // Known spans come first; a reported cap remains visible without a duration.
+  // Uncapped, duration-free meters such as usage credits stay in the popover.
   func sharedWindows(_ usage: ProviderUsage) -> [ProviderUsage.Window] {
-    usage.windows.filter { $0.scope == nil && ($0.duration_minutes ?? 0) > 0 }
-      .sorted { ($0.duration_minutes ?? 0) < ($1.duration_minutes ?? 0) }
+    usage.windows.filter {
+      $0.scope == nil && (($0.duration_minutes ?? 0) > 0
+        || cap(provider: usage.provider, account: usage.account, window: $0.window) != nil)
+    }
+    .sorted { ($0.duration_minutes ?? Int64.max) < ($1.duration_minutes ?? Int64.max) }
   }
   // Every window of one account, for every screen that lists them: the shared
   // windows shortest first, then a model's own (Fable 7d), then any saved cap

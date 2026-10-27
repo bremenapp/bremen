@@ -862,6 +862,14 @@ pub(super) fn display_rate_event(
     display
 }
 
+fn event_window_id(name: &str) -> &str {
+    match name {
+        "five_hour" => "300m",
+        "seven_day" => "10080m",
+        _ => name,
+    }
+}
+
 pub(super) fn rate_event(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
     let mut result = ClaudeQuota {
         exhaustion_only: v.get("status").and_then(Value::as_str) == Some("rejected"),
@@ -877,54 +885,62 @@ pub(super) fn rate_event(account: &str, v: &Value, now: i64) -> Result<ClaudeQuo
             v.get("status").and_then(Value::as_str).unwrap_or("missing")
         ));
     }
-    if !matches!(
-        v.get("rateLimitType").and_then(Value::as_str),
-        Some("five_hour" | "seven_day")
-    ) {
-        result.unsupported.push("rateLimitType".into());
-    }
     let windows = v
         .get("unifiedWindows")
         .and_then(Value::as_object)
         .context("The combined Claude usage limit event is missing")?;
-    for (name, key) in [("five_hour", "300m"), ("seven_day", "10080m")] {
-        let w = windows
-            .get(name)
-            .context("A required usage window is missing from the Claude event")?;
-        let used = w
+    for (name, window) in windows {
+        if window.is_null() {
+            continue;
+        }
+        if matches!(name.as_str(), "seven_day_opus" | "seven_day_sonnet")
+            || !window.get("scope").is_none_or(Value::is_null)
+        {
+            result.unsupported.push(name.clone());
+            continue;
+        }
+        ensure!(
+            !name.trim().is_empty(),
+            "The Claude usage window name is missing"
+        );
+        let used = window
             .get("utilization")
             .and_then(Value::as_f64)
             .filter(|n| (0.0..=1.0).contains(n))
             .context("Invalid Claude event usage unit")?;
-        let reset = w
+        let reset = window
             .get("resetsAt")
             .and_then(Value::as_i64)
             .and_then(|s| s.checked_mul(1000))
             .context("The Claude event reset time is missing")?;
-        result
-            .observations
-            .push(observation(account, key, used * 100.0, reset, now)?);
+        result.observations.push(observation(
+            account,
+            event_window_id(name),
+            used * 100.0,
+            reset,
+            now,
+        )?);
     }
-    result.unsupported.extend(
-        windows
-            .keys()
-            .filter(|k| !matches!(k.as_str(), "five_hour" | "seven_day"))
-            .cloned(),
+    ensure!(
+        !result.observations.is_empty() || !result.unsupported.is_empty(),
+        "The Claude event usage windows are unavailable"
     );
-    // A rejection names the window it ran out; that window is spent until it resets.
-    if result.exhaustion_only {
-        let spent = match v.get("rateLimitType").and_then(Value::as_str) {
-            Some("five_hour") => Some("300m"),
-            Some("seven_day") => Some("10080m"),
-            _ => None,
-        };
-        if let Some(o) = result
-            .observations
-            .iter_mut()
-            .find(|o| Some(o.bucket.window.as_str()) == spent)
-        {
-            o.used_percent = 100.0;
+    // A rejection names the window it ran out, including new account-wide IDs.
+    // The event must carry that window's reset evidence; it cannot invent policy.
+    let reported = v
+        .get("rateLimitType")
+        .and_then(Value::as_str)
+        .map(event_window_id);
+    if let Some(observation) = result
+        .observations
+        .iter_mut()
+        .find(|observation| Some(observation.bucket.window.as_str()) == reported)
+    {
+        if result.exhaustion_only {
+            observation.used_percent = 100.0;
         }
+    } else {
+        result.unsupported.push("rateLimitType".into());
     }
     result.display_windows = Some(display_rate_event(v, now, &result.observations));
     let not_using = v.get("isUsingOverage").and_then(Value::as_bool) == Some(false)

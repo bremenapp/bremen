@@ -345,7 +345,7 @@ impl AntigravityAttempt {
                 && discovery.models.contains(&assignment.model.model),
             "The assigned Antigravity account or model differs from discovery"
         );
-        let policy = store.admission_policy(id)?;
+        let mut policy = store.admission_policy(id)?;
         discovery.quota.authorize(&assignment, &policy, now()?)?;
         let profile_id = previous.as_ref().and_then(|s| s.profile_id).unwrap_or(id);
         let root = session::profile_directory(
@@ -388,6 +388,7 @@ impl AntigravityAttempt {
         let mut native = native::NativeState::new(bridge);
         native.last_started = previous.as_ref().and_then(|s| s.last_tool_step);
         let quota = refresh(store, &profile, &discovery.account)?;
+        store.refresh_policy(attempt.task_id, &mut policy)?;
         quota.authorize(&assignment, &policy, now()?)?;
         let mut args = vec![
             "--model".into(),

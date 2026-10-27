@@ -2393,3 +2393,95 @@ fn metadata_peer_merges_fable_usage_into_the_saved_weekly_cap() {
     }
     assert!(!p.root.path().join("submitted").exists());
 }
+
+#[test]
+fn metadata_windows_remain_usable_when_the_peer_streams_quota_updates() {
+    for key in ["seven_day", "daily"] {
+        for status in ["allowed", "rejected"] {
+            let mut p = Project::new();
+            let mut raw = quota_reply(10.0, 20.0);
+            let window = raw["rate_limits"]["seven_day"].clone();
+            raw["rate_limits"]
+                .as_object_mut()
+                .unwrap()
+                .retain(|name, _| name == "extra_usage");
+            raw["rate_limits"][key] = window;
+            fs::write(
+                p.root.path().join("quota.json"),
+                serde_json::to_vec(&raw).unwrap(),
+            )
+            .unwrap();
+            let id = if key == "seven_day" {
+                "10080m"
+            } else {
+                "daily"
+            };
+            let shared = std::sync::Arc::new(std::sync::RwLock::new(p.policy.clone()));
+            shared.write().unwrap().models[0].limits.push(QuotaLimit {
+                window: "daily".into(),
+                max_percent: 80.0,
+                max_age_ms: 60_000,
+                continue_until_reset: None,
+            });
+            p.store.live_policy = Some(shared.clone());
+            let mut session = p.connect();
+            let event = json!({"status":status,"rateLimitType":key,"isUsingOverage":false,
+                "unifiedWindows":{key:{"utilization":0.2,"resetsAt":4070908800_i64}}});
+            fs::write(
+                p.root.path().join("rate-event.json"),
+                serde_json::to_vec(&event).unwrap(),
+            )
+            .unwrap();
+            session
+                .start_turn(&mut p.store, "Use reported quota windows")
+                .unwrap();
+            // Only metadata can create policy, even when an event contains new IDs.
+            p.store.set_metadata_policy(crate::MetadataPolicy::new(
+                shared.clone(),
+                Box::new(|_, _| anyhow::bail!("A streamed event must not write settings")),
+            ));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                assert!(
+                    Instant::now() < deadline,
+                    "The peer did not report its quota"
+                );
+                if matches!(
+                    session
+                        .next_event(&mut p.store, Duration::from_millis(20))
+                        .unwrap(),
+                    Some(ClaudeEvent::Quota(_))
+                ) {
+                    break;
+                }
+            }
+            assert!(!session.state.protocol_failed);
+            assert_eq!(session.state.quota.observations.len(), 1);
+            if status == "allowed" {
+                assert_eq!(session.state.turn_status, Some(TurnStatus::Running));
+                session.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
+            } else {
+                let limit = p.store.quota_stop(p.attempt.id).unwrap().unwrap();
+                assert_eq!(limit.window, id);
+                assert!(!limit.can_continue);
+            }
+            finished(&mut session, &mut p.store);
+            assert!(session.close(&mut p.store).unwrap().confirmed());
+            // A later cached metadata read must not erase explicit exhaustion.
+            let mut reopened = Store::open(&p.store.path).unwrap();
+            let fresh =
+                fixture_discovery(&mut reopened, &p.discovery.executable, &p.task.workspace)
+                    .unwrap();
+            let result = fresh.quota.authorize(
+                &p.attempt.assignment,
+                &shared.read().unwrap(),
+                super::now().unwrap(),
+            );
+            if status == "rejected" {
+                assert!(result.unwrap_err().is::<QuotaLimitReached>());
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+}

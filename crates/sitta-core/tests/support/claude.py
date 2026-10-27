@@ -256,6 +256,8 @@ for line in sys.stdin:
    continue
   if mode()=='background':
    send({'type':'system','subtype':'background_tasks_changed','session_id':session,'tasks':[{'task_id':'unowned'}]});continue
+  if (root/'rate-event.json').exists():
+   send({'type':'rate_limit_event','rate_limit_info':json.loads((root/'rate-event.json').read_text())});continue
   if mode() in ['hold','queued-cancel']:continue
   if mode()=='cancel-file':continue
   if mode()=='broken':print('not json',flush=True);continue
