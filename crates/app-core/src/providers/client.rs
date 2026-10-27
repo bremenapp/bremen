@@ -328,7 +328,7 @@ impl Client {
         self.discover_with_progress(store, workspace, allow_credits, &mut |_| {})
     }
 
-    /// Refresh account/configuration evidence; only changed executable evidence retries full discovery.
+    /// Refresh account/configuration evidence; invalid saved evidence requires one full discovery.
     pub fn discover_for_execution(
         &self,
         store: &mut Store,
@@ -338,7 +338,7 @@ impl Client {
     ) -> Result<Discovery> {
         let probe = MetadataProbe::start(self.provider, "execution_selected");
         let result = (|| {
-            let client = {
+            let mut client = {
                 let connections = store.connections.read().map_err(|_| {
                     anyhow::anyhow!("Connection evidence is unavailable after a failed update")
                 })?;
@@ -360,14 +360,9 @@ impl Client {
                 }
             };
             client.validate()?;
-            if let Some(reason) = &client.connection_error {
-                anyhow::bail!("{reason}");
-            }
             ensure!(
-                client.account.is_some()
-                    && client.compatibility.is_some()
-                    && client.cli_version.is_some(),
-                "This account has no successful connection check. Check the connection."
+                client.account.is_some(),
+                "The selected account is not connected"
             );
             ensure!(
                 client.matches(&assignment.model),
@@ -396,7 +391,10 @@ impl Client {
                     "The selected model is not in the connected account's catalog"
                 );
             }
-            if client.has_current_evidence() {
+            if client.compatibility.is_some()
+                && client.connection_error.is_none()
+                && client.has_current_evidence()
+            {
                 let read = match client.provider {
                     Provider::Codex => {
                         CodexDiscovery::read_for_execution(store, &client, workspace, allow_credits)
@@ -430,20 +428,31 @@ impl Client {
                                 && current.connection_checked_at_ns
                                     > client.connection_checked_at_ns
                         }) {
-                            if let Some(reason) = &current.connection_error {
-                                anyhow::bail!("{reason}");
-                            }
-                            anyhow::bail!("Check the connection again because a newer check finished while this read was running.");
+                            ensure!(
+                                current.connection_error.is_some() || current.compatibility.is_none(),
+                                "Check the connection again because a newer check finished while this read was running."
+                            );
+                            client = current.clone();
+                        } else {
+                            return Ok(discovery);
                         }
-                        return Ok(discovery);
                     }
                 }
             }
-            let discovery =
-                client.discover_metadata(store, workspace, allow_credits, &mut |_| {})?;
-            let catalog = discovery.capabilities();
             let mut updated = client.clone();
-            updated.accept_discovery(&discovery)?;
+            let result = client
+                .discover_metadata(store, workspace, allow_credits, &mut |_| {})
+                .and_then(|discovery| {
+                    updated.accept_discovery(&discovery)?;
+                    Ok(discovery)
+                });
+            let catalog = match &result {
+                Ok(discovery) => Some(discovery.capabilities()),
+                Err(error) => {
+                    updated.reject_connection(error.to_string())?;
+                    None
+                }
+            };
             // Persist before publishing to other workers; model messages never enter this boundary.
             let mut connections = store.connections.write().map_err(|_| {
                 anyhow::anyhow!("Connection evidence is unavailable after a failed update")
@@ -461,7 +470,7 @@ impl Client {
                 updated.label = saved.label.clone();
             }
             if let Some(policy) = &store.metadata_policy {
-                policy.save_connection(&updated, &catalog)?;
+                policy.save_connection(&updated, catalog.as_deref())?;
             }
             if let Some(saved) = connections
                 .clients
@@ -472,10 +481,13 @@ impl Client {
             } else {
                 connections.clients.push(updated);
             }
-            connections
-                .catalog
-                .retain(|entry| !client.matches(&entry.model));
-            connections.catalog.extend(catalog);
+            if let Some(catalog) = catalog {
+                connections
+                    .catalog
+                    .retain(|entry| !client.matches(&entry.model));
+                connections.catalog.extend(catalog);
+            }
+            let discovery = result?;
             ensure!(
                 discovery
                     .capabilities()

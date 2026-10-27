@@ -67,12 +67,12 @@ pub(super) fn observe(
     Ok(())
 }
 
-/// Publish only metadata from a successful full connection fallback.
+/// Save a full connection check, retaining the last catalog when the check failed.
 pub(super) fn save_connection(
     directory: &Path,
     policy: &mut Policy,
     client: &app_core::providers::Client,
-    catalog: &[app_core::ModelCapabilities],
+    catalog: Option<&[app_core::ModelCapabilities]>,
 ) -> Result<()> {
     let path = directory.join("settings.json");
     ensure!(
@@ -96,11 +96,13 @@ pub(super) fn save_connection(
     let label = saved.label.clone();
     *saved = client.clone();
     saved.label = label;
-    settings.runtime.catalog.retain(|entry| {
-        !(entry.model.provider == client.provider.identity().0
-            && Some(&entry.model.account) == client.account.as_ref())
-    });
-    settings.runtime.catalog.extend_from_slice(catalog);
+    if let Some(catalog) = catalog {
+        settings.runtime.catalog.retain(|entry| {
+            !(entry.model.provider == client.provider.identity().0
+                && Some(&entry.model.account) == client.account.as_ref())
+        });
+        settings.runtime.catalog.extend_from_slice(catalog);
+    }
     settings.runtime.policy = policy.clone();
     AppHost::write_settings(directory, &settings)
 }
