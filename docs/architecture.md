@@ -4,7 +4,7 @@ Bremen은 세 계층이며 의존은 위에서 아래로만 흐른다.
 
 | 계층 | 디렉터리 | 책임 |
 |---|---|---|
-| Rust 코어 `sitta-core` | `crates/sitta-core/src` | 작업·역할·크루 저장, 리드와 역할 실행, 제공사 어댑터, 봉쇄·종료 확인, 사용량 판정, 화면에 그릴 표시 항목 |
+| Rust 코어 `sitta-core` | `crates/sitta-core/src` | 작업·역할·팀 저장, 리드와 역할 실행, 제공사 어댑터, 봉쇄·종료 확인, 사용량 판정, 화면에 그릴 표시 항목 |
 | 데스크톱 호스트 `sitta-desktop` | `crates/sitta-desktop/src` | 앱 설정·계정 연결·CLI 업데이트, 요청과 응답, Swift가 부르는 C FFI |
 | Swift 앱 | `apps/macos` | 화면과 앱 수명주기. 요청 정의는 `apps/macos/NativeRequests.swift`, 응답 필드의 의미는 `apps/macos/NativeTypes.swift` |
 
