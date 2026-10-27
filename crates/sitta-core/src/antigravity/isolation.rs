@@ -149,6 +149,10 @@ impl Profile {
         fs::write(path, serde_json::to_vec(&config)?)?;
         Ok(())
     }
+    pub fn verify_role_configuration(&self) -> Result<()> {
+        // User MCP configuration can change independently of the executable rehearsal.
+        self.role_config().map(drop)
+    }
     pub fn verify_role_server(
         &self,
         server: &crate::role_tools::http::Server,
@@ -184,20 +188,12 @@ impl Profile {
         .expect("Writing to a String cannot fail");
         Ok(())
     }
-    /// Configuration depends on the current user, so it is checked even after a cached rehearsal.
+    /// Current settings and resolved hooks are checked even after a cached rehearsal.
     pub fn verify_inherited_settings(&mut self, expected_account: &str) -> Result<()> {
-        let (hooks, terminal_sandbox) =
-            super::inheritance::inherit(&self.root, self.allow_credits, None)?;
-        ensure!(
-            !hooks
-                .as_object()
-                .context("Invalid Antigravity hooks")?
-                .contains_key("sitta-gate"),
-            "A user hook conflicts with Bremen's lifecycle observer name"
-        );
-        self.terminal_sandbox_replaced = terminal_sandbox;
-        // Validate inherited MCP shape and reserved names without starting any server process.
-        self.role_config()?;
+        // User hooks can prevent the CLI from applying our observer without changing its binary.
+        let workspace = self.cwd.clone();
+        // Metadata resolves hook definitions without invoking them or opening an approval channel.
+        self.configure_native(&workspace, false, None, expected_account, None)?;
         let (account, settings) = self.metadata("config")?;
         ensure!(
             account == expected_account,
@@ -217,12 +213,25 @@ impl Profile {
         expected_account: &str,
         rules: Option<&str>,
     ) -> Result<super::bridge::Bridge> {
+        let socket = self.runtime.path().canonicalize()?.join("g");
+        let bridge = super::bridge::Bridge::bind(&socket)?;
+        self.configure_native(workspace, writes, git, expected_account, rules)?;
+        Ok(bridge)
+    }
+
+    fn configure_native(
+        &mut self,
+        workspace: &Path,
+        writes: bool,
+        git: Option<&crate::git_protection::GitProtection>,
+        expected_account: &str,
+        rules: Option<&str>,
+    ) -> Result<()> {
         use std::fmt::Write as _;
 
         let workspace = workspace.canonicalize()?;
         let runtime_root = self.runtime.path().canonicalize()?;
         let socket = runtime_root.join("g");
-        let bridge = super::bridge::Bridge::bind(&socket)?;
         fs::write(
             self.root.join("config/gate.sh"),
             super::bridge::script(&socket)?,
@@ -314,7 +323,7 @@ impl Profile {
             account == expected_account,
             "The Antigravity account changed while querying hooks"
         );
-        Ok(bridge)
+        Ok(())
     }
     #[cfg(test)]
     pub fn try_new(executable: &Path) -> Result<Self> {
@@ -697,5 +706,25 @@ impl Drop for MetadataProcess {
             }
             let _ = child.wait();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Profile;
+    use crate::test_support::{Project, Provider};
+    use anyhow::Result;
+
+    #[test]
+    fn current_settings_check_does_not_open_an_approval_bridge() -> Result<()> {
+        let project = Project::try_new()?;
+        let fixture = project.fixture(Provider::Antigravity)?;
+        let mut profile = Profile::try_new(&fixture.executable)?;
+        let (account, _) = profile.metadata("config")?;
+        let socket = profile.runtime.path().join("g");
+        profile.verify_inherited_settings(&account)?;
+        assert!(profile.root.join("config/gate.sh").is_file());
+        assert!(!socket.try_exists()?);
+        Ok(())
     }
 }

@@ -67,7 +67,16 @@ fn rehearsals_are_reused_only_for_the_same_executable_and_version() -> Result<()
         assert!(client.rehearsal.is_some());
         let probe = MetadataProbe::start(client.provider, "test");
         client.discover(&mut project.store, &project.workspace)?;
-        assert!(metadata_probe::process_count() < cold);
+        let warm = metadata_probe::process_count();
+        assert!(warm < cold);
+        drop(probe);
+        let probe = MetadataProbe::start(client.provider, "test");
+        client.discover_for_catalog(&mut project.store, &project.workspace, false)?;
+        assert_eq!(metadata_probe::process_count(), warm);
+        drop(probe);
+        let probe = MetadataProbe::start(client.provider, "test");
+        client.discover_for_execution(&mut project.store, &project.workspace, false)?;
+        assert_eq!(metadata_probe::process_count(), warm);
         drop(probe);
         if provider == Provider::Antigravity {
             project.mode(provider, "terminal-sandbox")?;
@@ -97,6 +106,72 @@ fn rehearsals_are_reused_only_for_the_same_executable_and_version() -> Result<()
         assert_eq!(metadata_probe::process_count(), cold);
         drop(probe);
     }
+    Ok(())
+}
+
+#[test]
+fn cached_antigravity_keeps_team_configuration_errors_optional() -> Result<()> {
+    const CHILD: &str = "SITTA_TEST_ANTIGRAVITY_CONFIG_HOME";
+    let Some(home) = std::env::var_os(CHILD) else {
+        // Run with an isolated HOME without changing the environment of parallel tests.
+        let home = tempfile::tempdir()?;
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "providers::client::tests::cached_antigravity_keeps_team_configuration_errors_optional",
+                "--nocapture",
+            ])
+            .env(CHILD, home.path())
+            .env("HOME", home.path())
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    };
+    let mut project = Project::try_new()?;
+    let fixture = project.fixture(Provider::Antigravity)?;
+    let mut client = fixture.configured();
+    let first = client.discover(&mut project.store, &project.workspace)?;
+    client.account = Some(first.account().into());
+    client.rehearsal = first.rehearsal().cloned();
+    assert!(client.rehearsal.is_some());
+
+    let config = std::path::Path::new(&home).join(".gemini/config");
+    fs::create_dir_all(&config)?;
+    fs::write(
+        config.join("mcp_config.json"),
+        r#"{"mcpServers":{"sitta_team":{"serverUrl":"http://127.0.0.1:1"}}}"#,
+    )?;
+    // The local peer skips user MCP startup, so the name collision alone is under test.
+    project.mode(Provider::Antigravity, "no-crew-tools")?;
+    let warm = client.discover(&mut project.store, &project.workspace)?;
+    assert_eq!(warm.rehearsal(), client.rehearsal.as_ref());
+    client.rehearsal = None;
+    let cold = client.discover(&mut project.store, &project.workspace)?;
+    for discovery in [&warm, &cold] {
+        assert!(discovery
+            .compatibility()
+            .unverified
+            .contains(&crate::role_tools::CAPABILITY.to_owned()));
+        let super::Discovery::Antigravity(discovery) = discovery else {
+            panic!("The Antigravity fixture must return its own discovery");
+        };
+        assert!(!discovery.role_tools);
+    }
+    fs::remove_file(config.join("mcp_config.json"))?;
+    fs::write(config.join("hooks.json"), r#"{"user-hook":42}"#)?;
+    client.rehearsal = first.rehearsal().cloned();
+    assert!(client
+        .discover(&mut project.store, &project.workspace)
+        .is_err());
+    client.rehearsal = None;
+    assert!(client
+        .discover(&mut project.store, &project.workspace)
+        .is_err());
     Ok(())
 }
 

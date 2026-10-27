@@ -154,6 +154,7 @@ private struct ProviderCard: View {
   private var accounts: [ClientConfiguration] { (model.home?.clients ?? []).filter { $0.provider == provider } }
   private var progress: CLIConnectionProgress? {
     model.home?.connection.flatMap { $0.provider == provider ? $0 : nil }
+      ?? model.home?.connection_results?.first { $0.provider == provider }
   }
   private var update: CLIUpdateProgress? {
     model.home?.cli_update.flatMap { $0.recovery.provider == provider ? $0 : nil }

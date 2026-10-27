@@ -257,7 +257,7 @@ impl AntigravityDiscovery {
             result => check.require("subscription usage and billing evidence", result)?,
         };
         let receipt = crate::providers::Rehearsal::read(&cli_version, &[executable])?;
-        // Profile reopen, bridge transport and empty-stream support are executable/version capabilities.
+        // Profile reopen and empty-stream support are executable/version capabilities; hooks use current settings.
         let role_tools = if saved == Some(&receipt) {
             check.require(
                 "current inherited subscription settings",
@@ -271,7 +271,12 @@ impl AntigravityDiscovery {
                     Ok(())
                 },
             );
-            true
+            check
+                .prefer(
+                    crate::role_tools::CAPABILITY,
+                    profile.verify_role_configuration(),
+                )
+                .is_some()
         } else {
             // Exercise the same on-disk profile preparation and reopen as execution,
             // but remove this metadata-only probe when discovery ends.
@@ -338,7 +343,8 @@ impl AntigravityDiscovery {
                 )
                 .is_some()
         };
-        let rehearsal = role_tools.then_some(receipt);
+        // A current optional configuration failure does not invalidate an earlier executable check.
+        let rehearsal = (saved == Some(&receipt) || role_tools).then_some(receipt);
         // This private metadata profile never contains execution hooks or a task conversation.
         Profile::usage(
             executable,

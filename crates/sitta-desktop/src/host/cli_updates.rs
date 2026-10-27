@@ -14,8 +14,8 @@ impl AppHost {
         }
         let mut next = self.settings.clone();
         let mut changed = false;
-        for row in &mut self.cli_checks.rows {
-            let Some(receipt) = row.rehearsal.take() else {
+        for row in &self.cli_checks.rows {
+            let Some(receipt) = &row.rehearsal else {
                 continue;
             };
             if let Some(client) = next.runtime.clients.iter_mut().find(|client| {
@@ -24,15 +24,23 @@ impl AppHost {
                     && client.profile == row.recovery.profile
                     && Some(&client.executable) == row.recovery.executable.as_ref()
             }) {
-                if client.rehearsal.as_ref() != Some(&receipt) {
-                    client.rehearsal = Some(receipt);
+                if client.rehearsal.as_ref() != Some(receipt) {
+                    client.rehearsal = Some(receipt.clone());
                     changed = true;
                 }
             }
         }
         if changed {
-            self.save_settings(&next)?;
+            if !self
+                .runtime
+                .cache_rehearsals(&next.runtime.clients, || self.save_settings(&next))?
+            {
+                return Ok(());
+            }
             self.settings = next;
+        }
+        for row in &mut self.cli_checks.rows {
+            row.rehearsal = None;
         }
         Ok(())
     }

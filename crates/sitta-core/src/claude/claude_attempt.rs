@@ -427,12 +427,13 @@ pub(super) fn observe_quota(
     value: &Value,
     at: i64,
 ) -> Result<ClaudeQuota> {
-    // Only the full CLI metadata path can add policy. Rate events below share
+    // Only CLI usage metadata can add policy. Rate events below share
     // snapshot storage, but never enter this settings-writing boundary.
-    let quota = protocol::quota(account, value, at).and_then(|quota| {
+    let quota = protocol::quota(account, value, at);
+    if let Ok(quota) = &quota {
+        // A failed settings write must not publish even display-only metadata.
         store.observe_quota_metadata(&quota.observations)?;
-        Ok(quota)
-    });
+    }
     save_quota_snapshot(
         store,
         account,

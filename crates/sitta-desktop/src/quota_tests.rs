@@ -320,52 +320,97 @@ fn failed_lightweight_read_preserves_usage_and_reports_reason_and_time() -> Resu
 
 #[test]
 fn connection_requests_wait_for_the_previous_provider() -> Result<()> {
-    let p = Project::try_new()?;
-    let codex = p.fixture(FixtureProvider::Codex)?;
-    let claude = p.fixture(FixtureProvider::Claude)?;
-    p.mode(FixtureProvider::Codex, "cancel-before-submit")?;
-    let root = codex.executable.parent().unwrap();
-    let claude_root = claude.executable.parent().unwrap();
-    fs::write(claude_root.join("trace-metadata"), "")?;
-    let mut host = AppHost::open(p.root.path())?;
-    for (provider, executable) in [
-        (Provider::Codex, codex.executable.clone()),
-        (Provider::Claude, claude.executable.clone()),
-    ] {
-        host.dispatch(Request::BeginConnection {
-            provider,
-            account: None,
-            executable: Some(executable),
-            workspace: Some(p.workspace.clone()),
-            max_percent: 90.,
-            limits: BTreeMap::new(),
-        })?;
-    }
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !root.join("quota-ready").exists() {
-        ensure!(Instant::now() < deadline, "First connection did not start");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(
-        !claude_root.join("processes").exists(),
-        "Queued provider started before the first finished"
-    );
-    fs::write(root.join("quota-release"), "")?;
-    p.mode(FixtureProvider::Codex, "")?;
-    while host.connection.busy() {
-        ensure!(
-            Instant::now() < deadline,
-            "Queued connections did not finish"
+    for (mode, change_policy) in [("", false), ("wrong-account", false), ("", true)] {
+        let p = Project::try_new()?;
+        let codex = p.fixture(FixtureProvider::Codex)?;
+        let claude = p.fixture(FixtureProvider::Claude)?;
+        let root = codex.executable.parent().unwrap();
+        let claude_root = claude.executable.parent().unwrap();
+        fs::write(claude_root.join("trace-metadata"), "")?;
+        let mut host = AppHost::open(p.root.path())?;
+        if change_policy {
+            host.dispatch(Request::Connect {
+                client: Client::new(Provider::Codex, codex.executable.clone()),
+                workspace: Some(p.workspace.clone()),
+                max_percent: 90.,
+                limits: BTreeMap::new(),
+            })?;
+        }
+        p.mode(FixtureProvider::Codex, "cancel-before-submit")?;
+        for (provider, executable) in [
+            (Provider::Codex, codex.executable.clone()),
+            (Provider::Claude, claude.executable.clone()),
+        ] {
+            host.dispatch(Request::BeginConnection {
+                provider,
+                account: None,
+                executable: Some(executable),
+                workspace: Some(p.workspace.clone()),
+                max_percent: 90.,
+                limits: BTreeMap::new(),
+            })?;
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !root.join("quota-ready").exists() {
+            ensure!(Instant::now() < deadline, "First connection did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !claude_root.join("processes").exists(),
+            "Queued provider started before the first finished"
         );
-        host.dispatch(Request::ConnectionStatus {})?;
-        std::thread::sleep(Duration::from_millis(10));
+        if change_policy {
+            host.dispatch(Request::SetLimits {
+                provider: Provider::Codex,
+                account: Some("account-fixture".into()),
+                limits: [("300m".into(), 70.)].into(),
+            })?;
+        }
+        p.mode(FixtureProvider::Codex, mode)?;
+        fs::write(root.join("quota-release"), "")?;
+        while host.connection.busy() {
+            ensure!(
+                Instant::now() < deadline,
+                "Queued connections did not finish"
+            );
+            host.dispatch(Request::ConnectionStatus {})?;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let home = host.dispatch(Request::Home { before: None })?;
+        let results = home["connection_results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        let codex_result = results
+            .iter()
+            .find(|row| row["provider"] == "codex")
+            .unwrap();
+        let claude_result = results
+            .iter()
+            .find(|row| row["provider"] == "claude")
+            .unwrap();
+        if change_policy {
+            assert_eq!(host.settings.runtime.clients.len(), 1);
+            for result in results {
+                assert_eq!(result["stage"], "failed");
+                assert!(result["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("settings changed"));
+            }
+            assert_eq!(cap(&host.settings.runtime.policy, "300m"), Some(70.));
+        } else {
+            assert_eq!(claude_result["stage"], "connected");
+            if mode.is_empty() {
+                assert_eq!(host.settings.runtime.clients.len(), 2);
+                assert_eq!(codex_result["stage"], "connected");
+            } else {
+                assert_eq!(host.settings.runtime.clients.len(), 1);
+                assert_eq!(codex_result["stage"], "failed");
+                assert!(codex_result["error"].as_str().unwrap().contains("account"));
+                assert!(codex_result["cli_recovery"].is_object());
+            }
+        }
+        assert!(claude_root.join("processes").exists());
     }
-    assert_eq!(host.settings.runtime.clients.len(), 2);
-    assert_eq!(
-        host.connection.snapshot().unwrap().stage,
-        sitta_core::providers::ConnectionStage::Connected
-    );
-    assert!(claude_root.join("processes").exists());
     Ok(())
 }
 

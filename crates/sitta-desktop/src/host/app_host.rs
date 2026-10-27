@@ -654,7 +654,7 @@ impl AppHost {
                 "executable": self.settings.runtime.clients.iter().find(|c| c.provider == provider).map(|c| &c.executable),
                 "inheritance": provider.inheritance(),
             }))),
-            "connection": self.connection.snapshot(), "storage": self.maintenance.as_ref().map(|m|m.status()),
+            "connection": self.connection.snapshot(), "connection_results": self.connection.completed(), "storage": self.maintenance.as_ref().map(|m|m.status()),
             "cli_updates_blocked": cli_updates_blocked, "cli_health": self.cli_health(), "cli_update": self.cli_update.snapshot(),
             "usage_failures": self.usage_refresh.failures(),
             "usage_refreshing": self.usage_refresh.running().into_iter().map(|(provider, account)| json!({"provider": provider, "account": account})).collect::<Vec<_>>() }),
@@ -1249,6 +1249,7 @@ impl AppHost {
         let mut version = None;
         let mut compatibility = None;
         let mut model_catalog = None;
+        let previous_revision = self.settings.runtime.policy.revision.clone();
         let result = result.and_then(|connected| {
             ensure!(!self.connection.cancelled(), "Account connection cancelled");
             connected_account = Some(connected.discovery.account().to_owned());
@@ -1276,6 +1277,8 @@ impl AppHost {
             }
         });
         if result.is_ok() {
+            self.connection
+                .accepted_policy(&previous_revision, &self.settings.runtime.policy.revision);
             if let Some(account) = connected_account {
                 self.connection.connected_account(&account);
                 self.cli_update.connected_account(&account);
@@ -1285,10 +1288,7 @@ impl AppHost {
             .finish(&result, version, compatibility, model_catalog);
         self.record_cli_connection(required_error);
         self.cli_update.reconnected(&result);
-        if let Err(error) = self
-            .connection
-            .start_next(&self.settings.runtime.policy.revision)
-        {
+        if let Err(error) = self.connection.start_next() {
             self.connection.finish(&Err(error), None, None, None);
         }
         if !self.cli_update.busy() {

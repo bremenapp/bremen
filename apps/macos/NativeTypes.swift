@@ -963,6 +963,8 @@ struct HomeReply: Decodable, NativeValue {
   var recommendations: RoleRecommendations? = nil
   let connections: [ProviderConnectionInfo]?
   let connection: CLIConnectionProgress?
+  // Last completed check per provider, retained while another provider connects.
+  var connection_results: [CLIConnectionProgress]? = nil
   // Evidence for this synchronous VerifyCLIConnection response. It is not saved
   // account state; asynchronous connections carry evidence in connection instead.
   var model_catalog: CLIModelCatalog? = nil

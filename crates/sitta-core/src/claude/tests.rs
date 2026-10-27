@@ -1511,6 +1511,57 @@ fn screen_partial_claude_observations_survive_strict_errors_without_changing_aut
 }
 
 #[test]
+fn lightweight_usage_preserves_snapshot_when_metadata_writes_fail_or_close() {
+    for closed in [false, true] {
+        let mut p = Project::new();
+        let before: ClaudeQuota = p
+            .store
+            .provider_snapshot("anthropic", &p.discovery.account)
+            .unwrap()
+            .unwrap();
+        let mut raw = quota_reply(45.0, 65.0);
+        raw["subscription_type"] = json!("max");
+        raw["rate_limits"]["daily"] = raw["rate_limits"]["five_hour"].clone();
+        fs::write(
+            p.root.path().join("quota.json"),
+            serde_json::to_vec(&raw).unwrap(),
+        )
+        .unwrap();
+        let policy = crate::MetadataPolicy::new(
+            std::sync::Arc::new(std::sync::RwLock::new(p.policy.clone())),
+            Box::new(|_, _| anyhow::bail!("Simulated settings write failure")),
+        );
+        if closed {
+            policy.close();
+        }
+        p.store.set_metadata_policy(policy);
+        let error = super::claude_attempt::read_usage(
+            &mut p.store,
+            &p.discovery.executable,
+            &p.task.workspace,
+            Some(p.root.path()),
+            &p.discovery.account,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains(if closed {
+            "The app is closing"
+        } else {
+            "Could not save usage limits"
+        }));
+        let after: ClaudeQuota = p
+            .store
+            .provider_snapshot("anthropic", &p.discovery.account)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(after).unwrap(),
+            serde_json::to_value(before).unwrap(),
+            "A failed read must retain observations, display values, plan and timestamps"
+        );
+    }
+}
+
+#[test]
 fn partial_claude_quota_replaces_or_clears_the_displayed_plan() {
     let root = tempfile::tempdir().unwrap();
     let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();

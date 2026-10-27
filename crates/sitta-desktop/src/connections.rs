@@ -103,6 +103,7 @@ struct QueuedConnection {
 #[derive(Default)]
 pub(super) struct Connection {
     queued: VecDeque<QueuedConnection>,
+    completed: Vec<Snapshot>,
     state: Arc<Mutex<Option<Snapshot>>>,
     worker: Option<JoinHandle<()>>,
     result: Option<mpsc::Receiver<Result<Connected>>>,
@@ -111,6 +112,9 @@ pub(super) struct Connection {
     cleanup_pending: Arc<Mutex<Option<Child>>>,
 }
 impl Connection {
+    pub fn completed(&self) -> &[Snapshot] {
+        &self.completed
+    }
     pub fn connected_account(&mut self, account: &str) {
         if let Some(snapshot) = self
             .state
@@ -129,6 +133,13 @@ impl Connection {
     }
     /// Completed connection progress must not advertise a removed registration.
     pub fn account_changed(&mut self, client: &Client, removed: bool) {
+        self.completed.retain_mut(|snapshot| {
+            if snapshot.provider != client.provider || snapshot.profile != client.profile {
+                return true;
+            }
+            snapshot.label = client.label.clone();
+            !removed
+        });
         let mut state = self
             .state
             .lock()
@@ -182,11 +193,18 @@ impl Connection {
         self.start_now(pending, database, allow_credits)
     }
 
-    pub fn start_next(&mut self, revision: &str) -> Result<()> {
+    pub fn accepted_policy(&mut self, previous: &str, current: &str) {
+        for queued in &mut self.queued {
+            // Only accepting a preceding connection may advance a queued request's policy.
+            if queued.pending.policy_revision == previous {
+                queued.pending.policy_revision = current.to_owned();
+            }
+        }
+    }
+
+    pub fn start_next(&mut self) -> Result<()> {
         if self.worker.is_none() {
-            if let Some(mut queued) = self.queued.pop_front() {
-                // Accepting the previous queued connection legitimately changes this revision.
-                queued.pending.policy_revision = revision.to_owned();
+            if let Some(queued) = self.queued.pop_front() {
                 self.start_now(queued.pending, queued.database, queued.allow_credits)?;
             }
         }
@@ -381,6 +399,9 @@ impl Connection {
                 }
             }
             snapshot.stages.push(snapshot.stage);
+            self.completed
+                .retain(|previous| previous.provider != snapshot.provider);
+            self.completed.push(snapshot.clone());
         }
         drop(guard);
         crate::bridge::changed();
