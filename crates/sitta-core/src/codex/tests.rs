@@ -2143,6 +2143,7 @@ fn native_approval_refreshes_expired_quota_and_rechecks_denial_and_turn_identity
         "approval-refresh-terminal",
         "approval-refresh-account-change",
         "cancel-before-submit",
+        "lowered-policy",
     ] {
         let mut p = Project::new("workflow");
         fs::write(p.root.path().join("workflow.json"), serde_json::to_vec(&json!({
@@ -2166,7 +2167,7 @@ fn native_approval_refreshes_expired_quota_and_rechecks_denial_and_turn_identity
             .unwrap()
             .lines()
             .count();
-        if mode != "fresh" {
+        if !matches!(mode, "fresh" | "lowered-policy") {
             for observation in &mut s.state.quota.observations {
                 observation.observed_ms = super::now().unwrap() - 60_001;
             }
@@ -2175,6 +2176,14 @@ fn native_approval_refreshes_expired_quota_and_rechecks_denial_and_turn_identity
             p.store
                 .request_stop(p.attempt.id, Outcome::Cancelled)
                 .unwrap();
+        }
+        if mode == "lowered-policy" {
+            // Settings lowered the cap while the approval was on screen.
+            let mut lowered = p.policy.clone();
+            for limit in &mut lowered.models[0].limits {
+                limit.max_percent = 1.;
+            }
+            p.store.live_policy = Some(std::sync::Arc::new(std::sync::RwLock::new(lowered)));
         }
         if mode == "continued-window" {
             let observation = s
@@ -2237,7 +2246,7 @@ fn native_approval_refreshes_expired_quota_and_rechecks_denial_and_turn_identity
             .count();
         assert_eq!(
             after - before,
-            usize::from(!matches!(mode, "fresh" | "cancel")),
+            usize::from(!matches!(mode, "fresh" | "cancel" | "lowered-policy")),
             "{mode}"
         );
         s.abort(&mut p.store, Outcome::Cancelled).unwrap();

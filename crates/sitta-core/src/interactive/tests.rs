@@ -9,6 +9,8 @@ use crate::Billing;
 use crate::Purpose;
 use rusqlite::params;
 
+mod blocked_tasks;
+
 thread_local! {
     static AFTER_TASK_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
@@ -589,10 +591,9 @@ fn elicitation_rejects_invalid_or_stale_answers_and_keeps_user_content() -> Resu
     Ok(())
 }
 
-/// A run whose process group stopped without the provider's stop report, so
-/// it still owns the workspace, as after Stop or an error mid-turn.
-fn stopped_without_report(script: &str) -> Result<crate::supervisor::tests::Project> {
-    let mut p = crate::supervisor::tests::Project::new();
+/// An admitted attempt with a saved workflow, before anything runs.
+fn admitted() -> Result<crate::supervisor::tests::Project> {
+    let p = crate::supervisor::tests::Project::new();
     let flow = json!({
         "task_id":p.task.id, "revision":1, "team":{"id":1,"revision":1},
         "checkpoint":null, "action":{"kind":"ask","question":"Before the stop"},
@@ -605,6 +606,13 @@ fn stopped_without_report(script: &str) -> Result<crate::supervisor::tests::Proj
         "INSERT INTO orchestrations(task_id,revision,data) VALUES(?1,1,?2)",
         params![p.task.id, flow.to_string()],
     )?;
+    Ok(p)
+}
+
+/// A run whose process group stopped without the provider's stop report, so
+/// it still owns the workspace, as after Stop or an error mid-turn.
+fn stopped_without_report(script: &str) -> Result<crate::supervisor::tests::Project> {
+    let mut p = admitted()?;
     let mut running = crate::supervisor::RunningProcess::spawn(
         &mut p.store,
         p.attempt.id,
