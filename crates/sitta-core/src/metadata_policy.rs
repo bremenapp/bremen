@@ -1,6 +1,6 @@
 use crate::{Policy, QuotaObservation};
 use anyhow::{Context, Result};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// The host persists settings while holding the same lock used by admission.
 /// Only verified CLI metadata reads call this handler, never model output or
@@ -12,13 +12,23 @@ pub type MetadataPolicyUpdate =
 #[derive(Clone)]
 pub struct MetadataPolicy {
     pub(crate) policy: Arc<RwLock<Policy>>,
-    update: Arc<MetadataPolicyUpdate>,
+    update: Arc<Mutex<Option<Box<MetadataPolicyUpdate>>>>,
 }
 impl MetadataPolicy {
     pub(crate) fn new(policy: Arc<RwLock<Policy>>, update: Box<MetadataPolicyUpdate>) -> Self {
         Self {
             policy,
-            update: update.into(),
+            update: Arc::new(Mutex::new(Some(update))),
+        }
+    }
+
+    /// Revoke settings writes before releasing the host's instance lock.
+    /// In-flight CLI reads may finish, but cannot invoke the writer afterward.
+    /// Only a settings write already inside the callback must finish first.
+    pub fn close(&self) {
+        // A poisoned gate already rejects every observer; no recovery is needed.
+        if let Ok(mut update) = self.update.lock() {
+            update.take();
         }
     }
 
@@ -26,7 +36,16 @@ impl MetadataPolicy {
         let mut policy = self.policy.write().map_err(|_| {
             anyhow::anyhow!("Execution policy is unavailable after a failed settings update")
         })?;
-        (self.update)(&mut policy, observations).context("Could not save usage limits")
+        // Acquire the policy before the writer gate: closing never waits for
+        // a reader that has not yet entered the settings callback.
+        let update = self
+            .update
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Usage settings are unavailable after a failed update"))?;
+        let update = update
+            .as_ref()
+            .context("The app is closing; usage limits were not saved")?;
+        update(&mut policy, observations).context("Could not save usage limits")
     }
 }
 

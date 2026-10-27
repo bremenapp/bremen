@@ -350,6 +350,9 @@ pub(crate) struct AppHost {
 
 impl Drop for AppHost {
     fn drop(&mut self) {
+        if let Some(policy) = self.runtime.metadata_policy() {
+            policy.close();
+        }
         // Stop workers before the host's file claim is released by field drop.
         // Explicit Shutdown reports failures; this is only the unwind fallback.
         if let Some(maintenance) = &self.maintenance {
@@ -362,10 +365,10 @@ impl Drop for AppHost {
         let _ = self.connection.stop();
         let _ = self.cli_update.stop();
         self.cli_checks.stop();
-        self.usage_refresh.finish();
         self.maintenance.take();
         // A forked child may still hold this file description before exec.
-        // Release the claim explicitly after our workers have joined.
+        // Release the claim after execution workers stop and metadata settings
+        // writes are revoked.
         // SAFETY: the File owns a live descriptor for this call. flock has no
         // pointer arguments; std does not expose the required nonblocking advisory lock.
         unsafe { libc::flock(self._claim.as_raw_fd(), libc::LOCK_UN) };
@@ -1729,6 +1732,9 @@ impl AppHost {
         }
         if matches!(request, Request::Shutdown {}) {
             self.closing = true;
+            if let Some(policy) = self.runtime.metadata_policy() {
+                policy.close();
+            }
             if let Some(maintenance) = &self.maintenance {
                 maintenance.request_stop();
             }
@@ -1743,7 +1749,6 @@ impl AppHost {
             let connection_stopped = self.connection.stop();
             let update_stopped = self.cli_update.stop();
             self.cli_checks.stop();
-            self.usage_refresh.finish();
             let task_id = creation_task?;
             runtime_stopped?;
             connection_stopped?;

@@ -124,6 +124,8 @@ int main(int argc, char **argv) {
             puts("{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"id\":\"gemini-weekly\",\"window\":\"weekly\",\"remaining_fraction\":0.9,\"reset_time\":\"2030-01-08T00:00:00Z\"}]},{\"name\":\"Claude and GPT models\",\"buckets\":[{\"id\":\"3p-weekly\",\"window\":\"weekly\",\"remaining_fraction\":0.9,\"reset_time\":\"2030-01-08T00:00:00Z\"}]}]}}}");
         } else if (!strcmp(mode, "new-window")) {
             puts("{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"id\":\"gemini-weekly\",\"window\":\"weekly\",\"remaining_fraction\":0.9,\"reset_time\":\"2030-01-08T00:00:00Z\"},{\"id\":\"daily\",\"window\":\"daily\",\"remaining_fraction\":0.8,\"reset_time\":\"2030-01-08T00:00:00Z\"}]}]}}}");
+        } else if (!strcmp(mode, "unknown-group")) {
+            puts("{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Unknown models\",\"buckets\":[{\"id\":\"unknown-weekly\",\"window\":\"weekly\",\"remaining_fraction\":0.9,\"reset_time\":\"2030-01-08T00:00:00Z\"}]}]}}}");
         } else if (!strcmp(mode, "empty-quota")) {
             puts("{\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[]}}}");
         } else {

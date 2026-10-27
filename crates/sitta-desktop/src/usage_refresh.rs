@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct UsageRefresh {
     running: Arc<Mutex<BTreeSet<(String, String)>>>,
-    workers: Mutex<Vec<thread::JoinHandle<()>>>,
 }
 
 impl UsageRefresh {
@@ -45,12 +45,9 @@ impl UsageRefresh {
         }
         crate::bridge::changed();
         let running = self.running.clone();
-        let mut workers = self
-            .workers
-            .lock()
-            .expect("Usage workers must not be used after a panicking update");
-        workers.retain(|worker| !worker.is_finished());
-        workers.push(thread::spawn(move || {
+        // The host revokes metadata settings writes before closing; a slow
+        // CLI read need not delay shutdown or retain the instance lock.
+        thread::spawn(move || {
             // A failed read keeps the last value; the screen shows its age, and
             // the reason goes to the diagnostics log.
             #[expect(
@@ -77,20 +74,6 @@ impl UsageRefresh {
                 .expect("Shared state must not be used after a panicking update")
                 .remove(&key);
             crate::bridge::changed();
-        }));
-    }
-
-    /// Metadata readers can now save settings. Join them before releasing the
-    /// desktop instance lock so a later host cannot race an old settings writer.
-    pub(crate) fn finish(&self) {
-        let workers = std::mem::take(
-            &mut *self
-                .workers
-                .lock()
-                .expect("Usage workers must not be used after a panicking update"),
-        );
-        for worker in workers {
-            let _ = worker.join();
-        }
+        });
     }
 }

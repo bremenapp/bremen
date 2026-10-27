@@ -191,3 +191,66 @@ fn unreadable_settings_do_not_publish_caps_or_admit_work() -> Result<()> {
     assert_eq!(cap(&saved_policy(&p)?, "300m"), Some(90.0));
     Ok(())
 }
+
+#[test]
+fn closing_does_not_wait_for_metadata_or_let_it_overwrite_the_next_host() -> Result<()> {
+    for explicit_shutdown in [false, true] {
+        let (p, mut host) = quota_fixture("quota-weekly", BTreeMap::new())?;
+        let reader = host.usage_refresh.clone();
+        let model = host.settings.catalog[0].model.clone();
+        p.mode(FixtureProvider::Codex, "cancel-before-submit")?;
+        host.dispatch(Request::RefreshUsage {
+            provider: model.provider,
+            account: model.account.clone(),
+        })?;
+        let peer = p.root.path().join("codex");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !peer.join("quota-ready").exists() {
+            ensure!(Instant::now() < deadline, "The metadata peer did not block");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (closed, completion) = std::sync::mpsc::channel();
+        let closer = std::thread::spawn(move || {
+            let result = if explicit_shutdown {
+                host.dispatch(Request::Shutdown {}).map(|_| ())
+            } else {
+                Ok(())
+            };
+            drop(host);
+            closed.send(result).unwrap();
+        });
+        // The peer cannot reply until after closure is observed. The deadline
+        // only rescues a regressed join so the test can clean up its process.
+        let result = completion.recv_timeout(Duration::from_secs(5));
+        if result.is_err() {
+            fs::write(peer.join("quota-release"), "")?;
+        }
+        closer.join().unwrap();
+        result.context("Host closure waited for a blocked CLI metadata read")??;
+        assert!(!reader.running().is_empty());
+        let mut next = AppHost::open(p.root.path())?;
+        next.dispatch(Request::SetLimits {
+            provider: Provider::Codex,
+            account: Some(model.account),
+            limits: [("10080m".into(), 63.0)].into(),
+        })?;
+        let saved = fs::read(p.root.path().join("settings.json"))?;
+        fs::write(peer.join("quota-release"), "")?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !reader.running().is_empty() {
+            ensure!(
+                Instant::now() < deadline,
+                "The old metadata reader did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+        assert_eq!(cap(&saved_policy(&p)?, "300m"), None);
+        assert_eq!(cap(&saved_policy(&p)?, "10080m"), Some(63.0));
+        // A fresh host can still learn the delayed window on its next read.
+        refresh(&mut next)?;
+        assert_eq!(cap(&saved_policy(&p)?, "300m"), Some(90.0));
+        assert_eq!(cap(&saved_policy(&p)?, "10080m"), Some(63.0));
+    }
+    Ok(())
+}

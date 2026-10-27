@@ -993,10 +993,10 @@ fn screen_windows_keep_one_window_and_observed_third_party_without_authorizing_i
     raw["groups"].as_array_mut().unwrap().push(json!({"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2030-01-08T00:00:00Z"}]}));
     let root = tempfile::tempdir().unwrap();
     let mut store = Store::open(&root.path().join("usage.sqlite")).unwrap();
-    let error = super::observe_quota(&mut store, "display", &raw, 200).unwrap_err();
-    assert!(error.to_string().contains("model-to-quota group mapping"));
+    super::observe_quota(&mut store, "display", &raw, 200).unwrap();
     let next: AntigravityQuota = serde_json::from_str(&store.db.query_row("SELECT data FROM provider_snapshots WHERE provider='google:antigravity-cli' AND account='display'", [], |row| row.get::<_, String>(0)).unwrap()).unwrap();
-    assert!(next.observations.is_empty());
+    assert_eq!(next.observations.len(), 1);
+    assert_eq!(next.observations[0].bucket.window, "gemini-weekly");
     assert_eq!(next.display_windows.as_ref().unwrap().len(), 2);
     assert_eq!(
         next.display_windows.as_ref().unwrap()[1].used_percent,
@@ -1069,9 +1069,7 @@ fn screen_partial_antigravity_observations_survive_strict_errors_without_changin
             if previous {
                 let mut raw = quota_value(0.5);
                 raw["groups"].as_array_mut().unwrap().push(json!({"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2030-01-08T00:00:00Z"}]}));
-                assert!(super::observe_quota(&mut store, "fixture", &raw, 100)
-                    .unwrap_err()
-                    .is::<AntigravityQuotaRejection>());
+                super::observe_quota(&mut store, "fixture", &raw, 100).unwrap();
                 before = serde_json::from_str(&store.db.query_row("SELECT data FROM provider_snapshots WHERE provider='google:antigravity-cli' AND account='fixture'", [], |row| row.get::<_, String>(0)).unwrap()).unwrap();
             }
             let mut raw = quota_value(0.8);
@@ -1414,10 +1412,16 @@ fn all_reported_gemini_windows_are_checked_without_a_weekly_shape_requirement() 
     let quota = protocol::quota("fixture", &raw, 1000).unwrap();
     quota.authorize(&a, &policy, 1000).unwrap();
     assert!(quota.authorize(&a, &policy, 61_001).is_err());
+    // A known display-only group cannot stand in for missing Gemini quota.
+    raw["groups"][0]["name"] = json!("Claude and GPT models");
+    let quota = protocol::quota("fixture", &raw, 1000).unwrap();
+    assert!(quota.observations.is_empty());
+    assert_eq!(quota.display_windows.as_ref().unwrap().len(), 1);
+    assert!(quota.authorize(&a, &policy, 1000).is_err());
 }
 
 #[test]
-fn metadata_peer_rejects_unmapped_groups_and_empty_usage() -> Result<()> {
+fn metadata_peer_maps_known_groups_and_rejects_unknown_groups_or_empty_usage() -> Result<()> {
     let mut p = provider_fixture::Project::try_new()?;
     let client = p.fixture(provider_fixture::Provider::Antigravity)?;
     let discovery = AntigravityDiscovery::read(&mut p.store, &client.executable)?;
@@ -1425,9 +1429,19 @@ fn metadata_peer_rejects_unmapped_groups_and_empty_usage() -> Result<()> {
     a.model.account = discovery.account.clone();
     discovery.quota.authorize(&a, &policy(&a), super::now()?)?;
     p.mode(provider_fixture::Provider::Antigravity, "two-groups")?;
+    let both = AntigravityDiscovery::read(&mut p.store, &client.executable)?;
+    both.quota.authorize(&a, &policy(&a), super::now()?)?;
+    assert_eq!(both.quota.observations.len(), 1);
+    assert_eq!(both.quota.observations[0].bucket.window, "gemini-weekly");
+    let display = both.quota.display_windows.as_ref().unwrap();
+    assert_eq!(display.len(), 2);
+    assert_eq!(display[0].window, "gemini-weekly");
+    assert_eq!(display[1].window, "3p-weekly");
+    assert_eq!(display[1].scope.as_deref(), Some("Claude & GPT"));
+    p.mode(provider_fixture::Provider::Antigravity, "unknown-group")?;
     let error = AntigravityDiscovery::read(&mut p.store, &client.executable).unwrap_err();
     assert!(error.is::<AntigravityQuotaRejection>(), "{error:#}");
-    assert!(error.to_string().contains("model-to-quota group mapping"));
+    assert!(error.to_string().contains("unknown model group"));
     p.mode(provider_fixture::Provider::Antigravity, "empty-quota")?;
     let empty = AntigravityDiscovery::read(&mut p.store, &client.executable)?;
     assert!(empty.quota.observations.is_empty());

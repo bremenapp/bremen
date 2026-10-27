@@ -167,7 +167,7 @@ impl AntigravityQuotaRejection {
 }
 impl std::fmt::Display for AntigravityQuotaRejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("The Antigravity model-to-quota group mapping is unverified")
+        f.write_str("The Antigravity usage response contains an unknown model group")
     }
 }
 impl std::error::Error for AntigravityQuotaRejection {}
@@ -197,7 +197,7 @@ impl AntigravityQuota {
         );
         ensure!(
             self.unsupported.as_ref().is_none_or(|r| !r.active(at)),
-            "The Antigravity model-to-quota group mapping is unverified"
+            "The Antigravity usage response contains an unknown model group"
         );
         ensure!(
             !self.credits_enabled
@@ -287,15 +287,26 @@ pub(super) fn quota(account: &str, v: &Value, at: i64) -> Result<AntigravityQuot
     let groups = v["groups"]
         .as_array()
         .context("The Antigravity account usage limit is missing")?;
-    // The verified subscription mapping is the Gemini product. Another group
-    // needs model-to-product evidence; its shape or duration cannot supply it.
-    if groups.iter().any(|group| group["name"] != "Gemini Models") {
+    // Only gemini- models enter the catalog and admission path. The other
+    // known group remains visible without supplying quota for those models.
+    if groups
+        .iter()
+        .any(|group| group["name"] != "Gemini Models" && group["name"] != "Claude and GPT models")
+    {
         return Err(AntigravityQuotaRejection::observed(v, at).into());
     }
-    ensure!(groups.len() <= 1, "Duplicate Antigravity usage limit group");
     let mut observations = Vec::new();
+    let mut names = std::collections::HashSet::new();
     let mut windows = std::collections::HashSet::new();
     for group in groups {
+        let name = text(group, "name")?;
+        ensure!(
+            names.insert(name),
+            "Duplicate Antigravity usage limit group"
+        );
+        if name == "Claude and GPT models" {
+            continue;
+        }
         let buckets = group["buckets"]
             .as_array()
             .context("The Antigravity usage window is missing")?;
