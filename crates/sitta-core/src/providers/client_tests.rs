@@ -71,10 +71,6 @@ fn rehearsals_are_reused_only_for_the_same_executable_and_version() -> Result<()
         assert!(warm < cold);
         drop(probe);
         let probe = MetadataProbe::start(client.provider, "test");
-        client.discover_for_catalog(&mut project.store, &project.workspace, false)?;
-        assert_eq!(metadata_probe::process_count(), warm);
-        drop(probe);
-        let probe = MetadataProbe::start(client.provider, "test");
         client.discover_for_execution(&mut project.store, &project.workspace, false)?;
         assert_eq!(metadata_probe::process_count(), warm);
         drop(probe);

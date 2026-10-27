@@ -513,6 +513,7 @@ impl AppHost {
         if let Some(policy) = runtime.metadata_policy() {
             store.set_metadata_policy(policy);
         }
+        runtime.set_catalog(&settings.catalog);
         let changes = store.observe_changes(crate::bridge::store_changed);
         let maintenance = Some(crate::storage::Maintenance::start(
             directory.clone(),
@@ -558,6 +559,12 @@ impl AppHost {
         }
         host.check_cli_versions();
         Ok(host)
+    }
+
+    /// Settings own the model catalog; workers read the runtime's copy.
+    pub(super) fn replace_settings(&mut self, next: Settings) {
+        self.runtime.set_catalog(&next.catalog);
+        self.settings = next;
     }
 
     pub(super) fn save_settings(&self, settings: &Settings) -> Result<()> {
@@ -690,7 +697,7 @@ impl AppHost {
             next.project_preferences.remove(project);
         }
         self.save_settings(&next)?;
-        self.settings = next;
+        self.replace_settings(next);
         Ok(())
     }
 
@@ -854,7 +861,7 @@ impl AppHost {
         })?;
         self.sync_account_labels(&next)?;
         self.view = None;
-        self.settings = next;
+        self.replace_settings(next);
         self.fill_recommended_roles()?;
         Ok(
             json!({ "home": self.home(None)?, "observations": observations,
@@ -1021,7 +1028,7 @@ impl AppHost {
             Self::write_settings(&self.directory, &saved)
         })?;
         self.sync_account_labels(&next)?;
-        self.settings = next;
+        self.replace_settings(next);
         self.fill_recommended_roles()?;
         Ok(())
     }
@@ -1214,7 +1221,7 @@ impl AppHost {
                 let _ = profile.keep();
             }
             self.view = None;
-            self.settings = next;
+            self.replace_settings(next);
         }
         self.connection.start(
             crate::connections::Pending {
@@ -1353,7 +1360,7 @@ impl AppHost {
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         );
         self.save_settings(&next)?;
-        self.settings = next;
+        self.replace_settings(next);
         self.home(None)
     }
 
@@ -1402,7 +1409,7 @@ impl AppHost {
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         );
         self.save_settings(&next)?;
-        self.settings = next;
+        self.replace_settings(next);
         self.home(None)
     }
 
@@ -1455,7 +1462,7 @@ impl AppHost {
             next.projects.insert(0, project.clone());
             next.projects.truncate(20);
             self.save_settings(&next)?;
-            self.settings = next;
+            self.replace_settings(next);
             Some(project)
         } else {
             None
@@ -1863,7 +1870,7 @@ impl AppHost {
                     next.notifications = notifications;
                     // Notification preferences have no effect on accounts or execution.
                     self.save_settings(&next)?;
-                    self.settings = next;
+                    self.replace_settings(next);
                 }
                 self.home(None)
             }

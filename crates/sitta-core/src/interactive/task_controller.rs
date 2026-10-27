@@ -7,8 +7,8 @@ use super::tests;
 use crate::providers::{ApprovalDecision, ApprovalResponse, NativeApproval};
 use crate::{
     orchestration as flow, AgentStop, AgentTool, AgentToolRun, AgentToolStatus, Attempt,
-    CommandPermission, CommandRequest, CommandRun, CommandStop, LimitChoice, ModelId, Policy,
-    ProcessOwner, PullRequestObservation, Store, TaskState,
+    CommandPermission, CommandRequest, CommandRun, CommandStop, LimitChoice, ModelCapabilities,
+    ModelId, Policy, ProcessOwner, PullRequestObservation, Store, TaskState,
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,9 @@ pub(super) struct RuntimeSettings {
     pub(super) clients: RwLock<Vec<flow::Client>>,
     pub(super) policy: Arc<RwLock<Policy>>,
     pub(super) updating: RwLock<Option<flow::Provider>>,
+    /// The host's connected-model catalog. A usage-limit question offers its
+    /// other models; switching to one re-checks that account before it runs.
+    pub(super) catalog: RwLock<Vec<ModelCapabilities>>,
 }
 impl RuntimeSettings {
     pub(super) fn new(config: RuntimeConfig) -> Self {
@@ -37,6 +40,7 @@ impl RuntimeSettings {
             clients: RwLock::new(config.clients),
             policy: Arc::new(RwLock::new(config.policy)),
             updating: RwLock::new(None),
+            catalog: RwLock::new(Vec::new()),
         }
     }
     pub(super) fn snapshot(&self) -> RuntimeConfig {
@@ -945,10 +949,8 @@ pub(super) fn run(
     if store.task(task_id)?.state == TaskState::Interrupted {
         return Ok(flow::Status::Interrupted);
     }
-    let mut catalog = None;
     loop {
-        // Discover only when the current action needs a model.
-        let pending = {
+        {
             let state = host.shared.lock();
             if state.closed {
                 return Ok(flow::Status::Interrupted);
@@ -957,8 +959,7 @@ pub(super) fn run(
             if store.apply_pending_messages(&mut pending)? {
                 revision = pending.revision;
             }
-            pending
-        };
+        }
         // Usage limits can change while a task runs; each step admits work
         // under the policy saved at that boundary. Running tasks keep their
         // selected clients: removal rejects those accounts, and later workers
@@ -969,26 +970,17 @@ pub(super) fn run(
             .expect("Runtime settings must not be used after a panicking update")
             .clone();
         host.policy_revision = config.policy.revision.clone();
-        let waiting_for_limit = store.limit_question(task_id)?.is_some_and(|q| {
-            !q.waiting || crate::store::now().map_or(true, |now| now < q.resets_ms)
-        });
-        if !waiting_for_limit
-            && catalog.is_none()
-            && matches!(pending.action, flow::Action::Model { .. })
-        {
-            // Keep profiles alive while metadata is being read, even for an
-            // account offered only as a possible limit-answer choice.
-            let clients = shared_config
-                .clients
-                .read()
-                .expect("Runtime settings must not be used after a panicking update");
-            catalog = Some(flow::discover(&mut store, task_id, &clients, &config.policy)?.0);
-        }
+        // A copy, so a turn never holds the lock the host updates through.
+        let catalog = shared_config
+            .catalog
+            .read()
+            .expect("Runtime settings must not be used after a panicking update")
+            .clone();
         let status = flow::advance_at(
             &mut store,
             task_id,
             &config.clients,
-            catalog.as_deref().unwrap_or(&[]),
+            &catalog,
             &config.policy,
             &mut host,
             Some(revision),

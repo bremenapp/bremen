@@ -237,6 +237,20 @@ impl TaskRuntime {
         })
     }
 
+    /// Publish the host's connected-model catalog to workers. A worker reads it
+    /// only to offer other models when a usage limit is reached, so it never
+    /// reads every account's metadata before a run.
+    pub fn set_catalog(&self, catalog: &[crate::ModelCapabilities]) {
+        let mut current = self
+            .config
+            .catalog
+            .write()
+            .expect("Runtime settings must not be used after a panicking update");
+        if current.as_slice() != catalog {
+            *current = catalog.to_vec();
+        }
+    }
+
     /// Replace the usage policy without restarting workers. Running tasks admit
     /// their next model call or command under the new limits; a call already in
     /// progress keeps the policy it was admitted with.

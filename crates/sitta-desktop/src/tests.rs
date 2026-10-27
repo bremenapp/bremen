@@ -1764,6 +1764,41 @@ fn native_host_answers_limit_questions_through_text_and_structured_requests() ->
 }
 
 #[test]
+fn a_limit_offers_connected_models_without_reading_other_accounts_before_the_run() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let other = p.fixture(FixtureProvider::Claude)?;
+    host.dispatch(Request::Connect {
+        client: other.configured(),
+        workspace: Some(p.workspace.clone()),
+        max_percent: 90.0,
+        limits: BTreeMap::new(),
+    })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    // From here on, every launch of the Claude CLI leaves a line.
+    let claude = other.executable.parent().unwrap();
+    fs::write(claude.join("trace-metadata"), "")?;
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    run(&mut host)?;
+    wait(&host, |s| {
+        s.waiting_until.is_some() && s.limit_question.is_some()
+    })?;
+    let question = host.store.limit_question(p.task.id)?.unwrap();
+    assert!(
+        question
+            .models
+            .iter()
+            .any(|m| m.model.provider == "anthropic"),
+        "{:?}",
+        question.models
+    );
+    assert!(
+        !claude.join("processes").exists(),
+        "a Codex run read Claude's metadata"
+    );
+    Ok(())
+}
+
+#[test]
 fn connecting_a_model_refreshes_the_pending_limit_question_without_execution() -> Result<()> {
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;

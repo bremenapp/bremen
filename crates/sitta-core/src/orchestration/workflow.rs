@@ -202,33 +202,6 @@ pub trait Host {
     }
 }
 
-/// Metadata reads use existing provider logins, without making model calls.
-/// Unavailable providers are reported separately instead of hiding healthy ones.
-pub fn discover(
-    store: &mut Store,
-    task_id: i64,
-    clients: &[Client],
-    policy: &Policy,
-) -> Result<(Vec<ModelCapabilities>, Vec<String>)> {
-    let workspace = store.task(task_id)?.workspace;
-    let mut models = Vec::new();
-    let mut failures = Vec::new();
-    let discoverable_clients = clients
-        .iter()
-        .filter(|c| c.account.is_some() || c.profile.is_none());
-    for client in discoverable_clients {
-        match client.discover_for_catalog(
-            store,
-            &workspace,
-            policy.allows_credits(client.provider, client.account.as_deref().unwrap_or("")),
-        ) {
-            Ok(discovery) => models.extend(discovery.capabilities()),
-            Err(error) => failures.push(format!("{:?}: {error:#}", client.provider)),
-        }
-    }
-    Ok((crate::selection::normalize_capabilities(models), failures))
-}
-
 impl ModelRequest {
     /// Build the initial or next request from the pinned crew's actual settings.
     /// Model and effort are copied, never selected by another model call.

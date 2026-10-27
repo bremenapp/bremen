@@ -37,7 +37,7 @@ impl AppHost {
             {
                 return Ok(());
             }
-            self.settings = next;
+            self.replace_settings(next);
         }
         for row in &mut self.cli_checks.rows {
             row.rehearsal = None;
