@@ -20,13 +20,30 @@ pub fn path_dependencies(manifest: &str) -> Vec<(usize, String)> {
         if !in_dependencies {
             continue;
         }
-        if let Some((_, rest)) = line.split_once("path = \"") {
-            if let Some((path, _)) = rest.split_once('"') {
-                found.push((index + 1, path.to_owned()));
-            }
+        if let Some(path) = path_value(line) {
+            found.push((index + 1, path.to_owned()));
         }
     }
     found
+}
+
+// The quoted value of a `path` key in a dependency line, however it is spaced.
+fn path_value(line: &str) -> Option<&str> {
+    let mut rest = line;
+    while let Some(at) = rest.find("path") {
+        let before = rest[..at].chars().next_back();
+        let after = rest[at + 4..].trim_start();
+        rest = &rest[at + 4..];
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-') {
+            continue;
+        }
+        if let Some(value) = after.strip_prefix('=').map(str::trim_start) {
+            if let Some(quoted) = value.strip_prefix('"') {
+                return quoted.split_once('"').map(|(path, _)| path);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -44,11 +61,13 @@ serde = "1"
 sitta-core = { path = "../sitta-core" }
 [dev-dependencies]
 helper = { path = "../helper", version = "1" }
+tight = {path="../tight"}
+spaced = { version = "1", xpath = "no" }
 "#;
         let paths: Vec<String> = path_dependencies(manifest)
             .into_iter()
             .map(|(_, path)| path)
             .collect();
-        assert_eq!(paths, ["../sitta-core", "../helper"]);
+        assert_eq!(paths, ["../sitta-core", "../helper", "../tight"]);
     }
 }
