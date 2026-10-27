@@ -8,23 +8,6 @@ use syn::{ItemMod, ItemUse, Path, UseTree};
 const CORE_SOURCE: &str = "crates/sitta-core/src/";
 const PROVIDERS: [&str; 3] = ["codex", "claude", "antigravity"];
 
-/// Core files that still name a provider module outside `providers`, and why.
-/// An entry whose file no longer needs it fails the check, so the list only shrinks.
-pub const EXCEPTIONS: &[(&str, &str)] = &[
-    (
-        "crates/sitta-core/src/timeline/tests.rs",
-        "builds provider events for the timeline capture above",
-    ),
-    (
-        "crates/sitta-core/src/git_protection/tests.rs",
-        "runs each CLI's Git sandbox fixture by name",
-    ),
-    (
-        "crates/sitta-core/src/workspace_observation/tests.rs",
-        "decodes a stored Codex state",
-    ),
-];
-
 /// Provider modules a core file may name: every one in `lib.rs` and
 /// `providers`, its own in an adapter, none elsewhere. None outside the core.
 fn allowed(path: &str) -> Option<Vec<&'static str>> {

@@ -30,6 +30,10 @@ pub(crate) use state::{saved_usage, State};
 mod client;
 pub(crate) mod elicitation;
 mod event_view;
+#[cfg(test)]
+pub(crate) mod fixtures;
+#[cfg(test)]
+pub(crate) use client::Event;
 pub(crate) use client::{native_plan, NativeSession, Terminal, WriterCleanup};
 pub use client::{
     ApprovalDecision, ApprovalPendingInput, ApprovalResponse, Client, ConnectionStage, Discovery,

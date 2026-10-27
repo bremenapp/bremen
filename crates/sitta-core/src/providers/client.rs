@@ -403,6 +403,14 @@ pub(crate) enum Terminal {
     Interrupted,
     Failed,
 }
+#[cfg(test)]
+impl Event {
+    /// Content reads the same from every provider, so tests outside providers
+    /// send it through this without naming an adapter.
+    pub(crate) fn content(content: crate::content::ContentEvent) -> Self {
+        Self::Codex(CodexEvent::Content(content))
+    }
+}
 impl Event {
     pub fn as_ref(&self) -> ProviderEvent<'_> {
         match self {

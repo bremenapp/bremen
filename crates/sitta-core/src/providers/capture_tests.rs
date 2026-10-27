@@ -351,3 +351,56 @@ fn final_answers_are_kept_and_partial_text_is_skipped() {
             .any(|e| e.kind == TimelineKind::Output && e.text == text));
     }
 }
+
+#[test]
+fn final_responses_are_prose_and_command_output_stays_output() {
+    use crate::antigravity::TurnStatus;
+    let mut c = Capture::new();
+    let codex = CodexEvent::Message {
+        item_id: "final-message".into(),
+        text: "Codex final response".into(),
+        complete: true,
+        final_answer: true,
+    };
+    let claude = ClaudeEvent::FinalAnswer {
+        text: "Claude role report".into(),
+    };
+    let agy = AntigravityEvent::Turn {
+        number: 1,
+        status: TurnStatus::Completed,
+        summary: "Antigravity final response".into(),
+    };
+    let output = CodexEvent::Content(ContentEvent::new(
+        "turn".into(),
+        "command".into(),
+        ContentKind::Output,
+        ContentOperation::Replace,
+        "command stdout".into(),
+    ));
+    let mut entries = Vec::new();
+    for event in [
+        ProviderEvent::Codex(&codex),
+        ProviderEvent::Claude(&claude),
+        ProviderEvent::Antigravity(&agy),
+        ProviderEvent::Codex(&output),
+    ] {
+        entries.extend(c.send(event));
+    }
+    let prose: Vec<_> = entries
+        .iter()
+        .filter(|e| e.kind == TimelineKind::Explanation)
+        .map(|e| e.text.as_str())
+        .collect();
+    assert_eq!(
+        prose,
+        [
+            "Codex final response",
+            "Claude role report",
+            "Antigravity final response"
+        ]
+    );
+    assert!(entries
+        .iter()
+        .any(|e| e.kind == TimelineKind::Output && e.text == "command stdout"));
+    assert!(!entries.iter().any(|e| e.kind == TimelineKind::Answer));
+}

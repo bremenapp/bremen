@@ -151,7 +151,7 @@ impl Fixture {
                 fs::create_dir_all(&profile)?;
                 let sandbox = format!(
                     "{}{}",
-                    crate::antigravity::git_fixture_sandbox(
+                    crate::providers::fixtures::antigravity_git_sandbox(
                         &profile,
                         &self.workspace,
                         &self.guard.metadata
@@ -171,7 +171,7 @@ impl Fixture {
                     "-C".into(),
                     self.workspace.as_os_str().into(),
                 ];
-                let name = crate::codex::git_fixture_policy(
+                let name = crate::providers::fixtures::codex_git_policy(
                     &mut spec,
                     &self.store,
                     &self.workspace,

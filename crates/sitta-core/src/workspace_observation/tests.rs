@@ -156,7 +156,7 @@ impl Fixture {
         if process {
             self.store.activate_process(id, submit)
         } else {
-            let state: crate::codex::CodexState = serde_json::from_value(json!({"attempt_id":id,"cli_version":"fixture","account":"fixture","plan":[],"quota":{"observations":[],"blocked_products":[]},"protocol_failed":false,"external_writers_possible":false,"background_cleaned":true,"turns_started":1,"isolation_verified":true})).unwrap();
+            let state = crate::providers::fixtures::idle_state(id);
             self.store.activate_provider_action(
                 id,
                 &state,
