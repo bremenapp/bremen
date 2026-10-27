@@ -241,17 +241,6 @@ impl Client {
         self.discover_with_progress(store, workspace, allow_credits, &mut |_| {})
     }
 
-    /// Runs the same checks for the task's account catalog, with separate timing evidence.
-    pub fn discover_for_catalog(
-        &self,
-        store: &mut Store,
-        workspace: &Path,
-        allow_credits: bool,
-    ) -> Result<Discovery> {
-        let probe = MetadataProbe::start(self.provider, "execution_catalog");
-        probe.finish(self.discover_metadata(store, workspace, allow_credits, &mut |_| {}))
-    }
-
     /// Keeps fresh admission evidence for the selected account; only rehearsals are cached.
     pub fn discover_for_execution(
         &self,

@@ -121,7 +121,7 @@ impl AppHost {
             Self::write_settings(&self.directory, &saved)?;
             self.store.set_account_labels(&labels(&next))
         })?;
-        self.settings = next;
+        self.replace_settings(next);
         self.connection
             .account_changed(&self.settings.runtime.clients[index], false);
         self.home(None)
@@ -258,7 +258,7 @@ impl AppHost {
                 Ok(())
             },
         )?;
-        self.settings = next;
+        self.replace_settings(next);
         self.connection.account_changed(client, true);
         Ok(())
     }
