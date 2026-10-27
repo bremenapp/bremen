@@ -2358,6 +2358,70 @@ fn new_account_windows_keep_their_id_and_enforce_their_cap_and_age() {
 }
 
 #[test]
+fn account_window_aliases_merge_independently_of_field_order() {
+    let p = Project::new();
+    let at = super::now().unwrap();
+    for name in ["daily", "monthly"] {
+        for (named_used, row_used) in [(15.0, 25.0), (25.0, 15.0)] {
+            let raw = json!({
+                "rate_limits_available": true,
+                "subscription_type": "max",
+                "rate_limits": {
+                    "extra_usage": {"is_enabled": false},
+                    name: {"utilization": named_used, "resets_at": "2099-01-01T00:00:00Z"},
+                    "limits": [{"kind": name, "group": "monthly", "scope": null,
+                        "percent": row_used, "resets_at": "2099-01-01T00:00:00.500Z"}]
+                }
+            });
+            let quota = protocol::quota(&p.discovery.account, &raw, at).unwrap();
+            let mut policy = p.policy.clone();
+            policy.models[0].limits = vec![QuotaLimit {
+                window: name.into(),
+                max_percent: 90.0,
+                max_age_ms: 60_000,
+                continue_until_reset: None,
+            }];
+            quota.authorize(&p.attempt.assignment, &policy, at).unwrap();
+            assert_eq!(quota.observations.len(), 1, "{name}");
+            let observed = &quota.observations[0];
+            assert_eq!(observed.bucket.window, name);
+            assert_eq!(observed.used_percent, 25.0);
+            assert_eq!(observed.resets_ms, 4_070_908_800_000);
+            let display = quota.display_windows.as_ref().unwrap();
+            assert_eq!(display.len(), 1, "{name}: {display:?}");
+            assert_eq!(display[0].window, name);
+            assert_eq!(display[0].used_percent, Some(25.0));
+            policy.models[0].limits[0].max_percent = 25.0;
+            assert!(quota
+                .authorize(&p.attempt.assignment, &policy, at)
+                .unwrap_err()
+                .is::<QuotaLimitReached>());
+        }
+    }
+}
+
+#[test]
+fn account_window_aliases_reject_conflicting_resets_in_either_field_order() {
+    for name in ["daily", "monthly"] {
+        let raw = json!({
+            "rate_limits_available": true,
+            "subscription_type": "max",
+            "rate_limits": {
+                "extra_usage": {"is_enabled": false},
+                name: {"utilization": 10.0, "resets_at": "2099-01-01T00:00:00Z"},
+                "limits": [{"kind": name, "group": "monthly", "scope": null,
+                    "percent": 20.0, "resets_at": "2099-01-01T00:00:01.001Z"}]
+            }
+        });
+        let error = protocol::quota("fixture", &raw, 1000).unwrap_err();
+        assert!(
+            error.to_string().contains("different reset times"),
+            "{name}: {error:#}"
+        );
+    }
+}
+
+#[test]
 fn metadata_peer_merges_fable_usage_into_the_saved_weekly_cap() {
     let mut p = Project::new();
     let mut assignment = p.attempt.assignment.clone();

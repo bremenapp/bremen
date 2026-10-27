@@ -194,63 +194,103 @@ fn unreadable_settings_do_not_publish_caps_or_admit_work() -> Result<()> {
 
 #[test]
 fn closing_does_not_wait_for_metadata_or_let_it_overwrite_the_next_host() -> Result<()> {
-    for explicit_shutdown in [false, true] {
-        let (p, mut host) = quota_fixture("quota-weekly", BTreeMap::new())?;
-        let reader = host.usage_refresh.clone();
-        let model = host.settings.catalog[0].model.clone();
-        p.mode(FixtureProvider::Codex, "cancel-before-submit")?;
-        host.dispatch(Request::RefreshUsage {
-            provider: model.provider,
-            account: model.account.clone(),
-        })?;
-        let peer = p.root.path().join("codex");
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !peer.join("quota-ready").exists() {
-            ensure!(Instant::now() < deadline, "The metadata peer did not block");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let (closed, completion) = std::sync::mpsc::channel();
-        let closer = std::thread::spawn(move || {
-            let result = if explicit_shutdown {
-                host.dispatch(Request::Shutdown {}).map(|_| ())
+    for check_cli in [false, true] {
+        for explicit_shutdown in [false, true] {
+            let (p, mut host) = quota_fixture("quota-weekly", BTreeMap::new())?;
+            let usage_reader = host.usage_refresh.clone();
+            let model = host.settings.catalog[0].model.clone();
+            p.mode(FixtureProvider::Codex, "cancel-before-submit")?;
+            let check_reader = if check_cli {
+                host.settings.runtime.clients[0].compatibility = None;
+                host.cli_checks.expire();
+                host.dispatch(Request::CheckCliVersions {})?;
+                Some(host.cli_checks.worker_lifetime())
             } else {
-                Ok(())
+                host.dispatch(Request::RefreshUsage {
+                    provider: model.provider,
+                    account: model.account.clone(),
+                })?;
+                None
             };
-            drop(host);
-            closed.send(result).unwrap();
-        });
-        // The peer cannot reply until after closure is observed. The deadline
-        // only rescues a regressed join so the test can clean up its process.
-        let result = completion.recv_timeout(Duration::from_secs(5));
-        if result.is_err() {
+            let running = || match &check_reader {
+                Some(reader) => reader.strong_count() > 0,
+                None => !usage_reader.running().is_empty(),
+            };
+            let peer = p.root.path().join("codex");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !peer.join("quota-ready").exists() {
+                ensure!(Instant::now() < deadline, "The metadata peer did not block");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let (closed, completion) = std::sync::mpsc::channel();
+            let closer = std::thread::spawn(move || {
+                let result = if explicit_shutdown {
+                    host.dispatch(Request::Shutdown {}).map(|_| ())
+                } else {
+                    Ok(())
+                };
+                drop(host);
+                closed.send(result).unwrap();
+            });
+            // The peer cannot reply until after closure is observed. The deadline
+            // only rescues a regressed join so the test can clean up its process.
+            let result = completion.recv_timeout(Duration::from_secs(5));
+            if result.is_err() {
+                fs::write(peer.join("quota-release"), "")?;
+            }
+            closer.join().unwrap();
+            result.context("Host closure waited for a blocked CLI metadata read")??;
+            assert!(running());
+            let mut next = AppHost::open(p.root.path())?;
+            next.dispatch(Request::SetLimits {
+                provider: Provider::Codex,
+                account: Some(model.account),
+                limits: [("10080m".into(), 63.0)].into(),
+            })?;
+            let saved = fs::read(p.root.path().join("settings.json"))?;
             fs::write(peer.join("quota-release"), "")?;
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while running() {
+                ensure!(
+                    Instant::now() < deadline,
+                    "The old metadata reader did not finish"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+            assert_eq!(cap(&saved_policy(&p)?, "300m"), None);
+            assert_eq!(cap(&saved_policy(&p)?, "10080m"), Some(63.0));
+            // A fresh host can still learn the delayed window on its next read.
+            refresh(&mut next)?;
+            assert_eq!(cap(&saved_policy(&p)?, "300m"), Some(90.0));
+            assert_eq!(cap(&saved_policy(&p)?, "10080m"), Some(63.0));
         }
-        closer.join().unwrap();
-        result.context("Host closure waited for a blocked CLI metadata read")??;
-        assert!(!reader.running().is_empty());
-        let mut next = AppHost::open(p.root.path())?;
-        next.dispatch(Request::SetLimits {
-            provider: Provider::Codex,
-            account: Some(model.account),
-            limits: [("10080m".into(), 63.0)].into(),
-        })?;
-        let saved = fs::read(p.root.path().join("settings.json"))?;
-        fs::write(peer.join("quota-release"), "")?;
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !reader.running().is_empty() {
-            ensure!(
-                Instant::now() < deadline,
-                "The old metadata reader did not finish"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
-        assert_eq!(cap(&saved_policy(&p)?, "300m"), None);
-        assert_eq!(cap(&saved_policy(&p)?, "10080m"), Some(63.0));
-        // A fresh host can still learn the delayed window on its next read.
-        refresh(&mut next)?;
-        assert_eq!(cap(&saved_policy(&p)?, "300m"), Some(90.0));
-        assert_eq!(cap(&saved_policy(&p)?, "10080m"), Some(63.0));
     }
+    Ok(())
+}
+
+#[test]
+fn closing_survives_a_panicking_metadata_writer() -> Result<()> {
+    let p = Project::try_new()?;
+    let mut host = AppHost::open(p.root.path())?;
+    host.runtime.configure_metadata_policy(Box::new(|_, _| {
+        panic!("Metadata writer failed while holding the policy lock");
+    }))?;
+    let mut reader = sitta_core::Store::open(&p.db)?;
+    reader.set_metadata_policy(host.runtime.metadata_policy().unwrap());
+    assert!(
+        std::thread::spawn(move || reader.observe_quota_metadata(&[]))
+            .join()
+            .is_err()
+    );
+    assert!(host.runtime.policy().is_err());
+    assert!(host.dispatch(Request::Home { before: None }).is_err());
+    assert_eq!(
+        host.dispatch(Request::ShutdownStatus {})?["running_tasks"],
+        0
+    );
+    assert_eq!(host.dispatch(Request::Shutdown {})?["stopped"], true);
+    drop(host);
+    AppHost::open(p.root.path())?;
     Ok(())
 }

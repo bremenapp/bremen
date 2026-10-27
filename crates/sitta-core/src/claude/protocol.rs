@@ -496,6 +496,27 @@ pub(super) fn observation(
         window_not_started: false,
     })
 }
+
+fn merge_observation(
+    observations: &mut Vec<QuotaObservation>,
+    observed: QuotaObservation,
+) -> Result<()> {
+    if let Some(previous) = observations
+        .iter_mut()
+        .find(|o| o.bucket == observed.bucket)
+    {
+        ensure!(
+            previous.resets_ms.abs_diff(observed.resets_ms) <= 1000,
+            "The Claude usage limit row and window have different reset times"
+        );
+        previous.used_percent = previous.used_percent.max(observed.used_percent);
+        previous.resets_ms = previous.resets_ms.min(observed.resets_ms);
+    } else {
+        observations.push(observed);
+    }
+    Ok(())
+}
+
 pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
     ensure!(
         v.get("rate_limits_available").and_then(Value::as_bool) == Some(true),
@@ -630,20 +651,7 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
                         .unix_timestamp_nanos()
                         / 1_000_000;
                     let observed = observation(account, key, percent, reset.try_into()?, now)?;
-                    if let Some(legacy) = result
-                        .observations
-                        .iter_mut()
-                        .find(|o| o.bucket.window == key)
-                    {
-                        ensure!(
-                            legacy.resets_ms.abs_diff(observed.resets_ms) <= 1000,
-                            "The Claude usage limit row and window have different reset times"
-                        );
-                        legacy.used_percent = legacy.used_percent.max(observed.used_percent);
-                        legacy.resets_ms = legacy.resets_ms.min(observed.resets_ms);
-                    } else {
-                        result.observations.push(observed);
-                    }
+                    merge_observation(&mut result.observations, observed)?;
                     // is_active selects the displayed headline; false does not
                     // mean the weekly limit has stopped applying.
                 }
@@ -661,9 +669,10 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
                 let reset = OffsetDateTime::parse(text(value, "resets_at")?, &Rfc3339)?
                     .unix_timestamp_nanos()
                     / 1_000_000;
-                result
-                    .observations
-                    .push(observation(account, name, used, reset.try_into()?, now)?);
+                merge_observation(
+                    &mut result.observations,
+                    observation(account, name, used, reset.try_into()?, now)?,
+                )?;
                 if let Some(reason) = value.get("locked_reason").filter(|v| !v.is_null()) {
                     result.block(&format!(
                         "Claude locked the {name} window ({})",
@@ -756,6 +765,12 @@ pub(super) fn display_quota(
         .flatten()
     {
         let kind = row.get("kind").and_then(Value::as_str).unwrap_or("unknown");
+        if row.get("scope").is_none_or(Value::is_null)
+            && kind != "weekly_scoped"
+            && observations.iter().any(|o| o.bucket.window == kind)
+        {
+            continue;
+        }
         let common = match (kind, row.get("scope").is_none_or(Value::is_null)) {
             ("session", true) => Some(("300m", 300)),
             ("weekly_all", true) => Some(("10080m", 10080)),

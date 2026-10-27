@@ -1722,7 +1722,6 @@ impl AppHost {
     }
 
     pub(crate) fn dispatch(&mut self, request: Request) -> Result<Value> {
-        self.settings.runtime.policy = self.runtime.policy()?;
         if matches!(request, Request::ShutdownStatus {}) {
             return Ok(json!({
                 "running_tasks": self.runtime.active_task_count(),
@@ -1765,6 +1764,9 @@ impl AppHost {
             !self.closing,
             "App shutdown is in progress. Try shutting down again."
         );
+        // Cleanup must remain reachable even if a metadata writer poisoned the
+        // policy. Ordinary requests still reject that state.
+        self.settings.runtime.policy = self.runtime.policy()?;
         if matches!(request, Request::CancelConnection {}) {
             self.connection.cancel();
         }
