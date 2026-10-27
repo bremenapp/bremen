@@ -168,12 +168,10 @@ fn setup(p: &mut Project, providers: &[Provider]) -> Result<Models> {
     let mut policies = Vec::new();
     for &provider_id in providers {
         let client = p.fixture(provider_id)?;
-        let d = client.discover(&mut p.store, &p.workspace)?;
-        let caps = match &d {
-            support::Discovery::Codex(d) => d.capabilities(),
-            support::Discovery::Claude(d) => d.capabilities(),
-            support::Discovery::Antigravity(d) => d.capabilities(),
-        };
+        let mut configured = client.configured();
+        let d = configured.discover(&mut p.store, &p.workspace)?;
+        let caps = d.capabilities();
+        configured.accept_discovery(&d)?;
         for cap in &caps {
             policies.push(ModelPolicy {
                 model: cap.model.clone(),
@@ -190,8 +188,6 @@ fn setup(p: &mut Project, providers: &[Provider]) -> Result<Models> {
                     .collect(),
             });
         }
-        let mut configured = client.configured();
-        configured.account = caps.first().map(|cap| cap.model.account.clone());
         clients.push(configured);
         catalog.extend(caps);
     }
@@ -347,11 +343,10 @@ fn live_claude_orchestration_measures_input_and_cache() -> Result<()> {
     p.task = p.store.create_git_task(&instructions, &p.workspace)?;
     p.workspace = p.task.workspace.clone();
     let live = support::Client::live(Provider::Claude)?;
-    let discovery = live.discover(&mut p.store, &p.workspace)?;
-    let caps = match &discovery {
-        support::Discovery::Claude(d) => d.capabilities(),
-        _ => unreachable!(),
-    };
+    let mut configured = live.configured();
+    let discovery = configured.discover(&mut p.store, &p.workspace)?;
+    configured.accept_discovery(&discovery)?;
+    let caps = discovery.capabilities();
     let available: Vec<_> = caps.iter().map(|c| c.model.model.clone()).collect();
     let selected = caps
         .into_iter()
@@ -402,7 +397,7 @@ fn live_claude_orchestration_measures_input_and_cache() -> Result<()> {
     review.role = "verification".into();
     review.purpose = flow::Purpose::Review;
     start(&mut p, first, &[implementation, review])?;
-    let clients = vec![flow::Client::new(flow::Provider::Claude, live.executable)];
+    let clients = vec![configured];
     let mut host = LiveHost {
         workspace: p.workspace.clone(),
         deadline: Instant::now() + Duration::from_secs(600),
@@ -534,6 +529,7 @@ fn lead_tools_save_titles_ask_choices_and_offer_a_next_instruction() -> Result<(
         let mut runtime = TaskRuntime::try_new(
             &p.db,
             RuntimeConfig {
+                catalog: Vec::new(),
                 clients: vec![],
                 policy: models.policy.clone(),
             },
@@ -973,10 +969,14 @@ fn plain_question_resumes_the_lead_without_parsing_control_json() -> Result<()> 
 fn missing_tool_protocol_keeps_connection_and_worker_capabilities() -> Result<()> {
     for which in PROVIDERS {
         let mut p = Project::try_new()?;
-        let models = setup(&mut p, &[which])?;
+        let mut models = setup(&mut p, &[which])?;
         p.mode(which, "no-crew-tools")?;
+        // This fixture represents a connection without the optional role protocol.
+        models.clients[0].rehearsal = None;
         let discovery = models.clients[0].discover(&mut p.store, &p.workspace)?;
         assert!(!discovery.capabilities().is_empty());
+        models.clients[0].accept_discovery(&discovery)?;
+        models.catalog = discovery.capabilities();
         let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
         start(&mut p, first, &[])?;
         let status = models.advance(&mut p, &mut Host::new())?;

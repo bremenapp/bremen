@@ -463,6 +463,7 @@ impl<H: Host> Runner<'_, H> {
             store,
             &store.task(flow.task_id)?.workspace,
             policy.allows_credits(client.provider, &request.model.account),
+            &request.assignment(flow.crew),
         )?;
         let assignment = store.resolve_crew_assignment(
             flow.task_id,

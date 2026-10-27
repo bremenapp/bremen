@@ -2,6 +2,8 @@
  * This does not implement a model or contact a provider. Only ASCII fixture
  * strings are decoded; production framing and file tools remain in sitta-core. */
 #include <ctype.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
@@ -79,6 +81,32 @@ int main(int argc, char **argv) {
     *slash = '\0';
     strlcat(mode_path, "/mode", sizeof(mode_path));
     read_mode();
+    /* Report requests over loopback: the metadata sandbox correctly forbids fixture-root writes. */
+    char trace_path[PATH_MAX];
+    strlcpy(trace_path, mode_path, sizeof(trace_path));
+    *strrchr(trace_path, '/') = '\0';
+    strlcat(trace_path, "/metadata-trace-port", sizeof(trace_path));
+    FILE *trace = fopen(trace_path, "r");
+    if (trace) {
+        unsigned port = 0;
+        if (fscanf(trace, "%u", &port) == 1) {
+            const char *request = "unexpected";
+            for (int i = 1; i < argc; i++) {
+                if (!strcmp(argv[i], "-p") && i + 1 < argc) request = argv[i + 1];
+                if (!strcmp(argv[i], "--version")) request = "--version";
+            }
+            int fd = socket(AF_INET, SOCK_DGRAM, 0);
+            struct sockaddr_in address = {0};
+            address.sin_family = AF_INET;
+            address.sin_port = htons((unsigned short)port);
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            if (fd >= 0) {
+                sendto(fd, request, strlen(request), 0, (struct sockaddr *)&address, sizeof(address));
+                close(fd);
+            }
+        }
+        fclose(trace);
+    }
     if (argc == 2 && !strcmp(argv[1], "update")) {
         char updater[4096];
         strlcpy(updater, mode_path, sizeof(updater));

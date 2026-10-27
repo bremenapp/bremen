@@ -19,43 +19,6 @@ impl Drop for Probe {
 }
 
 #[test]
-fn daily_rehearsals_reach_future_workers_only_after_saving() -> Result<()> {
-    let (_root, original, _) = super::super::tests::fixture()?;
-    let executable = tempfile::NamedTempFile::new()?;
-    let mut config = original.config.snapshot();
-    config.clients.push(crate::providers::Client::new(
-        crate::providers::Provider::Codex,
-        executable.path().to_owned(),
-    ));
-    let app = TaskRuntime::try_new(&original.store.path, config)?;
-    let mut updates = app.config.clients.read().unwrap().clone();
-    let receipt = crate::providers::Rehearsal::read("new-version", &[executable.path()])?;
-    updates[0].rehearsal = Some(receipt.clone());
-    let before = app.config.clients.read().unwrap()[0].rehearsal.clone();
-    assert!(app
-        .cache_rehearsals(&updates, || anyhow::bail!("settings disk unavailable"))
-        .is_err());
-    assert_eq!(app.config.clients.read().unwrap()[0].rehearsal, before);
-    {
-        let _reader = app.config.clients.read().unwrap();
-        assert!(!app.cache_rehearsals(&updates, || {
-            panic!("A busy reader must defer persistence instead of blocking")
-        })?);
-    }
-    assert!(app.cache_rehearsals(&updates, || Ok(()))?);
-    assert_eq!(
-        app.config.clients.read().unwrap()[0].rehearsal,
-        Some(receipt)
-    );
-
-    updates[0].executable = Path::new("/different/cli").to_owned();
-    updates[0].rehearsal = None;
-    assert!(app.cache_rehearsals(&updates, || Ok(()))?);
-    assert!(app.config.clients.read().unwrap()[0].rehearsal.is_some());
-    Ok(())
-}
-
-#[test]
 fn active_count_includes_detached_approval_reset_and_pending_cancellation_beyond_the_page(
 ) -> Result<()> {
     let (_root, original, mut flow) = super::super::tests::fixture()?;

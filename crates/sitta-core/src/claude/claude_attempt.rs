@@ -7,6 +7,8 @@ use super::session;
 use super::wire;
 use super::wire::{Wire, RPC_WAIT};
 use crate::provider_io;
+use crate::providers::compatibility::Check;
+use crate::providers::{ChangedConnection, Client, Provider};
 use crate::supervisor::{self, ProcessCommand, ProviderStop, RunningProcess};
 use crate::{
     Assignment, Effort, EffortSupport, ModelCapabilities, ModelId, Outcome, Policy, Speed,
@@ -541,6 +543,141 @@ pub struct ClaudeDiscovery {
     pub allow_credits: bool,
 }
 impl ClaudeDiscovery {
+    pub(crate) fn read_for_execution(
+        store: &mut Store,
+        client: &Client,
+        workspace: &Path,
+        allow_credits: bool,
+        assignment: &Assignment,
+    ) -> Result<Self> {
+        let evidence = client
+            .connection_evidence
+            .as_ref()
+            .context("Missing connection evidence")?;
+        let version = client
+            .cli_version
+            .as_deref()
+            .context("Missing connection version")?;
+        let selection = assignment
+            .selection
+            .as_ref()
+            .context("Missing execution selection")?;
+        let effort = match &selection.effort {
+            Effort::Level(level) => Some(level.as_str()),
+            Effort::ModelDefined => None,
+        };
+        let model = (&*assignment.model.model, effort);
+        let fast = selection.preferences.speed == Speed::Fast;
+        let mut spec = command(&client.executable, Some(model), None)?;
+        apply_profile(&mut spec, client.profile.as_deref());
+        configure_speed(&mut spec, fast)?;
+        let permission = spec
+            .args
+            .iter()
+            .position(|v| v == "--permission-mode")
+            .context("missing Claude permission mode")?;
+        spec.args[permission + 1] = "default".into();
+        spec.args
+            .extend(["--permission-prompt-tool".into(), "stdio".into()]);
+        let (guard, mut wire) = metadata_wire(spec, workspace)?;
+        let init = wire.call(
+            "initialize",
+            json!({"sdkMcpServers":[],"hooks":{}}),
+            wire::metadata,
+        )?;
+        let actual_version = wire.call("get_binary_version", json!({}), wire::metadata)?;
+        if protocol::text(&actual_version, "version")? != version {
+            guard.stop()?;
+            return Err(ChangedConnection.into());
+        }
+        let check = Check::new(Provider::Claude, version);
+        let (account, plan) = check.require(
+            "subscription account identity and API-key exclusion",
+            protocol::account(&init),
+        )?;
+        ensure!(
+            client.account.as_deref() == Some(&account),
+            "The signed-in account differs from the registered account. Check the connection."
+        );
+        // Billing, hook isolation and permission settings depend on the current user configuration.
+        let hooks = wire.call("get_hooks_listing", json!({}), wire::metadata)?;
+        check.require("hook isolation", validate_hooks(&hooks))?;
+        let settings = wire.call("get_settings", json!({}), wire::metadata)?;
+        check.require(
+            "billing and settings isolation",
+            validate_fast_settings(&settings, Some(model), fast),
+        )?;
+        check.require(
+            "host tool approval mode",
+            (|| {
+                ensure!(
+                    init.get("current_permission_mode").and_then(Value::as_str) == Some("default"),
+                    "wrong permission mode"
+                );
+                Ok(())
+            })(),
+        )?;
+        let usage = wire.call("get_usage", json!({"skip_behaviors":true}), wire::metadata)?;
+        check.require(
+            "subscription limit availability",
+            (|| {
+                ensure!(
+                    usage.get("rate_limits_available").and_then(Value::as_bool) == Some(true),
+                    "subscription limits unavailable"
+                );
+                Ok(())
+            })(),
+        )?;
+        let quota = check.require(
+            "subscription usage and billing evidence",
+            observe_quota(store, &account, &usage, now()?),
+        )?;
+        check.require(
+            "complete usage windows and additional-billing status",
+            (|| {
+                ensure!(
+                    quota.unsupported.is_empty()
+                        && quota.overage.is_some()
+                        && quota.credits_enabled.is_some(),
+                    "incomplete billing evidence"
+                );
+                Ok(())
+            })(),
+        )?;
+        if !client.has_current_evidence() {
+            guard.stop()?;
+            return Err(ChangedConnection.into());
+        }
+        guard.stop()?;
+        let mut fast_models = BTreeMap::new();
+        fast_models.insert(
+            assignment.model.model.clone(),
+            FastAvailability::from_init(&init),
+        );
+        Ok(Self {
+            cli_version: version.to_owned(),
+            role_tools: evidence.role_tools,
+            unverified: client
+                .compatibility
+                .as_ref()
+                .context("Missing connection compatibility")?
+                .unverified
+                .clone(),
+            executable: client.executable.clone(),
+            profile: client.profile.clone(),
+            account,
+            plan,
+            models: serde_json::from_value(evidence.models.clone())?,
+            model_catalog: client
+                .model_catalog
+                .clone()
+                .context("Missing model catalog evidence")?,
+            quota,
+            fast_models,
+            allow_credits,
+        })
+    }
+
     #[must_use]
     pub fn capabilities(&self) -> Vec<ModelCapabilities> {
         crate::selection::normalize_capabilities(self.models.iter().map(|model| {

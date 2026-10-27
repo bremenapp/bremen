@@ -256,6 +256,9 @@ impl Connection {
                     cli_version: None,
                     compatibility: None,
                     rehearsal: pending.rehearsal.clone(),
+                    connection_evidence: None,
+                    connection_error: None,
+                    connection_checked_at_ns: 0,
                     model_catalog: None,
                 };
                 state

@@ -2,7 +2,7 @@ use super::Client;
 use crate::providers::metadata_probe::{self, MetadataProbe};
 use crate::providers::usage_session::UsageSession;
 use crate::test_support::{Project, Provider};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -69,10 +69,6 @@ fn rehearsals_are_reused_only_for_the_same_executable_and_version() -> Result<()
         client.discover(&mut project.store, &project.workspace)?;
         let warm = metadata_probe::process_count();
         assert!(warm < cold);
-        drop(probe);
-        let probe = MetadataProbe::start(client.provider, "test");
-        client.discover_for_execution(&mut project.store, &project.workspace, false)?;
-        assert_eq!(metadata_probe::process_count(), warm);
         drop(probe);
         if provider == Provider::Antigravity {
             project.mode(provider, "terminal-sandbox")?;
@@ -199,6 +195,472 @@ fn live_sessions_reuse_recent_usage_until_the_session_closes() -> Result<()> {
         let probe = MetadataProbe::start(client.provider, "test");
         client.read_usage(&mut reader, &project.workspace)?;
         assert_eq!(metadata_probe::process_count(), 1);
+        drop(probe);
+    }
+    Ok(())
+}
+
+fn assignment(discovery: &super::Discovery) -> crate::Assignment {
+    let cap = discovery.capabilities().remove(0);
+    let effort = match &cap.effort {
+        crate::EffortSupport::Levels(levels) => crate::Effort::Level(levels[0].clone()),
+        crate::EffortSupport::ModelDefined => crate::Effort::ModelDefined,
+    };
+    crate::Assignment {
+        purpose: None,
+        model: cap.model,
+        role: "implementation".into(),
+        crew: None,
+        selection: Some(crate::ExecutionSelection {
+            preferences: Default::default(),
+            effort,
+            reason: "fixture".into(),
+        }),
+        billing: crate::Billing::Subscription,
+        writes_workspace: true,
+    }
+}
+
+fn policy(discovery: &super::Discovery, assignment: &crate::Assignment) -> crate::Policy {
+    crate::Policy {
+        revision: "fixture".into(),
+        account_credits: Default::default(),
+        models: vec![crate::ModelPolicy {
+            model: assignment.model.clone(),
+            allow_workspace_write: true,
+            limits: discovery
+                .observations()
+                .iter()
+                .map(|o| crate::QuotaLimit {
+                    continue_until_reset: None,
+                    window: o.bucket.window.clone(),
+                    max_percent: 90.,
+                    max_age_ms: 60_000,
+                })
+                .collect(),
+        }],
+    }
+}
+
+#[test]
+fn selected_execution_reads_only_fresh_account_billing_and_settings() -> Result<()> {
+    for (provider, expected, count) in [
+        (Provider::Codex, "initialize\ninitialized\nserver/diagnostics\naccount/read\naccount/rateLimits/read\nconfig/read\n", 1),
+        (Provider::Claude, "initialize\nget_binary_version\nget_hooks_listing\nget_settings\nget_usage\n", 1),
+        (Provider::Antigravity, "/usage\n/hooks\n/config\n", 3),
+    ] {
+        let mut project = Project::try_new()?;
+        let fixture = project.fixture(provider)?;
+        let mut client = fixture.configured();
+        let discovery = client.discover(&mut project.store, &project.workspace)?;
+        client.accept_discovery(&discovery)?;
+        let assignment = assignment(&discovery);
+        let policy = policy(&discovery, &assignment);
+        let root = fixture.executable.parent().unwrap();
+        fs::write(root.join("trace-metadata"), "")?;
+        let trace = std::net::UdpSocket::bind("127.0.0.1:0")?;
+        trace.set_read_timeout(Some(std::time::Duration::from_secs(2)))?;
+        if provider == Provider::Antigravity {
+            fs::write(root.join("metadata-trace-port"), trace.local_addr()?.port().to_string())?;
+        }
+        let probe = MetadataProbe::start(client.provider, "test");
+        let fresh = client.discover_for_execution(&mut project.store, &project.workspace, false, &assignment)?;
+        assert_eq!(metadata_probe::process_count(), count, "{provider:?}");
+        drop(probe);
+        if provider == Provider::Antigravity {
+            let mut requests = String::new();
+            for _ in 0..count {
+                let mut buffer = [0u8; 128];
+                let size = trace.recv(&mut buffer)?;
+                requests.push_str(std::str::from_utf8(&buffer[..size])?);
+                requests.push('\n');
+            }
+            assert_eq!(requests, expected);
+            let mut buffer = [0u8; 128];
+            assert!(trace.recv(&mut buffer).is_err(), "No extra metadata process may run");
+        } else {
+            assert_eq!(fs::read_to_string(root.join("requests")).context("peer request trace")?, expected, "{provider:?}");
+            assert_eq!(fs::read_to_string(root.join("processes")).context("peer process trace")?.lines().count(), count as usize);
+        }
+        fresh.authorize(&assignment, &policy)?;
+        assert_eq!(fresh.capabilities(), discovery.capabilities());
+        let mut missing = assignment.clone();
+        missing.model.model = "missing-model".into();
+        let probe = MetadataProbe::start(client.provider, "test");
+        let error = client.discover_for_execution(&mut project.store, &project.workspace, false, &missing).err().unwrap();
+        assert!(error.to_string().contains("not in the connected account's catalog"));
+        assert_eq!(metadata_probe::process_count(), 0);
+        drop(probe);
+        client.compatibility = None;
+        let probe = MetadataProbe::start(client.provider, "test");
+        let error = client.discover_for_execution(&mut project.store, &project.workspace, false, &assignment).err().unwrap();
+        assert!(error.to_string().contains("no successful connection check"));
+        client.reject_connection("Required subscription settings could not be verified.".into())?;
+        let error = client.discover_for_execution(&mut project.store, &project.workspace, false, &assignment).err().unwrap();
+        assert!(error.to_string().contains("Required subscription settings"));
+        assert_eq!(metadata_probe::process_count(), 0);
+        drop(probe);
+    }
+    Ok(())
+}
+
+#[test]
+fn thin_execution_read_rejects_connection_evidence_invalidated_during_io() -> Result<()> {
+    use std::sync::{Arc, RwLock};
+
+    let mut project = Project::try_new()?;
+    let fixture = project.fixture(Provider::Codex)?;
+    let mut client = fixture.configured();
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    client.accept_discovery(&discovery)?;
+    let assignment = assignment(&discovery);
+    {
+        let mut connections = project.store.connections.write().unwrap();
+        connections.clients.push(client.clone());
+        connections.catalog = discovery.capabilities();
+    }
+    let connections = project.store.connections.clone();
+    let reason = "Required subscription settings could not be verified.";
+    let metadata = crate::MetadataPolicy::new(
+        Arc::new(RwLock::new(policy(&discovery, &assignment))),
+        Box::new(move |_, _| {
+            connections.write().unwrap().clients[0].reject_connection(reason.into())
+        }),
+    );
+    project.store.set_metadata_policy(metadata);
+    let error = client
+        .discover_for_execution(&mut project.store, &project.workspace, false, &assignment)
+        .err()
+        .expect("A completed failure must invalidate evidence from the in-flight read");
+    assert_eq!(error.to_string(), reason);
+    let connections = project.store.connections.read().unwrap();
+    assert!(connections.clients[0].compatibility.is_none());
+    assert_eq!(
+        connections.clients[0].connection_error.as_deref(),
+        Some(reason)
+    );
+    Ok(())
+}
+
+#[test]
+fn execution_fallback_keeps_a_label_changed_during_metadata_read() -> Result<()> {
+    use std::sync::{Arc, RwLock};
+
+    let mut project = Project::try_new()?;
+    let fixture = project.fixture(Provider::Codex)?;
+    let mut client = fixture.configured();
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    client.accept_discovery(&discovery)?;
+    client.label = Some("Original".into());
+    let assignment = assignment(&discovery);
+    {
+        let mut connections = project.store.connections.write().unwrap();
+        connections.clients.push(client.clone());
+        connections.catalog = discovery.capabilities();
+    }
+    let connections = project.store.connections.clone();
+    let metadata = crate::MetadataPolicy::new(
+        Arc::new(RwLock::new(policy(&discovery, &assignment))),
+        Box::new(move |_, _| {
+            connections.write().unwrap().clients[0].label = Some("Renamed".into());
+            Ok(())
+        }),
+    );
+    metadata.set_connection_writer(Box::new(|_, client, _| {
+        assert_eq!(client.label.as_deref(), Some("Renamed"));
+        Ok(())
+    }))?;
+    project.store.set_metadata_policy(metadata);
+    project.mode(Provider::Codex, "version-99.0.0")?;
+    client.discover_for_execution(&mut project.store, &project.workspace, false, &assignment)?;
+    let connections = project.store.connections.read().unwrap();
+    assert_eq!(connections.clients[0].label.as_deref(), Some("Renamed"));
+    assert_eq!(
+        connections.clients[0].cli_version.as_deref(),
+        Some("99.0.0")
+    );
+    Ok(())
+}
+
+#[test]
+fn execution_fallback_cannot_replace_a_newer_failed_connection_check() -> Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, RwLock};
+
+    let mut project = Project::try_new()?;
+    let fixture = project.fixture(Provider::Codex)?;
+    let mut client = fixture.configured();
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    client.accept_discovery(&discovery)?;
+    let assignment = assignment(&discovery);
+    {
+        let mut connections = project.store.connections.write().unwrap();
+        connections.clients.push(client.clone());
+        connections.catalog = discovery.capabilities();
+    }
+    let mut rejected = client.clone();
+    rejected.reject_connection("Required subscription settings could not be verified.".into())?;
+    // Model a check completed after the fallback but published before it takes the cache lock.
+    rejected.connection_checked_at_ns = u128::from(u64::MAX);
+    let expected = serde_json::to_value(&rejected)?;
+    let connections = project.store.connections.clone();
+    let metadata = crate::MetadataPolicy::new(
+        Arc::new(RwLock::new(policy(&discovery, &assignment))),
+        Box::new(move |_, _| {
+            connections.write().unwrap().clients[0] = rejected.clone();
+            Ok(())
+        }),
+    );
+    let saved = Arc::new(AtomicBool::new(false));
+    let writer_called = saved.clone();
+    metadata.set_connection_writer(Box::new(move |_, _, _| {
+        writer_called.store(true, Ordering::SeqCst);
+        Ok(())
+    }))?;
+    project.store.set_metadata_policy(metadata);
+    project.mode(Provider::Codex, "version-99.0.0")?;
+    let result =
+        client.discover_for_execution(&mut project.store, &project.workspace, false, &assignment);
+    assert!(
+        !saved.load(Ordering::SeqCst),
+        "Older evidence must not reach the settings writer"
+    );
+    let error = result
+        .err()
+        .expect("Older connection evidence must be rejected");
+    assert!(error.to_string().contains("a newer check finished"));
+    let connections = project.store.connections.read().unwrap();
+    assert_eq!(serde_json::to_value(&connections.clients[0])?, expected);
+    assert_eq!(connections.catalog, discovery.capabilities());
+    Ok(())
+}
+
+#[test]
+fn changed_execution_evidence_falls_back_once_then_uses_the_new_connection() -> Result<()> {
+    for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
+        let mut project = Project::try_new()?;
+        let fixture = project.fixture(provider)?;
+        let mut client = fixture.configured();
+        let probe = MetadataProbe::start(client.provider, "test");
+        let discovery = client.discover(&mut project.store, &project.workspace)?;
+        let full_processes = metadata_probe::process_count();
+        drop(probe);
+        client.accept_discovery(&discovery)?;
+        let assignment = assignment(&discovery);
+        project.mode(provider, "version-99.0.0")?;
+        if provider == Provider::Antigravity {
+            // Slash metadata has no version field; replacement is detected before launching it.
+            let bytes = fs::read(&client.executable)?;
+            fs::remove_file(&client.executable)?;
+            fs::write(&client.executable, bytes)?;
+            fs::set_permissions(&client.executable, fs::Permissions::from_mode(0o700))?;
+        }
+        let probe = MetadataProbe::start(client.provider, "test");
+        let refreshed = client.discover_for_execution(
+            &mut project.store,
+            &project.workspace,
+            false,
+            &assignment,
+        )?;
+        assert_eq!(refreshed.cli_version(), "99.0.0");
+        let fallback_processes = metadata_probe::process_count();
+        drop(probe);
+        let probe = MetadataProbe::start(client.provider, "test");
+        let next = client.discover_for_execution(
+            &mut project.store,
+            &project.workspace,
+            false,
+            &assignment,
+        )?;
+        assert_eq!(next.cli_version(), "99.0.0");
+        let expected = if provider == Provider::Antigravity {
+            3
+        } else {
+            1
+        };
+        assert_eq!(metadata_probe::process_count(), expected);
+        assert_eq!(
+            fallback_processes,
+            full_processes
+                + if provider == Provider::Antigravity {
+                    0
+                } else {
+                    1
+                },
+            "Changed evidence must perform exactly one full read"
+        );
+        drop(probe);
+    }
+    Ok(())
+}
+
+#[test]
+fn fresh_execution_reads_keep_account_quota_and_settings_rejections() -> Result<()> {
+    for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
+        let mut project = Project::try_new()?;
+        let fixture = project.fixture(provider)?;
+        let mut client = fixture.configured();
+        let discovery = client.discover(&mut project.store, &project.workspace)?;
+        client.accept_discovery(&discovery)?;
+        let mut assignment = assignment(&discovery);
+        let policy = policy(&discovery, &assignment);
+        let original = client.account.clone();
+        client.account = Some("other-account".into());
+        assignment.model.account = "other-account".into();
+        let error = client
+            .discover_for_execution(&mut project.store, &project.workspace, false, &assignment)
+            .err()
+            .unwrap();
+        assert!(
+            error.to_string().contains("signed-in account differs"),
+            "{error:#}"
+        );
+        client.account = original;
+        assignment.model.account = client.account.clone().unwrap();
+        project.mode(
+            provider,
+            if provider == Provider::Codex {
+                "quota-empty"
+            } else {
+                "empty-quota"
+            },
+        )?;
+        if let Ok(empty) = client.discover_for_execution(
+            &mut project.store,
+            &project.workspace,
+            false,
+            &assignment,
+        ) {
+            assert!(empty.authorize(&assignment, &policy).is_err());
+        }
+        let (mode, reason) = match provider {
+            Provider::Codex => continue,
+            Provider::Claude => ("hooks", "hook isolation"),
+            Provider::Antigravity => (
+                "terminal-sandbox",
+                "current inherited subscription settings",
+            ),
+        };
+        project.mode(provider, mode)?;
+        let error = client
+            .discover_for_execution(&mut project.store, &project.workspace, false, &assignment)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains(reason), "{error:#}");
+    }
+    Ok(())
+}
+
+#[test]
+fn thin_execution_metadata_adds_caps_and_keeps_existing_values() -> Result<()> {
+    use std::sync::{Arc, RwLock};
+
+    for (provider, first_mode, next_mode, window) in [
+        (Provider::Codex, "quota-weekly", "handoff", "300m"),
+        (Provider::Claude, "weekly-only", "handoff", "300m"),
+        (Provider::Antigravity, "handoff", "new-window", "daily"),
+    ] {
+        let mut project = Project::try_new()?;
+        let fixture = project.fixture(provider)?;
+        project.mode(provider, first_mode)?;
+        let mut client = fixture.configured();
+        let first = client.discover(&mut project.store, &project.workspace)?;
+        client.accept_discovery(&first)?;
+        let assignment = assignment(&first);
+        let current = Arc::new(RwLock::new(policy(&first, &assignment)));
+        let metadata = crate::MetadataPolicy::new(
+            current.clone(),
+            Box::new(|policy, observations| {
+                for model in &mut policy.models {
+                    for observation in observations {
+                        if observation.bucket.product == model.model.product
+                            && !model
+                                .limits
+                                .iter()
+                                .any(|limit| limit.window == observation.bucket.window)
+                        {
+                            model.limits.push(crate::QuotaLimit {
+                                window: observation.bucket.window.clone(),
+                                max_percent: 90.,
+                                max_age_ms: 60_000,
+                                continue_until_reset: None,
+                            });
+                        }
+                    }
+                }
+                Ok(())
+            }),
+        );
+        project.store.set_metadata_policy(metadata);
+        project.mode(provider, next_mode)?;
+        let next = client.discover_for_execution(
+            &mut project.store,
+            &project.workspace,
+            false,
+            &assignment,
+        )?;
+        next.authorize(&assignment, &current.read().unwrap())?;
+        {
+            let mut policy = current.write().unwrap();
+            let cap = policy.models[0]
+                .limits
+                .iter_mut()
+                .find(|cap| cap.window == window)
+                .unwrap();
+            assert_eq!(cap.max_percent, 90.);
+            cap.max_percent = 75.;
+        }
+        client.discover_for_execution(
+            &mut project.store,
+            &project.workspace,
+            false,
+            &assignment,
+        )?;
+        assert_eq!(
+            current.read().unwrap().models[0]
+                .limits
+                .iter()
+                .find(|cap| cap.window == window)
+                .unwrap()
+                .max_percent,
+            75.
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn selecting_another_executable_with_the_same_version_requires_full_evidence() -> Result<()> {
+    for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
+        let mut project = Project::try_new()?;
+        let fixture = project.fixture(provider)?;
+        let mut client = fixture.configured();
+        let discovery = client.discover(&mut project.store, &project.workspace)?;
+        client.accept_discovery(&discovery)?;
+        let assignment = assignment(&discovery);
+        let replacement = client.executable.with_file_name("peer-replacement");
+        fs::copy(&client.executable, &replacement)?;
+        client.executable = replacement;
+        assert!(
+            !client.has_current_evidence(),
+            "The previous path cannot verify another executable"
+        );
+        let probe = MetadataProbe::start(client.provider, "test");
+        let next = client.discover_for_execution(
+            &mut project.store,
+            &project.workspace,
+            false,
+            &assignment,
+        )?;
+        assert_eq!(next.cli_version(), discovery.cli_version());
+        assert!(
+            metadata_probe::process_count()
+                > if provider == Provider::Antigravity {
+                    3
+                } else {
+                    1
+                }
+        );
         drop(probe);
     }
     Ok(())

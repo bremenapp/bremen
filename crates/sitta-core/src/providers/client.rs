@@ -69,6 +69,13 @@ pub struct Client {
     pub compatibility: Option<CliCompatibility>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rehearsal: Option<super::Rehearsal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_evidence: Option<Box<super::ConnectionEvidence>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_error: Option<String>,
+    /// Orders completed metadata checks so an older settings edit cannot replace newer evidence.
+    #[serde(default)]
+    pub connection_checked_at_ns: u128,
     /// Last accepted catalog diagnostics, used without launching the CLI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_catalog: Option<ModelCatalogDiagnostics>,
@@ -87,6 +94,83 @@ pub enum ConnectionStage {
     Cancelled,
 }
 impl Client {
+    /// Accept only a successful metadata connection; this never changes execution policy.
+    pub fn accept_discovery(&mut self, discovery: &Discovery) -> Result<()> {
+        ensure!(
+            self.account
+                .as_deref()
+                .is_none_or(|id| id == discovery.account()),
+            "The signed-in account differs from the registered account. Check the connection."
+        );
+        let provider = match discovery {
+            Discovery::Codex(_) => Provider::Codex,
+            Discovery::Claude(_) => Provider::Claude,
+            Discovery::Antigravity(_) => Provider::Antigravity,
+        };
+        ensure!(
+            self.provider == provider,
+            "Connection evidence belongs to another provider"
+        );
+        let (models, role_tools, source_tag_supported) = match discovery {
+            Discovery::Codex(d) => (
+                serde_json::to_value(&d.models)?,
+                d.role_tools,
+                d.source_tag_supported,
+            ),
+            Discovery::Claude(d) => (serde_json::to_value(&d.models)?, d.role_tools, false),
+            Discovery::Antigravity(d) => (serde_json::to_value(&d.models)?, d.role_tools, false),
+        };
+        let identity = match discovery.rehearsal() {
+            Some(identity) => identity.clone(),
+            None => super::Rehearsal::read(discovery.cli_version(), &[&self.executable])?,
+        };
+        self.connection_evidence = Some(Box::new(super::ConnectionEvidence {
+            identity,
+            models,
+            role_tools,
+            source_tag_supported,
+        }));
+        self.connection_checked_at_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        self.connection_error = None;
+        self.account = Some(discovery.account().to_owned());
+        self.cli_version = Some(discovery.cli_version().to_owned());
+        self.compatibility = Some(discovery.compatibility());
+        self.rehearsal = discovery.rehearsal().cloned();
+        self.model_catalog = Some(discovery.model_catalog().clone());
+        Ok(())
+    }
+
+    /// Remember a failed required connection check without discarding its diagnostic reason.
+    pub fn reject_connection(&mut self, reason: String) -> Result<()> {
+        self.compatibility = None;
+        self.connection_error = Some(reason);
+        self.connection_checked_at_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        Ok(())
+    }
+
+    /// Executable identity only; account and user settings still require a fresh read.
+    #[must_use]
+    pub fn has_current_evidence(&self) -> bool {
+        self.connection_evidence.as_ref().is_some_and(|evidence| {
+            self.cli_version.as_deref().is_some_and(|version| {
+                evidence
+                    .identity
+                    .matches_executable(&self.executable, version)
+            })
+        })
+    }
+
+    pub(crate) fn same_connection(&self, other: &Self) -> bool {
+        self.provider == other.provider
+            && self.account == other.account
+            && self.profile == other.profile
+            && self.executable == other.executable
+    }
+
     /// Installation maintenance uses the selected launcher and its companion
     /// runtime, without opening a model session or changing an account profile.
     pub fn update_command(&self) -> Result<crate::supervisor::ProcessCommand> {
@@ -121,6 +205,9 @@ impl Client {
             cli_version: None,
             compatibility: None,
             rehearsal: None,
+            connection_evidence: None,
+            connection_error: None,
+            connection_checked_at_ns: 0,
             model_catalog: None,
         }
     }
@@ -241,15 +328,164 @@ impl Client {
         self.discover_with_progress(store, workspace, allow_credits, &mut |_| {})
     }
 
-    /// Keeps fresh admission evidence for the selected account; only rehearsals are cached.
+    /// Refresh account/configuration evidence; only changed executable evidence retries full discovery.
     pub fn discover_for_execution(
         &self,
         store: &mut Store,
         workspace: &Path,
         allow_credits: bool,
+        assignment: &Assignment,
     ) -> Result<Discovery> {
         let probe = MetadataProbe::start(self.provider, "execution_selected");
-        probe.finish(self.discover_metadata(store, workspace, allow_credits, &mut |_| {}))
+        let result = (|| {
+            let client = {
+                let connections = store.connections.read().map_err(|_| {
+                    anyhow::anyhow!("Connection evidence is unavailable after a failed update")
+                })?;
+                if let Some(client) = connections
+                    .clients
+                    .iter()
+                    .find(|client| self.same_connection(client))
+                {
+                    ensure!(
+                        connections
+                            .catalog
+                            .iter()
+                            .any(|entry| entry.model == assignment.model),
+                        "The selected model is not in the connected account's catalog"
+                    );
+                    client.clone()
+                } else {
+                    self.clone()
+                }
+            };
+            client.validate()?;
+            if let Some(reason) = &client.connection_error {
+                anyhow::bail!("{reason}");
+            }
+            ensure!(
+                client.account.is_some()
+                    && client.compatibility.is_some()
+                    && client.cli_version.is_some(),
+                "This account has no successful connection check. Check the connection."
+            );
+            ensure!(
+                client.matches(&assignment.model),
+                "The selected account is not connected"
+            );
+            // Model identity is checked against saved metadata before opening any execution session.
+            if let Some(evidence) = &client.connection_evidence {
+                let known = match client.provider {
+                    Provider::Codex => serde_json::from_value::<Vec<crate::codex::CodexModel>>(
+                        evidence.models.clone(),
+                    )?
+                    .iter()
+                    .any(|m| m.model == assignment.model.model),
+                    Provider::Claude => serde_json::from_value::<Vec<crate::claude::ClaudeModel>>(
+                        evidence.models.clone(),
+                    )?
+                    .iter()
+                    .any(|m| m.model == assignment.model.model),
+                    Provider::Antigravity => {
+                        serde_json::from_value::<Vec<String>>(evidence.models.clone())?
+                            .contains(&assignment.model.model)
+                    }
+                };
+                ensure!(
+                    known,
+                    "The selected model is not in the connected account's catalog"
+                );
+            }
+            if client.has_current_evidence() {
+                let read = match client.provider {
+                    Provider::Codex => {
+                        CodexDiscovery::read_for_execution(store, &client, workspace, allow_credits)
+                            .map(Discovery::Codex)
+                    }
+                    Provider::Claude => ClaudeDiscovery::read_for_execution(
+                        store,
+                        &client,
+                        workspace,
+                        allow_credits,
+                        assignment,
+                    )
+                    .map(Discovery::Claude),
+                    Provider::Antigravity => {
+                        AntigravityDiscovery::read_for_execution(store, &client, allow_credits)
+                            .map(Discovery::Antigravity)
+                    }
+                };
+                match read {
+                    Err(error) if error.is::<super::ChangedConnection>() => {}
+                    Err(error) => return Err(error),
+                    Ok(discovery) => {
+                        let connections = store.connections.read().map_err(|_| {
+                            anyhow::anyhow!(
+                                "Connection evidence is unavailable after a failed update"
+                            )
+                        })?;
+                        // A completed check may invalidate saved evidence while the CLI is read.
+                        if let Some(current) = connections.clients.iter().find(|current| {
+                            client.same_connection(current)
+                                && current.connection_checked_at_ns
+                                    > client.connection_checked_at_ns
+                        }) {
+                            if let Some(reason) = &current.connection_error {
+                                anyhow::bail!("{reason}");
+                            }
+                            anyhow::bail!("Check the connection again because a newer check finished while this read was running.");
+                        }
+                        return Ok(discovery);
+                    }
+                }
+            }
+            let discovery =
+                client.discover_metadata(store, workspace, allow_credits, &mut |_| {})?;
+            let catalog = discovery.capabilities();
+            let mut updated = client.clone();
+            updated.accept_discovery(&discovery)?;
+            // Persist before publishing to other workers; model messages never enter this boundary.
+            let mut connections = store.connections.write().map_err(|_| {
+                anyhow::anyhow!("Connection evidence is unavailable after a failed update")
+            })?;
+            if let Some(saved) = connections
+                .clients
+                .iter()
+                .find(|saved| client.same_connection(saved))
+            {
+                ensure!(
+                    saved.connection_checked_at_ns <= updated.connection_checked_at_ns,
+                    "Check the connection again because a newer check finished before this result could be saved."
+                );
+                // Metadata cannot replace a name edited while the CLI was being read.
+                updated.label = saved.label.clone();
+            }
+            if let Some(policy) = &store.metadata_policy {
+                policy.save_connection(&updated, &catalog)?;
+            }
+            if let Some(saved) = connections
+                .clients
+                .iter_mut()
+                .find(|saved| client.same_connection(saved))
+            {
+                *saved = updated;
+            } else {
+                connections.clients.push(updated);
+            }
+            connections
+                .catalog
+                .retain(|entry| !client.matches(&entry.model));
+            connections.catalog.extend(catalog);
+            ensure!(
+                discovery
+                    .capabilities()
+                    .iter()
+                    .any(|entry| entry.model == assignment.model),
+                "The selected model is not in the connected account's catalog"
+            );
+            Ok(discovery)
+        })();
+        probe.finish(result)
     }
 
     pub fn discover_with_progress(

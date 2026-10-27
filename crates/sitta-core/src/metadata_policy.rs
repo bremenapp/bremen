@@ -1,4 +1,5 @@
-use crate::{Policy, QuotaObservation};
+use crate::providers::Client;
+use crate::{ModelCapabilities, Policy, QuotaObservation};
 use anyhow::{Context, Result};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -8,17 +9,28 @@ use std::sync::{Arc, Mutex, RwLock};
 pub type MetadataPolicyUpdate =
     dyn Fn(&mut Policy, &[QuotaObservation]) -> Result<()> + Send + Sync;
 
+pub type MetadataConnectionUpdate =
+    dyn Fn(&mut Policy, &Client, &[ModelCapabilities]) -> Result<()> + Send + Sync;
+
+struct MetadataWriters {
+    quota: Box<MetadataPolicyUpdate>,
+    connection: Option<Box<MetadataConnectionUpdate>>,
+}
+
 /// Shared by task workers and background metadata readers for one app runtime.
 #[derive(Clone)]
 pub struct MetadataPolicy {
     pub(crate) policy: Arc<RwLock<Policy>>,
-    update: Arc<Mutex<Option<Box<MetadataPolicyUpdate>>>>,
+    update: Arc<Mutex<Option<MetadataWriters>>>,
 }
 impl MetadataPolicy {
     pub(crate) fn new(policy: Arc<RwLock<Policy>>, update: Box<MetadataPolicyUpdate>) -> Self {
         Self {
             policy,
-            update: Arc::new(Mutex::new(Some(update))),
+            update: Arc::new(Mutex::new(Some(MetadataWriters {
+                quota: update,
+                connection: None,
+            }))),
         }
     }
 
@@ -30,6 +42,40 @@ impl MetadataPolicy {
         if let Ok(mut update) = self.update.lock() {
             update.take();
         }
+    }
+
+    pub(crate) fn set_connection_writer(
+        &self,
+        writer: Box<MetadataConnectionUpdate>,
+    ) -> Result<()> {
+        let mut gate = self.update.lock().map_err(|_| {
+            anyhow::anyhow!("Metadata settings are unavailable after a failed update")
+        })?;
+        gate.as_mut()
+            .context("The app is closing; connection evidence was not saved")?
+            .connection = Some(writer);
+        Ok(())
+    }
+
+    pub(crate) fn save_connection(
+        &self,
+        client: &Client,
+        catalog: &[ModelCapabilities],
+    ) -> Result<()> {
+        let mut policy = self.policy.write().map_err(|_| {
+            anyhow::anyhow!("Execution policy is unavailable after a failed settings update")
+        })?;
+        let gate = self.update.lock().map_err(|_| {
+            anyhow::anyhow!("Metadata settings are unavailable after a failed update")
+        })?;
+        let writers = gate
+            .as_ref()
+            .context("The app is closing; connection evidence was not saved")?;
+        let writer = writers
+            .connection
+            .as_ref()
+            .context("Connection evidence cannot be saved by this host")?;
+        writer(&mut policy, client, catalog)
     }
 
     pub(crate) fn observe(&self, observations: &[QuotaObservation]) -> Result<()> {
@@ -45,7 +91,7 @@ impl MetadataPolicy {
         let update = update
             .as_ref()
             .context("The app is closing; usage limits were not saved")?;
-        update(&mut policy, observations).context("Could not save usage limits")
+        (update.quota)(&mut policy, observations).context("Could not save usage limits")
     }
 }
 

@@ -49,7 +49,7 @@ fn quota_fixture(mode: &str, limits: BTreeMap<String, f64>) -> Result<(Project, 
     for member in host.store.default_crew()?.config.roles {
         let role = host.store.role_revision(member.definition.unwrap())?;
         let mut definition = role.definition;
-        definition.model = Some(host.settings.catalog[0].model.clone());
+        definition.model = Some(host.settings.runtime.catalog[0].model.clone());
         definition.effort = Some("high".into());
         host.dispatch(Request::UpdateRole {
             expected: role.reference,
@@ -814,7 +814,7 @@ fn native_contract_matches_swift() -> Result<()> {
             speed: Default::default(),
             symbol: RoleSymbol::Sparkles,
             effort: Some(Effort::Level("low".into())),
-            model: Some(host.settings.catalog[0].model.clone()),
+            model: Some(host.settings.runtime.catalog[0].model.clone()),
             name: "Protocol role".into(),
             instructions: "Inspect the fixture".into(),
             functions: vec![],
@@ -1673,7 +1673,7 @@ fn native_host_answers_limit_questions_through_text_and_structured_requests() ->
         assert!(body.contains(&details.role));
         assert!(body.contains(details.window.as_deref().unwrap()));
         assert!(details.resets_ms > 0);
-        assert_eq!(details.model, host.settings.catalog[0].model);
+        assert_eq!(details.model, host.settings.runtime.catalog[0].model);
         let request: Request = if structured {
             let choice = if answer == "기다리기" {
                 LimitChoice::Wait
@@ -1968,10 +1968,10 @@ fn configured_host_lead(host: &mut AppHost) -> Result<RoleRevision> {
         .find(|r| r.definition.name == "Lead")
         .unwrap();
     let mut definition = lead.definition;
-    definition.model = Some(host.settings.catalog[0].model.clone());
+    definition.model = Some(host.settings.runtime.catalog[0].model.clone());
     definition.effort = Some(Effort::Level("low".into()));
     host.store
-        .update_role(lead.reference, definition, &host.settings.catalog)
+        .update_role(lead.reference, definition, &host.settings.runtime.catalog)
 }
 fn host_lead_binding(role: RoleRef) -> RoleBinding {
     RoleBinding {
@@ -1987,7 +1987,7 @@ fn create_host_role(host: &mut AppHost, name: &str) -> Result<RoleRevision> {
         speed: Default::default(),
         symbol: RoleSymbol::Sparkles,
         effort: Some(Effort::Level("low".into())),
-        model: Some(host.settings.catalog[0].model.clone()),
+        model: Some(host.settings.runtime.catalog[0].model.clone()),
         name: name.into(),
         instructions: "Handle the fixture request".into(),
         functions: vec![],
@@ -2050,13 +2050,13 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
     let mut changed = updated.definition.clone();
     changed.effort = Some("high".into());
-    let changed = host
-        .store
-        .update_role(updated.reference, changed, &host.settings.catalog)?;
+    let changed =
+        host.store
+            .update_role(updated.reference, changed, &host.settings.runtime.catalog)?;
     let restored = host.store.update_role(
         changed.reference,
         updated.definition.clone(),
-        &host.settings.catalog,
+        &host.settings.runtime.catalog,
     )?;
     assert_eq!(restored.definition, updated.definition);
     assert!(host
@@ -2131,10 +2131,10 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
                 .definition
                 .unwrap();
             let mut definition = host.store.role_revision(lead)?.definition;
-            definition.model = Some(host.settings.catalog[0].model.clone());
+            definition.model = Some(host.settings.runtime.catalog[0].model.clone());
             definition.effort = Some(Effort::Level("low".into()));
             host.store
-                .update_role(lead, definition, &host.settings.catalog)?
+                .update_role(lead, definition, &host.settings.runtime.catalog)?
         } else {
             configured_host_lead(&mut host)?
         };
@@ -2153,7 +2153,7 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
                             required: false,
                         }],
                         Some(first.reference.id),
-                        &host.settings.catalog,
+                        &host.settings.runtime.catalog,
                     )?
                     .reference,
             },
@@ -2586,7 +2586,7 @@ fn role_removal_and_team_membership_requests_preserve_pinned_tasks() -> Result<(
 #[test]
 fn platform_advertised_effort_can_be_saved_without_a_delegation_ban() -> Result<()> {
     let (p, mut host) = fixture()?;
-    let model = host.settings.catalog[0].model.clone();
+    let model = host.settings.runtime.catalog[0].model.clone();
     let lead = host
         .store
         .roles()?
@@ -2608,7 +2608,7 @@ fn platform_advertised_effort_can_be_saved_without_a_delegation_ban() -> Result<
     drop(host);
     let reopened = AppHost::open(p.root.path())?;
     assert!(
-        matches!(&reopened.settings.catalog[0].effort, EffortSupport::Levels(levels) if levels.iter().any(|v| v == "ultra"))
+        matches!(&reopened.settings.runtime.catalog[0].effort, EffortSupport::Levels(levels) if levels.iter().any(|v| v == "ultra"))
     );
     assert_eq!(reopened.store.role_revision(created.reference)?, created);
     Ok(())
@@ -2621,14 +2621,14 @@ fn saved_computer_use_role(host: &mut AppHost) -> Result<RoleRevision> {
             requires_computer_use: true,
 
             symbol: RoleSymbol::Cursor,
-            model: Some(host.settings.catalog[0].model.clone()),
+            model: Some(host.settings.runtime.catalog[0].model.clone()),
             effort: Some("high".into()),
             speed: Default::default(),
             name: "Computer Use".into(),
             instructions: "Inspect the running app with screen tools.".into(),
             functions: vec![],
         },
-        &host.settings.catalog,
+        &host.settings.runtime.catalog,
     )
 }
 
@@ -2938,8 +2938,8 @@ fn task_usage_contract_preserves_failed_cancelled_and_missing_reports() -> Resul
 #[test]
 fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Result<()> {
     let (_p, mut host) = fixture()?;
-    host.settings.catalog[0].speeds = vec![Speed::Standard, Speed::Fast];
-    host.settings.catalog[0].unavailable_speeds = vec![UnavailableSpeed {
+    host.settings.runtime.catalog[0].speeds = vec![Speed::Standard, Speed::Fast];
+    host.settings.runtime.catalog[0].unavailable_speeds = vec![UnavailableSpeed {
         value: Speed::Ultrafast,
         reason: SpeedUnavailableReason::AdditionalBilling,
         provider_reason: None,
@@ -2951,7 +2951,7 @@ fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Resu
         .find(|r| r.definition.name == "Lead")
         .unwrap();
     let mut definition = lead.definition.clone();
-    definition.model = Some(host.settings.catalog[0].model.clone());
+    definition.model = Some(host.settings.runtime.catalog[0].model.clone());
     definition.effort = Some("high".into());
     definition.speed = Speed::Fast;
     let role: RoleRevision = serde_json::from_value(host.dispatch(Request::UpdateRole {
@@ -2965,7 +2965,7 @@ fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Resu
             required: false,
         }],
         None,
-        &host.settings.catalog,
+        &host.settings.runtime.catalog,
     )?;
     let id = crew.config.roles[0].id.clone();
     let workspace = tempfile::tempdir()?;
@@ -2980,9 +2980,11 @@ fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Resu
         Speed::Fast
     );
     definition.speed = Speed::Standard;
-    let changed =
-        host.store
-            .update_role(role.reference, definition.clone(), &host.settings.catalog)?;
+    let changed = host.store.update_role(
+        role.reference,
+        definition.clone(),
+        &host.settings.runtime.catalog,
+    )?;
     assert_eq!(
         host.store
             .task_crew_revision(task.id)?
@@ -3005,7 +3007,7 @@ fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Resu
     let changed = host.store.update_role(
         changed.reference,
         definition.clone(),
-        &host.settings.catalog,
+        &host.settings.runtime.catalog,
     )?;
     let current = host
         .store
@@ -3070,6 +3072,7 @@ fn claude_credit_permission_can_be_revoked_when_the_cli_is_unavailable() -> Resu
         .allows_credits(Provider::Claude, &account));
     let capability = host
         .settings
+        .runtime
         .catalog
         .iter()
         .find(|m| m.model.provider == "anthropic")
@@ -3132,6 +3135,7 @@ fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Resu
         .allows_credits(Provider::Claude, &account));
     let capability = host
         .settings
+        .runtime
         .catalog
         .iter()
         .find(|c| c.model.provider == "anthropic")
@@ -3167,6 +3171,7 @@ fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Resu
     })?;
     assert!(host
         .settings
+        .runtime
         .catalog
         .iter()
         .find(|c| c.model.provider == "anthropic")
@@ -3187,6 +3192,7 @@ fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Resu
         })?;
         let capability = host
             .settings
+            .runtime
             .catalog
             .iter()
             .find(|c| c.model.provider == "anthropic")
@@ -3696,6 +3702,33 @@ fn connection_result(host: &mut AppHost) -> Result<Value> {
     }
 }
 
+fn assert_connection_update_preserves_settings(
+    before: &[u8],
+    after: &[u8],
+    account: usize,
+) -> Result<()> {
+    let mut before: Value = serde_json::from_slice(before)?;
+    let mut after: Value = serde_json::from_slice(after)?;
+    for settings in [&mut before, &mut after] {
+        let client = settings["runtime"]["clients"][account]
+            .as_object_mut()
+            .context("the saved account is an object")?;
+        for field in [
+            "connection_evidence",
+            "connection_checked_at_ns",
+            "connection_error",
+            "compatibility",
+        ] {
+            client.remove(field);
+        }
+    }
+    assert_eq!(
+        after, before,
+        "a connection check must preserve user settings"
+    );
+    Ok(())
+}
+
 fn runtime_check_connection_result(cancel: bool) -> Result<Value> {
     let (p, mut host) = fixture()?;
     let client = host.settings.runtime.clients[0].clone();
@@ -3725,7 +3758,19 @@ fn runtime_check_connection_result(cancel: bool) -> Result<Value> {
     // Closing the peer after cancellation must not turn it into a runtime failure.
     fs::write(root.join("runtime-release"), "")?;
     let done = connection_result(&mut host)?;
-    assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+    let after = fs::read(p.root.path().join("settings.json"))?;
+    if cancel {
+        assert_eq!(after, saved);
+    } else {
+        assert_connection_update_preserves_settings(&saved, &after, 0)?;
+        let client = &host.settings.runtime.clients[0];
+        assert!(client.compatibility.is_none());
+        assert!(
+            client.connection_error.as_ref().is_some_and(
+                |reason| reason.contains("code-mode host handshake and runtime identity")
+            )
+        );
+    }
     assert!(!host.connection.busy());
     assert!(!root.join("turn-requests").exists());
     Ok(done)
@@ -3830,7 +3875,11 @@ fn connection_progress_arrives_before_metadata_finishes_and_preserves_policy() -
         done["connection"]["compatibility"]["status"],
         "tested_version"
     );
-    assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+    assert_connection_update_preserves_settings(
+        &saved,
+        &fs::read(p.root.path().join("settings.json"))?,
+        0,
+    )?;
     assert_eq!(
         done["connections"][0]["inheritance"],
         done["connection"]["inheritance"]
@@ -3974,7 +4023,14 @@ fn failed_connection_keeps_existing_clients_tasks_and_limits() -> Result<()> {
     })?;
     let failed = connection_result(&mut host)?;
     assert_eq!(failed["connection"]["failed_stage"], "checking_login");
-    assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+    assert_connection_update_preserves_settings(
+        &saved,
+        &fs::read(p.root.path().join("settings.json"))?,
+        0,
+    )?;
+    let client = &host.settings.runtime.clients[0];
+    assert!(client.compatibility.is_none());
+    assert!(client.connection_error.is_some());
     Ok(())
 }
 
@@ -4158,30 +4214,30 @@ fn credit_permissions_are_independent_persisted_and_revocable_offline() -> Resul
 fn codex_credit_revocation_removes_only_unconfirmed_speeds_offline() -> Result<()> {
     let (p, mut host) = fixture()?;
     let db = rusqlite::Connection::open(&p.db)?;
-    let account = host.settings.catalog[0].model.account.clone();
+    let account = host.settings.runtime.catalog[0].model.account.clone();
     let original: String = db.query_row(
         "SELECT data FROM provider_snapshots WHERE provider='openai' AND account=?1",
         [&account],
         |row| row.get(0),
     )?;
-    host.settings.catalog[0].speeds = vec![Speed::Standard, Speed::Fast, Speed::Ultrafast];
+    host.settings.runtime.catalog[0].speeds = vec![Speed::Standard, Speed::Fast, Speed::Ultrafast];
     let crew = host.store.default_crew()?;
     let role = host
         .store
         .role_revision(crew.config.roles[0].definition.unwrap())?;
     let mut definition = role.definition;
     definition.speed = Speed::Ultrafast;
-    let role = host
-        .store
-        .update_role(role.reference, definition, &host.settings.catalog)?;
+    let role =
+        host.store
+            .update_role(role.reference, definition, &host.settings.runtime.catalog)?;
     let saved = host.store.default_crew()?;
     let roles = serde_json::to_value(host.store.roles()?)?;
     let task = serde_json::to_value(host.store.task(p.task.id)?)?;
-    let mut sibling = host.settings.catalog[0].clone();
+    let mut sibling = host.settings.runtime.catalog[0].clone();
     sibling.model.account = "other-account".into();
     // No snapshot exists for this sibling. Revoking it by mistake would strip
     // these speeds, so the unchanged entry proves the account boundary.
-    host.settings.catalog.push(sibling.clone());
+    host.settings.runtime.catalog.push(sibling.clone());
     host.settings.runtime.clients[0].executable = p.root.path().join("offline-codex");
     for (plan, ordinary, available, expected) in [
         (
@@ -4232,15 +4288,15 @@ fn codex_credit_revocation_removes_only_unconfirmed_speeds_offline() -> Result<(
             .runtime
             .policy
             .set_credits(Provider::Codex, &account, true);
-        host.settings.catalog[0].speeds = available.clone();
-        host.settings.catalog[0].unavailable_speeds.clear();
+        host.settings.runtime.catalog[0].speeds = available.clone();
+        host.settings.runtime.catalog[0].unavailable_speeds.clear();
         host.dispatch(Request::SetAccountCredits {
             provider: Provider::Codex,
             account: account.clone(),
             allowed: false,
         })?;
         assert_eq!(
-            host.settings.catalog[0].speeds, expected,
+            host.settings.runtime.catalog[0].speeds, expected,
             "{plan:?}/{ordinary:?}"
         );
         let unavailable_speeds = available
@@ -4248,7 +4304,7 @@ fn codex_credit_revocation_removes_only_unconfirmed_speeds_offline() -> Result<(
             .filter(|speed| !expected.contains(speed));
         for speed in unavailable_speeds {
             assert!(
-                host.settings.catalog[0]
+                host.settings.runtime.catalog[0]
                     .unavailable_speeds
                     .iter()
                     .any(|s| s.value == speed
@@ -4267,20 +4323,23 @@ fn codex_credit_revocation_removes_only_unconfirmed_speeds_offline() -> Result<(
                     .is_err());
             }
         }
-        assert_eq!(host.settings.catalog[1], sibling);
+        assert_eq!(host.settings.runtime.catalog[1], sibling);
         assert_eq!(host.store.default_crew()?, saved);
         assert_eq!(serde_json::to_value(host.store.roles()?)?, roles);
         assert_eq!(serde_json::to_value(host.store.task(p.task.id)?)?, task);
     }
     db.execute("DELETE FROM provider_snapshots WHERE provider='openai'", [])?;
-    host.settings.catalog[0].speeds = vec![Speed::Standard, Speed::Fast];
+    host.settings.runtime.catalog[0].speeds = vec![Speed::Standard, Speed::Fast];
     host.dispatch(Request::SetAccountCredits {
         provider: Provider::Codex,
         account: account.clone(),
         allowed: false,
     })?;
-    assert_eq!(host.settings.catalog[0].speeds, vec![Speed::Standard]);
-    assert_eq!(host.settings.catalog[1], sibling);
+    assert_eq!(
+        host.settings.runtime.catalog[0].speeds,
+        vec![Speed::Standard]
+    );
+    assert_eq!(host.settings.runtime.catalog[1], sibling);
     Ok(())
 }
 
@@ -4301,7 +4360,7 @@ fn multiple_accounts_preserve_policies_and_reconnect_by_identity() -> Result<()>
             73.,
             &BTreeMap::new(),
         )?;
-        let first = host.settings.catalog[0].model.clone();
+        let first = host.settings.runtime.catalog[0].model.clone();
         let policy = serde_json::to_value(&host.settings.runtime.policy.models)?;
         fs::write(root.join("login-account"), "second@example.test")?;
         host.dispatch(Request::BeginAccountLogin {
@@ -4313,7 +4372,7 @@ fn multiple_accounts_preserve_policies_and_reconnect_by_identity() -> Result<()>
         let done = connection_result(&mut host)?;
         assert_eq!(done["connection"]["stage"], "connected", "{done}");
         assert_eq!(host.settings.runtime.clients.len(), 2);
-        assert_eq!(host.settings.catalog.len(), 2);
+        assert_eq!(host.settings.runtime.catalog.len(), 2);
         let second = host
             .settings
             .runtime
@@ -4359,7 +4418,11 @@ fn multiple_accounts_preserve_policies_and_reconnect_by_identity() -> Result<()>
             connection_result(&mut host)?["connection"]["stage"],
             "failed"
         );
-        assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+        assert_connection_update_preserves_settings(
+            &saved,
+            &fs::read(p.root.path().join("settings.json"))?,
+            1,
+        )?;
         fs::remove_file(root.join("login-fails"))?;
         host.dispatch(Request::BeginConnection {
             provider,
@@ -4373,7 +4436,11 @@ fn multiple_accounts_preserve_policies_and_reconnect_by_identity() -> Result<()>
             connection_result(&mut host)?["connection"]["stage"],
             "connected"
         );
-        assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+        assert_connection_update_preserves_settings(
+            &saved,
+            &fs::read(p.root.path().join("settings.json"))?,
+            1,
+        )?;
         fs::write(profile.join("fixture-account"), "unexpected@example.test")?;
         host.dispatch(Request::BeginConnection {
             provider,
@@ -4387,12 +4454,16 @@ fn multiple_accounts_preserve_policies_and_reconnect_by_identity() -> Result<()>
             connection_result(&mut host)?["connection"]["stage"],
             "failed"
         );
-        assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
+        assert_connection_update_preserves_settings(
+            &saved,
+            &fs::read(p.root.path().join("settings.json"))?,
+            1,
+        )?;
         host.dispatch(Request::Shutdown {})?;
         drop(host);
         let host = AppHost::open(p.root.path())?;
         assert_eq!(host.settings.runtime.clients.len(), 2);
-        assert_eq!(host.settings.catalog.len(), 2);
+        assert_eq!(host.settings.runtime.catalog.len(), 2);
         assert_eq!(host.home(None)?["catalog"][1]["account_label"], "회사");
         assert_eq!(
             host.home(None)?["policy"]["windows"]
@@ -4441,7 +4512,7 @@ fn cancelled_account_login_stops_child_and_keeps_a_retryable_registration() -> R
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(fs::read(root.join("login-writes"))?, last_write);
         assert!(!host.connection.busy());
-        assert!(host.settings.catalog.is_empty());
+        assert!(host.settings.runtime.catalog.is_empty());
         assert!(host.settings.runtime.policy.models.is_empty());
         assert!(host.settings.runtime.clients[0].account.is_none());
         host.dispatch(Request::Shutdown {})?;
@@ -4481,7 +4552,7 @@ fn account_migration_and_failed_or_duplicate_login_preserve_existing_authority()
             73.,
             &BTreeMap::new(),
         )?;
-        let account = host.settings.catalog[0].model.account.clone();
+        let account = host.settings.runtime.catalog[0].model.account.clone();
         let policy = serde_json::to_value(&host.settings.runtime.policy)?;
         let roles = serde_json::to_value(host.store.roles()?)?;
         let crew = host.store.default_crew()?;
@@ -4529,7 +4600,7 @@ fn account_migration_and_failed_or_duplicate_login_preserve_existing_authority()
             .as_str()
             .unwrap()
             .contains("already registered"));
-        assert_eq!(host.settings.catalog.len(), 1);
+        assert_eq!(host.settings.runtime.catalog.len(), 1);
         assert!(host.settings.runtime.clients[1].account.is_none());
         assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
         assert_eq!(serde_json::to_value(host.store.roles()?)?, roles);
@@ -4545,7 +4616,7 @@ fn account_migration_and_failed_or_duplicate_login_preserve_existing_authority()
             connection_result(&mut host)?["connection"]["stage"],
             "connected"
         );
-        assert_eq!(host.settings.catalog.len(), 2);
+        assert_eq!(host.settings.runtime.catalog.len(), 2);
         assert!(host.settings.runtime.policy.models[1]
             .limits
             .iter()
@@ -4750,7 +4821,7 @@ fn no_cap_uses_100_and_preserves_credit_policy() -> Result<()> {
 fn reconnection_reports_new_models_without_granting_permissions() -> Result<()> {
     let (p, mut host) = fixture()?;
     let policy = serde_json::to_value(&host.settings.runtime.policy)?;
-    let catalog = serde_json::to_value(&host.settings.catalog)?;
+    let catalog = serde_json::to_value(&host.settings.runtime.catalog)?;
     p.mode(FixtureProvider::Codex, "new-models")?;
     host.dispatch(Request::BeginConnection {
         account: None,
@@ -4769,7 +4840,10 @@ fn reconnection_reports_new_models_without_granting_permissions() -> Result<()> 
         ])
     );
     assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
-    assert_eq!(serde_json::to_value(&host.settings.catalog)?, catalog);
+    assert_eq!(
+        serde_json::to_value(&host.settings.runtime.catalog)?,
+        catalog
+    );
     p.mode(FixtureProvider::Codex, "new-only-models")?;
     host.dispatch(Request::BeginConnection {
         account: None,
@@ -4786,7 +4860,10 @@ fn reconnection_reports_new_models_without_granting_permissions() -> Result<()> 
         done["connection"]["model_catalog"]
     );
     assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
-    assert_eq!(serde_json::to_value(&host.settings.catalog)?, catalog);
+    assert_eq!(
+        serde_json::to_value(&host.settings.runtime.catalog)?,
+        catalog
+    );
     assert!(!host.settings.runtime.clients[0]
         .executable
         .parent()
@@ -4814,7 +4891,8 @@ fn synchronous_catalog_replies() -> Result<BTreeMap<String, Value>> {
     let mut previous: Value = serde_json::from_slice(&saved)?;
     previous["runtime"]["clients"][0]["model_catalog"] = verified["model_catalog"].clone();
     let saved = fs::read(p.root.path().join("settings.json"))?;
-    assert_eq!(serde_json::from_slice::<Value>(&saved)?, previous);
+    assert_connection_update_preserves_settings(&serde_json::to_vec(&previous)?, &saved, 0)?;
+    assert!(host.settings.runtime.clients[0].has_current_evidence());
 
     p.mode(FixtureProvider::Codex, "new-only-models")?;
     let error = host

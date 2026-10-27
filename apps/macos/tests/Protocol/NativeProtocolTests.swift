@@ -390,7 +390,9 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(incompatibleHome.connection?.stage == .failed)
     precondition(incompatibleHome.connection?.cli_version == "0.159.2")
     precondition(incompatibleHome.connection?.compatibility == nil)
-    precondition(incompatibleHome.clients == excludedHome.clients)
+    var rejectedClients = excludedHome.clients
+    rejectedClients[0].compatibility = nil
+    precondition(incompatibleHome.clients == rejectedClients)
     precondition(incompatibleHome.connection?.model_catalog?.observed == false)
     precondition(incompatibleHome.connection?.model_catalog?.missing_model_reason == "cli_version_and_account")
     precondition(incompatibleHome.connection?.error?.contains("explicit model selection on thread resume") == true)

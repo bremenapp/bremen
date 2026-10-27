@@ -4,43 +4,40 @@ use crate::cli_updates::{Health, Recovery};
 impl AppHost {
     pub(super) fn finish_cli_checks(&mut self) -> Result<()> {
         self.cli_checks.finish();
-        if !self
-            .cli_checks
-            .rows
-            .iter()
-            .any(|row| row.rehearsal.is_some())
-        {
-            return Ok(());
-        }
         let mut next = self.settings.clone();
         let mut changed = false;
         for row in &self.cli_checks.rows {
-            let Some(receipt) = &row.rehearsal else {
+            let Some(update) = &row.connection else {
                 continue;
             };
             if let Some(client) = next.runtime.clients.iter_mut().find(|client| {
-                client.provider == row.recovery.provider
-                    && client.account == row.recovery.account
-                    && client.profile == row.recovery.profile
-                    && Some(&client.executable) == row.recovery.executable.as_ref()
+                client.provider == update.provider
+                    && client.account == update.account
+                    && client.profile == update.profile
+                    && client.executable == update.executable
             }) {
-                if client.rehearsal.as_ref() != Some(receipt) {
-                    client.rehearsal = Some(receipt.clone());
-                    changed = true;
+                // The check captured metadata before the user may have renamed this account.
+                let label = client.label.clone();
+                *client = update.clone();
+                client.label = label;
+                if client.compatibility.is_some() {
+                    next.runtime.catalog.retain(|entry| {
+                        !(entry.model.provider == client.provider.identity().0
+                            && Some(&entry.model.account) == client.account.as_ref())
+                    });
+                    next.runtime.catalog.extend_from_slice(&row.catalog);
                 }
+                changed = true;
             }
         }
         if changed {
-            if !self
-                .runtime
-                .cache_rehearsals(&next.runtime.clients, || self.save_settings(&next))?
-            {
-                return Ok(());
-            }
-            self.replace_settings(next);
+            self.save_settings(&next)?;
+            self.runtime
+                .refresh_configuration(&mut self.settings.runtime)?;
         }
         for row in &mut self.cli_checks.rows {
-            row.rehearsal = None;
+            row.connection = None;
+            row.catalog.clear();
         }
         Ok(())
     }
@@ -219,7 +216,24 @@ impl AppHost {
             snapshot.profile,
             snapshot.executable,
         );
-        self.cli_checks
-            .record(Health::new(recovery, snapshot.cli_version, required_error));
+        let mut row = Health::new(recovery, snapshot.cli_version, required_error);
+        if let Some(reason) = &row.required_error {
+            if let Some(client) = self.settings.runtime.clients.iter().find(|client| {
+                client.provider == row.recovery.provider
+                    && client.account == row.recovery.account
+                    && client.profile == row.recovery.profile
+                    && Some(&client.executable) == row.recovery.executable.as_ref()
+            }) {
+                let mut rejected = client.clone();
+                match rejected.reject_connection(reason.clone()) {
+                    Ok(()) => row.connection = Some(rejected),
+                    Err(error) => sitta_core::diagnostic!(
+                        "connection",
+                        "Could not record failed connection evidence: {error:#}"
+                    ),
+                }
+            }
+        }
+        self.cli_checks.record(row);
     }
 }

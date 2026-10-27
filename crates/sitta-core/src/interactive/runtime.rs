@@ -40,6 +40,68 @@ impl TaskRuntime {
         self.config.metadata_policy.clone()
     }
 
+    /// Share accepted connection evidence with another metadata reader of this runtime.
+    pub fn attach_metadata_store(&self, store: &mut Store) {
+        store.connections = self.config.connections.clone();
+        if let Some(policy) = &self.config.metadata_policy {
+            store.set_metadata_policy(policy.clone());
+        }
+    }
+
+    /// Snapshot accepted metadata without opening a provider process.
+    pub fn configuration(&self) -> Result<RuntimeConfig> {
+        let connections = self.config.connections.read().map_err(|_| {
+            anyhow::anyhow!("Connection evidence is unavailable after a failed update")
+        })?;
+        Ok(RuntimeConfig {
+            clients: connections.clients.clone(),
+            catalog: connections.catalog.clone(),
+            policy: self.policy()?,
+        })
+    }
+
+    /// Merge worker-published evidence without replacing the host's account list or pending edits.
+    pub fn refresh_configuration(&self, config: &mut RuntimeConfig) -> Result<()> {
+        let connections = self.config.connections.read().map_err(|_| {
+            anyhow::anyhow!("Connection evidence is unavailable after a failed update")
+        })?;
+        connections.retain_newer(&mut config.clients, &mut config.catalog);
+        config.policy = self.policy()?;
+        Ok(())
+    }
+
+    /// Serialize settings edits with successful metadata fallback publication.
+    pub fn save_configuration(
+        &self,
+        next: &RuntimeConfig,
+        save: impl FnOnce(&RuntimeConfig) -> Result<()>,
+    ) -> Result<()> {
+        let mut connections = self.config.connections.write().map_err(|_| {
+            anyhow::anyhow!("Connection evidence is unavailable after a failed update")
+        })?;
+        let mut next = next.clone();
+        connections.retain_newer(&mut next.clients, &mut next.catalog);
+        self.save_policy(&next.policy, |policy| {
+            let mut saved = next.clone();
+            saved.policy = policy.clone();
+            save(&saved)
+        })?;
+        connections.clients = next.clients;
+        connections.catalog = next.catalog;
+        Ok(())
+    }
+
+    pub fn configure_connection_writer(
+        &mut self,
+        update: Box<crate::MetadataConnectionUpdate>,
+    ) -> Result<()> {
+        self.config
+            .metadata_policy
+            .as_ref()
+            .context("Configure metadata policy first")?
+            .set_connection_writer(update)
+    }
+
     pub fn policy(&self) -> Result<Policy> {
         Ok(self
             .config
@@ -80,10 +142,13 @@ impl TaskRuntime {
     pub fn ensure_provider_idle(&self, provider: flow::Provider) -> Result<()> {
         let clients = self
             .config
-            .clients
+            .connections
             .read()
             .expect("Runtime settings must not be used after a panicking update");
-        let matching_clients = clients.iter().filter(|client| client.provider == provider);
+        let matching_clients = clients
+            .clients
+            .iter()
+            .filter(|client| client.provider == provider);
         for client in matching_clients {
             if let Some(account) = &client.account {
                 self.ensure_account_idle(provider.identity().0, account)?;
@@ -175,13 +240,13 @@ impl TaskRuntime {
         &mut self,
         next: &RuntimeConfig,
         removing: Option<(&str, &str)>,
-        save: impl FnOnce(&Policy) -> Result<()>,
+        save: impl FnOnce(&RuntimeConfig) -> Result<()>,
     ) -> Result<()> {
         ensure!(!self.closed, "The app runtime has stopped.");
         for client in &next.clients {
             client.validate()?;
         }
-        let mut clients = self.config.clients.try_write().map_err(|_| {
+        let mut clients = self.config.connections.try_write().map_err(|_| {
             anyhow::anyhow!(
                 "CLI account metadata is being read. Try again when the check finishes."
             )
@@ -189,40 +254,16 @@ impl TaskRuntime {
         if let Some((provider, account)) = removing {
             self.ensure_account_idle(provider, account)?;
         }
-        self.save_policy(&next.policy, save)?;
-        *clients = next.clients.clone();
+        let mut next = next.clone();
+        clients.retain_newer(&mut next.clients, &mut next.catalog);
+        self.save_policy(&next.policy, |policy| {
+            let mut saved = next.clone();
+            saved.policy = policy.clone();
+            save(&saved)
+        })?;
+        clients.clients = next.clients;
+        clients.catalog = next.catalog;
         Ok(())
-    }
-
-    /// Publish saved rehearsal evidence to future task preparation. Returns false
-    /// while another metadata reader holds the account list, so the host can retry.
-    pub fn cache_rehearsals(
-        &self,
-        updates: &[crate::providers::Client],
-        save: impl FnOnce() -> Result<()>,
-    ) -> Result<bool> {
-        use std::sync::TryLockError;
-
-        ensure!(!self.closed, "The app runtime has stopped.");
-        let mut clients = match self.config.clients.try_write() {
-            Ok(clients) => clients,
-            Err(TryLockError::WouldBlock) => return Ok(false),
-            Err(TryLockError::Poisoned(_)) => {
-                anyhow::bail!("CLI account metadata is unavailable after a failed update")
-            }
-        };
-        save()?;
-        for client in &mut *clients {
-            if let Some(update) = updates.iter().find(|update| {
-                update.provider == client.provider
-                    && update.account == client.account
-                    && update.profile == client.profile
-                    && update.executable == client.executable
-            }) {
-                client.rehearsal = update.rehearsal.clone();
-            }
-        }
-        Ok(true)
     }
 
     pub fn try_new(path: &Path, config: RuntimeConfig) -> Result<Self> {
@@ -235,20 +276,6 @@ impl TaskRuntime {
             tasks: HashMap::new(),
             closed: false,
         })
-    }
-
-    /// Publish the host's connected-model catalog to workers. A worker reads it
-    /// only to offer other models when a usage limit is reached, so it never
-    /// reads every account's metadata before a run.
-    pub fn set_catalog(&self, catalog: &[crate::ModelCapabilities]) {
-        let mut current = self
-            .config
-            .catalog
-            .write()
-            .expect("Runtime settings must not be used after a panicking update");
-        if current.as_slice() != catalog {
-            *current = catalog.to_vec();
-        }
     }
 
     /// Replace the usage policy without restarting workers. Running tasks admit

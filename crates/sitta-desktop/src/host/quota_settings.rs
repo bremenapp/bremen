@@ -66,3 +66,41 @@ pub(super) fn observe(
     *current = settings.runtime.policy;
     Ok(())
 }
+
+/// Publish only metadata from a successful full connection fallback.
+pub(super) fn save_connection(
+    directory: &Path,
+    policy: &mut Policy,
+    client: &sitta_core::providers::Client,
+    catalog: &[sitta_core::ModelCapabilities],
+) -> Result<()> {
+    let path = directory.join("settings.json");
+    ensure!(
+        fs::metadata(&path)?.len() <= 1024 * 1024,
+        "The app settings file is too large"
+    );
+    let mut settings: Settings = serde_json::from_slice(&fs::read(path)?)?;
+    let saved = settings
+        .runtime
+        .clients
+        .iter_mut()
+        .find(|saved| {
+            saved.provider == client.provider
+                && saved.account == client.account
+                && saved.profile == client.profile
+                && saved.executable == client.executable
+        })
+        .ok_or_else(|| {
+            anyhow::anyhow!("The account connection changed before its evidence could be saved")
+        })?;
+    let label = saved.label.clone();
+    *saved = client.clone();
+    saved.label = label;
+    settings.runtime.catalog.retain(|entry| {
+        !(entry.model.provider == client.provider.identity().0
+            && Some(&entry.model.account) == client.account.as_ref())
+    });
+    settings.runtime.catalog.extend_from_slice(catalog);
+    settings.runtime.policy = policy.clone();
+    AppHost::write_settings(directory, &settings)
+}

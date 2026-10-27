@@ -88,7 +88,9 @@ pub(super) struct Health {
     pub required_error: Option<String>,
     pub checked_at: u64,
     #[serde(skip)]
-    pub rehearsal: Option<sitta_core::providers::Rehearsal>,
+    pub connection: Option<sitta_core::providers::Client>,
+    #[serde(skip)]
+    pub catalog: Vec<sitta_core::ModelCapabilities>,
 }
 fn now() -> u64 {
     SystemTime::now()
@@ -147,7 +149,8 @@ impl Health {
             status,
             required_error,
             checked_at: now(),
-            rehearsal: None,
+            connection: None,
+            catalog: Vec::new(),
         }
     }
     fn same_target(&self, other: &Recovery) -> bool {
@@ -243,14 +246,12 @@ impl Checks {
                     if cancelled.load(Ordering::Acquire) {
                         break;
                     }
-                    let mut rehearsal = None;
+                    let mut connection = None;
+                    let mut catalog = Vec::new();
                     let required_error = if version.is_some()
                         && (version != client.cli_version
                             || client.compatibility.is_none()
-                            || (matches!(client.provider, Provider::Codex | Provider::Antigravity)
-                                && client.rehearsal.as_ref().is_none_or(|receipt| {
-                                    !receipt.is_current(version.as_deref().unwrap_or(""))
-                                }))
+                            || !client.has_current_evidence()
                             || previous.iter().any(|row| {
                                 row.same_target(&recovery) && row.required_error.is_some()
                             })) {
@@ -271,17 +272,32 @@ impl Checks {
                         }
                         match client.discover_with_credits(&mut store, &workspace, credits) {
                             Ok(discovery) => {
-                                rehearsal = discovery.rehearsal().cloned();
-                                None
+                                let mut updated = client.clone();
+                                match updated.accept_discovery(&discovery) {
+                                    Ok(()) => {
+                                        catalog = discovery.capabilities();
+                                        connection = Some(updated);
+                                        None
+                                    }
+                                    Err(error) => Some(error.to_string()),
+                                }
                             }
-                            Err(error) => Some(error.to_string()),
+                            Err(error) => {
+                                let reason = error.to_string();
+                                let mut updated = client.clone();
+                                if updated.reject_connection(reason.clone()).is_ok() {
+                                    connection = Some(updated);
+                                }
+                                Some(reason)
+                            }
                         }
                     } else {
                         None
                     };
                     let mut row = Health::new(recovery, version, required_error);
                     row.checked_at = checked_at;
-                    row.rehearsal = rehearsal;
+                    row.connection = connection;
+                    row.catalog = catalog;
                     rows.push(row);
                 }
             }

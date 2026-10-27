@@ -6,8 +6,8 @@ use sitta_core::interactive::{self, RuntimeConfig, TaskController, TaskListItem,
 use sitta_core::orchestration::{self as flow, Client, Provider};
 use sitta_core::timeline::{TimelineReader, TimelineReference};
 use sitta_core::{
-    AccountUse, Crew, CrewRef, CrewRevision, CrewSelection, GitStart, ModelCapabilities,
-    ModelPolicy, Policy, RoleBinding, RoleDefinition, RoleRef, Store, Task,
+    AccountUse, Crew, CrewRef, CrewRevision, CrewSelection, GitStart, ModelPolicy, Policy,
+    RoleBinding, RoleDefinition, RoleRef, Store, Task,
 };
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -288,7 +288,6 @@ pub(crate) enum WorkspaceMode {
 pub(super) struct Settings {
     pub(super) version: u32,
     pub(super) runtime: RuntimeConfig,
-    pub(super) catalog: Vec<ModelCapabilities>,
     /// Connection-time overrides, including windows not yet reported.
     #[serde(default)]
     pub(super) quota_overrides: BTreeMap<String, BTreeMap<String, BTreeMap<String, f64>>>,
@@ -306,13 +305,13 @@ impl Default for Settings {
             version: 1,
             runtime: RuntimeConfig {
                 clients: vec![],
+                catalog: vec![],
                 policy: Policy {
                     account_credits: Default::default(),
                     revision: "desktop-unconfigured".into(),
                     models: vec![],
                 },
             },
-            catalog: vec![],
             quota_overrides: BTreeMap::new(),
             role_defaults_initialized: false,
             projects: vec![],
@@ -415,6 +414,18 @@ impl AppHost {
                 "The app settings file is too large"
             );
             let mut value: Value = serde_json::from_slice(&fs::read(&config_path)?)?;
+            let legacy_catalog = value
+                .as_object_mut()
+                .context("Invalid app settings format")?
+                .remove("catalog");
+            let migrated_catalog = legacy_catalog.is_some();
+            if let Some(catalog) = legacy_catalog {
+                value
+                    .get_mut("runtime")
+                    .and_then(Value::as_object_mut)
+                    .context("Invalid runtime settings")?
+                    .insert("catalog".into(), catalog);
+            }
             // Retire rollback metadata without rewriting saved clients or tasks.
             let legacy_clients = value
                 .as_object_mut()
@@ -441,7 +452,7 @@ impl AppHost {
                 serde_json::from_value(value).with_context(|| {
                     format!("Invalid app settings in {}", config_path.display())
                 })?,
-                legacy_clients || removed_legacy || !has_account_credits,
+                migrated_catalog || legacy_clients || removed_legacy || !has_account_credits,
             )
         } else {
             (Settings::default(), false)
@@ -455,6 +466,7 @@ impl AppHost {
         for client in &mut settings.runtime.clients {
             if client.account.is_none() && client.profile.is_none() {
                 let accounts: std::collections::BTreeSet<_> = settings
+                    .runtime
                     .catalog
                     .iter()
                     .filter(|m| m.model.provider == client.provider.identity().0)
@@ -510,10 +522,11 @@ impl AppHost {
         runtime.configure_metadata_policy(Box::new(move |policy, observations| {
             super::quota_settings::observe(&settings_directory, policy, observations)
         }))?;
-        if let Some(policy) = runtime.metadata_policy() {
-            store.set_metadata_policy(policy);
-        }
-        runtime.set_catalog(&settings.catalog);
+        let settings_directory = directory.clone();
+        runtime.configure_connection_writer(Box::new(move |policy, client, catalog| {
+            super::quota_settings::save_connection(&settings_directory, policy, client, catalog)
+        }))?;
+        runtime.attach_metadata_store(&mut store);
         let changes = store.observe_changes(crate::bridge::store_changed);
         let maintenance = Some(crate::storage::Maintenance::start(
             directory.clone(),
@@ -561,17 +574,18 @@ impl AppHost {
         Ok(host)
     }
 
-    /// Settings own the model catalog; workers read the runtime's copy.
-    pub(super) fn replace_settings(&mut self, next: Settings) {
-        self.runtime.set_catalog(&next.catalog);
+    /// Retain evidence published by a worker while the host prepared this settings edit.
+    pub(super) fn replace_settings(&mut self, mut next: Settings) -> Result<()> {
+        self.runtime.refresh_configuration(&mut next.runtime)?;
         self.settings = next;
+        Ok(())
     }
 
     pub(super) fn save_settings(&self, settings: &Settings) -> Result<()> {
         self.runtime
-            .save_policy(&settings.runtime.policy, |policy| {
+            .save_configuration(&settings.runtime, |runtime| {
                 let mut saved = settings.clone();
-                saved.runtime.policy = policy.clone();
+                saved.runtime = runtime.clone();
                 Self::write_settings(&self.directory, &saved)
             })?;
         self.sync_account_labels(settings)
@@ -645,7 +659,7 @@ impl AppHost {
             json!({ "tasks": tasks, "chats": chats, "next_before": next_before, "response_needed": overview.response_needed, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.saved_crews()?.iter().map(CrewRevision::crew_display_value).collect::<Result<Vec<_>>>()?,
             "default_team": self.store.default_crew()?.reference,
             "clients": self.settings.runtime.clients, "catalog": self.catalog_value()?,
-            "recommendations": sitta_core::recommendations::calculate(&self.settings.runtime.clients, &self.settings.catalog),
+            "recommendations": sitta_core::recommendations::calculate(&self.settings.runtime.clients, &self.settings.runtime.catalog),
             "projects": projects,
             "project_preferences": project_preferences,
             "policy": policy,
@@ -697,12 +711,12 @@ impl AppHost {
             next.project_preferences.remove(project);
         }
         self.save_settings(&next)?;
-        self.replace_settings(next);
+        self.replace_settings(next)?;
         Ok(())
     }
 
     pub(super) fn catalog_value(&self) -> Result<Value> {
-        let mut catalog = serde_json::to_value(&self.settings.catalog)?;
+        let mut catalog = serde_json::to_value(&self.settings.runtime.catalog)?;
         for entry in catalog
             .as_array_mut()
             .expect("The model catalog serializes as an array")
@@ -810,7 +824,8 @@ impl AppHost {
         let catalog = discovery.capabilities();
         let observations = discovery.observations();
         self.store.observe_quota_metadata(observations)?;
-        self.settings.runtime.policy = self.runtime.policy()?;
+        self.runtime
+            .refresh_configuration(&mut self.settings.runtime)?;
         ensure!(
             !catalog.is_empty(),
             "Could not find supported models for the connected account"
@@ -827,9 +842,10 @@ impl AppHost {
         } else {
             next.runtime.clients.push(client.clone());
         }
-        next.catalog
+        next.runtime
+            .catalog
             .retain(|c| c.model.provider != provider || c.model.account != account);
-        next.catalog.extend(catalog.clone());
+        next.runtime.catalog.extend(catalog.clone());
         let previous = next.runtime.policy.clone();
         next.runtime
             .policy
@@ -854,14 +870,14 @@ impl AppHost {
             "desktop-{}",
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         );
-        self.runtime.edit_accounts(&next.runtime, None, |policy| {
+        self.runtime.edit_accounts(&next.runtime, None, |runtime| {
             let mut saved = next.clone();
-            saved.runtime.policy = policy.clone();
+            saved.runtime = runtime.clone();
             Self::write_settings(&self.directory, &saved)
         })?;
         self.sync_account_labels(&next)?;
         self.view = None;
-        self.replace_settings(next);
+        self.replace_settings(next)?;
         self.fill_recommended_roles()?;
         Ok(
             json!({ "home": self.home(None)?, "observations": observations,
@@ -906,11 +922,7 @@ impl AppHost {
                 );
             }
         }
-        client.account = Some(account.to_owned());
-        client.cli_version = Some(discovery.cli_version().to_owned());
-        client.compatibility = Some(discovery.compatibility());
-        client.rehearsal = discovery.rehearsal().cloned();
-        client.model_catalog = Some(discovery.model_catalog().clone());
+        client.accept_discovery(discovery)?;
         if client.label.is_none() {
             client.label = Some("Existing account".into());
         }
@@ -958,13 +970,15 @@ impl AppHost {
         self.runtime.ensure_provider_idle(client.provider)?;
         self.store
             .observe_quota_metadata(discovery.observations())?;
-        self.settings.runtime.policy = self.runtime.policy()?;
+        self.runtime
+            .refresh_configuration(&mut self.settings.runtime)?;
         let catalog = discovery.capabilities();
         let client = self.bind_client(client, discovery)?;
         let provider = client.provider.identity().0;
         let account = discovery.account();
         let existing: Vec<_> = self
             .settings
+            .runtime
             .catalog
             .iter()
             .filter(|m| m.model.provider == provider && m.model.account == account)
@@ -989,9 +1003,10 @@ impl AppHost {
         }
         // Updating a runtime does not grant new spending or quota permissions.
         // Keep policies intact; expose only models that already have a policy.
-        next.catalog
+        next.runtime
+            .catalog
             .retain(|m| m.model.provider != provider || m.model.account != account);
-        next.catalog.extend(catalog.into_iter().filter(|m| {
+        next.runtime.catalog.extend(catalog.into_iter().filter(|m| {
             let enabled = next
                 .runtime
                 .policy
@@ -1009,7 +1024,8 @@ impl AppHost {
             enabled
         }));
         ensure!(
-            next.catalog
+            next.runtime
+                .catalog
                 .iter()
                 .any(|m| m.model.provider == provider && m.model.account == account),
             "No models support the saved usage limits. The existing connection is preserved."
@@ -1022,13 +1038,13 @@ impl AppHost {
         {
             saved.model_catalog = Some(model_catalog.clone());
         }
-        self.runtime.edit_accounts(&next.runtime, None, |policy| {
+        self.runtime.edit_accounts(&next.runtime, None, |runtime| {
             let mut saved = next.clone();
-            saved.runtime.policy = policy.clone();
+            saved.runtime = runtime.clone();
             Self::write_settings(&self.directory, &saved)
         })?;
         self.sync_account_labels(&next)?;
-        self.replace_settings(next);
+        self.replace_settings(next)?;
         self.fill_recommended_roles()?;
         Ok(())
     }
@@ -1036,10 +1052,10 @@ impl AppHost {
     pub(super) fn fill_recommended_roles(&mut self) -> Result<()> {
         let recommendations = sitta_core::recommendations::calculate(
             &self.settings.runtime.clients,
-            &self.settings.catalog,
+            &self.settings.runtime.catalog,
         );
         self.store
-            .fill_recommended_roles(&recommendations, &self.settings.catalog)
+            .fill_recommended_roles(&recommendations, &self.settings.runtime.catalog)
     }
 
     pub(super) fn begin_connection(
@@ -1206,14 +1222,17 @@ impl AppHost {
                 cli_version: None,
                 compatibility: None,
                 rehearsal: None,
+                connection_evidence: None,
+                connection_error: None,
+                connection_checked_at_ns: 0,
                 model_catalog: None,
             }
         };
         if new_registration {
             next.runtime.clients.push(client.clone());
-            self.runtime.edit_accounts(&next.runtime, None, |policy| {
+            self.runtime.edit_accounts(&next.runtime, None, |runtime| {
                 let mut saved = next.clone();
-                saved.runtime.policy = policy.clone();
+                saved.runtime = runtime.clone();
                 Self::write_settings(&self.directory, &saved)
             })?;
             self.sync_account_labels(&next)?;
@@ -1221,7 +1240,7 @@ impl AppHost {
                 let _ = profile.keep();
             }
             self.view = None;
-            self.replace_settings(next);
+            self.replace_settings(next)?;
         }
         self.connection.start(
             crate::connections::Pending {
@@ -1331,7 +1350,7 @@ impl AppHost {
         );
         let mut next = self.settings.clone();
         if !allowed {
-            provider.revoke_credit_speeds(&self.store, &mut next.catalog, account)?;
+            provider.revoke_credit_speeds(&self.store, &mut next.runtime.catalog, account)?;
         } else {
             ensure!(
                 !self.connection.login_active(),
@@ -1340,19 +1359,17 @@ impl AppHost {
             let workspace = self.directory.join("discovery");
             fs::create_dir_all(&workspace)?;
             let discovery = client.discover_with_credits(&mut self.store, &workspace, allowed)?;
-            next.catalog.retain(|c| {
+            next.runtime.catalog.retain(|c| {
                 c.model.provider != provider.identity().0 || c.model.account != account
             });
-            next.catalog.extend(discovery.capabilities());
+            next.runtime.catalog.extend(discovery.capabilities());
             let saved = next
                 .runtime
                 .clients
                 .iter_mut()
                 .find(|c| c.provider == provider && c.account.as_deref() == Some(account))
                 .context("The registered account was not found")?;
-            saved.cli_version = Some(discovery.cli_version().to_owned());
-            saved.compatibility = Some(discovery.compatibility());
-            saved.rehearsal = discovery.rehearsal().cloned();
+            saved.accept_discovery(&discovery)?;
         }
         next.runtime.policy.set_credits(provider, account, allowed);
         next.runtime.policy.revision = format!(
@@ -1360,7 +1377,7 @@ impl AppHost {
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         );
         self.save_settings(&next)?;
-        self.replace_settings(next);
+        self.replace_settings(next)?;
         self.home(None)
     }
 
@@ -1372,7 +1389,8 @@ impl AppHost {
         account: Option<&str>,
         limits: &BTreeMap<String, f64>,
     ) -> Result<Value> {
-        self.settings.runtime.policy = self.runtime.policy()?;
+        self.runtime
+            .refresh_configuration(&mut self.settings.runtime)?;
         let provider = provider.identity().0;
         let mut next = self.settings.clone();
         let mut found = Vec::new();
@@ -1409,7 +1427,7 @@ impl AppHost {
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         );
         self.save_settings(&next)?;
-        self.replace_settings(next);
+        self.replace_settings(next)?;
         self.home(None)
     }
 
@@ -1462,7 +1480,7 @@ impl AppHost {
             next.projects.insert(0, project.clone());
             next.projects.truncate(20);
             self.save_settings(&next)?;
-            self.replace_settings(next);
+            self.replace_settings(next)?;
             Some(project)
         } else {
             None
@@ -1667,6 +1685,7 @@ impl AppHost {
         if let Some(question) = self.store.limit_question(task_id)? {
             let models = self
                 .settings
+                .runtime
                 .catalog
                 .iter()
                 .filter(|c| c.model != question.model);
@@ -1676,8 +1695,11 @@ impl AppHost {
                     .workflow(task_id)?
                     .context("The task execution record was not found")?
                     .revision;
-                self.store
-                    .refresh_limit_models(task_id, revision, &self.settings.catalog)?;
+                self.store.refresh_limit_models(
+                    task_id,
+                    revision,
+                    &self.settings.runtime.catalog,
+                )?;
             }
         }
         let controller = self.runtime.open_task(task_id)?;
@@ -1781,7 +1803,8 @@ impl AppHost {
         );
         // Cleanup must remain reachable even if a metadata writer poisoned the
         // policy. Ordinary requests still reject that state.
-        self.settings.runtime.policy = self.runtime.policy()?;
+        self.runtime
+            .refresh_configuration(&mut self.settings.runtime)?;
         if matches!(request, Request::CancelConnection {}) {
             self.connection.cancel();
         }
@@ -1870,7 +1893,7 @@ impl AppHost {
                     next.notifications = notifications;
                     // Notification preferences have no effect on accounts or execution.
                     self.save_settings(&next)?;
-                    self.replace_settings(next);
+                    self.replace_settings(next)?;
                 }
                 self.home(None)
             }
@@ -2082,7 +2105,8 @@ impl AppHost {
                     .collect::<Result<Vec<_>>>()?,
             )?),
             Request::CreateRole { definition } => Ok(serde_json::to_value(
-                self.store.create_role(definition, &self.settings.catalog)?,
+                self.store
+                    .create_role(definition, &self.settings.runtime.catalog)?,
             )?),
             Request::UpdateRole {
                 expected,
@@ -2090,7 +2114,7 @@ impl AppHost {
             } => Ok(serde_json::to_value(self.store.update_role(
                 expected,
                 definition,
-                &self.settings.catalog,
+                &self.settings.runtime.catalog,
             )?)?),
             Request::DeleteRole { expected } => {
                 self.store.delete_role(expected)?;
@@ -2109,7 +2133,7 @@ impl AppHost {
                 planner,
             } => self
                 .store
-                .update_crew_roles(expected, &bindings, planner, &self.settings.catalog)?
+                .update_crew_roles(expected, &bindings, planner, &self.settings.runtime.catalog)?
                 .crew_display_value(),
             Request::CreateCrewFromRoles {
                 name,
@@ -2118,18 +2142,23 @@ impl AppHost {
             } => {
                 ensure!(name.len() <= 256, "Enter a team name within 256 bytes");
                 self.store
-                    .create_crew_from_roles(name, &bindings, planner, &self.settings.catalog)?
+                    .create_crew_from_roles(
+                        name,
+                        &bindings,
+                        planner,
+                        &self.settings.runtime.catalog,
+                    )?
                     .crew_display_value()
             }
             Request::ApplyRoleRecommendations { roles } => {
                 let recommendations = sitta_core::recommendations::calculate(
                     &self.settings.runtime.clients,
-                    &self.settings.catalog,
+                    &self.settings.runtime.catalog,
                 );
                 let roles = self.store.apply_role_recommendations(
                     &roles,
                     &recommendations,
-                    &self.settings.catalog,
+                    &self.settings.runtime.catalog,
                 )?;
                 Ok(json!({ "roles": roles, "models": self.catalog_value()? }))
             }
@@ -2147,16 +2176,17 @@ impl AppHost {
                 );
                 let recommendations = sitta_core::recommendations::calculate(
                     &self.settings.runtime.clients,
-                    &self.settings.catalog,
+                    &self.settings.runtime.catalog,
                 );
                 let choice = recommendations
                     .for_role(&definition.name)
                     .context("No connected model is recommended for this role yet")?;
                 definition.model = choice.model.clone();
                 definition.effort = choice.effort.clone();
-                Ok(serde_json::to_value(
-                    self.store.create_role(definition, &self.settings.catalog)?,
-                )?)
+                Ok(serde_json::to_value(self.store.create_role(
+                    definition,
+                    &self.settings.runtime.catalog,
+                )?)?)
             }
             Request::TaskExecution { task_id, session } => {
                 self.check_view(task_id, &session)?;
