@@ -1,5 +1,7 @@
 //! The supported CLI adapters and their shared application boundary.
 //! Protocols, quota evidence and physical cleanup remain adapter-owned.
+#[cfg(test)]
+mod capture_tests;
 pub(crate) mod catalog;
 pub(crate) mod compatibility;
 pub(crate) mod conversations;

@@ -17,6 +17,21 @@ pub struct CodexApproval {
     pub params: Value,
 }
 
+#[cfg(test)]
+impl CodexApproval {
+    /// A request for tests outside the adapter, which never sees one emitted.
+    pub(crate) fn fixture(method: &str, params: Value) -> Self {
+        Self {
+            identity: "fixture".into(),
+            turn_id: "fixture-turn".into(),
+            request_id: Value::from(1),
+            attempt_id: 42,
+            method: method.into(),
+            params,
+        }
+    }
+}
+
 pub(super) fn approval_method(method: &str) -> bool {
     matches!(
         method,
