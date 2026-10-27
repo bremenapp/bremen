@@ -14,15 +14,14 @@ pub(crate) enum EventView<'a> {
     Plan(&'a [(String, String)]),
     /// A native request now waits for the user; `detail` says what it asks.
     ApprovalRequested {
-        provider: Provider,
+        title: &'static str,
         detail: String,
     },
     /// The provider settled a request elsewhere without reporting a decision.
     ApprovalRevoked,
-    /// Bremen answered a request; None means it was withdrawn.
+    /// Bremen answered a request, or the request was withdrawn.
     ApprovalResolved {
-        provider: Provider,
-        decision: Option<ApprovalDecision>,
+        title: &'static str,
     },
     SubagentProgress {
         run_id: i64,
@@ -65,7 +64,7 @@ fn codex_view(event: &CodexEvent) -> EventView<'_> {
                 .get("command")
                 .or_else(|| request.params.get("reason"));
             EventView::ApprovalRequested {
-                provider: Provider::Codex,
+                title: "Awaiting approval",
                 detail: asked
                     .and_then(Value::as_str)
                     .unwrap_or(&request.method)
@@ -74,8 +73,7 @@ fn codex_view(event: &CodexEvent) -> EventView<'_> {
         }
         CodexEvent::ApprovalRevoked(_) => EventView::ApprovalRevoked,
         CodexEvent::ApprovalResolved { decision, .. } => EventView::ApprovalResolved {
-            provider: Provider::Codex,
-            decision: Some(*decision),
+            title: resolved_title(Provider::Codex, Some(*decision)),
         },
         CodexEvent::Turn { status, .. } => match status {
             codex::TurnStatus::Running => EventView::Pending,
@@ -108,12 +106,11 @@ fn claude_view(event: &ClaudeEvent) -> EventView<'_> {
     match event {
         ClaudeEvent::Content(content) => EventView::Content(content),
         ClaudeEvent::Approval(request) => EventView::ApprovalRequested {
-            provider: Provider::Claude,
+            title: "Awaiting Claude tool approval",
             detail: request.params.to_string(),
         },
         ClaudeEvent::ApprovalResolved { decision, .. } => EventView::ApprovalResolved {
-            provider: Provider::Claude,
-            decision: *decision,
+            title: resolved_title(Provider::Claude, *decision),
         },
         ClaudeEvent::SubagentProgress { run_id, text } => EventView::SubagentProgress {
             run_id: *run_id,
@@ -143,12 +140,11 @@ fn antigravity_view(event: &AntigravityEvent) -> EventView<'_> {
     match event {
         AntigravityEvent::Content(content) => EventView::Content(content),
         AntigravityEvent::Approval(request) => EventView::ApprovalRequested {
-            provider: Provider::Antigravity,
+            title: "Awaiting Antigravity tool approval",
             detail: request.params.to_string(),
         },
         AntigravityEvent::ApprovalResolved { decision, .. } => EventView::ApprovalResolved {
-            provider: Provider::Antigravity,
-            decision: *decision,
+            title: resolved_title(Provider::Antigravity, *decision),
         },
         // Its completed turn carries the answer; open streams stay open.
         AntigravityEvent::Turn {
@@ -165,5 +161,21 @@ fn antigravity_view(event: &AntigravityEvent) -> EventView<'_> {
         | AntigravityEvent::Tool(_)
         | AntigravityEvent::Quota(_)
         | AntigravityEvent::Usage(_) => EventView::Other,
+    }
+}
+
+// What a resolved native request reads as in the timeline.
+fn resolved_title(provider: Provider, decision: Option<ApprovalDecision>) -> &'static str {
+    use ApprovalDecision::{Approve, Decline};
+    match (provider, decision) {
+        (Provider::Codex, Some(Approve)) => "Approval sent",
+        (Provider::Codex, Some(Decline)) => "Denial sent",
+        (Provider::Codex, _) => "Approval request cancelled",
+        (Provider::Claude, Some(Approve)) => "Claude approval sent",
+        (Provider::Claude, Some(Decline)) => "Claude denial sent",
+        (Provider::Claude, _) => "Claude approval request cancelled",
+        (Provider::Antigravity, Some(Approve)) => "Antigravity approval sent",
+        (Provider::Antigravity, Some(Decline)) => "Antigravity denial sent",
+        (Provider::Antigravity, _) => "Antigravity approval request cancelled",
     }
 }

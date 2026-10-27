@@ -4,7 +4,7 @@ use super::{
 };
 use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentStatus};
 use crate::orchestration::{Activity, Status};
-use crate::providers::{ApprovalDecision, EventView, Provider};
+use crate::providers::EventView;
 use rusqlite::OptionalExtension;
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -405,12 +405,7 @@ impl Store {
                     e.source = Some(super::source(&self.db, a.id)?);
                     self.observe_timeline(a.task_id, e)?;
                 }
-                EventView::ApprovalRequested { provider, detail } => {
-                    let title = match provider {
-                        Provider::Codex => "Awaiting approval",
-                        Provider::Claude => "Awaiting Claude tool approval",
-                        Provider::Antigravity => "Awaiting Antigravity tool approval",
-                    };
+                EventView::ApprovalRequested { title, detail } => {
                     let mut e = super::entry(TimelineKind::Approval, title.into());
                     e.detail = detail;
                     e.source = Some(super::source(&self.db, a.id)?);
@@ -424,8 +419,7 @@ impl Store {
                     e.source = Some(super::source(&self.db, a.id)?);
                     self.observe_timeline(a.task_id, e)?;
                 }
-                EventView::ApprovalResolved { provider, decision } => {
-                    let title = resolved_title(provider, decision);
+                EventView::ApprovalResolved { title } => {
                     let mut e = super::entry(TimelineKind::Approval, title.into());
                     e.source = Some(super::source(&self.db, a.id)?);
                     self.observe_timeline(a.task_id, e)?;
@@ -467,21 +461,5 @@ impl Store {
             _ => self.flush_timeline()?,
         }
         Ok(())
-    }
-}
-
-// What a resolved native request reads as in the timeline.
-fn resolved_title(provider: Provider, decision: Option<ApprovalDecision>) -> &'static str {
-    use ApprovalDecision::{Approve, Decline};
-    match (provider, decision) {
-        (Provider::Codex, Some(Approve)) => "Approval sent",
-        (Provider::Codex, Some(Decline)) => "Denial sent",
-        (Provider::Codex, _) => "Approval request cancelled",
-        (Provider::Claude, Some(Approve)) => "Claude approval sent",
-        (Provider::Claude, Some(Decline)) => "Claude denial sent",
-        (Provider::Claude, _) => "Claude approval request cancelled",
-        (Provider::Antigravity, Some(Approve)) => "Antigravity approval sent",
-        (Provider::Antigravity, Some(Decline)) => "Antigravity denial sent",
-        (Provider::Antigravity, _) => "Antigravity approval request cancelled",
     }
 }
