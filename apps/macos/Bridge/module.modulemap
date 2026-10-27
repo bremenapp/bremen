@@ -1,5 +1,5 @@
-module CSittaDesktop {
+module CDesktopHost {
   header "Bridge.h"
-  link "sitta_desktop"
+  link "app_desktop"
   export *
 }

@@ -417,7 +417,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "sitta-core"
+name = "app-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -433,7 +433,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "sitta-desktop"
+name = "app-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -441,12 +441,12 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "sitta-core",
+ "app-core",
  "tempfile",
 ]
 
 [[package]]
-name = "sitta-rust-style"
+name = "rust-style"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",

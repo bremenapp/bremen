@@ -96,7 +96,7 @@ rust_tests() {
 }
 
 if [ -n "$all" ]; then
-  lock="$(git rev-parse --git-common-dir)/sitta-check.lock"
+  lock="$(git rev-parse --git-common-dir)/app-check.lock"
   until mkdir "$lock" 2> /dev/null; do
     owner=$(cat "$lock/pid" 2> /dev/null || :)
     if [ -n "$owner" ] && ! kill -0 "$owner" 2> /dev/null; then rm -rf "$lock"; continue; fi
@@ -110,7 +110,7 @@ if [ -n "$all" ]; then
 
   step docs ./scripts/check-docs.sh
   step fmt cargo fmt --all --check
-  step rust-style cargo run -p sitta-rust-style --locked --quiet
+  step rust-style cargo run -p rust-style --locked --quiet
   step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
   step rust-tests rust_tests
   step serial-tests serial_tests
@@ -124,26 +124,27 @@ rust= swift= core_lib= core_tests= desktop=
 for path in $changed; do
   case $path in
     *.md | docs/* | .claude/* | .gitignore | scripts/check-docs.sh) ;;
+    product.json) rust=1 core_lib=all desktop=1 swift=1 ;;
     Cargo.toml | Cargo.lock | rust-toolchain.toml | rustfmt.toml | clippy.toml)
       rust=1 core_lib=all desktop=1 ;;
-    crates/sitta-core/src/lib.rs | crates/sitta-core/Cargo.toml) rust=1 core_lib=all ;;
-    crates/sitta-core/src/*)
+    crates/app-core/src/lib.rs | crates/app-core/Cargo.toml) rust=1 core_lib=all ;;
+    crates/app-core/src/*)
       rust=1
-      module=${path#crates/sitta-core/src/}
+      module=${path#crates/app-core/src/}
       module=${module%%/*}
       [ "$core_lib" = all ] || core_lib="$core_lib ${module%.rs}::" ;;
-    crates/sitta-core/tests/support/*)
+    crates/app-core/tests/support/*)
       # Unit tests in both crates include this directory through #[path].
       rust=1 core_lib=all desktop=1
-      core_tests="$core_tests $(grep -lw support crates/sitta-core/tests/*.rs | sed 's#.*/##; s#\.rs$##')" ;;
-    crates/sitta-core/tests/*.rs | crates/sitta-core/tests/*/*)
+      core_tests="$core_tests $(grep -lw support crates/app-core/tests/*.rs | sed 's#.*/##; s#\.rs$##')" ;;
+    crates/app-core/tests/*.rs | crates/app-core/tests/*/*)
       rust=1
-      file=${path#crates/sitta-core/tests/}
+      file=${path#crates/app-core/tests/}
       case $file in
-        */*) core_tests="$core_tests $(grep -lw "${file%%/*}" crates/sitta-core/tests/*.rs | sed 's#.*/##; s#\.rs$##')" ;;
+        */*) core_tests="$core_tests $(grep -lw "${file%%/*}" crates/app-core/tests/*.rs | sed 's#.*/##; s#\.rs$##')" ;;
         *) core_tests="$core_tests ${file%.rs}" ;;
       esac ;;
-    crates/sitta-desktop/*) rust=1 desktop=1 swift=1 ;;
+    crates/app-desktop/*) rust=1 desktop=1 swift=1 ;;
     apps/macos/* | Package.swift | scripts/test-macos.sh | scripts/build-macos.sh) swift=1 ;;
     tools/rust-style/*) rust=1 ;;
     scripts/check.sh | .github/workflows/core.yml) rust=1 swift=1 ;;
@@ -158,17 +159,17 @@ if [ -z "$rust$swift" ]; then
 fi
 if [ -n "$rust" ]; then
   step fmt cargo fmt --all --check
-  step rust-style cargo run -p sitta-rust-style --locked --quiet
-  step style-tests cargo test -p sitta-rust-style --locked
+  step rust-style cargo run -p rust-style --locked --quiet
+  step style-tests cargo test -p rust-style --locked
   step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
 fi
 if [ "$core_lib" = all ]; then
-  step core-unit cargo test -p sitta-core --lib --locked -- $skip
+  step core-unit cargo test -p app-core --lib --locked -- $skip
 elif [ -n "$core_lib" ]; then
-  step core-unit cargo test -p sitta-core --lib --locked -- $skip $core_lib
+  step core-unit cargo test -p app-core --lib --locked -- $skip $core_lib
 fi
 for name in $(printf '%s\n' $core_tests | sort -u); do
-  step "core-$name" cargo test -p sitta-core --test "$name" --locked
+  step "core-$name" cargo test -p app-core --test "$name" --locked
 done
 # A changed module runs the serial tests whose names it prefixes.
 for filter in $core_lib; do
@@ -176,5 +177,5 @@ for filter in $core_lib; do
     case $name in "${filter%all}"*) step serial-tests serial_tests; break 2 ;; esac
   done
 done
-[ -z "$desktop" ] || step desktop-tests cargo test -p sitta-desktop --all-targets --locked
+[ -z "$desktop" ] || step desktop-tests cargo test -p app-desktop --all-targets --locked
 [ -z "$swift" ] || step macos ./scripts/test-macos.sh

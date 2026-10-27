@@ -7,9 +7,11 @@ set -eu
 # target/macos/<release|debug>/Bremen.app. Run this script rather than a bare
 # swift build after a Rust change, since SwiftPM does not notice a rebuilt
 # library.
+# product.json supplies the display name, repository URL and fixed installation
+# IDs. Keep its bundle/storage IDs and signing identity across future renames.
 #
 # macOS ties folder access to the code signature. The app is signed with the
-# BREMEN_SIGN_IDENTITY identity (default "Bremen Dev") when the keychain has it,
+# APP_SIGN_IDENTITY identity (default "Bremen Dev") when the keychain has it,
 # so access granted once survives rebuilds; otherwise it is signed ad hoc and
 # macOS asks again after each build. To create the local identity once, keeping
 # the key out of the repository:
@@ -25,26 +27,47 @@ cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=26.0
 profile=release
 case "${1:-}" in
-  --debug) profile=debug; cargo build -p sitta-desktop --locked ;;
-  '') cargo build -p sitta-desktop --release --locked ;;
+  --debug) profile=debug; cargo build -p app-desktop --locked ;;
+  '') cargo build -p app-desktop --release --locked ;;
   *) printf '%s\n' 'Usage: scripts/build-macos.sh [--debug]' >&2; exit 1 ;;
 esac
-# Package.swift links target/$profile/libsitta_desktop.a for the matching configuration.
+# Package.swift links target/$profile/libapp_desktop.a for the matching configuration.
 # SwiftPM does not track that library as a link input, so remove an app older
 # than it to make swift build relink without recompiling Swift.
 bin="$(swift build -c "$profile" --show-bin-path)"
-if [ "target/$profile/libsitta_desktop.a" -nt "$bin/SittaApp" ]; then rm -f "$bin/SittaApp"; fi
-swift build -c "$profile" --product SittaApp
-app="target/macos/$profile/Bremen.app"
+if [ "target/$profile/libapp_desktop.a" -nt "$bin/DesktopApp" ]; then rm -f "$bin/DesktopApp"; fi
+swift build -c "$profile" --product DesktopApp
+name=$(python3 -I -c 'import json; print(json.load(open("product.json"))["display_name"])')
+app="target/macos/$profile/$name.app"
+rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp apps/macos/Info.plist "$app/Contents/Info.plist"
+python3 -I - "$app/Contents/Info.plist" <<'PY'
+import json
+import plistlib
+import sys
+from pathlib import Path
+
+product = json.loads(Path("product.json").read_text())
+info = plistlib.loads(Path("apps/macos/Info.plist").read_bytes())
+info.update(CFBundleName=product["display_name"],
+            CFBundleDisplayName=product["display_name"],
+            CFBundleIdentifier=product["bundle_id"],
+            AppRepositoryURL=product["repository_url"],
+            AppStorageIdentifier=product["storage_id"],
+            UTExportedTypeDeclarations=[{
+                "UTTypeIdentifier": product["storage_id"] + ".pane-item",
+                "UTTypeDescription": product["display_name"] + " panel item",
+                "UTTypeConformsTo": ["public.data"],
+            }])
+Path(sys.argv[1]).write_bytes(plistlib.dumps(info, sort_keys=False))
+PY
 rm -rf "$app/Contents/Resources/Fonts"
 cp -R apps/macos/Fonts "$app/Contents/Resources/Fonts"
 cp apps/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
-cp "$bin/SittaApp" "$app/Contents/MacOS/Sitta"
+cp "$bin/DesktopApp" "$app/Contents/MacOS/DesktopApp"
 # A stable identity keeps the designated requirement, and the folder access
 # macOS ties to it, across rebuilds; an ad hoc signature changes on every build.
-identity="${BREMEN_SIGN_IDENTITY:-Bremen Dev}"
+identity="${APP_SIGN_IDENTITY:-$(python3 -I -c 'import json; print(json.load(open("product.json"))["signing_identity"])')}"
 if ! security find-identity -v -p codesigning | grep -qF "\"$identity\""; then
   printf '%s\n' "No \"$identity\" signing identity; signing ad hoc, so macOS asks for folder access again after each build." >&2
   identity=-

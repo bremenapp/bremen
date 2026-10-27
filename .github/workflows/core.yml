@@ -30,9 +30,9 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Check Rust source rules
-        run: cargo run -p sitta-rust-style --locked --quiet
+        run: cargo run -p rust-style --locked --quiet
       - name: Test Rust source checks
-        run: cargo test -p sitta-rust-style --locked
+        run: cargo test -p rust-style --locked
 
   core:
     needs: quick

@@ -141,7 +141,7 @@ final class AppModel {
     let shown = Set(first.map(\.id))
     return (first + older.rows.filter { !shown.contains($0.id) }).filter { $0.id != reserved }
   }
-  // Chats run in a workspace Sitta manages; their project path is internal.
+  // Chats run in a workspace Bremen manages; their project path is internal.
   func isChat(_ id: Int64?) -> Bool {
     guard let id else { return false }
     return home?.chats.contains { $0.id == id } == true || older.chats.contains(id)
@@ -306,11 +306,11 @@ final class AppModel {
 
   func open() {
     let root: URL
-    if let value = ProcessInfo.processInfo.environment["SITTA_APP_DATA"] {
+    if let value = ProcessInfo.processInfo.environment["DESKTOP_APP_DATA"] {
       root = URL(fileURLWithPath: value, isDirectory: true)
     } else {
       root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Sitta", isDirectory: true)
+        .appendingPathComponent(Product.storageID, isDirectory: true)
     }
     busy = true
     native.call(NativeRequests.Open(directory: root.path)) {
@@ -1413,7 +1413,7 @@ final class AppModel {
     let date = Date(timeIntervalSince1970: Double(storage?.measured_ms ?? 0) / 1000)
     let measured =
       storage?.measured_ms == nil ? "Not measured yet." : "Last measured: " + date.formatted()
-    return "Bremen data, including Trash. Checked every 5 minutes.\n" + measured
+    return "\(Product.name) data, including Trash. Checked every 5 minutes.\n" + measured
       + (storage?.error.map { "\n" + $0 } ?? "")
   }
   func refreshTrash(before: Int64? = nil) {

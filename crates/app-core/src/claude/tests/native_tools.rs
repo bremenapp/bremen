@@ -1,0 +1,1156 @@
+use super::*;
+use crate::claude;
+use crate::Assignment;
+use crate::Billing;
+use crate::Effort;
+use crate::ExecutionPreferences;
+use crate::ExecutionSelection;
+use crate::ModelId;
+use crate::ModelPolicy;
+use crate::Policy;
+use crate::Progress;
+use crate::QuotaLimit;
+use crate::Speed;
+use crate::TaskState;
+use std::time::Duration;
+
+fn connect(p: &mut Project) -> ClaudeAttempt {
+    ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap()
+}
+fn approval(s: &mut ClaudeAttempt, store: &mut Store) -> ClaudeApproval {
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < end);
+        if let Some(ClaudeEvent::Approval(request)) =
+            s.next_event(store, Duration::from_millis(10)).unwrap()
+        {
+            return request;
+        }
+    }
+}
+fn settle(s: &mut ClaudeAttempt, store: &mut Store) -> Vec<AgentToolRun> {
+    let tools = s.settle_native(store).unwrap();
+    s.confirm_native_stop(
+        store,
+        &AgentStop {
+            scope: crate::StopScope::AllWriters,
+            attempt_id: s.state.attempt_id,
+            turn_id: s.state.turn_id.clone().unwrap(),
+            external_writers_stopped: true,
+            detail: "fixture commands have fixed contents and create no detached or remote writers"
+                .into(),
+        },
+    )
+    .unwrap();
+    tools
+}
+
+#[test]
+fn native_file_and_command_results_survive_reopen_without_invented_exit_code() {
+    let mut p = Project::new();
+    let mut s = connect(&mut p);
+    s.start_turn(&mut p.store, "write").unwrap();
+    let first = approval(&mut s, &mut p.store);
+    assert!(!p.task.workspace.join("result.txt").exists());
+    s.answer_approval(&mut p.store, &first, ApprovalDecision::Approve)
+        .unwrap();
+    assert!(s
+        .answer_approval(&mut p.store, &first, ApprovalDecision::Approve)
+        .is_err());
+    super::completed(&mut s, &mut p.store);
+    let tools = settle(&mut s, &mut p.store);
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].status, AgentToolStatus::Completed);
+    assert_eq!(
+        fs::read_to_string(p.task.workspace.join("result.txt")).unwrap(),
+        "1"
+    );
+    let seq = p.store.attempt(p.attempt.id).unwrap().last_seq + 1;
+    p.store
+        .save_checkpoint(p.attempt.id, seq, Progress::default())
+        .unwrap();
+    p.mode("native-command");
+    fs::write(
+        p.root.path().join("native-command"),
+        "printf observed; exit 7",
+    )
+    .unwrap();
+    s.start_turn(&mut p.store, "run the fixed command").unwrap();
+    let second = approval(&mut s, &mut p.store);
+    assert!(s
+        .answer_approval(&mut p.store, &first, ApprovalDecision::Approve)
+        .is_err());
+    s.answer_approval(&mut p.store, &second, ApprovalDecision::Approve)
+        .unwrap();
+    super::completed(&mut s, &mut p.store);
+    let runs = settle(&mut s, &mut p.store);
+    assert_eq!(runs[0].status, AgentToolStatus::Failed);
+    assert!(
+        matches!(&runs[0].tool, AgentTool::Command { exit_code:None, output:Some(output), .. } if output == "observed")
+    );
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+    let reopened = Store::open(&p.store.path).unwrap();
+    assert_eq!(reopened.agent_tools(p.task.id, 0, 10).unwrap().len(), 2);
+    assert!(
+        ClaudeAttempt::saved(&reopened, p.attempt.id)
+            .unwrap()
+            .unwrap()
+            .session_persisted
+    );
+}
+
+#[test]
+fn native_decline_cancel_and_quota_recheck_never_grant_execution() {
+    for mode in ["decline", "cancel", "quota"] {
+        let mut p = Project::new();
+        let mut s = connect(&mut p);
+        s.start_turn(&mut p.store, "write").unwrap();
+        let request = approval(&mut s, &mut p.store);
+        if mode == "cancel" {
+            p.store
+                .request_stop(p.attempt.id, Outcome::Cancelled)
+                .unwrap();
+        }
+        if mode == "quota" {
+            for q in &mut s.state.quota.observations {
+                q.used_percent = 100.;
+            }
+            s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+                .unwrap();
+            assert_eq!(
+                p.store.attempt(p.attempt.id).unwrap().stop_requested,
+                Some(Outcome::Fallback)
+            );
+            assert!(p.store.quota_stop(p.attempt.id).unwrap().is_some());
+            s.abort(&mut p.store, Outcome::Fallback).unwrap();
+        } else {
+            s.answer_approval(
+                &mut p.store,
+                &request,
+                if mode == "decline" {
+                    ApprovalDecision::Decline
+                } else {
+                    ApprovalDecision::Approve
+                },
+            )
+            .unwrap();
+            if mode == "decline" {
+                super::completed(&mut s, &mut p.store);
+                settle(&mut s, &mut p.store);
+                assert!(s.close(&mut p.store).unwrap().confirmed());
+            } else {
+                s.abort(&mut p.store, Outcome::Cancelled).unwrap();
+            }
+        }
+        assert!(!p.task.workspace.join("result.txt").exists());
+    }
+}
+
+#[test]
+fn native_connections_do_not_require_app_per_tool_ask_rules() {
+    for mode in ["missing-native-rule", "inactive-native-rule"] {
+        let mut p = Project::new();
+        p.mode(mode);
+        let mut session =
+            ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+        assert!(!p.root.path().join("submitted").exists());
+        session.abort(&mut p.store, Outcome::Cancelled).unwrap();
+    }
+}
+
+#[test]
+fn native_commands_cannot_release_the_workspace_without_a_matching_writer_receipt() {
+    let mut p = Project::new();
+    p.mode("native-command");
+    fs::write(p.root.path().join("native-command"), "printf fixed").unwrap();
+    let mut s = connect(&mut p);
+    s.start_turn(&mut p.store, "command").unwrap();
+    let r = approval(&mut s, &mut p.store);
+    s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)
+        .unwrap();
+    super::completed(&mut s, &mut p.store);
+    s.settle_native(&mut p.store).unwrap();
+    assert!(s
+        .confirm_native_stop(
+            &mut p.store,
+            &AgentStop {
+                scope: crate::StopScope::AllWriters,
+                attempt_id: p.attempt.id,
+                turn_id: "stale".into(),
+                external_writers_stopped: true,
+                detail: "not this turn".into()
+            }
+        )
+        .is_err());
+    assert!(!s.close(&mut p.store).unwrap().confirmed());
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
+}
+
+#[test]
+fn native_read_only_assignment_denies_edits_and_launches_a_task_denying_sandbox() {
+    let mut p = Project::with_access("low", false);
+    let mut s = connect(&mut p);
+    let settings: Value =
+        serde_json::from_slice(&fs::read(p.root.path().join("launch-settings")).unwrap()).unwrap();
+    // Only the task is unwritten; the run's temporary directory stays usable.
+    assert_eq!(
+        settings["sandbox"],
+        json!({"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,
+               "network":{"allowedDomains":["*"]},"enableWeakerNetworkIsolation":true,
+               "filesystem":{"denyWrite":[p.task.workspace]}})
+    );
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    for tool in ["Edit", "Write", "NotebookEdit"] {
+        assert!(deny.contains(&json!(tool)), "{tool}");
+    }
+    assert_eq!(
+        settings["permissions"]["allow"],
+        json!(["Glob", "Grep", "Read", "WebFetch", "WebSearch"])
+    );
+    s.start_turn(&mut p.store, "read only").unwrap();
+    let r = approval(&mut s, &mut p.store);
+    s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)
+        .unwrap();
+    super::completed(&mut s, &mut p.store);
+    assert!(settle(&mut s, &mut p.store)
+        .iter()
+        .all(|r| r.status == AgentToolStatus::Declined));
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+    assert!(!p.task.workspace.join("result.txt").exists());
+}
+
+#[test]
+fn work_assignment_asks_before_leaving_the_sandbox_or_editing_user_settings() {
+    let mut p = Project::with_access("low", true);
+    let profile = p.root.path().to_path_buf();
+    let _s = connect(&mut p);
+    let settings: Value =
+        serde_json::from_slice(&fs::read(profile.join("launch-settings")).unwrap()).unwrap();
+    assert_eq!(
+        settings["sandbox"],
+        json!({"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":true,
+               "network":{"allowedDomains":["*"]},"enableWeakerNetworkIsolation":true})
+    );
+    let ask = settings["permissions"]["ask"].as_array().unwrap();
+    assert!(ask.contains(&json!("Bash(dangerouslyDisableSandbox:true)")));
+    assert!(settings["permissions"].get("deny").is_none());
+    let profile = profile.canonicalize().unwrap();
+    for name in [
+        "settings.json",
+        "settings.local.json",
+        "hooks/**",
+        "skills/**",
+    ] {
+        let rule = format!("Edit(/{}/{name})", profile.display());
+        assert!(ask.contains(&json!(rule)), "{rule}");
+    }
+    // Edits inside the task pass; any other edit is a host approval request.
+    let allow = settings["permissions"]["allow"].as_array().unwrap();
+    let task = format!("Edit(/{}/**)", p.task.workspace.display());
+    assert!(allow.contains(&json!(task)), "{allow:?}");
+}
+
+#[test]
+fn a_boundary_the_cli_does_not_apply_stops_the_run_before_any_turn() {
+    for (mode, reason) in [
+        ("managed-sandbox-off", "sandbox is not enabled"),
+        ("managed-rules-only", "ignore the app's permission rules"),
+        (
+            "inactive-sandbox-rule",
+            "does not apply the permission rule",
+        ),
+    ] {
+        for writes in [true, false] {
+            let mut p = Project::with_access("low", writes);
+            p.mode(mode);
+            let error = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)
+                .err()
+                .expect("the run must not start");
+            assert!(format!("{error:#}").contains(reason), "{mode}: {error:#}");
+            assert!(!p.root.path().join("submitted").exists());
+        }
+    }
+}
+
+#[test]
+fn native_selected_profile_keeps_model_defined_effort() {
+    let mut p = Project::with_speed(
+        Effort::ModelDefined,
+        false,
+        Speed::Standard,
+        false,
+        "model-defined",
+    );
+    let profile = p.root.path().join("selected-profile");
+    fs::create_dir(&profile).unwrap();
+    fs::write(profile.join("fixture-mode"), "native-command").unwrap();
+    fs::write(profile.join("fixture-account"), "test@example.invalid").unwrap();
+    fs::write(
+        p.root.path().join("native-command"),
+        "printf '%s' \"$CLAUDE_CONFIG_DIR\"",
+    )
+    .unwrap();
+    p.discovery = ClaudeDiscovery::read_with_profile(
+        &mut p.store,
+        &p.root.path().join("claude"),
+        &p.task.workspace,
+        false,
+        Some(&profile),
+        &mut |_| {},
+    )
+    .unwrap();
+    let mut s = connect(&mut p);
+    assert!(s.effort.is_none());
+    s.start_turn(&mut p.store, "inspect selected profile")
+        .unwrap();
+    let r = approval(&mut s, &mut p.store);
+    s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)
+        .unwrap();
+    super::completed(&mut s, &mut p.store);
+    let runs = settle(&mut s, &mut p.store);
+    let AgentTool::Command {
+        output: Some(output),
+        ..
+    } = &runs[0].tool
+    else {
+        panic!("missing command output");
+    };
+    assert!(output.contains(profile.to_str().unwrap()));
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn native_abort_stops_owned_delayed_writers_but_retains_unknown_external_ownership() {
+    let mut p = Project::new();
+    p.mode("native-command");
+    fs::write(
+        p.root.path().join("native-command"),
+        "touch started; sleep 2; touch after-cancel; sleep 30",
+    )
+    .unwrap();
+    let mut s = connect(&mut p);
+    s.start_turn(&mut p.store, "foreground command").unwrap();
+    let r = approval(&mut s, &mut p.store);
+    s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    while !p.task.workspace.join("started").exists() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let stop = s.abort(&mut p.store, Outcome::Cancelled).unwrap();
+    assert!(stop.owned_processes_stopped && !stop.external_writers_stopped);
+    std::thread::sleep(Duration::from_millis(2200));
+    assert!(!p.task.workspace.join("after-cancel").exists());
+    assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
+}
+
+#[test]
+fn native_unapproved_results_and_unfinished_tools_cannot_certify_cleanup() {
+    for kind in [
+        "unapproved",
+        "missing",
+        "background",
+        "wrong-id",
+        "late",
+        "progress",
+    ] {
+        let mut p = Project::new();
+        let mut s = connect(&mut p);
+        s.start_turn(&mut p.store, "write").unwrap();
+        let r = approval(&mut s, &mut p.store);
+        if kind == "progress" {
+            let progress = |id: &str, parent: &str| {
+                json!({"session_id":s.state.session_id,"tool_use_id":id,"parent_tool_use_id":parent,
+                    "tool_name":"Write","elapsed_time_seconds":30})
+            };
+            // A heartbeat of the running tool is only elapsed time.
+            s.native_progress(&progress("tool-1-heartbeat-0", "tool-1"))
+                .unwrap();
+            for (id, parent) in [
+                ("untracked-heartbeat-0", "untracked"),
+                ("tool-1-heartbeat-0", "other"),
+                ("tool-1-heartbeat-", "tool-1"),
+                ("tool-1-heartbeat-x", "tool-1"),
+            ] {
+                assert!(s.native_progress(&progress(id, parent)).is_err(), "{id}");
+            }
+            assert!(s
+                .native_progress(
+                    &json!({"session_id":s.state.session_id,"tool_use_id":"untracked"})
+                )
+                .is_err());
+        } else if kind == "missing" || kind == "late" {
+            s.state.turn_status = Some(TurnStatus::Completed);
+            if kind == "late" {
+                s.state.settled_turn = s.state.turn_id.clone();
+            }
+            assert!(s.settle_native(&mut p.store).is_err());
+        } else {
+            if kind == "background" {
+                s.answer_approval(&mut p.store, &r, ApprovalDecision::Approve)
+                    .unwrap();
+            }
+            let result = json!({"session_id":s.state.session_id,"parent_tool_use_id":null,
+                "message":{"content":[{"type":"tool_result","tool_use_id":if kind=="wrong-id" {"unknown"} else {"tool-1"},"is_error":false,"content":"claimed done"}]},
+                "tool_use_result":if kind=="background" {json!({"backgroundTaskId":"unowned"})} else {json!({})}});
+            assert!(s.native_result(&mut p.store, &result).is_err());
+        }
+        s.abort(&mut p.store, Outcome::Failed).unwrap();
+        assert!(s
+            .answer_approval(&mut p.store, &r, ApprovalDecision::Approve)
+            .is_err());
+        assert_eq!(p.store.task(p.task.id).unwrap().state, TaskState::Blocked);
+    }
+}
+
+fn expire_native_quota(s: &mut ClaudeAttempt) {
+    let expired = claude::now().unwrap()
+        - s.policy.models[0]
+            .limits
+            .iter()
+            .map(|l| l.max_age_ms)
+            .max()
+            .unwrap()
+        - 1;
+    for observation in &mut s.state.quota.observations {
+        observation.observed_ms = expired;
+    }
+    s.state.quota.overage.as_mut().unwrap().observed_ms = expired;
+}
+
+#[test]
+fn native_delayed_approval_refreshes_metadata_only_when_due() {
+    for mode in ["", "native-refresh-rate", "continued-window"] {
+        let mut p = Project::new();
+        let mut s = connect(&mut p);
+        s.start_turn(&mut p.store, "write").unwrap();
+        let request = approval(&mut s, &mut p.store);
+        let reads = || {
+            fs::read_to_string(p.root.path().join("usage-reads"))
+                .unwrap()
+                .parse::<u32>()
+                .unwrap()
+        };
+        let before = reads();
+        assert!(!s.refresh_native_quota(&mut p.store).unwrap());
+        assert_eq!(reads(), before);
+        expire_native_quota(&mut s);
+        if mode == "continued-window" {
+            let observation = s
+                .state
+                .quota
+                .observations
+                .iter_mut()
+                .find(|o| o.bucket.window == "300m")
+                .unwrap();
+            observation.used_percent = 90.0;
+            p.store.db.execute(
+                "INSERT INTO task_quota_grants(task_id,model,window,resets_ms) VALUES(?1,?2,'300m',?3)",
+                rusqlite::params![p.task.id, serde_json::to_string(&p.attempt.assignment.model).unwrap(), observation.resets_ms],
+            ).unwrap();
+            p.mode("high");
+        } else {
+            p.mode(mode);
+        }
+        s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+            .unwrap();
+        assert_eq!(reads(), before + 1);
+        super::completed(&mut s, &mut p.store);
+        assert_eq!(
+            settle(&mut s, &mut p.store)[0].status,
+            AgentToolStatus::Completed
+        );
+        assert!(s.close(&mut p.store).unwrap().confirmed());
+        assert_eq!(
+            fs::read_to_string(p.task.workspace.join("result.txt")).unwrap(),
+            "1"
+        );
+    }
+}
+
+#[test]
+fn native_refresh_reply_cannot_overtake_a_queued_permission_cancellation() {
+    let mut p = Project::new();
+    let mut s = connect(&mut p);
+    s.start_turn(&mut p.store, "write").unwrap();
+    let request = approval(&mut s, &mut p.store);
+    expire_native_quota(&mut s);
+    p.mode("native-refresh-tail-cancel");
+    let error = s
+        .answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+        .unwrap_err();
+    assert!(error.is::<crate::providers::ApprovalPendingInput>());
+    assert!(!p.root.path().join("native-reply").exists());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline);
+        if let Some(ClaudeEvent::ApprovalResolved {
+            request: retired,
+            decision: None,
+        }) = s
+            .next_event(&mut p.store, Duration::from_millis(10))
+            .unwrap()
+        {
+            assert_eq!(retired, request);
+            break;
+        }
+    }
+    assert!(s
+        .answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+        .is_err());
+    assert!(!p.task.workspace.join("result.txt").exists());
+    s.abort(&mut p.store, Outcome::Cancelled).unwrap();
+}
+
+#[test]
+fn native_quota_refresh_never_revives_cancelled_or_newly_denied_approval() {
+    for mode in ["native-refresh-cancel", "high", "paid", "missing-extra"] {
+        let mut p = Project::new();
+        let mut s = connect(&mut p);
+        s.start_turn(&mut p.store, "write").unwrap();
+        let request = approval(&mut s, &mut p.store);
+        expire_native_quota(&mut s);
+        p.store
+            .merge_provider_snapshot("anthropic", &s.state.account, |_| Ok(s.state.quota.clone()))
+            .unwrap();
+        p.mode(mode);
+        let result = s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve);
+        if mode == "native-refresh-cancel" {
+            assert!(result.is_err());
+            assert!(!p.root.path().join("native-reply").exists());
+        } else {
+            result.unwrap();
+            super::completed(&mut s, &mut p.store);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !p.root.path().join("native-reply").exists() {
+                assert!(Instant::now() < deadline, "denial receipt did not arrive");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let response: Value =
+                serde_json::from_slice(&fs::read(p.root.path().join("native-reply")).unwrap())
+                    .unwrap();
+            assert_eq!(response["response"]["response"]["behavior"], "deny");
+        }
+        assert!(!p.task.workspace.join("result.txt").exists());
+        s.abort(&mut p.store, Outcome::Cancelled).unwrap();
+    }
+}
+
+pub(super) fn live_native_fixture() -> (tempfile::TempDir, PathBuf, Store, ClaudeAttempt) {
+    live_native_fixture_with_sample("before\n")
+}
+
+pub(super) fn live_native_fixture_with_sample(
+    sample: &str,
+) -> (tempfile::TempDir, PathBuf, Store, ClaudeAttempt) {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let workspace = workspace.canonicalize().unwrap();
+    fs::write(workspace.join("sample.txt"), sample).unwrap();
+    let mut store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+    let executable = PathBuf::from(std::env::var_os("APP_CLAUDE_BIN").unwrap());
+    let d = super::fixture_discovery(&mut store, &executable, &workspace).unwrap();
+    for observation in &d.quota.observations {
+        eprintln!(
+            "native fixture quota {}: {}%",
+            observation.bucket.window, observation.used_percent
+        );
+    }
+    let model = ModelId {
+        provider: "anthropic".into(),
+        account: d.account.clone(),
+        product: "claude-code".into(),
+        model: std::env::var("APP_CLAUDE_MODEL").unwrap(),
+    };
+    let policy = Policy {
+        account_credits: Default::default(),
+        revision: "live-native-fixture".into(),
+        models: vec![ModelPolicy {
+            model: model.clone(),
+            allow_workspace_write: true,
+            limits: ["300m", "10080m"]
+                .into_iter()
+                .map(|window| QuotaLimit {
+                    continue_until_reset: None,
+                    window: window.into(),
+                    max_percent: 100.,
+                    max_age_ms: 120_000,
+                })
+                .collect(),
+        }],
+    };
+    let task = store
+        .create_task("bounded native tool integration fixture", &workspace)
+        .unwrap();
+    let assignment = Assignment {
+        purpose: None,
+        model,
+        selection: Some(ExecutionSelection {
+            preferences: ExecutionPreferences::default(),
+            effort: Effort::Level("low".into()),
+            reason: "explicit native fixture".into(),
+        }),
+        role: "implementation".into(),
+        crew: None,
+        billing: Billing::Subscription,
+        writes_workspace: true,
+    };
+    let attempt = store
+        .start_attempt(
+            task.id,
+            assignment,
+            &policy,
+            &d.quota.observations,
+            "explicit live fixture",
+        )
+        .unwrap();
+    let s = ClaudeAttempt::connect_native(&mut store, attempt.id, &d).unwrap();
+    (root, workspace, store, s)
+}
+
+#[test]
+#[ignore = "requires APP_CLAUDE_BIN and APP_CLAUDE_MODEL; consumes a real subscription"]
+fn live_native_subscription_tools() {
+    let (_root, workspace, mut store, mut s) = live_native_fixture();
+    s.start_turn(&mut store,"In this temporary fixture only: use Read to read sample.txt, then Edit to replace before with after. Then use Bash with exactly `printf native-ok` to check command execution. Do not perform any other operation or run any other command. Finish briefly.").unwrap();
+    let end = Instant::now() + Duration::from_secs(120);
+    let mut approvals = 0;
+    while s.state.turn_status == Some(TurnStatus::Running) {
+        assert!(Instant::now() < end, "live fixture deadline");
+        if let Some(ClaudeEvent::Approval(r)) =
+            s.next_event(&mut store, Duration::from_millis(50)).unwrap()
+        {
+            let name = r.params["tool_name"].as_str().unwrap();
+            let input = &r.params["input"];
+            let allowed = match name {
+                "Read" | "Edit" => {
+                    Path::new(input["file_path"].as_str().unwrap()) == workspace.join("sample.txt")
+                        && (name == "Read"
+                            || (input["old_string"] == "before" && input["new_string"] == "after"))
+                }
+                "Bash" => input["command"] == "printf native-ok",
+                _ => false,
+            };
+            eprintln!("native permission {name}: {allowed}");
+            assert!(allowed, "unexpected fixture tool request: {r:?}");
+            if approvals == 0 {
+                // Exercise a fresh metadata query while the actual CLI waits
+                // for permission, without spending a minute waiting in a test.
+                expire_native_quota(&mut s);
+            }
+            s.answer_approval(&mut store, &r, ApprovalDecision::Approve)
+                .unwrap();
+            approvals += 1;
+        }
+    }
+    let tools = settle(&mut s, &mut store);
+    assert_eq!(approvals, 3);
+    assert_eq!(tools.len(), 2);
+    assert!(tools.iter().all(|t| t.status == AgentToolStatus::Completed));
+    assert!(tools.iter().any(|t|matches!(&t.tool,AgentTool::Command{output:Some(output),exit_code:None,..} if output.contains("native-ok"))));
+    assert_eq!(
+        fs::read_to_string(workspace.join("sample.txt")).unwrap(),
+        "after\n"
+    );
+    assert!(s.close(&mut store).unwrap().confirmed());
+    eprintln!("native Claude Read/Edit/Bash permission and result boundaries passed; exact fixture has no detached or remote writers");
+}
+
+#[test]
+#[ignore = "requires APP_CLAUDE_BIN and APP_CLAUDE_MODEL; consumes a real subscription"]
+fn live_native_subscription_cancel_stops_delayed_write() {
+    let (_root, workspace, mut store, mut s) = live_native_fixture();
+    let command = "printf started > started; sleep 5; printf late > after-cancel";
+    s.start_turn(&mut store, &format!("In this temporary fixture only, use Bash once with exactly `{command}`. Keep it in the foreground. Do not use any other tool or command. Finish briefly.")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut approved = false;
+    while !workspace.join("started").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "live cancellation fixture deadline"
+        );
+        assert_eq!(s.state.turn_status, Some(TurnStatus::Running));
+        if let Some(ClaudeEvent::Approval(r)) =
+            s.next_event(&mut store, Duration::from_millis(10)).unwrap()
+        {
+            assert!(!approved);
+            assert_eq!(r.params["tool_name"], "Bash");
+            assert_eq!(r.params["input"]["command"], command);
+            assert_ne!(r.params["input"]["run_in_background"], true);
+            s.answer_approval(&mut store, &r, ApprovalDecision::Approve)
+                .unwrap();
+            approved = true;
+        }
+    }
+    assert!(approved);
+    assert!(!workspace.join("after-cancel").exists());
+    let stop = s.abort(&mut store, Outcome::Cancelled).unwrap();
+    assert!(stop.owned_processes_stopped && !stop.external_writers_stopped);
+    std::thread::sleep(Duration::from_millis(5300));
+    assert!(!workspace.join("after-cancel").exists());
+    let attempt = store.attempt(s.state.attempt_id).unwrap();
+    assert_eq!(attempt.stop_requested, Some(Outcome::Cancelled));
+    assert_eq!(
+        store.task(attempt.task_id).unwrap().state,
+        TaskState::Blocked
+    );
+    eprintln!("native Claude foreground command started; cancellation stopped owned processes and prevented delayed write; missing terminal result retains Blocked");
+}
+
+#[test]
+fn native_launch_preserves_platform_tools_permissions_and_background_settings() {
+    let mut spec =
+        crate::claude::claude_attempt::command(Path::new("/fixture/claude"), None, None).unwrap();
+    spec.env_remove
+        .push("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into());
+    let addition = super::super::native::system_prompt_addition("Execute the app task.");
+    super::super::native::configure(&mut spec, &addition).unwrap();
+    for flag in [
+        "--tools",
+        "--allowedTools",
+        "--permission-mode",
+        "--safe-mode",
+        "--restricted",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "--disable-slash-commands",
+    ] {
+        assert!(!spec.args.iter().any(|value| value == flag), "{flag}");
+    }
+    assert!(!spec
+        .env_remove
+        .iter()
+        .any(|v| v == "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"));
+    assert!(!spec
+        .env
+        .contains_key(std::ffi::OsStr::new("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")));
+    // The task rules travel in the system prompt, after the app's lead-in.
+    let index = spec
+        .args
+        .iter()
+        .position(|v| v == "--append-system-prompt")
+        .unwrap();
+    assert_eq!(spec.args[index + 1].to_str().unwrap(), addition);
+    assert!(addition.starts_with("The host coordinates this task's team"));
+    assert!(addition.ends_with("\n\nExecute the app task."));
+}
+
+fn next_attempt(p: &mut Project, assignment: Assignment) {
+    p.store = Store::open(&p.store.path).unwrap();
+    p.attempt = p
+        .store
+        .start_attempt(
+            p.task.id,
+            assignment,
+            &p.policy,
+            &p.discovery.quota.observations,
+            "resume fixture",
+        )
+        .unwrap();
+}
+
+fn finish_native_turn(p: &mut Project, s: &mut ClaudeAttempt) -> ClaudeApproval {
+    s.start_turn(&mut p.store, "write fixture").unwrap();
+    let request = approval(s, &mut p.store);
+    s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+        .unwrap();
+    super::completed(s, &mut p.store);
+    settle(s, &mut p.store);
+    let seq = p.store.attempt(s.state.attempt_id).unwrap().last_seq + 1;
+    p.store
+        .save_checkpoint(s.state.attempt_id, seq, Progress::default())
+        .unwrap();
+    request
+}
+
+#[test]
+fn native_resume_preserves_context_identity_and_counts_only_new_usage() {
+    let mut p = Project::new();
+    let mut first = connect(&mut p);
+    let old = finish_native_turn(&mut p, &mut first);
+    finish_native_turn(&mut p, &mut first);
+    assert!(first.close(&mut p.store).unwrap().confirmed());
+    let assignment = p.attempt.assignment.clone();
+    next_attempt(&mut p, assignment);
+    let mut resumed = connect(&mut p);
+    assert_eq!(resumed.state.session_id, first.state.session_id);
+    assert!(resumed
+        .answer_approval(&mut p.store, &old, ApprovalDecision::Approve)
+        .is_err());
+    finish_native_turn(&mut p, &mut resumed);
+    assert_ne!(resumed.state.turn_id, first.state.turn_id);
+    assert!(resumed.close(&mut p.store).unwrap().confirmed());
+    let report = p.store.report(p.task.id).unwrap();
+    assert_eq!(report.tokens[0].tokens.input_tokens, Some(180));
+    assert_eq!(report.attempts[1].usage[0].input_tokens, Some(60));
+    assert_eq!(
+        report.attempts[1].usage[0].cache_creation_input_tokens,
+        Some(30)
+    );
+    assert_eq!(
+        report.attempts[1].usage[0].cost.as_ref().unwrap().micros,
+        10_000
+    );
+    assert!(!report.tokens[0].tokens.incomplete);
+    assert_eq!(resumed.state.conversation_usage[0].input_tokens, Some(180));
+    // A second restart must subtract the conversation total, not attempt two's delta.
+    let assignment = p.attempt.assignment.clone();
+    next_attempt(&mut p, assignment);
+    let mut third = connect(&mut p);
+    finish_native_turn(&mut p, &mut third);
+    assert!(third.close(&mut p.store).unwrap().confirmed());
+    assert_eq!(
+        p.store.report(p.task.id).unwrap().tokens[0]
+            .tokens
+            .input_tokens,
+        Some(240)
+    );
+}
+
+#[test]
+fn native_resume_requires_matching_execution_and_a_persisted_successful_boundary() {
+    for boundary in [
+        "review",
+        "effort",
+        "role",
+        "unpersisted",
+        "unsettled",
+        "usage-missing",
+        "protocol-failed",
+        "interrupted",
+    ] {
+        let mut p = Project::new();
+        let mut first = connect(&mut p);
+        finish_native_turn(&mut p, &mut first);
+        assert!(first.close(&mut p.store).unwrap().confirmed());
+        let mut saved = first.state.clone();
+        let mut assignment = p.attempt.assignment.clone();
+        match boundary {
+            "review" => assignment.writes_workspace = false,
+            "effort" => {
+                assignment.selection.as_mut().unwrap().effort = Effort::Level("high".into())
+            }
+            "role" => assignment.role = "orchestrator".into(),
+            "unpersisted" => saved.session_persisted = false,
+            "unsettled" => saved.settled_turn = None,
+            "usage-missing" => saved.conversation_usage.clear(),
+            "protocol-failed" => saved.protocol_failed = true,
+            "interrupted" => saved.turn_status = Some(TurnStatus::Interrupted),
+            _ => unreachable!(),
+        }
+        p.store
+            .db
+            .execute(
+                "UPDATE provider_states SET data=?1 WHERE attempt_id=?2",
+                rusqlite::params![serde_json::to_string(&saved).unwrap(), p.attempt.id],
+            )
+            .unwrap();
+        next_attempt(&mut p, assignment);
+        let mut next = connect(&mut p);
+        assert_ne!(next.state.session_id, first.state.session_id, "{boundary}");
+        assert_eq!(next.state.session_persisted, boundary != "review");
+        assert!(next.close(&mut p.store).unwrap().confirmed());
+    }
+}
+
+#[test]
+fn missing_saved_transcript_fails_instead_of_starting_an_unrelated_session() {
+    let mut p = Project::new();
+    let mut first = connect(&mut p);
+    finish_native_turn(&mut p, &mut first);
+    assert!(first.close(&mut p.store).unwrap().confirmed());
+    fs::remove_file(
+        p.root
+            .path()
+            .join(format!("session-{}", first.state.session_id)),
+    )
+    .unwrap();
+    let assignment = p.attempt.assignment.clone();
+    next_attempt(&mut p, assignment);
+    assert!(ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).is_err());
+}
+
+#[test]
+fn resumed_usage_rejects_regression_and_does_not_invent_missing_counts() {
+    let total = protocol::usage("session", &json!({"modelUsage":{"model":{"inputTokens":10,"cacheReadInputTokens":20,"cacheCreationInputTokens":30,"outputTokens":5,"thinkingTokens":1,"costUSD":0.01}}})).unwrap().remove(0);
+    let mut baseline = total.clone();
+    baseline.output_tokens = Some(6);
+    assert!(session::usage_since(&total, &[baseline]).is_err());
+    let mut baseline = total.clone();
+    baseline.cost.as_mut().unwrap().micros += 1;
+    assert!(session::usage_since(&total, &[baseline]).is_err());
+    let mut baseline = total.clone();
+    baseline.reasoning_output_tokens = None;
+    baseline.cost = None;
+    let delta = session::usage_since(&total, &[baseline]).unwrap();
+    assert_eq!(delta.input_tokens, Some(0));
+    assert_eq!(delta.reasoning_output_tokens, None);
+    assert!(delta.cost.is_none());
+}
+
+#[test]
+#[ignore = "requires APP_CLAUDE_BIN and APP_CLAUDE_MODEL; consumes a real subscription"]
+fn live_native_subscription_continues_and_resumes_saved_context() {
+    let (_root, workspace, mut store, mut s) = live_native_fixture();
+    let marker = format!("app-memory-{}", claude::now().unwrap());
+    let first_session = s.state.session_id.clone();
+    let mut first_turn = None;
+    for prompt in [
+        format!("Remember the exact private marker {marker} in this conversation. Do not write it anywhere or use tools. Reply only remembered."),
+        "Use Write to replace remembered.txt with the exact private marker I gave you in the previous turn, with no newline. Do not read files or use other tools. Finish briefly.".into(),
+    ] {
+        let turn = s.start_turn(&mut store, &prompt).unwrap();
+        first_turn.get_or_insert(turn);
+        let end = Instant::now() + Duration::from_secs(120);
+        while s.state.turn_status == Some(TurnStatus::Running) {
+            assert!(Instant::now() < end);
+            if let Some(ClaudeEvent::Approval(r)) = s.next_event(&mut store, Duration::from_millis(50)).unwrap() {
+                assert_eq!(r.params["tool_name"], "Write");
+                assert_eq!(Path::new(r.params["input"]["file_path"].as_str().unwrap()), workspace.join("remembered.txt"));
+                assert_eq!(r.params["input"]["content"], marker);
+                s.answer_approval(&mut store, &r, ApprovalDecision::Approve).unwrap();
+            }
+        }
+        assert_eq!(s.state.turn_status, Some(TurnStatus::Completed));
+        settle(&mut s, &mut store);
+        let seq = store.attempt(s.state.attempt_id).unwrap().last_seq + 1;
+        store.save_checkpoint(s.state.attempt_id, seq, Progress::default()).unwrap();
+    }
+    assert_eq!(
+        fs::read_to_string(workspace.join("remembered.txt")).unwrap(),
+        marker
+    );
+    assert!(s.close(&mut store).unwrap().confirmed());
+    let prior = store.attempt(s.state.attempt_id).unwrap();
+    let total_before = s.state.conversation_usage[0].input_tokens.unwrap();
+    let policy = s.policy.clone();
+    let path = store.path.clone();
+    drop(s);
+    drop(store);
+    let mut store = Store::open(&path).unwrap();
+    let executable = PathBuf::from(std::env::var_os("APP_CLAUDE_BIN").unwrap());
+    let discovery = super::fixture_discovery(&mut store, &executable, &workspace).unwrap();
+    let attempt = store
+        .start_attempt(
+            prior.task_id,
+            prior.assignment,
+            &policy,
+            &discovery.quota.observations,
+            "live context resume fixture",
+        )
+        .unwrap();
+    let mut s = ClaudeAttempt::connect_native(&mut store, attempt.id, &discovery).unwrap();
+    assert_eq!(s.state.session_id, first_session);
+    s.start_turn(&mut store, "Recall the exact private marker I asked you to remember earlier in this conversation. Use Write to replace resumed.txt with that marker followed by -resumed, with no newline. Do not read files or use other tools. Finish briefly.").unwrap();
+    assert_ne!(s.state.turn_id, first_turn);
+    let end = Instant::now() + Duration::from_secs(120);
+    let mut approvals = 0;
+    while s.state.turn_status == Some(TurnStatus::Running) {
+        assert!(Instant::now() < end);
+        if let Some(ClaudeEvent::Approval(r)) =
+            s.next_event(&mut store, Duration::from_millis(50)).unwrap()
+        {
+            assert_eq!(r.params["tool_name"], "Write");
+            assert_eq!(
+                Path::new(r.params["input"]["file_path"].as_str().unwrap()),
+                workspace.join("resumed.txt")
+            );
+            assert_eq!(r.params["input"]["content"], format!("{marker}-resumed"));
+            s.answer_approval(&mut store, &r, ApprovalDecision::Approve)
+                .unwrap();
+            approvals += 1;
+        }
+    }
+    assert_eq!(s.state.turn_status, Some(TurnStatus::Completed));
+    assert_eq!(approvals, 1);
+    settle(&mut s, &mut store);
+    assert_eq!(
+        fs::read_to_string(workspace.join("resumed.txt")).unwrap(),
+        format!("{marker}-resumed")
+    );
+    let total = s.state.conversation_usage[0].input_tokens.unwrap();
+    assert!(total > total_before);
+    assert_eq!(s.state.usage[0].input_tokens, Some(total - total_before));
+    assert!(s.close(&mut store).unwrap().confirmed());
+    let report = store.report(prior.task_id).unwrap();
+    assert_eq!(report.tokens[0].tokens.input_tokens, Some(total));
+    assert!(!report.tokens[0].tokens.incomplete);
+    eprintln!("Claude live context: same-connection turns=2, resumed turns=1, input before={total_before}, conversation total={total}, new attempt={}", total-total_before);
+}
+
+#[test]
+fn resume_does_not_skip_a_failed_attempt_or_reinterpret_old_saved_state() {
+    let mut p = Project::new();
+    for index in 0..2 {
+        if index > 0 {
+            let assignment = p.attempt.assignment.clone();
+            next_attempt(&mut p, assignment);
+        }
+        let mut s = connect(&mut p);
+        finish_native_turn(&mut p, &mut s);
+        assert!(s.close(&mut p.store).unwrap().confirmed());
+    }
+    let mut latest = p.store.attempt(p.attempt.id).unwrap();
+    let mut owner = latest.clone();
+    owner.id += 1;
+    let state = session::previous(&p.store, &owner, &p.discovery.cli_version)
+        .unwrap()
+        .unwrap();
+    latest.outcome = Some(Outcome::Cancelled);
+    p.store
+        .db
+        .execute(
+            "UPDATE attempts SET data=?1 WHERE id=?2",
+            rusqlite::params![serde_json::to_string(&latest).unwrap(), latest.id],
+        )
+        .unwrap();
+    assert!(
+        session::previous(&p.store, &owner, &p.discovery.cli_version)
+            .unwrap()
+            .is_none()
+    );
+    let mut old = serde_json::to_value(state).unwrap();
+    old.as_object_mut().unwrap().remove("session_persisted");
+    old.as_object_mut().unwrap().remove("conversation_usage");
+    let old: ClaudeState = serde_json::from_value(old).unwrap();
+    assert!(!old.session_persisted);
+    assert!(old.conversation_usage.is_empty());
+}
+
+#[test]
+fn a_continuation_rechecks_quota_before_sending_the_next_turn() {
+    let mut p = Project::new();
+    let mut s = connect(&mut p);
+    finish_native_turn(&mut p, &mut s);
+    p.mode("high");
+    assert!(s.start_turn(&mut p.store, "must not submit").is_err());
+    assert_eq!(
+        fs::read_to_string(p.root.path().join("session-turns"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    assert_eq!(s.state.turns_started, 1);
+    assert!(s.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn inherited_skills_keep_platform_configuration_across_turns() {
+    for metadata in [
+        "description: Read sources",
+        "model: other-model",
+        "allowed-tools: Bash",
+    ] {
+        let mut p = Project::new();
+        p.mode("native-skill");
+        let directory = p.root.path().join(".claude/skills/app-fixture-skill");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join("SKILL.md"),
+            format!("---\nname: app-fixture-skill\n{metadata}\n---\nRead reference.md."),
+        )
+        .unwrap();
+        let mut s = connect(&mut p);
+        for _ in 0..2 {
+            s.start_turn(&mut p.store, "Use the inherited skill")
+                .unwrap();
+            let request = approval(&mut s, &mut p.store);
+            assert_eq!(request.params["tool_name"], "Skill");
+            s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+                .unwrap();
+            super::completed(&mut s, &mut p.store);
+            assert!(p.root.path().join("skill-loaded").exists());
+            settle(&mut s, &mut p.store);
+        }
+        assert!(s.close(&mut p.store).unwrap().confirmed());
+    }
+}
+
+#[test]
+fn platform_preapproved_tools_complete_without_a_duplicate_host_prompt() {
+    for mode in ["native-preapproved", "native-preapproved-mcp"] {
+        let mut p = Project::new();
+        p.mode(mode);
+        let mut s = connect(&mut p);
+        s.start_turn(&mut p.store, "use the configured tool")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline);
+            match s
+                .next_event(&mut p.store, Duration::from_millis(10))
+                .unwrap()
+            {
+                Some(ClaudeEvent::Approval(_)) => panic!("duplicate approval"),
+                Some(ClaudeEvent::Turn { .. }) => break,
+                _ => {}
+            }
+        }
+        settle(&mut s, &mut p.store);
+        let stop = s.close(&mut p.store).unwrap();
+        assert!(stop.confirmed());
+        assert_eq!(stop.scope, StopScope::OwnedProcesses);
+        assert!(!stop.external_writers_stopped);
+    }
+}
+
+#[test]
+fn crew_calls_wait_only_for_native_tools_listed_before_them() {
+    let mut p = Project::new();
+    let mut s = connect(&mut p);
+    s.start_turn(&mut p.store, "write").unwrap();
+    approval(&mut s, &mut p.store);
+    assert!(!s.role_boundary_ready());
+    let call = |name: &str| crate::role_tools::Call {
+        receipt: json!(name),
+        name: name.into(),
+        arguments: json!({}),
+    };
+    s.tools.pending.push_back(call(crate::role_tools::TITLE));
+    s.tools.pending.push_back(call("team_role_1"));
+    let mut session = crate::providers::NativeSession::Claude(
+        Box::new(s),
+        crate::providers::usage_session::UsageSession::register(
+            &p.store,
+            crate::providers::Provider::Claude,
+            "test",
+        ),
+    );
+    assert_eq!(
+        session.take_role_call(&mut p.store).unwrap().unwrap().name,
+        crate::role_tools::TITLE
+    );
+    let crate::providers::NativeSession::Claude(s, _) = &mut session else {
+        unreachable!()
+    };
+    let role = |order| crate::claude::native::Tool {
+        name: "mcp__app_team__team_role_1".into(),
+        input: json!({}),
+        permission: None,
+        run: None,
+        parent: None,
+        order,
+    };
+    // Listed after the native tool, the role waits for it to finish.
+    s.native
+        .tools
+        .insert("role".into(), role(s.native.next_order + 1));
+    assert!(
+        !s.role_boundary_ready(),
+        "An earlier native tool is still open"
+    );
+    // Listed first, the role call runs before Claude starts the later tool.
+    s.native.tools.insert("role".into(), role(0));
+    assert!(s.role_boundary_ready(), "A later tool has not started");
+    assert_eq!(
+        session.take_role_call(&mut p.store).unwrap().unwrap().name,
+        "team_role_1"
+    );
+    let crate::providers::NativeSession::Claude(s, _) = &mut session else {
+        unreachable!()
+    };
+    s.abort(&mut p.store, Outcome::Failed).unwrap();
+}

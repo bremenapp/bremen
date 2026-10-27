@@ -1033,7 +1033,7 @@ private extension View {
 // uses, or a last chip when that model isn't a candidate; one chip can be both.
 // A faded one this Mac's CLIs do not offer, with why on hover. Apply changes
 // one role in every crew using it; Apply all takes the rest.
-// The marks Sitta gives its default roles, for a row whose role the user lacks.
+// The marks Bremen gives its default roles, for a row whose role the user lacks.
 enum StarterSymbol {
   static func symbol(_ key: String) -> RoleSymbol {
     switch key {

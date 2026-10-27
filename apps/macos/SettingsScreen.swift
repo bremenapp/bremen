@@ -222,7 +222,7 @@ private struct ProviderCard: View {
         SoftButton(title: "Cancel") { model.cancelConnection() }.disabled(model.busy)
       }
     } else {
-      // When the CLI isn't where Sitta looks, the user points at it.
+      // When the CLI isn't where Bremen looks, the user points at it.
       if progress?.failed_stage == .findingExecutable {
         SoftButton(title: "Choose CLI…") { chooseExecutable(provider) { model.beginConnection(provider, executable: $0) } }
           .disabled(connectionBlocked || model.busy)
@@ -260,7 +260,7 @@ private struct ProviderCard: View {
   }
 }
 
-// Picks a CLI executable for a provider; Sitta then checks it like a found one.
+// Picks a CLI executable for a provider; Bremen then checks it like a found one.
 func chooseExecutable(_ provider: String, use: (String) -> Void) {
   let panel = NSOpenPanel()
   panel.canChooseFiles = true
@@ -318,7 +318,7 @@ struct AccountRow: View {
     return nil
   }
 
-  static let codexVisibility = "Bremen conversations may appear in the Codex app. Personal settings and conversation history are preserved."
+  static let codexVisibility = "\(Product.name) conversations may appear in the Codex app. Personal settings and conversation history are preserved."
 
   // What the connection could not confirm: an untested version, optional
   // checks that failed, or both. Nil when every check passed on a tested version.
@@ -337,11 +337,11 @@ struct AccountRow: View {
     }
     if compatibility.unverified.contains("Codex source metadata")
       || compatibility.unverified.contains("durable hidden threads") {
-      lines.append("This CLI hasn't confirmed support for Bremen's visibility hint.")
+      lines.append("This CLI hasn't confirmed support for \(Product.name)'s visibility hint.")
     }
     if compatibility.unverified.contains("Antigravity terminal sandbox") {
       lines.append(
-        "Your Antigravity terminal sandbox is off in Bremen. Bremen's sandbox limits file writes, not network access or reads.")
+        "Your Antigravity terminal sandbox is off in \(Product.name). \(Product.name)'s sandbox limits file writes, not network access or reads.")
     }
     let other = compatibility.unverified.filter {
       $0 != "Team tools" && $0 != "Antigravity terminal sandbox" && !visibility.contains($0)
@@ -504,9 +504,9 @@ struct AccountRow: View {
   private func confirmRemoval(_ uses: [AccountUse]) {
     let lines = AccountUseText.lines(uses)
     let login = client.profile == nil
-      ? "Your CLI stays signed in." : "Bremen deletes this account's sign-in."
+      ? "Your CLI stays signed in." : "\(Product.name) deletes this account's sign-in."
     let history = client.provider == "codex" && client.profile != nil
-      ? "Linked Codex conversations are permanently deleted. Bremen task history stays."
+      ? "Linked Codex conversations are permanently deleted. \(Product.name) task history stays."
       : "Task history stays."
     modal.present {
       DialogCard(
@@ -633,7 +633,7 @@ struct PlanBadge: View {
   }
 }
 
-// Which CLI settings run as the user set them and which Sitta keeps apart, with the reason.
+// Which CLI settings run as the user set them and which Bremen keeps apart, with the reason.
 private struct InheritanceList: View {
   let model: AppModel
   let provider: String
@@ -780,7 +780,7 @@ private struct NotificationSettings: View {
       if blocked {
         HStack(spacing: 8) {
           Image(systemName: "bell.slash").font(.system(size: 11)).foregroundStyle(Palette.fog)
-          Text("Notifications for Bremen are off in macOS").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+          Text("Notifications for \(Product.name) are off in macOS").font(Typeface.text(12)).foregroundStyle(Palette.fog)
           Spacer()
           SoftButton(title: "Open System Settings…") {
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)

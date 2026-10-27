@@ -87,7 +87,7 @@ enum TrunkBlock: Codable, NativeValue, Equatable, Identifiable {
   case thinking(id: String, seconds: Int?, text: String, streaming: Bool)
   case tools(id: String, tally: ToolTally)
   case modelChange(id: String, text: String)
-  // Sitta's own step between turns, such as an accepted decision.
+  // Bremen's own step between turns, such as an accepted decision.
   case status(id: String, text: String)
   // Command output, folded by default.
   case output(id: String, text: String, streaming: Bool)

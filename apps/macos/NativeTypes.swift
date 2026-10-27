@@ -124,7 +124,7 @@ enum EffortUnavailableReason: String, Codable, NativeValue {
   var message: String {
     switch self {
     case .uncontrolledDelegation:
-      return "Unavailable because Bremen can't control subagent delegation."
+      return "Unavailable because \(Product.name) can't control subagent delegation."
     }
   }
 }
@@ -272,13 +272,13 @@ enum EffortSupport: Codable, Equatable, NativeValue {
 }
 
 enum EffortPreference: Codable, Equatable, NativeValue {
-  case sitta
+  case auto
   case fixed(Effort)
   private enum Key: String, CodingKey { case mode, value }
   init(from decoder: Decoder) throws {
     let fields = try decoder.container(keyedBy: Key.self)
     switch try fields.decode(String.self, forKey: .mode) {
-    case "sitta": self = .sitta
+    case "auto": self = .auto
     case "fixed": self = .fixed(try fields.decode(Effort.self, forKey: .value))
     default: throw DecodingError.dataCorruptedError(forKey: .mode, in: fields, debugDescription: "Unknown effort preference")
     }
@@ -286,7 +286,7 @@ enum EffortPreference: Codable, Equatable, NativeValue {
   func encode(to encoder: Encoder) throws {
     var fields = encoder.container(keyedBy: Key.self)
     switch self {
-    case .sitta: try fields.encode("sitta", forKey: .mode)
+    case .auto: try fields.encode("auto", forKey: .mode)
     case .fixed(let effort):
       try fields.encode("fixed", forKey: .mode)
       try fields.encode(effort, forKey: .value)
@@ -299,13 +299,13 @@ enum EffortPreference: Codable, Equatable, NativeValue {
 }
 
 enum ModelPreference: Codable, Equatable, NativeValue {
-  case sitta
+  case auto
   case fixed(ModelIdentity)
   private enum Key: String, CodingKey { case mode, value }
   init(from decoder: Decoder) throws {
     let fields = try decoder.container(keyedBy: Key.self)
     switch try fields.decode(String.self, forKey: .mode) {
-    case "sitta": self = .sitta
+    case "auto": self = .auto
     case "fixed": self = .fixed(try fields.decode(ModelIdentity.self, forKey: .value))
     default:
       throw DecodingError.dataCorruptedError(
@@ -315,7 +315,7 @@ enum ModelPreference: Codable, Equatable, NativeValue {
   func encode(to encoder: Encoder) throws {
     var fields = encoder.container(keyedBy: Key.self)
     switch self {
-    case .sitta: try fields.encode("sitta", forKey: .mode)
+    case .auto: try fields.encode("auto", forKey: .mode)
     case .fixed(let model):
       try fields.encode("fixed", forKey: .mode)
       try fields.encode(model, forKey: .value)
@@ -384,7 +384,7 @@ struct ExecutionSnapshot: Decodable, NativeValue, Identifiable {
   var id: Int64 { reference.id }
 }
 
-// can_continue permits continueTo100 only for a Sitta cap
+// can_continue permits continueTo100 only for a Bremen cap
 // with a known, unexpired reset. A provider limit cannot be bypassed.
 // Continue-to-100 applies only to this task/model/window/reset. Credit checks
 // use this model's provider/account permission; the UI must not infer it from a sibling account.
@@ -533,13 +533,13 @@ struct ControlSnapshot: Codable, Equatable, NativeValue {
   let can_run: Bool
   let can_cancel: Bool
   @RequiredNullable var question: String?
-  // sitta_ask choices appear only after provider cleanup and while this question
+  // team_ask choices appear only after provider cleanup and while this question
   // is pending. The recommended choice is first, never selected automatically.
   // Send its exact label as a user message with workflow_revision as reply_to;
   // free-form answers remain available. Empty for prose questions and other states.
   // Answered tool questions persist as Response timeline text with choices in detail.
   var question_options: [QuestionOption] = []
-  // Optional one-line sitta_finish suggestion, exposed only after completion
+  // Optional one-line team_finish suggestion, exposed only after completion
   // with no execution, pending message, limit or cleanup. Empty input yields nil.
   // Accepting fills the composer; sending still requires a user action.
   @RequiredNullable var next_instruction: String? = nil
@@ -549,7 +549,7 @@ struct ControlSnapshot: Codable, Equatable, NativeValue {
   let pending_messages: UInt64
 }
 
-// Last successful allocated-byte measurement of Sitta-owned data, including trash.
+// Last successful allocated-byte measurement of Bremen-owned data, including trash.
 // Failure retains the previous bytes and timestamp with an error; before any
 // successful measurement they are nil, never an inferred zero.
 struct StorageStatus: Codable, Equatable, NativeValue {
@@ -603,10 +603,10 @@ struct TaskRow: Decodable, Equatable, NativeValue, Identifiable {
   let state: String
   // Oldest first, one per PR URL.
   let pull_requests: [TaskPullRequest]
-  // Latest sitta_title value, else the request's first line as a muted provisional title.
+  // Latest team_title value, else the request's first line as a muted provisional title.
   var name: String { title ?? request.taskTitle }
 }
-// A pull request a task opened, for its sidebar row, as Sitta last saw it in the
+// A pull request a task opened, for its sidebar row, as Bremen last saw it in the
 // task's own command output. The state is that observation's, not necessarily the
 // current one; title and the diff size are nil when the output did not carry them.
 struct TaskPullRequest: Decodable, Equatable, NativeValue {
@@ -778,7 +778,7 @@ struct CLICompatibility: Codable, Equatable, NativeValue {
 // observed=false means connection checks stopped before reading model rows.
 // excluded contains per-model decisions: invalid_metadata, unresolved_alias,
 // disabled_by_cli, hidden_by_cli, unsupported_provider, no_supported_effort,
-// conflicting_metadata, or not_enabled_in_sitta (reconnection preserves existing
+// conflicting_metadata, or not_enabled_by_policy (reconnection preserves existing
 // model permissions). A nil model means the row had no safe model token.
 // Exclusions describe rejected rows; another valid row may have the same ID.
 // Selection uses the returned catalog. These diagnostics grant no permissions.
@@ -980,7 +980,7 @@ struct HomeReply: Decodable, NativeValue {
   var usage_failures: [UsageReadFailure]? = nil
   let tasks: [TaskRow]
   // Folderless tasks and legacy internal tasks. Their workspaces are managed by
-  // Sitta and never appear in projects or project_preferences. Existing IDs stay intact.
+  // Bremen and never appear in projects or project_preferences. Existing IDs stay intact.
   let chats: [TaskRow]
   // Cursor for the combined tasks + chats page; nil means the page is empty.
   @RequiredNullable var next_before: Int64?
@@ -1005,7 +1005,7 @@ struct PolicyReply: Decodable, NativeValue {
   }
   struct Limit: Decodable, Sendable {
     let window: String
-    // 100 means no earlier Sitta cap; subscription exhaustion and API blocks still apply.
+    // 100 means no earlier Bremen cap; subscription exhaustion and API blocks still apply.
     let max_percent: Double
   }
   struct Model: Decodable, Sendable {
@@ -1496,7 +1496,7 @@ struct TaskUsageReport: Codable, Equatable, NativeValue {
     }
     struct Stop: Codable, Equatable, Sendable {
       // Missing scope preserves the historical requirement for external writers.
-      // owned_processes confirms platform termination and Sitta process cleanup;
+      // owned_processes confirms platform termination and Bremen process cleanup;
       // it does not confirm remote services or application side effects stopped.
       var scope: String? = nil
       let provider_finished: Bool
@@ -1530,7 +1530,7 @@ struct TaskUsageReport: Codable, Equatable, NativeValue {
     let reason: String?
     let estimated_cost: Cost?
   }
-  // Sitta's share of one outer turn's input, measured in bytes as sent. The CLI
+  // Bremen's share of one outer turn's input, measured in bytes as sent. The CLI
   // adds its own context on top, so this is neither the provider's input nor tokens.
   struct PromptInput: Codable, Equatable, Sendable {
     let turn: UInt64
@@ -1618,7 +1618,7 @@ struct TaskUsageReport: Codable, Equatable, NativeValue {
       }
       return lines
     }
-    // Bytes Sitta sent across the row's recorded turns; nil until one is recorded.
+    // Bytes Bremen sent across the row's recorded turns; nil until one is recorded.
     var sentBytes: UInt64?
     var sentTurns = 0
     // Recorded turns that answered a rejected proposal.

@@ -48,7 +48,7 @@ struct PaneDoor: View {
   let toggle: () -> Void
   var body: some View {
     Button(action: toggle) {
-      BremenMark().fill(BremenMark.brass).frame(width: 20, height: 20).flight(Self.flight)
+      ProductMark().fill(ProductMark.brass).frame(width: 20, height: 20).flight(Self.flight)
         .frame(width: 28, height: 28).contentShape(Rectangle())
     }
     .buttonStyle(.tactile(.ghost, radius: 7))

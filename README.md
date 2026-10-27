@@ -34,3 +34,5 @@ Requires macOS 26, Xcode 26 or its Command Line Tools with Swift 6.2, and the [p
 ./scripts/build-macos.sh
 open target/macos/release/Bremen.app
 ```
+
+The build reads the display name and fixed installation IDs from [product.json](product.json). To run with separate test data, set `DESKTOP_APP_DATA` to an absolute directory path.

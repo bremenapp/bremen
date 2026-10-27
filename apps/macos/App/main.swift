@@ -1,3 +1,3 @@
-import Sitta
+import DesktopUI
 
-SittaApplication.main()
+Application.main()

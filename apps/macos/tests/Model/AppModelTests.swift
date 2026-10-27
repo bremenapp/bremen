@@ -5,7 +5,7 @@ import SwiftUI
 import AppKit
 
 @testable import NativeFixtures
-@testable import Sitta
+@testable import DesktopUI
 
 final class FakeNative: NativeCalling {
   var changeHandler: (@MainActor @Sendable (ChangeHints) -> Void)?
@@ -128,17 +128,17 @@ final class FakeNative: NativeCalling {
     checkPaneDragStorage()
     precondition(AccountRow.caveat(CLICompatibility(
       status: .testedVersion, tested_versions: ["1.4.7"], unverified: ["Antigravity terminal sandbox"]))
-      == "Your Antigravity terminal sandbox is off in Bremen. Bremen's sandbox limits file writes, not network access or reads.")
+      == "Your Antigravity terminal sandbox is off in \(Product.name). \(Product.name)'s sandbox limits file writes, not network access or reads.")
     precondition(AccountRow.caveat(CLICompatibility(
       status: .testedVersion, tested_versions: ["2.1.305"], unverified: [])) == nil)
     precondition(ApprovalCard.reason(fixtureJSON(
       #"{"input":{"command":"git push","description":"Push the branch","dangerouslyDisableSandbox":true}}"#))
       == "Runs outside Claude Code's sandbox. Push the branch")
     precondition(ApprovalCard.reason(fixtureJSON(#"{"input":{"description":"List files"}}"#)) == "List files")
-    let visibility = "Bremen conversations may appear in the Codex app. Personal settings and conversation history are preserved."
+    let visibility = "\(Product.name) conversations may appear in the Codex app. Personal settings and conversation history are preserved."
     for checks in [[], ["Codex desktop visibility"], ["Codex desktop visibility", "Codex source metadata"], ["durable hidden threads"]] {
       let hint = checks.contains("Codex source metadata") || checks.contains("durable hidden threads")
-        ? "\nThis CLI hasn't confirmed support for Bremen's visibility hint." : ""
+        ? "\nThis CLI hasn't confirmed support for \(Product.name)'s visibility hint." : ""
       precondition(AccountRow.caveat(CLICompatibility(
         status: .testedVersion, tested_versions: ["0.159.2"], unverified: checks), provider: "codex") == visibility + hint)
     }
@@ -266,7 +266,7 @@ private func checkNotificationNavigation() async throws {
   // A click must wait for chained writes, such as adding a new role to a team.
   let teamJSON = fixtureJSON(#"""
     {"reference":{"id":1,"revision":1},"config":{"name":"T","instructions":"",
-     "orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],
+     "orchestrator":"lead","preferences":{"model":{"mode":"auto"},"effort":{"mode":"auto"}},"roles":[],
      "composition":"saved_team","runtime_models":null}}
     """#)
   let definition = RoleDefinition(model: nil, name: "New role", instructions: "")
@@ -418,7 +418,7 @@ private func checkLimitAnswer() {
   // The card names the role from the task's pinned crew, even before it has run.
   native.reply("task_execution", fixtureJSON(#"""
     {"reference":{"id":1,"revision":1},"config":{"name":"T","instructions":"",
-     "orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},
+     "orchestrator":"lead","preferences":{"model":{"mode":"auto"},"effort":{"mode":"auto"}},
      "roles":[{"id":"writing","definition":null,"name":"Writing","instructions":"","conversation":null,
        "kind":null,"symbol":"sparkles","required":false,"inherits_role_model":true,"inherits_role_effort":true,
        "effort_requires_selection":false,"execution":{"model":null,"effort":null}}],
@@ -501,7 +501,7 @@ private func checkElicitationAnswer() {
     """#)
   fields["control"] = .object(control)
   native.reply("open_task", .object(fields))
-  let typed: JSON = .object(["name": .string("Sitta")])
+  let typed: JSON = .object(["name": .string("\(Product.name)")])
   model.action(.respondElicitation(.decline, typed))
   let declined = native.request("action")["action"]
   precondition(declined["action"].text == "respond_elicitation" && declined["request_id"].int == 9)
@@ -532,7 +532,7 @@ private func checkThreadDoesNotWaitForExecution() {
   precondition(!model.trunk.isEmpty)
   native.reply("task_execution", fixtureJSON(#"""
     {"reference":{"id":1,"revision":1},"config":{"name":"T","instructions":"",
-     "orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],
+     "orchestrator":"lead","preferences":{"model":{"mode":"auto"},"effort":{"mode":"auto"}},"roles":[],
      "composition":"saved_team","runtime_models":null}}
     """#))
   precondition(!model.trunk.isEmpty)
@@ -764,7 +764,7 @@ private func checkCrewDeletion() {
   model.open()
   native.reply("open", fixtureHome())
   func team(_ id: Int) -> String {
-    #"{"kind":"team","value":{"reference":{"id":\#(id),"revision":4},"config":{"name":"T\#(id)","instructions":"","orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],"composition":"saved_team","runtime_models":null}}}"#
+    #"{"kind":"team","value":{"reference":{"id":\#(id),"revision":4},"config":{"name":"T\#(id)","instructions":"","orchestrator":"lead","preferences":{"model":{"mode":"auto"},"effort":{"mode":"auto"}},"roles":[],"composition":"saved_team","runtime_models":null}}}"#
   }
   model.loadCrews()
   native.reply("crews", fixtureJSON("{\"crews\":[\(team(1)),\(team(2)),\(team(3))],\"models\":[],\"default_team\":{\"id\":1,\"revision\":4}}"))
@@ -789,7 +789,7 @@ private func checkCrewChoiceSurvivesEdit() {
   model.open()
   native.reply("open", fixtureHome())
   func crews(_ revision: Int) -> JSON {
-    fixtureJSON(#"{"crews":[{"kind":"team","value":{"reference":{"id":1,"revision":\#(revision)},"config":{"name":"Default","instructions":"","permission_contract":"per_call","orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],"composition":"saved_team","runtime_models":null}}}],"models":[],"default_team":{"id":1,"revision":\#(revision)}}"#)
+    fixtureJSON(#"{"crews":[{"kind":"team","value":{"reference":{"id":1,"revision":\#(revision)},"config":{"name":"Default","instructions":"","permission_contract":"per_call","orchestrator":"lead","preferences":{"model":{"mode":"auto"},"effort":{"mode":"auto"}},"roles":[],"composition":"saved_team","runtime_models":null}}}],"models":[],"default_team":{"id":1,"revision":\#(revision)}}"#)
   }
   model.loadCrews()
   native.reply("crews", crews(1))
@@ -803,7 +803,7 @@ private func checkCrewChoiceSurvivesEdit() {
   var saved: Int64?
   model.createCrew(name: "Docs", bindings: []) { saved = $0.reference.id }
   precondition(native.request("create_role_team")["name"].text == "Docs")
-  native.reply("create_role_team", fixtureJSON(#"{"reference":{"id":7,"revision":1},"config":{"name":"Docs","instructions":"","permission_contract":"per_call","orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},"roles":[],"composition":"saved_team","runtime_models":null}}"#))
+  native.reply("create_role_team", fixtureJSON(#"{"reference":{"id":7,"revision":1},"config":{"name":"Docs","instructions":"","permission_contract":"per_call","orchestrator":"lead","preferences":{"model":{"mode":"auto"},"effort":{"mode":"auto"}},"roles":[],"composition":"saved_team","runtime_models":null}}"#))
   precondition(saved == 7)
 }
 
@@ -1158,7 +1158,7 @@ private func checkAuxiliaryReadRecovery() async throws {
   try await waitForRequest(native, "diff")
   let execution = fixtureJSON(#"""
     {"reference":{"id":1,"revision":1},"config":{"name":"Recovered crew","instructions":"",
-     "orchestrator":"lead","preferences":{"model":{"mode":"sitta"},"effort":{"mode":"sitta"}},
+     "orchestrator":"lead","preferences":{"model":{"mode":"auto"},"effort":{"mode":"auto"}},
      "roles":[{"id":"writing","definition":null,"name":"Writing","instructions":"","conversation":null,
        "kind":null,"symbol":"sparkles","required":false,"inherits_role_model":true,"inherits_role_effort":true,
        "effort_requires_selection":false,"execution":{"model":null,"effort":null}}],
@@ -1446,7 +1446,7 @@ private func checkNativeBridge() async throws {
   signal(SIGPIPE, SIG_DFL)
   let client = NativeClient()
   let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-    "sitta-native-" + UUID().uuidString)
+    "app-native-" + UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: directory) }
   func call<Request: NativeRequest>(_ request: Request) async -> Result<
     Request.Reply, NativeFailure
@@ -1495,7 +1495,7 @@ private func checkNativeBridge() async throws {
   let metadataPeer = directory.appendingPathComponent("codex-metadata.py")
   try FileManager.default.copyItem(
     at: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-      .appendingPathComponent("crates/sitta-core/tests/support/codex.py"),
+      .appendingPathComponent("crates/app-core/tests/support/codex.py"),
     to: metadataPeer)
   let peer = directory.appendingPathComponent("closed-input.py")
   try """
@@ -1518,7 +1518,7 @@ private func checkNativeBridge() async throws {
       client: .init(provider: "codex", executable: peer.path), workspace: directory.path,
       max_percent: 90))
   if case .failure(let failure) = closedInput {
-    precondition(failure.message == "Codex 0.159.2 cannot connect because app-server initialization with Bremen isolation settings could not be verified; tested versions: 0.159.0, 0.159.2.")
+    precondition(failure.message == "Codex 0.159.2 cannot connect because app-server initialization with app isolation settings could not be verified; tested versions: 0.159.0, 0.159.2.")
   } else {
     preconditionFailure("Closed provider input did not return an error")
   }
@@ -1849,7 +1849,7 @@ private func checkObservationAndRowState() {
 }
 
 private func checkPaneDragStorage() {
-  let name = "sitta-pane-drag-\(UUID())"
+  let name = "app-pane-drag-\(UUID())"
   let defaults = UserDefaults(suiteName: name)!
   defer { defaults.removePersistentDomain(forName: name) }
   let stored = AppStorage(wrappedValue: 320.0, "paneWidth", store: defaults)

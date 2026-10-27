@@ -264,7 +264,7 @@ nonisolated enum NativeRequests {
   struct CreateCrewTask: NativeRequest {
     static let operation = "create_crew_task"
     typealias Reply = TaskCreation
-    // Omitted/null starts a chat in a new Sitta workspace. A project keeps Git isolation.
+    // Omitted/null starts a chat in a new Bremen workspace. A project keeps Git isolation.
     let project: String?
     let base: String
     let crew: CrewSelection

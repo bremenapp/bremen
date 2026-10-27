@@ -371,7 +371,7 @@ private struct CreationThread: View {
           Spacer(minLength: 8)
           // The B lands where the task's panel button will be. Its own flight
           // id keeps the large mark from pairing with the task screen's B.
-          BremenMark().fill(BremenMark.brass).frame(width: 20, height: 20).flight(AssemblingMark.flight)
+          ProductMark().fill(ProductMark.brass).frame(width: 20, height: 20).flight(AssemblingMark.flight)
             .frame(width: 28, height: 28).accessibilityHidden(true)
         }
         VStack(alignment: .leading, spacing: 16) {
@@ -400,7 +400,7 @@ private struct CreationThread: View {
     .accessibilityLabel(activity)
   }
 
-  // A chat has no worktree: one line while Sitta makes its space.
+  // A chat has no worktree: one line while Bremen makes its space.
   private var chat: Bool { model.project.isEmpty }
   private var activity: String {
     chat ? "Starting" : branch.map { "Creating a worktree from \($0)" } ?? "Creating a worktree"

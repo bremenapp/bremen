@@ -4,7 +4,7 @@ import SwiftUI
 // a cap and its windows against the saved ceilings. Waiting for the reset is
 // the default while the app runs; the card offers what else the user can do:
 // continue once usage is back, switch account or model, or continue to 100% at
-// a Sitta cap. The composer's stop button stops the task.
+// a Bremen cap. The composer's stop button stops the task.
 struct LimitCard: View {
   let model: AppModel
   let question: LimitQuestion

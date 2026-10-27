@@ -1,5 +1,5 @@
 import Foundation
-@testable import Sitta
+@testable import DesktopUI
 
 private func item(_ ordinal: Int64, revision: UInt64, id: String? = nil, text: String = "Saved") -> ThreadItem {
   let id = id ?? "item-\(ordinal)"

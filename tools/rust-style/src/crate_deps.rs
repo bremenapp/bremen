@@ -3,8 +3,8 @@
 
 /// Each app crate's manifest and the workspace crates it may depend on by path.
 pub const LAYERS: &[(&str, &[&str])] = &[
-    ("crates/sitta-core/Cargo.toml", &[]),
-    ("crates/sitta-desktop/Cargo.toml", &["../sitta-core"]),
+    ("crates/app-core/Cargo.toml", &[]),
+    ("crates/app-desktop/Cargo.toml", &["../app-core"]),
 ];
 
 /// The `path` of every dependency in a manifest's dependency tables, with its line.
@@ -58,7 +58,7 @@ path = "src/lib.rs"
 [dependencies]
 serde = "1"
 [target.'cfg(target_os = "macos")'.dependencies]
-sitta-core = { path = "../sitta-core" }
+app-core = { path = "../app-core" }
 [dev-dependencies]
 helper = { path = "../helper", version = "1" }
 tight = {path="../tight"}
@@ -68,6 +68,6 @@ spaced = { version = "1", xpath = "no" }
             .into_iter()
             .map(|(_, path)| path)
             .collect();
-        assert_eq!(paths, ["../sitta-core", "../helper", "../tight"]);
+        assert_eq!(paths, ["../app-core", "../helper", "../tight"]);
     }
 }
