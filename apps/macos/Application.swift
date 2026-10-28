@@ -80,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     // The sidebar runs under the traffic lights, as in the canvas.
     window.titlebarAppearsTransparent = true
     window.titleVisibility = .hidden
+    // Product decision: keep the sidebar and settings readable at 820 × 620 points or larger.
     window.minSize = NSSize(width: 820, height: 620)
     window.isReleasedWhenClosed = false
     window.delegate = self
@@ -87,7 +88,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
       rootView: WorkspaceView(model: model, modal: modal, commands: commands))
     // The window owns its bounds; the workspace adapts its panes to that width.
     content.sizingOptions = []
-    window.contentView = content
+    // A hosting view used directly as contentView resets the window's minimum size,
+    // even with sizingOptions disabled. A native container preserves the window's bounds.
+    let container = NSView(frame: window.contentView!.bounds)
+    content.frame = container.bounds
+    content.autoresizingMask = [.width, .height]
+    container.addSubview(content)
+    window.contentView = container
     appearance = window.observe(\.effectiveAppearance) { window, _ in
       // AppKit lays out the title bar again when its appearance changes.
       Task { @MainActor in Toolbar.placeLights(window) }
