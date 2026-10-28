@@ -101,6 +101,18 @@ impl std::fmt::Display for PendingUserMessages {
 
 impl std::error::Error for PendingUserMessages {}
 
+/// Admission observed external file changes before admitting an execution.
+#[derive(Debug)]
+pub(crate) struct WorkspaceChanged {
+    pub checkpoint: i64,
+}
+impl std::fmt::Display for WorkspaceChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("workspace changed after checkpoint; explicit reconciliation required")
+    }
+}
+impl std::error::Error for WorkspaceChanged {}
+
 #[derive(Clone, Copy)]
 pub(crate) struct WorkflowBoundary {
     pub checkpoint: Option<i64>,
@@ -1245,10 +1257,12 @@ impl Store {
         let revision = observed.revision().to_owned();
         #[cfg(not(target_os = "macos"))]
         let revision = task_workspace_revision(&tx, &task.workspace)?;
-        ensure!(
-            revision == input.workspace_revision,
-            "workspace changed after checkpoint; explicit reconciliation required"
-        );
+        if revision != input.workspace_revision {
+            return Err(WorkspaceChanged {
+                checkpoint: input.id,
+            }
+            .into());
+        }
         // A large workspace scan may outlive a previously fresh quota observation.
         policy::authorize(policy, &assignment, observations, now()?)?;
         tx.execute(
@@ -1592,30 +1606,67 @@ impl Store {
 
     /// Explicitly accept external file changes. Never called as an automatic retry.
     pub fn reconcile_workspace(&mut self, id: i64, progress: Progress) -> Result<Checkpoint> {
-        #[cfg(target_os = "macos")]
-        let observed = FreeWorkspaceObservation::read(&self.db, id, false, |task| {
+        self.reconcile_workspace_inner(id, Some(progress), None)
+    }
+
+    pub(crate) fn reconcile_workflow_workspace(
+        &mut self,
+        id: i64,
+        revision: i64,
+        checkpoint: i64,
+    ) -> Result<Checkpoint> {
+        self.reconcile_workspace_inner(id, None, Some((revision, checkpoint)))
+    }
+
+    fn reconcile_workspace_inner(
+        &mut self,
+        id: i64,
+        progress: Option<Progress>,
+        expected: Option<(i64, i64)>,
+    ) -> Result<Checkpoint> {
+        let valid = |task: &Task| {
             ensure!(
                 matches!(
                     task.state,
-                    TaskState::Ready | TaskState::Waiting | TaskState::Interrupted
+                    TaskState::Ready
+                        | TaskState::Waiting
+                        | TaskState::Interrupted
+                        | TaskState::Completed
                 ),
                 "task cannot reconcile workspace in this state"
             );
             Ok(())
-        })?;
+        };
+        #[cfg(target_os = "macos")]
+        let observed = FreeWorkspaceObservation::read(&self.db, id, false, valid)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = task(&tx, id)?;
         #[cfg(not(target_os = "macos"))]
         workspace_free(&tx, &task.workspace)?;
-        ensure!(
-            matches!(
-                task.state,
-                TaskState::Ready | TaskState::Waiting | TaskState::Interrupted
-            ),
-            "task cannot reconcile workspace in this state"
-        );
+        valid(&task)?;
+        let mut workflow = None;
+        let progress = if let Some((revision, checkpoint)) = expected {
+            let mut flow =
+                crate::orchestration::storage::read(&tx, id)?.context("missing workflow")?;
+            let previous = latest_checkpoint(&tx, id)?.context("missing task checkpoint")?;
+            ensure!(
+                flow.revision == revision
+                    && flow.workspace_conflict == Some(checkpoint)
+                    && previous.id == checkpoint,
+                "The saved workspace changed. Reload the task."
+            );
+            ensure!(
+                crate::limits::read(&tx, id)?.is_none(),
+                "Resolve the usage limit first"
+            );
+            flow.workspace_conflict = None;
+            workflow = Some(flow);
+            previous.progress
+        } else {
+            progress.context("missing reconciliation progress")?
+        };
         #[cfg(target_os = "macos")]
         let saved = {
             observed.validate(&tx)?;
@@ -1623,6 +1674,10 @@ impl Store {
         };
         #[cfg(not(target_os = "macos"))]
         let saved = checkpoint(&tx, &task, None, progress)?;
+        if let Some(mut flow) = workflow {
+            flow.checkpoint = Some(saved.id);
+            crate::orchestration::storage::update(&tx, &mut flow)?;
+        }
         audit(&tx, id, None, "workspace_reconciled", &saved.id)?;
         tx.commit()?;
         Ok(saved)

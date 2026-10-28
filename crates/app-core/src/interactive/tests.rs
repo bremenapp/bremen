@@ -699,3 +699,117 @@ fn a_process_the_run_left_in_the_workspace_is_named_and_keeps_the_workspace() ->
     assert!(recovery::owner(&p.store, p.task.id)?.is_some());
     Ok(())
 }
+
+#[test]
+fn changed_workspace_requires_explicit_acceptance_and_preserves_queued_input() -> Result<()> {
+    let (root, mut controller, _) = fixture()?;
+    let id = controller.task_id;
+    let workspace = root.path().join("workspace");
+    let path = workspace.join("note.txt");
+    std::fs::write(&path, "saved")?;
+    let progress = crate::Progress {
+        completed: vec!["saved work".into()],
+        remaining: vec!["next work".into()],
+        constraints: vec!["keep files".into()],
+    };
+    let checkpoint = controller.store.reconcile_workspace(id, progress.clone())?;
+    let mut flow = controller.store.workflow(id)?.unwrap();
+    flow.checkpoint = Some(checkpoint.id);
+    flow.action = flow::Action::Complete;
+    crate::orchestration::storage::update(&controller.store.db, &mut flow)?;
+    crate::store::state(&controller.store.db, id, TaskState::Completed)?;
+    controller
+        .store
+        .send_message(id, "after-edit", "Continue using my edits")?;
+    std::fs::write(&path, "external edit")?;
+    assert!(controller.store.apply_pending_messages(&mut flow).is_err());
+    let conflict = controller.snapshot()?;
+    assert_eq!(conflict.workspace_conflict, Some(checkpoint.id));
+    assert!(!conflict.can_run && conflict.can_cancel && !conflict.running);
+    assert_eq!(controller.store.pending_messages(id)?, 1);
+    let runtime = TaskRuntime::try_new(&controller.store.path, controller.config.snapshot())?;
+    let status = runtime.overview(None, 10)?.tasks[0].status.clone().unwrap();
+    assert_eq!(
+        (status.kind, status.reason),
+        (
+            TaskStatusKind::ResponseNeeded,
+            Some(TaskStatusReason::WorkspaceChanged)
+        )
+    );
+    let action = |revision, checkpoint| Action::ReconcileWorkspace {
+        session: conflict.session.clone(),
+        revision: conflict.revision,
+        workflow_revision: revision,
+        checkpoint,
+    };
+    assert!(controller
+        .apply(action(conflict.workflow_revision - 1, checkpoint.id))
+        .is_err());
+    assert!(controller
+        .apply(action(conflict.workflow_revision, checkpoint.id + 1))
+        .is_err());
+    // Even a matching UI decision cannot accept files while another writer owns them.
+    controller.store.db.execute(
+        "INSERT INTO attempts(id,task_id,data) VALUES(1,?1,'{}')",
+        [id],
+    )?;
+    controller.store.db.execute(
+        "INSERT INTO leases VALUES(?1,?2,1)",
+        params![workspace.to_str(), id],
+    )?;
+    assert!(controller
+        .apply(action(conflict.workflow_revision, checkpoint.id))
+        .is_err());
+    controller
+        .store
+        .db
+        .execute("DELETE FROM leases WHERE task_id=?1", [id])?;
+    controller
+        .store
+        .db
+        .execute("DELETE FROM attempts WHERE id=1", [])?;
+    controller.apply(action(conflict.workflow_revision, checkpoint.id))?;
+    let accepted = controller.snapshot()?;
+    assert!(accepted.workspace_conflict.is_none() && accepted.can_run && !accepted.running);
+    assert_eq!(controller.store.pending_messages(id)?, 1);
+    assert_eq!(
+        runtime.overview(None, 10)?.tasks[0]
+            .status
+            .as_ref()
+            .unwrap()
+            .reason,
+        Some(TaskStatusReason::Queued)
+    );
+    let flow = controller.store.workflow(id)?.unwrap();
+    let current = controller.store.checkpoint(flow.checkpoint.unwrap())?;
+    assert_eq!(
+        serde_json::to_value(&current.progress)?,
+        serde_json::to_value(progress)?
+    );
+    assert_ne!(current.workspace_revision, checkpoint.workspace_revision);
+    assert_eq!(std::fs::read_to_string(&path)?, "external edit");
+    assert_eq!(
+        controller.store.db.query_row(
+            "SELECT count(*) FROM attempts WHERE task_id=?1",
+            [id],
+            |r| r.get::<_, i64>(0)
+        )?,
+        0
+    );
+    // A later edit must require a new decision, even after accepting this one.
+    std::fs::write(&path, "edited again")?;
+    let mut flow = controller.store.workflow(id)?.unwrap();
+    assert!(controller.store.apply_pending_messages(&mut flow).is_err());
+    let again = controller.snapshot()?;
+    assert_eq!(again.workspace_conflict, Some(current.id));
+    controller.apply(Action::Cancel {
+        session: again.session,
+        revision: again.revision,
+        workflow_revision: Some(again.workflow_revision),
+        owner: None,
+    })?;
+    assert!(controller.snapshot()?.workspace_conflict.is_none());
+    assert_eq!(controller.store.pending_messages(id)?, 0);
+    assert_eq!(std::fs::read_to_string(&path)?, "edited again");
+    Ok(())
+}

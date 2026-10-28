@@ -421,13 +421,14 @@ nonisolated enum TaskAction: Encodable, Sendable {
   case cancel(session: String, revision: UInt64, workflow: Int64? = nil, owner: ProcessOwner? = nil)
   case answerLimit(session: String, revision: UInt64, workflow: Int64, choice: LimitChoice)
   case recover(session: String, revision: UInt64, workflow: Int64, owner: ProcessOwner)
+  case reconcileWorkspace(session: String, revision: UInt64, workflow: Int64, checkpoint: Int64)
   case respondElicitation(session: String, revision: UInt64, request: UInt64, decision: ElicitationDecision, content: JSON?)
   case respond(session: String, revision: UInt64, request: UInt64, accept: Bool)
   case editPendingMessage(session: String, id: Int64, expectedText: String, text: String)
   case deletePendingMessage(session: String, id: Int64, expectedText: String)
   case message(session: String, id: String, text: String, reply: Int64?)
   private enum Key: String, CodingKey {
-    case action, session, revision, workflow_revision, owner, request_id, accept, message_id, text,
+    case action, session, revision, workflow_revision, owner, request_id, accept, message_id, text, checkpoint,
       reply_to, choice, expected_text, decision, content
   }
   func encode(to encoder: Encoder) throws {
@@ -444,6 +445,12 @@ nonisolated enum TaskAction: Encodable, Sendable {
       try fields.encode(revision, forKey: .revision)
       try fields.encode(workflow, forKey: .workflow_revision)
       try fields.encode(choice, forKey: .choice)
+    case .reconcileWorkspace(let session, let revision, let workflow, let checkpoint):
+      try fields.encode("reconcile_workspace", forKey: .action)
+      try fields.encode(session, forKey: .session)
+      try fields.encode(revision, forKey: .revision)
+      try fields.encode(workflow, forKey: .workflow_revision)
+      try fields.encode(checkpoint, forKey: .checkpoint)
     case .cancel(let session, let revision, let workflow, let owner):
       try fields.encode("cancel", forKey: .action)
       try fields.encode(session, forKey: .session)

@@ -54,6 +54,8 @@ struct TaskAlerts {
       status.detail.map { "Question: " + $0.replacingOccurrences(of: "\n", with: " ") } ?? "The Lead has a question"
     case (.responseNeeded, .approval): "Waiting for your approval"
     case (.responseNeeded, .limit): "Reached a usage cap. Choose how to continue"
+    case (.responseNeeded, .workspaceChanged): "Review the changed files and choose Use current files"
+    case (.responseNeeded, .queued): "Queued messages are ready. Choose Run."
     case (.responseNeeded, _): "Confirm the previous run stopped"
     case (.done, .pullRequestOpen): "Finished with a pull request"
     case (.done, _): "Finished"

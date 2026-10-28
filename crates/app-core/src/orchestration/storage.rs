@@ -141,7 +141,8 @@ impl Store {
         }
         ensure!(
             current.state != TaskState::Completed
-                || crate::messages::outstanding(&tx, task_id)? != 0,
+                || crate::messages::outstanding(&tx, task_id)? != 0
+                || read(&tx, task_id)?.is_some_and(|flow| flow.workspace_conflict.is_some()),
             "completed task cannot be cancelled"
         );
         crate::messages::cancel_outstanding(&tx, task_id)?;
@@ -179,6 +180,7 @@ impl Store {
             let mut flow =
                 read(&tx, task_id)?.context("task orchestration has not been initialized")?;
             tx.execute("DELETE FROM task_limits WHERE task_id=?1", [task_id])?;
+            flow.workspace_conflict = None;
             flow.active = Some(ActiveStep::Cancelled);
             update(&tx, &mut flow)?;
             store::state(&tx, task_id, TaskState::Interrupted)?;
@@ -212,6 +214,7 @@ impl Store {
             revision: 1,
             crew: crew.reference,
             checkpoint: Some(saved.id),
+            workspace_conflict: None,
             action: Action::Model {
                 request: bootstrap.clone(),
             },
@@ -380,10 +383,20 @@ impl Store {
             "previous execution still needs cleanup"
         );
         let saved = store::latest_checkpoint(&tx, task.id)?.context("missing task checkpoint")?;
-        ensure!(
-            store::task_workspace_revision(&tx, &task.workspace)? == saved.workspace_revision,
-            "files changed outside the saved work; reconcile before applying messages"
-        );
+        if previous.workspace_conflict.is_some()
+            || store::task_workspace_revision(&tx, &task.workspace)? != saved.workspace_revision
+        {
+            if previous.workspace_conflict.is_none() {
+                let mut next = previous;
+                next.workspace_conflict = Some(saved.id);
+                update(&tx, &mut next)?;
+                tx.commit()?;
+                *flow = next;
+            }
+            anyhow::bail!(
+                "Files changed outside the saved work. Review them and choose Use current files."
+            );
+        }
         let crew = crate::limits::effective_execution(&tx, task.id)?;
         let request = lead_request(
             &crew,
