@@ -191,6 +191,47 @@ fn recover(
     target: ProcessOwner,
     shared: Arc<Shared>,
 ) -> Result<bool> {
+    let mut target = target;
+    loop {
+        let store = Store::open(path)?;
+        check(&store, task_id, revision, target)?;
+        // A role returns its lease to the lead. Capture that relation before
+        // cleanup so a newly admitted, unrelated owner is never followed.
+        let parent = match target {
+            ProcessOwner::Attempt { attempt_id } => store
+                .attempt(attempt_id)?
+                .parent_attempt
+                .map(|attempt_id| ProcessOwner::Attempt { attempt_id }),
+            ProcessOwner::Command { .. } => None,
+        };
+        drop(store);
+        if !recover_owner(path, task_id, revision, target, shared.clone())? {
+            return Ok(false);
+        }
+        let state = shared.lock();
+        if state.closed || state.cancelling {
+            return Ok(false);
+        }
+        let store = Store::open(path)?;
+        let Some(next) = owner(&store, task_id)? else {
+            return Ok(true);
+        };
+        ensure!(
+            Some(next) == parent,
+            "The termination confirmation target changed"
+        );
+        check(&store, task_id, revision, next)?;
+        target = next;
+    }
+}
+
+fn recover_owner(
+    path: &Path,
+    task_id: i64,
+    revision: i64,
+    target: ProcessOwner,
+    shared: Arc<Shared>,
+) -> Result<bool> {
     let mut store = Store::open(path)?;
     check(&store, task_id, revision, target)?;
     // The persistent supervisor claim rejects another live owner before cleanup.

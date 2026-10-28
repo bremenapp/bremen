@@ -418,7 +418,7 @@ nonisolated enum NativeRequests {
 
 nonisolated enum TaskAction: Encodable, Sendable {
   case run(session: String, revision: UInt64, workflow: Int64)
-  case cancel(session: String, revision: UInt64)
+  case cancel(session: String, revision: UInt64, workflow: Int64? = nil, owner: ProcessOwner? = nil)
   case answerLimit(session: String, revision: UInt64, workflow: Int64, choice: LimitChoice)
   case recover(session: String, revision: UInt64, workflow: Int64, owner: ProcessOwner)
   case respondElicitation(session: String, revision: UInt64, request: UInt64, decision: ElicitationDecision, content: JSON?)
@@ -444,10 +444,12 @@ nonisolated enum TaskAction: Encodable, Sendable {
       try fields.encode(revision, forKey: .revision)
       try fields.encode(workflow, forKey: .workflow_revision)
       try fields.encode(choice, forKey: .choice)
-    case .cancel(let session, let revision):
+    case .cancel(let session, let revision, let workflow, let owner):
       try fields.encode("cancel", forKey: .action)
       try fields.encode(session, forKey: .session)
       try fields.encode(revision, forKey: .revision)
+      try fields.encodeIfPresent(workflow, forKey: .workflow_revision)
+      try fields.encodeIfPresent(owner, forKey: .owner)
     case .recover(let session, let revision, let workflow, let owner):
       try fields.encode("recover", forKey: .action)
       try fields.encode(session, forKey: .session)

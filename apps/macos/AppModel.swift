@@ -860,7 +860,9 @@ final class AppModel {
     case .run:
       action = .run(
         session: control.session, revision: control.revision, workflow: control.workflow_revision)
-    case .cancel: action = .cancel(session: control.session, revision: control.revision)
+    case .cancel:
+      action = .cancel(session: control.session, revision: control.revision,
+        workflow: control.workflow_revision, owner: control.recovery)
     case .recover:
       guard let owner = control.recovery else { return }
       action = .recover(

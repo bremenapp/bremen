@@ -531,6 +531,7 @@ struct ControlSnapshot: Codable, Equatable, NativeValue {
   @RequiredNullable var pending: ApprovalPrompt?
   @RequiredNullable var status: String?
   let can_run: Bool
+  // Stop also cleans up the saved owner after a crash; send its owner and workflow revision.
   let can_cancel: Bool
   @RequiredNullable var question: String?
   // team_ask choices appear only after provider cleanup and while this question

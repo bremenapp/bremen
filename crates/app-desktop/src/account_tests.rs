@@ -564,6 +564,8 @@ fn failed_account_removal_keeps_other_task_stop_controls_available() -> Result<(
         Action::Cancel {
             session: pending.session,
             revision: pending.revision,
+            workflow_revision: Some(pending.workflow_revision),
+            owner: pending.recovery,
         },
     )?;
     wait(&host, |s| !s.running)?;

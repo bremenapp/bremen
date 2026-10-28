@@ -364,6 +364,8 @@ fn cli_update_confirmation_rechecks_executable_and_running_work() -> Result<()> 
         Action::Cancel {
             session: state.session,
             revision: state.revision,
+            workflow_revision: Some(state.workflow_revision),
+            owner: state.recovery,
         },
     )?;
     wait(&host, |s| !s.running)?;
@@ -476,6 +478,8 @@ fn cli_update_keeps_other_provider_tasks_and_views_running() -> Result<()> {
         Action::Cancel {
             session: current.session,
             revision: current.revision,
+            workflow_revision: Some(current.workflow_revision),
+            owner: current.recovery,
         },
     )?;
     wait(&host, |s| !s.running)?;
