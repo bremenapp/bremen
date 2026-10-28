@@ -223,6 +223,7 @@ struct CapSlider: View {
   let label: String
   let commit: () -> Void
   @State private var dragging = false
+  @State private var grabbedValue: Double?
   @State private var stretch: CGFloat = 0
   @State private var lastX: CGFloat?
   @State private var ignite = false
@@ -258,6 +259,12 @@ struct CapSlider: View {
       .gesture(
         DragGesture(minimumDistance: 0)
           .onChanged { drag in
+            guard enabled else { return }
+            if !dragging {
+              pendingCommit?.cancel()
+              let left = min(max(x - knob / 2, 0), width - knob)
+              grabbedValue = (left...(left + knob)).contains(drag.startLocation.x) ? value : nil
+            }
             dragging = true
             // The knob leans into fast drags and settles when the pointer slows.
             if !reduceMotion, let lastX {
@@ -265,10 +272,19 @@ struct CapSlider: View {
               withAnimation(.interactiveSpring(response: 0.2, dampingFraction: 0.6)) { stretch = speed * 0.14 }
             }
             lastX = drag.location.x
-            set(drag.location.x / max(width, 1))
+            if let grabbedValue {
+              // A clamped end knob keeps its value when grabbed anywhere;
+              // movement starts from that value, without jumping or snapping.
+              if drag.translation.width != 0 {
+                set(fraction(of: grabbedValue) + drag.translation.width / max(width, 1))
+              }
+            } else {
+              set(drag.location.x / max(width, 1))
+            }
           }
           .onEnded { _ in
             dragging = false
+            grabbedValue = nil
             lastX = nil
             withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.45)) { stretch = 0 }
             commit()

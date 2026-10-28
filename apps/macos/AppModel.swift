@@ -1041,7 +1041,11 @@ final class AppModel {
   /// Save per-window ceilings keyed by policy provider (openai, anthropic,
   /// google). One request runs at a time, so providers are saved in sequence.
   func setLimits(_ changes: [(provider: String, account: String?, limits: [String: Double])]) {
-    guard let first = changes.first else { return }
+    guard let first = changes.first, !closing else { return }
+    guard !busy else {
+      error = "Usage cap wasn't saved. Another request is in progress. Try again."
+      return
+    }
     let client =
       ProviderDirectory.info(first.provider)?.provider ?? first.provider
     submit(NativeRequests.SetLimits(provider: client, account: first.account, limits: first.limits)) {

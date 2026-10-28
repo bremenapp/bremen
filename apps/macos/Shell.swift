@@ -983,7 +983,7 @@ private struct UsageMeters: View {
 }
 
 // One gauge per provider: a row of cells per window, shortest first and
-// lighter. A cell past the saved cap, or of a used-up window, is red; the
+// lighter. A lit cell touching the saved cap, or of a used-up window, is red; the
 // gauge glows red once when a window crosses it.
 struct UsageGauge: View {
   struct Strand: Equatable {
@@ -1023,7 +1023,10 @@ struct UsageGauge: View {
         ForEach(0..<cells, id: \.self) { i in
           // A cell partly reached lights dimly.
           let amount = min(1, max(0, lit - Double(i)))
-          let red = strand.over && (strand.cap.map { Double(i) >= Double(cells) * $0 / 100 } ?? true)
+          // Include the lit cell touching the cap, even when the cap falls
+          // inside the last cell (for example, 99% on a 40-cell gauge).
+          let reachedCap = strand.cap.map { Double(i) + amount >= Double(cells) * ($0 / 100) } ?? true
+          let red = strand.over && ((strand.value ?? 0) >= 100 || reachedCap)
           RoundedRectangle(cornerRadius: 1)
             .fill(amount > 0 ? (red ? Palette.red : tint.opacity(light ? 0.5 : 1)) : Palette.soft)
             .opacity(amount > 0 ? 0.35 + 0.65 * amount : 1)
