@@ -815,3 +815,19 @@ fn changed_workspace_requires_explicit_acceptance_and_preserves_queued_input() -
     assert_eq!(std::fs::read_to_string(&path)?, "edited again");
     Ok(())
 }
+
+#[test]
+fn completed_workspace_conflict_disables_role_questions() -> Result<()> {
+    let (_root, controller, _) = fixture()?;
+    let id = controller.task_id;
+    let mut flow = controller.store.workflow(id)?.unwrap();
+    flow.action = flow::Action::Complete;
+    flow.workspace_conflict = Some(1);
+    crate::orchestration::storage::update(&controller.store.db, &mut flow)?;
+    crate::store::state(&controller.store.db, id, TaskState::Completed)?;
+    assert_eq!(controller.store.outstanding_messages(id)?, 0);
+    let snapshot = controller.snapshot()?;
+    assert!(snapshot.workspace_conflict.is_some() && snapshot.can_cancel);
+    assert!(!snapshot.can_ask_role && !snapshot.can_run);
+    Ok(())
+}

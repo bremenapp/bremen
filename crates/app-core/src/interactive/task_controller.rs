@@ -380,6 +380,7 @@ impl TaskController {
                 })
             },
             can_ask_role: !state.closed
+                && flow.workspace_conflict.is_none()
                 && !state.running
                 && owner.is_none()
                 && flow.active.is_none()

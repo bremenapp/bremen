@@ -33,6 +33,10 @@ impl Store {
             "The task changed. Wait for the role to finish."
         );
         ensure!(
+            flow.workspace_conflict.is_none(),
+            "Review the changed files and choose Use current files first."
+        );
+        ensure!(
             task.state == TaskState::Completed
                 || (matches!(task.state, TaskState::Ready | TaskState::Waiting)
                     && matches!(flow.action, Action::Ask { .. })),
@@ -170,6 +174,9 @@ pub(super) fn advance(
         Err(error) => {
             if store::workspace_free(&store.db, &store.task(flow.task_id)?.workspace).is_ok() {
                 flow.active = None;
+                if let Some(changed) = error.downcast_ref::<store::WorkspaceChanged>() {
+                    flow.workspace_conflict = Some(changed.checkpoint);
+                }
                 store.save_workflow(flow)?;
             }
             if let Some(limit) = error.downcast_ref::<crate::policy::QuotaLimitReached>() {

@@ -1647,3 +1647,91 @@ fn direct_role_question_restores_saved_evidence_when_session_is_gone() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn direct_role_question_keeps_external_changes_pending_until_reconciled() -> Result<()> {
+    use app_core::interactive::{Action, RuntimeConfig, TaskRuntime};
+    let which = Provider::Codex;
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[which])?;
+    start(
+        &mut p,
+        request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+        &[],
+    )?;
+    script(
+        &p,
+        which,
+        json!({
+            "orchestrator":[{"calls":[call(&p,"verification","review"),
+                {"name":"team_finish","arguments":{}}],"text":"Lead finished"}],
+            "verification":[{"text":"Original review"},{"text":"Answer after reconciliation"}]
+        }),
+    )?;
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Completed
+    );
+    let flow = p.store.workflow(p.task.id)?.unwrap();
+    let original = flow.calls[0].attempt_id;
+    fs::write(p.workspace.join("external.txt"), "Keep the external edit")?;
+    p.store
+        .ask_role(p.task.id, flow.revision, original, "What changed?")?;
+    assert!(matches!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Paused(_)
+    ));
+    let paused = p.store.workflow(p.task.id)?.unwrap();
+    assert_eq!(
+        paused.workspace_conflict, paused.checkpoint,
+        "The role question must expose the existing workspace recovery action"
+    );
+    assert!(paused.workspace_conflict.is_some());
+    assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
+    p.reopen()?;
+    let mut runtime = TaskRuntime::try_new(
+        &p.db,
+        RuntimeConfig {
+            clients: vec![],
+            catalog: models.catalog.clone(),
+            policy: models.policy.clone(),
+        },
+    )?;
+    let mut controller = runtime.open_task(p.task.id)?;
+    let snapshot = controller.snapshot()?;
+    assert!(!snapshot.can_run && !snapshot.can_ask_role && snapshot.can_cancel);
+    assert!(snapshot.workspace_conflict.is_some());
+    controller.apply(Action::ReconcileWorkspace {
+        session: snapshot.session,
+        revision: snapshot.revision,
+        workflow_revision: snapshot.workflow_revision,
+        checkpoint: snapshot.workspace_conflict.unwrap(),
+    })?;
+    assert!(controller.snapshot()?.can_run);
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Completed
+    );
+    assert_eq!(
+        fs::read_to_string(p.workspace.join("external.txt"))?,
+        "Keep the external edit"
+    );
+    assert_eq!(p.store.report(p.task.id)?.calls.lead, 1);
+    let page = p.store.thread_open(p.task.id, 100)?;
+    let branch = page
+        .items
+        .iter()
+        .find_map(|item| match &item.value {
+            app_core::thread::Item::Branch { branch } if branch.attempt_id == original => {
+                Some(branch)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(branch.replies.len(), 1);
+    assert_eq!(branch.replies[0].question, "What changed?");
+    assert_eq!(branch.replies[0].attempts.len(), 1);
+    assert!(serde_json::to_string(&branch.replies)?.contains("Answer after reconciliation"));
+    runtime.shutdown()?;
+    Ok(())
+}
