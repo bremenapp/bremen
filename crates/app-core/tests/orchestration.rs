@@ -1387,6 +1387,119 @@ fn lead_reads_saved_role_evidence_without_another_execution() -> Result<()> {
 }
 
 #[test]
+fn direct_role_answers_keep_the_pending_lead_question_identity() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        start(
+            &mut p,
+            request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+            &[],
+        )?;
+        let text = "Which approach?";
+        let ask = json!({"name":"team_ask","arguments":{"question":text,
+            "options":[{"label":"Keep","description":"Keep current files"},
+                {"label":"Review","description":"Review once more"}],"recommended":0}});
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"verification","review"),ask.clone()],"text":"Waiting for your choice"},
+                    {"calls":[ask],"text":"Asking the same words in a new turn"}
+                ],
+                "verification":[{"text":"Original review"},{"text":"First explanation"},{"text":"Second explanation"}]
+            }),
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::AwaitingInput(text.into())
+        );
+        let question = |p: &Project| -> Result<app_core::thread::ThreadItem> {
+            let page = p.store.thread_open(p.task.id, 100)?;
+            assert_eq!(
+                page.total,
+                page.items.len(),
+                "Restored rows are counted once"
+            );
+            page.items
+                .into_iter()
+                .find(|item| matches!(item.value, app_core::thread::Item::Question { .. }))
+                .context("The pending Lead question is visible")
+        };
+        let original = question(&p)?;
+        // An old materialized card must acquire its stable ID on the first open,
+        // before a user can select it and ask a role for more evidence.
+        rusqlite::Connection::open(&p.db)?.execute(
+            "UPDATE thread_items SET id='question-legacy',data=json_set(data,'$.value.question.id','question') WHERE task_id=?1 AND id=?2",
+            rusqlite::params![p.task.id, original.id],
+        )?;
+        let upgraded = question(&p)?;
+        assert_eq!(upgraded.id, original.id);
+        assert!(upgraded.revision > original.revision);
+        assert_eq!(
+            question(&p)?.revision,
+            upgraded.revision,
+            "Opening again does not rewrite the card"
+        );
+        let call = p.store.workflow(p.task.id)?.unwrap().calls[0].attempt_id;
+        let mut previous_revision = upgraded.revision;
+        for prompt in ["Explain the evidence", "Explain it again"] {
+            let revision = p.store.workflow(p.task.id)?.unwrap().revision;
+            p.store.ask_role(p.task.id, revision, call, prompt)?;
+            let hidden = p.store.thread_changes(p.task.id, previous_revision)?;
+            assert!(
+                hidden.deleted.contains(&original.id),
+                "The card hides while the role answers"
+            );
+            assert_eq!(
+                models.advance(&mut p, &mut Host::new())?,
+                flow::Status::AwaitingInput(text.into())
+            );
+            let restored = question(&p)?;
+            assert_eq!(
+                restored.id, original.id,
+                "A role answer resumes the original question: {which:?}"
+            );
+            assert_eq!(restored.ordinal, original.ordinal);
+            assert!(restored.revision > hidden.head_revision);
+            let delta = p.store.thread_changes(p.task.id, hidden.head_revision)?;
+            assert!(delta.items.iter().any(|item| item.id == original.id));
+            assert!(
+                !delta.deleted.contains(&original.id),
+                "A restored item is no longer a tombstone"
+            );
+            previous_revision = restored.revision;
+        }
+        let revision = p.store.workflow(p.task.id)?.unwrap().revision;
+        p.store
+            .send_message_at(p.task.id, "choose-review", "Review", Some(revision))?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::AwaitingInput(text.into())
+        );
+        assert_ne!(
+            question(&p)?.id,
+            original.id,
+            "The same words in a new Lead turn are a new question"
+        );
+        let page = p.store.timeline(p.task.id, None, 200)?;
+        assert_eq!(
+            page.entries
+                .iter()
+                .filter(
+                    |entry| entry.kind == app_core::timeline::TimelineKind::Response
+                        && entry.text == text
+                )
+                .count(),
+            2,
+            "Answering a question keeps its saved choices in history"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn direct_role_questions_resume_read_only_without_opening_the_lead() -> Result<()> {
     for which in PROVIDERS {
         let mut p = Project::try_new()?;

@@ -307,7 +307,7 @@ impl<'a> Update<'a> {
         for (ordinal, value) in values {
             // A rowless Lead becoming a real segment keeps its item identity.
             // Its blocks still retain the original journal identities.
-            let id = if matches!(value, Item::Question { .. }) {
+            let id = if matches!(&value, Item::Question { id, .. } if id == "question") {
                 old.keys()
                     .next()
                     .cloned()
@@ -887,6 +887,26 @@ fn restore_role_files(db: &Connection, task: i64) -> Result<()> {
     update.finish(&context, false)
 }
 
+// Bind an older pending card to its Lead before Swift can select it. Otherwise
+// its first role answer would replace the old revision-based ID on return.
+fn restore_question_identity(db: &Connection, task: i64) -> Result<()> {
+    let legacy: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM thread_items WHERE task_id=?1 AND unit='question' AND data IS NOT NULL AND id NOT LIKE 'question-lead-%')",
+        [task], |r| r.get(0),
+    )?;
+    if !legacy {
+        return Ok(());
+    }
+    let context = saved_context(db, task)?.context("missing thread context")?;
+    let mut input = input(db, task, &context)?;
+    if !matches!(input.question(), Some(Item::Question { id, .. }) if id != "question") {
+        return Ok(());
+    }
+    let mut update = Update::try_new(db, task)?;
+    project_question(&mut update, &mut input)?;
+    update.finish(&context, false)
+}
+
 fn queued(db: &Connection, task: i64) -> Result<Vec<MessageDelivery>> {
     Ok(facts::<MessageDelivery>(db, task, "message")?
         .into_values()
@@ -955,6 +975,7 @@ impl Store {
         let tx = self.db.unchecked_transaction()?;
         refresh_cancelled_receipts(&tx, task_id)?;
         restore_role_files(&tx, task_id)?;
+        restore_question_identity(&tx, task_id)?;
         let page = read_page(&tx, task_id, None, count)?;
         tx.commit()?;
         Ok(page)

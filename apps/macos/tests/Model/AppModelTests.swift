@@ -205,6 +205,7 @@ final class FakeNative: NativeCalling {
     checkOlderTaskPages()
     try checkTaskPullRequests()
     checkQuestionAnswer()
+    checkRoleQuestionChoice()
     checkTaskAlerts()
     checkNotificationPreferences()
     try await checkNotificationNavigation()
@@ -712,6 +713,88 @@ private func checkTaskAlerts() {
   precondition(update([row(1, done)]).isEmpty)
   var restarted = TaskAlerts()
   precondition(restarted.update([row(1, error)], preferences: defaults, showing: nil, active: false).isEmpty)
+}
+
+private func checkRoleQuestionChoice() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  let text = "Which approach?"
+  let choices = fixtureJSON(#"[{"label":"Keep","description":"Keep current files","recommended":true},{"label":"Review","description":"Review once more","recommended":false}]"#)
+  let changedChoices = fixtureJSON(#"[{"label":"Keep","description":"Keep current files","recommended":true},{"label":"Review","description":"Review the new evidence","recommended":false}]"#)
+  func snapshot(_ revision: Int64, id: String = "question-lead-1", waiting: Bool = true,
+    options: JSON? = nil, deleted: [String] = []) -> JSON {
+    guard case .object(var reply) = view("choices"),
+      case .object(var control) = fixtureControl("choices"),
+      case .object(var thread) = fixtureThread() else { preconditionFailure() }
+    control["question"] = waiting ? .string(text) : .null
+    control["question_options"] = waiting ? options ?? choices : .array([])
+    control["can_ask_role"] = .bool(waiting)
+    control["running"] = .bool(!waiting)
+    control["workflow_revision"] = .integer(revision)
+    thread["head_revision"] = .integer(revision)
+    thread["total"] = .integer(waiting ? 1 : 0)
+    thread["deleted"] = .array(deleted.map(JSON.string))
+    thread["items"] = waiting ? .array([.object([
+      "id": .string(id), "ordinal": .integer(Int64.max), "revision": .integer(revision),
+      "value": .object(["question": .object(["id": .string(id), "text": .string(text), "author": .null])]),
+      "summary_text": .null, "render": fixtureThreadItem(0)["render"],
+    ])]) : .array([])
+    reply["control"] = .object(control)
+    reply["thread"] = .object(thread)
+    return .object(reply)
+  }
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.openTask(1)
+  native.reply("open_task", snapshot(1))
+  _ = NSApplication.shared
+  let host = NSHostingView(rootView: TaskThread(model: model).transaction { $0.disablesAnimations = true })
+  host.frame = NSRect(x: 0, y: 0, width: 700, height: 600)
+  func render() {
+    host.layoutSubtreeIfNeeded()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+    host.layoutSubtreeIfNeeded()
+  }
+  render()
+  model.thread.row("question-lead-1").selectedChoice = 1
+  render()
+  for round in 0..<2 {
+    let hidden = snapshot(Int64(2 + round * 2), waiting: false, deleted: ["question-lead-1"])
+    model.askRole(2, text: "Explain the evidence")
+    native.reply("action", .object(["control": hidden["control"]]))
+    render()
+    precondition(model.thread.row("question-lead-1").selectedChoice == 1,
+      "Temporarily absent options do not clear the Lead's unsubmitted choice")
+    if round == 0 {
+      native.reply("poll", hidden)
+      render()
+      precondition(model.thread.entries["question-lead-1"] == nil)
+      model.poll()
+    }
+    // The second answer finishes between polls, so deletion and restoration coalesce.
+    native.reply("poll", snapshot(Int64(3 + round * 2)))
+    render()
+    precondition(model.thread.row("question-lead-1").selectedChoice == 1,
+      "The same Lead question keeps its choice after each role answer")
+  }
+  precondition(native.sent.filter { $0["op"].text == "action" }.allSatisfy { $0["action"]["action"].text == "ask_role" },
+    "Restoring a choice never submits it")
+  model.poll()
+  native.reply("poll", snapshot(6, options: changedChoices))
+  render()
+  precondition(model.thread.row("question-lead-1").selectedChoice == nil,
+    "Changed choice evidence clears an unsubmitted selection")
+  model.thread.row("question-lead-1").selectedChoice = 1
+  model.answer(model.control!.question_options[1])
+  native.reply("action", .object(["control": snapshot(7, waiting: false)["control"]]))
+  native.reply("poll", snapshot(8, id: "question-lead-3", options: changedChoices, deleted: ["question-lead-1"]))
+  render()
+  precondition(model.thread.row("question-lead-3").selectedChoice == nil,
+    "A new Lead question starts unselected even when its text and options are identical")
+  precondition(native.sent.filter { $0["op"].text == "action" && $0["action"]["action"].text == "message" }.count == 1,
+    "Only the explicit answer submits the selected label")
+  withExtendedLifetime(host) {}
 }
 
 private func checkQuestionAnswer() {

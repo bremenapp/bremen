@@ -545,6 +545,8 @@ struct ControlSnapshot: Codable, Equatable, NativeValue {
   // is pending. The recommended choice is first, never selected automatically.
   // Send its exact label as a user message with workflow_revision as reply_to;
   // free-form answers remain available. Empty for prose questions and other states.
+  // Direct role questions temporarily hide these choices. The same Lead attempt's
+  // question returns with its item identity; a new Lead attempt has a new identity.
   // Answered tool questions persist as Response timeline text with choices in detail.
   var question_options: [QuestionOption] = []
   // Optional one-line team_finish suggestion, exposed only after completion

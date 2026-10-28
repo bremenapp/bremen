@@ -208,7 +208,12 @@ impl Input {
                 r.kind == TimelineKind::Waiting && &r.text == text && r.attempt_id.is_some()
             });
         Some(Item::Question {
-            id: "question".into(),
+            // A direct role answer resumes this Lead turn's question. A new Lead
+            // turn gets its own identity even when it asks the same words.
+            id: self
+                .last_lead()
+                .map(|attempt| format!("question-lead-{attempt}"))
+                .unwrap_or_else(|| "question".into()),
             text: text.clone(),
             author: if self.has_conversation() {
                 asked.and_then(Row::author)
