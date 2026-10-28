@@ -853,6 +853,40 @@ fn refresh_cancelled_receipts(db: &Connection, task: i64) -> Result<()> {
     )
 }
 
+// Older projections dropped the original Files block when a direct question
+// added another segment. Repair only finished, questioned branches whose saved
+// tool rows prove that a file block is missing; leave the journal untouched.
+fn restore_role_files(db: &Connection, task: i64) -> Result<()> {
+    let attempts = db
+        .prepare(
+            "SELECT json_extract(i.data,'$.value.branch._0.attemptID') FROM thread_items i
+         WHERE i.task_id=?1 AND i.data IS NOT NULL
+           AND json_extract(i.data,'$.value.branch._0.endedMs') IS NOT NULL
+           AND json_array_length(i.data,'$.value.branch._0.replies')>0
+           AND NOT EXISTS(SELECT 1 FROM json_each(i.data,'$.value.branch._0.blocks') b
+                          WHERE json_type(b.value,'$.files')='object')
+           AND EXISTS(SELECT 1 FROM thread_rows r
+                      WHERE r.task_id=i.task_id
+                        AND r.attempt_id=json_extract(i.data,'$.value.branch._0.attemptID')
+                        AND json_extract(r.data,'$.payload.kind')='tool'
+                        AND json_extract(r.data,'$.payload.activity.status')='Completed'
+                        AND json_extract(r.data,'$.payload.activity.metadata.kind')='modify'
+                        AND json_array_length(r.data,'$.payload.activity.metadata.targets')>0)",
+        )?
+        .query_map([task], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    if attempts.is_empty() {
+        return Ok(());
+    }
+    let context = saved_context(db, task)?.context("missing thread context")?;
+    let input = input(db, task, &context)?;
+    let mut update = Update::try_new(db, task)?;
+    for attempt in attempts {
+        project_chapter(&mut update, &input, attempt)?;
+    }
+    update.finish(&context, false)
+}
+
 fn queued(db: &Connection, task: i64) -> Result<Vec<MessageDelivery>> {
     Ok(facts::<MessageDelivery>(db, task, "message")?
         .into_values()
@@ -920,6 +954,7 @@ impl Store {
         self.settle_thread_streams(task_id)?;
         let tx = self.db.unchecked_transaction()?;
         refresh_cancelled_receipts(&tx, task_id)?;
+        restore_role_files(&tx, task_id)?;
         let page = read_page(&tx, task_id, None, count)?;
         tx.commit()?;
         Ok(page)

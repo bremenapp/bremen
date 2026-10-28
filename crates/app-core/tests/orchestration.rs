@@ -1417,6 +1417,25 @@ fn direct_role_questions_resume_read_only_without_opening_the_lead() -> Result<(
         );
         let flow = p.store.workflow(p.task.id)?.unwrap();
         let original = flow.calls[0].attempt_id;
+        let original_blocks = |page: &app_core::thread::ThreadPage| {
+            let branch = page
+                .items
+                .iter()
+                .find_map(|item| match &item.value {
+                    app_core::thread::Item::Branch { branch } if branch.attempt_id == original => {
+                        Some(branch)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(branch.blocks.iter().any(|block| matches!(
+                block,
+                app_core::thread::Block::Files { files, .. }
+                    if files.iter().any(|file| std::path::Path::new(&file.path).file_name().is_some_and(|name| name == "history.txt"))
+            )), "The original role must retain its file chip: {which:?}, {:?}", branch.blocks);
+            serde_json::to_value(&branch.blocks).unwrap()
+        };
+        let before_question = original_blocks(&p.store.thread_open(p.task.id, 100)?);
         p.store
             .ask_role(p.task.id, flow.revision, original, "What did you check?")?;
         assert!(p
@@ -1424,6 +1443,7 @@ fn direct_role_questions_resume_read_only_without_opening_the_lead() -> Result<(
             .ask_role(p.task.id, flow.revision, original, "Overlap")
             .is_err());
         let accepted = p.store.thread_open(p.task.id, 100)?;
+        assert_eq!(original_blocks(&accepted), before_question);
         assert!(
             serde_json::to_string(&accepted.items)?.contains("What did you check?"),
             "An accepted question must be visible before an attempt starts: {which:?}"
@@ -1439,6 +1459,10 @@ fn direct_role_questions_resume_read_only_without_opening_the_lead() -> Result<(
         assert!(matches!(paused, flow::Status::Paused(_)));
         assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
         p.reopen()?;
+        assert_eq!(
+            original_blocks(&p.store.thread_open(p.task.id, 100)?),
+            before_question
+        );
         assert!(
             serde_json::to_string(&p.store.thread_open(p.task.id, 100)?.items)?
                 .contains("What did you check?")
@@ -1472,6 +1496,7 @@ fn direct_role_questions_resume_read_only_without_opening_the_lead() -> Result<(
             "The role account must retain question usage"
         );
         let page = p.store.thread_open(p.task.id, 100)?;
+        assert_eq!(original_blocks(&page), before_question);
         let branch = page
             .items
             .iter()
@@ -1495,6 +1520,10 @@ fn direct_role_questions_resume_read_only_without_opening_the_lead() -> Result<(
             Some("Lead finished")
         );
         p.reopen()?;
+        assert_eq!(
+            original_blocks(&p.store.thread_open(p.task.id, 100)?),
+            before_question
+        );
         let revision = p.store.workflow(p.task.id)?.unwrap().revision;
         p.store
             .ask_role(p.task.id, revision, original, "What did you check?")?;
@@ -1506,6 +1535,7 @@ fn direct_role_questions_resume_read_only_without_opening_the_lead() -> Result<(
         );
         assert_eq!(p.store.report(p.task.id)?.calls.lead, 1);
         let page = p.store.thread_open(p.task.id, 100)?;
+        assert_eq!(original_blocks(&page), before_question);
         let branch = page
             .items
             .iter()
