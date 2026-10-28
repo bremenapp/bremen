@@ -196,6 +196,7 @@ final class FakeNative: NativeCalling {
     checkQueuedMessageEdits()
     checkCrewDeletion()
     checkCrewChoiceSurvivesEdit()
+    checkStartupRecovery()
     checkSettingsFormFailures()
     checkAccountRenameAndRemoval()
     checkAccountCredits()
@@ -1943,4 +1944,22 @@ private func checkSettingsFormFailures() {
   model.renameAccount(client, to: "Personal", formError: { error = $0 }) { completed = true }
   native.reply("rename_account", fixtureHome())
   precondition(completed)
+}
+
+
+@MainActor private func checkStartupRecovery() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.open()
+  let directory = native.request("open")["directory"].text
+  model.open()
+  precondition(native.count("open") == 1, "repeated retry cannot overlap opens")
+  native.reply("open", error: "Could not open tasks.sqlite: file is not a database")
+  precondition(!model.opened && !model.busy && model.error == nil)
+  precondition(model.startupFailure?.contains("tasks.sqlite") == true)
+  precondition(model.dataDirectory?.path == directory)
+  model.open()
+  precondition(model.busy && model.startupFailure != nil, "keep recovery controls visible while retrying")
+  native.reply("open", fixtureHome())
+  precondition(model.opened && model.startupFailure == nil)
 }

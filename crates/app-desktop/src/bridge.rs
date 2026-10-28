@@ -136,8 +136,17 @@ fn dispatch(input: &[u8]) -> Result<Value> {
     let mut host = host_guard(APP.get_or_init(|| Mutex::new(None)), closing)?;
     if let Request::Open { directory } = request {
         anyhow::ensure!(host.is_none(), "The app is already open");
-        let opened = host.insert(AppHost::open(&directory)?);
-        return opened.dispatch(Request::Home { before: None });
+        let mut opened = AppHost::open(&directory)?;
+        let home = opened
+            .dispatch(Request::Home { before: None })
+            .with_context(|| {
+                format!(
+                    "Could not read saved tasks from {}",
+                    directory.join("tasks.sqlite").display()
+                )
+            })?;
+        *host = Some(opened);
+        return Ok(home);
     }
     let shutdown = matches!(request, Request::Shutdown {});
     if shutdown && host.is_none() {
@@ -418,6 +427,28 @@ mod tests {
         let shutdown = CString::new(r#"{"op":"shutdown"}"#)?;
         assert_eq!(call(Some(&shutdown))["ok"], true);
         assert_eq!(call(Some(&shutdown))["ok"], true);
+        // A valid database with a damaged row can open but fail its initial Home read.
+        let db = rusqlite::Connection::open(project.root.path().join("tasks.sqlite"))?;
+        let previous: String = db.query_row(
+            "SELECT state FROM tasks WHERE id=?1",
+            [project.task.id],
+            |r| r.get(0),
+        )?;
+        db.execute(
+            "UPDATE tasks SET state='\"UnknownFixtureState\"' WHERE id=?1",
+            [project.task.id],
+        )?;
+        for _ in 0..2 {
+            let failed = call(Some(&input));
+            assert_eq!(failed["ok"], false, "{failed}");
+            let error = failed["error"].as_str().unwrap();
+            assert!(error.contains("tasks.sqlite"), "{error}");
+            assert!(!error.contains("already open"), "{error}");
+        }
+        db.execute(
+            "UPDATE tasks SET state=?1 WHERE id=?2",
+            rusqlite::params![previous, project.task.id],
+        )?;
         assert_eq!(call(Some(&input))["ok"], true);
         assert_eq!(call(Some(&shutdown))["ok"], true);
         // SAFETY: the bridge explicitly accepts null as a no-op.

@@ -36,7 +36,9 @@ struct WorkspaceView: View {
 
   var body: some View {
     Group {
-      if onboarding {
+      if let failure = model.startupFailure {
+        startupRecovery(failure)
+      } else if onboarding {
         OnboardingScreen(model: model) {
           onboarded = true
           onboarding = false
@@ -84,6 +86,31 @@ struct WorkspaceView: View {
     }
     // Popovers and modals inherit this.
     .focusEffectDisabled(!KeyboardFocus.shared.visible)
+  }
+
+  private func startupRecovery(_ failure: String) -> some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 16) {
+        Text("Couldn’t open app data").font(Typeface.text(24, .semibold))
+        Text("Quit any other Bremen instance using this data folder, then try again. If a saved file is damaged, quit Bremen, keep a copy of the data folder, and restore a known-good backup before reopening.")
+          .font(Typeface.text(14)).fixedSize(horizontal: false, vertical: true)
+        Text(failure).font(Typeface.mono(12)).textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
+        if let directory = model.dataDirectory {
+          Text(directory.path).font(Typeface.mono(12)).textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+          HStack(spacing: 12) {
+            Button(model.busy ? "Opening…" : "Try again") { model.open() }
+              .buttonStyle(CardButton(primary: true)).disabled(model.busy)
+            Button("Open data folder") {
+              NSWorkspace.shared.open(directory)
+            }.buttonStyle(CardButton(primary: false))
+          }
+        }
+      }
+      .foregroundStyle(Palette.ink).padding(32).frame(maxWidth: 680, alignment: .leading)
+      .frame(maxWidth: .infinity, minHeight: 400, alignment: .center)
+    }.onPaper().padding(Elevation.margin)
   }
 
   private var displayedTask: Int64? {

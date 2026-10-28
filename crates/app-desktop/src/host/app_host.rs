@@ -408,59 +408,61 @@ impl AppHost {
         app_core::diagnostic!("host", "opened");
         let config_path = directory.join("settings.json");
         let mut legacy_credits = Vec::new();
-        let (mut settings, mut migrated): (Settings, bool) = if config_path.try_exists()? {
-            ensure!(
-                fs::metadata(&config_path)?.len() <= 1024 * 1024,
-                "The app settings file is too large"
-            );
-            let mut value: Value = serde_json::from_slice(&fs::read(&config_path)?)?;
-            let legacy_catalog = value
-                .as_object_mut()
-                .context("Invalid app settings format")?
-                .remove("catalog");
-            let migrated_catalog = legacy_catalog.is_some();
-            if let Some(catalog) = legacy_catalog {
-                value
-                    .get_mut("runtime")
+        let (mut settings, mut migrated) = (|| -> Result<(Settings, bool)> {
+            let result = if config_path.try_exists()? {
+                ensure!(
+                    fs::metadata(&config_path)?.len() <= 1024 * 1024,
+                    "The app settings file is too large"
+                );
+                let mut value: Value = serde_json::from_slice(&fs::read(&config_path)?)?;
+                let legacy_catalog = value
+                    .as_object_mut()
+                    .context("Invalid app settings format")?
+                    .remove("catalog");
+                let migrated_catalog = legacy_catalog.is_some();
+                if let Some(catalog) = legacy_catalog {
+                    value
+                        .get_mut("runtime")
+                        .and_then(Value::as_object_mut)
+                        .context("Invalid runtime settings")?
+                        .insert("catalog".into(), catalog);
+                }
+                // Retire rollback metadata without rewriting saved clients or tasks.
+                let legacy_clients = value
+                    .as_object_mut()
+                    .context("Invalid app settings format")?
+                    .remove("previous_clients")
+                    .is_some();
+                let policy = value
+                    .pointer_mut("/runtime/policy")
                     .and_then(Value::as_object_mut)
-                    .context("Invalid runtime settings")?
-                    .insert("catalog".into(), catalog);
-            }
-            // Retire rollback metadata without rewriting saved clients or tasks.
-            let legacy_clients = value
-                .as_object_mut()
-                .context("Invalid app settings format")?
-                .remove("previous_clients")
-                .is_some();
-            let policy = value
-                .pointer_mut("/runtime/policy")
-                .and_then(Value::as_object_mut)
-                .context("Invalid credit settings")?;
-            let has_account_credits = policy.contains_key("account_credits");
-            let mut removed_legacy = false;
-            for provider in Provider::ALL {
-                let field = provider.credit_setting_key();
-                if let Some(value) = policy.remove(field) {
-                    removed_legacy = true;
-                    let allowed: bool = serde_json::from_value(value)?;
-                    if !has_account_credits {
-                        legacy_credits.push((provider, allowed));
+                    .context("Invalid credit settings")?;
+                let has_account_credits = policy.contains_key("account_credits");
+                let mut removed_legacy = false;
+                for provider in Provider::ALL {
+                    let field = provider.credit_setting_key();
+                    if let Some(value) = policy.remove(field) {
+                        removed_legacy = true;
+                        let allowed: bool = serde_json::from_value(value)?;
+                        if !has_account_credits {
+                            legacy_credits.push((provider, allowed));
+                        }
                     }
                 }
-            }
-            (
-                serde_json::from_value(value).with_context(|| {
-                    format!("Invalid app settings in {}", config_path.display())
-                })?,
-                migrated_catalog || legacy_clients || removed_legacy || !has_account_credits,
-            )
-        } else {
-            (Settings::default(), false)
-        };
-        ensure!(
-            settings.version == 1,
-            "These app settings require a newer app version"
-        );
+                (
+                    serde_json::from_value::<Settings>(value)?,
+                    migrated_catalog || legacy_clients || removed_legacy || !has_account_credits,
+                )
+            } else {
+                (Settings::default(), false)
+            };
+            ensure!(
+                result.0.version == 1,
+                "These app settings require a newer app version"
+            );
+            Ok(result)
+        })()
+        .with_context(|| format!("Could not load settings from {}", config_path.display()))?;
         // Bind historical provider-only clients from their saved catalog without
         // touching logins, model selections or task snapshots.
         for client in &mut settings.runtime.clients {
@@ -515,8 +517,11 @@ impl AppHost {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
-        let mut store = Store::open(&database)?;
-        let reader = TimelineReader::open(&database)?;
+        let mut store = Store::open(&database).with_context(|| {
+            format!("Could not open the task database at {}", database.display())
+        })?;
+        let reader = TimelineReader::open(&database)
+            .with_context(|| format!("Could not read task history from {}", database.display()))?;
         let mut runtime = TaskRuntime::try_new(&database, settings.runtime.clone())?;
         let settings_directory = directory.clone();
         runtime.configure_metadata_policy(Box::new(move |policy, observations| {

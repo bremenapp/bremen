@@ -5092,3 +5092,24 @@ fn thread_contract_pages_updates_deletions_and_monotonic_revisions() -> Result<(
     host.dispatch(Request::Shutdown {})?;
     Ok(())
 }
+
+#[test]
+fn startup_errors_name_the_saved_file_and_allow_retry_after_restoration() -> Result<()> {
+    for name in ["settings.json", "tasks.sqlite"] {
+        let root = tempfile::tempdir()?;
+        drop(AppHost::open(root.path())?);
+        let file = root.path().join(name);
+        let backup = fs::read(&file)?;
+        let damaged = b"{ damaged QA data";
+        fs::write(&file, damaged)?;
+        let error = match AppHost::open(root.path()) {
+            Ok(_) => anyhow::bail!("damaged file unexpectedly opened"),
+            Err(error) => format!("{error:#}"),
+        };
+        assert!(error.contains(file.to_str().unwrap()), "{error}");
+        assert_eq!(fs::read(&file)?, damaged);
+        fs::write(&file, backup)?;
+        drop(AppHost::open(root.path())?);
+    }
+    Ok(())
+}
