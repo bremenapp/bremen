@@ -502,6 +502,18 @@ private func checkElicitationAnswer() {
     """#)
   fields["control"] = .object(control)
   native.reply("open_task", .object(fields))
+  let prompt = model.control!.pending!
+  let draft = model.elicitationDraft(task: 1, prompt: prompt)
+  draft.values["name"] = .text("보존할 입력 QA")
+  draft.opened = true
+  model.openTask(2)
+  native.reply("open_task", view("other"))
+  let otherDraft = model.elicitationDraft(task: 2, prompt: prompt)
+  precondition(otherDraft !== draft && otherDraft.values.isEmpty && !otherDraft.opened)
+  model.openTask(1)
+  native.reply("open_task", .object(fields))
+  precondition(model.elicitationDraft(task: 1, prompt: prompt) === draft)
+  precondition(draft.values["name"] == .text("보존할 입력 QA") && draft.opened)
   let typed: JSON = .object(["name": .string("\(Product.name)")])
   model.action(.respondElicitation(.decline, typed))
   let declined = native.request("action")["action"]
@@ -511,6 +523,10 @@ private func checkElicitationAnswer() {
   model.action(.respondElicitation(.accept, typed))
   let accepted = native.request("action")["action"]
   precondition(accepted["decision"].text == "accept" && accepted["content"] == typed)
+  native.reply("action", error: "retryable transport failure")
+  precondition(model.elicitationDraft(task: 1, prompt: prompt) === draft)
+  model.control = try! JSONDecoder().decode(ControlSnapshot.self, from: JSONEncoder().encode(view("finished")["control"]))
+  precondition(model.elicitationDraft(task: 1, prompt: prompt) !== draft)
 }
 
 // The trunk waits for the task's execution snapshot, which names the Lead, so
@@ -1560,10 +1576,14 @@ private func checkTrashWhileDetached() {
   model.openTask(1)
   native.reply("open_task", view("one"))
   model.draft = "unsent"
+  let prompt = try! JSONDecoder().decode(ApprovalPrompt.self, from: Data(#"{"id":9,"kind":"mcp_elicitation","detail":{}}"#.utf8))
+  let elicitation = model.elicitationDraft(task: 1, prompt: prompt)
+  elicitation.values["name"] = .text("discard on trash")
   model.trashTask(1)
   model.detached()
   native.reply("trash_task", fixtureHome())
   precondition(model.selected == nil && model.draft.isEmpty && !model.connected)
+  precondition(model.elicitationDraft(task: 1, prompt: prompt) !== elicitation)
   model.shown()
   precondition(!native.pending.contains { $0.request["op"].text == "open_task" })
   model.restoreTask(1)

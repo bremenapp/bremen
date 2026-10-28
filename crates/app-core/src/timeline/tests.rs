@@ -678,10 +678,22 @@ fn screen_message_receipts_distinguish_queue_transfer_failure_delivery_and_cance
         .timeline(task.id, Some(&delivered.cursor), 200)
         .unwrap();
     assert_eq!(cancelled.messages.len(), 3);
-    assert!(cancelled
-        .messages
-        .iter()
-        .all(|m| m.state == Some(MessageDeliveryState::Cancelled)));
+    assert_eq!(
+        cancelled.messages[0].state,
+        Some(MessageDeliveryState::Delivered)
+    );
+    assert_eq!(cancelled.messages[1].state, None);
+    assert_eq!(
+        cancelled.messages[2].state,
+        Some(MessageDeliveryState::Cancelled)
+    );
+    drop(store);
+    let store = Store::open(&_root.path().join("tasks.sqlite")).unwrap();
+    let reopened = store.timeline(task.id, None, 200).unwrap();
+    assert_eq!(
+        reopened.messages[0].state,
+        Some(MessageDeliveryState::Delivered)
+    );
     assert!(cancelled.messages[0].delivered_ms.is_some());
     assert!(cancelled.messages[2].delivered_ms.is_none());
 }
@@ -996,4 +1008,30 @@ fn a_pause_does_not_repeat_the_failure_it_follows() {
     assert_eq!(pauses.len(), 2);
     assert_eq!(pauses[0].detail, "");
     assert_eq!(pauses[1].detail, "Something else stopped it");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn stopping_preserves_unknown_and_handled_message_receipts() {
+    let (_root, store, task) = project();
+    for (id, delivery) in [(1, None), (2, Some("handled"))] {
+        store.db.execute("INSERT INTO user_messages(id,task_id,client_id,at_ms,text,context_bytes,status,delivery) VALUES(?1,?2,?3,100,'instruction',11,'applied',?4)",params![id,task.id,id.to_string(),delivery]).unwrap();
+        projection::audit(
+            &store.db,
+            task.id,
+            None,
+            "user_message",
+            &serde_json::json!({"id":id}),
+        )
+        .unwrap();
+    }
+    store.db.execute("UPDATE tasks SET initial_delivery=json_set(initial_delivery,'$.state',NULL) WHERE id=?1", [task.id]).unwrap();
+    crate::messages::cancel_outstanding(&store.db, task.id).unwrap();
+    let stopped = store.timeline(task.id, None, 200).unwrap();
+    assert_eq!(stopped.task.initial_delivery.unwrap().state, None);
+    assert_eq!(stopped.messages[0].state, None);
+    assert_eq!(
+        stopped.messages[1].state,
+        Some(MessageDeliveryState::Handled)
+    );
 }

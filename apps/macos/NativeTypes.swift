@@ -1227,7 +1227,8 @@ struct TimelineCheck: Codable, Equatable, NativeValue {
 }
 // Delivery is separate from workflow acceptance: pending before submission,
 // delivered after provider start succeeds, handled for a direct core answer, or
-// cancelled. In-flight/uncertain and historical receipts have nil state. A start
+// cancelled only when known not to have been sent. Stopping preserves delivery
+// evidence. In-flight/uncertain and historical receipts have nil state. A start
 // proven not sent restores only its newly pending receipts; first delivery is retained.
 // The reply carries queued follow-ups independently of its display-item page.
 // Delivered messages appear through item revisions; queue rows never project prose.

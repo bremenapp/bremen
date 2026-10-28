@@ -1,17 +1,30 @@
 import AppKit
+import Observation
 import SwiftUI
 
 // An MCP server asking the user for input mid-task (`mcp_elicitation`). The
 // server's text is untrusted and shown verbatim. A form sends only the fields
 // the user entered; defaults are hints, never implicit answers. A link opens
 // only in the browser, on the user's click. Decline refuses; × dismisses the
-// request without refusing. Answers stay in this view and are not saved.
+// request without refusing. Drafts stay in memory for this pending request,
+// including across navigation, and never enter persistent storage.
+@Observable final class ElicitationDraft {
+  let request: UInt64
+  let detail: JSON
+  var values: [String: ElicitationField.Value] = [:]
+  var opened = false
+
+  init(request: UInt64, detail: JSON) {
+    self.request = request
+    self.detail = detail
+  }
+}
+
 struct ElicitationCard: View {
   let detail: JSON
   let respond: (ElicitationDecision, JSON?) -> Void
   let enabled: Bool
-  @State private var values: [String: ElicitationField.Value] = [:]
-  @State private var opened = false
+  @Bindable var draft: ElicitationDraft
 
   private var params: JSON { detail["params"] }
   private var server: String { params["serverName"].text }
@@ -22,7 +35,7 @@ struct ElicitationCard: View {
     return url
   }
   private var fields: [ElicitationField] { ElicitationField.parse(params["requestedSchema"]) }
-  private var complete: Bool { fields.allSatisfy { !$0.required || values[$0.name]?.answered == true } }
+  private var complete: Bool { fields.allSatisfy { !$0.required || draft.values[$0.name]?.answered == true } }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -58,12 +71,12 @@ struct ElicitationCard: View {
         Spacer()
         Button("Decline") { respond(.decline, nil) }.buttonStyle(CardButton(primary: false))
         if let link {
-          if opened {
+          if draft.opened {
             Button("Done") { respond(.accept, nil) }.buttonStyle(CardButton(primary: true))
           } else {
             Button("Open Link") {
               NSWorkspace.shared.open(link)
-              opened = true
+              draft.opened = true
             }
             .buttonStyle(CardButton(primary: true))
           }
@@ -77,12 +90,12 @@ struct ElicitationCard: View {
   }
 
   private func binding(_ name: String) -> Binding<ElicitationField.Value?> {
-    Binding(get: { values[name] }, set: { values[name] = $0 })
+    Binding(get: { draft.values[name] }, set: { draft.values[name] = $0 })
   }
   // Only what the user entered; the core checks types, ranges and choices.
   private var content: JSON {
     var object: [String: JSON] = [:]
-    for field in fields { if let value = values[field.name]?.json(field) { object[field.name] = value } }
+    for field in fields { if let value = draft.values[field.name]?.json(field) { object[field.name] = value } }
     return .object(object)
   }
 }

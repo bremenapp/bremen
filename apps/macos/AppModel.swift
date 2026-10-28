@@ -44,7 +44,23 @@ final class AppModel {
   var home: HomeReply?
   var cliConnectionErrors: [String: String] = [:]
   var cliRecoveries: [String: CLIRecovery] = [:]
-  var control: ControlSnapshot?
+  var control: ControlSnapshot? {
+    didSet {
+      guard let control, let selected, let draft = elicitationDrafts[selected] else { return }
+      if control.pending?.kind != "mcp_elicitation" || control.pending?.id != draft.request
+        || control.pending?.detail != draft.detail {
+        elicitationDrafts[selected] = nil
+      }
+    }
+  }
+  @ObservationIgnored private var elicitationDrafts: [Int64: ElicitationDraft] = [:]
+
+  func elicitationDraft(task: Int64, prompt: ApprovalPrompt) -> ElicitationDraft {
+    if let draft = elicitationDrafts[task], draft.request == prompt.id, draft.detail == prompt.detail { return draft }
+    let draft = ElicitationDraft(request: prompt.id, detail: prompt.detail)
+    elicitationDrafts[task] = draft
+    return draft
+  }
   var report: TaskUsageReport?
   @ObservationIgnored private var reportRevision: Int64?
   var selectionRevision: UInt64 = 0
@@ -1472,6 +1488,7 @@ final class AppModel {
           self.draft = ""
         }
         self.drafts.removeValue(forKey: id)
+        self.elicitationDrafts.removeValue(forKey: id)
         self.messageReceipts.removeValue(forKey: id)
         self.updateHome(value)
         self.reloadOlderTasks()

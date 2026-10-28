@@ -778,6 +778,29 @@ pub(super) fn replay_fixture(
     recontext(db, task, context)
 }
 
+// An older display cache may have treated workflow cancellation as proof that
+// a message was not sent. Reconcile only those receipts against saved evidence
+// when the task opens; do not rewrite the journal or rescan it during polling.
+fn refresh_cancelled_receipts(db: &Connection, task: i64) -> Result<()> {
+    let ids = db.prepare("SELECT f.id FROM thread_facts f JOIN user_messages m ON m.task_id=f.task_id AND m.id=f.id WHERE f.task_id=?1 AND f.kind='message' AND json_extract(f.data,'$.state')='cancelled' AND m.delivery IS NOT 'pending'")?
+        .query_map([task], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut entry = crate::timeline::entry(crate::timeline::TimelineKind::Task, String::new());
+    entry.payload = Some(TimelinePayload::MessageDelivery { ids });
+    let (_, _, messages) = crate::timeline::page_facts(db, task, &[entry])?;
+    for message in messages {
+        save_fact(db, task, "message", message.message_id, &message)?;
+    }
+    recontext(
+        db,
+        task,
+        saved_context(db, task)?.context("missing thread context")?,
+    )
+}
+
 fn queued(db: &Connection, task: i64) -> Result<Vec<MessageDelivery>> {
     Ok(facts::<MessageDelivery>(db, task, "message")?
         .into_values()
@@ -844,6 +867,7 @@ impl Store {
         }
         self.settle_thread_streams(task_id)?;
         let tx = self.db.unchecked_transaction()?;
+        refresh_cancelled_receipts(&tx, task_id)?;
         let page = read_page(&tx, task_id, None, count)?;
         tx.commit()?;
         Ok(page)
