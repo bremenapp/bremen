@@ -1,6 +1,6 @@
 import SwiftUI
 
-// The trash, the last section of the settings page. Rows carry only what the host reports: the request, when it was
+// The trash, the last section of the settings page. Rows carry only what the host reports: the saved title or request, when it was
 // deleted, when it expires and whether cleanup is running.
 struct TrashScreen: View {
   let model: AppModel
@@ -77,10 +77,10 @@ private struct TrashRow: View {
 
   var body: some View {
     HStack(spacing: 12) {
-      Text(row.task.request.taskTitle)
+      Text(row.title ?? row.task.request.taskTitle)
         .font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black).lineLimit(1)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .tip(row.task.request)
+        .tip(row.title ?? row.task.request)
       Text(Stamp.day.string(from: Date(timeIntervalSince1970: Double(row.deleted_ms) / 1000)))
         .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
         .frame(width: 96, alignment: .leading)

@@ -12,6 +12,7 @@ pub const RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 #[derive(Serialize)]
 pub struct TrashedTask {
     pub task: Task,
+    pub title: Option<String>,
     pub deleted_ms: i64,
     pub expires_ms: i64,
     pub purging: bool,
@@ -84,15 +85,22 @@ impl Store {
     pub fn trashed_tasks(&self, before: Option<i64>, limit: usize) -> Result<Vec<TrashedTask>> {
         ensure!((1..=100).contains(&limit), "Invalid Trash page size");
         let tx = self.db.unchecked_transaction()?;
-        let mut q = tx.prepare("SELECT task_id,deleted_ms,expires_ms,purging FROM task_trash WHERE task_id<?1 ORDER BY task_id DESC LIMIT ?2")?;
+        let mut q = tx.prepare("SELECT d.task_id,d.deleted_ms,d.expires_ms,d.purging,json_extract(o.data,'$.title') FROM task_trash d LEFT JOIN orchestrations o ON o.task_id=d.task_id WHERE d.task_id<?1 ORDER BY d.task_id DESC LIMIT ?2")?;
         let result = q
             .query_map(params![before.unwrap_or(i64::MAX), limit as i64], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                ))
             })?
             .map(|row| {
-                let (id, deleted_ms, expires_ms, purging) = row?;
+                let (id, deleted_ms, expires_ms, purging, title) = row?;
                 Ok(TrashedTask {
                     task: store::task_including_trash(&tx, id)?,
+                    title,
                     deleted_ms,
                     expires_ms,
                     purging,

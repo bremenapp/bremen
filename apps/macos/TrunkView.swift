@@ -550,13 +550,29 @@ private struct InstructionLine: View {
     HStack(alignment: .firstTextBaseline, spacing: 7) {
       Elbow().stroke(Palette.branch, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
         .frame(width: 9, height: 9).offset(y: -2)
-      Text(text).font(Typeface.text(13)).foregroundStyle(Palette.ink.opacity(0.85))
-        .lineLimit(open ? nil : 2).textSelection(.enabled)
-        .onTapGesture {
-          scroll?.follow.hold()
-          state?.instructionOpen.toggle()
+      VStack(alignment: .leading, spacing: 4) {
+        if open {
+          Text(text).font(Typeface.text(13)).foregroundStyle(Palette.ink.opacity(0.85))
+            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+          Button("Hide instructions", action: toggle)
+            .buttonStyle(.tactile(.ghost)).font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+        } else {
+          Button(action: toggle) {
+            Text(text).font(Typeface.text(13)).foregroundStyle(Palette.ink.opacity(0.85))
+              .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+              .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+          }
+          .buttonStyle(.tactile)
+          .accessibilityLabel("Show full instructions")
+          .accessibilityValue(text)
         }
+      }
     }
+  }
+
+  private func toggle() {
+    scroll?.follow.hold()
+    state?.instructionOpen.toggle()
   }
 }
 
@@ -1190,6 +1206,7 @@ private struct BlockList: View {
         }.foregroundStyle(Palette.red)
         if opened.contains(id) {
           Text(text).font(Typeface.mono(11)).foregroundStyle(Palette.ink).textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(9).frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 7).fill(Palette.paper))
         }
@@ -1636,7 +1653,7 @@ private struct CommandTools: View {
         }
         .font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
       }.buttonStyle(.tactile).disabled(tally.records.isEmpty)
-        .accessibilityLabel("Show commands")
+        .accessibilityLabel(expanded ? "Hide commands" : "Show commands")
       // The commands as they ran; where they ran and their raw records stay for
       // the stop check, where they decide something.
       if expanded {

@@ -1587,6 +1587,7 @@ struct ApprovalCard: View {
 }
 
 struct CardButton: ButtonStyle {
+  @Environment(\.isEnabled) private var enabled
   let primary: Bool
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
@@ -1597,7 +1598,7 @@ struct CardButton: ButtonStyle {
       .overlay(
         RoundedRectangle(cornerRadius: 8).strokeBorder(primary ? .clear : Palette.rule, lineWidth: 1)
       )
-      .opacity(configuration.isPressed ? 0.75 : 1)
+      .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
   }
 }
 
