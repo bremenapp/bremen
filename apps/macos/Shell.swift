@@ -1510,6 +1510,7 @@ struct ResponseCard: View {
 }
 
 private struct StopCard: View {
+  @Environment(\.threadScroll) private var scroll
   let detail: String?
   let references: [TimelineReference]
   let inspect: (TimelineReference) -> Void
@@ -1522,6 +1523,17 @@ private struct StopCard: View {
     VStack(alignment: .leading, spacing: 9) {
       Text("Check that the previous run stopped").font(Typeface.text(15, .semibold)).foregroundStyle(Palette.black)
         .tip("Files a run still writes could mix with the next one.")
+      if detail != nil {
+        Button {
+          scroll?.hold()
+          showDetail.toggle()
+        } label: {
+          Text(showDetail ? "Hide record" : "Show command record")
+            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.tactile).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+        .disabled(!enabled)
+      }
       if showDetail, let detail {
         // Short details take their own height; long ones scroll.
         Group {
@@ -1538,10 +1550,6 @@ private struct StopCard: View {
         Button(confirmTitle, action: confirm).buttonStyle(CardButton(primary: true))
         if let unknown { Button("Not sure", action: unknown).buttonStyle(CardButton(primary: false)) }
         Spacer()
-        if detail != nil {
-          Button(showDetail ? "Hide record" : "Show command record") { showDetail.toggle() }
-            .buttonStyle(.tactile).font(Typeface.text(12)).foregroundStyle(Palette.fog)
-        }
       }
       .disabled(!enabled)
     }

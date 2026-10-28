@@ -18,7 +18,6 @@ struct TrunkEntry: Identifiable, Equatable {
 @Observable final class TrunkRowState {
   var expanded: Bool?
   var opened: Set<String> = []
-  var instructionOpen = false
   var questionDraft = ""
   var selectedChoice: Int?
   @ObservationIgnored private var choiceOptions: [QuestionOption] = []
@@ -160,7 +159,42 @@ enum ThreadScroll {
     var content: CGFloat = 0
     var container: CGFloat = 0
   }
-  enum Move: Equatable { case end, to(CGFloat) }
+  enum Move: Equatable { case end }
+  // The first previously loaded row keeps its screen position when history
+  // joins above it, even if a disclosure changes height in the same layout.
+  struct Anchor {
+    let id: String
+    let row: CGFloat
+    var offset: CGFloat
+    private(set) var measuredChange = false
+    private var observed: CGFloat
+    private var pending: CGFloat?
+    init(id: String, row: CGFloat, offset: CGFloat) {
+      self.id = id; self.row = row; self.offset = offset; observed = offset
+    }
+    mutating func observe(offset new: CGFloat, scrolling: Bool) {
+      if let pending {
+        // Layout can report its new height before the requested offset lands.
+        guard abs(new - observed) >= 0.5 else { return }
+        // The first moved frame may include a user gesture as well as our move.
+        if scrolling { offset += new - pending }
+        self.pending = nil
+      } else if scrolling {
+        offset += new - observed
+      }
+      observed = new
+    }
+    mutating func target(row new: CGFloat) -> CGFloat {
+      measuredChange = true
+      let target = max(0, offset + new - row)
+      pending = abs(target - observed) < 0.5 ? nil : target
+      return target
+    }
+    mutating func rebase(offset new: CGFloat) {
+      offset += new - (pending ?? observed)
+      pending = abs(new - observed) < 0.5 ? nil : new
+    }
+  }
   // Scrolling up within this distance of the start asks for the page before it.
   static let nearStart: CGFloat = 300
   static func atEnd(_ frame: Frame) -> Bool { frame.offset + frame.container >= frame.content - 2 }
@@ -195,16 +229,11 @@ enum ThreadScroll {
   // and a resized window never decide that.
   struct Follow {
     var following = true
-    // Rows or the loader are joining above; set by the view, cleared once
-    // a frame arrives with the content height unchanged.
-    var grewAtTop = false
     private var last: Frame?
     // A move to the end that has not landed yet: SwiftUI can apply it against
     // the previous content height first.
     private var settling = false
-    // The reader's distance from the end in the last settled frame. Frames that
-    // arrive before a move lands still carry the offset from before it.
-    private var fromEnd: CGFloat = 0
+    private var held = false
     // The last frame left nothing to move: the view is where it belongs.
     private(set) var settled = false
     // The reader opened or closed part of a row: it grows or shrinks below
@@ -212,12 +241,14 @@ enum ThreadScroll {
     mutating func hold() {
       following = false
       settling = false
+      held = true
     }
     // The reader asked for the end: the move counts as landing until the view
     // reaches it, so rows that arrive meanwhile are followed too.
     mutating func jump() {
       following = true
       settling = true
+      held = false
     }
     // `scrolling`: the reader is dragging or the view is coasting from their gesture.
     mutating func update(_ new: Frame, scrolling: Bool) -> Move? {
@@ -225,31 +256,28 @@ enum ThreadScroll {
       last = new
       settled = false
       guard new.content != old.content || new.container != old.container else {
-        grewAtTop = false
-        fromEnd = new.content - new.offset
         if scrolling {
           following = ThreadScroll.atEnd(new)
+          held = !following
           settling = false
           return nil
         }
         // The view moved without the reader: a move still landing, or an assistive app.
         if settling && !ThreadScroll.atEnd(new) { return .end }
-        if !settling { following = ThreadScroll.atEnd(new) }
+        if !settling && !held { following = ThreadScroll.atEnd(new) }
         settling = false
         settled = true
         return nil
       }
-      // What joined above leaves the rows on screen where they were.
-      if grewAtTop && !following { return .to(new.content - fromEnd) }
       if scrolling {
         following = ThreadScroll.atEnd(new)
+        held = !following
         settling = false
       } else {
         settling = following && !ThreadScroll.atEnd(new)
         if settling { return .end }
       }
       // Rows changed below a reader further back; the view stays where it is.
-      fromEnd = new.content - new.offset
       settled = true
       return nil
     }

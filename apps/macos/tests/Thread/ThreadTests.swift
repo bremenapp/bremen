@@ -42,12 +42,12 @@ private func batch(_ items: [ThreadItem], head: UInt64, deleted: [String] = [], 
 
     let state = store.row("item-10")
     state.questionDraft = "Which files?"
-    state.expanded = true; state.instructionOpen = true; state.opened = ["work"]
+    state.expanded = true; state.opened = ["work", "instructions"]
     state.selectedChoice = 2; state.arrivalConsumed = true
     store.apply(batch([item(10, revision: 14, text: "More")], head: 14), as: .changes)
-    precondition(store.row("item-10") === state && state.expanded == true && state.opened == ["work"])
+    precondition(store.row("item-10") === state && state.expanded == true && state.opened == ["work", "instructions"])
     precondition(state.questionDraft == "Which files?")
-    precondition(state.instructionOpen && state.selectedChoice == 2 && state.arrivalConsumed)
+    precondition(state.selectedChoice == 2 && state.arrivalConsumed)
     store.apply(batch([], head: 15, deleted: ["item-10"]), as: .changes)
     precondition(store.row("item-10") !== state, "Deletion clears question selection and row choices")
 
@@ -108,13 +108,35 @@ private func batch(_ items: [ThreadItem], head: UInt64, deleted: [String] = [], 
       "Scrolling away from the end stops following")
     precondition(follow.update(frame(1200, 3200, 400), scrolling: false) == nil && follow.settled,
       "A reader further back is not moved by new rows")
-    follow.grewAtTop = true
-    precondition(follow.update(frame(1200, 4100, 400), scrolling: true) == .to(2100),
-      "An earlier page keeps the rows on screen where they were")
-    precondition(follow.update(frame(1200, 4144, 400), scrolling: true) == .to(2144),
-      "A loader that joins before the move lands is measured from the settled position")
-    precondition(follow.update(frame(2144, 4144, 400), scrolling: false) == nil && !follow.grewAtTop,
-      "Once the rows are in place nothing more joins above")
+    var anchor = ThreadScroll.Anchor(id: "first", row: 0, offset: 1200)
+    precondition(anchor.target(row: 900) == 2100,
+      "An earlier page keeps the original row at the same screen position")
+    precondition(anchor.target(row: 944) == 2144,
+      "A loader is measured from the original row, before a scroll correction lands")
+    anchor.observe(offset: 2144, scrolling: true)
+    anchor.observe(offset: 2000, scrolling: true)
+    precondition(anchor.target(row: 1000) == 2056,
+      "A reader scrolling while a page loads keeps their new position when it arrives")
+    var combined = ThreadScroll.Anchor(id: "first", row: 0, offset: 1200)
+    precondition(combined.target(row: 44) == 1244)
+    combined.observe(offset: 1200, scrolling: false)
+    combined.observe(offset: 1254, scrolling: true)
+    combined.observe(offset: 1354, scrolling: true)
+    precondition(combined.target(row: 900) == 2210,
+      "A gesture combined with the loader correction is retained in the next page")
+    var resized = ThreadScroll.Anchor(id: "first", row: 0, offset: 250)
+    precondition(resized.target(row: 44) == 294)
+    resized.observe(offset: 294, scrolling: false)
+    resized.rebase(offset: 94)
+    resized.observe(offset: 94, scrolling: false)
+    precondition(resized.target(row: 900) == 950,
+      "Resizing while loading removes the same reserved gap from the page anchor")
+    var earlyResize = ThreadScroll.Anchor(id: "first", row: 0, offset: 250)
+    _ = earlyResize.target(row: 44)
+    earlyResize.rebase(offset: 50)
+    earlyResize.observe(offset: 50, scrolling: false)
+    precondition(earlyResize.target(row: 900) == 906,
+      "A resize that replaces a pending loader move rebases from its projected row position")
     precondition(follow.update(frame(3700, 4100, 400), scrolling: true) == nil && follow.following,
       "Scrolling back to the end follows again")
     precondition(follow.update(frame(1000, 4100, 400), scrolling: false) == nil && !follow.following,
@@ -133,8 +155,27 @@ private func batch(_ items: [ThreadItem], head: UInt64, deleted: [String] = [], 
     _ = short.update(frame(0, 300), scrolling: false)
     short.hold()
     _ = short.update(frame(0, 360), scrolling: false)
-    precondition(short.update(frame(0, 360), scrolling: false) == nil && short.following,
-      "A thread that still fits the window follows again")
+    precondition(short.update(frame(0, 360), scrolling: false) == nil && !short.following,
+      "Fitting the window does not release the position held for a disclosure")
+    precondition(short.update(frame(0, 360), scrolling: true) == nil && short.following,
+      "An explicit scroll back to the end resumes following")
+    var reserved = ThreadScroll.Anchor(id: "first", row: 0, offset: 400)
+    precondition(reserved.target(row: 200) == 600,
+      "Prepending 200 points preserves the row even when reserved space absorbs the growth or a disclosure shrinks elsewhere")
+
+    let memory = ScrollMemory()
+    memory.frame = frame(400, 1600, 600)
+    memory.natural = 1600
+    memory.hold()
+    memory.natural = 500
+    precondition(!memory.atEnd(frame(400, 1000, 600)),
+      "The reserved space after a collapse does not count as the latest content")
+    memory.heldOffset = 380
+    precondition(!memory.atEnd(frame(380, 980, 600)),
+      "Scrolling up through reserved space does not resume following")
+    memory.natural = 980
+    precondition(memory.atEnd(frame(380, 980, 600)),
+      "Reaching the actual content end allows following to resume")
 
     var window = ThreadScroll.Window()
     precondition(window.count == 40)
