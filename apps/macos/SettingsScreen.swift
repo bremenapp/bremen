@@ -603,6 +603,7 @@ private struct CapRow: View {
           tint: Palette.provider(provider), label: "\(ProviderDirectory.name(provider)) \(entry.label) usage cap",
           commit: save)
           .onChange(of: saved) { _, _ in value = nil }
+          .disabled(model.busy || model.closing)
       } else {
         UsageGauge(
           strands: [UsageGauge.Strand(value: entry.used, cap: nil, over: over)],
@@ -617,8 +618,12 @@ private struct CapRow: View {
   }
 
   private func save() {
-    guard let value, value != entry.cap else { return }
-    model.setLimits([(provider: provider, account: account, limits: [entry.window: value])])
+    let proposed = value
+    // Show the persisted ceiling until the request succeeds, including when
+    // another request prevents this edit from being submitted.
+    value = nil
+    guard let proposed, proposed != entry.cap else { return }
+    model.setLimits([(provider: provider, account: account, limits: [entry.window: proposed])])
   }
 }
 

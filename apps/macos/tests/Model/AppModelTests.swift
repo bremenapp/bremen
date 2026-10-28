@@ -223,6 +223,7 @@ final class FakeNative: NativeCalling {
     try await checkCreationRefreshRecovery()
     try await checkCreationRetryAfterQuitCancel()
     checkHiddenSettings()
+    checkUsageLimitOverlap()
     checkRecommendationUndo()
     checkElicitationAnswer()
     checkRoleQuestionDrafts()
@@ -1380,6 +1381,26 @@ private func checkAuxiliaryReadRecovery() async throws {
   precondition(model.taskCrew?.name == "Recovered crew")
   precondition(model.changes?.files.first?.display_path == "a")
   precondition(native.sentCount("action") == 0 && native.sentCount("open_task") == 2)
+  stopFixture(model, native)
+}
+
+private func checkUsageLimitOverlap() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.open()
+  native.reply("open", fixtureHome())
+  let first = [(provider: "openai", account: "first" as String?, limits: ["300m": 80.0])]
+  let second = [(provider: "openai", account: "second" as String?, limits: ["300m": 70.0])]
+  model.setLimits(first)
+  model.setLimits(second)
+  precondition(native.sentCount("set_limits") == 1 && model.busy)
+  precondition(model.error == "Usage cap wasn't saved. Another request is in progress. Try again.")
+  native.reply("set_limits", error: "Fixture write failure")
+  precondition(!model.busy && model.error == "Fixture write failure")
+  model.setLimits(second)
+  precondition(model.error == nil && native.request("set_limits")["account"].text == "second")
+  native.reply("set_limits", fixtureHome())
+  precondition(!model.busy && native.sentCount("set_limits") == 2)
   stopFixture(model, native)
 }
 
