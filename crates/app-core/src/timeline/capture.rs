@@ -361,7 +361,9 @@ impl Store {
                 }
                 self.observe_timeline(*task_id, e)?;
             }
-            Activity::Assigned(attempt) if attempt.parent_attempt.is_some() => {
+            Activity::Assigned(attempt)
+                if attempt.parent_attempt.is_some() || attempt.question_for.is_some() =>
+            {
                 let mut e = super::entry(TimelineKind::Task, "Role session started".into());
                 e.source = Some(super::source(&self.db, attempt.id)?);
                 e.payload = Some(TimelinePayload::Assignment {

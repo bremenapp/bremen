@@ -11,7 +11,7 @@ Bremen은 세 계층이며 의존은 위에서 아래로만 흐른다.
 - 제공사 어댑터는 `crates/app-core/src/codex`, `crates/app-core/src/claude`, `crates/app-core/src/antigravity`이고, 제공사 정체성과 dispatch는 `crates/app-core/src/providers/client.rs`, CLI 성질은 `crates/app-core/src/providers/properties.rs`에 있다.
 - 사용량 전용 읽기·실행 전 읽기·연결 검사는 `crates/app-core/src/providers/client.rs`에서 따로 dispatch하며, `crates/app-core/src/providers/rehearsal.rs`는 실행 파일별 리허설 결과를 식별한다. 화면 갱신은 `apps/macos/AppModel.swift`의 스케줄러와 `crates/app-desktop/src/usage_refresh.rs`를 거쳐 기존 메타데이터 파서에 저장한다.
 - `crates/app-core/src/providers/connection_evidence.rs`는 연결에서 확인한 실행 파일·모델·기능 증거를, `connection_cache.rs`는 작업자들이 공유하는 연결과 카탈로그를 보관한다. 전체 검사로 갱신한 증거와 새 사용량 상한은 `crates/app-core/src/metadata_policy.rs`의 호스트 쓰기 경계를 거쳐 저장하며, 호스트 종료는 이 경계를 닫는다.
-- 역할 도구와 리드 실행은 `crates/app-core/src/role_tools`와 `crates/app-core/src/orchestration`, 표시 항목은 `crates/app-core/src/thread`에 있다.
+- 역할 도구와 리드 실행은 `crates/app-core/src/role_tools`와 `crates/app-core/src/orchestration`, 표시 항목은 `crates/app-core/src/thread`에 있다. `crates/app-core/src/role_tools/history.rs`는 현재 작업의 저장 기록을 크기 상한 안에서 읽고, `crates/app-core/src/orchestration/role_question.rs`는 직접 질문의 역할 실행과 대기 상태 복귀를 맡는다.
 - 모델 추천 표는 `crates/app-core/data/role-recommendations.json`이다.
 - 테스트: Rust 단위 테스트는 각 모듈 옆에, 제공사 프로토콜 피어와 통합 테스트는 `crates/app-core/tests`, 네이티브 검사는 `apps/macos/tests`에 있다.
 - 제품 메타데이터는 `product.json`에 있으며 코어가 빌드에 포함하고 C 브리지로 Swift에 전달한다. 앱 문구와 macOS 패키징은 같은 표시명을 쓰고, 저장 값·프로토콜 이름·설치 식별자는 표시명과 독립적이다.

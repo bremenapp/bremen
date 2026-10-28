@@ -78,6 +78,10 @@ pub(crate) fn specs(crew: &CrewConfig) -> Vec<Value> {
                 "purpose":{"type":"string","enum":["work","read_only","review"]}},
                 "required":["instructions","purpose"],"additionalProperties":false}})
     }).collect();
+    specs.push(json!({"name":super::HISTORY,"description":"Read this task's saved role instructions, reports, commands, exit codes, output tails, tools, changed files and checkpoint notes. Omit attempt_id for the whole task. Use call attempt_id values to inspect a role; continue with next_offset. Truncated fields are marked. This reads saved evidence without running a model or process, including when restoring context in a new lead session.",
+        "inputSchema":{"type":"object","properties":{
+            "attempt_id":{"type":"integer"},"offset":{"type":"integer","minimum":0},
+            "max_bytes":{"type":"integer","minimum":4096,"maximum":49152}},"additionalProperties":false}}));
     specs.push(json!({"name":TITLE,"description":"Name the task once in the request's language, a few words, before other tool calls.",
         "inputSchema":{"type":"object","properties":{"title":{"type":"string","minLength":1}},
             "required":["title"],"additionalProperties":false}}));

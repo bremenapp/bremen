@@ -1269,7 +1269,14 @@ impl Store {
             "INSERT INTO attempts(task_id,data) VALUES(?1,'{}')",
             [task_id],
         )?;
+        let question = if boundary.is_some() {
+            crate::orchestration::storage::read(&tx, task_id)?.and_then(|flow| flow.role_question)
+        } else {
+            None
+        };
         let value = Attempt {
+            question_for: question.as_ref().map(|q| q.call),
+            question_id: question.and_then(|q| q.id),
             id: tx.last_insert_rowid(),
             task_id,
             account_label: crate::accounts::account_label(&tx, &assignment.model)?,

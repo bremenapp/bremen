@@ -146,6 +146,8 @@ pub enum LeadKind {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Branch {
+    #[serde(default)]
+    pub replies: Vec<RoleReply>,
     #[serde(rename = "attemptID")]
     pub attempt_id: i64,
     pub title: String,
@@ -163,6 +165,13 @@ pub struct Branch {
     pub redo: usize,
     pub blocks: Vec<Block>,
     pub live_label: Option<String>,
+}
+/// An accepted question remains visible even before any provider attempt exists.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RoleReply {
+    pub id: i64,
+    pub question: String,
+    pub attempts: Vec<Branch>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

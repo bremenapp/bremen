@@ -188,9 +188,10 @@ pub(super) fn tool(
 pub(super) fn previous_thread(store: &Store, owner: &Attempt) -> Result<Option<CodexState>> {
     // Review runs always start independently. A work role may return to its own
     // previous conversation after another role or a host command has finished.
-    if !owner.assignment.writes_workspace {
+    if !owner.assignment.writes_workspace && owner.question_for.is_none() {
         return Ok(None);
     }
+    let target = crate::providers::conversation_target::<CodexState>(store, owner)?;
     let mut query = store
         .db
         .prepare("SELECT data FROM attempts WHERE task_id=?1 AND id<?2 ORDER BY id DESC")?;
@@ -199,7 +200,12 @@ pub(super) fn previous_thread(store: &Store, owner: &Attempt) -> Result<Option<C
     })?;
     for raw in rows {
         let previous: Attempt = crate::store::decode(raw?)?;
-        if !owner.assignment.same_execution(&previous.assignment) {
+        if !crate::providers::conversation_matches::<CodexState>(
+            store,
+            owner,
+            &previous,
+            target.as_deref(),
+        )? {
             continue;
         }
         if previous.outcome != Some(Outcome::Succeeded)

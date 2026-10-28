@@ -26,7 +26,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let control = fixtureControl("session")
     for key in [
       "session", "revision", "workflow_revision", "running", "cancelling", "recovering",
-      "recovery", "recovery_detail", "workspace_conflict", "pending", "status", "can_run", "can_cancel", "question", "pending_messages",
+      "recovery", "recovery_detail", "workspace_conflict", "pending", "status", "can_ask_role", "can_run", "can_cancel", "question", "pending_messages",
       "limit_question", "waiting_until", "native_plan", "question_options", "next_instruction",
     ] {
       try rejects(ControlSnapshot.self, changing(control, key, to: nil))

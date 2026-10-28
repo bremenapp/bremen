@@ -218,6 +218,7 @@ impl Store {
             action: Action::Model {
                 request: bootstrap.clone(),
             },
+            role_question: None,
             source: bootstrap.clone(),
             active: None,
             feedback: String::new(),
@@ -414,6 +415,7 @@ impl Store {
         next.feedback = flow.last_response.clone().unwrap_or_default();
         next.source = request.clone();
         next.orchestration_request = Some(request.clone());
+        next.role_question = None;
         next.action = Action::Model { request };
         next.active = None;
         // Re-editing an older applied message must not hide newer unsent input.

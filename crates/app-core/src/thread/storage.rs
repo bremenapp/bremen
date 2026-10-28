@@ -183,6 +183,9 @@ fn stream_input(db: &Connection, task: i64, context: &ContextFacts, attempt: i64
     let Some(chapter) = raw.map(store::decode::<AttemptChapter>).transpose()? else {
         return input(db, task, context);
     };
+    if chapter.question_for.is_some() {
+        return input(db, task, context);
+    }
     let conversation = db.query_row("SELECT EXISTS(SELECT 1 FROM thread_facts WHERE task_id=?1 AND kind='chapter' AND json_extract(data,'$.source.function')='__lead_conversation')", [task], |r| r.get(0))?;
     let first = db.query_row("SELECT id FROM thread_facts WHERE task_id=?1 AND kind='chapter' AND json_extract(data,'$.source.role')=?2 ORDER BY json_extract(data,'$.started_ms'),id LIMIT 1", params![task,chapter.source.role], |r| r.get(0)).optional()?;
     let last_lead = db.query_row("SELECT max(id) FROM thread_facts WHERE task_id=?1 AND kind='chapter' AND json_extract(data,'$.source.role')=?2 AND json_extract(data,'$.parent_attempt') IS NULL", params![task,context.lead_role], |r| r.get(0))?;
@@ -378,14 +381,17 @@ fn project_chapter(update: &mut Update<'_>, input: &Input, attempt: i64) -> Resu
     let Some(chapter) = input.chapters.get(&attempt) else {
         return Ok(());
     };
+    if let Some(root) = chapter.question_for {
+        return project_chapter(update, input, root);
+    }
     let limit = if chapter.ended_ms.is_none() && !input.is_lead(chapter) {
         PROGRESS_ROWS
     } else {
         i64::MAX as usize
     };
-    let rows = rows(update.db, update.task, Some(attempt), limit)?;
+    let chapter_rows = rows(update.db, update.task, Some(attempt), limit)?;
     let mut runs: Vec<(i64, i64, Vec<&Row>)> = vec![];
-    for (ordinal, segment, row) in &rows {
+    for (ordinal, segment, row) in &chapter_rows {
         if let Some((_, last, rows)) = runs.last_mut() {
             if last == segment {
                 rows.push(row);
@@ -417,13 +423,59 @@ fn project_chapter(update: &mut Update<'_>, input: &Input, attempt: i64) -> Resu
             ));
         }
     }
-    if rows.is_empty() && chapter.ended_ms.is_none() {
+    if chapter_rows.is_empty() && chapter.ended_ms.is_none() {
         let ordinal: i64 = update.db.query_row(
             "SELECT seq+1 FROM timeline_heads WHERE task_id=?1",
             [update.task],
             |r| r.get(0),
         )?;
         values.push((ordinal, input.section(chapter, &[], true, true)));
+    }
+    if let Some((_, Item::Branch { branch })) = values.first_mut() {
+        let mut questions = update.db.prepare("SELECT data FROM thread_rows WHERE task_id=?1 AND attempt_id=?2 AND json_extract(data,'$.payload.kind')='role_question' ORDER BY ordinal")?;
+        for raw in questions.query_map(params![update.task, attempt], |r| r.get::<_, String>(0))? {
+            let row: Row = store::decode(raw?)?;
+            if let Some(TimelinePayload::RoleQuestion { id, question }) = row.payload {
+                branch.replies.push(super::RoleReply {
+                    id,
+                    question,
+                    attempts: vec![],
+                });
+            }
+        }
+        let mut query = update.db.prepare("SELECT data FROM thread_facts WHERE task_id=?1 AND kind='chapter' AND json_extract(data,'$.question_for')=?2 ORDER BY id")?;
+        let replies = query
+            .query_map(params![update.task, attempt], |r| r.get::<_, String>(0))?
+            .map(|r| store::decode::<AttemptChapter>(r?))
+            .collect::<Result<Vec<_>>>()?;
+        for reply in replies {
+            let rows = rows(
+                update.db,
+                update.task,
+                Some(reply.attempt_id),
+                if reply.ended_ms.is_none() {
+                    PROGRESS_ROWS
+                } else {
+                    i64::MAX as usize
+                },
+            )?;
+            let refs = rows.iter().map(|(_, _, row)| row).collect::<Vec<_>>();
+            if let Item::Branch { branch: answer } = input.section(&reply, &refs, true, true) {
+                if let Some(question) = reply
+                    .question_id
+                    .and_then(|id| branch.replies.iter_mut().find(|q| q.id == id))
+                {
+                    question.attempts.push(answer);
+                } else {
+                    // Older attempts predate accepted-question identities.
+                    branch.replies.push(super::RoleReply {
+                        id: -reply.attempt_id,
+                        question: answer.title.clone(),
+                        attempts: vec![answer],
+                    });
+                }
+            }
+        }
     }
     update.unit(&format!("chapter-{attempt}"), values)
 }

@@ -533,6 +533,11 @@ struct ControlSnapshot: Codable, Equatable, NativeValue {
   @RequiredNullable var pending: ApprovalPrompt?
   @RequiredNullable var status: String?
   let can_run: Bool
+  // Direct role questions require an idle user boundary without limits, cleanup
+  // or pending acceptance of external file changes.
+  // Questions are saved in the original branch's replies before execution starts;
+  // their answers and retries stay in that question's attempts.
+  let can_ask_role: Bool
   // Stop also cleans up the saved owner after a crash; send its owner and workflow revision.
   let can_cancel: Bool
   @RequiredNullable var question: String?

@@ -666,6 +666,17 @@ impl Discovery {
     }
 }
 
+/// A saved conversation failed before any user turn was submitted. Cleanup
+/// is confirmed; a role question may rebuild context in one fresh attempt.
+#[derive(Debug)]
+pub(crate) struct ResumeUnavailable;
+impl std::fmt::Display for ResumeUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The saved role session is unavailable")
+    }
+}
+impl std::error::Error for ResumeUnavailable {}
+
 /// The host's decision about the exact live request. Scope stays provider-defined:
 /// Codex may request a turn permission or file root; Claude and Antigravity gate a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

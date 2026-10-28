@@ -41,6 +41,8 @@ struct TrunkView: View {
   // A request waits for the user. The Lead waits on the role it called, so the
   // role at work is the one that asked.
   var waiting = false
+  var canAskRole = false
+  var askRole: ((Int64, String) -> Void)? = nil
   // Rows are laid out eagerly, so the thread's real heights decide where it scrolls.
   @State private var position = ScrollPosition(edge: .bottom)
   @State private var atEnd = true
@@ -117,8 +119,13 @@ struct TrunkView: View {
   private var live: LiveChip.Part? {
     for item in items.reversed() {
       switch item.value {
-      case .branch(let branch) where branch.state == .now:
-        return .init(symbol: branch.symbol, name: branch.role, start: branch.startedMs, waits: waiting)
+      case .branch(let branch):
+        if let reply = branch.replyAttempts.last(where: { $0.state == .now }) {
+          return .init(symbol: reply.symbol, name: reply.role, start: reply.startedMs, waits: waiting)
+        }
+        if branch.state == .now {
+          return .init(symbol: branch.symbol, name: branch.role, start: branch.startedMs, waits: waiting)
+        }
       case .lead(let lead) where lead.live:
         return .init(symbol: .compass, name: "Lead", start: lead.startedMs, waits: waiting)
       default: continue
@@ -218,6 +225,7 @@ struct TrunkView: View {
     }
     return TrunkRow(entry: entry, state: state.row(entry.id), inspect: inspect,
       account: attempt.flatMap(account), effort: ran, lastUser: lastUser == entry.id, asks: asks,
+      canAskRole: canAskRole, askRole: askRole,
       from: entry.render.question_from,
       decision: { if case .question = entry.value { return decision }; return nil }())
       .equatable()
@@ -281,13 +289,15 @@ struct TrunkRow: View, @MainActor Equatable {
   let lastUser: Bool
   // This role's request waits for the user.
   let asks: Bool
+  var canAskRole = false
+  var askRole: ((Int64, String) -> Void)? = nil
   let from: ThreadQuestionOrigin?
   let decision: TrunkDecision?
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.entry == rhs.entry && lhs.state === rhs.state && lhs.account == rhs.account
       && lhs.effort == rhs.effort && lhs.lastUser == rhs.lastUser && lhs.asks == rhs.asks && lhs.from == rhs.from
       && lhs.decision?.options == rhs.decision?.options && lhs.decision?.root == rhs.decision?.root
-      && lhs.decision?.enabled == rhs.decision?.enabled
+      && lhs.decision?.enabled == rhs.decision?.enabled && lhs.canAskRole == rhs.canAskRole
   }
   var body: some View {
     row.environment(\.trunkRowState, state).environment(\.trunkMarkdown, entry.markdown).environment(\.threadRender, entry.render)
@@ -325,7 +335,7 @@ struct TrunkRow: View, @MainActor Equatable {
     case .branch(let branch):
       BranchView(
         branch: branch, inspect: inspect, expanded: binding(default: false),
-        arrived: entry.firstRevision > 0, asks: asks, state: state, summary: entry.summary, render: entry.render, account: account, effort: effort)
+        arrived: entry.firstRevision > 0, asks: asks, state: state, summary: entry.summary, render: entry.render, account: account, effort: effort, canAsk: canAskRole, ask: askRole)
     }
   }
 
@@ -406,7 +416,7 @@ private struct LeadView: View {
 // finished one keeps two lines of its report and the lines it changed. The chip
 // opens the Lead's instructions, the files and every step; its tip shows the
 // instructions too.
-private struct BranchView: View {
+struct BranchView: View {
   @Environment(\.threadScroll) private var scroll
   let branch: TrunkBranch
   let inspect: (TimelineReference) -> Void
@@ -421,9 +431,15 @@ private struct BranchView: View {
   var account: String? = nil
   var effort: Effort? = nil
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  var canAsk = false
+  var ask: ((Int64, String) -> Void)? = nil
   @State private var grown: CGFloat = 1
 
   private var now: Bool { branch.state == .now }
+  static func questionEnabled(_ branch: TrunkBranch, atUserBoundary: Bool) -> Bool {
+    atUserBoundary && branch.state != .now && !branch.replyAttempts.contains { $0.state == .now }
+  }
+  private var questionEnabled: Bool { Self.questionEnabled(branch, atUserBoundary: canAsk) }
   private var failed: Bool { branch.endReason == .error }
   private var tone: RoleTone { failed ? .failed : asks ? .waits : now ? .now : .done }
   private var steps: [TrunkBlock] { branch.blocks.steps }
@@ -474,6 +490,13 @@ private struct BranchView: View {
           BlockList(blocks: branch.blocks, inspect: inspect, live: now, liveLabel: branch.liveLabel)
             .padding(.leading, 14).padding(.top, 2)
             .overlay(alignment: .leading) { Rectangle().fill(Palette.branch).frame(width: 1) }
+          ForEach(branch.replies ?? [], id: \.id) { reply in
+            RoleReplyView(reply: reply, inspect: inspect, render: render)
+          }
+          if ask != nil {
+            RoleQuestionComposer(role: branch.role, text: Binding(get: { state.questionDraft }, set: { state.questionDraft = $0 }),
+              enabled: questionEnabled, send: sendQuestion)
+          }
         }
       }
       .padding(.leading, 4)
@@ -493,6 +516,12 @@ private struct BranchView: View {
       grown = 0
       withAnimation(.timingCurve(0.2, 0.8, 0.2, 1, duration: Motion.slow)) { grown = 1 }
     }
+  }
+
+  private func sendQuestion() {
+    let text = state.questionDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard questionEnabled && !text.isEmpty else { return }
+    ask?(branch.attemptID, text)
   }
 
   private func toggle() {
@@ -523,6 +552,47 @@ private struct BranchView: View {
       if !now { Changed(files: files) }
     }
     .frame(minHeight: Geometry.chip)
+  }
+}
+
+// Direct questions stay inside the expanded branch, below its saved answers.
+struct RoleQuestionComposer: View {
+  let role: String
+  @Binding var text: String
+  let enabled: Bool
+  let send: () -> Void
+  var body: some View {
+    HStack(spacing: 8) {
+      TextField("Ask \(role)…", text: $text)
+        .textFieldStyle(.plain).onSubmit(send)
+        .accessibilityLabel("Ask \(role)")
+      Button("Ask", action: send).buttonStyle(.tactile)
+        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+    .font(Typeface.text(13)).padding(.leading, 14).padding(.vertical, 6)
+    .disabled(!enabled).opacity(enabled ? 1 : 0.4)
+  }
+}
+
+private struct RoleReplyView: View {
+  let reply: RoleReply
+  let inspect: (TimelineReference) -> Void
+  let render: ThreadRender
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      InstructionLine(text: reply.question)
+      ForEach(reply.attempts, id: \.attemptID) { attempt in
+        HStack(spacing: 6) {
+          RoleChip(symbol: attempt.symbol, name: attempt.role,
+            tone: attempt.endReason == .error ? .failed : attempt.state == .now ? .now : .done,
+            start: attempt.startedMs, end: attempt.endedMs)
+          ModelTail(model: attempt.model, provider: attempt.provider, effort: attempt.effort, account: nil)
+        }
+        BlockList(blocks: attempt.blocks, inspect: inspect, live: attempt.state == .now, liveLabel: attempt.liveLabel)
+          .environment(\.threadRender, render.replies?[String(attempt.attemptID)] ?? ThreadRender())
+      }
+    }
+    .padding(.leading, 14).padding(.top, 6)
   }
 }
 

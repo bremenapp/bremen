@@ -467,7 +467,9 @@ struct TaskThread: View {
         ? TrunkDecision(options: model.control?.question_options ?? [], root: model.workspace?.path,
           enabled: model.canAct, choose: model.answer) : nil,
       turn: ResponseCard.shows(model) ? AnyView(ResponseCard(model: model)) : nil,
-      waiting: ResponseCard.shows(model))
+      waiting: ResponseCard.shows(model),
+      canAskRole: model.canAct && model.control?.can_ask_role == true,
+      askRole: { model.askRole($0, text: $1) })
       .id(model.selected)
   }
 }

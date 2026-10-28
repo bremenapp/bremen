@@ -1125,7 +1125,9 @@ impl ClaudeAttempt {
             &runtime.path().canonicalize()?,
             a.writes_workspace,
         )?;
-        let session_persisted = a.writes_workspace;
+        let session_persisted = a.writes_workspace
+            || attempt.parent_attempt.is_some()
+            || attempt.question_for.is_some();
         if session_persisted {
             spec.args.retain(|arg| arg != "--no-session-persistence");
         }
@@ -1190,7 +1192,41 @@ impl ClaudeAttempt {
             tools,
         };
         store.save_provider_state(id, &this.state)?;
-        this.refresh(store)?;
+        if let Err(error) = this.refresh(store) {
+            // --resume can exit before initialization when the CLI lost its
+            // transcript. No user turn or native tool was sent on this process.
+            if attempt.question_for.is_some()
+                && this.state.resumed
+                && this.state.turns_started == 0
+                && !this.state.external_writers_possible
+                && this.wire.output_closed()
+            {
+                let proof = this
+                    .running
+                    .as_mut()
+                    .context("The Claude process is missing")?
+                    .stop(
+                        store,
+                        Outcome::Failed,
+                        ProviderStop {
+                            scope: StopScope::AllWriters,
+                            attempt_id: Some(id),
+                            provider_finished: true,
+                            external_writers_stopped: true,
+                            detail:
+                                "The resumed CLI closed its output before a user turn was submitted"
+                                    .into(),
+                            confirmed_by: None,
+                        },
+                    )?;
+                ensure!(
+                    proof.confirmed(),
+                    "The unavailable session still requires cleanup"
+                );
+                return Err(crate::providers::ResumeUnavailable.into());
+            }
+            return Err(error);
+        }
         let m = this.rpc(store, "mcp_status", json!({}))?;
         native::validate_mcp(&m)?;
         let dialog = this.rpc(store, "get_sandbox_dialog", json!({}))?;

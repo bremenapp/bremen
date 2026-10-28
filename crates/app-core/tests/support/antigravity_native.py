@@ -58,6 +58,9 @@ signal.signal(signal.SIGINT, lambda *_: globals().__setitem__('interrupted', Tru
 session = arg('--conversation') if '--conversation' in sys.argv else str(uuid.uuid4())
 conversation_file = root / 'peer-storage' / (session + '.json')
 conversation_file.parent.mkdir(exist_ok=True)
+# Output can close before the CLI process has been reaped.
+if '--conversation' in sys.argv and (base / 'archive-resume').exists():
+    os.close(1); os.close(2); time.sleep(5); sys.exit(1)
 previous = json.loads(conversation_file.read_text()) if '--conversation' in sys.argv else {}
 assert not previous or previous['cwd'] == str(Path.cwd())
 turn = 0
