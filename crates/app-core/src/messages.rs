@@ -76,8 +76,11 @@ pub(crate) fn cancel_outstanding(db: &Connection, task_id: i64) -> Result<()> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(query);
-    let initial = db.execute("UPDATE tasks SET initial_delivery=json_set(initial_delivery,'$.state','cancelled')
-        WHERE id=?1 AND (json_extract(initial_delivery,'$.state')='pending' OR json_type(initial_delivery,'$.state')='null')", [task_id])? != 0;
+    let initial = db.execute(
+        "UPDATE tasks SET initial_delivery=json_set(initial_delivery,'$.state','cancelled')
+        WHERE id=?1 AND json_extract(initial_delivery,'$.state')='pending'",
+        [task_id],
+    )? != 0;
     if initial || !ids.is_empty() {
         let mut e = crate::timeline::entry(
             crate::timeline::TimelineKind::Task,

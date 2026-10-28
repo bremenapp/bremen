@@ -1467,8 +1467,9 @@ struct ResponseCard: View {
 
   @ViewBuilder private var card: some View {
     if let prompt = model.control?.pending {
-      if prompt.kind == "mcp_elicitation" {
-        ElicitationCard(detail: prompt.detail, respond: { model.action(.respondElicitation($0, $1)) }, enabled: model.canAct)
+      if prompt.kind == "mcp_elicitation", let task = model.selected {
+        ElicitationCard(detail: prompt.detail, respond: { model.action(.respondElicitation($0, $1)) },
+          enabled: model.canAct, draft: model.elicitationDraft(task: task, prompt: prompt))
       } else if prompt.kind.contains("cleanup") {
         StopCard(
           detail: prompt.cleanupDescription, references: ApprovalPrompt.cleanupReferences(prompt.detail),

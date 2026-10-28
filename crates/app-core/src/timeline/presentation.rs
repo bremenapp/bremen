@@ -362,15 +362,14 @@ pub(crate) fn page_facts(
             Option<String>,
             bool,
         ) = db.query_row("SELECT status,delivery,delivered_ms,delivered_attempt_id,text,deleted FROM user_messages WHERE task_id=?1 AND id=?2", params![task,id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?;
-        let state = if status == "cancelled" {
-            Some(MessageDeliveryState::Cancelled)
-        } else {
-            match delivery.as_deref() {
-                Some("pending") => Some(MessageDeliveryState::Pending),
-                Some("delivered") => Some(MessageDeliveryState::Delivered),
-                Some("handled") => Some(MessageDeliveryState::Handled),
-                _ => None,
-            }
+        // Stopping the workflow cannot undo a provider's delivery receipt.
+        // Unknown delivery remains unknown, even after cancellation.
+        let state = match delivery.as_deref() {
+            Some("delivered") => Some(MessageDeliveryState::Delivered),
+            Some("handled") => Some(MessageDeliveryState::Handled),
+            Some("pending") if status == "cancelled" => Some(MessageDeliveryState::Cancelled),
+            Some("pending") => Some(MessageDeliveryState::Pending),
+            _ => None,
         };
         receipts.push(MessageDelivery {
             text,

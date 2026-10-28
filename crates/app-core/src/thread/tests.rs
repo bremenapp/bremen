@@ -643,3 +643,56 @@ fn open_capture_remains_streaming_during_waiting_and_runtime_transitions() {
     let delta = store.thread_changes(task, before.head_revision).unwrap();
     assert_eq!(captured_prose_state(&delta.items), (false, true));
 }
+
+#[test]
+fn opening_repairs_cancelled_display_receipts_from_saved_delivery_evidence() {
+    let (root, store, task) = project();
+    for (id, delivery) in [
+        (1, Some("delivered")),
+        (2, None),
+        (3, Some("pending")),
+        (4, Some("handled")),
+    ] {
+        store.db.execute("INSERT INTO user_messages(id,task_id,client_id,at_ms,text,context_bytes,status,delivery) VALUES(?1,?2,?3,100,?3,11,'cancelled',?4)", rusqlite::params![id, task, format!("message-{id}"), delivery]).unwrap();
+        crate::timeline::audit(
+            &store.db,
+            task,
+            None,
+            "user_message",
+            &serde_json::json!({"id":id}),
+        )
+        .unwrap();
+    }
+    let page = store.thread_open(task, 40).unwrap();
+    // Emulate a display cache created before cancellation and delivery were
+    // separated. The authoritative receipt remains untouched.
+    store.db.execute("UPDATE thread_facts SET data=json_set(data,'$.state','cancelled') WHERE task_id=?1 AND kind='message'", [task]).unwrap();
+    store.db.execute("UPDATE thread_items SET data=json_set(data,'$.value.user.delivery','Not sent') WHERE task_id=?1 AND json_extract(data,'$.value.user.text') LIKE 'message-%'", [task]).unwrap();
+    drop(store);
+    let store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+    let repaired = store.thread_open(task, 40).unwrap();
+    assert!(repaired.head_revision > page.head_revision);
+    let messages: Vec<_> = repaired
+        .items
+        .iter()
+        .filter_map(|item| match &item.value {
+            Item::User { text, delivery, .. } if text.starts_with("message-") => {
+                Some((text.as_str(), delivery.as_deref()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            ("message-1", None),
+            ("message-2", None),
+            ("message-3", Some("Not sent")),
+            ("message-4", None)
+        ]
+    );
+    assert_eq!(
+        store.thread_open(task, 40).unwrap().head_revision,
+        repaired.head_revision
+    );
+}
