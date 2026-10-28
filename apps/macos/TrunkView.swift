@@ -360,6 +360,7 @@ private struct TrunkKnot<Content: View>: View {
 
 private struct LeadView: View {
   @Environment(\.threadScroll) private var scroll
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let lead: TrunkLead
   let inspect: (TimelineReference) -> Void
   @Binding var expanded: Bool
@@ -378,7 +379,7 @@ private struct LeadView: View {
       VStack(alignment: .leading, spacing: 10) {
         Button {
           scroll?.follow.hold()
-          withAnimation(Motion.ease) { expanded.toggle() }
+          withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
         } label: {
           HStack(spacing: 8) {
             RoleMark(symbol: .compass, size: 14, color: Palette.ink)
@@ -393,7 +394,7 @@ private struct LeadView: View {
         if !expanded {
           Button {
             scroll?.follow.hold()
-            withAnimation(Motion.ease) { expanded.toggle() }
+            withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
           } label: {
             FoldLine(text: reason).contentShape(Rectangle())
           }.buttonStyle(.tactile)
@@ -1212,6 +1213,7 @@ private struct BlockList: View {
     case .thinking(let id, let seconds, let text, let streaming):
       VStack(alignment: .leading, spacing: 6) {
         Button {
+          scroll?.follow.hold()
           if opened.contains(id) { opened.remove(id) } else { opened.insert(id) }
         } label: {
           HStack(spacing: 6) {
@@ -1242,6 +1244,7 @@ private struct BlockList: View {
     case .output(let id, let text, let streaming):
       VStack(alignment: .leading, spacing: 6) {
         Button {
+          scroll?.follow.hold()
           if opened.contains(id) { opened.remove(id) } else { opened.insert(id) }
         } label: {
           HStack(spacing: 6) {
@@ -1270,6 +1273,7 @@ private struct BlockList: View {
           Text(first).font(Typeface.text(12.5)).lineLimit(2).textSelection(.enabled)
           if lines.count > 1 || first.count > 160 {
             LogToggle(open: opened.contains(id)) {
+              scroll?.follow.hold()
               if opened.contains(id) { opened.remove(id) } else { opened.insert(id) }
             }
           }
