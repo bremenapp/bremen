@@ -209,7 +209,8 @@ struct RecommendationsButton: View {
   var body: some View {
     if model.recommendations != nil {
       Button {
-        modal.present { RecommendationsCard(model: model, close: modal.dismiss) }
+        // Product decision: this resizable card keeps 20 points from the window edges.
+        modal.present(inset: 20) { RecommendationsCard(model: model, close: modal.dismiss) }
       } label: {
         Label("Recommended models", systemImage: "list.number")
           .font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.black)
@@ -1074,16 +1075,18 @@ private struct RecommendationsCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       Text("Recommended").font(Typeface.text(20, .semibold)).foregroundStyle(Palette.black)
-      VStack(spacing: 0) {
-        HStack(spacing: 0) {
-          Text("Role").frame(width: 150, alignment: .leading)
-          Text("Candidates, in order").frame(maxWidth: .infinity, alignment: .leading)
-          ChipLegend().padding(.trailing, 8)
-          Color.clear.frame(width: 84)
+      ScrollView {
+        VStack(spacing: 0) {
+          HStack(spacing: 0) {
+            Text("Role").frame(width: 150, alignment: .leading)
+            Text("Candidates, in order").frame(maxWidth: .infinity, alignment: .leading)
+            ChipLegend().padding(.trailing, 8)
+            Color.clear.frame(width: 84)
+          }
+          .font(Typeface.text(11.5)).foregroundStyle(Palette.fog).padding(.horizontal, 8).frame(height: 30)
+          .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
+          ForEach(rows, id: \.recommendation.role) { line($0.role, $0.recommendation) }
         }
-        .font(Typeface.text(11.5)).foregroundStyle(Palette.fog).padding(.horizontal, 8).frame(height: 30)
-        .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
-        ForEach(rows, id: \.recommendation.role) { line($0.role, $0.recommendation) }
       }
       HStack(spacing: 8) {
         Spacer()
@@ -1093,7 +1096,9 @@ private struct RecommendationsCard: View {
           .keyboardShortcut(.defaultAction)
       }
     }
-    .padding(22).frame(width: 860)
+    // Product decision: keep the title and actions visible; scroll the recommendations
+    // within a card capped at 860 × 640 points and constrained by the window.
+    .padding(22).frame(maxWidth: 860, maxHeight: 640)
   }
 
   private func line(_ role: RoleRevision?, _ recommendation: RoleRecommendation) -> some View {

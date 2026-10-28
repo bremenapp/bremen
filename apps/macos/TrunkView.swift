@@ -1649,7 +1649,11 @@ private struct CommandTools: View {
       } label: {
         HStack(spacing: 6) {
           if !tally.records.isEmpty { Chevron(open: expanded) }
-          PhraseRow(phrases: render.work[id]?.phrases ?? [])
+          if let phrases = render.work[id]?.phrases, !phrases.isEmpty {
+            PhraseRow(phrases: phrases)
+          } else {
+            Text("Commands")
+          }
         }
         .font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
       }.buttonStyle(.tactile).disabled(tally.records.isEmpty)
