@@ -398,7 +398,7 @@ impl Input {
         let before = branch
             .blocks
             .iter()
-            .filter(|b| !matches!(b, Block::Check { .. } | Block::Files { .. }))
+            .filter(|b| !matches!(b, Block::Check { .. }))
             .cloned()
             .collect();
         branch.blocks = attribute(
@@ -554,8 +554,19 @@ pub(super) fn blocks(
     ended: bool,
     before: Vec<Block>,
 ) -> Vec<Block> {
-    let mut out = before;
     let mut files: Vec<ToolTarget> = vec![];
+    let mut out = before
+        .into_iter()
+        .filter_map(|block| match block {
+            Block::Files {
+                files: previous, ..
+            } => {
+                files.extend(previous);
+                None
+            }
+            block => Some(block),
+        })
+        .collect();
     let mut tools = Tools::default();
     let stop_confirmed = rows
         .iter()

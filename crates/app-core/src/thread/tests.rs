@@ -416,6 +416,134 @@ fn interleaved_roles_merge_without_absorbing_lead_progress() {
 }
 
 #[test]
+fn interleaved_role_files_keep_paths_and_counts_across_segments() {
+    let mut worker = chapter_fixture(8, "worker", Some(7));
+    worker.ended_ms = Some(20);
+    worker.end_reason = Some(AttemptEndReason::Completed);
+    let mut input = Input {
+        lead_role: Some("lead".into()),
+        chapters: BTreeMap::from([(7, chapter_fixture(7, "lead", None)), (8, worker)]),
+        ..Default::default()
+    };
+    for (seq, attempt, path, additions, deletions) in [
+        (1, 8, "history.txt", Some(3), Some(1)),
+        (2, 7, "lead.txt", Some(9), Some(0)),
+        (3, 8, "history.txt", Some(2), Some(4)),
+        (4, 8, "notes.txt", None, None),
+        (5, 7, "lead.txt", Some(1), Some(0)),
+        (6, 8, "history.txt", Some(1), Some(0)),
+    ] {
+        let mut event = row_fixture(seq, attempt, TimelineKind::Tool, "");
+        event.payload = Some(
+            serde_json::from_value(serde_json::json!({
+                "kind":"tool","activity":{
+                    "turn_id":"turn","item_id":seq.to_string(),"status":"Completed",
+                    "metadata":{"kind":"modify","targets":[{"path":path,
+                        "additions":additions,"deletions":deletions}],
+                        "working_directory":null,"command":null}
+                }
+            }))
+            .unwrap(),
+        );
+        let mut row = Row::new(&event);
+        row.apply(&event);
+        input.rows.push(row);
+    }
+    let result = projection::items(&input);
+    let Item::Branch { branch } = &result[0] else {
+        panic!("the worker's first segment must remain a branch");
+    };
+    let files = branch
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Files { files, .. } => Some(files),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(files.len(), 1);
+    assert_eq!(
+        serde_json::to_value(files[0]).unwrap(),
+        serde_json::json!([
+            {"path":"history.txt","additions":6,"deletions":5},
+            {"path":"notes.txt","additions":null,"deletions":null}
+        ])
+    );
+}
+
+#[test]
+fn reopening_restores_files_lost_from_an_older_role_question_cache() {
+    let (root, store, task) = project();
+    let mut page = store.timeline(task, None, 40).unwrap();
+    let mut worker = chapter_fixture(2, "worker", Some(1));
+    worker.ended_ms = Some(10);
+    worker.end_reason = Some(AttemptEndReason::Completed);
+    page.chapters = vec![chapter_fixture(1, "lead", None), worker];
+    let mut modified = row_fixture(2, 2, TimelineKind::Tool, "");
+    modified.payload = Some(
+        serde_json::from_value(serde_json::json!({
+            "kind":"tool","activity":{
+                "turn_id":"turn","item_id":"edit","status":"Completed",
+                "metadata":{"kind":"modify","targets":[{"path":"history.txt",
+                    "additions":3,"deletions":1}],"working_directory":null,"command":null}
+            }
+        }))
+        .unwrap(),
+    );
+    let mut question = row_fixture(5, 2, TimelineKind::Task, "What changed?");
+    question.payload = Some(TimelinePayload::RoleQuestion {
+        id: 1,
+        question: "What changed?".into(),
+    });
+    page.entries.extend([
+        modified,
+        row_fixture(3, 2, TimelineKind::Answer, "Original role report"),
+        row_fixture(4, 1, TimelineKind::Answer, "Lead finished"),
+        question,
+    ]);
+    storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
+    let before = store.thread_open(task, 40).unwrap();
+    let item = before
+        .items
+        .iter()
+        .find(|item| matches!(item.value, Item::Branch { .. }))
+        .unwrap();
+    let mut damaged = Content::new(item.value.clone());
+    let Item::Branch { branch } = &mut damaged.value else {
+        panic!("the worker must project as a branch");
+    };
+    assert!(branch
+        .blocks
+        .iter()
+        .any(|block| matches!(block, Block::Files { .. })));
+    branch
+        .blocks
+        .retain(|block| !matches!(block, Block::Files { .. }));
+    store
+        .db
+        .execute(
+            "UPDATE thread_items SET data=?3 WHERE task_id=?1 AND id=?2",
+            rusqlite::params![task, item.id, serde_json::to_string(&damaged).unwrap()],
+        )
+        .unwrap();
+    drop(store);
+    let store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+    let restored = store.thread_open(task, 40).unwrap();
+    let restored_item = restored
+        .items
+        .iter()
+        .find(|restored| restored.id == item.id)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&restored_item.value).unwrap(),
+        serde_json::to_value(&item.value).unwrap()
+    );
+    assert_eq!(restored.head_revision, before.head_revision + 1);
+    let reopened = store.thread_open(task, 40).unwrap();
+    assert_eq!(reopened.head_revision, restored.head_revision);
+}
+
+#[test]
 fn work_summary_counts_paths_once_and_keeps_failure_tone() {
     let mut rows = vec![];
     for (n, (kind, path, status)) in [
