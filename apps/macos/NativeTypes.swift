@@ -1054,6 +1054,8 @@ struct TrashReply: Decodable, NativeValue {
       let request: String
     }
     let task: Task
+    // Same saved lead title used in the sidebar; the request is the fallback.
+    var title: String? = nil
     let deleted_ms: Int64
     let expires_ms: Int64
     let purging: Bool

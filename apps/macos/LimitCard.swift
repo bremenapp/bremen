@@ -49,14 +49,14 @@ struct LimitCard: View {
       header.padding(EdgeInsets(top: 14, leading: 14, bottom: 12, trailing: 14))
       VStack(spacing: 0) {
         if question.can_continue && !available {
-          option(.continueTo100, "Continue to 100% for this task") {
+          option(.continueTo100, "Continue to 100% for this task", detail: hit?.used_percent.map { "Current usage \(Int($0.rounded()))%" }) {
             if let used = hit?.used_percent {
               Text("\(Int(used.rounded())) → 100%").font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
             }
           }
         }
         if !waitingNow && !available {
-          option(.wait, "Wait for reset") {
+          option(.wait, "Wait for reset", detail: "Resets at \(Stamp.time(question.resets_ms))") {
             Text(Stamp.time(question.resets_ms)).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
           }
         }
@@ -152,7 +152,7 @@ struct LimitCard: View {
   }
 
   private func option<Trailing: View>(
-    _ value: Pick, _ title: String, @ViewBuilder trailing: () -> Trailing
+    _ value: Pick, _ title: String, detail: String? = nil, @ViewBuilder trailing: () -> Trailing
   ) -> some View {
     let on = pick == value
     return Button {
@@ -170,6 +170,10 @@ struct LimitCard: View {
     }
     .buttonStyle(.tactile)
     .overlay(alignment: .top) { Rectangle().fill(Palette.rule).frame(height: 1) }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel([title, detail].compactMap { $0 }.joined(separator: ", "))
+    .accessibilityValue(on ? "Selected" : "Not selected")
+    .accessibilityAddTraits(.isButton)
     .accessibilityAddTraits(on ? .isSelected : [])
   }
 
@@ -205,6 +209,12 @@ struct LimitCard: View {
           .contentShape(Rectangle())
         }
         .buttonStyle(.tactile)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([ProviderDirectory.name(capability.model.provider), capability.model.model, ModelChoices.accountLabel(capability.model, in: question.models), hottest(capability.model)]
+          .compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue(pick == .other(capability.model) ? "Selected" : "Not selected")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(pick == .other(capability.model) ? .isSelected : [])
       }
       .padding(.leading, 30)
       if let chosen = chosenOther, case .levels(let values) = chosen.effort {
@@ -249,6 +259,7 @@ struct LimitCard: View {
           .opacity(ready ? 1 : 0.35)
       }
       .buttonStyle(.tactile(.solid, radius: 8)).disabled(!ready || !model.canAct)
+      .accessibilityLabel(actionTitle)
     }
     .padding(.horizontal, 14).padding(.vertical, 10)
     .overlay(alignment: .top) { Rectangle().fill(Palette.rule).frame(height: 1) }

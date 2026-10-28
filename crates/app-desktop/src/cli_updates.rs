@@ -508,8 +508,7 @@ impl Update {
         let state = guard.as_mut()?;
         if self.cancelled.load(Ordering::Acquire) {
             state.stage = UpdateStage::Cancelled;
-            state.error =
-                Some("The CLI update was cancelled. Reconnect before running a task.".into());
+            state.error = Some("The CLI update was cancelled.".into());
             return Some(Err(anyhow::anyhow!("The CLI update was cancelled.")));
         }
         match result {

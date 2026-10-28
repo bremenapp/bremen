@@ -1050,11 +1050,13 @@ struct UsageRefreshButton: View {
   }
 }
 
-// Headings, lists, quotes, code fences and paragraphs with inline styling.
+// Headings, lists, quotes, code fences, tables and paragraphs with inline styling.
 // Model replies keep their line breaks; documents join wrapped lines.
 struct ParsedMarkdown: Equatable {
+  enum ColumnAlignment: Hashable { case leading, center, trailing }
   enum Block: Hashable {
     case heading(Int, String), item(String, String), quote(String), code(String), paragraph(String)
+    case table([String], [ColumnAlignment], [[String]])
   }
   let blocks: [Block]
   let inline: [String: AttributedString]
@@ -1069,8 +1071,11 @@ struct ParsedMarkdown: Equatable {
       if !paragraph.isEmpty { out.append(.paragraph(paragraph.joined(separator: keepLines ? "\n" : " "))) }
       paragraph = []
     }
-    for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
-      let line = String(raw)
+    let lines = text.components(separatedBy: "\n")
+    var index = 0
+    while index < lines.count {
+      let line = lines[index]
+      index += 1
       if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
         if let lines = code {
           out.append(.code(lines.joined(separator: "\n")))
@@ -1084,6 +1089,21 @@ struct ParsedMarkdown: Equatable {
       if code != nil { code!.append(line); continue }
       let trimmed = line.trimmingCharacters(in: .whitespaces)
       if trimmed.isEmpty { endParagraph(); continue }
+      if index < lines.count, let columns = Self.tableColumns(lines[index]),
+        (trimmed.contains("|") || lines[index].contains("|")),
+        Self.tableCells(trimmed).count == columns.count {
+        endParagraph()
+        let header = Self.tableCells(trimmed)
+        index += 1
+        var rows: [[String]] = []
+        while index < lines.count && !Self.startsBlock(lines[index]) {
+          let cells = Self.tableCells(lines[index])
+          rows.append(Array(cells.prefix(header.count)) + Array(repeating: "", count: max(0, header.count - cells.count)))
+          index += 1
+        }
+        out.append(.table(header, columns, rows))
+        continue
+      }
       let number = trimmed.prefix { $0.isASCII && $0.isNumber }
       if let level = trimmed.firstIndex(where: { $0 != "#" }).map({ trimmed.distance(from: trimmed.startIndex, to: $0) }),
         (1...6).contains(level), trimmed.dropFirst(level).hasPrefix(" ")
@@ -1111,10 +1131,54 @@ struct ParsedMarkdown: Equatable {
       switch block {
       case .heading(_, let text), .item(_, let text), .quote(let text), .paragraph(let text):
         if parsed[text] == nil { parsed[text] = Self.inline(text) }
+      case .table(let header, _, let rows):
+        for text in header + rows.flatMap({ $0 }) where parsed[text] == nil { parsed[text] = Self.inline(text) }
       case .code: break
       }
     }
     inline = parsed
+  }
+
+  // Pipes may be escaped even inside code spans. Keep other Markdown escapes
+  // for the inline parser, and ignore optional outside borders.
+  private static func tableCells(_ line: String) -> [String] {
+    let line = line.trimmingCharacters(in: .whitespaces)
+    var cells: [String] = []
+    var cell = ""
+    var escaped = false
+    for character in line {
+      if character == "|" && !escaped {
+        cells.append(cell.trimmingCharacters(in: .whitespaces))
+        cell = ""
+      } else {
+        if character == "|" && escaped { cell.removeLast() }
+        cell.append(character)
+      }
+      escaped = character == "\\" ? !escaped : false
+    }
+    cells.append(cell.trimmingCharacters(in: .whitespaces))
+    if cells.count > 1 && cells.first == "" { cells.removeFirst() }
+    if cells.count > 1 && cells.last == "" { cells.removeLast() }
+    return cells
+  }
+  private static func tableColumns(_ line: String) -> [ColumnAlignment]? {
+    let cells = tableCells(line)
+    var columns: [ColumnAlignment] = []
+    for cell in cells {
+      var content = cell[...]
+      if content.hasPrefix(":") { content = content.dropFirst() }
+      if content.hasSuffix(":") { content = content.dropLast() }
+      guard !content.isEmpty && content.allSatisfy({ $0 == "-" }) else { return nil }
+      columns.append(cell.hasSuffix(":") ? (cell.hasPrefix(":") ? .center : .trailing) : .leading)
+    }
+    return columns.isEmpty ? nil : columns
+  }
+  private static func startsBlock(_ line: String) -> Bool {
+    let text = line.trimmingCharacters(in: .whitespaces)
+    let number = text.prefix { $0.isASCII && $0.isNumber }
+    return text.isEmpty || text.hasPrefix("```") || text.hasPrefix("#") || text.hasPrefix(">")
+      || text.hasPrefix("- ") || text.hasPrefix("* ") || text.hasPrefix("+ ")
+      || (!number.isEmpty && text.dropFirst(number.count).hasPrefix(". "))
   }
 
 }
@@ -1155,7 +1219,43 @@ struct MarkdownText: View {
         .background(RoundedRectangle(cornerRadius: 8).fill(Palette.paper))
     case .paragraph(let text):
       inline(text).font(Typeface.text(size)).foregroundStyle(Palette.ink)
+    case .table(let header, let columns, let rows):
+      ScrollView(.horizontal) {
+        Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+          GridRow {
+            ForEach(header.indices, id: \.self) { column in
+              tableCell(header[column], alignment: columns[column], header: true, document: document)
+            }
+          }
+          .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+          Divider().gridCellUnsizedAxes(.horizontal)
+          ForEach(rows.indices, id: \.self) { row in
+            GridRow {
+              ForEach(header.indices, id: \.self) { column in
+                tableCell(rows[row][column], alignment: columns[column], header: false, document: document)
+              }
+            }
+            .accessibilityElement(children: .combine)
+            if row < rows.count - 1 { Divider().gridCellUnsizedAxes(.horizontal) }
+          }
+        }
+        .background(Palette.paper)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.rule))
+      }
+      .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
+  }
+
+  private func tableCell(_ text: String, alignment: ParsedMarkdown.ColumnAlignment, header: Bool,
+    document: ParsedMarkdown) -> some View {
+    let edge: Alignment = switch alignment { case .leading: .leading; case .center: .center; case .trailing: .trailing }
+    return Text(document.inline[text] ?? AttributedString(text))
+      .font(Typeface.text(size, header ? .semibold : .regular)).foregroundStyle(Palette.ink)
+      .fixedSize(horizontal: false, vertical: true)
+      // Product decision: wrap long cells at 240 points; wider tables scroll horizontally.
+      .frame(minWidth: 80, maxWidth: 240, alignment: edge)
+      .padding(.horizontal, 10).padding(.vertical, 7)
   }
 }
 

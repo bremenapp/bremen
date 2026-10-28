@@ -35,6 +35,7 @@ struct Chooser<Label: View>: View {
   var style: Tactile = .tactile
   // A filter field appears once the list is long enough to need one.
   var filterPrompt = "Filter"
+  var emptyMessage = "No options available"
   let sections: @MainActor () -> [ChoiceSection]
   @ViewBuilder let label: Label
   @State private var open = false
@@ -43,7 +44,7 @@ struct Chooser<Label: View>: View {
     Button { open.toggle() } label: { label }
       .buttonStyle(style)
       .popover(isPresented: $open, arrowEdge: .bottom) {
-        ChoiceList(sections: sections(), width: width, filterPrompt: filterPrompt) { open = false }
+        ChoiceList(sections: sections(), width: width, filterPrompt: filterPrompt, emptyMessage: emptyMessage) { open = false }
       }
   }
 }
@@ -52,6 +53,7 @@ struct ChoiceList: View {
   let sections: [ChoiceSection]
   var width: CGFloat = 260
   var filterPrompt = "Filter"
+  var emptyMessage = "No options available"
   let close: () -> Void
   @State private var query = ""
   @State private var active: String?
@@ -92,8 +94,8 @@ struct ChoiceList: View {
             ForEach(section.choices) { choice in row(choice) }
           }
           if shown.isEmpty {
-            Text("No matches").font(Typeface.text(12)).foregroundStyle(Palette.fog)
-              .padding(.horizontal, 10).frame(height: 30)
+            Text(query.isEmpty ? emptyMessage : "No matches").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+              .fixedSize(horizontal: false, vertical: true).padding(10)
           }
         }
       }

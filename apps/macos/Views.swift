@@ -524,6 +524,15 @@ struct UsageStrip: View {
         // A long task scrolls past the cap; a short one keeps its own height.
         ScrollView {
           VStack(alignment: .leading, spacing: 12) {
+            HStack {
+              Text("Task usage").font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.black)
+              Spacer()
+              Button { open = false } label: {
+                Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 22, height: 22)
+              }
+              .buttonStyle(.tactile(.ghost, radius: 6)).keyboardShortcut(.cancelAction)
+              .accessibilityLabel("Close usage report")
+            }
             Text("External service charges are not included.").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
             if let calls = report.calls, calls.total > 0 {
               HStack(spacing: 14) {
@@ -542,6 +551,7 @@ struct UsageStrip: View {
           .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { detailHeight = $0 }
         }
         .frame(width: 480, height: min(detailHeight, 560))
+        .onExitCommand { open = false }
       }
       .padding(.leading, 6)
       .frame(maxWidth: .infinity, alignment: .leading)

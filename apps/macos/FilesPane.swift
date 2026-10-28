@@ -109,6 +109,8 @@ struct FileIndex {
 }
 
 private struct FileTreeView: View {
+  // Product decision: render at most 500 filter matches and tell the user when more exist.
+  private static let searchLimit = 500
   let model: AppModel
   let tile: Int
   @Environment(\.paneSplit) private var split
@@ -139,7 +141,8 @@ private struct FileTreeView: View {
       .padding(.horizontal, 10)
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
-          let rows = query.isEmpty ? index.visible(open: open) : index.matching(query, limit: 500)
+          let matches = query.isEmpty ? index.visible(open: open) : index.matching(query, limit: Self.searchLimit + 1)
+          let rows = query.isEmpty ? matches : Array(matches.prefix(Self.searchLimit))
           ForEach(rows, id: \.self) { row in
             FileTreeRow(
               node: index.nodes[row], flat: !query.isEmpty, open: open.contains(index.nodes[row].entry.path),
@@ -150,6 +153,11 @@ private struct FileTreeView: View {
           if let error = model.filesError, model.files == nil {
             Text(error).font(Typeface.text(12)).foregroundStyle(Palette.fog)
               .padding(.horizontal, 6).padding(.top, 8)
+          }
+          if !query.isEmpty && matches.count > Self.searchLimit {
+            Text("Showing the first \(Self.searchLimit) matches. Narrow the filter to see other files.")
+              .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+              .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 6).padding(.top, 8)
           }
           if model.files?.truncated == true {
             Text("Large folder: only part of it is listed").font(Typeface.text(11.5))

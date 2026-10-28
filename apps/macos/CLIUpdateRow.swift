@@ -74,9 +74,7 @@ struct CLIUpdateRow: View {
           if progress.output_truncated {
             Text("Showing the last 64 KiB.").font(Typeface.text(12)).foregroundStyle(Palette.fog)
           }
-          if progress.stage == .connected || (!progress.running && model.home?.connection?.stage == .connected
-            && model.home?.connection?.provider == recovery.provider && model.home?.connection?.account == recovery.account
-            && model.home?.connection?.profile == recovery.profile && model.home?.connection?.executable == recovery.executable) {
+          if progress.stage == .connected {
             Text("Reconnected.").font(Typeface.text(12)).foregroundStyle(Palette.fog)
           }
         }

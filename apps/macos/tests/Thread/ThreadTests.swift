@@ -14,6 +14,7 @@ private func batch(_ items: [ThreadItem], head: UInt64, deleted: [String] = [], 
 
 @main struct ThreadTests {
   static func main() {
+    checkMarkdownTables()
     let store = ThreadStore()
     store.apply(batch([item(9, revision: 9), item(10, revision: 10)], head: 10, earlier: true), as: .open)
     precondition(store.order == ["item-9", "item-10"] && store.headRevision == 10)
@@ -143,4 +144,25 @@ private func batch(_ items: [ThreadItem], head: UInt64, deleted: [String] = [], 
     _ = window.reveal(received: 40, automatically: true)
     precondition(!window.settle() && window.count == 80, "Rows that fill a short window stay")
   }
+}
+
+private func checkMarkdownTables() {
+  let parsed = ParsedMarkdown("""
+    | 이름 | 값 | 비고 |
+    | :-- | :-: | --: |
+    | 한글 | **굵게** | `a\\|b` |
+    | 짧은 행 |
+    | 셋 | 이상 | 값 | 제외 |
+    > 표 밖 인용
+    """)
+  precondition(parsed.blocks == [
+    .table(["이름", "값", "비고"], [.leading, .center, .trailing], [
+      ["한글", "**굵게**", "`a|b`"], ["짧은 행", "", ""], ["셋", "이상", "값"]]),
+    .quote("표 밖 인용")
+  ])
+  precondition(String(parsed.inline["`a|b`"]!.characters) == "a|b")
+  precondition(ParsedMarkdown("| a | b |\n| -- |\n| c | d |").blocks.count == 1)
+  precondition(ParsedMarkdown("```\n| a | b |\n| -- | -- |\n``` ").blocks == [.code("| a | b |\n| -- | -- |")])
+  precondition(ParsedMarkdown("a | b\n- | -\nplain\n\nafter").blocks == [
+    .table(["a", "b"], [.leading, .leading], [["plain", ""]]), .paragraph("after")])
 }

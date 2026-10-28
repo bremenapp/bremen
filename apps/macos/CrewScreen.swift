@@ -504,7 +504,8 @@ struct ModelCells: View {
 
 
   private var modelMenu: some View {
-    Chooser(width: 300, style: .tactile(.ghost, radius: 7), filterPrompt: "Filter models") {
+    Chooser(width: 300, style: .tactile(.ghost, radius: 7), filterPrompt: "Filter models",
+      emptyMessage: "Connect a provider to choose a model.") {
       var sections: [ChoiceSection] = []
       if let recommended, let model = recommended.model, let useRecommended {
         sections.append(ChoiceSection(title: "Recommended", choices: [
@@ -880,7 +881,8 @@ struct ExecutionFields: View {
     VStack(alignment: .leading, spacing: 14) {
       HStack(alignment: .top, spacing: 8) {
         Field(label: "Model") {
-          Chooser(width: 320, filterPrompt: "Filter models") {
+          Chooser(width: 320, filterPrompt: "Filter models",
+            emptyMessage: "Connect a provider to choose a model.") {
             var sections: [ChoiceSection] = []
             if let recommended, let next = recommended.model, next != model || recommended.effort != effort {
               sections.append(ChoiceSection(title: "Recommended", choices: [
