@@ -466,7 +466,7 @@ private struct TaskComposer: View {
   }
 }
 
-private struct ErrorLine: View {
+struct ErrorLine: View {
   let text: String
   var tone = Palette.red
   var opensSettings = false

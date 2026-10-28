@@ -38,9 +38,6 @@ struct RolesCrewsScreen: View {
         roleColumns.fixedSize(horizontal: true, vertical: false)
         crewColumns
       }
-      if let error = model.error {
-        Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
-      }
     }
     .onAppear { model.loadCrews() }
   }
@@ -199,7 +196,7 @@ struct RolesCrewsScreen: View {
     modal.present {
       RoleEditor(
         model: model, role: role, lead: role != nil && role?.reference.id == model.leadRoleReference?.id,
-        joining: [], close: modal.dismiss)
+        joining: [], close: modal.dismissAction())
     }
   }
 }
@@ -731,10 +728,11 @@ private struct RoleEditor: View {
   let lead: Bool
   // Crews a new role joins; starts with the crew it was added from.
   @State var joining: Set<Int64>
-  let close: () -> Void
+  let close: @MainActor @Sendable () -> Void
 
   @State private var draft = RoleDefinition(name: "", instructions: "")
   @State private var speed: Speed = .standard
+  @State private var saveError: String?
 
   private var capabilities: [ModelCapability] { model.crews?.models ?? [] }
   private var usedBy: [ExecutionSnapshot] {
@@ -770,6 +768,10 @@ private struct RoleEditor: View {
         speed: role == nil ? $speed : $draft.speed,
         recommended: role.flatMap { model.recommendedPick(for: $0.definition.name) })
       if role == nil, !model.savedTeams.isEmpty { joinList }
+      if let saveError {
+        Text(saveError).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
+      }
       HStack(spacing: 8) {
         if let role, !lead {
           Button {
@@ -841,16 +843,16 @@ private struct RoleEditor: View {
   }
 
   private func save() {
+    saveError = nil
     var definition = draft
     definition.name = definition.name.trimmingCharacters(in: .whitespacesAndNewlines)
     if let role {
-      model.updateRole(role, definition)
+      model.updateRole(role, definition, formError: { saveError = $0 }, done: close)
     } else {
       definition.speed = speed
       let teams = model.savedTeams.filter { joining.contains($0.reference.id) }
-      model.createRole(definition, into: teams) { _ in }
+      model.createRole(definition, into: teams, formError: { saveError = $0 }) { _ in close() }
     }
-    close()
   }
 }
 

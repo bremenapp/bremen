@@ -15,6 +15,10 @@ struct OnboardingScreen: View {
   var body: some View {
     VStack(spacing: 0) {
       ScreenBar()
+      if let error = model.error {
+        ErrorLine(text: error, opensSettings: model.errorOpensSettings) { model.error = nil }
+          .padding(.horizontal, 24).padding(.vertical, 10)
+      }
       ScrollView {
         VStack(alignment: .leading, spacing: 26) {
           HStack(spacing: 14) {

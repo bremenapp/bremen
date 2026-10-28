@@ -27,7 +27,6 @@ struct SettingsScreen: View {
   @Environment(ModalCenter.self) private var modal
   // The section a link asked for; the page scrolls there.
   var page: SettingsPage = .providers
-  @State private var target: SettingsPage?
 
   var body: some View {
     ScrollViewReader { proxy in
@@ -39,6 +38,10 @@ struct SettingsScreen: View {
             Button(section.title) { scroll(proxy, to: section) }
               .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
           }
+        }
+        if let error = model.error {
+          ErrorLine(text: error, opensSettings: model.errorOpensSettings) { model.error = nil }
+            .padding(.horizontal, 32).padding(.vertical, 10)
         }
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
@@ -136,9 +139,6 @@ struct ProvidersList: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       ForEach(model.home?.connections ?? []) { connection in ProviderCard(model: model, connection: connection) }
-      if let error = model.error, model.home?.connection?.error == nil {
-        Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
-      }
     }
   }
 }
@@ -149,6 +149,7 @@ private struct ProviderCard: View {
   private var provider: String { connection.provider }
   @State private var adding = false
   @State private var label = ""
+  @State private var loginError: String?
   @FocusState private var focused: Bool
 
   private var accounts: [ClientConfiguration] { (model.home?.clients ?? []).filter { $0.provider == provider } }
@@ -179,6 +180,7 @@ private struct ProviderCard: View {
           if multiple {
             Button {
               label = ""
+              loginError = nil
               adding = true
               focused = true
             } label: {
@@ -246,6 +248,10 @@ private struct ProviderCard: View {
           .disabled(label.trimmingCharacters(in: .whitespaces).isEmpty || model.busy)
       }
       .padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Palette.soft))
+      if let loginError {
+        Text(loginError).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 10)
+      }
       Text("Opens \(ProviderDirectory.name(provider))'s sign-in page in your browser.")
         .font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.leading, 10)
     }
@@ -255,8 +261,8 @@ private struct ProviderCard: View {
   private func signIn() {
     let name = label.trimmingCharacters(in: .whitespaces)
     guard !name.isEmpty else { return }
-    adding = false
-    model.beginAccountLogin(provider, label: name)
+    loginError = nil
+    model.beginAccountLogin(provider, label: name, formError: { loginError = $0 }) { adding = false }
   }
 }
 
@@ -286,6 +292,7 @@ struct AccountRow: View {
   @State private var details = false
   @State private var renaming = false
   @State private var draft = ""
+  @State private var nameError: String?
   @FocusState private var nameFocused: Bool
   @State private var nameHover = false
 
@@ -390,6 +397,10 @@ struct AccountRow: View {
         Spacer(minLength: 8)
         trailing
       }
+      if renaming, let nameError {
+        Text(nameError).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
+          .fixedSize(horizontal: false, vertical: true)
+      }
       if let mine, mine.stage == .failed, let error = mine.error, error != health?.required_error {
         Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
           .fixedSize(horizontal: false, vertical: true)
@@ -489,15 +500,16 @@ struct AccountRow: View {
     if nameHover { NSCursor.pop() }
     nameHover = false
     draft = client.label ?? ""
+    nameError = nil
     renaming = true
     nameFocused = true
   }
 
   private func saveName() {
-    renaming = false
     let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty, trimmed != client.label else { return }
-    model.renameAccount(client, to: trimmed)
+    guard trimmed != client.label else { renaming = false; return }
+    nameError = nil
+    model.renameAccount(client, to: trimmed, formError: { nameError = $0 }) { renaming = false }
   }
 
   // The preview names every saved setting that loses this account's models.
