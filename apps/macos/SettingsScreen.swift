@@ -49,22 +49,22 @@ struct SettingsScreen: View {
               ProvidersList(model: model).padding(.bottom, 8)
             } header: {
               SectionHeading(title: SettingsPage.providers.title)
+                .id(SettingsPage.providers)
             }
-            .id(SettingsPage.providers)
             Section {
               RolesCrewsScreen(model: model).padding(.top, 4)
             } header: {
               SectionHeading(title: SettingsPage.roles.title) { RecommendationsButton(model: model) }
+                .id(SettingsPage.roles)
             }
-            .id(SettingsPage.roles)
             Section {
               if let notifications = model.home?.notifications {
                 NotificationSettings(model: model, preferences: notifications)
               }
             } header: {
               SectionHeading(title: SettingsPage.notifications.title)
+                .id(SettingsPage.notifications)
             }
-            .id(SettingsPage.notifications)
             Section {
               TrashScreen(model: model)
             } header: {
@@ -85,8 +85,8 @@ struct SettingsScreen: View {
                 Image(systemName: "info.circle").font(.system(size: 11)).foregroundStyle(Palette.fog)
                   .tip(TrashScreen.policy).accessibilityLabel(TrashScreen.policy)
               }
+              .id(SettingsPage.trash)
             }
-            .id(SettingsPage.trash)
           }
           .frame(maxWidth: 880, alignment: .leading)
           .padding(EdgeInsets(top: 4, leading: 32, bottom: 40, trailing: 32))
@@ -94,8 +94,7 @@ struct SettingsScreen: View {
         }
       }
       // The sections lay out on the first pass; scroll once they are there.
-      .onAppear { Task { scroll(proxy, to: page, animated: false) } }
-      .onChange(of: page) { _, page in scroll(proxy, to: page) }
+      .task(id: page) { scroll(proxy, to: page) }
     }
     .background(Palette.sheet)
     .onAppear {
@@ -103,8 +102,10 @@ struct SettingsScreen: View {
     }
   }
 
-  private func scroll(_ proxy: ScrollViewProxy, to section: SettingsPage, animated: Bool = true) {
-    withAnimation(animated ? Motion.ease : nil) { proxy.scrollTo(section, anchor: .top) }
+  private func scroll(_ proxy: ScrollViewProxy, to section: SettingsPage) {
+    // Product decision: section links jump to fixed-height headings without animation.
+    // Offscreen sections can grow as their data arrives; do not animate that moving target.
+    withAnimation(nil) { proxy.scrollTo(section, anchor: .top) }
   }
 }
 
