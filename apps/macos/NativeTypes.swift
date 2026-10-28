@@ -389,6 +389,8 @@ struct ExecutionSnapshot: Decodable, NativeValue, Identifiable {
 // Continue-to-100 applies only to this task/model/window/reset. Credit checks
 // use this model's provider/account permission; the UI must not infer it from a sibling account.
 // waiting describes an explicit wait in the current app session; restart does not resume it.
+// Displayed usage below the limit does not clear this question or a provider rejection.
+// Retrying checks execution eligibility again; waiting remains an explicit option.
 struct LimitQuestion: Codable, Equatable, NativeValue {
   var window: String? = nil
   var can_continue: Bool = false
