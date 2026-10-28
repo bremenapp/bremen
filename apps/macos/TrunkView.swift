@@ -983,7 +983,8 @@ private struct DecisionView: View {
           .padding(.top, 12)
         }
       }
-      .onChange(of: options) { _, _ in selected = nil }
+      .onChange(of: options, initial: true) { _, options in rowState?.receiveChoices(options) }
+      .onChange(of: text) { _, _ in selected = nil }
     }
   }
 }
