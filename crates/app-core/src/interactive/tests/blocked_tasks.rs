@@ -110,6 +110,8 @@ fn cancel(view: &mut TaskController) -> Result<()> {
     view.apply(Action::Cancel {
         session: s.session,
         revision: s.revision,
+        workflow_revision: Some(s.workflow_revision),
+        owner: s.recovery,
     })
 }
 
@@ -382,5 +384,59 @@ fn killed_runtime_restores_the_task_without_replaying_its_command() -> Result<()
     assert!(attempt.stop.is_some_and(|s| s.confirmed()));
     assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
     app.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn stop_after_a_crash_cleans_up_the_owned_run_without_replaying_input() -> Result<()> {
+    for queued in [false, true] {
+        let mut p = admitted()?;
+        let mut crashed = HostGuard(host(&p, "running"));
+        let writes = p.task.workspace.join("writes");
+        until(|| p.root.path().join("host-ready").exists() && writes.exists());
+        crashed.0.kill()?;
+        crashed.0.wait()?;
+        p.store = Store::open(&p.store.path)?;
+        let mut app = runtime(&p)?;
+        let mut view = app.open_task(p.task.id)?;
+        if queued {
+            message(&mut view, "after-crash", "Do not run this after Stop")?;
+        }
+        let before = view.snapshot()?;
+        assert!(!before.running && before.recovery.is_some() && before.can_cancel);
+        for (revision, owner) in [
+            (before.workflow_revision + 1, before.recovery),
+            (
+                before.workflow_revision,
+                Some(ProcessOwner::Attempt {
+                    attempt_id: p.attempt.id + 1,
+                }),
+            ),
+            (before.workflow_revision, None),
+        ] {
+            assert!(view
+                .apply(Action::Cancel {
+                    session: before.session.clone(),
+                    revision: before.revision,
+                    workflow_revision: Some(revision),
+                    owner,
+                })
+                .is_err());
+            assert_eq!(view.snapshot()?.pending_messages, before.pending_messages);
+            assert_eq!(view.snapshot()?.recovery, before.recovery);
+        }
+        cancel(&mut view)?;
+        let done = settled(&view)?;
+        assert!(done.recovery.is_none() && !done.can_cancel, "{done:?}");
+        assert_eq!(done.pending_messages, 0);
+        let saved = std::fs::read(&writes)?;
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(saved, std::fs::read(&writes)?);
+        let attempt = p.store.attempt(p.attempt.id)?;
+        assert_eq!(attempt.outcome, Some(crate::Outcome::Cancelled));
+        assert!(attempt.stop.is_some_and(|stop| stop.confirmed()));
+        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 1);
+        app.shutdown()?;
+    }
     Ok(())
 }

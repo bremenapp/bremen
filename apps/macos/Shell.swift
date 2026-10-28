@@ -1484,7 +1484,7 @@ struct ResponseCard: View {
     } else if model.control?.recovery != nil && model.control?.running != true {
       StopCard(detail: ApprovalPrompt.cleanupDescription(model.control?.recovery_detail ?? .null),
         references: ApprovalPrompt.cleanupReferences(model.control?.recovery_detail ?? .null),
-        inspect: model.inspect, confirm: { model.action(.recover) }, unknown: nil, enabled: model.canAct)
+        inspect: model.inspect, confirm: { model.action(.recover) }, unknown: nil, enabled: model.canAct, confirmTitle: "Stop and check")
     } else if let question = model.control?.limit_question {
       // Stop confirmation comes first; the limit question waits behind it.
       LimitCard(model: model, question: question)
@@ -1499,6 +1499,7 @@ private struct StopCard: View {
   let confirm: () -> Void
   let unknown: (() -> Void)?
   let enabled: Bool
+  var confirmTitle = "It stopped"
   @State private var showDetail = true
   var body: some View {
     VStack(alignment: .leading, spacing: 9) {
@@ -1517,7 +1518,7 @@ private struct StopCard: View {
         .background(RoundedRectangle(cornerRadius: 8).fill(Palette.paper))
       }
       HStack(spacing: 6) {
-        Button("It stopped", action: confirm).buttonStyle(CardButton(primary: true))
+        Button(confirmTitle, action: confirm).buttonStyle(CardButton(primary: true))
         if let unknown { Button("Not sure", action: unknown).buttonStyle(CardButton(primary: false)) }
         Spacer()
         if detail != nil {

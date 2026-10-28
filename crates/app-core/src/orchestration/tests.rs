@@ -515,3 +515,77 @@ fn pr_observations_keep_one_entry_per_url_without_restamping_the_same_tool() -> 
     assert_eq!(f.flow.pull_requests[2].tool_id, last);
     Ok(())
 }
+
+#[test]
+fn stop_after_delegated_crash_reclaims_both_role_and_lead_processes() -> Result<()> {
+    use crate::interactive::{Action as UserAction, RuntimeConfig, TaskRuntime};
+    use crate::supervisor::tests::{host_attempt, until, HostGuard};
+    let mut f = Fixture::try_new()?;
+    let parent = f.parent()?;
+    let parent_ready = f._root.path().join("parent-ready");
+    let mut parent_host = HostGuard(host_attempt(
+        &f.store.path,
+        parent.id,
+        &parent_ready,
+        "idle",
+    ));
+    until(|| parent_ready.exists());
+    let child = f.child(parent.id)?;
+    let child_ready = f._root.path().join("child-ready");
+    let mut child_host = HostGuard(host_attempt(
+        &f.store.path,
+        child.id,
+        &child_ready,
+        "running",
+    ));
+    let writes = f.store.task(f.flow.task_id)?.workspace.join("writes");
+    until(|| child_ready.exists() && writes.exists());
+    parent_host.0.kill()?;
+    parent_host.0.wait()?;
+    child_host.0.kill()?;
+    child_host.0.wait()?;
+    let mut app = TaskRuntime::try_new(
+        &f.store.path,
+        RuntimeConfig {
+            clients: vec![],
+            catalog: vec![],
+            policy: f.policy.clone(),
+        },
+    )?;
+    let mut view = app.open_task(f.flow.task_id)?;
+    let shown = view.snapshot()?;
+    assert_eq!(
+        shown.recovery,
+        Some(crate::ProcessOwner::Attempt {
+            attempt_id: child.id
+        })
+    );
+    assert!(shown.can_cancel);
+    view.apply(UserAction::Cancel {
+        session: shown.session,
+        revision: shown.revision,
+        workflow_revision: Some(shown.workflow_revision),
+        owner: shown.recovery,
+    })?;
+    until(|| {
+        let snapshot = view.snapshot().unwrap();
+        !snapshot.running || snapshot.pending.is_some()
+    });
+    let done = view.snapshot()?;
+    assert!(!done.running && done.recovery.is_none(), "{done:?}");
+    for id in [child.id, parent.id] {
+        let attempt = f.store.attempt(id)?;
+        assert_eq!(attempt.outcome, Some(Outcome::Cancelled));
+        assert!(attempt.stop.is_some_and(|stop| stop.confirmed()));
+        assert_eq!(
+            f.store.process(id)?.unwrap().phase,
+            crate::ProcessPhase::GroupStopped
+        );
+    }
+    let saved = std::fs::read(&writes)?;
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(saved, std::fs::read(&writes)?);
+    assert_eq!(f.store.report(f.flow.task_id)?.attempts.len(), 2);
+    app.shutdown()?;
+    Ok(())
+}

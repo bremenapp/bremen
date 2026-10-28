@@ -2,7 +2,7 @@ use super::{
     ensure, json, Action, ActiveStep, Context, CrewRevision, ModelRequest, Outcome, Progress,
     Result, Store, Task, TaskState, Workflow,
 };
-use crate::store;
+use crate::{store, ProcessOwner};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
 pub(crate) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow>> {
@@ -85,16 +85,38 @@ impl Store {
     /// Persist user cancellation for the current owner, or invalidate an idle
     /// proposal atomically. It never supplies evidence that a writer stopped.
     pub fn cancel_task(&mut self, task_id: i64) -> Result<()> {
-        self.cancel_task_inner(task_id, false)
+        self.cancel_task_inner(task_id, false, None)
     }
     pub(crate) fn cancel_task_on_shutdown(&mut self, task_id: i64) -> Result<()> {
-        self.cancel_task_inner(task_id, true)
+        self.cancel_task_inner(task_id, true, None)
     }
-    fn cancel_task_inner(&mut self, task_id: i64, allow_completed: bool) -> Result<()> {
+    pub(crate) fn cancel_recovered_task(
+        &mut self,
+        task_id: i64,
+        revision: i64,
+        owner: ProcessOwner,
+    ) -> Result<()> {
+        self.cancel_task_inner(task_id, false, Some((revision, owner)))
+    }
+    fn cancel_task_inner(
+        &mut self,
+        task_id: i64,
+        allow_completed: bool,
+        expected: Option<(i64, ProcessOwner)>,
+    ) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = store::task(&tx, task_id)?;
+        if let Some((revision, _)) = expected {
+            ensure!(
+                read(&tx, task_id)?
+                    .context("missing recovery workflow")?
+                    .revision
+                    == revision,
+                "The task execution record changed. Reload it."
+            );
+        }
         if allow_completed {
             if let Some(mut question) = crate::limits::read(&tx, task_id)? {
                 store::workspace_free(&tx, &current.workspace)?;
@@ -137,6 +159,17 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?;
+        if let Some((_, owner)) = expected {
+            let matches = match owner {
+                ProcessOwner::Attempt { attempt_id } => {
+                    attempt == Some(attempt_id) && command.is_none()
+                }
+                ProcessOwner::Command { command_id } => {
+                    command == Some(command_id) && attempt.is_none()
+                }
+            };
+            ensure!(matches, "The termination confirmation target changed");
+        }
         if let Some(id) = attempt {
             store::stop_attempt(&tx, id, Outcome::Cancelled)?;
         } else if let Some(id) = command {

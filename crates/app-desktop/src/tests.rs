@@ -571,6 +571,8 @@ fn followup_is_persisted_and_cancel_survives_restart() -> Result<()> {
         Action::Cancel {
             session: s.session,
             revision: s.revision,
+            workflow_revision: Some(s.workflow_revision),
+            owner: s.recovery,
         },
     )?;
     wait(&host, |s| !s.running)?;
@@ -1948,7 +1950,9 @@ fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<(
         &mut host,
         Action::Cancel {
             session: completed.session,
-            revision: completed.revision
+            revision: completed.revision,
+            workflow_revision: Some(completed.workflow_revision),
+            owner: completed.recovery,
         }
     )
     .is_err());
@@ -2303,6 +2307,8 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
             Action::Cancel {
                 session: resumed.session,
                 revision: resumed.revision,
+                workflow_revision: Some(resumed.workflow_revision),
+                owner: resumed.recovery,
             },
         )?;
         wait(&host, |s| !s.running)?;

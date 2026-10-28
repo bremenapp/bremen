@@ -149,6 +149,8 @@ pub enum Action {
     Cancel {
         session: String,
         revision: u64,
+        workflow_revision: Option<i64>,
+        owner: Option<ProcessOwner>,
     },
     RespondElicitation {
         session: String,
@@ -361,7 +363,10 @@ impl TaskController {
                 && limit.is_none()
                 && (pending_messages != 0 || (idle && question.is_none())),
             can_cancel: !state.closed
-                && (state.running || outstanding_messages != 0 || limit.is_some()),
+                && (state.running
+                    || owner.is_some()
+                    || outstanding_messages != 0
+                    || limit.is_some()),
             question_options: if question.is_some() {
                 flow.question_options.clone()
             } else {
@@ -504,15 +509,36 @@ impl TaskController {
             }
         }
         match action {
-            Action::Cancel { .. } => {
+            Action::Cancel {
+                workflow_revision,
+                owner: shown_owner,
+                ..
+            } => {
+                let owner = if state.running {
+                    None
+                } else {
+                    recovery::owner(store, self.task_id)?
+                };
                 ensure!(
                     (state.running && !state.cancelling)
                         || (!state.running && store.outstanding_messages(self.task_id)? != 0)
+                        || owner.is_some()
                         || store.limit_question(self.task_id)?.is_some(),
                     "There is no execution or message to cancel"
                 );
                 // Commit before acknowledging the click or waking the worker.
-                if !state.recovering {
+                if let Some(owner) = owner {
+                    ensure!(
+                        shown_owner == Some(owner),
+                        "The termination confirmation target changed. Reload it."
+                    );
+                    store.cancel_recovered_task(
+                        self.task_id,
+                        workflow_revision
+                            .context("Reload the task before stopping its previous run")?,
+                        owner,
+                    )?;
+                } else if !state.recovering {
                     store.cancel_task(self.task_id)?;
                 }
                 state.cancelling = true;
@@ -522,6 +548,15 @@ impl TaskController {
                 }
                 state.changed();
                 self.execution.shared.ready.notify_all();
+                if let Some(owner) = owner {
+                    let revision = state.revision;
+                    let workflow_revision = store
+                        .workflow(self.task_id)?
+                        .context("missing recovery workflow")?
+                        .revision;
+                    drop(state);
+                    return self.start_recovery(revision, workflow_revision, owner);
+                }
                 return Ok(());
             }
             Action::RespondElicitation {

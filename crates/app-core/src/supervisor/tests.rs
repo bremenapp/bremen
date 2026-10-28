@@ -676,7 +676,12 @@ fn crash_host() {
     let stage = std::env::var("APP_TEST_HOST_STAGE").unwrap();
     let ready = PathBuf::from(std::env::var("APP_TEST_HOST_READY").unwrap());
     let mut store = Store::open(&PathBuf::from(path)).unwrap();
-    let running = RunningProcess::spawn_at_gate(&mut store, id, command(WRITERS), |_| {
+    let script = if stage == "idle" {
+        "import time; time.sleep(600)"
+    } else {
+        WRITERS
+    };
+    let running = RunningProcess::spawn_at_gate(&mut store, id, command(script), |_| {
         if stage == "gate" {
             fs::write(&ready, "registered").unwrap();
             loop {
@@ -692,6 +697,19 @@ fn crash_host() {
     }
 }
 pub(crate) fn host(p: &Project, stage: &str) -> Child {
+    host_attempt(
+        &p.store.path,
+        p.attempt.id,
+        &p.root.path().join("host-ready"),
+        stage,
+    )
+}
+pub(crate) fn host_attempt(
+    path: &std::path::Path,
+    attempt: i64,
+    ready: &std::path::Path,
+    stage: &str,
+) -> Child {
     Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -699,10 +717,10 @@ pub(crate) fn host(p: &Project, stage: &str) -> Child {
             "--ignored",
             "--nocapture",
         ])
-        .env("APP_TEST_HOST_DB", &p.store.path)
-        .env("APP_TEST_HOST_ATTEMPT", p.attempt.id.to_string())
+        .env("APP_TEST_HOST_DB", path)
+        .env("APP_TEST_HOST_ATTEMPT", attempt.to_string())
         .env("APP_TEST_HOST_STAGE", stage)
-        .env("APP_TEST_HOST_READY", p.root.path().join("host-ready"))
+        .env("APP_TEST_HOST_READY", ready)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
