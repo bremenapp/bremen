@@ -11,14 +11,16 @@ import SwiftUI
 @Observable
 final class ModalCenter {
   fileprivate var card: AnyView?
+  fileprivate var inset: CGFloat = 0
   private var presentation = UUID()
   var isPresented: Bool { card != nil }
   private var onDismiss: (() -> Void)?
 
-  func present<Card: View>(onDismiss: (() -> Void)? = nil, @ViewBuilder _ card: () -> Card) {
+  func present<Card: View>(inset: CGFloat = 0, onDismiss: (() -> Void)? = nil, @ViewBuilder _ card: () -> Card) {
     self.onDismiss?()
     presentation = UUID()
     self.onDismiss = onDismiss
+    self.inset = inset
     self.card = AnyView(card())
   }
   // Async saves may finish after their card was closed or replaced.
@@ -96,6 +98,7 @@ private struct ModalHost: ViewModifier {
             .transition(.scale(scale: 0.96).combined(with: .opacity))
             .onExitCommand { center.dismiss() }
             .accessibilityAddTraits(.isModal)
+            .padding(center.inset)
         }
       }
       .animation(reduceMotion ? nil : Motion.spring, value: center.isPresented)
