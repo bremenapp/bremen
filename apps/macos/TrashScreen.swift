@@ -22,10 +22,6 @@ struct TrashScreen: View {
       } else {
         table
       }
-      if let error = model.error {
-        Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
-          .padding(.top, 8)
-      }
       if let error = model.storage?.error {
         Text(error).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled)
           .padding(.top, 8)

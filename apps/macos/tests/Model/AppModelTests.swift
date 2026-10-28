@@ -196,6 +196,7 @@ final class FakeNative: NativeCalling {
     checkQueuedMessageEdits()
     checkCrewDeletion()
     checkCrewChoiceSurvivesEdit()
+    checkSettingsFormFailures()
     checkAccountRenameAndRemoval()
     checkAccountCredits()
     checkTaskAccountLabels()
@@ -1862,4 +1863,57 @@ private func checkPaneDragStorage() {
   precondition(stored.wrappedValue == 360 && writes == 1 && drag.width == nil)
   drag.finish { writes += 1; stored.wrappedValue = $0 }
   precondition(writes == 1)
+}
+
+// Form completions dismiss only after the host accepts the write. Validation
+// errors stay with the draft instead of also appearing across Settings.
+private func checkSettingsFormFailures() {
+  let modal = ModalCenter()
+  modal.present { Text("Original editor") }
+  let closeOriginal = modal.dismissAction()
+  modal.dismiss()
+  modal.present { Text("Another dialog") }
+  closeOriginal()
+  precondition(modal.isPresented, "A late save must not dismiss a newer dialog")
+  let closeCurrent = modal.dismissAction()
+  closeCurrent()
+  precondition(!modal.isPresented)
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.open()
+  native.reply("open", fixtureHome())
+  var error: String?
+  var completed = false
+  model.beginAccountLogin("codex", label: String(repeating: "x", count: 41), formError: { error = $0 }) { completed = true }
+  precondition(!completed && model.busy)
+  native.reply("begin_account_login", error: "Enter an account name of 1–40 characters")
+  precondition(!completed && error != nil && model.error == nil && !model.busy)
+  model.beginAccountLogin("codex", label: "Work", formError: { error = $0 }) { completed = true }
+  native.reply("begin_account_login", fixtureHome())
+  precondition(completed)
+
+  let definition = RoleDefinition(name: "Review", instructions: "Keep these instructions")
+  let role = RoleRevision(reference: RoleReference(id: 3, revision: 1), definition: definition)
+  completed = false
+  error = nil
+  model.updateRole(role, definition, formError: { error = $0 }) { completed = true }
+  native.reply("update_role", error: "A role named Lead already exists")
+  precondition(!completed && error != nil && model.error == nil)
+  model.updateRole(role, definition, formError: { error = $0 }) { completed = true }
+  native.reply("update_role", .object([
+    "reference": fixtureJSON(#"{"id":3,"revision":2}"#),
+    "definition": try! JSONDecoder().decode(JSON.self, from: JSONEncoder().encode(definition)),
+  ]))
+  precondition(completed)
+  completed = false
+  model.createRole(definition, into: [], formError: { error = $0 }) { _ in completed = true }
+  native.reply("create_role", error: "A role named Review already exists")
+  precondition(!completed && model.error == nil)
+  let client = ClientConfiguration(provider: "codex", executable: "/x/codex", account: "acct", label: "Work")
+  model.renameAccount(client, to: "", formError: { error = $0 }) { completed = true }
+  native.reply("rename_account", error: "Enter an account name of 1–40 characters")
+  precondition(!completed && model.error == nil)
+  model.renameAccount(client, to: "Personal", formError: { error = $0 }) { completed = true }
+  native.reply("rename_account", fixtureHome())
+  precondition(completed)
 }

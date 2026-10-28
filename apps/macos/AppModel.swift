@@ -742,14 +742,18 @@ final class AppModel {
     loadChanges(session: value.control.session)
     loadFiles(session: value.control.session)
   }
-  private func failed(_ failure: NativeFailure) {
+  private func failed(
+    _ failure: NativeFailure, formError: (@MainActor @Sendable (String) -> Void)? = nil
+  ) {
     if failure.invalidResponse {
       connected = false
       needsReattach = true
       if visible && selected != nil { taskRefresh.needed = true; scheduleRefresh() }
     }
-    error = failure.message
-    errorOpensSettings = failure.folderAccess != nil
+    if let formError { formError(failure.message) } else {
+      error = failure.message
+      errorOpensSettings = failure.folderAccess != nil
+    }
   }
   func poll() {
     pollCreation()
@@ -931,6 +935,7 @@ final class AppModel {
   private func submit<Request: NativeRequest>(
     _ request: Request, taskScoped: Bool = false,
     onFailure: (@MainActor @Sendable () -> Void)? = nil,
+    formError: (@MainActor @Sendable (String) -> Void)? = nil,
     success: @escaping @MainActor @Sendable (Request.Reply) -> Void
   ) {
     guard !busy && !closing else { return }
@@ -944,7 +949,7 @@ final class AppModel {
       switch result {
       case .success(let data): success(data)
       case .failure(let failure):
-        self.failed(failure)
+        self.failed(failure, formError: formError)
         onFailure?()
       }
     }
@@ -991,17 +996,29 @@ final class AppModel {
     }
   }
   // Registers another account under its own CLI profile; retrying passes that profile.
-  func beginAccountLogin(_ provider: String, label: String, profile: String? = nil) {
-    submit(NativeRequests.BeginAccountLogin(provider: provider, label: label, profile: profile)) {
+  func beginAccountLogin(
+    _ provider: String, label: String, profile: String? = nil,
+    formError: (@MainActor @Sendable (String) -> Void)? = nil,
+    done: @escaping @MainActor @Sendable () -> Void = {}
+  ) {
+    submit(NativeRequests.BeginAccountLogin(provider: provider, label: label, profile: profile), formError: formError) {
       self.updateHome($0)
+      done()
     }
   }
   // A connected login is named by its account, a registration awaiting login by its profile.
-  func renameAccount(_ client: ClientConfiguration, to label: String) {
+  func renameAccount(
+    _ client: ClientConfiguration, to label: String,
+    formError: (@MainActor @Sendable (String) -> Void)? = nil,
+    done: @escaping @MainActor @Sendable () -> Void = {}
+  ) {
     submit(NativeRequests.RenameAccount(
       provider: client.provider, account: client.account,
-      profile: client.account == nil ? client.profile : nil, label: label)
-    ) { self.updateHome($0) }
+      profile: client.account == nil ? client.profile : nil, label: label),
+      formError: formError) {
+      self.updateHome($0)
+      done()
+    }
   }
   // Without confirmed uses this only previews what removal would clear. The
   // confirmation echoes that preview; a changed setting is refused and previewed again.
@@ -1208,9 +1225,10 @@ final class AppModel {
   }
   func createRole(
     _ definition: RoleDefinition, into teams: [ExecutionSnapshot],
+    formError: (@MainActor @Sendable (String) -> Void)? = nil,
     done: @escaping @MainActor @Sendable (RoleRevision) -> Void
   ) {
-    submit(NativeRequests.CreateRole(definition: definition)) { role in
+    submit(NativeRequests.CreateRole(definition: definition), formError: formError) { role in
       self.addRole(role.reference, to: teams)
       done(role)
     }
@@ -1222,10 +1240,15 @@ final class AppModel {
       self.addRole(role, to: Array(teams.dropFirst()))
     }
   }
-  func updateRole(_ role: RoleRevision, _ definition: RoleDefinition) {
-    submit(NativeRequests.UpdateRole(expected: role.reference, definition: definition)) { saved in
+  func updateRole(
+    _ role: RoleRevision, _ definition: RoleDefinition,
+    formError: (@MainActor @Sendable (String) -> Void)? = nil,
+    done: @escaping @MainActor @Sendable () -> Void = {}
+  ) {
+    submit(NativeRequests.UpdateRole(expected: role.reference, definition: definition), formError: formError) { saved in
       self.receiveRoles([saved])
       self.crewEdited()
+      done()
     }
   }
   func deleteRole(_ role: RoleRevision) {
