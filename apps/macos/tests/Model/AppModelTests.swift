@@ -2008,7 +2008,7 @@ private func checkObservationAndRowState() {
   let state = model.thread.row("branch-1")
   state.expanded = true
   state.opened.insert("work-1")
-  state.instructionOpen = true
+  state.opened.insert("instructions")
   state.arrivalConsumed = true
   let first = TrunkEntry(id: "branch-1", ordinal: 1, value: .notice(id: "branch-1", text: "Before"), revision: 1,
     firstRevision: 0, markdown: [:], summary: nil, summaryText: nil)
@@ -2024,7 +2024,7 @@ private func checkObservationAndRowState() {
   // A request that starts waiting for the user redraws the role that asked.
   precondition(row(next, asks: true) != after)
   precondition(before.state === after.state && after.state.expanded == true)
-  precondition(after.state.opened == ["work-1"] && after.state.instructionOpen && after.state.arrivalConsumed)
+  precondition(after.state.opened == ["work-1", "instructions"] && after.state.arrivalConsumed)
   let renderedRow = Invalidations()
   withObservationTracking { _ = after.body } onChange: { renderedRow.increment() }
   model.draft += "."

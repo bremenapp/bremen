@@ -56,6 +56,7 @@ struct TrunkView: View {
   @State private var filling = false
   @State private var memory = ScrollMemory()
   @State private var window = ThreadScroll.Window()
+  @Namespace private var rowsSpace
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   // The received items that are laid out.
   private var shown: ArraySlice<TrunkEntry> { items.suffix(window.count) }
@@ -77,30 +78,43 @@ struct TrunkView: View {
     guard !initialLoading && !historyLoading, let first = shown.first?.id, first != memory.first,
       earlier != nil || items.count > shown.count else { return }
     memory.first = first
+    if !memory.follow.following, let row = memory.firstRow, row.id == first, let frame = memory.frame {
+      memory.prepend = .init(id: first, row: row.y, offset: frame.offset)
+    }
     // Items already received are shown first; only then is the host asked.
     if window.reveal(received: items.count, automatically: automatically) { return }
     filling = automatically
     earlier?(ThreadScroll.Window.page)
   }
   private func scrolled(to new: ThreadScroll.Frame) {
-    memory.frame = new
-    // An earlier page or the loader above the rows changes the thread's top.
-    let top = ScrollMemory.Top(first: shown.first?.id, loader: historyLoading && !filling)
-    if let seen = memory.top, seen.first != nil, seen != top { memory.follow.grewAtTop = true }
-    memory.top = top
     let scrolling = memory.phase == .interacting || memory.phase == .decelerating
-    switch memory.follow.update(new, scrolling: scrolling) {
+    memory.prepend?.observe(offset: new.offset, scrolling: scrolling)
+    if let old = memory.frame, old.container != new.container, let top = memory.heldTop {
+      // A gap reserved for the old viewport must not hide every row after a
+      // resize. Keep any part already read past; resizing never resumes follow.
+      memory.release()
+      let target = max(0, new.offset - top)
+      memory.prepend?.rebase(offset: target)
+      position.scrollTo(y: target)
+    }
+    memory.frame = new
+    // The floor left after a collapse is not the end of the actual rows.
+    // Only release it where bottom alignment leaves those rows in place.
+    let end = memory.atEnd(new)
+    switch memory.follow.update(new, scrolling: scrolling && (memory.heldTop == nil || end)) {
     // An explicit offset: a request for the bottom edge sometimes waited for the
     // next layout pass, and with none coming it never landed.
     case .end: position.scrollTo(y: max(0, new.content - new.container))
-    case .to(let y): position.scrollTo(y: y)
     case nil: break
     }
-    let end = ThreadScroll.atEnd(new)
     let start = new.offset < ThreadScroll.nearStart
     if atEnd != end { atEnd = end }
     if atStart != start { atStart = start }
     if viewport != new.container { viewport = new.container }
+    if scrolling, memory.heldTop != nil {
+      if memory.follow.following { memory.release() }
+      else { memory.heldOffset = max(0, new.offset) }
+    }
     if !placed && !initialLoading && memory.follow.settled { placed = true }
     // Back at the end, rows read back no longer need laying out.
     if end && memory.follow.following && !historyLoading {
@@ -110,7 +124,7 @@ struct TrunkView: View {
     // Leaving the start lets a page that never arrived be asked for again.
     if !start && !historyLoading { memory.first = nil }
     // Wait until what joined above is in place: until then the offset is stale.
-    if memory.follow.grewAtTop { return }
+    if memory.prepend != nil { return }
     // Fill a thread shorter than the window; otherwise wait for the reader.
     if new.content <= new.container { requestEarlier(automatically: true) }
     else if scrolling && start { requestEarlier(automatically: false) }
@@ -137,6 +151,8 @@ struct TrunkView: View {
   // still on its way would land short of an end that has moved on.
   private func backToLatest() {
     guard let frame = memory.frame else { return }
+    memory.prepend = nil
+    memory.release()
     memory.follow.jump()
     position.scrollTo(y: max(0, frame.content - frame.container))
   }
@@ -145,6 +161,7 @@ struct TrunkView: View {
   nonisolated static func column(for width: CGFloat) -> CGFloat { min(1100, max(0, width - 2 * margin(for: width))) }
 
   var body: some View {
+    let coordinateSpace = rowsSpace
     let lastUser = shown.last { if case .user = $0.value { true } else { false } }?.id
     // Eager on purpose: lazy rows at the live end of the thread could keep
     // re-placing themselves inside one SwiftUI update while an accessibility
@@ -156,8 +173,20 @@ struct TrunkView: View {
       if historyLoading && !filling {
         ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 28)
       }
-      ForEach(Array(shown)) { item in row(item, lastUser: lastUser) }
+      ForEach(Array(shown)) { item in
+        row(item, lastUser: lastUser)
+          .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(coordinateSpace)).minY } action: { y in
+            if item.id == shown.first?.id { memory.firstRow = (item.id, y) }
+            guard var anchor = memory.prepend, anchor.id == item.id else { return }
+            let target = anchor.target(row: y)
+            memory.prepend = anchor
+            if memory.heldTop != nil { memory.heldOffset = target }
+            position.scrollTo(y: target)
+            if !historyLoading { memory.prepend = nil }
+          }
+      }
     }
+    .coordinateSpace(name: rowsSpace)
     ScrollView {
       Group {
         if let turn {
@@ -175,10 +204,18 @@ struct TrunkView: View {
       .frame(maxWidth: column.width, alignment: .leading)
       .padding(EdgeInsets(top: 16, leading: column.margin, bottom: 16, trailing: column.margin))
       .frame(maxWidth: .infinity, alignment: .leading)
+      .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+        memory.natural = height
+        if let frame = memory.frame { atEnd = memory.atEnd(frame) }
+      }
       // A thread shorter than the window sits at its bottom, by the message box.
       // Not SwiftUI's alignment anchor: its content inset could outlast a short
       // thread and send a move to the end one window short.
-      .frame(minHeight: viewport, alignment: .bottom)
+      // A disclosure keeps the top gap it had when pressed. Enough space below
+      // the rows prevents a collapse from clamping the current scroll offset.
+      .padding(.top, memory.heldTop ?? 0)
+      .frame(minHeight: viewport + memory.heldOffset,
+        alignment: memory.heldTop == nil ? .bottom : .top)
       .environment(\.threadScroll, memory)
     }
     .scrollPosition($position)
@@ -206,9 +243,28 @@ struct TrunkView: View {
       scrolled(to: new)
     }
     .onChange(of: historyLoading) { _, loading in
-      if !loading { filling = false }
+      if !loading {
+        filling = false
+        // A failed request may finish before a loader ever reaches layout.
+        // Otherwise the row's final geometry removes the loader's displacement.
+        if let anchor = memory.prepend,
+          (!anchor.measuredChange && shown.first?.id == anchor.id) || !shown.contains(where: { $0.id == anchor.id }) {
+          memory.prepend = nil
+        }
+      }
     }
-    .onScrollPhaseChange { _, phase in memory.phase = phase }
+    .onScrollPhaseChange { _, phase in
+      memory.phase = phase
+      guard phase == .idle, memory.prepend == nil,
+        let top = memory.heldTop, top > 0, let frame = memory.frame else { return }
+      // Reclaim only the top gap already scrolled past, moving the offset by
+      // the same amount so the visible rows do not move.
+      let removed = min(top, max(0, frame.offset))
+      guard removed > 0 else { return }
+      memory.heldTop = top - removed
+      memory.heldOffset = max(0, frame.offset - removed)
+      position.scrollTo(y: memory.heldOffset)
+    }
     .background(Palette.sheet)
   }
 
@@ -232,18 +288,35 @@ struct TrunkView: View {
   }
 }
 
-// Scroll bookkeeping that never draws, so writing it does not re-render the thread.
-fileprivate final class ScrollMemory {
-  struct Top: Equatable {
-    var first: String?
-    var loader: Bool
-  }
+// Only reserved alignment space redraws the thread; scroll bookkeeping does not.
+@Observable final class ScrollMemory {
   // The first item when the page before it was asked for.
-  var first: String?
-  var follow = ThreadScroll.Follow()
-  var frame: ThreadScroll.Frame?
-  var phase = ScrollPhase.idle
-  var top: Top?
+  @ObservationIgnored var first: String?
+  @ObservationIgnored var follow = ThreadScroll.Follow()
+  @ObservationIgnored var frame: ThreadScroll.Frame?
+  @ObservationIgnored var natural: CGFloat = 0
+  @ObservationIgnored var phase = ScrollPhase.idle
+  @ObservationIgnored var firstRow: (id: String, y: CGFloat)?
+  @ObservationIgnored var prepend: ThreadScroll.Anchor?
+  var heldTop: CGFloat?
+  var heldOffset: CGFloat = 0
+
+  func atEnd(_ frame: ThreadScroll.Frame) -> Bool {
+    guard ThreadScroll.atEnd(frame) else { return false }
+    guard let heldTop else { return true }
+    return abs(frame.offset - (heldTop + natural - frame.container)) <= 2
+  }
+
+  func hold() {
+    follow.hold()
+    guard let frame else { return }
+    heldTop = heldTop ?? max(0, frame.container - natural)
+    heldOffset = max(0, frame.offset)
+  }
+  func release() {
+    heldTop = nil
+    heldOffset = 0
+  }
 }
 
 struct TrunkColumn: Equatable {
@@ -263,7 +336,7 @@ private struct ThreadScrollKey: EnvironmentKey { static let defaultValue: Scroll
 extension EnvironmentValues {
   // The thread's scroll bookkeeping, so a row the reader opens or closes keeps
   // the view in place. One object for the thread's life: rows never redraw for it.
-  fileprivate var threadScroll: ScrollMemory? {
+  var threadScroll: ScrollMemory? {
     get { self[ThreadScrollKey.self] } set { self[ThreadScrollKey.self] = newValue }
   }
   var threadRender: ThreadRender {
@@ -378,10 +451,11 @@ private struct LeadView: View {
     case .plan, .final:
       VStack(alignment: .leading, spacing: 10) {
         Button {
-          scroll?.follow.hold()
+          scroll?.hold()
           withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
         } label: {
           HStack(spacing: 8) {
+            Chevron(open: expanded)
             RoleMark(symbol: .compass, size: 14, color: Palette.ink)
             Text("Lead").font(Typeface.text(15, .semibold)).foregroundStyle(Palette.black)
             if !lead.model.isEmpty {
@@ -391,14 +465,6 @@ private struct LeadView: View {
             Elapsed(start: lead.startedMs, end: lead.endedMs, live: lead.live)
           }.frame(minHeight: 28).contentShape(Rectangle())
         }.buttonStyle(.tactile)
-        if !expanded {
-          Button {
-            scroll?.follow.hold()
-            withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
-          } label: {
-            FoldLine(text: reason).contentShape(Rectangle())
-          }.buttonStyle(.tactile)
-        }
         if expanded && !lead.blocks.isEmpty {
           BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live, liveLabel: lead.liveLabel)
         }
@@ -406,9 +472,6 @@ private struct LeadView: View {
     }
   }
 
-  private var reason: String {
-    lead.live ? lead.liveLabel ?? "Working" : "Lead response"
-  }
 }
 
 // A role call hangs under the Lead's words on a short hook: a chip with the
@@ -458,14 +521,11 @@ struct BranchView: View {
       }
     }
   }
-  // A failed or declined step keeps the work line in view on a finished role.
-  private var flagged: Bool { work.phrases.contains { $0.tone != .plain } }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       header
       VStack(alignment: .leading, spacing: 5) {
-        if expanded, let instructions { InstructionLine(text: instructions) }
         if now {
           ActivityLines(lines: render.activity, live: !asks)
         } else {
@@ -474,12 +534,8 @@ struct BranchView: View {
           } else if let summary = branch.summary {
             Text(summary).font(Typeface.text(13.5)).foregroundStyle(failed ? Palette.red : Palette.fog)
           }
-          if !problems.isEmpty && !expanded {
-            BlockList(blocks: problems, inspect: inspect, live: false).padding(.top, 2)
-          }
         }
-        if expanded && !files.isEmpty { FlowChips(files: files).padding(.top, 2) }
-        if !steps.isEmpty && (expanded || (flagged && !now)) {
+        if !steps.isEmpty {
           Button(action: toggle) {
             // The same line as any folded work, over every step, report included.
             WorkLine(summary: work, open: expanded, live: false, counts: !now).contentShape(Rectangle())
@@ -487,7 +543,12 @@ struct BranchView: View {
           .buttonStyle(.tactile)
           .accessibilityLabel(expanded ? "Hide \(branch.role)'s steps" : "Show \(branch.role)'s steps")
         }
+        if !problems.isEmpty && !expanded {
+          BlockList(blocks: problems, inspect: inspect, live: false).padding(.top, 2)
+        }
         if expanded {
+          if let instructions { InstructionLine(id: "instructions", text: instructions) }
+          if !files.isEmpty { FlowChips(files: files).padding(.top, 2) }
           BlockList(blocks: branch.blocks, inspect: inspect, live: now, liveLabel: branch.liveLabel)
             .padding(.leading, 14).padding(.top, 2)
             .overlay(alignment: .leading) { Rectangle().fill(Palette.branch).frame(width: 1) }
@@ -526,7 +587,7 @@ struct BranchView: View {
   }
 
   private func toggle() {
-    scroll?.follow.hold()
+    scroll?.hold()
     withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
   }
 
@@ -581,7 +642,7 @@ private struct RoleReplyView: View {
   let render: ThreadRender
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      InstructionLine(text: reply.question)
+      InstructionLine(id: "reply-\(reply.id)-instructions", text: reply.question)
       ForEach(reply.attempts, id: \.attemptID) { attempt in
         HStack(spacing: 6) {
           RoleChip(symbol: attempt.symbol, name: attempt.role,
@@ -613,37 +674,34 @@ private struct Changed: View {
 
 // What the Lead asked the role to do, hanging off its name.
 private struct InstructionLine: View {
+  let id: String
   let text: String
   @Environment(\.trunkRowState) private var state
   @Environment(\.threadScroll) private var scroll
-  private var open: Bool { state?.instructionOpen ?? false }
+  private var open: Bool { state?.opened.contains(id) == true }
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 7) {
       Elbow().stroke(Palette.branch, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
         .frame(width: 9, height: 9).offset(y: -2)
       VStack(alignment: .leading, spacing: 4) {
-        if open {
-          Text(text).font(Typeface.text(13)).foregroundStyle(Palette.ink.opacity(0.85))
-            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-          Button("Hide instructions", action: toggle)
-            .buttonStyle(.tactile(.ghost)).font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-        } else {
-          Button(action: toggle) {
-            Text(text).font(Typeface.text(13)).foregroundStyle(Palette.ink.opacity(0.85))
-              .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-              .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-          }
-          .buttonStyle(.tactile)
-          .accessibilityLabel("Show full instructions")
-          .accessibilityValue(text)
+        Button(action: toggle) {
+          HStack(spacing: 6) {
+            Chevron(open: open)
+            Text("Instructions")
+          }.font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
         }
+        .buttonStyle(.tactile)
+        .accessibilityLabel(open ? "Hide instructions" : "Show full instructions")
+        Text(text).font(Typeface.text(13)).foregroundStyle(Palette.ink.opacity(0.85))
+          .lineLimit(open ? nil : 2).fixedSize(horizontal: false, vertical: true)
+          .textSelection(.enabled)
       }
     }
   }
 
   private func toggle() {
-    scroll?.follow.hold()
-    state?.instructionOpen.toggle()
+    scroll?.hold()
+    if open { state?.opened.remove(id) } else { state?.opened.insert(id) }
   }
 }
 
@@ -1214,7 +1272,7 @@ private struct BlockList: View {
     case .thinking(let id, let seconds, let text, let streaming):
       VStack(alignment: .leading, spacing: 6) {
         Button {
-          scroll?.follow.hold()
+          scroll?.hold()
           if opened.contains(id) { opened.remove(id) } else { opened.insert(id) }
         } label: {
           HStack(spacing: 6) {
@@ -1245,7 +1303,7 @@ private struct BlockList: View {
     case .output(let id, let text, let streaming):
       VStack(alignment: .leading, spacing: 6) {
         Button {
-          scroll?.follow.hold()
+          scroll?.hold()
           if opened.contains(id) { opened.remove(id) } else { opened.insert(id) }
         } label: {
           HStack(spacing: 6) {
@@ -1274,7 +1332,7 @@ private struct BlockList: View {
           Text(first).font(Typeface.text(12.5)).lineLimit(2).textSelection(.enabled)
           if lines.count > 1 || first.count > 160 {
             LogToggle(open: opened.contains(id)) {
-              scroll?.follow.hold()
+              scroll?.hold()
               if opened.contains(id) { opened.remove(id) } else { opened.insert(id) }
             }
           }
@@ -1298,7 +1356,7 @@ private struct BlockList: View {
       let open = opened.contains(id)
       VStack(alignment: .leading, spacing: 8) {
         Button {
-          scroll?.follow.hold()
+          scroll?.hold()
           if open { opened.remove(id) } else { opened.insert(id) }
         } label: {
           WorkLine(summary: render.work[id] ?? ThreadWorkSummary(), open: open, live: live && block.id == blocks.last?.id, label: liveLabel)
@@ -1507,7 +1565,7 @@ private struct CheckBlock: View {
         }.foregroundStyle(check.state == .failed ? Palette.checkFailure : Palette.checkMuted)
         if check.state == .failed, !tail.isEmpty {
           LogToggle(open: log, tint: Palette.checkText) {
-            scroll?.follow.hold()
+            scroll?.hold()
             withAnimation(reduceMotion ? nil : Motion.ease) { log.toggle() }
           }
         }
@@ -1604,22 +1662,6 @@ struct UserBubble: View {
   }
 }
 
-private struct FoldLine: View {
-  let text: String
-  var problem = false
-  var body: some View {
-    HStack(spacing: 8) {
-      Text(text).lineLimit(1).truncationMode(.tail)
-        .foregroundStyle(problem ? Palette.red : Palette.fog)
-      Spacer(minLength: 8)
-      Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
-        .foregroundStyle(Palette.fog)
-    }
-    .font(Typeface.text(12.5))
-    .padding(.top, -8)
-  }
-}
-
 // The model that wrote a user-facing message, shown when a conversation model
 // was in use.
 private struct AuthorLine: View {
@@ -1690,7 +1732,13 @@ private struct LogToggle: View {
   var tint = Palette.ink
   let toggle: () -> Void
   var body: some View {
-    Button(open ? "Hide log" : "Show log", action: toggle)
+    Button(action: toggle) {
+      ZStack(alignment: .leading) {
+        Text("Show log").hidden()
+        Text(open ? "Hide log" : "Show log")
+      }
+      .contentShape(Rectangle())
+    }
       .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .medium)).foregroundStyle(tint).fixedSize()
   }
 }
@@ -1719,7 +1767,7 @@ private struct CommandTools: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       Button {
-        scroll?.follow.hold()
+        scroll?.hold()
         expanded.toggle()
       } label: {
         HStack(spacing: 6) {
