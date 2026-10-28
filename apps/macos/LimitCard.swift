@@ -3,7 +3,7 @@ import SwiftUI
 // The usage-limit question (the Limit card board): the role and model that hit
 // a cap and its windows against the saved ceilings. Waiting for the reset is
 // the default while the app runs; the card offers what else the user can do:
-// continue once usage is back, switch account or model, or continue to 100% at
+// check again after usage falls, switch account or model, or continue to 100% at
 // a Bremen cap. The composer's stop button stops the task.
 struct LimitCard: View {
   let model: AppModel
@@ -25,8 +25,9 @@ struct LimitCard: View {
   private var others: [ModelCapability] { question.models.filter { $0.model != question.model } }
   // The wait is running in this app session; after a relaunch it is only saved.
   private var waitingNow: Bool { question.waiting && model.control?.waiting_until != nil }
-  // The latest reading shows room in the window that ran out.
-  private var available: Bool {
+  // A lower display reading offers a retry, not proof that execution is allowed.
+  // The provider's rejection can remain in force until this window resets.
+  private var usageBelowLimit: Bool {
     guard let used = hit?.used_percent else { return false }
     let cap = question.window.flatMap {
       model.cap(provider: question.model.provider, account: question.model.account, window: $0)
@@ -48,14 +49,14 @@ struct LimitCard: View {
     VStack(alignment: .leading, spacing: 0) {
       header.padding(EdgeInsets(top: 14, leading: 14, bottom: 12, trailing: 14))
       VStack(spacing: 0) {
-        if question.can_continue && !available {
+        if question.can_continue && !usageBelowLimit {
           option(.continueTo100, "Continue to 100% for this task", detail: hit?.used_percent.map { "Current usage \(Int($0.rounded()))%" }) {
             if let used = hit?.used_percent {
               Text("\(Int(used.rounded())) → 100%").font(Typeface.mono(11.5)).foregroundStyle(Palette.fog)
             }
           }
         }
-        if !waitingNow && !available {
+        if !waitingNow {
           option(.wait, "Wait for reset", detail: "Resets at \(Stamp.time(question.resets_ms))") {
             Text(Stamp.time(question.resets_ms)).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
           }
@@ -71,13 +72,10 @@ struct LimitCard: View {
     }
   }
 
-  // What happens now: waiting, usage back, or paused for the user.
+  // The task stays paused or waiting until admission checks allow it to run.
   private var status: some View {
     HStack(spacing: 8) {
-      if available {
-        Image(systemName: "checkmark.circle").font(.system(size: 12)).foregroundStyle(Palette.brand)
-        Text("Usage is available again").font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.black)
-      } else if waitingNow {
+      if waitingNow {
         Image(systemName: "clock").font(.system(size: 12)).foregroundStyle(Palette.fog)
           .accessibilityHidden(true)
         Text("Waiting for the reset at \(Text(Stamp.time(question.resets_ms)).monospacedDigit())")
@@ -270,13 +268,13 @@ struct LimitCard: View {
     case .continueTo100: "Continue to 100%"
     case .wait: "Wait"
     case .other: "Continue with this model"
-    case nil: available ? "Continue" : "Choose one"
+    case nil: usageBelowLimit ? "Check and continue" : "Choose one"
     }
   }
 
   private var ready: Bool {
     switch pick {
-    case nil: available
+    case nil: usageBelowLimit
     case .wait: !waitingNow
     case .other:
       if case .levels = chosenOther?.effort { effort != nil } else { true }
@@ -291,7 +289,7 @@ struct LimitCard: View {
     case .other(let identity):
       let value: Effort? = if case .modelDefined = chosenOther?.effort { .modelDefined } else { effort }
       model.action(.answerLimit(.switchModel(identity, effort: value)))
-    case nil: if available { model.action(.answerLimit(.retry)) }
+    case nil: if usageBelowLimit { model.action(.answerLimit(.retry)) }
     }
   }
 
