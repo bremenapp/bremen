@@ -105,6 +105,8 @@ final class AppModel {
   var connected = false
   var closing = false
   var opened = false
+  private(set) var startupFailure: String?
+  private(set) var dataDirectory: URL?
   var draft = ""
   var detail = ""
   var detailTitle = ""
@@ -321,6 +323,7 @@ final class AppModel {
   }
 
   func open() {
+    guard !busy, !opened, !closing else { return }
     let root: URL
     if let value = ProcessInfo.processInfo.environment["DESKTOP_APP_DATA"] {
       root = URL(fileURLWithPath: value, isDirectory: true)
@@ -328,6 +331,8 @@ final class AppModel {
       root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent(Product.storageID, isDirectory: true)
     }
+    dataDirectory = root
+    error = nil
     busy = true
     native.call(NativeRequests.Open(directory: root.path)) {
       [weak self] result in
@@ -336,12 +341,13 @@ final class AppModel {
       switch result {
       case .success(let home):
         self.opened = true
+        self.startupFailure = nil
         self.scheduleCLICheck()
         self.updateHome(home)
         self.refreshUsage(self.scheduledUsage, force: true)
         self.startObserving()
         self.openPendingNotificationTask()
-      case .failure(let failure): self.failed(failure)
+      case .failure(let failure): self.startupFailure = failure.message
       }
     }
   }
