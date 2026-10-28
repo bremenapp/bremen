@@ -100,6 +100,7 @@ impl Fixture {
     }
     fn record(&mut self, role: &str, purpose: Purpose) -> Result<()> {
         self.flow.calls.push(RoleCall {
+            question_for: None,
             role: role.into(),
             purpose,
             instructions: "Inspect".into(),
@@ -168,7 +169,7 @@ fn review_is_optional_and_required_is_only_a_tool_description() -> Result<()> {
     );
     assert_eq!(
         specs.len(),
-        roles.len() + 3,
+        roles.len() + 4,
         "The lead is not its own role tool"
     );
     let lead_tool =
@@ -587,5 +588,20 @@ fn stop_after_delegated_crash_reclaims_both_role_and_lead_processes() -> Result<
     assert_eq!(saved, std::fs::read(&writes)?);
     assert_eq!(f.store.report(f.flow.task_id)?.attempts.len(), 2);
     app.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn fresh_lead_context_excludes_private_role_questions() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    f.record("implementation", Purpose::Work)?;
+    f.record("implementation", Purpose::ReadOnly)?;
+    f.flow.calls[1].question_for = Some(f.flow.calls[0].attempt_id);
+    f.flow.calls[1].instructions = "Private user question".into();
+    f.flow.calls[1].report = Some("Private role answer".into());
+    let (prompt, _) = super::prompt::build(&f.store, &f.flow, &f.flow.source, true, false)?;
+    assert!(prompt.text.contains("Observed files"));
+    assert!(!prompt.text.contains("Private user question"));
+    assert!(!prompt.text.contains("Private role answer"));
     Ok(())
 }

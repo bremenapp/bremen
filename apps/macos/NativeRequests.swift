@@ -417,6 +417,7 @@ nonisolated enum NativeRequests {
 }
 
 nonisolated enum TaskAction: Encodable, Sendable {
+  case askRole(session: String, revision: UInt64, workflow: Int64, attempt: Int64, text: String)
   case run(session: String, revision: UInt64, workflow: Int64)
   case cancel(session: String, revision: UInt64, workflow: Int64? = nil, owner: ProcessOwner? = nil)
   case answerLimit(session: String, revision: UInt64, workflow: Int64, choice: LimitChoice)
@@ -429,11 +430,18 @@ nonisolated enum TaskAction: Encodable, Sendable {
   case message(session: String, id: String, text: String, reply: Int64?)
   private enum Key: String, CodingKey {
     case action, session, revision, workflow_revision, owner, request_id, accept, message_id, text, checkpoint,
-      reply_to, choice, expected_text, decision, content
+      reply_to, choice, expected_text, decision, content, attempt_id
   }
   func encode(to encoder: Encoder) throws {
     var fields = encoder.container(keyedBy: Key.self)
     switch self {
+    case .askRole(let session, let revision, let workflow, let attempt, let text):
+      try fields.encode("ask_role", forKey: .action)
+      try fields.encode(session, forKey: .session)
+      try fields.encode(revision, forKey: .revision)
+      try fields.encode(workflow, forKey: .workflow_revision)
+      try fields.encode(attempt, forKey: .attempt_id)
+      try fields.encode(text, forKey: .text)
     case .run(let session, let revision, let workflow):
       try fields.encode("run", forKey: .action)
       try fields.encode(session, forKey: .session)

@@ -386,6 +386,7 @@ fn interrupted_native_plan_is_hidden_until_a_real_worker_is_attached() -> Result
     let task = original.store.task(original.task_id)?;
     // A crash leaves these durable rows while the new runtime has no worker.
     let attempt = Attempt {
+        question_for: None,
         account_label: None,
         id: 1,
         task_id: task.id,

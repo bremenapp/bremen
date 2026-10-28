@@ -146,6 +146,8 @@ pub enum LeadKind {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Branch {
+    #[serde(default)]
+    pub replies: Vec<Branch>,
     #[serde(rename = "attemptID")]
     pub attempt_id: i64,
     pub title: String,

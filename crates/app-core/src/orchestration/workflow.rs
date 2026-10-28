@@ -1,5 +1,6 @@
 use super::activity::Activity;
 use super::prompt;
+use super::role_question::RoleQuestion;
 use super::session::Session;
 use super::storage;
 use crate::providers::Client;
@@ -63,6 +64,8 @@ pub enum ActiveStep {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RoleCall {
+    #[serde(default)]
+    pub question_for: Option<i64>,
     pub role: String,
     pub purpose: Purpose,
     pub instructions: String,
@@ -84,6 +87,8 @@ pub struct QuestionOption {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Workflow {
+    #[serde(default)]
+    pub role_question: Option<RoleQuestion>,
     pub task_id: i64,
     pub revision: i64,
     #[serde(rename = "team")]
@@ -327,6 +332,9 @@ pub fn advance_at(
     if let Some(status) = store.limit_status(&mut flow)? {
         return Ok(status);
     }
+    if flow.role_question.is_some() {
+        return super::role_question::advance(store, &mut flow, clients, catalog, policy, host);
+    }
     if let Action::Ask { question } = &flow.action {
         return Ok(Status::AwaitingInput(question.clone()));
     }
@@ -504,8 +512,9 @@ impl<H: Host> Runner<'_, H> {
                 }),
             )?
         };
-        if parent.is_some() {
+        if parent.is_some() || attempt.question_for.is_some() {
             flow.calls.push(RoleCall {
+                question_for: attempt.question_for,
                 role: request.role.clone(),
                 purpose: request.purpose,
                 instructions: request.instructions.clone(),
@@ -544,8 +553,13 @@ impl<H: Host> Runner<'_, H> {
                 return Err(error);
             }
         };
-        let (prompt, messages) =
-            prompt::build(store, flow, &request, parent.is_none(), session.resumed())?;
+        let (prompt, messages) = prompt::build(
+            store,
+            flow,
+            &request,
+            parent.is_none() && attempt.question_for.is_none(),
+            session.resumed(),
+        )?;
         let response = self.turn(store, flow, &mut session, &attempt, &prompt, &messages);
         match response {
             Ok(response) => {
@@ -576,7 +590,7 @@ impl<H: Host> Runner<'_, H> {
                     entry.detail = question_choices_text(&flow.question_options);
                     store.observe_timeline(flow.task_id, entry)?;
                 }
-                if parent.is_none() {
+                if parent.is_none() && attempt.question_for.is_none() {
                     crate::publication::refresh_observation(&store.db, flow, attempt.id)?;
                 }
                 if response.terminal == Terminal::Completed {
@@ -736,6 +750,16 @@ impl<H: Host> Runner<'_, H> {
                         Err(error) => error.to_string(),
                     };
                     session.role_result(&call.receipt, &message, success)?;
+                    continue;
+                }
+                if call.name == crate::role_tools::HISTORY {
+                    let result =
+                        serde_json::from_value::<crate::role_tools::History>(call.arguments)
+                            .map_err(anyhow::Error::from)
+                            .and_then(|query| query.read(store, flow.task_id));
+                    let success = result.is_ok();
+                    let text = result.unwrap_or_else(|error| error.to_string());
+                    session.role_result(&call.receipt, &text, success)?;
                     continue;
                 }
                 if call.name == crate::role_tools::ASK {

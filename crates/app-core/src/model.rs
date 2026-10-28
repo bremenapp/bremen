@@ -227,6 +227,9 @@ impl StopEvidence {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Attempt {
+    /// Original role call whose branch owns this direct user question.
+    #[serde(default)]
+    pub question_for: Option<i64>,
     /// Lead waiting for this role tool; its lease returns only after confirmed cleanup.
     #[serde(default)]
     pub parent_attempt: Option<i64>,

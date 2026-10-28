@@ -1270,6 +1270,12 @@ impl Store {
             [task_id],
         )?;
         let value = Attempt {
+            question_for: if boundary.is_some() {
+                crate::orchestration::storage::read(&tx, task_id)?
+                    .and_then(|flow| flow.role_question.map(|q| q.call))
+            } else {
+                None
+            },
             id: tx.last_insert_rowid(),
             task_id,
             account_label: crate::accounts::account_label(&tx, &assignment.model)?,

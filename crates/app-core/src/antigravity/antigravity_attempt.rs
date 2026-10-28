@@ -601,14 +601,42 @@ impl AntigravityAttempt {
         let deadline = Instant::now() + RPC_WAIT;
         let mut account = None;
         while account.is_none() || this.state.session_id.is_empty() {
-            let v = this
+            let next = this
                 .wire
-                .next(deadline.saturating_duration_since(Instant::now()))?
-                .ok_or_else(|| {
-                    provider_io::protocol_failure(
-                        "Timed out waiting for Antigravity initialization",
-                    )
-                })?;
+                .next(deadline.saturating_duration_since(Instant::now()));
+            if next.is_err()
+                && attempt.question_for.is_some()
+                && this.state.resumed
+                && this.state.turns_started == 0
+                && this.wire.output_closed()
+            {
+                let proof = this
+                    .running
+                    .as_mut()
+                    .context("The Antigravity process is missing")?
+                    .stop(
+                        store,
+                        Outcome::Failed,
+                        ProviderStop {
+                            scope: StopScope::AllWriters,
+                            attempt_id: Some(id),
+                            provider_finished: true,
+                            external_writers_stopped: true,
+                            detail:
+                                "The resumed CLI closed its output before a user turn was submitted"
+                                    .into(),
+                            confirmed_by: None,
+                        },
+                    )?;
+                ensure!(
+                    proof.confirmed(),
+                    "The unavailable session still requires cleanup"
+                );
+                return Err(crate::providers::ResumeUnavailable.into());
+            }
+            let v = next?.ok_or_else(|| {
+                provider_io::protocol_failure("Timed out waiting for Antigravity initialization")
+            })?;
             match protocol::text(&v, "event")? {
                 "host_account" => {
                     protocol::same_account(&mut account, &v)?;
@@ -1057,16 +1085,16 @@ impl AntigravityAttempt {
             .take()
             .context("The Antigravity process is missing")?
             .finish_with(store, provider, |store, outcome, evidence| {
+                let attempt = store.attempt(self.state.attempt_id)?;
                 if evidence.confirmed()
                     && outcome == Outcome::Succeeded
-                    && self.assignment.writes_workspace
+                    && (self.assignment.writes_workspace
+                        || attempt.parent_attempt.is_some()
+                        || attempt.question_for.is_some())
                     && self.state.fully_idle
                     && self.state.usage_current
                     && self.state.turn_status == Some(TurnStatus::Completed)
-                    && store
-                        .attempt(self.state.attempt_id)?
-                        .stop_requested
-                        .is_none()
+                    && attempt.stop_requested.is_none()
                 {
                     self.state.session_ready = true;
                     store.save_provider_state(self.state.attempt_id, &self.state)?;

@@ -859,6 +859,17 @@ final class AppModel {
     }
     return (id, nil)
   }
+  func askRole(_ attempt: Int64, text: String) {
+    guard canAct, let selected, let control, control.can_ask_role == true else { return }
+    let action = TaskAction.askRole(session: control.session, revision: control.revision,
+      workflow: control.workflow_revision, attempt: attempt, text: text)
+    submit(NativeRequests.Action(task_id: selected, action: action), taskScoped: true) {
+      self.control = $0.control
+      let row = self.thread.row("branch-\(attempt)")
+      if row.questionDraft.trimmingCharacters(in: .whitespacesAndNewlines) == text { row.questionDraft = "" }
+      self.poll()
+    }
+  }
   func action(_ name: Action) {
     guard canAct, let selected, let control else { return }
     let action: TaskAction

@@ -353,6 +353,7 @@ impl Input {
         } else {
             Item::Branch {
                 branch: Branch {
+                    replies: vec![],
                     attempt_id: chapter.attempt_id,
                     title: chapter
                         .instructions

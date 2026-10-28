@@ -74,6 +74,8 @@ pub struct ToolActivity {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AttemptChapter {
+    #[serde(default)]
+    pub question_for: Option<i64>,
     pub parent_attempt: Option<i64>,
     pub attempt_id: i64,
     pub source: TimelineSource,
@@ -178,6 +180,7 @@ pub(crate) fn chapter(db: &Connection, a: &Attempt) -> Result<AttemptChapter> {
                 .find(|r| r.id == a.assignment.role)
         });
     let mut c = AttemptChapter {
+        question_for: a.question_for,
         parent_attempt: a.parent_attempt,
         attempt_id: id,
         source: super::source(db, id)?,

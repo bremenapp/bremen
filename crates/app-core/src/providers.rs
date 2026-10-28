@@ -27,7 +27,7 @@ use anyhow::Result;
 pub use inheritance::{InheritanceItem, InheritanceState};
 pub use properties::{CreditRoute, DecisionChannel, ProviderProperties};
 use serde::{Deserialize, Serialize};
-pub(crate) use state::{saved_usage, State};
+pub(crate) use state::{conversation_matches, conversation_target, saved_usage, State};
 mod client;
 pub(crate) mod elicitation;
 mod event_view;
@@ -35,7 +35,7 @@ mod event_view;
 pub(crate) mod fixtures;
 #[cfg(test)]
 pub(crate) use client::Event;
-pub(crate) use client::{native_plan, NativeSession, Terminal, WriterCleanup};
+pub(crate) use client::{native_plan, NativeSession, ResumeUnavailable, Terminal, WriterCleanup};
 pub use client::{
     ApprovalDecision, ApprovalPendingInput, ApprovalResponse, Client, ConnectionStage, Discovery,
     NativeApproval, Provider, ProviderEvent, TurnStatus,

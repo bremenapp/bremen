@@ -7,9 +7,10 @@ pub(super) fn previous(
     owner: &Attempt,
     cli_version: &str,
 ) -> Result<Option<ClaudeState>> {
-    if !owner.assignment.writes_workspace {
+    if !owner.assignment.writes_workspace && owner.question_for.is_none() {
         return Ok(None);
     }
+    let target = crate::providers::conversation_target::<ClaudeState>(store, owner)?;
     let mut query = store
         .db
         .prepare("SELECT data FROM attempts WHERE task_id=?1 AND id<?2 ORDER BY id DESC")?;
@@ -18,7 +19,12 @@ pub(super) fn previous(
     })?;
     for raw in rows {
         let previous: Attempt = crate::store::decode(raw?)?;
-        if !owner.assignment.same_execution(&previous.assignment) {
+        if !crate::providers::conversation_matches::<ClaudeState>(
+            store,
+            owner,
+            &previous,
+            target.as_deref(),
+        )? {
             continue;
         }
         // Never skip a failed recent attempt to recover an older conversation.

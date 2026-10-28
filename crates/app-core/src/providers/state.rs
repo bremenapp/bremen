@@ -15,6 +15,62 @@ pub(crate) struct Transition {
     pub external_writers_possible: Option<bool>,
 }
 
+// A direct question belongs to one call's conversation even though its turn
+// has stricter permissions. Later work must use that conversation's latest
+// usage baseline, including the question, rather than charge its tokens twice.
+pub(crate) fn conversation_target<S: State>(
+    store: &crate::Store,
+    owner: &crate::Attempt,
+) -> Result<Option<String>> {
+    let Some(root) = owner.question_for else {
+        return Ok(None);
+    };
+    let mut query = store.db.prepare("SELECT data FROM attempts WHERE task_id=?1 AND id<?2 AND (id=?3 OR json_extract(data,'$.question_for')=?3) ORDER BY id DESC")?;
+    let rows = query.query_map(rusqlite::params![owner.task_id, owner.id, root], |r| {
+        r.get::<_, String>(0)
+    })?;
+    for raw in rows {
+        let previous: crate::Attempt = crate::store::decode(raw?)?;
+        if owner.assignment.model == previous.assignment.model
+            && owner.assignment.role == previous.assignment.role
+            && owner.assignment.crew == previous.assignment.crew
+        {
+            return Ok(store
+                .provider_state::<S>(previous.id)?
+                .and_then(|s| s.transition().conversation_id));
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn conversation_matches<S: State>(
+    store: &crate::Store,
+    owner: &crate::Attempt,
+    previous: &crate::Attempt,
+    target: Option<&str>,
+) -> Result<bool> {
+    if owner.task_id != previous.task_id || owner.assignment.model != previous.assignment.model {
+        return Ok(false);
+    }
+    if owner.question_for.is_some() {
+        return Ok(target.is_some()
+            && owner.assignment.role == previous.assignment.role
+            && owner.assignment.crew == previous.assignment.crew
+            && store
+                .provider_state::<S>(previous.id)?
+                .and_then(|s| s.transition().conversation_id)
+                .as_deref()
+                == target);
+    }
+    let original = previous
+        .question_for
+        .map(|id| store.attempt(id))
+        .transpose()?;
+    Ok(owner
+        .assignment
+        .same_execution(&original.as_ref().unwrap_or(previous).assignment))
+}
+
 pub(crate) trait State: Serialize + DeserializeOwned {
     fn transition(&self) -> Transition;
 }

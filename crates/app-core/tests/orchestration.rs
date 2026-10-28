@@ -44,6 +44,7 @@ struct Host {
     cleanup_requests: usize,
     command: CommandRequest,
     activity: Vec<String>,
+    probe_question: Option<(std::path::PathBuf, i64)>,
 }
 impl Host {
     fn new() -> Self {
@@ -56,6 +57,7 @@ impl Host {
             cleanup_requests: 0,
             command: check(),
             activity: Vec::new(),
+            probe_question: None,
         }
     }
 }
@@ -86,6 +88,17 @@ impl flow::Host for Host {
     }
     fn activity(&mut self, activity: flow::Activity<'_>) {
         use flow::{Activity, ProviderEvent};
+        if let (Some((path, original)), Activity::Assigned(attempt)) =
+            (&self.probe_question, &activity)
+        {
+            if attempt.question_for.is_some() {
+                let mut store = app_core::Store::open(path).unwrap();
+                let revision = store.workflow(attempt.task_id).unwrap().unwrap().revision;
+                assert!(store
+                    .ask_role(attempt.task_id, revision, *original, "While running")
+                    .is_err());
+            }
+        }
         let label = match activity {
             Activity::Preparing { task_id, .. } => format!("preparing:{task_id}"),
             Activity::Assigned(a) => format!("assigned:{}", a.id),
@@ -1318,5 +1331,259 @@ fn external_edits_before_an_initial_run_offer_explicit_reconciliation() -> Resul
         fs::read_to_string(p.workspace.join("external.txt"))?,
         "Keep this edit"
     );
+    Ok(())
+}
+
+#[test]
+fn lead_reads_saved_role_evidence_without_another_execution() -> Result<()> {
+    let which = Provider::Codex;
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[which])?;
+    let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+    start(&mut p, first, &[])?;
+    let output = format!("{}TAIL-EVIDENCE", "x".repeat(12000));
+    script(
+        &p,
+        which,
+        json!({
+            "orchestrator":[{"calls":[call(&p,"implementation","work"),
+                {"name":"team_history","arguments":{"attempt_id":2,"max_bytes":49152}},
+                {"name":"team_history","arguments":{"max_bytes":4096}},
+                {"name":"team_finish","arguments":{}}],"text":"Read the evidence"}],
+            "implementation":[{"write":{"path":"history.txt","content":"saved file"},
+                "native_commands":[["/usr/bin/printf",output]],"text":"Saved role report"}]
+        }),
+    )?;
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Completed
+    );
+    let replies = results(&p, which)?;
+    assert!(replies.iter().all(|r| succeeded(which, r)), "{replies:?}");
+    let evidence = replies[1].to_string();
+    for expected in [
+        "Saved role report",
+        "Plain instruction",
+        "history.txt",
+        "exit_code",
+        "TAIL-EVIDENCE",
+        "truncated",
+    ] {
+        assert!(
+            evidence.contains(expected),
+            "Missing {expected}: {evidence}"
+        );
+    }
+    assert!(replies[2].to_string().contains("next_offset"));
+    let report = p.store.report(p.task.id)?;
+    assert_eq!(
+        report.attempts.len(),
+        2,
+        "History must not create an attempt"
+    );
+    assert_eq!(report.calls.lead, 1);
+    assert_eq!(report.calls.worker, 1);
+    Ok(())
+}
+
+#[test]
+fn direct_role_questions_resume_read_only_without_opening_the_lead() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        start(
+            &mut p,
+            request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+            &[],
+        )?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[{"calls":[call(&p,"implementation","work"),
+                    {"name":"team_finish","arguments":{}}],"text":"Lead finished"}],
+                "implementation":[
+                    {"write":{"path":"history.txt","content":"original"},"text":"Original role report"},
+                    {"write":{"path":"history.txt","content":"forbidden"},"text":"Role answer","record_input":true},
+                    {"text":"Another role answer","record_input":true,
+                        "native_commands":[["/bin/sh","-c","printf forbidden > history.txt"]],
+                        "command":"printf forbidden > history.txt"},
+                    {"text":"Back to work"}]
+            }),
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        let flow = p.store.workflow(p.task.id)?.unwrap();
+        let original = flow.calls[0].attempt_id;
+        p.store
+            .ask_role(p.task.id, flow.revision, original, "What did you check?")?;
+        assert!(p
+            .store
+            .ask_role(p.task.id, flow.revision, original, "Overlap")
+            .is_err());
+        let mut host = Host::new();
+        host.probe_question = Some((p.db.clone(), original));
+        let status = models.advance(&mut p, &mut host)?;
+        assert_eq!(status, flow::Status::Completed, "{which:?}");
+        assert_eq!(
+            fs::read_to_string(p.workspace.join("history.txt"))?,
+            "original"
+        );
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.attempts.len(), 3);
+        assert_eq!(report.calls.lead, 1);
+        assert_eq!(report.calls.worker, 2);
+        let answer = &report.attempts[2];
+        assert!(answer.inputs[0].resumed, "{which:?}");
+        assert!(!answer.inputs[0].lead);
+        assert_eq!(answer.attempt.assignment.role, "implementation");
+        assert_eq!(
+            answer.attempt.assignment.purpose,
+            Some(flow::Purpose::ReadOnly)
+        );
+        assert_eq!(
+            answer.attempt.assignment.model.account,
+            report.attempts[1].attempt.assignment.model.account
+        );
+        assert!(
+            !answer.usage.is_empty(),
+            "The role account must retain question usage"
+        );
+        let page = p.store.thread_open(p.task.id, 100)?;
+        let branch = page
+            .items
+            .iter()
+            .find_map(|i| match &i.value {
+                app_core::thread::Item::Branch { branch } if branch.attempt_id == original => {
+                    Some(branch)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(branch.replies.len(), 1);
+        assert!(serde_json::to_string(&branch.replies)?.contains("Role answer"));
+        assert_eq!(
+            p.store
+                .workflow(p.task.id)?
+                .unwrap()
+                .last_response
+                .as_deref(),
+            Some("Lead finished")
+        );
+        p.reopen()?;
+        let revision = p.store.workflow(p.task.id)?.unwrap().revision;
+        p.store
+            .ask_role(p.task.id, revision, original, "And then?")?;
+        let mut command_host = Host::new();
+        command_host.native_command = Some("printf forbidden > history.txt".into());
+        assert_eq!(
+            models.advance(&mut p, &mut command_host)?,
+            flow::Status::Completed
+        );
+        assert_eq!(p.store.report(p.task.id)?.calls.lead, 1);
+        assert_eq!(
+            fs::read_to_string(p.workspace.join("history.txt"))?,
+            "original"
+        );
+        p.store
+            .send_message(p.task.id, "continue-work", "Continue the work")?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        let report = p.store.report(p.task.id)?;
+        let work = report.attempts.last().unwrap();
+        assert!(
+            work.inputs[0].resumed,
+            "Work must resume the latest role conversation: {which:?}"
+        );
+        assert_eq!(
+            work.usage[0].input_tokens,
+            Some(if which == Provider::Claude { 60 } else { 100 }),
+            "The question's tokens must not be charged again: {which:?}"
+        );
+        let revision = p.store.workflow(p.task.id)?.unwrap().revision;
+        p.store.ask_role(
+            p.task.id,
+            revision,
+            original,
+            "What changed after the question?",
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        let report = p.store.report(p.task.id)?;
+        let answer = report.attempts.last().unwrap();
+        assert!(answer.inputs[0].resumed);
+        assert_eq!(
+            answer.usage[0].input_tokens,
+            Some(if which == Provider::Claude { 60 } else { 100 }),
+            "A later question must use the latest baseline from the shared conversation: {which:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_role_question_restores_saved_evidence_when_session_is_gone() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        start(
+            &mut p,
+            request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+            &[],
+        )?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[{"calls":[call(&p,"verification","review"),
+                    {"name":"team_finish","arguments":{}}],"text":"Lead finished"}],
+                "verification":[{"text":"Saved review evidence"},
+                    {"text":"Answer from restored history","record_input":true}]
+            }),
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed,
+            "{which:?}"
+        );
+        fs::write(p.root.path().join(which.name()).join("archive-resume"), "")?;
+        let flow = p.store.workflow(p.task.id)?.unwrap();
+        p.store.ask_role(
+            p.task.id,
+            flow.revision,
+            flow.calls[0].attempt_id,
+            "What was reviewed?",
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed,
+            "{which:?}"
+        );
+        let report = p.store.report(p.task.id)?;
+        assert!(
+            report.attempts.iter().all(|run| run
+                .attempt
+                .stop
+                .as_ref()
+                .is_some_and(StopEvidence::confirmed)),
+            "Every resumed or fresh process must be confirmed stopped: {which:?}"
+        );
+        assert!(
+            !report.attempts.last().unwrap().inputs[0].resumed,
+            "{which:?}"
+        );
+        let input = evidence(&p, which, "crew-inputs")?;
+        assert!(
+            input.contains("Saved review evidence")
+                && input.contains("Plain instruction for verification")
+        );
+        assert_eq!(report.calls.lead, 1);
+    }
     Ok(())
 }

@@ -40,6 +40,9 @@ persistent=session!='metadata' and '--no-session-persistence' not in sys.argv
 # A writer's session evidence survives in its selected CLI profile; read-only evidence stays temporary.
 if persistent and profile:state=profile
 saved=state/('session-'+session)
+# Output can close before the CLI process has been reaped.
+if resumed and (root/'archive-resume').exists():
+ os.close(1);os.close(2);time.sleep(5);sys.exit(1)
 if resumed and not saved.exists():sys.exit(1)
 if session!='metadata':
  with (state/'session-launches').open('a') as log:log.write(json.dumps({'session':session,'resume':resumed,'persist':persistent,'pid':os.getpid()})+'\n')
@@ -129,7 +132,10 @@ def native_result(allowed):
    Path(native_args['file_path']).write_text(native_args['content']);output='written';structured={'filePath':native_args['file_path']}
   elif native_name=='Bash':
    if mode()=='native-foreground-shell':send({'type':'system','subtype':'task_started','session_id':session,'task_id':'shell-'+str(turn),'tool_use_id':'tool-'+str(turn),'task_type':'local_bash','description':'fixed command','is_backgrounded':False})
-   result=subprocess.run(native_args['command'],shell=True,capture_output=True,text=True)
+   command=['/bin/sh','-c',native_args['command']]
+   if settings.get('sandbox',{}).get('filesystem',{}).get('denyWrite'):
+    command=['/usr/bin/sandbox-exec','-p','(version 1)(allow default)(deny file-write*)']+command
+   result=subprocess.run(command,capture_output=True,text=True)
    failed=result.returncode!=0;output=result.stdout+result.stderr;structured={'stdout':result.stdout,'stderr':result.stderr,'interrupted':False}
   elif native_name=='Read':output=Path(native_args['file_path']).read_text()
   elif native_name=='Skill':output='skill loaded';(state/'skill-loaded').touch()
@@ -234,6 +240,7 @@ for line in sys.stdin:
     if plan.get('command'):native_tool('Bash',{'command':plan['command']})
     else:next_crew_call()
    elif plan.get('write'):native_tool('Write',{'file_path':str(Path(plan['write']['path']).absolute()),'content':plan['write']['content']})
+   elif plan.get('command'):native_tool('Bash',{'command':plan['command']})
    else:complete()
    continue
   if mode()=='workflow':

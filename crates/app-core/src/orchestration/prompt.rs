@@ -48,6 +48,22 @@ pub(super) fn build(
             ));
         }
     }
+    if !lead && !resumed {
+        if let Some(question) = &flow.role_question {
+            push(
+                "role_history",
+                crate::role_tools::History {
+                    attempt_id: Some(question.call),
+                    ..Default::default()
+                }
+                .read(store, flow.task_id)?,
+            );
+            if let Some(id) = flow.checkpoint {
+                let notes = serde_json::to_string(&store.checkpoint(id)?.progress)?;
+                push("notes", crate::timeline::clip(&notes, 8192).0);
+            }
+        }
+    }
     if !request.instructions.trim().is_empty() {
         push(
             "instructions",
@@ -57,7 +73,7 @@ pub(super) fn build(
     let mut message_ids = Vec::new();
     if lead {
         if !resumed {
-            let reports = flow.calls.iter().map(|c| format!("{} ({:?}):\n{}\nReport:\n{}", c.role, c.purpose, c.instructions,
+            let reports = flow.calls.iter().filter(|call| call.question_for.is_none()).map(|c| format!("{} ({:?}):\n{}\nReport:\n{}", c.role, c.purpose, c.instructions,
                 c.report.as_deref().unwrap_or("Interrupted; no completed report. Inspect actual work before continuing."))).collect::<Vec<_>>().join("\n\n");
             push("reports", reports);
             if let Some(response) = flow.last_response.as_ref().filter(|response| {

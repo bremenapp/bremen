@@ -89,6 +89,7 @@ pub struct Snapshot {
     pub pending: Option<Prompt>,
     pub status: Option<String>,
     pub can_run: bool,
+    pub can_ask_role: bool,
     pub can_cancel: bool,
     pub question: Option<String>,
     pub question_options: Vec<flow::QuestionOption>,
@@ -106,6 +107,13 @@ pub struct Snapshot {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    AskRole {
+        session: String,
+        revision: u64,
+        workflow_revision: i64,
+        attempt_id: i64,
+        text: String,
+    },
     EditPendingMessage {
         session: String,
         message_id: i64,
@@ -196,6 +204,7 @@ impl Action {
             Self::EditPendingMessage { session, .. }
             | Self::DeletePendingMessage { session, .. }
             | Self::Message { session, .. }
+            | Self::AskRole { session, .. }
             | Self::Run { session, .. }
             | Self::Answer { session, .. }
             | Self::AnswerLimit { session, .. }
@@ -211,7 +220,8 @@ impl Action {
             Self::Message { .. }
             | Self::EditPendingMessage { .. }
             | Self::DeletePendingMessage { .. } => None,
-            Self::Run { revision, .. }
+            Self::AskRole { revision, .. }
+            | Self::Run { revision, .. }
             | Self::Answer { revision, .. }
             | Self::AnswerLimit { revision, .. }
             | Self::Recover { revision, .. }
@@ -369,6 +379,14 @@ impl TaskController {
                     _ => None,
                 })
             },
+            can_ask_role: !state.closed
+                && !state.running
+                && owner.is_none()
+                && flow.active.is_none()
+                && flow.role_question.is_none()
+                && limit.is_none()
+                && outstanding_messages == 0
+                && (question.is_some() || task.state == TaskState::Completed),
             can_run: !state.closed
                 && flow.workspace_conflict.is_none()
                 && !state.running
@@ -418,6 +436,7 @@ impl TaskController {
         if matches!(
             action,
             Action::Run { .. }
+                | Action::AskRole { .. }
                 | Action::Message { .. }
                 | Action::Answer { .. }
                 | Action::AnswerLimit { .. }
@@ -697,6 +716,17 @@ impl TaskController {
             return Ok(());
         }
         match action {
+            Action::AskRole {
+                workflow_revision,
+                attempt_id,
+                text,
+                ..
+            } => {
+                store.ask_role(self.task_id, workflow_revision, attempt_id, &text)?;
+                saved = store
+                    .workflow(self.task_id)?
+                    .context("The task has no conversation")?;
+            }
             Action::Message { .. } => {}
             Action::EditPendingMessage { .. } | Action::DeletePendingMessage { .. } => {
                 unreachable!()

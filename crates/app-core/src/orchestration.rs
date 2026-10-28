@@ -1,6 +1,7 @@
 //! A lead CLI session with crew tools. Planning and completion judgment stay in the CLI.
 mod activity;
 mod prompt;
+mod role_question;
 mod session;
 pub(crate) mod storage;
 #[cfg(test)]

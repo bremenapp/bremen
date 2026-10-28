@@ -44,3 +44,6 @@ pub(crate) use tools::{
 
 #[cfg(test)]
 pub(crate) use tools::specs;
+
+mod history;
+pub(crate) use history::{History, HISTORY};

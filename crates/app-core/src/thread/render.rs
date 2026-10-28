@@ -5,6 +5,8 @@ use super::{
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RenderFacts {
+    #[serde(default)]
+    pub replies: BTreeMap<i64, RenderFacts>,
     pub role: Option<ThreadRole>,
     pub activity: Vec<ActivityLine>,
     pub work: BTreeMap<String, WorkSummary>,
@@ -190,6 +192,15 @@ impl RenderFacts {
             _ => return Self::default(),
         };
         let mut facts = Self::default();
+        if let Item::Branch { branch } = item {
+            for reply in &branch.replies {
+                let render = Self::new(&Item::Branch {
+                    branch: reply.clone(),
+                });
+                facts.streaming |= render.streaming;
+                facts.replies.insert(reply.attempt_id, render);
+            }
+        }
         facts.work.insert("all".into(), summarize(steps(blocks)));
         for block in blocks {
             match block {

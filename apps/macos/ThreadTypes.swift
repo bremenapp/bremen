@@ -32,6 +32,7 @@ struct ToolTally: Codable, NativeValue, Equatable {
 }
 
 struct ThreadRender: Codable, NativeValue, Equatable {
+  var replies: [String: ThreadRender]? = nil
   var role: ThreadRole?
   var activity: [ThreadActivityLine] = []
   var work: [String: ThreadWorkSummary] = [:]
@@ -122,6 +123,7 @@ extension [TrunkBlock] {
 struct TrunkBranch: Codable, NativeValue, Equatable {
   enum State: String, Codable, Sendable, Equatable { case now, done }
   let attemptID: Int64
+  var replies: [TrunkBranch]? = nil
   let title: String
   let role: String
   let symbol: RoleSymbol
