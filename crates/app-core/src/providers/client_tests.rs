@@ -356,6 +356,59 @@ fn invalid_connection_evidence_retries_full_discovery_once_then_returns_to_thin_
 }
 
 #[test]
+fn recovered_claude_connection_keeps_optional_hook_checks_optional_on_the_next_start() -> Result<()>
+{
+    let mut project = Project::try_new()?;
+    let fixture = project.fixture(Provider::Claude)?;
+    let mut client = fixture.configured();
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    client.accept_discovery(&discovery)?;
+    let assignment = assignment(&discovery);
+    let policy = policy(&discovery, &assignment);
+    client.reject_connection("The metadata request timed out.".into())?;
+    project.mode(Provider::Claude, "hooks")?;
+    let recovered = client.discover_for_execution(
+        &mut project.store,
+        &project.workspace,
+        false,
+        &assignment,
+    )?;
+    recovered.authorize(&assignment, &policy)?;
+    let compatibility = recovered.compatibility();
+    assert!(compatibility
+        .unverified
+        .iter()
+        .any(|item| item == "hook isolation"));
+    {
+        let connections = project.store.connections.read().unwrap();
+        assert!(connections.clients[0].connection_error.is_none());
+        assert!(connections.clients[0].compatibility.is_some());
+    }
+    let root = fixture.executable.parent().unwrap();
+    fs::write(root.join("trace-metadata"), "")?;
+    let probe = MetadataProbe::start(client.provider, "test");
+    let next = client.discover_for_execution(
+        &mut project.store,
+        &project.workspace,
+        false,
+        &assignment,
+    )?;
+    next.authorize(&assignment, &policy)?;
+    assert_eq!(
+        serde_json::to_value(next.compatibility())?,
+        serde_json::to_value(compatibility)?
+    );
+    assert_eq!(metadata_probe::process_count(), 1);
+    drop(probe);
+    assert_eq!(fs::read_to_string(root.join("processes"))?, "process\n");
+    assert_eq!(
+        fs::read_to_string(root.join("requests"))?,
+        "initialize\nget_binary_version\nget_hooks_listing\nget_settings\nget_usage\n"
+    );
+    Ok(())
+}
+
+#[test]
 fn failed_execution_rechecks_keep_identity_and_settings_denials_and_update_the_reason() -> Result<()>
 {
     for (provider, mode, reason) in [
@@ -646,7 +699,7 @@ fn fresh_execution_reads_keep_account_quota_and_settings_rejections() -> Result<
         }
         let (mode, reason) = match provider {
             Provider::Codex => continue,
-            Provider::Claude => ("hooks", "hook isolation"),
+            Provider::Claude => ("advisor-still-enabled", "billing and settings isolation"),
             Provider::Antigravity => (
                 "terminal-sandbox",
                 "current inherited subscription settings",

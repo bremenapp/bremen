@@ -599,9 +599,14 @@ impl ClaudeDiscovery {
             client.account.as_deref() == Some(&account),
             "The signed-in account differs from the registered account. Check the connection."
         );
-        // Billing, hook isolation and permission settings depend on the current user configuration.
-        let hooks = wire.call("get_hooks_listing", json!({}), wire::metadata)?;
-        check.require("hook isolation", validate_hooks(&hooks))?;
+        // Hook isolation during metadata reads is optional, as in full discovery.
+        let _ = check
+            .prefer(
+                "hook isolation",
+                wire.call("get_hooks_listing", json!({}), wire::metadata),
+            )
+            .and_then(|hooks| check.prefer("hook isolation", validate_hooks(&hooks)));
+        // Billing and permission settings still require the current user configuration.
         let settings = wire.call("get_settings", json!({}), wire::metadata)?;
         check.require(
             "billing and settings isolation",
