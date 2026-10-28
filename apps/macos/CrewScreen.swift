@@ -13,13 +13,14 @@ let pickerSymbols: [RoleSymbol] = [
 
 // Roles as rows and crews as columns (the Roles & teams board). A role's model,
 // effort and speed change here for every crew using it; a crew is the roles
-// checked in its column. The Lead belongs to every crew. The role columns stay
-// put and the crew columns scroll sideways once they outgrow the page.
+// checked in its column. The Lead belongs to every crew. On wide pages the role
+// columns stay put; on narrow pages the whole table scrolls sideways.
 struct RolesCrewsScreen: View {
   let model: AppModel
   @Environment(ModalCenter.self) private var modal
   static let crewWidth: CGFloat = 88
   static let nameWidth: CGFloat = 150
+  private static let newCrewWidth: CGFloat = 36
   private static let headHeight: CGFloat = 48
   @State private var crewRoom: CGFloat = 0
 
@@ -27,16 +28,30 @@ struct RolesCrewsScreen: View {
   private var roles: [RoleRevision] { model.roleList }
   private var defaultCrew: Int64? { model.home?.default_team.id }
   private var showsSpeed: Bool { (model.crews?.models ?? []).contains { !$0.speeds.isEmpty } }
-  private var crewsWidth: CGFloat { CGFloat(teams.count) * Self.crewWidth + 36 }
+  private var crewsWidth: CGFloat { CGFloat(teams.count) * Self.crewWidth + Self.newCrewWidth }
   private func isLead(_ role: RoleRevision) -> Bool { role.reference.id == model.leadRoleReference?.id }
 
-  // A section of the settings page; the page scrolls, so this does not.
+  // The settings page owns vertical scrolling.
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       undoBanner
-      HStack(alignment: .top, spacing: 0) {
-        roleColumns.fixedSize(horizontal: true, vertical: false)
-        crewColumns
+      // Product decision: pin the role settings only when one team and the
+      // add-team control fit beside them. Otherwise all columns scroll together.
+      ViewThatFits(in: .horizontal) {
+        HStack(alignment: .top, spacing: 0) {
+          roleColumns.fixedSize(horizontal: true, vertical: false)
+          crewColumns.frame(
+            minWidth: Self.crewWidth + Self.newCrewWidth,
+            idealWidth: Self.crewWidth + Self.newCrewWidth)
+        }
+        ScrollView(.horizontal) {
+          HStack(alignment: .top, spacing: 0) {
+            roleColumns
+            crewRows
+          }
+          .fixedSize(horizontal: true, vertical: false)
+        }
+        .scrollIndicators(.visible)
       }
     }
     .onAppear { model.loadCrews() }
@@ -64,19 +79,21 @@ struct RolesCrewsScreen: View {
   }
 
   // Crew membership rows align with each role.
-  private var crewColumns: some View {
-    ScrollView(.horizontal) {
-      VStack(alignment: .leading, spacing: 0) {
-        HStack(alignment: .bottom, spacing: 0) {
-          ForEach(teams) { crewHeader($0) }
-          newCrewButton
-        }
-        .frame(height: Self.headHeight, alignment: .bottom)
-        ForEach(roles) { role in
-          HStack(spacing: 0) { ForEach(teams) { team in membership(role, in: team) } }
-        }
+  private var crewRows: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(alignment: .bottom, spacing: 0) {
+        ForEach(teams) { crewHeader($0) }
+        newCrewButton
+      }
+      .frame(height: Self.headHeight, alignment: .bottom)
+      ForEach(roles) { role in
+        HStack(spacing: 0) { ForEach(teams) { team in membership(role, in: team) } }
       }
     }
+  }
+
+  private var crewColumns: some View {
+    ScrollView(.horizontal) { crewRows }
     .scrollIndicators(.automatic)
     .background { GeometryReader { proxy in Color.clear.onAppear { crewRoom = proxy.size.width }
       .onChange(of: proxy.size.width) { _, width in crewRoom = width } } }
@@ -131,7 +148,7 @@ struct RolesCrewsScreen: View {
       Image(systemName: "plus").font(.system(size: 12)).frame(width: 28, height: 28)
     }
     .buttonStyle(.tactile(.ghost, radius: 7)).foregroundStyle(Palette.fog)
-    .frame(width: 36).padding(.bottom, 5)
+    .frame(width: Self.newCrewWidth).padding(.bottom, 5)
     .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
     .padding(.bottom, 4)
     .tip("New team").accessibilityLabel("New team").disabled(model.busy)
