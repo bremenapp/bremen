@@ -594,6 +594,8 @@ struct TaskRowView: View {
       return status.detail.map { "Question: " + $0.replacingOccurrences(of: "\n", with: " ") } ?? "Answer the question"
     case (.responseNeeded, .limit): return "Choose how to continue at the limit"
     case (.responseNeeded, .approval): return "Waiting for approval"
+    case (.responseNeeded, .workspaceChanged): return "Review the changed files and choose Use current files"
+    case (.responseNeeded, .queued): return "Queued messages are ready. Choose Run."
     case (.responseNeeded, _): return "Confirm the previous run stopped"
     case (.waiting, _):
       return status.resets_ms.map { "Continues after the \(Stamp.time($0)) reset" } ?? "Waiting for reset"
@@ -779,6 +781,8 @@ struct StatusIcon: View {
     case (.stopping, _): "Stopping"
     case (.responseNeeded, .question): "Question"
     case (.responseNeeded, .limit): "Limit choice"
+    case (.responseNeeded, .workspaceChanged): "Files changed"
+    case (.responseNeeded, .queued): "Ready to run"
     case (.responseNeeded, .stopConfirmation), (.responseNeeded, .recovery): "Stop check"
     case (.responseNeeded, _): "Needs response"
     case (.waiting, _): "Waiting for reset"
@@ -1455,12 +1459,13 @@ struct ResponseCard: View {
   // Whether something waits for the user, so the thread draws its turn card.
   static func shows(_ model: AppModel) -> Bool {
     guard let control = model.control else { return false }
-    return control.pending != nil || (control.recovery != nil && control.running != true) || control.limit_question != nil
+    return control.pending != nil || (control.recovery != nil && control.running != true) || control.limit_question != nil || control.workspace_conflict != nil
   }
 
   private var cardKey: String {
     if let prompt = model.control?.pending { return "pending-\(prompt.id)" }
     if model.control?.recovery != nil && model.control?.running != true { return "recovery" }
+    if let checkpoint = model.control?.workspace_conflict { return "workspace-\(checkpoint)" }
     if let question = model.control?.limit_question { return "limit-\(question.role)-\(question.resets_ms)" }
     return "none"
   }
@@ -1485,6 +1490,15 @@ struct ResponseCard: View {
       StopCard(detail: ApprovalPrompt.cleanupDescription(model.control?.recovery_detail ?? .null),
         references: ApprovalPrompt.cleanupReferences(model.control?.recovery_detail ?? .null),
         inspect: model.inspect, confirm: { model.action(.recover) }, unknown: nil, enabled: model.canAct, confirmTitle: "Stop and check")
+    } else if model.control?.workspace_conflict != nil {
+      VStack(alignment: .leading, spacing: 10) {
+        Text("Files changed outside this task").font(Typeface.text(15, .semibold)).foregroundStyle(Palette.black)
+        Text("Review the current files before continuing. Accepting them keeps your queued messages; Run sends them when you are ready.")
+          .font(Typeface.text(13)).foregroundStyle(Palette.ink)
+          .fixedSize(horizontal: false, vertical: true)
+        Button("Use current files") { model.action(.reconcileWorkspace) }
+          .buttonStyle(CardButton(primary: true)).disabled(!model.canAct || model.control?.running == true)
+      }
     } else if let question = model.control?.limit_question {
       // Stop confirmation comes first; the limit question waits behind it.
       LimitCard(model: model, question: question)

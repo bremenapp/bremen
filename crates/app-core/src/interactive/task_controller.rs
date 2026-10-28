@@ -85,6 +85,7 @@ pub struct Snapshot {
     pub recovering: bool,
     pub recovery: Option<ProcessOwner>,
     pub recovery_detail: Option<Value>,
+    pub workspace_conflict: Option<i64>,
     pub pending: Option<Prompt>,
     pub status: Option<String>,
     pub can_run: bool,
@@ -146,6 +147,12 @@ pub enum Action {
         workflow_revision: i64,
         owner: ProcessOwner,
     },
+    ReconcileWorkspace {
+        session: String,
+        revision: u64,
+        workflow_revision: i64,
+        checkpoint: i64,
+    },
     Cancel {
         session: String,
         revision: u64,
@@ -193,6 +200,7 @@ impl Action {
             | Self::Answer { session, .. }
             | Self::AnswerLimit { session, .. }
             | Self::Recover { session, .. }
+            | Self::ReconcileWorkspace { session, .. }
             | Self::Cancel { session, .. }
             | Self::RespondElicitation { session, .. }
             | Self::Respond { session, .. } => session,
@@ -207,6 +215,7 @@ impl Action {
             | Self::Answer { revision, .. }
             | Self::AnswerLimit { revision, .. }
             | Self::Recover { revision, .. }
+            | Self::ReconcileWorkspace { revision, .. }
             | Self::Cancel { revision, .. }
             | Self::RespondElicitation { revision, .. }
             | Self::Respond { revision, .. } => Some(*revision),
@@ -311,7 +320,7 @@ impl TaskController {
             && flow.active.is_none()
             && matches!(task.state, TaskState::Ready | TaskState::Waiting);
         let limit = store.limit_question(self.task_id)?;
-        let question = if idle && limit.is_none() {
+        let question = if idle && limit.is_none() && flow.workspace_conflict.is_none() {
             match &flow.action {
                 flow::Action::Ask { question } => Some(question.clone()),
                 _ => None,
@@ -335,6 +344,7 @@ impl TaskController {
                     .map(|owner| cleanup::recovered(store, owner))
                     .transpose()?
             },
+            workspace_conflict: flow.workspace_conflict,
             pending: state.pending.clone(),
             status: if state.closed {
                 Some("The app runtime has shut down".into())
@@ -347,6 +357,8 @@ impl TaskController {
                     }
                     .into(),
                 )
+            } else if flow.workspace_conflict.is_some() {
+                Some("Files changed outside the saved work. Review them and choose Use current files.".into())
             } else {
                 state.status.clone().or_else(|| match task.state {
                     TaskState::Blocked => Some("Confirm that file writes have stopped".into()),
@@ -358,6 +370,7 @@ impl TaskController {
                 })
             },
             can_run: !state.closed
+                && flow.workspace_conflict.is_none()
                 && !state.running
                 && owner.is_none()
                 && limit.is_none()
@@ -365,6 +378,7 @@ impl TaskController {
             can_cancel: !state.closed
                 && (state.running
                     || owner.is_some()
+                    || flow.workspace_conflict.is_some()
                     || outstanding_messages != 0
                     || limit.is_some()),
             question_options: if question.is_some() {
@@ -377,6 +391,7 @@ impl TaskController {
                 && owner.is_none()
                 && flow.active.is_none()
                 && task.state == TaskState::Completed
+                && flow.workspace_conflict.is_none()
                 && limit.is_none()
                 && outstanding_messages == 0
             {
@@ -523,6 +538,9 @@ impl TaskController {
                     (state.running && !state.cancelling)
                         || (!state.running && store.outstanding_messages(self.task_id)? != 0)
                         || owner.is_some()
+                        || store
+                            .workflow(self.task_id)?
+                            .is_some_and(|flow| flow.workspace_conflict.is_some())
                         || store.limit_question(self.task_id)?.is_some(),
                     "There is no execution or message to cancel"
                 );
@@ -659,6 +677,25 @@ impl TaskController {
         let mut saved = store
             .workflow(self.task_id)?
             .context("The task execution record was not found")?;
+        if let Action::ReconcileWorkspace {
+            workflow_revision,
+            checkpoint,
+            ..
+        } = action
+        {
+            store.reconcile_workflow_workspace(self.task_id, workflow_revision, checkpoint)?;
+            state.status = None;
+            state.result_reason = None;
+            state.changed();
+            return Ok(());
+        }
+        if saved.workspace_conflict.is_some() {
+            ensure!(
+                is_message,
+                "Review the changed files and choose Use current files first."
+            );
+            return Ok(());
+        }
         match action {
             Action::Message { .. } => {}
             Action::EditPendingMessage { .. } | Action::DeletePendingMessage { .. } => {

@@ -1194,7 +1194,7 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 89);
+    assert_eq!(requests.len(), 90);
     assert!(requests
         .iter()
         .any(|r| matches!(r, Request::ThreadOpen { count: 40, .. })));
@@ -1391,6 +1391,13 @@ fn native_contract_matches_swift() -> Result<()> {
             .iter()
             .any(|r| matches!(r, Request::DeleteTrashed { task_id } if task_id.is_some() == one)));
     }
+    assert!(requests.iter().any(|r| matches!(
+        r,
+        Request::Action {
+            action: Action::ReconcileWorkspace { checkpoint: 17, .. },
+            ..
+        }
+    )));
     assert!(matches!(requests.last(), Some(Request::Shutdown {})));
     println!("Rust/Swift native contract checks passed");
     Ok(())

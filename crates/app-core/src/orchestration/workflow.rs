@@ -89,6 +89,9 @@ pub struct Workflow {
     #[serde(rename = "team")]
     pub crew: CrewRef,
     pub checkpoint: Option<i64>,
+    /// The saved checkpoint whose files no longer match; cleared only by a user decision.
+    #[serde(default)]
+    pub workspace_conflict: Option<i64>,
     pub action: Action,
     pub source: ModelRequest,
     pub active: Option<ActiveStep>,
@@ -304,6 +307,10 @@ pub fn advance_at(
         "Task changed; reload before starting"
     );
     store.apply_pending_messages(&mut flow)?;
+    ensure!(
+        flow.workspace_conflict.is_none(),
+        "Review the changed files and choose Use current files first."
+    );
     match store.task(task_id)?.state {
         TaskState::Completed => return Ok(Status::Completed),
         TaskState::Interrupted => return Ok(Status::Interrupted),
@@ -388,6 +395,9 @@ pub fn advance_at(
         Err(error) => {
             if store::workspace_free(&store.db, &store.task(task_id)?.workspace).is_ok() {
                 flow.active = None;
+                if let Some(changed) = error.downcast_ref::<store::WorkspaceChanged>() {
+                    flow.workspace_conflict = Some(changed.checkpoint);
+                }
                 store.save_workflow(&mut flow)?;
             }
             if let Some(limit) = error.downcast_ref::<crate::policy::QuotaLimitReached>() {

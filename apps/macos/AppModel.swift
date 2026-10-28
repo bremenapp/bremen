@@ -832,7 +832,7 @@ final class AppModel {
     }
   }
   enum Action {
-    case run, cancel, recover
+    case run, cancel, recover, reconcileWorkspace
     case respond(Bool)
     case respondElicitation(ElicitationDecision, JSON?)
     case answerLimit(LimitChoice)
@@ -860,6 +860,10 @@ final class AppModel {
     case .run:
       action = .run(
         session: control.session, revision: control.revision, workflow: control.workflow_revision)
+    case .reconcileWorkspace:
+      guard let checkpoint = control.workspace_conflict else { return }
+      action = .reconcileWorkspace(session: control.session, revision: control.revision,
+        workflow: control.workflow_revision, checkpoint: checkpoint)
     case .cancel:
       action = .cancel(session: control.session, revision: control.revision,
         workflow: control.workflow_revision, owner: control.recovery)

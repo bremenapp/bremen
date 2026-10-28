@@ -1264,3 +1264,59 @@ fn a_workspace_change_after_finish_pauses_without_leaving_a_closed_execution_act
     );
     Ok(())
 }
+
+#[test]
+fn external_edits_before_an_initial_run_offer_explicit_reconciliation() -> Result<()> {
+    use app_core::interactive::{Action, RuntimeConfig, TaskRuntime};
+    let which = Provider::Codex;
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[which])?;
+    let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+    start(&mut p, first, &[])?;
+    let original = p.store.workflow(p.task.id)?.unwrap().checkpoint;
+    fs::write(p.workspace.join("external.txt"), "Keep this edit")?;
+    script(
+        &p,
+        which,
+        json!({"orchestrator":[{
+            "calls":[{"name":"team_finish","arguments":{}}],"text":"Accepted files"
+        }]}),
+    )?;
+    let status = models.advance(&mut p, &mut Host::new())?;
+    assert!(matches!(status, flow::Status::Paused(_)), "{status:?}");
+    assert_eq!(p.store.pending_messages(p.task.id)?, 0);
+    assert!(p.store.report(p.task.id)?.attempts.is_empty());
+    p.reopen()?;
+    let saved = p.store.workflow(p.task.id)?.unwrap();
+    assert_eq!(saved.workspace_conflict, original);
+    assert!(saved.active.is_none());
+    let mut runtime = TaskRuntime::try_new(
+        &p.db,
+        RuntimeConfig {
+            catalog: models.catalog.clone(),
+            clients: vec![],
+            policy: models.policy.clone(),
+        },
+    )?;
+    let mut controller = runtime.open_task(p.task.id)?;
+    let snapshot = controller.snapshot()?;
+    assert!(!snapshot.can_run && snapshot.can_cancel);
+    assert!(models.advance(&mut p, &mut Host::new()).is_err());
+    controller.apply(Action::ReconcileWorkspace {
+        session: snapshot.session,
+        revision: snapshot.revision,
+        workflow_revision: snapshot.workflow_revision,
+        checkpoint: original.unwrap(),
+    })?;
+    assert!(controller.snapshot()?.can_run);
+    assert!(p.store.report(p.task.id)?.attempts.is_empty());
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Completed
+    );
+    assert_eq!(
+        fs::read_to_string(p.workspace.join("external.txt"))?,
+        "Keep this edit"
+    );
+    Ok(())
+}

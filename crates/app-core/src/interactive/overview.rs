@@ -26,6 +26,8 @@ pub enum TaskStatusReason {
     Question,
     Limit,
     StopConfirmation,
+    WorkspaceChanged,
+    Queued,
     Recovery,
     Reset,
     Interrupted,
@@ -106,6 +108,8 @@ struct Saved {
     owner: bool,
     limit: bool,
     pr_open: bool,
+    workspace_conflict: bool,
+    queued: bool,
 }
 fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
     use TaskStatusKind as K;
@@ -142,8 +146,20 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
             }),
             live.status.clone(),
         )
+    } else if saved.workspace_conflict {
+        (
+            K::ResponseNeeded,
+            Some(R::WorkspaceChanged),
+            Some("Review the changed files and choose Use current files".into()),
+        )
     } else if saved.limit {
         (K::ResponseNeeded, Some(R::Limit), None)
+    } else if saved.queued {
+        (
+            K::ResponseNeeded,
+            Some(R::Queued),
+            Some("Queued messages are ready. Choose Run.".into()),
+        )
     } else if saved.action.as_deref() == Some("ask")
         && !saved.active
         && matches!(saved.state, TaskState::Ready | TaskState::Waiting)
@@ -237,7 +253,8 @@ impl TaskRuntime {
             EXISTS(SELECT 1 FROM json_each(o.data,'$.pull_requests') WHERE json_extract(value,'$.state')='open'),
             json_extract(o.data,'$.pull_requests'),substr(t.request,1,180),
             CASE WHEN ?1 IS NULL THEN 1 ELSE instr(lower(t.request||' '||coalesce(json_extract(o.data,'$.title'),'')),?1)>0 END,
-            json_extract(o.data,'$.title')
+            json_extract(o.data,'$.title'),json_extract(o.data,'$.workspace_conflict') IS NOT NULL,
+            EXISTS(SELECT 1 FROM user_messages WHERE task_id=t.id AND status='pending')
             FROM tasks t LEFT JOIN orchestrations o ON o.task_id=t.id
             WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) ORDER BY t.id DESC")?;
         let rows = scan.query_map([query], |r| {
@@ -253,6 +270,8 @@ impl TaskRuntime {
                     owner: r.get(6)?,
                     limit: r.get(7)?,
                     pr_open: r.get(8)?,
+                    workspace_conflict: r.get(13)?,
+                    queued: r.get(14)?,
                 },
                 r.get::<_, Option<String>>(9)?,
                 r.get::<_, String>(10)?,
@@ -443,6 +462,8 @@ mod tests {
             owner: false,
             limit: false,
             pr_open: false,
+            workspace_conflict: false,
+            queued: false,
         };
         assert!(super::status(&saved, None).is_none());
         let mut live = Live {

@@ -585,6 +585,13 @@ private func checkTaskAlerts() {
   let question = #"{"kind":"response_needed","reason":"question","detail":"Keep the label?","resets_ms":null}"#
   let done = #"{"kind":"done","reason":"completed","detail":null,"resets_ms":null}"#
   let error = #"{"kind":"stopped","reason":"error","detail":null,"resets_ms":null}"#
+  for (reason, message) in [
+    ("workspace_changed", "Review the changed files and choose Use current files"),
+    ("queued", "Queued messages are ready. Choose Run.")
+  ] {
+    let status = row(1, #"{"kind":"response_needed","reason":"\#(reason)","detail":null,"resets_ms":null}"#).status!
+    precondition(TaskAlerts.body(status) == message)
+  }
   let defaults = NotificationPreferences(response_needed: .sound, completed: .silent, failed: .silent)
   var alerts = TaskAlerts()
   func update(_ rows: [TaskNotificationState], _ preferences: NotificationPreferences? = nil,

@@ -528,6 +528,8 @@ struct ControlSnapshot: Codable, Equatable, NativeValue {
   @RequiredNullable var recovery: ProcessOwner?
   // Saved command facts for the blocked owner; never cleanup evidence.
   @RequiredNullable var recovery_detail: JSON?
+  // Saved checkpoint that needs explicit acceptance of external file changes.
+  @RequiredNullable var workspace_conflict: Int64? = nil
   @RequiredNullable var pending: ApprovalPrompt?
   @RequiredNullable var status: String?
   let can_run: Bool
@@ -1273,6 +1275,7 @@ struct TaskStatus: Codable, Equatable, NativeValue {
   }
   enum Reason: String, Codable, Sendable {
     case approval, question, limit, stopConfirmation = "stop_confirmation", recovery, reset
+    case workspaceChanged = "workspace_changed", queued
     case interrupted, error, completed, pullRequestOpen = "pull_request_open"
   }
   let kind: Kind
