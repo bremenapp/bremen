@@ -141,6 +141,7 @@ final class AppModel {
   @ObservationIgnored private var visible = false
   @ObservationIgnored private var reattachRequested = false
   @ObservationIgnored private var drafts: [Int64: String] = [:]
+  @ObservationIgnored private var roleQuestionDrafts: [Int64: [String: String]] = [:]
   // Set once the user picks a folder or No folder; until then the first project is used.
   private var projectChosen = false
   @ObservationIgnored private var creationDone: (request: String, done: @MainActor @Sendable () -> Void)?
@@ -369,7 +370,7 @@ final class AppModel {
     generation += 1
     connected = false
     needsReattach = true
-    if let selected { drafts[selected] = draft }
+    rememberDrafts()
     taskRefresh.needed = false
     native.call(NativeRequests.Detach()) { _ in }
   }
@@ -529,9 +530,15 @@ final class AppModel {
     openTask(id, prepare: !prepared)
     return true
   }
+  private func rememberDrafts() {
+    guard let selected else { return }
+    drafts[selected] = draft
+    let questions = thread.questionDrafts
+    roleQuestionDrafts[selected] = questions.isEmpty ? nil : questions
+  }
   func openTask(_ id: Int64, prepare: Bool = false) {
     guard !busy && !closing else { return }
-    if let selected { drafts[selected] = draft }
+    rememberDrafts()
     historyLoading = false
     selected = id
     selectionRevision &+= 1
@@ -547,7 +554,7 @@ final class AppModel {
     control = nil
     report = nil
     reportRevision = nil
-    thread = ThreadStore()
+    thread = ThreadStore(questionDrafts: roleQuestionDrafts[id] ?? [:])
     workspace = nil
     changes = nil
     changesError = nil
@@ -863,11 +870,28 @@ final class AppModel {
     guard canAct, let selected, let control, control.can_ask_role == true else { return }
     let action = TaskAction.askRole(session: control.session, revision: control.revision,
       workflow: control.workflow_revision, attempt: attempt, text: text)
-    submit(NativeRequests.Action(task_id: selected, action: action), taskScoped: true) {
-      self.control = $0.control
-      let row = self.thread.row("branch-\(attempt)")
-      if row.questionDraft.trimmingCharacters(in: .whitespacesAndNewlines) == text { row.questionDraft = "" }
-      self.poll()
+    busy = true
+    error = nil
+    let epoch = generation
+    native.call(NativeRequests.Action(task_id: selected, action: action)) { [weak self] result in
+      guard let self else { return }
+      self.finishedRequest()
+      switch result {
+      case .success(let value):
+        let id = "branch-\(attempt)"
+        if self.roleQuestionDrafts[selected]?[id]?.trimmingCharacters(in: .whitespacesAndNewlines) == text {
+          self.roleQuestionDrafts[selected]?[id] = nil
+        }
+        if self.selected == selected {
+          let row = self.thread.row(id)
+          if row.questionDraft.trimmingCharacters(in: .whitespacesAndNewlines) == text { row.questionDraft = "" }
+        }
+        guard !self.closing && self.generation == epoch && self.visible else { return }
+        self.control = value.control
+        self.poll()
+      case .failure(let failure):
+        if !self.closing && self.generation == epoch && self.visible { self.failed(failure) }
+      }
     }
   }
   func action(_ name: Action) {
@@ -1228,7 +1252,7 @@ final class AppModel {
   private func adoptCreated(
     _ value: CreatedTaskReply, request: String, done: @escaping @MainActor @Sendable () -> Void
   ) {
-    if let selected { drafts[selected] = draft }
+    rememberDrafts()
     generation += 1
     historyLoading = false
     selected = value.task_id
@@ -1511,6 +1535,7 @@ final class AppModel {
           self.draft = ""
         }
         self.drafts.removeValue(forKey: id)
+        self.roleQuestionDrafts.removeValue(forKey: id)
         self.elicitationDrafts.removeValue(forKey: id)
         self.messageReceipts.removeValue(forKey: id)
         self.updateHome(value)

@@ -38,14 +38,20 @@ struct TrunkEntry: Identifiable, Equatable {
   @ObservationIgnored private var states: [String: TrunkRowState] = [:]
   @ObservationIgnored private var seen: Set<String> = []
   @ObservationIgnored private let parseMarkdown: (String, Bool) -> ParsedMarkdown
-  init(parseMarkdown: @escaping (String, Bool) -> ParsedMarkdown = { ParsedMarkdown($0, keepLines: $1) }) {
+  init(questionDrafts: [String: String] = [:],
+       parseMarkdown: @escaping (String, Bool) -> ParsedMarkdown = { ParsedMarkdown($0, keepLines: $1) }) {
     self.parseMarkdown = parseMarkdown
+    for (id, text) in questionDrafts { row(id).questionDraft = text }
   }
   @ObservationIgnored private var deleted: [String: UInt64] = [:]
   @ObservationIgnored private var metadataRevision: UInt64 = 0
 
   var items: [TrunkEntry] { order.compactMap { entries[$0] } }
   var firstOrdinal: Int64? { order.first.flatMap { entries[$0]?.ordinal } }
+  // Keep text from earlier pages too; changing tasks discards the received rows.
+  var questionDrafts: [String: String] {
+    states.compactMapValues { $0.questionDraft.isEmpty ? nil : $0.questionDraft }
+  }
 
   func row(_ id: String) -> TrunkRowState {
     if let value = states[id] { return value }

@@ -224,6 +224,7 @@ final class FakeNative: NativeCalling {
     checkHiddenSettings()
     checkRecommendationUndo()
     checkElicitationAnswer()
+    checkRoleQuestionDrafts()
     checkTaskTitle()
     checkFilesTab()
     checkPaneTiles()
@@ -484,6 +485,75 @@ private func checkTaskTitle() {
   precondition("\n  결제 재시도 막기  \n자세히".taskTitle == "결제 재시도 막기")
   precondition("# Release notes\n## Draft".taskTitle == "Release notes")
   precondition("#123 회귀 확인".taskTitle == "#123 회귀 확인")
+}
+
+// Unsent role questions follow the task, without retaining its loaded history.
+private func checkRoleQuestionDrafts() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown()
+  model.open()
+  native.reply("open", fixtureHome())
+  model.openTask(1)
+  native.reply("open_task", view("first"))
+  model.draft = "Main message draft"
+  model.thread.row("branch-2").questionDraft = "First task question"
+  model.thread.row("branch-3").questionDraft = "Earlier role question"
+  model.openTask(2)
+  native.reply("open_task", view("second"))
+  precondition(model.thread.row("branch-2").questionDraft.isEmpty,
+    "Matching row IDs in different tasks do not share question drafts")
+  model.thread.row("branch-2").questionDraft = "Second task question"
+  model.openTask(1)
+  native.reply("open_task", view("first-again"))
+  precondition(model.draft == "Main message draft")
+  precondition(model.thread.row("branch-2").questionDraft == "First task question",
+    "A role question draft survives navigating to another task and back")
+  // The earlier row need not be in the newly loaded page to keep its draft.
+  model.thread.row("branch-2").questionDraft = ""
+  model.openTask(2)
+  native.reply("open_task", view("second-again"))
+  precondition(model.thread.row("branch-2").questionDraft == "Second task question")
+  model.openTask(1)
+  native.reply("open_task", view("first-third"))
+  precondition(model.thread.row("branch-2").questionDraft.isEmpty,
+    "Clearing a draft does not restore an older cached value")
+  precondition(model.thread.row("branch-3").questionDraft == "Earlier role question")
+  model.openTask(1)
+  native.reply("open_task", view("reattached"))
+  precondition(model.thread.row("branch-3").questionDraft == "Earlier role question",
+    "Reattaching the same task preserves unsent role questions")
+  guard case .object(var control) = fixtureControl("reattached") else { preconditionFailure() }
+  control["can_ask_role"] = .bool(true)
+  model.control = try! JSONDecoder().decode(ControlSnapshot.self, from: JSONEncoder().encode(JSON.object(control)))
+  model.askRole(3, text: "Earlier role question")
+  native.reply("action", error: "Question was not accepted")
+  precondition(model.thread.row("branch-3").questionDraft == "Earlier role question",
+    "A failed question keeps its draft for retry")
+  model.askRole(3, text: "Earlier role question")
+  native.reply("action", .object(["control": .object(control)]))
+  model.openTask(2)
+  native.reply("open_task", view("after-send"))
+  model.openTask(1)
+  native.reply("open_task", view("sent"))
+  precondition(model.thread.row("branch-3").questionDraft.isEmpty,
+    "An accepted question does not reappear as an unsent draft")
+  model.control = try! JSONDecoder().decode(ControlSnapshot.self, from: JSONEncoder().encode(JSON.object(control)))
+  model.thread.row("branch-3").questionDraft = "Accepted while hidden"
+  model.askRole(3, text: "Accepted while hidden")
+  model.detached()
+  native.reply("action", .object(["control": .object(control)]))
+  model.shown()
+  native.reply("open_task", view("shown-after-send"))
+  precondition(model.thread.row("branch-3").questionDraft.isEmpty,
+    "A question accepted while the window is closed does not return as a draft")
+  model.thread.row("branch-3").questionDraft = "Discard on trash"
+  model.trashTask(1)
+  native.reply("trash_task", fixtureHome())
+  model.openTask(1)
+  native.reply("open_task", view("restored"))
+  precondition(model.thread.row("branch-3").questionDraft.isEmpty,
+    "Trashing a task clears its role questions together with its message draft")
 }
 
 // An MCP form answer goes to its prompt; declining never carries what was typed.
