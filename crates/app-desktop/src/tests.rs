@@ -2753,6 +2753,7 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
     {
         let mut attempt = Attempt {
             question_for: None,
+            question_id: None,
             account_label: None,
             id: index as i64 + 1,
             task_id: p.task.id,

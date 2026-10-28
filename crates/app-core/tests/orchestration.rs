@@ -1423,6 +1423,26 @@ fn direct_role_questions_resume_read_only_without_opening_the_lead() -> Result<(
             .store
             .ask_role(p.task.id, flow.revision, original, "Overlap")
             .is_err());
+        let accepted = p.store.thread_open(p.task.id, 100)?;
+        assert!(
+            serde_json::to_string(&accepted.items)?.contains("What did you check?"),
+            "An accepted question must be visible before an attempt starts: {which:?}"
+        );
+        let paused = flow::advance(
+            &mut p.store,
+            p.task.id,
+            &[],
+            &models.catalog,
+            &models.policy,
+            &mut Host::new(),
+        )?;
+        assert!(matches!(paused, flow::Status::Paused(_)));
+        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
+        p.reopen()?;
+        assert!(
+            serde_json::to_string(&p.store.thread_open(p.task.id, 100)?.items)?
+                .contains("What did you check?")
+        );
         let mut host = Host::new();
         host.probe_question = Some((p.db.clone(), original));
         let status = models.advance(&mut p, &mut host)?;
@@ -1463,6 +1483,8 @@ fn direct_role_questions_resume_read_only_without_opening_the_lead() -> Result<(
             })
             .unwrap();
         assert_eq!(branch.replies.len(), 1);
+        assert_eq!(branch.replies[0].question, "What did you check?");
+        assert_eq!(branch.replies[0].attempts.len(), 1);
         assert!(serde_json::to_string(&branch.replies)?.contains("Role answer"));
         assert_eq!(
             p.store
@@ -1475,7 +1497,7 @@ fn direct_role_questions_resume_read_only_without_opening_the_lead() -> Result<(
         p.reopen()?;
         let revision = p.store.workflow(p.task.id)?.unwrap().revision;
         p.store
-            .ask_role(p.task.id, revision, original, "And then?")?;
+            .ask_role(p.task.id, revision, original, "What did you check?")?;
         let mut command_host = Host::new();
         command_host.native_command = Some("printf forbidden > history.txt".into());
         assert_eq!(
@@ -1483,6 +1505,24 @@ fn direct_role_questions_resume_read_only_without_opening_the_lead() -> Result<(
             flow::Status::Completed
         );
         assert_eq!(p.store.report(p.task.id)?.calls.lead, 1);
+        let page = p.store.thread_open(p.task.id, 100)?;
+        let branch = page
+            .items
+            .iter()
+            .find_map(|item| match &item.value {
+                app_core::thread::Item::Branch { branch } if branch.attempt_id == original => {
+                    Some(branch)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            branch.replies.len(),
+            2,
+            "Identical questions remain distinct"
+        );
+        assert_ne!(branch.replies[0].id, branch.replies[1].id);
+        assert!(branch.replies.iter().all(|q| q.attempts.len() == 1));
         assert_eq!(
             fs::read_to_string(p.workspace.join("history.txt"))?,
             "original"
@@ -1584,6 +1624,26 @@ fn direct_role_question_restores_saved_evidence_when_session_is_gone() -> Result
                 && input.contains("Plain instruction for verification")
         );
         assert_eq!(report.calls.lead, 1);
+        let page = p.store.thread_open(p.task.id, 100)?;
+        let branch = page
+            .items
+            .iter()
+            .find_map(|item| match &item.value {
+                app_core::thread::Item::Branch { branch }
+                    if branch.attempt_id == flow.calls[0].attempt_id =>
+                {
+                    Some(branch)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            branch.replies.len(),
+            1,
+            "A session retry must not repeat the question"
+        );
+        assert_eq!(branch.replies[0].question, "What was reviewed?");
+        assert_eq!(branch.replies[0].attempts.len(), report.attempts.len() - 2);
     }
     Ok(())
 }

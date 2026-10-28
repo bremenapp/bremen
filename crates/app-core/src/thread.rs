@@ -18,6 +18,6 @@ mod item;
 mod tests;
 use item::Content;
 pub use item::{
-    Block, Branch, BranchState, CommandRecord, Item, Lead, LeadKind, ProseAuthor, ThreadItem,
-    ToolTally,
+    Block, Branch, BranchState, CommandRecord, Item, Lead, LeadKind, ProseAuthor, RoleReply,
+    ThreadItem, ToolTally,
 };

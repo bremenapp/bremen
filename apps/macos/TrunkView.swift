@@ -119,8 +119,13 @@ struct TrunkView: View {
   private var live: LiveChip.Part? {
     for item in items.reversed() {
       switch item.value {
-      case .branch(let branch) where branch.state == .now:
-        return .init(symbol: branch.symbol, name: branch.role, start: branch.startedMs, waits: waiting)
+      case .branch(let branch):
+        if let reply = branch.replyAttempts.last(where: { $0.state == .now }) {
+          return .init(symbol: reply.symbol, name: reply.role, start: reply.startedMs, waits: waiting)
+        }
+        if branch.state == .now {
+          return .init(symbol: branch.symbol, name: branch.role, start: branch.startedMs, waits: waiting)
+        }
       case .lead(let lead) where lead.live:
         return .init(symbol: .compass, name: "Lead", start: lead.startedMs, waits: waiting)
       default: continue
@@ -432,7 +437,7 @@ struct BranchView: View {
 
   private var now: Bool { branch.state == .now }
   static func questionEnabled(_ branch: TrunkBranch, atUserBoundary: Bool) -> Bool {
-    atUserBoundary && branch.state != .now && !(branch.replies ?? []).contains { $0.state == .now }
+    atUserBoundary && branch.state != .now && !branch.replyAttempts.contains { $0.state == .now }
   }
   private var questionEnabled: Bool { Self.questionEnabled(branch, atUserBoundary: canAsk) }
   private var failed: Bool { branch.endReason == .error }
@@ -485,9 +490,8 @@ struct BranchView: View {
           BlockList(blocks: branch.blocks, inspect: inspect, live: now, liveLabel: branch.liveLabel)
             .padding(.leading, 14).padding(.top, 2)
             .overlay(alignment: .leading) { Rectangle().fill(Palette.branch).frame(width: 1) }
-          ForEach(branch.replies ?? [], id: \.attemptID) { reply in
-            RoleReplyView(reply: reply, inspect: inspect,
-              render: render.replies?[String(reply.attemptID)] ?? ThreadRender())
+          ForEach(branch.replies ?? [], id: \.id) { reply in
+            RoleReplyView(reply: reply, inspect: inspect, render: render)
           }
           if ask != nil {
             RoleQuestionComposer(role: branch.role, text: Binding(get: { state.questionDraft }, set: { state.questionDraft = $0 }),
@@ -571,22 +575,22 @@ struct RoleQuestionComposer: View {
 }
 
 private struct RoleReplyView: View {
-  let reply: TrunkBranch
+  let reply: RoleReply
   let inspect: (TimelineReference) -> Void
   let render: ThreadRender
-  private var tone: RoleTone {
-    reply.endReason == .error ? .failed : reply.state == .now ? .now : .done
-  }
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      InstructionLine(text: reply.title)
-      HStack(spacing: 6) {
-        RoleChip(symbol: reply.symbol, name: reply.role, tone: tone,
-          start: reply.startedMs, end: reply.endedMs)
-        ModelTail(model: reply.model, provider: reply.provider, effort: reply.effort, account: nil)
+      InstructionLine(text: reply.question)
+      ForEach(reply.attempts, id: \.attemptID) { attempt in
+        HStack(spacing: 6) {
+          RoleChip(symbol: attempt.symbol, name: attempt.role,
+            tone: attempt.endReason == .error ? .failed : attempt.state == .now ? .now : .done,
+            start: attempt.startedMs, end: attempt.endedMs)
+          ModelTail(model: attempt.model, provider: attempt.provider, effort: attempt.effort, account: nil)
+        }
+        BlockList(blocks: attempt.blocks, inspect: inspect, live: attempt.state == .now, liveLabel: attempt.liveLabel)
+          .environment(\.threadRender, render.replies?[String(attempt.attemptID)] ?? ThreadRender())
       }
-      BlockList(blocks: reply.blocks, inspect: inspect, live: reply.state == .now, liveLabel: reply.liveLabel)
-        .environment(\.threadRender, render)
     }
     .padding(.leading, 14).padding(.top, 6)
   }

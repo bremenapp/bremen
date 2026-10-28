@@ -120,10 +120,16 @@ extension [TrunkBlock] {
   }
 }
 
+struct RoleReply: Codable, NativeValue, Equatable {
+  let id: Int64
+  let question: String
+  let attempts: [TrunkBranch]
+}
+
 struct TrunkBranch: Codable, NativeValue, Equatable {
   enum State: String, Codable, Sendable, Equatable { case now, done }
   let attemptID: Int64
-  var replies: [TrunkBranch]? = nil
+  var replies: [RoleReply]? = nil
   let title: String
   let role: String
   let symbol: RoleSymbol
@@ -141,6 +147,8 @@ struct TrunkBranch: Codable, NativeValue, Equatable {
   let blocks: [TrunkBlock]
   // What the running attempt is doing now, from its latest running tool.
   var liveLabel: String?
+
+  var replyAttempts: [TrunkBranch] { (replies ?? []).flatMap(\.attempts) }
 }
 
 struct TrunkLead: Codable, NativeValue, Equatable {

@@ -193,7 +193,7 @@ impl RenderFacts {
         };
         let mut facts = Self::default();
         if let Item::Branch { branch } = item {
-            for reply in &branch.replies {
+            for reply in branch.replies.iter().flat_map(|r| &r.attempts) {
                 let render = Self::new(&Item::Branch {
                     branch: reply.clone(),
                 });

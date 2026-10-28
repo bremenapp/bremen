@@ -432,6 +432,17 @@ fn project_chapter(update: &mut Update<'_>, input: &Input, attempt: i64) -> Resu
         values.push((ordinal, input.section(chapter, &[], true, true)));
     }
     if let Some((_, Item::Branch { branch })) = values.first_mut() {
+        let mut questions = update.db.prepare("SELECT data FROM thread_rows WHERE task_id=?1 AND attempt_id=?2 AND json_extract(data,'$.payload.kind')='role_question' ORDER BY ordinal")?;
+        for raw in questions.query_map(params![update.task, attempt], |r| r.get::<_, String>(0))? {
+            let row: Row = store::decode(raw?)?;
+            if let Some(TimelinePayload::RoleQuestion { id, question }) = row.payload {
+                branch.replies.push(super::RoleReply {
+                    id,
+                    question,
+                    attempts: vec![],
+                });
+            }
+        }
         let mut query = update.db.prepare("SELECT data FROM thread_facts WHERE task_id=?1 AND kind='chapter' AND json_extract(data,'$.question_for')=?2 ORDER BY id")?;
         let replies = query
             .query_map(params![update.task, attempt], |r| r.get::<_, String>(0))?
@@ -450,7 +461,19 @@ fn project_chapter(update: &mut Update<'_>, input: &Input, attempt: i64) -> Resu
             )?;
             let refs = rows.iter().map(|(_, _, row)| row).collect::<Vec<_>>();
             if let Item::Branch { branch: answer } = input.section(&reply, &refs, true, true) {
-                branch.replies.push(answer);
+                if let Some(question) = reply
+                    .question_id
+                    .and_then(|id| branch.replies.iter_mut().find(|q| q.id == id))
+                {
+                    question.attempts.push(answer);
+                } else {
+                    // Older attempts predate accepted-question identities.
+                    branch.replies.push(super::RoleReply {
+                        id: -reply.attempt_id,
+                        question: answer.title.clone(),
+                        attempts: vec![answer],
+                    });
+                }
             }
         }
     }

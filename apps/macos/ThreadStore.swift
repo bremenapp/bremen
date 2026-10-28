@@ -99,14 +99,14 @@ struct TrunkEntry: Identifiable, Equatable {
     let blocks: [TrunkBlock]
     switch value {
     case .lead(let lead): blocks = lead.blocks.steps
-    case .branch(let branch): blocks = branch.blocks.steps + (branch.replies ?? []).flatMap { $0.blocks.steps }
+    case .branch(let branch): blocks = branch.blocks.steps + branch.replyAttempts.flatMap { $0.blocks.steps }
     default: blocks = []
     }
     for case .prose(_, let text, let streaming, _, _) in blocks {
       let live: Bool
       switch value {
       case .lead(let lead): live = lead.live
-      case .branch(let branch): live = branch.state == .now || (branch.replies ?? []).contains { $0.state == .now }
+      case .branch(let branch): live = branch.state == .now || branch.replyAttempts.contains { $0.state == .now }
       default: live = false
       }
       let shown = streaming && live ? text + " ▍" : text

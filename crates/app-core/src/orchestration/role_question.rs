@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RoleQuestion {
+    #[serde(default)]
+    pub id: Option<i64>,
     pub call: i64,
     pub previous_action: Action,
     pub previous_source: ModelRequest,
@@ -70,7 +72,9 @@ impl Store {
             "Answer a direct user question".into(),
         )?;
         request.purpose = Purpose::ReadOnly;
+        let question_id = flow.revision;
         flow.role_question = Some(RoleQuestion {
+            id: Some(question_id),
             call,
             previous_action: flow.action.clone(),
             previous_source: flow.source.clone(),
@@ -87,6 +91,10 @@ impl Store {
             crate::timeline::entry(crate::timeline::TimelineKind::Task, "User question".into());
         entry.source = Some(crate::timeline::source(&tx, call)?);
         entry.detail = text.trim().into();
+        entry.payload = Some(crate::timeline::TimelinePayload::RoleQuestion {
+            id: question_id,
+            question: text.trim().into(),
+        });
         crate::timeline::append(&tx, task_id, entry)?;
         tx.commit()?;
         Ok(())

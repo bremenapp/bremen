@@ -230,6 +230,9 @@ pub struct Attempt {
     /// Original role call whose branch owns this direct user question.
     #[serde(default)]
     pub question_for: Option<i64>,
+    /// Accepted question identity, shared by its retries before or after a launch.
+    #[serde(default)]
+    pub question_id: Option<i64>,
     /// Lead waiting for this role tool; its lease returns only after confirmed cleanup.
     #[serde(default)]
     pub parent_attempt: Option<i64>,
