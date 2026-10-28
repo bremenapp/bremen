@@ -291,21 +291,180 @@ fn selected_execution_reads_only_fresh_account_billing_and_settings() -> Result<
         assert!(error.to_string().contains("not in the connected account's catalog"));
         assert_eq!(metadata_probe::process_count(), 0);
         drop(probe);
-        client.compatibility = None;
-        let probe = MetadataProbe::start(client.provider, "test");
-        let error = client.discover_for_execution(&mut project.store, &project.workspace, false, &assignment).err().unwrap();
-        assert!(error.to_string().contains("no successful connection check"));
-        client.reject_connection("Required subscription settings could not be verified.".into())?;
-        let error = client.discover_for_execution(&mut project.store, &project.workspace, false, &assignment).err().unwrap();
-        assert!(error.to_string().contains("Required subscription settings"));
-        assert_eq!(metadata_probe::process_count(), 0);
-        drop(probe);
     }
     Ok(())
 }
 
 #[test]
-fn thin_execution_read_rejects_connection_evidence_invalidated_during_io() -> Result<()> {
+fn invalid_connection_evidence_retries_full_discovery_once_then_returns_to_thin_reads() -> Result<()>
+{
+    for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
+        for failed in [false, true] {
+            let mut project = Project::try_new()?;
+            let fixture = project.fixture(provider)?;
+            let mut client = fixture.configured();
+            let discovery = client.discover(&mut project.store, &project.workspace)?;
+            client.accept_discovery(&discovery)?;
+            let assignment = assignment(&discovery);
+            let probe = MetadataProbe::start(client.provider, "test");
+            client.discover(&mut project.store, &project.workspace)?;
+            let full_processes = metadata_probe::process_count();
+            drop(probe);
+            if failed {
+                client.reject_connection("The metadata request timed out.".into())?;
+            } else {
+                client.compatibility = None;
+            }
+            let probe = MetadataProbe::start(client.provider, "test");
+            let recovered = client.discover_for_execution(
+                &mut project.store,
+                &project.workspace,
+                false,
+                &assignment,
+            )?;
+            assert_eq!(
+                metadata_probe::process_count(),
+                full_processes,
+                "{provider:?}"
+            );
+            drop(probe);
+            recovered.authorize(&assignment, &policy(&discovery, &assignment))?;
+            {
+                let connections = project.store.connections.read().unwrap();
+                assert!(connections.clients[0].connection_error.is_none());
+                assert!(connections.clients[0].compatibility.is_some());
+            }
+            let probe = MetadataProbe::start(client.provider, "test");
+            client.discover_for_execution(
+                &mut project.store,
+                &project.workspace,
+                false,
+                &assignment,
+            )?;
+            assert_eq!(
+                metadata_probe::process_count(),
+                if provider == Provider::Antigravity {
+                    3
+                } else {
+                    1
+                }
+            );
+            drop(probe);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn recovered_claude_connection_keeps_optional_hook_checks_optional_on_the_next_start() -> Result<()>
+{
+    let mut project = Project::try_new()?;
+    let fixture = project.fixture(Provider::Claude)?;
+    let mut client = fixture.configured();
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    client.accept_discovery(&discovery)?;
+    let assignment = assignment(&discovery);
+    let policy = policy(&discovery, &assignment);
+    client.reject_connection("The metadata request timed out.".into())?;
+    project.mode(Provider::Claude, "hooks")?;
+    let recovered = client.discover_for_execution(
+        &mut project.store,
+        &project.workspace,
+        false,
+        &assignment,
+    )?;
+    recovered.authorize(&assignment, &policy)?;
+    let compatibility = recovered.compatibility();
+    assert!(compatibility
+        .unverified
+        .iter()
+        .any(|item| item == "hook isolation"));
+    {
+        let connections = project.store.connections.read().unwrap();
+        assert!(connections.clients[0].connection_error.is_none());
+        assert!(connections.clients[0].compatibility.is_some());
+    }
+    let root = fixture.executable.parent().unwrap();
+    fs::write(root.join("trace-metadata"), "")?;
+    let probe = MetadataProbe::start(client.provider, "test");
+    let next = client.discover_for_execution(
+        &mut project.store,
+        &project.workspace,
+        false,
+        &assignment,
+    )?;
+    next.authorize(&assignment, &policy)?;
+    assert_eq!(
+        serde_json::to_value(next.compatibility())?,
+        serde_json::to_value(compatibility)?
+    );
+    assert_eq!(metadata_probe::process_count(), 1);
+    drop(probe);
+    assert_eq!(fs::read_to_string(root.join("processes"))?, "process\n");
+    assert_eq!(
+        fs::read_to_string(root.join("requests"))?,
+        "initialize\nget_binary_version\nget_hooks_listing\nget_settings\nget_usage\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn failed_execution_rechecks_keep_identity_and_settings_denials_and_update_the_reason() -> Result<()>
+{
+    for (provider, mode, reason) in [
+        (Provider::Codex, "agents-enabled", "effective settings"),
+        (
+            Provider::Claude,
+            "advisor-still-enabled",
+            "billing and settings isolation",
+        ),
+        (
+            Provider::Antigravity,
+            "terminal-sandbox",
+            "current inherited subscription settings",
+        ),
+    ] {
+        for wrong_account in [false, true] {
+            let mut project = Project::try_new()?;
+            let fixture = project.fixture(provider)?;
+            let mut client = fixture.configured();
+            let discovery = client.discover(&mut project.store, &project.workspace)?;
+            client.accept_discovery(&discovery)?;
+            let mut assignment = assignment(&discovery);
+            if wrong_account {
+                client.account = Some("different-account".into());
+                assignment.model.account = "different-account".into();
+            } else {
+                project.mode(provider, mode)?;
+            }
+            client.reject_connection("The metadata request timed out.".into())?;
+            let error = client
+                .discover_for_execution(&mut project.store, &project.workspace, false, &assignment)
+                .err()
+                .unwrap_or_else(|| {
+                    panic!("{provider:?} must reject the fresh failure (wrong account: {wrong_account}, mode: {mode})")
+                });
+            assert!(
+                format!("{error:#}").contains(if wrong_account {
+                    "signed-in account differs"
+                } else {
+                    reason
+                }),
+                "{error:#}"
+            );
+            let connections = project.store.connections.read().unwrap();
+            assert_eq!(
+                connections.clients[0].connection_error.as_deref(),
+                Some(error.to_string().as_str())
+            );
+            assert!(connections.clients[0].compatibility.is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn thin_execution_read_rechecks_connection_evidence_invalidated_during_io() -> Result<()> {
     use std::sync::{Arc, RwLock};
 
     let mut project = Project::try_new()?;
@@ -327,18 +486,23 @@ fn thin_execution_read_rejects_connection_evidence_invalidated_during_io() -> Re
             connections.write().unwrap().clients[0].reject_connection(reason.into())
         }),
     );
+    metadata.set_connection_writer(Box::new(|_, _, _| Ok(())))?;
     project.store.set_metadata_policy(metadata);
-    let error = client
-        .discover_for_execution(&mut project.store, &project.workspace, false, &assignment)
-        .err()
-        .expect("A completed failure must invalidate evidence from the in-flight read");
-    assert_eq!(error.to_string(), reason);
-    let connections = project.store.connections.read().unwrap();
-    assert!(connections.clients[0].compatibility.is_none());
+    let root = client.executable.parent().unwrap();
+    fs::write(root.join("trace-metadata"), "")?;
+    client.discover_for_execution(&mut project.store, &project.workspace, false, &assignment)?;
+    let requests = fs::read_to_string(root.join("requests"))?;
     assert_eq!(
-        connections.clients[0].connection_error.as_deref(),
-        Some(reason)
+        requests
+            .lines()
+            .filter(|line| *line == "model/list")
+            .count(),
+        1,
+        "Evidence invalidated during a thin read requires exactly one full recheck"
     );
+    let connections = project.store.connections.read().unwrap();
+    assert!(connections.clients[0].compatibility.is_some());
+    assert!(connections.clients[0].connection_error.is_none());
     Ok(())
 }
 
@@ -535,7 +699,7 @@ fn fresh_execution_reads_keep_account_quota_and_settings_rejections() -> Result<
         }
         let (mode, reason) = match provider {
             Provider::Codex => continue,
-            Provider::Claude => ("hooks", "hook isolation"),
+            Provider::Claude => ("advisor-still-enabled", "billing and settings isolation"),
             Provider::Antigravity => (
                 "terminal-sandbox",
                 "current inherited subscription settings",

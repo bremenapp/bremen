@@ -49,7 +49,7 @@ pub struct CodexQuota {
     pub rejection_expires_ms: Option<i64>,
 }
 impl CodexQuota {
-    /// Refresh expired evidence only when it carries no known denial.
+    /// Refresh expired observations even above a cap, unless the provider reports a denial.
     pub(super) fn refresh_required(&self, a: &Assignment, p: &Policy, now: i64) -> bool {
         if (self.ordinary_usage_allowed != Some(true)
             && !(p.allows_credits(crate::providers::Provider::Codex, &a.model.account)
@@ -81,10 +81,6 @@ impl CodexQuota {
             else {
                 return false;
             };
-            let ceiling = limit.ceiling(observation.resets_ms);
-            if observation.used_percent >= ceiling {
-                return false;
-            }
             stale |= (observation.observed_ms >= 0
                 && observation.observed_ms <= now
                 && now - observation.observed_ms > limit.max_age_ms)

@@ -718,6 +718,178 @@ fn codex_lead_keeps_its_session_through_notifications_sent_while_a_role_works() 
 }
 
 #[test]
+fn stale_capped_native_approval_reaches_the_limit_question_after_cleanup() -> Result<()> {
+    use app_core::interactive::{RuntimeConfig, TaskRuntime};
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    struct DelayedApproval {
+        host: Host,
+        runtime: TaskRuntime,
+        model: app_core::ModelId,
+        provider: Provider,
+        peer: PathBuf,
+        pending_since: Option<Instant>,
+        reads_before: Option<usize>,
+        approved: bool,
+        deadline: Instant,
+    }
+    impl DelayedApproval {
+        fn reads(&self) -> Result<usize> {
+            Ok(match self.provider {
+                Provider::Codex => fs::read_to_string(self.peer.join("quota-reads"))?
+                    .lines()
+                    .count(),
+                Provider::Claude => fs::read_to_string(self.peer.join("usage-reads"))?.parse()?,
+                Provider::Antigravity => unreachable!(),
+            })
+        }
+    }
+    impl flow::Host for DelayedApproval {
+        fn approval(
+            &mut self,
+            request: &NativeApproval,
+        ) -> Result<Option<codex::ApprovalDecision>> {
+            if self.pending_since.is_none() {
+                self.reads_before = Some(self.reads()?);
+                let mut policy = self.runtime.policy()?;
+                let rule = policy
+                    .models
+                    .iter_mut()
+                    .find(|rule| rule.model == self.model)
+                    .unwrap();
+                // Expire the fixture's cached 10% usage without waiting for the
+                // production 60-second age; native adapter tests cover that age.
+                for limit in &mut rule.limits {
+                    limit.max_age_ms = 5_000;
+                    if limit.window == "300m" {
+                        limit.max_percent = 5.;
+                    }
+                }
+                self.runtime.set_policy(policy)?;
+                self.pending_since = Some(Instant::now());
+            }
+            if self.pending_since.unwrap().elapsed() <= Duration::from_millis(5_100) {
+                return Ok(None);
+            }
+            fs::write(
+                self.peer.join("mode"),
+                if self.provider == Provider::Codex {
+                    "quota-high"
+                } else {
+                    "high"
+                },
+            )?;
+            let answer = self.host.approval(request)?;
+            assert_eq!(answer, Some(codex::ApprovalDecision::Approve));
+            self.approved = true;
+            Ok(answer)
+        }
+        fn activity(&mut self, activity: flow::Activity<'_>) {
+            self.host.activity(activity);
+        }
+        fn command_permission(
+            &mut self,
+            request: &CommandRequest,
+        ) -> Result<Option<CommandPermission>> {
+            self.host.command_permission(request)
+        }
+        fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
+            self.host.command_stop(command)
+        }
+        fn agent_stop(
+            &mut self,
+            attempt: &Attempt,
+            turn: &str,
+            tools: &[AgentToolRun],
+        ) -> Result<Option<AgentStop>> {
+            self.host.agent_stop(attempt, turn, tools)
+        }
+        fn cancelled(&mut self, active: flow::Active) -> Result<bool> {
+            ensure!(
+                Instant::now() < self.deadline,
+                "The quota approval fixture timed out"
+            );
+            self.host.cancelled(active)
+        }
+    }
+
+    for which in [Provider::Codex, Provider::Claude] {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        let model = first.model.clone();
+        start(&mut p, first, &[])?;
+        let command = "/usr/bin/touch quota-approved.txt";
+        script(
+            &p,
+            which,
+            json!({"orchestrator":[{
+                "command":command, "calls":[], "text":"The command must remain unexecuted"
+            }]}),
+        )?;
+        let mut runtime = TaskRuntime::try_new(
+            &p.db,
+            RuntimeConfig {
+                catalog: models.catalog.clone(),
+                clients: models.clients.clone(),
+                policy: models.policy.clone(),
+            },
+        )?;
+        runtime.configure_metadata_policy(Box::new(|_, _| Ok(())))?;
+        runtime.attach_metadata_store(&mut p.store);
+        let mut host = Host::new();
+        host.native_command = Some(command.into());
+        let mut host = DelayedApproval {
+            host,
+            runtime,
+            model: model.clone(),
+            provider: which,
+            peer: p.root.path().join(which.name()),
+            pending_since: None,
+            reads_before: None,
+            approved: false,
+            deadline: Instant::now() + Duration::from_secs(60),
+        };
+        let status = models.advance(&mut p, &mut host)?;
+        assert!(host.approved, "{which:?}: {status:?}");
+        assert_eq!(host.reads()? - host.reads_before.unwrap(), 1, "{which:?}");
+        let question = p
+            .store
+            .limit_question(p.task.id)?
+            .with_context(|| format!("{which:?}: no limit question after {status:?}"))?;
+        assert_eq!(question.model, model);
+        assert_eq!(question.role, "orchestrator");
+        assert_eq!(question.window.as_deref(), Some("300m"));
+        assert!(question.can_continue);
+        assert!(
+            matches!(status, flow::Status::QuotaWait { resets_ms, .. } if resets_ms == question.resets_ms)
+        );
+        assert!(
+            !p.workspace.join("quota-approved.txt").exists(),
+            "{which:?}"
+        );
+        assert!(p.store.workflow(p.task.id)?.unwrap().active.is_none());
+        assert_eq!(p.store.task(p.task.id)?.state, TaskState::Waiting);
+        let attempts = p.store.report(p.task.id)?.attempts;
+        assert_eq!(attempts.len(), 1, "{which:?}");
+        assert!(
+            attempts[0]
+                .attempt
+                .stop
+                .as_ref()
+                .is_some_and(StopEvidence::confirmed),
+            "{which:?}"
+        );
+        let db = rusqlite::Connection::open(&p.db)?;
+        let leases: i64 = db.query_row("SELECT (SELECT count(*) FROM leases WHERE task_id=?1) + (SELECT count(*) FROM command_leases WHERE task_id=?1)", [p.task.id], |row| row.get(0))?;
+        assert_eq!(leases, 0, "{which:?}");
+        host.runtime.shutdown()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_role_that_reaches_its_limit_asks_about_that_role_with_the_workspace_free() -> Result<()> {
     // The lead's own session is stopped without a provider report when a role
     // it called cannot be admitted. The limit question must still reach the

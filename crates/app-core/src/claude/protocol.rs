@@ -204,8 +204,7 @@ impl ClaudeQuota {
         }
         self.blocked = true;
     }
-    /// Refresh only expired, otherwise usable evidence. A reported rejection,
-    /// enabled overage or reached cap still stops work without a metadata retry.
+    /// Refresh expired observations even above a cap; provider and billing denials do not retry.
     pub(super) fn refresh_required(&self, a: &Assignment, p: &Policy, now: i64) -> bool {
         let Some(rule) = p.models.iter().find(|m| m.model == a.model) else {
             return false;
@@ -237,10 +236,6 @@ impl ClaudeQuota {
             else {
                 return false;
             };
-            let ceiling = limit.ceiling(observation.resets_ms);
-            if observation.used_percent >= ceiling {
-                return false;
-            }
             stale |= (observation.observed_ms >= 0
                 && observation.observed_ms <= now
                 && now - observation.observed_ms > limit.max_age_ms)

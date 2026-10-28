@@ -473,6 +473,109 @@ fn selected_assignment(host: &AppHost) -> Assignment {
 }
 
 #[test]
+fn daily_timeout_is_rechecked_at_execution_and_the_saved_error_is_cleared() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    host.cli_checks.stop();
+    // Missing evidence also represents settings written before connection receipts were stored.
+    let mut next = host.settings.clone();
+    next.runtime.clients[0].connection_evidence = None;
+    host.save_settings(&next)?;
+    host.replace_settings(next)?;
+    p.mode(FixtureProvider::Codex, "pause-model-list")?;
+    host.cli_checks.expire();
+    host.dispatch(Request::CheckCliVersions {})?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while host.cli_checks.busy() {
+        ensure!(
+            Instant::now() < deadline,
+            "The daily metadata timeout did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        host.dispatch(Request::Home { before: None })?;
+    }
+    let failed = host.settings.runtime.clients[0].clone();
+    let reason = failed
+        .connection_error
+        .as_deref()
+        .context("The daily check must record its timeout")?;
+    assert!(failed
+        .executable
+        .parent()
+        .unwrap()
+        .join("models-ready")
+        .exists());
+    assert!(reason.contains("model catalog"), "{reason}");
+    assert!(failed.compatibility.is_none());
+    let path = p.root.path().join("settings.json");
+    let saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    assert_eq!(saved["runtime"]["clients"][0]["connection_error"], reason);
+    p.mode(FixtureProvider::Codex, "")?;
+    let root = failed.executable.parent().unwrap();
+    fs::write(root.join("trace-metadata"), "")?;
+    run_local_turn(&mut host)?;
+    let requests = fs::read_to_string(root.join("requests"))?;
+    assert_eq!(
+        requests
+            .lines()
+            .filter(|line| *line == "model/list")
+            .count(),
+        1
+    );
+    let saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    assert!(saved["runtime"]["clients"][0]["connection_error"].is_null());
+    assert!(saved["runtime"]["clients"][0]["compatibility"].is_object());
+    let assignment = selected_assignment(&host);
+    fs::write(root.join("requests"), "")?;
+    fs::write(root.join("processes"), "")?;
+    failed.discover_for_execution(&mut host.store, &p.workspace, false, &assignment)?;
+    assert_eq!(fs::read_to_string(root.join("processes"))?, "process\n");
+    assert!(!fs::read_to_string(root.join("requests"))?.contains("model/list"));
+    Ok(())
+}
+
+#[test]
+fn failed_execution_recheck_saves_its_reason_without_discarding_the_catalog() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    host.cli_checks.stop();
+    let mut next = host.settings.clone();
+    next.runtime.clients[0].reject_connection("The metadata request timed out.".into())?;
+    host.save_settings(&next)?;
+    host.replace_settings(next)?;
+    let catalog = host.settings.runtime.catalog.clone();
+    let policy = host.settings.runtime.policy.clone();
+    let assignment = selected_assignment(&host);
+    let client = host.settings.runtime.clients[0].clone();
+    for mode in ["wrong-account", "agents-enabled"] {
+        p.mode(FixtureProvider::Codex, mode)?;
+        let error = client
+            .discover_for_execution(&mut host.store, &p.workspace, false, &assignment)
+            .err()
+            .expect("An invalid account or configuration must deny execution");
+        let saved: Value = serde_json::from_slice(&fs::read(p.root.path().join("settings.json"))?)?;
+        assert_eq!(
+            saved["runtime"]["clients"][0]["connection_error"],
+            error.to_string()
+        );
+        assert!(saved["runtime"]["clients"][0]["compatibility"].is_null());
+        assert_eq!(saved["runtime"]["catalog"], serde_json::to_value(&catalog)?);
+        assert_eq!(saved["runtime"]["policy"], serde_json::to_value(&policy)?);
+        let current = host.runtime.configuration()?;
+        assert_eq!(
+            current.clients[0].connection_error.as_deref(),
+            Some(error.to_string().as_str())
+        );
+        assert_eq!(current.catalog, catalog);
+    }
+    // A retry is still possible after more than one recorded failure.
+    p.mode(FixtureProvider::Codex, "")?;
+    client.discover_for_execution(&mut host.store, &p.workspace, false, &assignment)?;
+    assert!(host.runtime.configuration()?.clients[0]
+        .connection_error
+        .is_none());
+    Ok(())
+}
+
+#[test]
 fn execution_fallback_persists_and_a_stale_settings_edit_keeps_new_evidence() -> Result<()> {
     let (p, mut host) = fixture()?;
     host.cli_checks.stop();

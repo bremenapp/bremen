@@ -420,6 +420,96 @@ fn expire_native_quota(s: &mut ClaudeAttempt) {
 }
 
 #[test]
+fn native_stale_capped_approval_refreshes_before_deciding_and_keeps_provider_denials() {
+    for mode in [
+        "fresh-cap",
+        "stale-cap",
+        "stale-reset",
+        "mixed-windows",
+        "expired-reset",
+        "provider-blocked",
+    ] {
+        let mut p = Project::new();
+        p.mode("native-command");
+        fs::write(
+            p.root.path().join("native-command"),
+            "printf approved > approved.txt",
+        )
+        .unwrap();
+        let mut session = connect(&mut p);
+        session
+            .start_turn(&mut p.store, "check quota before approval")
+            .unwrap();
+        let request = approval(&mut session, &mut p.store);
+        let now = claude::now().unwrap();
+        for observation in &mut session.state.quota.observations {
+            let primary = observation.bucket.window == "300m";
+            if primary {
+                observation.used_percent = 90.;
+            }
+            observation.observed_ms = if mode == "fresh-cap"
+                || mode == "expired-reset"
+                || (mode == "mixed-windows" && primary)
+            {
+                now
+            } else {
+                now - 61_000
+            };
+            if mode == "expired-reset" && primary {
+                observation.resets_ms = now - 1;
+            }
+        }
+        if mode == "provider-blocked" {
+            session.state.quota.blocked = true;
+            session.state.quota.exhaustion_only = false;
+        }
+        let reads = || {
+            fs::read_to_string(p.root.path().join("usage-reads"))
+                .unwrap()
+                .parse::<u32>()
+                .unwrap()
+        };
+        let before = reads();
+        p.mode(if matches!(mode, "stale-reset" | "expired-reset") {
+            ""
+        } else {
+            "high"
+        });
+        let result = session.answer_approval(&mut p.store, &request, ApprovalDecision::Approve);
+        if mode == "provider-blocked" {
+            assert!(
+                result.is_err(),
+                "Explicit provider blocks must deny without refreshing"
+            );
+        } else {
+            result.unwrap();
+            super::completed(&mut session, &mut p.store);
+            let limit = p.store.quota_stop(p.attempt.id).unwrap();
+            if matches!(mode, "stale-reset" | "expired-reset") {
+                assert!(limit.is_none());
+            } else {
+                let limit =
+                    limit.expect("The approval denial must reach the existing quota-question path");
+                assert_eq!(limit.window, "300m");
+                assert!(limit.can_continue);
+                assert!(limit.resets_ms > now);
+            }
+        }
+        assert_eq!(
+            reads() - before,
+            u32::from(!matches!(mode, "fresh-cap" | "provider-blocked")),
+            "{mode}"
+        );
+        assert_eq!(
+            p.task.workspace.join("approved.txt").exists(),
+            matches!(mode, "stale-reset" | "expired-reset"),
+            "{mode}"
+        );
+        session.abort(&mut p.store, Outcome::Cancelled).unwrap();
+    }
+}
+
+#[test]
 fn native_delayed_approval_refreshes_metadata_only_when_due() {
     for mode in ["", "native-refresh-rate", "continued-window"] {
         let mut p = Project::new();

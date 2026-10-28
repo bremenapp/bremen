@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex, RwLock};
 pub type MetadataPolicyUpdate =
     dyn Fn(&mut Policy, &[QuotaObservation]) -> Result<()> + Send + Sync;
 
+/// A failed check passes no catalog, preserving the last connected model list.
 pub type MetadataConnectionUpdate =
-    dyn Fn(&mut Policy, &Client, &[ModelCapabilities]) -> Result<()> + Send + Sync;
+    dyn Fn(&mut Policy, &Client, Option<&[ModelCapabilities]>) -> Result<()> + Send + Sync;
 
 struct MetadataWriters {
     quota: Box<MetadataPolicyUpdate>,
@@ -60,7 +61,7 @@ impl MetadataPolicy {
     pub(crate) fn save_connection(
         &self,
         client: &Client,
-        catalog: &[ModelCapabilities],
+        catalog: Option<&[ModelCapabilities]>,
     ) -> Result<()> {
         let mut policy = self.policy.write().map_err(|_| {
             anyhow::anyhow!("Execution policy is unavailable after a failed settings update")

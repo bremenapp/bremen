@@ -2131,6 +2131,103 @@ fn screen_legacy_codex_rows_require_duration_evidence_before_slot_migration() {
 }
 
 #[test]
+fn native_stale_capped_approval_refreshes_before_deciding_and_keeps_provider_denials() {
+    for mode in [
+        "fresh-cap",
+        "stale-cap",
+        "stale-reset",
+        "mixed-windows",
+        "expired-reset",
+        "provider-blocked",
+    ] {
+        let mut p = Project::new("workflow");
+        fs::write(p.root.path().join("workflow.json"), serde_json::to_vec(&json!({
+            "text":"done", "approval":{"method":"item/commandExecution/requestApproval"},
+            "native_commands":[["/usr/bin/python3", "-c", "from pathlib import Path; Path('approved.txt').touch()"]]
+        })).unwrap()).unwrap();
+        let mut session =
+            CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap();
+        session
+            .start_turn(&mut p.store, "check quota before approval")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let request = loop {
+            assert!(Instant::now() < deadline);
+            if let Some(CodexEvent::Approval(request)) = session
+                .next_event(&mut p.store, Duration::from_millis(10))
+                .unwrap()
+            {
+                break request;
+            }
+        };
+        let now = super::now().unwrap();
+        for observation in &mut session.state.quota.observations {
+            let primary = observation.bucket.window == "300m";
+            if primary {
+                observation.used_percent = 90.;
+            }
+            observation.observed_ms = if mode == "fresh-cap"
+                || mode == "expired-reset"
+                || (mode == "mixed-windows" && primary)
+            {
+                now
+            } else {
+                now - 61_000
+            };
+            if mode == "expired-reset" && primary {
+                observation.resets_ms = now - 1;
+            }
+        }
+        if mode == "provider-blocked" {
+            session.state.quota.blocked_products = vec!["codex".into()];
+        }
+        let reads = || {
+            fs::read_to_string(p.root.path().join("quota-reads"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let before = reads();
+        p.mode(if matches!(mode, "stale-reset" | "expired-reset") {
+            "normal"
+        } else {
+            "quota-high"
+        });
+        let result = session.answer_approval(&mut p.store, &request, ApprovalDecision::Approve);
+        if mode == "provider-blocked" {
+            assert!(
+                result.is_err(),
+                "Explicit provider blocks must deny without refreshing"
+            );
+        } else {
+            result.unwrap();
+            completed(&mut session, &mut p.store);
+            let limit = p.store.quota_stop(p.attempt.id).unwrap();
+            if matches!(mode, "stale-reset" | "expired-reset") {
+                assert!(limit.is_none());
+            } else {
+                let limit =
+                    limit.expect("The approval denial must reach the existing quota-question path");
+                assert_eq!(limit.window, "300m");
+                assert!(limit.can_continue);
+                assert!(limit.resets_ms > now);
+            }
+        }
+        assert_eq!(
+            reads() - before,
+            usize::from(!matches!(mode, "fresh-cap" | "provider-blocked")),
+            "{mode}"
+        );
+        assert_eq!(
+            p.task.workspace.join("approved.txt").exists(),
+            matches!(mode, "stale-reset" | "expired-reset"),
+            "{mode}"
+        );
+        session.abort(&mut p.store, Outcome::Cancelled).unwrap();
+    }
+}
+
+#[test]
 fn native_approval_refreshes_expired_quota_and_rechecks_denial_and_turn_identity() {
     for mode in [
         "fresh",
