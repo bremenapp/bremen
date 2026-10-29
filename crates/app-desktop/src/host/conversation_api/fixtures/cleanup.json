@@ -197,7 +197,8 @@
           },
           "writes_workspace": true
         }
-      }
+      },
+      "follow_up": null
     },
     "messages": [
       {
@@ -424,7 +425,8 @@
           },
           "writes_workspace": true
         }
-      }
+      },
+      "follow_up": "after_turn"
     },
     "messages": [
       {
@@ -610,7 +612,8 @@
           },
           "writes_workspace": true
         }
-      }
+      },
+      "follow_up": null
     },
     "messages": [
       {

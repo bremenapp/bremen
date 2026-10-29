@@ -25,7 +25,8 @@ pub enum ConversationRequest {
     Read {
         conversation_id: i64,
     },
-    /// Acceptance during a running turn queues input for that execution.
+    /// Acceptance queues input; read message receipts to observe delivery.
+    /// `execution.follow_up` identifies the connected adapter's current route.
     /// During finishing/stopping, input stays pending for an explicit start.
     Send {
         conversation_id: i64,

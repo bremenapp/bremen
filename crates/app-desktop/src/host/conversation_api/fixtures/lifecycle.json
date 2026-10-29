@@ -264,7 +264,8 @@
               },
               "writes_workspace": true
             }
-          }
+          },
+          "follow_up": "after_turn"
         },
         "messages": [
           {
@@ -444,7 +445,8 @@
               },
               "writes_workspace": true
             }
-          }
+          },
+          "follow_up": null
         },
         "messages": [
           {
@@ -520,7 +522,8 @@
             "retry_count": 0,
             "window": null
           },
-          "run": null
+          "run": null,
+          "follow_up": null
         },
         "messages": []
       },

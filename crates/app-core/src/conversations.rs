@@ -11,7 +11,7 @@ pub use conversation_runtime::{
 pub(crate) mod conversation_store;
 pub use conversation::{
     ContinuationStatus, Conversation, ConversationConnection, ConversationMessage, ConversationRun,
-    ConversationSettings, MessageKind,
+    ConversationSettings, FollowUpMode, MessageKind,
 };
 pub use conversation_session::{ConversationApproval, ConversationSession};
 #[cfg(test)]

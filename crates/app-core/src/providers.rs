@@ -10,7 +10,9 @@ pub use catalog::{
     ModelExclusionReason,
 };
 mod inheritance;
+mod input_submission;
 pub use compatibility::{CliCompatibility, CompatibilityError, CompatibilityStatus};
+pub(crate) use input_submission::InputSubmission;
 pub(crate) mod launcher;
 pub use launcher::user_path;
 pub(crate) mod metadata_probe;

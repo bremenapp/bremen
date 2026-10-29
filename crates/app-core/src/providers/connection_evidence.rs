@@ -10,6 +10,8 @@ pub struct ConnectionEvidence {
     pub(crate) models: Value,
     pub(crate) role_tools: bool,
     pub(crate) source_tag_supported: bool,
+    #[serde(default)]
+    pub(crate) steering: bool,
 }
 
 /// Only a changed executable/version permits a full metadata retry.

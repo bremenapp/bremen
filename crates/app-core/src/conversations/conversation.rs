@@ -56,6 +56,14 @@ pub struct ConversationMessage {
     pub submission_started_run: Option<i64>,
 }
 
+/// Delivery path verified for the connected adapter, not a permanent provider limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowUpMode {
+    CurrentTurn,
+    AfterTurn,
+}
+
 /// The selected official CLI connection, separate from conversation identity.
 /// This stores paths and account identity, never credentials.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

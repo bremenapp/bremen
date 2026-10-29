@@ -2,7 +2,7 @@ use super::conversation_cleanup::ConversationCleanup;
 use super::conversation_worker::ConversationWorker;
 use super::{
     ConversationApproval, ConversationMessage, ConversationRecovery, ConversationRun,
-    ConversationSession, ConversationSettings, RecoveryReason,
+    ConversationSession, ConversationSettings, FollowUpMode, RecoveryReason,
 };
 use crate::changes::{ChangeKind, Signal};
 use crate::providers::{ApprovalResponse, Client, NativeApproval};
@@ -70,6 +70,8 @@ pub struct ConversationExecution {
     /// The latest run can be passed to Recover. A retained failed owner may
     /// still be active; no running or already-recovering worker is eligible.
     pub can_recover: bool,
+    /// Verified follow-up route for this live connection; None before connection or after it ends.
+    pub follow_up: Option<FollowUpMode>,
 }
 
 #[derive(Default)]
@@ -80,6 +82,8 @@ pub(super) struct WorkerState {
     pub finishing: bool,
     pub cleanup_required: bool,
     pub recovering: bool,
+    pub input_pending: bool,
+    pub follow_up: Option<FollowUpMode>,
     pub approval: Option<ConversationPermission>,
     pub error: Option<String>,
 }
@@ -371,6 +375,15 @@ impl ConversationRuntime {
             recovery,
             can_resume,
             can_recover,
+            follow_up: state
+                .as_ref()
+                .filter(|_| {
+                    matches!(
+                        phase,
+                        ConversationPhase::Running | ConversationPhase::AwaitingApproval
+                    )
+                })
+                .and_then(|s| s.follow_up),
         })
     }
 
@@ -385,7 +398,7 @@ impl ConversationRuntime {
         source: Option<String>,
     ) -> Result<ConversationMessage> {
         ensure!(!self.closed, "The conversation runtime has stopped");
-        let _state = self
+        let mut state = self
             .workers
             .get(&id)
             .map(|w| {
@@ -394,7 +407,11 @@ impl ConversationRuntime {
                 })
             })
             .transpose()?;
-        store.send_conversation_message(id, client_id, text, source)
+        let message = store.send_conversation_message(id, client_id, text, source)?;
+        if let Some(state) = state.as_mut() {
+            state.input_pending = true;
+        }
+        Ok(message)
     }
 
     /// Queues an answer to the exact receipt. Protocol errors appear in execution
@@ -627,10 +644,13 @@ pub(super) fn drive(
     answers: &mpsc::Receiver<Answer>,
     signal: &Signal,
 ) -> Result<()> {
-    state
-        .lock()
-        .expect("Conversation state must not be used after a panicking update")
-        .started = true;
+    {
+        let mut state = state
+            .lock()
+            .expect("Conversation state must not be used after a panicking update");
+        state.started = true;
+        state.follow_up = Some(session.follow_up_mode());
+    }
     signal.notify(ChangeKind::Overview);
     let mut pending: Option<(ConversationApproval, ConversationPermission)> = None;
     loop {
@@ -674,6 +694,19 @@ pub(super) fn drive(
             state.error = result.err().map(|e| format!("{e:#}"));
             drop(state);
             signal.notify(ChangeKind::Overview);
+        }
+        {
+            let mut state = state
+                .lock()
+                .expect("Conversation state must not be used after a panicking update");
+            if std::mem::take(&mut state.input_pending) {
+                session.input_pending();
+            }
+            let follow_up = Some(session.follow_up_mode());
+            if state.follow_up != follow_up {
+                state.follow_up = follow_up;
+                signal.notify(ChangeKind::Overview);
+            }
         }
         if session.poll(POLL_WAIT, |_| {})? {
             let mut state = state

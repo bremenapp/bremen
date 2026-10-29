@@ -1,6 +1,6 @@
 use super::{
     ContinuationStatus, Conversation, ConversationConnection, ConversationMessage, ConversationRun,
-    MessageKind, RecoveryReason,
+    FollowUpMode, MessageKind, RecoveryReason,
 };
 use crate::orchestration::Activity;
 use crate::providers::{
@@ -39,6 +39,7 @@ pub struct ConversationSession {
     quiet: bool,
     stop: Option<Arc<AtomicBool>>,
     continuation_needed: bool,
+    input_pending: bool,
 }
 
 impl ConversationSession {
@@ -182,6 +183,7 @@ impl ConversationSession {
             quiet: false,
             stop,
             continuation_needed,
+            input_pending: false,
         })
     }
 
@@ -221,8 +223,27 @@ impl ConversationSession {
         text: &str,
         source: Option<String>,
     ) -> Result<ConversationMessage> {
-        self.store
-            .send_conversation_message(self.run.conversation_id, client_id, text, source)
+        let message = self.store.send_conversation_message(
+            self.run.conversation_id,
+            client_id,
+            text,
+            source,
+        )?;
+        self.input_pending();
+        Ok(message)
+    }
+
+    pub(super) fn input_pending(&mut self) {
+        self.input_pending = true;
+    }
+
+    #[must_use]
+    pub fn follow_up_mode(&self) -> FollowUpMode {
+        if self.native.supports_steering() {
+            FollowUpMode::CurrentTurn
+        } else {
+            FollowUpMode::AfterTurn
+        }
     }
 
     #[must_use]
@@ -312,6 +333,14 @@ impl ConversationSession {
             }
         }
         self.store.flush_timeline_due()?;
+        if std::mem::take(&mut self.input_pending)
+            && self.terminal.is_none()
+            && !self.cancelling
+            && !self.stop_requested()
+            && self.native.supports_steering()
+        {
+            self.steer_pending()?;
+        }
         if self.terminal.is_some() {
             let pending = self
                 .store
@@ -348,6 +377,40 @@ impl ConversationSession {
                 .conversation_has_pending_input(self.run.conversation_id)?)
     }
 
+    fn steer_pending(&mut self) -> Result<()> {
+        use crate::providers::InputSubmission;
+        let messages: Vec<_> = self
+            .store
+            .conversation_messages(self.run.conversation_id)?
+            .into_iter()
+            .filter(|message| message.kind == MessageKind::User && message.submitted_run.is_none())
+            .collect();
+        if messages.is_empty() {
+            return Ok(());
+        }
+        let mut prompt = String::from("Additional user instructions for this conversation, in order. Source identifies quoted material.\n");
+        for message in &messages {
+            writeln!(
+                prompt,
+                "{}",
+                serde_json::json!({"role":message.kind,"text":message.text,"source":message.source})
+            )?;
+        }
+        self.prepare_input(&messages)?;
+        let stop = self.stop.as_deref();
+        match self.native.steer(&mut self.store, &prompt, || {
+            stop.is_some_and(|s| s.load(Ordering::Acquire))
+        }) {
+            InputSubmission::Accepted => self.confirm_input(&messages),
+            InputSubmission::Deferred => self.restore_input(&messages),
+            InputSubmission::NotSent(error) => {
+                self.restore_input(&messages)?;
+                Err(error)
+            }
+            InputSubmission::Uncertain(error) => Err(error),
+        }
+    }
+
     fn submit(&mut self) -> Result<()> {
         ensure!(!self.stop_requested(), "Conversation start was cancelled");
         let messages = self.store.conversation_messages(self.run.conversation_id)?;
@@ -381,6 +444,28 @@ impl ConversationSession {
         ensure!(!prompt.is_empty(), "There is no new conversation input");
         let task_id = self.store.attempt(self.run.attempt_id)?.task_id;
         self.store.begin_timeline_turn(task_id)?;
+        self.prepare_input(&messages)?;
+        let started = self.native.turns_started();
+        let submission = if self.stop_requested() {
+            Err(anyhow::anyhow!("Conversation start was cancelled"))
+        } else {
+            self.native.start(&mut self.store, &format!("Continue this conversation. The following JSON records are conversation history in order; source identifies quoted material. Respond to the pending user messages.\n{prompt}"))
+        };
+        if let Err(error) = submission {
+            // Adapters restore this counter only when their send callback was
+            // never entered. A partial write or lost reply keeps the intent.
+            if self.native.turns_started() == started {
+                self.restore_input(&messages)?;
+            }
+            return Err(error);
+        }
+        self.confirm_input(&messages)?;
+        self.terminal = None;
+        self.quiet = false;
+        Ok(())
+    }
+
+    fn prepare_input(&mut self, messages: &[ConversationMessage]) -> Result<()> {
         {
             let tx = self.store.db.transaction()?;
             for message in messages
@@ -404,37 +489,35 @@ impl ConversationSession {
             }
             tx.commit()?;
         }
-        let started = self.native.turns_started();
-        let submission = if self.stop_requested() {
-            Err(anyhow::anyhow!("Conversation start was cancelled"))
-        } else {
-            self.native.start(&mut self.store, &format!("Continue this conversation. The following JSON records are conversation history in order; source identifies quoted material. Respond to the pending user messages.\n{prompt}"))
-        };
-        if let Err(error) = submission {
-            // Adapters restore this counter only when their send callback was
-            // never entered. A partial write or lost reply keeps the intent.
-            if self.native.turns_started() == started {
-                let tx = self.store.db.transaction()?;
-                for message in messages
-                    .iter()
-                    .filter(|m| m.kind == MessageKind::User && m.submitted_run.is_none())
-                {
-                    tx.execute("UPDATE conversation_messages SET data=?3 WHERE conversation_id=?1 AND seq=?2", params![self.run.conversation_id,message.seq,encode(message)?])?;
-                }
-                if self.continuation_needed {
-                    self.run.continuation = None;
-                    tx.execute(
-                        "UPDATE conversation_runs SET data=?2 WHERE attempt_id=?1",
-                        params![self.run.attempt_id, encode(&self.run)?],
-                    )?;
-                }
-                tx.commit()?;
-            }
-            return Err(error);
+        Ok(())
+    }
+
+    fn restore_input(&mut self, messages: &[ConversationMessage]) -> Result<()> {
+        let tx = self.store.db.transaction()?;
+        for message in messages
+            .iter()
+            .filter(|m| m.kind == MessageKind::User && m.submitted_run.is_none())
+        {
+            tx.execute(
+                "UPDATE conversation_messages SET data=?3 WHERE conversation_id=?1 AND seq=?2",
+                params![self.run.conversation_id, message.seq, encode(message)?],
+            )?;
         }
+        if self.continuation_needed {
+            self.run.continuation = None;
+            tx.execute(
+                "UPDATE conversation_runs SET data=?2 WHERE attempt_id=?1",
+                params![self.run.attempt_id, encode(&self.run)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn confirm_input(&mut self, messages: &[ConversationMessage]) -> Result<()> {
         // Successful submission is not proof that the model read the input.
         let tx = self.store.db.transaction()?;
-        for message in &messages {
+        for message in messages {
             if message.kind == MessageKind::User && message.submitted_run.is_none() {
                 let mut delivered = message.clone();
                 delivered.submitted_run = Some(self.run.attempt_id);
@@ -463,8 +546,6 @@ impl ConversationSession {
         // overwrite uncertain delivery with an uncommitted receipt.
         self.run = submitted;
         self.continuation_needed = false;
-        self.terminal = None;
-        self.quiet = false;
         Ok(())
     }
 

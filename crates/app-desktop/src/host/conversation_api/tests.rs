@@ -5,8 +5,17 @@ use app_core::{Billing, EffortSupport, ExecutionPreferences, ExecutionSelection}
 use std::time::{Duration, Instant};
 
 fn fixture() -> Result<(Project, AppHost, ConversationSettings)> {
+    fixture_with_steering(None)
+}
+
+fn fixture_with_steering(
+    behavior: Option<&str>,
+) -> Result<(Project, AppHost, ConversationSettings)> {
     let project = Project::try_new()?;
     let fixture = project.fixture(Provider::Codex)?;
+    if let Some(behavior) = behavior {
+        std::fs::write(project.root.path().join("codex/steering"), behavior)?;
+    }
     project.mode(Provider::Codex, "workflow")?;
     std::fs::write(
         project.root.path().join("codex/workflow.json"),
@@ -517,6 +526,7 @@ fn queued_input_stays_in_the_active_run_and_settings_apply_only_to_the_next_run(
     let first = wait_for(&mut host, id, |v| {
         v["execution"]["phase"] == "awaiting_approval"
     })?;
+    assert_eq!(first["execution"]["follow_up"], "after_turn");
     send(&mut host, id, "two", "Queued follow-up")?;
     let mut next = settings.clone();
     next.instructions = "Instructions for the next run".into();
@@ -935,5 +945,310 @@ fn cleanup_retries_retained_cursor_writes_without_replaying_completed_work() -> 
     assert_eq!(host.store.conversation_runs(id)?.len(), 1);
     assert!(recovered["execution"]["approval"].is_null());
     host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn follow_up_steers_one_turn_without_interrupting_its_command() -> Result<()> {
+    let (project, mut host, settings) = fixture_with_steering(Some("accepted"))?;
+    std::fs::write(
+        project.root.path().join("codex/workflow.json"),
+        serde_json::to_vec(&json!({
+            "text":"Finished with follow-up", "preapproved":true, "detach":true,
+            "native_commands":[["/bin/sh","-c","touch command-ready; while [ ! -f command-release ]; do sleep .01; done; touch command-finished"]]
+        }))?,
+    )?;
+    let id = create(&mut host, &settings, Some(project.workspace.clone()))?;
+    send(&mut host, id, "one", "Start the command")?;
+    call(
+        &mut host,
+        ConversationRequest::Start {
+            conversation_id: id,
+        },
+    )?;
+    let running = wait_for(&mut host, id, |v| {
+        v["execution"]["follow_up"] == "current_turn"
+            && project.workspace.join("command-ready").exists()
+    })?;
+    send(&mut host, id, "two", "Also check the result")?;
+    let delivered = wait_for(&mut host, id, |v| {
+        v["messages"][1]["submitted_run"].is_i64()
+    })?;
+    assert_eq!(
+        delivered["execution"]["run"]["attempt_id"],
+        running["execution"]["run"]["attempt_id"]
+    );
+    assert_eq!(delivered["execution"]["phase"], "running");
+    assert!(!project.workspace.join("command-finished").exists());
+    assert!(!project.root.path().join("codex/cancel-observed").exists());
+    // A retried host request must not submit the same input again.
+    send(&mut host, id, "two", "Also check the result")?;
+    std::fs::write(project.workspace.join("command-release"), "")?;
+    let done = wait_for(&mut host, id, |v| v["execution"]["phase"] == "completed")?;
+    assert!(project.workspace.join("command-finished").exists());
+    assert!(done["execution"]["follow_up"].is_null());
+    let requests = std::fs::read_to_string(project.root.path().join("codex/steer-requests"))?;
+    assert_eq!(requests.lines().count(), 1);
+    let request: Value = serde_json::from_str(requests.lines().next().unwrap())?;
+    assert_eq!(request["expectedTurnId"], "turn-1");
+    assert!(request["input"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Also check the result"));
+    assert_eq!(
+        std::fs::read_to_string(project.root.path().join("codex/turn-requests"))?
+            .lines()
+            .count(),
+        1
+    );
+    export_contract_example(
+        "follow-up",
+        &json!({"running":running,"delivered":delivered,"completed":done}),
+        &project,
+    )?;
+    Ok(())
+}
+
+#[test]
+fn follow_up_preserves_the_pending_approval_and_applied_settings() -> Result<()> {
+    let (project, mut host, settings) = fixture_with_steering(Some("accepted"))?;
+    let id = create(&mut host, &settings, None)?;
+    send(&mut host, id, "one", "First request")?;
+    call(
+        &mut host,
+        ConversationRequest::Start {
+            conversation_id: id,
+        },
+    )?;
+    let first = wait_for(&mut host, id, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+            && v["execution"]["follow_up"] == "current_turn"
+    })?;
+    let mut next = settings.clone();
+    next.instructions = "Next run only".into();
+    call(
+        &mut host,
+        ConversationRequest::Update {
+            conversation_id: id,
+            revision: 0,
+            settings: next,
+            group: None,
+        },
+    )?;
+    send(&mut host, id, "two", "Keep the current command")?;
+    let delivered = wait_for(&mut host, id, |v| {
+        v["messages"][1]["submitted_run"].is_i64()
+    })?;
+    assert_eq!(
+        delivered["execution"]["approval"],
+        first["execution"]["approval"]
+    );
+    assert_eq!(
+        delivered["execution"]["run"]["settings"]["instructions"],
+        settings.instructions
+    );
+    approve(&mut host, id, &delivered)?;
+    wait_for(&mut host, id, |v| v["execution"]["phase"] == "completed")?;
+    assert_eq!(
+        std::fs::read_to_string(project.root.path().join("codex/turn-requests"))?
+            .lines()
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn follow_up_precondition_rejection_defers_to_the_next_turn() -> Result<()> {
+    let (project, mut host, settings) = fixture_with_steering(Some("deferred"))?;
+    let id = create(&mut host, &settings, None)?;
+    send(&mut host, id, "one", "First request")?;
+    call(
+        &mut host,
+        ConversationRequest::Start {
+            conversation_id: id,
+        },
+    )?;
+    let first = wait_for(&mut host, id, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+    })?;
+    send(&mut host, id, "two", "Next input")?;
+    let deferred = wait_for(&mut host, id, |v| {
+        v["execution"]["follow_up"] == "after_turn"
+    })?;
+    assert!(deferred["messages"][1]["submission_started_run"].is_null());
+    assert!(deferred["messages"][1]["submitted_run"].is_null());
+    approve(&mut host, id, &first)?;
+    let second = wait_for(&mut host, id, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+            && v["execution"]["approval"]["receipt"] != first["execution"]["approval"]["receipt"]
+    })?;
+    assert!(second["messages"][1]["submitted_run"].is_i64());
+    assert_eq!(
+        second["execution"]["run"]["attempt_id"],
+        first["execution"]["run"]["attempt_id"]
+    );
+    approve(&mut host, id, &second)?;
+    wait_for(&mut host, id, |v| v["execution"]["phase"] == "completed")?;
+    assert_eq!(
+        std::fs::read_to_string(project.root.path().join("codex/steer-requests"))?
+            .lines()
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn follow_up_without_a_valid_receipt_is_not_resent() -> Result<()> {
+    for behavior in ["lost", "wrong", "rejected"] {
+        let (project, mut host, settings) = fixture_with_steering(Some(behavior))?;
+        let id = create(&mut host, &settings, None)?;
+        send(&mut host, id, "one", "First request")?;
+        call(
+            &mut host,
+            ConversationRequest::Start {
+                conversation_id: id,
+            },
+        )?;
+        wait_for(&mut host, id, |v| {
+            v["execution"]["phase"] == "awaiting_approval"
+        })?;
+        send(&mut host, id, "two", "Uncertain delivery")?;
+        let stopped = wait_for(&mut host, id, |v| {
+            v["execution"]["active"] == false || v["execution"]["can_recover"] == true
+        })?;
+        assert!(
+            stopped["messages"][1]["submission_started_run"].is_i64(),
+            "{behavior}: {stopped}"
+        );
+        assert!(stopped["messages"][1]["submitted_run"].is_null());
+        assert_eq!(stopped["execution"]["can_resume"], false);
+        assert!(call(
+            &mut host,
+            ConversationRequest::Start {
+                conversation_id: id
+            }
+        )
+        .is_err());
+        assert_eq!(
+            std::fs::read_to_string(project.root.path().join("codex/steer-requests"))?
+                .lines()
+                .count(),
+            1
+        );
+        assert_eq!(
+            std::fs::read_to_string(project.root.path().join("codex/turn-requests"))?
+                .lines()
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn follow_up_rechecks_completion_and_stop_after_metadata_refresh() -> Result<()> {
+    for cancel in [false, true] {
+        let (project, mut host, settings) = fixture_with_steering(Some("accepted"))?;
+        let cli = project.root.path().join("codex");
+        std::fs::write(
+            cli.join("workflow.json"),
+            serde_json::to_vec(&json!([
+                {"text":"First result", "preapproved":true, "detach":true,
+                 "native_commands":[["/bin/sh","-c","touch command-ready; while [ ! -f command-release ]; do sleep .01; done; touch command-finished"]]},
+                {"text":"Follow-up result"}
+            ]))?,
+        )?;
+        let id = create(&mut host, &settings, Some(project.workspace.clone()))?;
+        send(&mut host, id, "one", "First request")?;
+        call(
+            &mut host,
+            ConversationRequest::Start {
+                conversation_id: id,
+            },
+        )?;
+        wait_for(&mut host, id, |v| {
+            v["execution"]["follow_up"] == "current_turn"
+                && project.workspace.join("command-ready").exists()
+        })?;
+        std::fs::write(cli.join("pause-steer-refresh"), "")?;
+        send(&mut host, id, "two", "Next input")?;
+        wait_for(&mut host, id, |_| cli.join("steer-refresh-ready").exists())?;
+        if cancel {
+            call(
+                &mut host,
+                ConversationRequest::Interrupt {
+                    conversation_id: id,
+                },
+            )?;
+        }
+        std::fs::write(project.workspace.join("command-release"), "")?;
+        wait_for(&mut host, id, |_| {
+            project.workspace.join("command-finished").exists()
+        })?;
+        // Release the RPC only after the provider has published the terminal event.
+        // A marker in the fixture avoids depending on process scheduling here.
+        wait_for(&mut host, id, |_| cli.join("steer-turn-completed").exists())?;
+        std::fs::write(cli.join("steer-refresh-release"), "")?;
+        let done = wait_for(&mut host, id, |v| v["execution"]["active"] == false)?;
+        assert!(!cli.join("steer-requests").exists());
+        if cancel {
+            assert!(done["messages"][1]["submission_started_run"].is_null());
+            assert!(done["messages"][1]["submitted_run"].is_null());
+        } else {
+            assert_eq!(done["execution"]["phase"], "completed");
+            assert!(done["messages"][1]["submitted_run"].is_i64());
+        }
+        assert_eq!(
+            std::fs::read_to_string(cli.join("turn-requests"))?
+                .lines()
+                .count(),
+            if cancel { 1 } else { 2 }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn follow_up_checks_quota_and_preserves_a_failed_delivery_commit() -> Result<()> {
+    for deny_quota in [false, true] {
+        let (project, mut host, settings) = fixture_with_steering(Some("accepted"))?;
+        let id = create(&mut host, &settings, None)?;
+        send(&mut host, id, "one", "First request")?;
+        call(
+            &mut host,
+            ConversationRequest::Start {
+                conversation_id: id,
+            },
+        )?;
+        wait_for(&mut host, id, |v| {
+            v["execution"]["phase"] == "awaiting_approval"
+        })?;
+        let db = rusqlite::Connection::open(project.root.path().join("tasks.sqlite"))?;
+        if deny_quota {
+            std::fs::write(project.root.path().join("codex/native-quota"), "90")?;
+        } else {
+            db.execute_batch("CREATE TRIGGER fail_follow_up_receipt BEFORE UPDATE ON conversation_messages WHEN NEW.seq=2 AND json_extract(NEW.data,'$.submitted_run') IS NOT NULL BEGIN SELECT RAISE(FAIL,'fixture receipt commit failed'); END;")?;
+        }
+        send(&mut host, id, "two", "Follow-up input")?;
+        let done = wait_for(&mut host, id, |v| {
+            if deny_quota {
+                v["execution"]["phase"] == "waiting_for_quota"
+            } else {
+                !v["execution"]["error"].is_null()
+            }
+        })?;
+        assert!(done["messages"][1]["submitted_run"].is_null());
+        assert_eq!(
+            done["messages"][1]["submission_started_run"].is_null(),
+            deny_quota
+        );
+        assert_eq!(
+            project.root.path().join("codex/steer-requests").exists(),
+            !deny_quota
+        );
+        host.dispatch(Request::Shutdown {})?;
+    }
     Ok(())
 }

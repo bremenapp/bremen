@@ -111,14 +111,17 @@ impl Client {
             self.provider == provider,
             "Connection evidence belongs to another provider"
         );
-        let (models, role_tools, source_tag_supported) = match discovery {
+        let (models, role_tools, source_tag_supported, steering) = match discovery {
             Discovery::Codex(d) => (
                 serde_json::to_value(&d.models)?,
                 d.role_tools,
                 d.source_tag_supported,
+                d.steering,
             ),
-            Discovery::Claude(d) => (serde_json::to_value(&d.models)?, d.role_tools, false),
-            Discovery::Antigravity(d) => (serde_json::to_value(&d.models)?, d.role_tools, false),
+            Discovery::Claude(d) => (serde_json::to_value(&d.models)?, d.role_tools, false, false),
+            Discovery::Antigravity(d) => {
+                (serde_json::to_value(&d.models)?, d.role_tools, false, false)
+            }
         };
         let identity = match discovery.rehearsal() {
             Some(identity) => identity.clone(),
@@ -129,6 +132,7 @@ impl Client {
             models,
             role_tools,
             source_tag_supported,
+            steering,
         }));
         self.connection_checked_at_ns = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
@@ -890,6 +894,20 @@ impl NativeSession {
             Self::Codex(s, _) => s.session_instruction_bytes(),
             Self::Claude(s, _) => s.session_instruction_bytes(),
             Self::Antigravity(s, _) => s.session_instruction_bytes(),
+        }
+    }
+    pub fn supports_steering(&self) -> bool {
+        matches!(self, Self::Codex(session, _) if session.supports_steering())
+    }
+    pub fn steer(
+        &mut self,
+        store: &mut Store,
+        prompt: &str,
+        cancelled: impl Fn() -> bool,
+    ) -> super::InputSubmission {
+        match self {
+            Self::Codex(session, _) => session.steer_turn(store, prompt, cancelled),
+            Self::Claude(..) | Self::Antigravity(..) => super::InputSubmission::Deferred,
         }
     }
     pub fn start(&mut self, store: &mut Store, prompt: &str) -> Result<()> {
