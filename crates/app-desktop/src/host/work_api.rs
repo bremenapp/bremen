@@ -1,4 +1,4 @@
-//! Data-only C bridge requests: `{"op":"work","request":{"action":"list_tasks",...}}`.
+//! Work records and explicit job control over the C bridge: `{"op":"work","request":{"action":"list_tasks",...}}`.
 //! The local user is the author; this is not a model-authenticated MCP surface.
 //! Questions and reports are separate records. Only native work tools create
 //! model-authored records; user answers create decisions here.
@@ -67,6 +67,18 @@ pub enum WorkRequest {
         task_id: i64,
         role_id: String,
         purpose: String,
+    },
+    StartJob {
+        task_id: i64,
+        request_id: String,
+        role_id: String,
+        purpose: String,
+    },
+    ResumeJob {
+        job_id: i64,
+    },
+    InterruptJob {
+        job_id: i64,
     },
     ReadJob {
         job_id: i64,
@@ -196,6 +208,7 @@ impl AppHost {
 
     fn work_job_snapshot(&mut self, job: Job) -> Result<Value> {
         Ok(json!({
+            "starts": self.store.work_job_starts(job.id)?,
             "questions": self.store.work_job_questions(&job)?,
             "reports": self.store.work_job_reports(&job)?,
             "conversation": self.store.conversation(job.conversation_id)?,
@@ -277,6 +290,36 @@ impl AppHost {
                 purpose,
             } => {
                 let job = self.store.create_work_job(task_id, &role_id, &purpose)?;
+                self.work_job_snapshot(job)?
+            }
+            WorkRequest::StartJob {
+                task_id,
+                request_id,
+                role_id,
+                purpose,
+            } => {
+                let (mut start, created) =
+                    self.store
+                        .prepare_work_job_start(task_id, &request_id, &role_id, &purpose)?;
+                if created {
+                    if let Err(error) = self.start_conversation(start.conversation_id, Some(&start))
+                    {
+                        self.store
+                            .fail_work_job_dispatch(&mut start, format!("{error:#}"))?;
+                    }
+                }
+                let mut value = self.work_job_snapshot(self.store.work_job(start.job_id)?)?;
+                value["start"] = serde_json::to_value(start)?;
+                value
+            }
+            WorkRequest::ResumeJob { job_id } => {
+                let job = self.store.work_job(job_id)?;
+                self.start_conversation(job.conversation_id, None)?;
+                self.work_job_snapshot(job)?
+            }
+            WorkRequest::InterruptJob { job_id } => {
+                let job = self.store.work_job(job_id)?;
+                self.conversations.interrupt(job.conversation_id)?;
                 self.work_job_snapshot(job)?
             }
             WorkRequest::ReadJob { job_id } => {

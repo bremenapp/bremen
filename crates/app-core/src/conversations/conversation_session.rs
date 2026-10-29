@@ -50,7 +50,10 @@ impl ConversationSession {
         policy: &Policy,
     ) -> Result<Self> {
         let conversation = store.conversation(conversation_id)?;
-        let mut session = Self::connect_selected(store, conversation, client, policy, None)?;
+        let work =
+            crate::work::ToolConnection::bind(&store.db, conversation_id, &conversation.settings)?;
+        let mut session =
+            Self::connect_selected(store, conversation, client, policy, None, work.as_ref())?;
         session.initialize()?;
         Ok(session)
     }
@@ -61,8 +64,9 @@ impl ConversationSession {
         client: &Client,
         policy: &Policy,
         stop: Option<Arc<AtomicBool>>,
+        work: Option<&crate::work::ToolConnection>,
     ) -> Result<Self> {
-        Self::connect_once(store, conversation, client, policy, true, stop)
+        Self::connect_once(store, conversation, client, policy, true, stop, work)
     }
 
     fn connect_once(
@@ -72,6 +76,7 @@ impl ConversationSession {
         policy: &Policy,
         retry_unavailable: bool,
         stop: Option<Arc<AtomicBool>>,
+        work: Option<&crate::work::ToolConnection>,
     ) -> Result<Self> {
         let conversation_id = conversation.id;
         ensure!(
@@ -138,6 +143,7 @@ impl ConversationSession {
             connection,
             policy,
             discovery.observations(),
+            work,
         )?;
         let connected = (|| {
             let run = store
@@ -153,7 +159,15 @@ impl ConversationSession {
                 if retry_unavailable && error.is::<crate::providers::ResumeUnavailable>() {
                     // This typed adapter error certifies cleanup before any user
                     // turn was sent. The failed latest attempt selects a fresh session.
-                    return Self::connect_once(store, conversation, client, policy, false, stop);
+                    return Self::connect_once(
+                        store,
+                        conversation,
+                        client,
+                        policy,
+                        false,
+                        stop,
+                        work,
+                    );
                 }
                 if store.process(attempt.id)?.is_none() {
                     store.finish_attempt(

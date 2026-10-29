@@ -812,3 +812,61 @@ fn question_commits_notify_global_waiting_readers_but_retries_do_not() -> Result
     assert_eq!(seen.lock().unwrap().len(), 2);
     Ok(())
 }
+
+#[test]
+fn job_start_acceptance_is_atomic_and_idempotent_across_writers_and_reopen() -> Result<()> {
+    let mut p = Project::try_new()?;
+    let task = setup(&mut p)?;
+    let before = p.store.conversations()?.len();
+    p.store.db.execute_batch("CREATE TRIGGER fail_start BEFORE INSERT ON work_job_starts BEGIN SELECT RAISE(FAIL,'fixture start journal failed'); END;")?;
+    assert!(p
+        .store
+        .prepare_work_job_start(task.id, "start", "build", "Implement coupons")
+        .is_err());
+    assert!(p.store.work_jobs(task.id)?.is_empty());
+    assert_eq!(p.store.conversations()?.len(), before);
+    p.store.db.execute_batch("DROP TRIGGER fail_start")?;
+    let barrier = Arc::new(Barrier::new(2));
+    let writers: Vec<_> = (0..2)
+        .map(|_| {
+            let db = p.db.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || -> Result<_> {
+                let mut store = Store::open(&db)?;
+                barrier.wait();
+                store.prepare_work_job_start(task.id, "start", "build", "Implement coupons")
+            })
+        })
+        .collect();
+    let values = writers
+        .into_iter()
+        .map(|writer| writer.join().unwrap())
+        .collect::<Result<Vec<_>>>()?;
+    assert_eq!(values.iter().filter(|(_, created)| *created).count(), 1);
+    assert_eq!(values[0].0.job_id, values[1].0.job_id);
+    let start = &values[0].0;
+    let job = p.store.work_job(start.job_id)?;
+    assert_eq!(job.role, task.team.definition.roles[1]);
+    let conversation = p.store.conversation(start.conversation_id)?;
+    assert_eq!(conversation.workspace, task.workspace);
+    assert_eq!(conversation.settings, job.role.settings);
+    let messages = p.store.conversation_messages(conversation.id)?;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text, "Implement coupons");
+    assert_eq!(messages[0].source, Some(job.address));
+    assert_eq!(messages[0].seq, start.input_seq);
+    assert!(messages[0].submission_started_run.is_none());
+    let mut store = Store::open(&p.db)?;
+    let retry = store.prepare_work_job_start(task.id, "start", "build", "Implement coupons")?;
+    assert!(!retry.1);
+    assert_eq!(retry.0.job_id, job.id);
+    assert!(store
+        .prepare_work_job_start(task.id, "start", "build", "Different")
+        .is_err());
+    assert!(store
+        .prepare_work_job_start(task.id, "other", "outside-team", "Work")
+        .is_err());
+    assert_eq!(store.work_jobs(task.id)?.len(), 1);
+    assert!(store.conversation_attempt(conversation.id)?.is_none());
+    Ok(())
+}

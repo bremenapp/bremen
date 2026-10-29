@@ -102,7 +102,8 @@
         "text": "다른 할인과 쿠폰을 함께 적용할 수 있나요?"
       }
     ],
-    "reports": []
+    "reports": [],
+    "starts": []
   },
   "answer_request": {
     "action": "answer_question",
@@ -225,7 +226,8 @@
         "text": "다른 할인과 쿠폰을 함께 적용할 수 있나요?"
       }
     ],
-    "reports": []
+    "reports": [],
+    "starts": []
   },
   "decision_response": {
     "decision": {

@@ -44,6 +44,53 @@ pub(crate) fn insert_conversation(
     Ok(value)
 }
 
+// The caller owns the transaction. Work admission uses this same message journal.
+pub(crate) fn insert_message(
+    db: &rusqlite::Connection,
+    id: i64,
+    client_id: Option<&str>,
+    kind: MessageKind,
+    text: &str,
+    source: Option<String>,
+    run: Option<i64>,
+) -> Result<ConversationMessage> {
+    if let Some(client_id) = client_id {
+        let existing: Option<String> = db
+            .query_row(
+                "SELECT data FROM conversation_messages WHERE conversation_id=?1 AND client_id=?2",
+                params![id, client_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(existing) = existing {
+            let value: ConversationMessage = decode(existing)?;
+            ensure!(
+                value.text == text && value.source == source,
+                "This request ID already belongs to another message"
+            );
+            return Ok(value);
+        }
+    }
+    let seq: i64 = db.query_row(
+        "SELECT COALESCE(MAX(seq),0)+1 FROM conversation_messages WHERE conversation_id=?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    let value = ConversationMessage {
+        seq,
+        kind,
+        text: text.into(),
+        source,
+        submitted_run: run,
+        submission_started_run: run,
+    };
+    db.execute(
+        "INSERT INTO conversation_messages VALUES(?1,?2,?3,?4)",
+        params![id, seq, client_id, encode(&value)?],
+    )?;
+    Ok(value)
+}
+
 impl Store {
     pub(crate) fn conversation_workspace(&self, workspace: &Path) -> Result<std::path::PathBuf> {
         let workspace = workspace.canonicalize()?;
@@ -234,34 +281,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(client_id) = client_id {
-            let existing: Option<String> = tx.query_row("SELECT data FROM conversation_messages WHERE conversation_id=?1 AND client_id=?2", params![id,client_id], |r| r.get(0)).optional()?;
-            if let Some(existing) = existing {
-                let value: ConversationMessage = decode(existing)?;
-                ensure!(
-                    value.text == text && value.source == source,
-                    "This request ID already belongs to another message"
-                );
-                return Ok(value);
-            }
-        }
-        let seq: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(seq),0)+1 FROM conversation_messages WHERE conversation_id=?1",
-            [id],
-            |r| r.get(0),
-        )?;
-        let value = ConversationMessage {
-            seq,
-            kind,
-            text: text.into(),
-            source,
-            submitted_run: run,
-            submission_started_run: run,
-        };
-        tx.execute(
-            "INSERT INTO conversation_messages VALUES(?1,?2,?3,?4)",
-            params![id, seq, client_id, encode(&value)?],
-        )?;
+        let value = insert_message(&tx, id, client_id, kind, text, source, run)?;
         tx.commit()?;
         Ok(value)
     }
@@ -300,6 +320,7 @@ impl Store {
         connection: ConversationConnection,
         policy: &Policy,
         observations: &[crate::QuotaObservation],
+        expected_work: Option<&crate::work::ToolConnection>,
     ) -> Result<Attempt> {
         let assignment = value.settings.assignment();
         crate::policy::authorize(policy, &assignment, observations, store::now()?)?;
@@ -307,6 +328,8 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let work = crate::work::ToolConnection::bind(&tx, value.id, &value.settings)?;
+        ensure!(work.as_ref() == expected_work, "This work connection's authority changed while preparing the execution. Start again after reviewing the task team.");
         // Start owns this settings snapshot; edits apply to the next explicit start.
         let task_id: i64 = tx.query_row(
             "SELECT execution_task FROM conversations WHERE id=?1",
@@ -368,7 +391,7 @@ impl Store {
             &(policy, observations),
         )?;
         let run = ConversationRun {
-            work: crate::work::ToolConnection::bind(&tx, value.id)?,
+            work,
             attempt_id: attempt.id,
             conversation_id: value.id,
             settings: value.settings.clone(),

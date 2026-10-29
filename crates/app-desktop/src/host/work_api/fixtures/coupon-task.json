@@ -1269,7 +1269,8 @@
         "task_id": 1
       },
       "questions": [],
-      "reports": []
+      "reports": [],
+      "starts": []
     },
     {
       "conversation": {
@@ -1359,7 +1360,8 @@
         "task_id": 1
       },
       "questions": [],
-      "reports": []
+      "reports": [],
+      "starts": []
     },
     {
       "conversation": {
@@ -1449,7 +1451,8 @@
         "task_id": 1
       },
       "questions": [],
-      "reports": []
+      "reports": [],
+      "starts": []
     },
     {
       "conversation": {
@@ -1554,7 +1557,8 @@
           "text": "다른 할인과 쿠폰 할인을 함께 적용할 수 있나요?"
         }
       ],
-      "reports": []
+      "reports": [],
+      "starts": []
     },
     {
       "conversation": {
@@ -1644,7 +1648,8 @@
         "task_id": 1
       },
       "questions": [],
-      "reports": []
+      "reports": [],
+      "starts": []
     }
   ],
   "scope": "Saved question fixture and explicit user completion marks; no provider execution. Answering atomically creates the decision and removes the question from waiting.",
