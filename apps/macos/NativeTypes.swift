@@ -2,8 +2,9 @@ import Foundation
 
 // The work-record API has its own contract in host/work_api.rs and fixtures;
 // the legacy task/team types below do not decode those records yet.
-// job.progress is a user-recorded status, question or result. It does not prove
-// that a model is running or has completed; execution reports the actual run.
+// execution reports the actual run; questions and reports are separate records.
+// A question closes when answer is present; answer.decision_id links an explicit
+// decision. Reports retain their author and pinned source/artifact versions.
 // job.role is a copied team preset. Promoting a conversation preserves its ID,
 // messages and settings, so that preset may differ from conversation.settings.
 // task.revision detects task edits; team_revision identifies an applied team copy.

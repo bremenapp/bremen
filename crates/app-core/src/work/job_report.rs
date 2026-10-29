@@ -93,6 +93,14 @@ pub(super) fn insert(
 }
 
 impl Store {
+    pub fn work_job_reports(&self, job: &Job) -> Result<Vec<JobReport>> {
+        let mut query = self
+            .db
+            .prepare("SELECT data FROM work_reports WHERE task_id=?1 AND job_id=?2 ORDER BY id")?;
+        let rows = query.query_map(params![job.task_id, job.id], |row| row.get::<_, String>(0))?;
+        rows.map(|row| crate::store::decode(row?)).collect()
+    }
+
     pub fn work_report(&self, id: i64) -> Result<JobReport> {
         read(&self.db, "work_reports", id)
     }

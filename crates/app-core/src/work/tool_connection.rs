@@ -1,7 +1,7 @@
 use super::work_store::read;
 use super::{Job, WorkTask};
 use crate::conversations::ConversationRun;
-use crate::{Attempt, Store};
+use crate::Attempt;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -58,13 +58,5 @@ impl ToolConnection {
         );
         ensure!(db.query_row("SELECT EXISTS(SELECT 1 FROM conversations c JOIN leases l ON l.task_id=c.execution_task WHERE c.id=?1 AND l.attempt_id=?2)",rusqlite::params![run.conversation_id,run_id],|r|r.get::<_,bool>(0))?,"This work connection no longer owns the execution");
         Ok((connection, job))
-    }
-}
-
-impl Store {
-    pub(crate) fn work_tools_enabled(&self, run: i64) -> Result<bool> {
-        Ok(self
-            .conversation_run(run)?
-            .is_some_and(|r| r.work.is_some()))
     }
 }

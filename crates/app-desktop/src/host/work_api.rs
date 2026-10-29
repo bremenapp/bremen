@@ -187,20 +187,9 @@ impl AppHost {
     }
 
     fn work_job_snapshot(&mut self, job: Job) -> Result<Value> {
-        let questions: Vec<_> = self
-            .store
-            .work_questions(job.task_id)?
-            .into_iter()
-            .filter(|q| q.job_id == job.id)
-            .collect();
-        let reports: Vec<_> = self
-            .store
-            .work_reports(job.task_id)?
-            .into_iter()
-            .filter(|r| r.job_id == job.id)
-            .collect();
         Ok(json!({
-            "questions":questions,"reports":reports,
+            "questions": self.store.work_job_questions(&job)?,
+            "reports": self.store.work_job_reports(&job)?,
             "conversation": self.store.conversation(job.conversation_id)?,
             "conversation_address": format!("bremen://conversations/{}", job.conversation_id),
             "execution": self.conversations.execution(&self.store, job.conversation_id)?,

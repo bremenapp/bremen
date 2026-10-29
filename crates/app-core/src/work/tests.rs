@@ -499,6 +499,24 @@ fn old_progress_migrates_once_without_inventing_model_execution() -> Result<()> 
         for job in store.work_jobs(task.id)? {
             assert!(serde_json::to_value(&job)?.get("progress").is_none());
             assert!(store.conversation_attempt(job.conversation_id)?.is_none());
+            assert_eq!(
+                serde_json::to_value(store.work_job_questions(&job)?)?,
+                serde_json::to_value(
+                    questions
+                        .iter()
+                        .filter(|q| q.job_id == job.id)
+                        .collect::<Vec<_>>()
+                )?,
+            );
+            assert_eq!(
+                serde_json::to_value(store.work_job_reports(&job)?)?,
+                serde_json::to_value(
+                    reports
+                        .iter()
+                        .filter(|r| r.job_id == job.id)
+                        .collect::<Vec<_>>()
+                )?,
+            );
         }
     }
     Ok(())
@@ -554,6 +572,36 @@ fn question_answers_close_once_and_only_link_decisions_in_the_same_task() -> Res
         .link_work_question_decision(question.id, own_decision.id)?;
     p.store
         .link_work_question_decision(question.id, own_decision.id)?;
+    // Linking a decision after the answer must not make the original answer
+    // request unsafe to retry after a lost response.
+    let retry = p.store.answer_work_question(
+        question.id,
+        QuestionAnswer {
+            text: "No".into(),
+            decision_id: None,
+        },
+    )?;
+    assert_eq!(retry.answer.unwrap().decision_id, Some(own_decision.id));
+    assert!(p
+        .store
+        .answer_work_question(
+            question.id,
+            QuestionAnswer {
+                text: "No".into(),
+                decision_id: Some(other_decision.id),
+            }
+        )
+        .is_err());
+    assert!(p
+        .store
+        .answer_work_question(
+            question.id,
+            QuestionAnswer {
+                text: "Changed".into(),
+                decision_id: Some(own_decision.id),
+            }
+        )
+        .is_err());
     let reopened = Store::open(&p.db)?;
     assert_eq!(
         reopened

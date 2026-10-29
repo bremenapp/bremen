@@ -80,7 +80,7 @@ pub(crate) fn execute(
             let encoded = serde_json::to_value(&input)?;
             record(&tx, run_id, &input.request_id, name, &encoded, || {
                 Ok(
-                    json!({"question":super::question::insert(&tx,&job,RecordAuthor::Model {run_id},input.question.clone())?}),
+                    json!({"question":super::question::insert(&tx,&job,RecordAuthor::Model {run_id},input.question)?}),
                 )
             })?
         }
@@ -89,7 +89,7 @@ pub(crate) fn execute(
             let encoded = serde_json::to_value(&input)?;
             record(&tx, run_id, &input.request_id, name, &encoded, || {
                 Ok(
-                    json!({"report":super::job_report::insert(&tx,&job,RecordAuthor::Model {run_id},input.report.clone())?}),
+                    json!({"report":super::job_report::insert(&tx,&job,RecordAuthor::Model {run_id},input.report)?}),
                 )
             })?
         }

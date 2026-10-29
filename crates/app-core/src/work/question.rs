@@ -61,6 +61,14 @@ fn check_decision(db: &Connection, task: i64, decision: Option<i64>) -> Result<(
 }
 
 impl Store {
+    pub fn work_job_questions(&self, job: &Job) -> Result<Vec<Question>> {
+        let mut query = self.db.prepare(
+            "SELECT data FROM work_questions WHERE task_id=?1 AND job_id=?2 ORDER BY id",
+        )?;
+        let rows = query.query_map(params![job.task_id, job.id], |row| row.get::<_, String>(0))?;
+        rows.map(|row| crate::store::decode(row?)).collect()
+    }
+
     pub fn work_question(&self, id: i64) -> Result<Question> {
         read(&self.db, "work_questions", id)
     }
@@ -79,7 +87,10 @@ impl Store {
         let mut question: Question = read(&tx, "work_questions", id)?;
         if let Some(previous) = &question.answer {
             ensure!(
-                previous == &answer,
+                previous.text == answer.text
+                    && answer
+                        .decision_id
+                        .is_none_or(|id| previous.decision_id == Some(id)),
                 "This question is already answered. Reload its answer."
             );
             return Ok(question);
