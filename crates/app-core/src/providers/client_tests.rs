@@ -829,3 +829,37 @@ fn selecting_another_executable_with_the_same_version_requires_full_evidence() -
     }
     Ok(())
 }
+
+#[test]
+fn failed_cached_discovery_rechecks_metadata_but_still_rejects_an_unknown_model() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let fixture = project.fixture(Provider::Codex)?;
+    let mut client = fixture.configured();
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    client.accept_discovery(&discovery)?;
+    client.connection_evidence = None;
+    client.reject_connection("The previous metadata request timed out".into())?;
+    project
+        .store
+        .connections
+        .write()
+        .unwrap()
+        .clients
+        .push(client.clone());
+    let mut missing = assignment(&discovery);
+    missing.model.model = "missing-model".into();
+    let root = fixture.executable.parent().unwrap();
+    fs::write(root.join("trace-metadata"), "")?;
+    let error = client
+        .discover_for_execution(&mut project.store, &project.workspace, false, &missing)
+        .err()
+        .unwrap();
+    assert!(error
+        .to_string()
+        .contains("not in the connected account's catalog"));
+    let requests = fs::read_to_string(root.join("requests"))?;
+    assert!(requests.lines().any(|request| request == "model/list"));
+    assert!(!requests.lines().any(|request| request == "turn/start"));
+    assert!(project.store.report(project.task.id)?.attempts.is_empty());
+    Ok(())
+}

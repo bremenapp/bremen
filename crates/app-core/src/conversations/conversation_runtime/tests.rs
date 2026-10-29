@@ -12,11 +12,21 @@ fn a_panicked_worker_keeps_cleanup_ownership_without_poisoning_the_runtime() -> 
     });
     let (answers, _) = mpsc::sync_channel(1);
     let mut worker = Worker {
-        model: ModelId {
-            provider: "openai".into(),
-            product: "codex".into(),
-            account: "fixture".into(),
-            model: "fixture".into(),
+        settings: ConversationSettings {
+            model: crate::ModelId {
+                provider: "openai".into(),
+                product: "codex".into(),
+                account: "fixture".into(),
+                model: "fixture".into(),
+            },
+            billing: crate::Billing::Subscription,
+            selection: crate::ExecutionSelection {
+                preferences: Default::default(),
+                effort: crate::Effort::ModelDefined,
+                reason: "Fixture".into(),
+            },
+            instructions: String::new(),
+            writes_workspace: false,
         },
         stop: Arc::new(AtomicBool::new(false)),
         state,
@@ -24,6 +34,7 @@ fn a_panicked_worker_keeps_cleanup_ownership_without_poisoning_the_runtime() -> 
         handle: Some(handle),
         retained: None,
         signal: project.store.change_signal(),
+        wake: Arc::new(Condvar::new()),
     };
     worker.join();
     assert!(worker.active());

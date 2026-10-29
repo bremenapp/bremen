@@ -52,6 +52,8 @@ pub struct CompatibilityError {
     pub model_catalog: ModelCatalogDiagnostics,
     provider: Provider,
     feature: &'static str,
+    // Preserve classification without exposing the unsanitized source chain.
+    pub(crate) io_kind: Option<std::io::ErrorKind>,
 }
 impl std::fmt::Display for CompatibilityError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -87,12 +89,21 @@ impl Check {
     /// approval, termination and write-stop confirmation, account identity and
     /// the model catalog. Failure refuses the connection with this feature name.
     pub fn require<T>(&self, feature: &'static str, result: Result<T>) -> Result<T> {
-        result.map_err(|_| {
+        result.map_err(|error| {
+            let io_kind = error
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind)
+                .or_else(|| {
+                    error
+                        .downcast_ref::<CompatibilityError>()
+                        .and_then(|error| error.io_kind)
+                });
             CompatibilityError {
                 provider: self.provider,
                 version: self.version.clone(),
                 model_catalog: self.model_catalog.clone(),
                 feature,
+                io_kind,
             }
             .into()
         })
@@ -221,7 +232,7 @@ pub(crate) fn output(spec: ProcessCommand, workspace: &Path) -> Result<String> {
             Err(error) => return Err(error),
         }
         if Instant::now() >= deadline {
-            return Err(provider_io::protocol_failure("metadata timed out"));
+            return Err(provider_io::timeout("metadata timed out"));
         }
     }
     loop {
@@ -233,7 +244,7 @@ pub(crate) fn output(spec: ProcessCommand, workspace: &Path) -> Result<String> {
             }
         }
         if Instant::now() >= deadline {
-            return Err(provider_io::protocol_failure("metadata exit timed out"));
+            return Err(provider_io::timeout("metadata exit timed out"));
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -265,6 +276,37 @@ mod tests {
         assert_eq!(error.model_catalog.source, catalog.source);
         assert_eq!(error.model_catalog.excluded, catalog.excluded);
         assert!(!error.to_string().contains("private detail"));
+    }
+
+    #[test]
+    fn bounded_connection_errors_preserve_timeout_kind_without_private_details() {
+        let check = Check::new(Provider::Codex, "0.159.2");
+        let raw = std::io::Error::new(std::io::ErrorKind::TimedOut, "private transport detail");
+        let error = check
+            .require::<()>("account identity", Err(raw.into()))
+            .unwrap_err();
+        let error = check
+            .require::<()>("connection metadata", Err(error))
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<CompatibilityError>().unwrap().io_kind,
+            Some(std::io::ErrorKind::TimedOut)
+        );
+        assert_eq!(error.chain().count(), 1);
+        assert!(!format!("{error:#}").contains("private transport detail"));
+        let refused = check
+            .require::<()>(
+                "account identity",
+                Err(anyhow::anyhow!("request timed out")),
+            )
+            .unwrap_err();
+        assert_eq!(
+            refused
+                .downcast_ref::<CompatibilityError>()
+                .unwrap()
+                .io_kind,
+            None
+        );
     }
 
     #[test]

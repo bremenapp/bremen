@@ -68,6 +68,13 @@ pub struct ConversationConnection {
     pub cli_version: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContinuationStatus {
+    Sending,
+    Submitted,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ConversationRun {
     pub attempt_id: i64,
@@ -78,6 +85,9 @@ pub struct ConversationRun {
     pub session_id: Option<String>,
     /// Highest record included in the native session's input or output.
     pub context_through: i64,
+    /// Journal for an internal continuation, separate from user message receipts.
+    #[serde(default)]
+    pub continuation: Option<ContinuationStatus>,
 }
 
 impl ConversationRun {

@@ -47,16 +47,14 @@ impl Wire {
         loop {
             let value = self
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .ok_or_else(|| provider_io::protocol_failure("Codex RPC response timed out"))?;
+                .ok_or_else(|| provider_io::timeout("Codex RPC response timed out"))?;
             if value.get("method").is_none() && value.get("id").and_then(Value::as_u64) == Some(id)
             {
                 return response(value, method);
             }
             event(self, value)?;
             if Instant::now() >= deadline {
-                return Err(provider_io::protocol_failure(
-                    "Codex RPC response timed out",
-                ));
+                return Err(provider_io::timeout("Codex RPC response timed out"));
             }
         }
     }

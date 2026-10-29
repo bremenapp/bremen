@@ -643,3 +643,438 @@ fn queued_input_waits_for_a_background_command_and_its_terminal_output() -> Resu
     assert!(!project.workspace.join("background-killed").exists());
     Ok(())
 }
+
+fn recovery_workflow(project: &Project) -> Result<()> {
+    project.mode(Provider::Codex, "workflow")?;
+    std::fs::write(
+        project.root.path().join("codex/workflow.json"),
+        r#"{"text":"Recovered result"}"#,
+    )?;
+    Ok(())
+}
+
+fn wait_execution(
+    runtime: &mut ConversationRuntime,
+    store: &Store,
+    id: i64,
+    predicate: impl Fn(&ConversationExecution) -> bool,
+) -> Result<ConversationExecution> {
+    let deadline = Instant::now() + Duration::from_secs(45);
+    loop {
+        let execution = runtime.execution(store, id)?;
+        if predicate(&execution) {
+            return Ok(execution);
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "Conversation did not reach expected state: {execution:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn quota_wait_does_not_launch_or_poll_and_shutdown_leaves_manual_resume() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (client, settings, policy) = setup(&mut project, Provider::Codex)?;
+    std::fs::write(project.root.path().join("codex/native-quota"), "100")?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings)?;
+    project
+        .store
+        .send_conversation_message(conversation.id, "one", "Do the work", None)?;
+    let mut runtime = ConversationRuntime::new();
+    runtime.start(
+        Store::open(&project.db)?,
+        conversation.id,
+        client.clone(),
+        policy.clone(),
+    )?;
+    let waiting = wait_execution(&mut runtime, &project.store, conversation.id, |e| {
+        e.phase == ConversationPhase::WaitingForQuota
+    })?;
+    assert!(waiting.active);
+    assert!(!waiting.can_resume);
+    assert!(waiting.recovery.unwrap().retry_at_ms.is_some());
+    assert!(project
+        .store
+        .conversation_attempt(conversation.id)?
+        .is_none());
+    let reads = std::fs::read_to_string(project.root.path().join("codex/quota-reads"))?;
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        reads,
+        std::fs::read_to_string(project.root.path().join("codex/quota-reads"))?
+    );
+    let stopping = Instant::now();
+    runtime.shutdown()?;
+    assert!(stopping.elapsed() < Duration::from_secs(1));
+    drop(runtime);
+    let mut runtime = ConversationRuntime::new();
+    let reopened = runtime.execution(&project.store, conversation.id)?;
+    assert_eq!(reopened.phase, ConversationPhase::Paused);
+    assert!(!reopened.active);
+    assert!(reopened.can_resume);
+    assert!(reopened.recovery.unwrap().retry_at_ms.is_none());
+    assert!(project
+        .store
+        .conversation_attempt(conversation.id)?
+        .is_none());
+    std::fs::write(project.root.path().join("codex/native-quota"), "10")?;
+    std::fs::write(
+        project.root.path().join("codex/quota-epoch"),
+        (crate::store::now()? / 1000 + 60).to_string(),
+    )?;
+    recovery_workflow(&project)?;
+    runtime.start(Store::open(&project.db)?, conversation.id, client, policy)?;
+    let done = wait_execution(&mut runtime, &project.store, conversation.id, |e| !e.active)?;
+    assert_eq!(done.phase, ConversationPhase::Completed);
+    assert!(done.recovery.is_none());
+    Ok(())
+}
+
+#[test]
+fn quota_auto_resume_keeps_settings_and_receipts_and_delivers_queued_input() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (client, settings, mut policy) = setup(&mut project, Provider::Codex)?;
+    for limit in &mut policy.models[0].limits {
+        limit.max_percent = 80.;
+    }
+    // The real worker waits at least thirty seconds, then refreshes official quota.
+    std::fs::write(
+        project.root.path().join("codex/quota-epoch"),
+        (crate::store::now()? / 1000 - 3580).to_string(),
+    )?;
+    project.mode(Provider::Codex, "quota-event")?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings.clone())?;
+    project
+        .store
+        .send_conversation_message(conversation.id, "one", "Do the work", None)?;
+    let mut runtime = ConversationRuntime::new();
+    runtime.start(Store::open(&project.db)?, conversation.id, client, policy)?;
+    let waiting = wait_execution(&mut runtime, &project.store, conversation.id, |e| {
+        e.phase == ConversationPhase::WaitingForQuota
+    })?;
+    let first = waiting.run.unwrap().attempt_id;
+    assert_eq!(waiting.recovery.unwrap().resume_run, Some(first));
+    assert!(waiting.attempt.unwrap().stop.unwrap().confirmed());
+    let first_message = project.store.conversation_messages(conversation.id)?[0].clone();
+    assert_eq!(first_message.submitted_run, Some(first));
+    let mut next = settings.clone();
+    next.instructions = "Use these instructions on the next explicit start".into();
+    project.store.update_conversation(
+        conversation.id,
+        conversation.revision,
+        next.clone(),
+        None,
+    )?;
+    runtime.send(
+        &mut project.store,
+        conversation.id,
+        "two",
+        "Also report the result",
+        None,
+    )?;
+    recovery_workflow(&project)?;
+    std::fs::write(
+        project.root.path().join("codex/quota-epoch"),
+        (crate::store::now()? / 1000).to_string(),
+    )?;
+    let done = wait_execution(&mut runtime, &project.store, conversation.id, |e| !e.active)?;
+    assert_eq!(done.phase, ConversationPhase::Completed);
+    let last = done.run.unwrap();
+    assert_ne!(last.attempt_id, first);
+    assert_eq!(last.settings, settings);
+    assert_eq!(last.continuation, Some(ContinuationStatus::Submitted));
+    assert_eq!(project.store.conversation(conversation.id)?.settings, next);
+    let messages = project.store.conversation_messages(conversation.id)?;
+    assert_eq!(messages[0].submitted_run, Some(first));
+    assert_eq!(messages[0].submission_started_run, Some(first));
+    assert_eq!(messages[1].submitted_run, Some(last.attempt_id));
+    assert!(done.recovery.is_none());
+    Ok(())
+}
+
+#[test]
+fn continuation_receipt_failure_survives_close_and_requires_explicit_retry() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (client, settings, policy) = setup(&mut project, Provider::Codex)?;
+    recovery_workflow(&project)?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings)?;
+    project
+        .store
+        .send_conversation_message(conversation.id, "one", "Do the work", None)?;
+    let mut session =
+        ConversationSession::start(Store::open(&project.db)?, conversation.id, &client, &policy)?;
+    complete(&mut session)?;
+    let first = session.run().attempt_id;
+    drop(session);
+    project.store.save_conversation_recovery(
+        conversation.id,
+        Some(&ConversationRecovery {
+            reason: RecoveryReason::Quota,
+            detail: "Fixture quota pause".into(),
+            window: Some("300m".into()),
+            resets_ms: None,
+            retry_at_ms: None,
+            retry_count: 0,
+            resume_run: Some(first),
+        }),
+    )?;
+    project.store.db.execute_batch("CREATE TRIGGER fail_receipt BEFORE UPDATE ON conversation_runs WHEN json_extract(NEW.data,'$.continuation')='submitted' BEGIN SELECT RAISE(FAIL,'fixture receipt persistence failed'); END;")?;
+    let result =
+        ConversationSession::start(Store::open(&project.db)?, conversation.id, &client, &policy);
+    assert!(result.is_err());
+    project
+        .store
+        .db
+        .execute_batch("DROP TRIGGER fail_receipt")?;
+    let last = project
+        .store
+        .conversation_runs(conversation.id)?
+        .pop()
+        .unwrap();
+    assert_eq!(last.continuation, Some(ContinuationStatus::Sending));
+    assert!(project
+        .store
+        .conversation_cleanup_confirmed(conversation.id)?);
+    let mut runtime = ConversationRuntime::new();
+    assert!(
+        !runtime
+            .execution(&project.store, conversation.id)?
+            .can_resume
+    );
+    runtime.start(
+        Store::open(&project.db)?,
+        conversation.id,
+        client.clone(),
+        policy.clone(),
+    )?;
+    let failed = wait_execution(&mut runtime, &project.store, conversation.id, |e| !e.active)?;
+    assert_eq!(
+        failed.recovery.unwrap().reason,
+        RecoveryReason::DeliveryUncertain
+    );
+    assert_eq!(project.store.conversation_runs(conversation.id)?.len(), 2);
+    project
+        .store
+        .retry_conversation_continuation(conversation.id, last.attempt_id)?;
+    assert!(
+        runtime
+            .execution(&project.store, conversation.id)?
+            .can_resume
+    );
+    runtime.start(Store::open(&project.db)?, conversation.id, client, policy)?;
+    let done = wait_execution(&mut runtime, &project.store, conversation.id, |e| !e.active)?;
+    assert_eq!(done.phase, ConversationPhase::Completed);
+    assert_eq!(
+        project.store.conversation_messages(conversation.id)?[0].submitted_run,
+        Some(first)
+    );
+    Ok(())
+}
+
+#[test]
+fn quota_before_a_queued_turn_does_not_continue_the_completed_work() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (client, settings, mut policy) = setup(&mut project, Provider::Codex)?;
+    for limit in &mut policy.models[0].limits {
+        limit.max_percent = 80.;
+    }
+    recovery_workflow(&project)?;
+    std::fs::write(
+        project.root.path().join("codex/workflow.json"),
+        r#"{"text":"First work completed","next_quota":90,"wait_before_complete":true}"#,
+    )?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings)?;
+    project
+        .store
+        .send_conversation_message(conversation.id, "one", "First task", None)?;
+    let mut runtime = ConversationRuntime::new();
+    runtime.start(
+        Store::open(&project.db)?,
+        conversation.id,
+        client.clone(),
+        policy.clone(),
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !project.root.path().join("codex/turn-ready").exists() {
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "Fixture did not finish its first work"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    runtime.send(
+        &mut project.store,
+        conversation.id,
+        "two",
+        "Second task",
+        None,
+    )?;
+    std::fs::write(project.root.path().join("codex/turn-release"), "ready")?;
+    let waiting = wait_execution(&mut runtime, &project.store, conversation.id, |e| {
+        e.phase == ConversationPhase::WaitingForQuota
+    })?;
+    assert_eq!(waiting.recovery.unwrap().resume_run, None);
+    let first = waiting.run.unwrap().attempt_id;
+    runtime.interrupt(conversation.id)?;
+    wait_execution(&mut runtime, &project.store, conversation.id, |e| !e.active)?;
+    recovery_workflow(&project)?;
+    std::fs::write(project.root.path().join("codex/native-quota"), "10")?;
+    std::fs::write(
+        project.root.path().join("codex/quota-epoch"),
+        (crate::store::now()? / 1000 + 60).to_string(),
+    )?;
+    runtime.start(Store::open(&project.db)?, conversation.id, client, policy)?;
+    let done = wait_execution(&mut runtime, &project.store, conversation.id, |e| !e.active)?;
+    assert_eq!(done.phase, ConversationPhase::Completed);
+    assert_eq!(done.run.unwrap().continuation, None);
+    let messages = project.store.conversation_messages(conversation.id)?;
+    assert_eq!(messages[0].submitted_run, Some(first));
+    assert_ne!(messages[1].submitted_run, Some(first));
+    Ok(())
+}
+
+#[test]
+fn metadata_timeout_retries_without_submitting_input() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (mut client, settings, policy) = setup(&mut project, Provider::Codex)?;
+    client.connection_evidence = None;
+    project.mode(Provider::Codex, "pause-model-list")?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings)?;
+    project.store.send_conversation_message(
+        conversation.id,
+        "one",
+        "Run after metadata recovers",
+        None,
+    )?;
+    let mut runtime = ConversationRuntime::new();
+    runtime.start(Store::open(&project.db)?, conversation.id, client, policy)?;
+    let retrying = wait_execution(&mut runtime, &project.store, conversation.id, |e| {
+        !e.active || e.phase == ConversationPhase::Retrying
+    })?;
+    assert_eq!(retrying.phase, ConversationPhase::Retrying);
+    let recovery = retrying.recovery.unwrap();
+    assert_eq!(recovery.reason, RecoveryReason::TemporaryError);
+    assert_eq!(recovery.retry_count, 1);
+    assert!(project
+        .store
+        .conversation_attempt(conversation.id)?
+        .is_none());
+    assert!(project.store.conversation_messages(conversation.id)?[0]
+        .submission_started_run
+        .is_none());
+    recovery_workflow(&project)?;
+    std::fs::write(project.root.path().join("codex/models-release"), "ready")?;
+    let completed = wait_execution(&mut runtime, &project.store, conversation.id, |e| !e.active)?;
+    assert_eq!(
+        completed.phase,
+        ConversationPhase::Completed,
+        "{completed:?}"
+    );
+    assert_eq!(project.store.conversation_runs(conversation.id)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn completion_observed_during_cleanup_does_not_schedule_a_continuation() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (client, settings, mut policy) = setup(&mut project, Provider::Codex)?;
+    for limit in &mut policy.models[0].limits {
+        limit.max_percent = 80.;
+    }
+    project.mode(Provider::Codex, "quota-completed")?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings)?;
+    project
+        .store
+        .send_conversation_message(conversation.id, "one", "Do the work", None)?;
+    project.store.db.execute_batch("CREATE TRIGGER fail_answer BEFORE INSERT ON conversation_messages WHEN json_extract(NEW.data,'$.kind')='assistant' BEGIN SELECT RAISE(FAIL,'fixture answer persistence failed'); END;")?;
+    let mut runtime = ConversationRuntime::new();
+    runtime.start(Store::open(&project.db)?, conversation.id, client, policy)?;
+    let execution = wait_execution(&mut runtime, &project.store, conversation.id, |e| {
+        !e.active || e.phase == ConversationPhase::WaitingForQuota
+    })?;
+    assert!(
+        !execution.active,
+        "completed work must not wait for automatic replay: {execution:?}"
+    );
+    assert!(execution.attempt.unwrap().stop.unwrap().confirmed());
+    let recovery = execution.recovery.unwrap();
+    assert_eq!(recovery.reason, RecoveryReason::Failed);
+    assert!(recovery.resume_run.is_none());
+    assert!(recovery.retry_at_ms.is_none());
+    assert!(recovery
+        .detail
+        .contains("fixture answer persistence failed"));
+    Ok(())
+}
+
+#[test]
+fn quota_continuation_survives_cleanup_persistence_retry_and_reopen() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (client, settings, mut policy) = setup(&mut project, Provider::Codex)?;
+    for limit in &mut policy.models[0].limits {
+        limit.max_percent = 80.;
+    }
+    project.mode(Provider::Codex, "quota-event")?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings)?;
+    project.store.send_conversation_message(
+        conversation.id,
+        "one",
+        "Continue after quota recovers",
+        None,
+    )?;
+    project.store.db.execute_batch("CREATE TRIGGER fail_close_cursor BEFORE UPDATE ON conversation_runs WHEN EXISTS(SELECT 1 FROM attempts WHERE id=NEW.attempt_id AND json_extract(data,'$.ended_ms') IS NOT NULL) BEGIN SELECT RAISE(FAIL,'fixture close cursor failed'); END;")?;
+    let mut runtime = ConversationRuntime::new();
+    runtime.start(
+        Store::open(&project.db)?,
+        conversation.id,
+        client.clone(),
+        policy.clone(),
+    )?;
+    let blocked = wait_execution(&mut runtime, &project.store, conversation.id, |e| {
+        e.phase == ConversationPhase::CleanupRequired
+    })?;
+    assert!(!blocked.can_resume);
+    project
+        .store
+        .db
+        .execute_batch("DROP TRIGGER fail_close_cursor")?;
+    runtime.shutdown()?;
+    drop(runtime);
+    let mut runtime = ConversationRuntime::new();
+    let paused = runtime.execution(&project.store, conversation.id)?;
+    assert!(
+        paused.can_resume,
+        "quota continuation must survive cleanup retry: {paused:?}"
+    );
+    assert_eq!(paused.phase, ConversationPhase::Paused);
+    assert_eq!(paused.recovery.unwrap().reason, RecoveryReason::Quota);
+    recovery_workflow(&project)?;
+    std::fs::write(
+        project.root.path().join("codex/quota-epoch"),
+        (crate::store::now()? / 1000 + 60).to_string(),
+    )?;
+    runtime.start(Store::open(&project.db)?, conversation.id, client, policy)?;
+    let done = wait_execution(&mut runtime, &project.store, conversation.id, |e| !e.active)?;
+    assert_eq!(done.phase, ConversationPhase::Completed);
+    assert_eq!(
+        done.run.unwrap().continuation,
+        Some(ContinuationStatus::Submitted)
+    );
+    Ok(())
+}

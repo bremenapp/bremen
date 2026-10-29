@@ -47,10 +47,11 @@
 
 공식 기능의 근거는 [Codex App Server](https://learn.chatgpt.com/docs/app-server), [Claude 스트리밍 입력](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode)과 [세션](https://code.claude.com/docs/en/agent-sdk/sessions), [Antigravity CLI](https://antigravity.google/docs/cli/reference/)다. 공식 실행기의 기능과 Bremen 어댑터가 연결한 범위를 구분한다.
 
-- `ConversationRuntime`은 대화별 작업자에서 `ConversationSession`을 구동한다. CLI 조회·시작·이벤트 처리·승인 응답은 호스트 요청 스레드 밖에서 진행한다. 화면 조회와 분리는 실행에 영향을 주지 않는다. 호스트는 앱 종료 시 모든 작업자에 먼저 정지를 요청한 뒤 종료 증거와 작업자 합류를 확인한다. 연결된 세션은 초기화나 입력 전송이 실패해도 작업자가 정리를 맡는다. 종료 기록 저장이 실패하면 소유권과 확인된 증거를 유지해 저장을 재시도한다.
-- 호스트의 `conversation` 요청은 생성·목록·조회·메시지 접수·시작·다음 설정 변경·승인·중단·명시적 메시지 재시도·타임라인 조회를 제공한다. 폴더를 지정하지 않으면 앱 데이터 아래 전용 폴더를 만든다. 다시 열 때 기록만 복원하며, 저장된 입력이나 승인을 자동 실행하지 않는다.
+- `ConversationRuntime`은 대화별 작업자에서 `ConversationSession`을 구동한다. CLI 조회·시작·이벤트 처리·승인 응답은 호스트 요청 스레드 밖에서 진행한다. 화면 조회와 분리는 실행에 영향을 주지 않는다. 호스트는 앱 종료 시 모든 작업자에 먼저 정지를 요청한 뒤 종료 증거와 작업자 합류를 확인한다. 연결된 세션은 초기화나 입력 전송이 실패해도 작업자가 정리를 맡는다. 종료 기록 저장이 실패하면 소유권·확인된 증거·한도 재개 의도를 유지한다. 정리 재시도 후에는 최종 상태를 복구 기록에 반영한다.
+- 호스트의 `conversation` 요청은 생성·목록·조회·메시지 접수·시작·다음 설정 변경·승인·중단·명시적 메시지·재개 요청 재시도·타임라인 조회를 제공한다. 폴더를 지정하지 않으면 앱 데이터 아래 전용 폴더를 만든다. 다시 열 때 기록만 복원하며, 저장된 입력이나 승인을 자동 실행하지 않는다.
+- `ConversationWorker`는 종료 처리 중 수신한 완료 이벤트까지 반영한 뒤 공식 한도 기록과 종료 증거로 대기·재개를 판단한다. 대기 중에는 CLI를 조회하지 않고, 재개 시 사용량과 현재 권한 정책을 다시 확인한다. 자동 재개는 시작 때 선택한 모델·계정·설정을 유지하며, 중단과 앱 종료는 대기 타이머도 해제한다. 호스트는 대기 이유·공식 해제 시각·다음 확인 시각·수동 재개 가능 여부와 현재 실행 설정을 반환한다.
 - 승인 응답은 실행 ID와 메모리에만 있는 요청 영수증을 확인한다. 응답 접수는 제공사 처리 완료가 아니며, 처리 오류는 실행 상태로 반환한다. 설정·계정·CLI 관리에서는 새 대화 작업자와 기존 작업자의 사용 여부를 함께 확인한다.
-- 메시지는 접수, 전송 시도, 전송 확인을 구분한다. 전송 확인이 없는 시도는 자동 재전송하지 않는다. 명시적인 재시도는 이전 실행의 종료를 확인하고 기록한다. 실행 정리에 들어간 뒤 받은 메시지는 다음 명시적 시작까지 대기한다.
+- 메시지는 접수, 전송 시도, 전송 확인을 구분한다. 전송 확인이 없는 시도는 자동 재전송하지 않는다. 내부 재개 요청도 별도의 전송 시도·확인 기록을 남기며, 기존 사용자 메시지의 영수증을 바꾸지 않는다. 명시적인 재시도는 이전 실행의 종료를 확인하고 기록한다. 실행 정리에 들어간 뒤 받은 메시지는 다음 명시적 시작까지 대기한다.
 - 제공사 세션별로 전달한 기록 위치를 저장한다. 다른 모델을 거쳐 돌아오면 그 뒤의 메시지를 추가한다. 실행 설정과 정책은 실행 기록에 복사한다.
 - 기존 제공사 어댑터의 프로세스·사용량·승인 저장을 재사용하기 위해 대화마다 내부 실행용 작업 행을 둔다. 이 행은 선택적인 사용자 작업 묶음과 다르며 팀·리드를 만들지 않는다. 실행 소유권 키는 대화별이고 폴더 전체를 잠그지 않는다.
 
@@ -65,11 +66,11 @@
 | Swift 앱 | `apps/macos` | 화면과 앱 수명주기 |
 
 - 현재 의존은 Swift 앱에서 데스크톱 호스트를 거쳐 코어로 향한다. 제공사별 구현은 코어의 어댑터 안에 있다.
-- 독립 대화의 타입·저장·세션·실행 관리자는 `crates/app-core/src/conversations`에 있다. `conversations`·`conversation_messages`·`conversation_runs`는 대화 ID를 기준으로 연결하며, 선택적인 묶음은 대화 속성으로 보관한다.
+- 독립 대화의 타입·저장·세션·실행 관리자는 `crates/app-core/src/conversations`에 있다. `conversations`·`conversation_messages`·`conversation_runs`·`conversation_recovery`는 대화 ID를 기준으로 연결하며, 선택적인 묶음은 대화 속성으로 보관한다.
 - 기존 작업 저장 타입은 `crates/app-core/src/model.rs`, SQLite 기반 저장과 어댑터 실행 기록은 `crates/app-core/src/store.rs`에 있다. 독립 대화 경로는 이 어댑터 실행 기록을 참조한다.
 - 리드 실행은 `crates/app-core/src/orchestration`, 역할 도구는 `crates/app-core/src/role_tools`, 대화 표시 항목은 `crates/app-core/src/thread`에 있다.
 - 제공사 연결 경계는 `crates/app-core/src/providers`, 실제 어댑터는 `crates/app-core/src/codex`, `crates/app-core/src/claude`, `crates/app-core/src/antigravity`에 있다.
-- 독립 대화의 호스트 계약은 `crates/app-desktop/src/host/conversation_api.rs`, C 브리지 JSON 예제는 `crates/app-desktop/src/host/conversation_api/fixtures/lifecycle.json`에 있다. 기존 화면의 네이티브 요청은 `apps/macos/NativeRequests.swift`, 응답 데이터의 의미는 `apps/macos/NativeTypes.swift`에서 확인한다.
+- 독립 대화의 호스트 계약은 `crates/app-desktop/src/host/conversation_api.rs`, C 브리지 JSON 예제는 `crates/app-desktop/src/host/conversation_api/fixtures`에 있다. 기존 화면의 네이티브 요청은 `apps/macos/NativeRequests.swift`, 응답 데이터의 의미는 `apps/macos/NativeTypes.swift`에서 확인한다.
 - Rust 단위 테스트는 각 모듈 옆에, 통합 테스트는 `crates/app-core/tests`, 네이티브 검사는 `apps/macos/tests`에 있다.
 - 빌드·검사 진입점은 `scripts`, Rust 스타일 검사는 `tools/rust-style`, 제품 표시명과 설치 식별자는 `product.json`에 있다.
 

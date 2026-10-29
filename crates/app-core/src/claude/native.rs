@@ -810,7 +810,7 @@ impl ClaudeAttempt {
                 .wire
                 .next(deadline.saturating_duration_since(Instant::now()))?
                 .ok_or_else(|| {
-                    provider_io::protocol_failure("Timed out waiting for Claude task termination")
+                    provider_io::timeout("Timed out waiting for Claude task termination")
                 })?;
             if let Err(error) = self.handle(store, value) {
                 self.state.protocol_failed = true;
@@ -818,7 +818,7 @@ impl ClaudeAttempt {
                 return Err(error);
             }
             if Instant::now() >= deadline {
-                return Err(provider_io::protocol_failure(
+                return Err(provider_io::timeout(
                     "Timed out waiting for Claude task termination",
                 ));
             }

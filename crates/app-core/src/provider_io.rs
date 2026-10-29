@@ -13,11 +13,11 @@ pub(crate) const RPC_WAIT: Duration = Duration::from_secs(20);
 
 type DiagnosticParser = fn(&[u8]) -> Result<Option<Value>>;
 
-/// Record a frame that did not parse or a wait that expired, then fail with
-/// the message the caller already shows. Never the frame itself.
-pub(crate) fn protocol_failure(message: &'static str) -> anyhow::Error {
+/// Preserve a deadline failure for pre-submission recovery while keeping
+/// diagnostics and the existing bounded, static message.
+pub(crate) fn timeout(message: &'static str) -> anyhow::Error {
     crate::diagnostic!("protocol", "{message}");
-    anyhow!(message)
+    io::Error::new(io::ErrorKind::TimedOut, message).into()
 }
 fn frame_failure(message: &'static str, bytes: usize) -> anyhow::Error {
     crate::diagnostic!("protocol", "{message} ({bytes} bytes)");
@@ -253,7 +253,7 @@ impl JsonLines {
         let mut offset = 0;
         while offset < bytes.len() {
             if Instant::now() >= deadline {
-                return Err(protocol_failure("provider request write timed out"));
+                return Err(timeout("provider request write timed out"));
             }
             match self
                 .stdin

@@ -1,5 +1,6 @@
 use super::{
-    Conversation, ConversationConnection, ConversationMessage, ConversationRun, MessageKind,
+    ContinuationStatus, Conversation, ConversationConnection, ConversationMessage, ConversationRun,
+    MessageKind, RecoveryReason,
 };
 use crate::orchestration::Activity;
 use crate::providers::{
@@ -37,6 +38,7 @@ pub struct ConversationSession {
     cancelling: bool,
     quiet: bool,
     stop: Option<Arc<AtomicBool>>,
+    continuation_needed: bool,
 }
 
 impl ConversationSession {
@@ -83,15 +85,21 @@ impl ConversationSession {
             "The previous execution has not stopped. Confirm cleanup before resuming."
         );
         ensure!(
-            !store
-                .conversation_messages(conversation_id)?
-                .iter()
-                .any(|m| m.submission_started_run.is_some() && m.submitted_run.is_none()),
-            "A previous message has no delivery receipt. Check that execution before resending."
+            !store.conversation_delivery_uncertain(conversation_id)?,
+            "A previous message or continuation has no delivery receipt. Check that execution before retrying."
         );
         ensure!(
             client.matches(&conversation.settings.model),
             "Choose the connection for this model and account"
+        );
+        let previous_attempt = store.conversation_attempt(conversation_id)?;
+        let continuation_needed = store
+            .conversation_recovery(conversation_id)?
+            .and_then(|r| r.resume_run)
+            .is_some_and(|id| previous_attempt.as_ref().is_some_and(|a| a.id == id));
+        ensure!(
+            continuation_needed || store.conversation_has_pending_input(conversation_id)?,
+            "Add a message before starting this conversation"
         );
         let assignment = conversation.settings.assignment();
         let discovery = client.discover_for_execution(
@@ -109,10 +117,7 @@ impl ConversationSession {
             !stop.as_ref().is_some_and(|s| s.load(Ordering::Acquire)),
             "Conversation start was cancelled"
         );
-        ensure!(
-            store.conversation_has_pending_input(conversation_id)?,
-            "Add a message before starting this conversation"
-        );
+
         let connection = ConversationConnection {
             provider: client.provider,
             account: discovery.account().into(),
@@ -170,6 +175,7 @@ impl ConversationSession {
             cancelling: false,
             quiet: false,
             stop,
+            continuation_needed,
         })
     }
 
@@ -246,6 +252,10 @@ impl ConversationSession {
     /// Requests interruption. Only `close` returns physical cleanup evidence.
     pub fn interrupt(&mut self) -> Result<()> {
         ensure!(!self.closed, "This execution has stopped");
+        self.interrupt_with(Outcome::Cancelled)
+    }
+
+    fn interrupt_with(&mut self, outcome: Outcome) -> Result<()> {
         self.cancelling = true;
         // Resolve the exact outstanding permission through the adapter. A turn
         // interrupt alone does not retire the provider's request receipt.
@@ -257,7 +267,7 @@ impl ConversationSession {
             ),
             None => Ok(()),
         };
-        let interrupted = self.native.interrupt(&mut self.store, Outcome::Cancelled);
+        let interrupted = self.native.interrupt(&mut self.store, outcome);
         answer?;
         interrupted?;
         Ok(())
@@ -359,6 +369,9 @@ impl ConversationSession {
                 serde_json::json!({"role":message.kind,"text":message.text,"source":message.source,"pending":message.kind == MessageKind::User && message.submitted_run.is_none()})
             )?;
         }
+        if self.continuation_needed {
+            writeln!(prompt, "Continue the interrupted work from the recorded progress. Check the current state before repeating any action; respond to any new pending user messages.")?;
+        }
         ensure!(!prompt.is_empty(), "There is no new conversation input");
         let task_id = self.store.attempt(self.run.attempt_id)?.task_id;
         self.store.begin_timeline_turn(task_id)?;
@@ -374,6 +387,13 @@ impl ConversationSession {
                 tx.execute(
                     "UPDATE conversation_messages SET data=?3 WHERE conversation_id=?1 AND seq=?2",
                     params![self.run.conversation_id, message.seq, encode(&sending)?],
+                )?;
+            }
+            if self.continuation_needed {
+                self.run.continuation = Some(ContinuationStatus::Sending);
+                tx.execute(
+                    "UPDATE conversation_runs SET data=?2 WHERE attempt_id=?1",
+                    params![self.run.attempt_id, encode(&self.run)?],
                 )?;
             }
             tx.commit()?;
@@ -395,6 +415,13 @@ impl ConversationSession {
                 {
                     tx.execute("UPDATE conversation_messages SET data=?3 WHERE conversation_id=?1 AND seq=?2", params![self.run.conversation_id,message.seq,encode(message)?])?;
                 }
+                if self.continuation_needed {
+                    self.run.continuation = None;
+                    tx.execute(
+                        "UPDATE conversation_runs SET data=?2 WHERE attempt_id=?1",
+                        params![self.run.attempt_id, encode(&self.run)?],
+                    )?;
+                }
                 tx.commit()?;
             }
             return Err(error);
@@ -412,12 +439,24 @@ impl ConversationSession {
                 )?;
             }
         }
-        self.run.context_through = messages.last().map_or(0, |m| m.seq);
+        let mut submitted = self.run.clone();
+        if self.continuation_needed {
+            submitted.continuation = Some(ContinuationStatus::Submitted);
+        }
+        submitted.context_through = messages.last().map_or(0, |m| m.seq);
         tx.execute(
             "UPDATE conversation_runs SET data=?2 WHERE attempt_id=?1",
-            params![self.run.attempt_id, encode(&self.run)?],
+            params![submitted.attempt_id, encode(&submitted)?],
+        )?;
+        tx.execute(
+            "DELETE FROM conversation_recovery WHERE conversation_id=?1",
+            [self.run.conversation_id],
         )?;
         tx.commit()?;
+        // Keep Sending in memory too if persistence fails, so close cannot
+        // overwrite uncertain delivery with an uncommitted receipt.
+        self.run = submitted;
+        self.continuation_needed = false;
         self.terminal = None;
         self.quiet = false;
         Ok(())
@@ -441,7 +480,14 @@ impl ConversationSession {
         }
         if self.terminal.is_none() && self.native.turns_started() != 0 {
             if !self.cancelling {
-                let _ = self.interrupt();
+                let outcome = if !self.stop_requested()
+                    && self.store.quota_stop(self.run.attempt_id)?.is_some()
+                {
+                    Outcome::Fallback
+                } else {
+                    Outcome::Cancelled
+                };
+                let _ = self.interrupt_with(outcome);
             }
             let deadline = Instant::now() + STOP_DRAIN;
             while Instant::now() < deadline {
@@ -496,6 +542,71 @@ impl ConversationSession {
             .end_timeline_turn(self.store.attempt(self.run.attempt_id)?.task_id)?;
         self.closed = true;
         Ok(())
+    }
+
+    pub(super) fn quota_wait(
+        &self,
+        error: Option<&anyhow::Error>,
+    ) -> Result<Option<crate::policy::QuotaLimitReached>> {
+        if self.terminal == Some(Terminal::Completed)
+            && !self
+                .store
+                .conversation_has_pending_input(self.run.conversation_id)?
+        {
+            return Ok(None);
+        }
+        Ok(self.store.quota_stop(self.run.attempt_id)?.or_else(|| {
+            error
+                .and_then(|error| error.downcast_ref::<crate::policy::QuotaLimitReached>())
+                .cloned()
+        }))
+    }
+
+    /// A retained owner's cleanup has just succeeded. Preserve interrupted
+    /// work for an explicit start, but never restore its automatic timer.
+    pub(super) fn reconcile_recovery(&self) -> Result<()> {
+        let id = self.run.conversation_id;
+        let Some(mut recovery) = self.store.conversation_recovery(id)? else {
+            return Ok(());
+        };
+        if recovery.reason != RecoveryReason::CleanupRequired {
+            return Ok(());
+        }
+        let quota = self.quota_wait(None)?;
+        recovery.detail = format!(
+            "Cleanup is now confirmed. Previous error: {}",
+            recovery.detail
+        );
+        recovery.reason = if self.store.conversation_delivery_uncertain(id)? {
+            RecoveryReason::DeliveryUncertain
+        } else if quota.is_some() {
+            RecoveryReason::Quota
+        } else {
+            RecoveryReason::Failed
+        };
+        if let Some(quota) = quota {
+            if recovery.reason == RecoveryReason::Quota {
+                recovery.detail = quota.to_string();
+            }
+            recovery.window = Some(quota.window);
+            recovery.resets_ms = Some(quota.resets_ms);
+            if self.unfinished_turn() {
+                recovery.resume_run = Some(self.run.attempt_id);
+            }
+        }
+        if self.terminal == Some(Terminal::Completed) {
+            recovery.resume_run = None;
+        }
+        recovery.retry_at_ms = None;
+        self.store.save_conversation_recovery(id, Some(&recovery))
+    }
+
+    pub(super) fn unfinished_turn(&self) -> bool {
+        self.native.turns_started() > 0 && self.terminal != Some(Terminal::Completed)
+    }
+
+    pub(super) fn turns_started(&self) -> u64 {
+        self.native.turns_started()
     }
 
     pub fn messages(&self) -> Result<Vec<ConversationMessage>> {

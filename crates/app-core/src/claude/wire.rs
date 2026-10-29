@@ -49,15 +49,13 @@ impl Wire {
         loop {
             let value = self
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .ok_or_else(|| provider_io::protocol_failure("Timed out waiting for Claude"))?;
+                .ok_or_else(|| provider_io::timeout("Timed out waiting for Claude"))?;
             if response_id(&value) == Some(id.as_str()) {
                 return response(value);
             }
             event(self, value)?;
             if Instant::now() >= deadline {
-                return Err(provider_io::protocol_failure(
-                    "Timed out waiting for Claude",
-                ));
+                return Err(provider_io::timeout("Timed out waiting for Claude"));
             }
         }
     }
