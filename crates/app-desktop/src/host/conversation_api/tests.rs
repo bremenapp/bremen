@@ -153,6 +153,15 @@ fn conversations_run_without_views_and_isolate_failures_approvals_and_settings()
         .unwrap()
         .contains("Add a message"));
     assert_eq!(host.conversations.active_count(), 2);
+    let waiting = host.dispatch(serde_json::from_value(
+        json!({"op":"work","request":{"action":"list_waiting"}}),
+    )?)?;
+    assert_eq!(waiting["waiting"].as_array().unwrap().len(), 2);
+    for item in waiting["waiting"].as_array().unwrap() {
+        assert_eq!(item["kind"], "approval");
+        assert!(item["scope"]["task_id"].is_null());
+        assert!([a, b].contains(&item["scope"]["conversation_id"].as_i64().unwrap()));
+    }
     assert_ne!(
         approval_a["execution"]["run"]["session_id"],
         approval_b["execution"]["run"]["session_id"]

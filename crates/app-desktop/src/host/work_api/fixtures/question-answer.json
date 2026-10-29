@@ -91,7 +91,7 @@
         "address": "bremen://questions/1",
         "answer": {
           "decision_id": 1,
-          "text": "아니요. 중복 할인은 허용하지 않습니다."
+          "text": "중복 할인 불가"
         },
         "author": {
           "kind": "legacy_user"
@@ -106,18 +106,15 @@
   },
   "answer_request": {
     "action": "answer_question",
-    "answer": {
-      "decision_id": null,
-      "text": "아니요. 중복 할인은 허용하지 않습니다."
-    },
-    "question_id": 1
+    "question_id": 1,
+    "text": "중복 할인 불가"
   },
   "answer_response": {
     "question": {
       "address": "bremen://questions/1",
       "answer": {
-        "decision_id": null,
-        "text": "아니요. 중복 할인은 허용하지 않습니다."
+        "decision_id": 1,
+        "text": "중복 할인 불가"
       },
       "author": {
         "kind": "legacy_user"
@@ -243,26 +240,5 @@
       "task_id": 1
     }
   },
-  "link_request": {
-    "action": "link_question_decision",
-    "decision_id": 1,
-    "question_id": 1
-  },
-  "linked_response": {
-    "question": {
-      "address": "bremen://questions/1",
-      "answer": {
-        "decision_id": 1,
-        "text": "아니요. 중복 할인은 허용하지 않습니다."
-      },
-      "author": {
-        "kind": "legacy_user"
-      },
-      "id": 1,
-      "job_id": 1,
-      "task_id": 1,
-      "text": "다른 할인과 쿠폰을 함께 적용할 수 있나요?"
-    }
-  },
-  "scope": "Question migrated from an old user record; no model execution or automatic answer delivery."
+  "scope": "Saved question fixture; the user answer creates one decision without model execution or automatic answer delivery."
 }

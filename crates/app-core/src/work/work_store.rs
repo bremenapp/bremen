@@ -32,6 +32,8 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS work_artifact_versions(artifact_id INTEGER NOT NULL REFERENCES work_artifacts(id), version INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(artifact_id,version));",
     )?;
     migrate_progress(db)?;
+    super::question::migrate_answers(db)?;
+    super::task_list::migrate(db)?;
     Ok(())
 }
 

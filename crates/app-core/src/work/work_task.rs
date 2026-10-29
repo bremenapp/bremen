@@ -58,7 +58,7 @@ pub(super) fn insert(
     let list = super::TaskList {
         task_id: id,
         revision: 0,
-        body: String::new(),
+        items: Vec::new(),
     };
     db.execute(
         "INSERT INTO work_task_lists(task_id,revision,data) VALUES(?1,0,?2)",

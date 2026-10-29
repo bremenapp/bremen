@@ -79,6 +79,34 @@ fn contract(name: &str, value: Value, root: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+// Seed a saved user-authored question without starting a provider. The host
+// answer path remains real; production model questions use authenticated tools.
+fn saved_question(host: &AppHost, root: &std::path::Path, job_id: i64, text: &str) -> Result<i64> {
+    let job = host.store.work_job(job_id)?;
+    let mut db = rusqlite::Connection::open(root.join("tasks.sqlite"))?;
+    let tx = db.transaction()?;
+    tx.execute(
+        "INSERT INTO work_questions(task_id,job_id,data) VALUES(?1,?2,'{}')",
+        rusqlite::params![job.task_id, job.id],
+    )?;
+    let id = tx.last_insert_rowid();
+    let question = app_core::work::Question {
+        id,
+        address: format!("bremen://questions/{id}"),
+        task_id: job.task_id,
+        job_id: job.id,
+        author: app_core::work::RecordAuthor::LegacyUser,
+        text: text.into(),
+        answer: None,
+    };
+    tx.execute(
+        "UPDATE work_questions SET data=?2 WHERE id=?1",
+        rusqlite::params![id, serde_json::to_string(&question)?],
+    )?;
+    tx.commit()?;
+    Ok(id)
+}
+
 #[test]
 fn coupon_task_records_and_decision_fixture_require_no_execution() -> Result<()> {
     let (root, mut host, workspace) = fixture()?;
@@ -91,48 +119,65 @@ fn coupon_task_records_and_decision_fixture_require_no_execution() -> Result<()>
         json!({"action":"create_task", "details":{"title":"결제 화면에 쿠폰 적용 기능 추가","goal":"쿠폰 입력·적용·해제를 결제 화면과 서버에 연결한다."}, "workspace":workspace, "team":{"id":team["team"]["id"],"revision":0}}),
     )?;
     let task_id = task["task"]["id"].as_i64().unwrap();
-    let list = "- 요구사항과 할인 정책 확인\n- 쿠폰 입력·오류·적용 상태 디자인\n- 화면과 서버 구현을 함께 진행\n- 통합 검증과 리뷰";
-    call(
-        &mut host,
-        json!({"action":"update_task_list","task_id":task_id,"revision":0,"body":list}),
-    )?;
     let mut job_ids = Vec::new();
-    for (role, purpose) in [
+    let mut items = Vec::new();
+    for (index, (role, purpose)) in [
         ("requirements", "쿠폰 적용 요구사항 정리"),
         ("design", "쿠폰 입력과 할인 표시 디자인"),
         ("ui", "쿠폰 입력 컴포넌트 구현"),
         ("server", "할인 계산과 쿠폰 검증"),
         ("review", "화면·서버 통합 리뷰"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let created = call(
             &mut host,
             json!({"action":"create_job","task_id":task_id,"role_id":role,"purpose":purpose}),
         )?;
         let id = created["job"]["id"].as_i64().unwrap();
-        let updated = call(
-            &mut host,
-            json!({"action":"update_job","job_id":id,"revision":0,"purpose":purpose}),
-        )?;
-        assert_eq!(updated["execution"]["phase"], "idle");
-        assert_eq!(updated["execution"]["active"], false);
-        assert!(updated["execution"]["run"].is_null());
+        assert_eq!(created["execution"]["phase"], "idle");
+        assert!(created["execution"]["run"].is_null());
         job_ids.push(id);
+        items.push(json!({"id":role,"text":purpose,"job_ids":[id],"done":index==0}));
     }
+    call(
+        &mut host,
+        json!({"action":"update_task_list","task_id":task_id,"revision":0,"items":items}),
+    )?;
     let artifact = call(
         &mut host,
         json!({"action":"create_artifact","task_id":task_id,"job_id":job_ids[0],"title":"쿠폰 요구사항","media_type":"text/markdown","content":"# 쿠폰\n입력, 적용, 해제를 제공한다. 중복 할인 여부는 사용자 확인이 필요하다."}),
     )?;
-    let before = call(&mut host, json!({"action":"read_task","task_id":task_id}))?;
-    let source = call(
-        &mut host,
-        json!({"action":"create_source","task_id":task_id,"title":"할인 정책에 대한 사용자 답변","origin":{"kind":"snapshot","uri":null,"content":"중복 할인 불가"}}),
+    let question_id = saved_question(
+        &host,
+        root.path(),
+        job_ids[3],
+        "다른 할인과 쿠폰 할인을 함께 적용할 수 있나요?",
     )?;
+    let before = call(&mut host, json!({"action":"read_task","task_id":task_id}))?;
+    let waiting_before = call(&mut host, json!({"action":"list_waiting"}))?;
+    assert_eq!(waiting_before["waiting"].as_array().unwrap().len(), 1);
+    assert_eq!(waiting_before["waiting"][0]["scope"]["job_id"], job_ids[3]);
+    let answer_request =
+        json!({"action":"answer_question","question_id":question_id,"text":"중복 할인 불가"});
+    let answer = call(&mut host, answer_request.clone())?;
+    assert_eq!(call(&mut host, answer_request.clone())?, answer);
     let decision = call(
         &mut host,
-        json!({"action":"append_decision","task_id":task_id,"change":{"kind":"add","text":"중복 할인 불가"},"source":{"id":source["source"]["id"],"revision":source["source"]["revision"]}}),
+        json!({"action":"read_decision","decision_id":answer["question"]["answer"]["decision_id"]}),
     )?;
+    assert_eq!(decision["decision"]["change"]["text"], "중복 할인 불가");
     let after = call(&mut host, json!({"action":"read_task","task_id":task_id}))?;
-    assert_eq!(after["jobs"], before["jobs"]); // Recording a decision does not route it or change execution.
+    let effective = call(
+        &mut host,
+        json!({"action":"list_decisions","task_id":task_id}),
+    )?;
+    assert_eq!(effective["decisions"], after["decisions"]);
+    assert_eq!(effective["decisions"].as_array().unwrap().len(), 1);
+    let waiting_after = call(&mut host, json!({"action":"list_waiting"}))?;
+    assert_eq!(waiting_after["waiting"], json!([]));
+    assert_eq!(after["jobs"], before["jobs"]);
     assert_eq!(after["task_list"], before["task_list"]);
     let mut jobs = Vec::new();
     for id in job_ids {
@@ -144,9 +189,9 @@ fn coupon_task_records_and_decision_fixture_require_no_execution() -> Result<()>
     contract(
         "coupon-task",
         json!({
-            "scope":"Work records only; questions and reports are empty and all provider executions remain idle.",
-            "team":team, "before_decision":before, "decision_response":decision,
-            "after_decision":after, "job_responses":jobs, "artifact_response":artifact
+            "scope":"Saved question fixture and explicit user completion marks; no provider execution. Answering atomically creates the decision and removes the question from waiting.",
+            "team":team,"before_answer":before,"waiting_before":waiting_before,"answer_request":answer_request,"answer_response":answer,
+            "decision_response":decision,"after_answer":after,"waiting_after":waiting_after,"effective_decisions":effective,"job_responses":jobs,"artifact_response":artifact,
         }),
         root.path(),
     )?;
@@ -244,15 +289,15 @@ fn data_api_enforces_revisions_and_retains_history_after_reopen() -> Result<()> 
     let update = json!({"action":"update_task","task_id":id,"revision":0,"details":{"title":"Updated","goal":"Changed by the user"}});
     call(&mut host, update.clone())?;
     assert!(call(&mut host, update).is_err());
-    let list = json!({"action":"update_task_list","task_id":id,"revision":0,"body":"An opaque list with no execution meaning"});
+    let list = json!({"action":"update_task_list","task_id":id,"revision":0,"items":[{"id":"one","text":"An item with no execution meaning","job_ids":[],"done":false}]});
     call(&mut host, list.clone())?;
     assert!(call(&mut host, list).is_err());
     assert_eq!(
         call(
             &mut host,
             json!({"action":"read_task_list","task_id":id,"revision":0})
-        )?["task_list"]["body"],
-        ""
+        )?["task_list"]["items"],
+        json!([])
     );
     let source = call(
         &mut host,
@@ -303,14 +348,18 @@ fn data_api_enforces_revisions_and_retains_history_after_reopen() -> Result<()> 
         )?["version"],
         a["version"]
     );
-    assert!(serde_json::from_value::<Request>(json!({"op":"work","request":{"action":"update_task_list","task_id":id,"revision":1,"body":"x","start":true}})).is_err());
+    assert!(serde_json::from_value::<Request>(json!({"op":"work","request":{"action":"update_task_list","task_id":id,"revision":1,"items":[],"start":true}})).is_err());
     let snapshot = call(&mut host, json!({"action":"read_task","task_id":id}))?;
     host.dispatch(Request::Shutdown {})?;
     assert_eq!(
         call(&mut host, json!({"action":"read_task","task_id":id}))?,
         snapshot
     );
-    assert!(call(&mut host, json!({"action":"update_task_list","task_id":id,"revision":1,"body":"blocked during shutdown"})).is_err());
+    assert!(call(
+        &mut host,
+        json!({"action":"update_task_list","task_id":id,"revision":1,"items":[]})
+    )
+    .is_err());
     drop(host);
     let mut host = AppHost::open(root.path())?;
     assert_eq!(
@@ -407,7 +456,7 @@ fn explicit_task_team_changes_preserve_existing_jobs_and_versions() -> Result<()
 }
 
 #[test]
-fn question_api_closes_migrated_question_and_links_an_explicit_decision() -> Result<()> {
+fn question_api_creates_a_decision_and_rejects_the_removed_link_request() -> Result<()> {
     let (root, mut host, workspace) = fixture()?;
     let team = call(
         &mut host,
@@ -424,37 +473,31 @@ fn question_api_closes_migrated_question_and_links_an_explicit_decision() -> Res
     )?;
     let job_id = job["job"]["id"].as_i64().unwrap();
     assert!(call(&mut host,json!({"action":"update_job","job_id":job_id,"revision":0,"purpose":"Implement","progress":{"status":"in_progress"}})).is_err());
-    // Seed the previous persisted format to exercise its real migration and host
-    // response without misrepresenting a local edit as a model-authored question.
-    let db = rusqlite::Connection::open(root.path().join("tasks.sqlite"))?;
-    db.execute("UPDATE work_jobs SET data=json_set(data,'$.progress',json(?1)) WHERE id=?2",rusqlite::params![json!({"status":"waiting_for_input","question":"다른 할인과 쿠폰을 함께 적용할 수 있나요?"}).to_string(),job_id])?;
-    drop(db);
-    drop(host);
-    let mut host = AppHost::open(root.path())?;
+    let question_id = saved_question(
+        &host,
+        root.path(),
+        job_id,
+        "다른 할인과 쿠폰을 함께 적용할 수 있나요?",
+    )?;
     let pending = call(&mut host, json!({"action":"read_job","job_id":job_id}))?;
-    let question_id = pending["questions"][0]["id"].as_i64().unwrap();
-    let answer_request = json!({"action":"answer_question","question_id":question_id,"answer":{"text":"아니요. 중복 할인은 허용하지 않습니다.","decision_id":null}});
+    let answer_request =
+        json!({"action":"answer_question","question_id":question_id,"text":"중복 할인 불가"});
     let answered = call(&mut host, answer_request.clone())?;
     assert_eq!(call(&mut host, answer_request.clone())?, answered);
+    let decision_id = answered["question"]["answer"]["decision_id"]
+        .as_i64()
+        .unwrap();
     let decision = call(
         &mut host,
-        json!({"action":"append_decision","task_id":task_id,"change":{"kind":"add","text":"중복 할인 불가"}}),
+        json!({"action":"read_decision","decision_id":decision_id}),
     )?;
-    let link_request = json!({"action":"link_question_decision","question_id":question_id,"decision_id":decision["decision"]["id"]});
-    let linked = call(&mut host, link_request.clone())?;
-    assert_eq!(
-        call(
-            &mut host,
-            json!({"action":"read_question","question_id":question_id})
-        )?,
-        linked
-    );
+    assert!(call(&mut host,json!({"action":"link_question_decision","question_id":question_id,"decision_id":decision_id})).is_err());
     let after = call(&mut host, json!({"action":"read_job","job_id":job_id}))?;
     assert_eq!(pending["execution"], after["execution"]);
     assert_eq!(host.conversations.active_count(), 0);
     contract(
         "question-answer",
-        json!({"scope":"Question migrated from an old user record; no model execution or automatic answer delivery.","before":pending,"answer_request":answer_request,"answer_response":answered,"decision_response":decision,"link_request":link_request,"linked_response":linked,"after":after}),
+        json!({"scope":"Saved question fixture; the user answer creates one decision without model execution or automatic answer delivery.","before":pending,"answer_request":answer_request,"answer_response":answered,"decision_response":decision,"after":after}),
         root.path(),
     )?;
     drop(host);
@@ -464,7 +507,176 @@ fn question_api_closes_migrated_question_and_links_an_explicit_decision() -> Res
             &mut host,
             json!({"action":"read_question","question_id":question_id})
         )?,
-        linked
+        answered
     );
+    Ok(())
+}
+
+#[test]
+fn waiting_combines_all_tasks_and_live_approval_locations_without_starting_models() -> Result<()> {
+    let (root, mut host, workspace) = fixture()?;
+    let team = call(
+        &mut host,
+        json!({"action":"create_team","definition":definition()}),
+    )?;
+    let mut jobs = Vec::new();
+    let mut question_ids = Vec::new();
+    for title in ["Checkout", "Catalog"] {
+        let task = call(
+            &mut host,
+            json!({"action":"create_task","details":{"title":title,"goal":"Make a change"},"workspace":workspace,"team":{"id":team["team"]["id"],"revision":0}}),
+        )?;
+        let job = call(
+            &mut host,
+            json!({"action":"create_job","task_id":task["task"]["id"],"role_id":"server","purpose":"Implement"}),
+        )?;
+        question_ids.push(saved_question(
+            &host,
+            root.path(),
+            job["job"]["id"].as_i64().unwrap(),
+            "Choose?",
+        )?);
+        jobs.push(job);
+    }
+    let standalone = host.dispatch(Request::Conversation {
+        request: ConversationRequest::Create {
+            workspace: Some(workspace),
+            settings: serde_json::from_value(definition()["roles"][0]["settings"].clone())?,
+        },
+    })?;
+    let conversation = standalone["conversation"]["id"].as_i64().unwrap();
+    let waiting = call(&mut host, json!({"action":"list_waiting"}))?;
+    assert_eq!(waiting["waiting"].as_array().unwrap().len(), 2);
+    let permission = |receipt: &str| app_core::conversations::ConversationPermission {
+        receipt: receipt.into(),
+        run_id: 42,
+        kind: "codex_approval",
+        detail: json!({"method":"item/commandExecution/requestApproval"}),
+        answering: false,
+    };
+    // Core runtime tests separately verify the live-only/answering filter.
+    // These typed inputs test location mapping without creating an execution.
+    let combined = serde_json::to_value(super::super::waiting_item::collect(
+        &host.store,
+        vec![
+            (
+                jobs[0]["job"]["conversation_id"].as_i64().unwrap(),
+                permission("job-approval"),
+            ),
+            (conversation, permission("standalone-approval")),
+        ],
+    )?)?;
+    assert_eq!(combined.as_array().unwrap().len(), 4);
+    assert_eq!(combined[2]["kind"], "approval");
+    assert_eq!(combined[2]["scope"]["task_id"], jobs[0]["job"]["task_id"]);
+    assert_eq!(combined[2]["scope"]["job_id"], jobs[0]["job"]["id"]);
+    assert!(combined[3]["scope"]["task_id"].is_null());
+    assert!(combined[3]["scope"]["job_id"].is_null());
+    assert_eq!(combined[3]["scope"]["conversation_id"], conversation);
+    assert_ne!(combined[2]["id"], combined[3]["id"]);
+    call(
+        &mut host,
+        json!({"action":"answer_question","question_id":question_ids[0],"text":"Use the existing policy"}),
+    )?;
+    let after = call(&mut host, json!({"action":"list_waiting"}))?;
+    assert_eq!(after["waiting"].as_array().unwrap().len(), 1);
+    assert_eq!(after["waiting"][0]["question"]["id"], question_ids[1]);
+    host.dispatch(Request::Shutdown {})?;
+    assert_eq!(call(&mut host, json!({"action":"list_waiting"}))?, after);
+    drop(host);
+    let mut host = AppHost::open(root.path())?;
+    assert_eq!(call(&mut host, json!({"action":"list_waiting"}))?, after);
+    assert_eq!(host.conversations.active_count(), 0);
+    for conversation in host.store.conversations()? {
+        assert!(host.store.conversation_attempt(conversation.id)?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn decision_queries_return_current_records_and_complete_correction_history() -> Result<()> {
+    let (_root, mut host, workspace) = fixture()?;
+    let team = call(
+        &mut host,
+        json!({"action":"create_team","definition":definition()}),
+    )?;
+    let task = call(
+        &mut host,
+        json!({"action":"create_task","details":{"title":"Checkout","goal":"Add coupons"},"workspace":workspace,"team":{"id":team["team"]["id"],"revision":0}}),
+    )?;
+    let task_id = task["task"]["id"].as_i64().unwrap();
+    let first = call(
+        &mut host,
+        json!({"action":"append_decision","task_id":task_id,"change":{"kind":"add","text":"No discounts"}}),
+    )?;
+    let amended = call(
+        &mut host,
+        json!({"action":"append_decision","task_id":task_id,"change":{"kind":"amend","decision_id":first["decision"]["id"],"text":"Allow shipping discounts"}}),
+    )?;
+    let effective = call(
+        &mut host,
+        json!({"action":"list_decisions","task_id":task_id}),
+    )?;
+    assert_eq!(
+        effective["decisions"][0]["root_id"],
+        first["decision"]["id"]
+    );
+    assert_eq!(
+        effective["decisions"][0]["current_id"],
+        amended["decision"]["id"]
+    );
+    assert_eq!(
+        effective["decisions"][0]["entries"],
+        json!([first["decision"], amended["decision"]])
+    );
+    let canceled = call(
+        &mut host,
+        json!({"action":"append_decision","task_id":task_id,"change":{"kind":"cancel","decision_id":amended["decision"]["id"],"reason":"Replace this policy"}}),
+    )?;
+    assert_eq!(
+        call(
+            &mut host,
+            json!({"action":"list_decisions","task_id":task_id})
+        )?["decisions"],
+        json!([])
+    );
+    let all = call(
+        &mut host,
+        json!({"action":"list_decisions","task_id":task_id,"include_inactive":true}),
+    )?;
+    assert_eq!(all["decisions"].as_array().unwrap().len(), 1);
+    assert!(all["decisions"][0]["current_id"].is_null());
+    assert_eq!(all["decisions"][0]["entries"][2], canceled["decision"]);
+    for id in [
+        first["decision"]["id"].clone(),
+        amended["decision"]["id"].clone(),
+        canceled["decision"]["id"].clone(),
+    ] {
+        assert_eq!(
+            call(
+                &mut host,
+                json!({"action":"read_decision_history","decision_id":id})
+            )?["decision_history"],
+            all["decisions"][0]
+        );
+    }
+    for _ in 0..2 {
+        call(
+            &mut host,
+            json!({"action":"append_decision","task_id":task_id,"change":{"kind":"add","text":"Identical text does not merge separate decisions"}}),
+        )?;
+    }
+    assert_eq!(
+        call(
+            &mut host,
+            json!({"action":"list_decisions","task_id":task_id})
+        )?["decisions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(host.conversations.active_count(), 0);
+    assert!(host.store.conversations()?.is_empty());
     Ok(())
 }
