@@ -275,6 +275,33 @@ impl ConversationRuntime {
         Ok(())
     }
 
+    /// Live requests that still need user input. Reads only owned worker state;
+    /// no provider calls, history replay, or execution startup occurs here.
+    pub fn pending_approvals(&self) -> Result<Vec<(i64, ConversationPermission)>> {
+        let mut pending = Vec::new();
+        for (id, worker) in &self.workers {
+            let state = worker.state.lock().map_err(|_| {
+                anyhow::anyhow!("Conversation state is unavailable after a failed update")
+            })?;
+            if worker.stop.load(Ordering::Acquire)
+                || state.finished
+                || state.finishing
+                || state.cleanup_required
+            {
+                continue;
+            }
+            if let Some(approval) = state
+                .approval
+                .as_ref()
+                .filter(|approval| !approval.answering)
+            {
+                pending.push((*id, approval.clone()));
+            }
+        }
+        pending.sort_by_key(|(id, _)| *id);
+        Ok(pending)
+    }
+
     pub fn execution(&mut self, store: &Store, id: i64) -> Result<ConversationExecution> {
         self.reap(id);
         store.conversation(id)?;

@@ -3,14 +3,22 @@ import Foundation
 // The work-record API has its own contract in host/work_api.rs and fixtures;
 // the legacy task/team types below do not decode those records yet.
 // execution reports the actual run; questions and reports are separate records.
-// A question closes when answer is present; answer.decision_id links an explicit
-// decision. Reports retain their author and pinned source/artifact versions.
+// A non-null answer closes a question; its required decision_id is created in
+// the same transaction. Retrying the same text keeps that original decision ID.
+// Reports retain their author and pinned source/artifact versions.
 // job.role is a copied team preset. Promoting a conversation preserves its ID,
 // messages and settings, so that preset may differ from conversation.settings.
 // task.revision detects task edits; team_revision identifies an applied team copy.
 // Changing the task team preserves existing jobs and conversation settings.
-// task_list.revision detects concurrent edits. Decisions append by seq, including
-// corrections/cancellations, and source references pin an immutable revision.
+// task_list.revision detects concurrent edits; items have editor-owned IDs,
+// text, job_ids within the task, and explicit done flags, not inferred progress.
+// read_task.decisions and list_decisions contain active decision histories:
+// root_id is stable; current_id selects the current entry in entries. Canceled
+// histories have no current_id and require include_inactive or a history read.
+// list_waiting returns all open questions and live approvals still needing a
+// user response. Stable item IDs and optional task/job/conversation scope IDs
+// let the UI exclude requests already visible. Approval receipts stay live-only.
+// Source references pin an immutable revision.
 
 // Wire values are encoded and decoded on the Rust queue as well as read by UI.
 // Protocol inference also keeps property-wrapper storage nonisolated; marking

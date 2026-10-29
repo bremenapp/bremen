@@ -463,7 +463,7 @@
         "workspace": "/example/app-data/workspace"
       },
       "task_list": {
-        "body": "",
+        "items": [],
         "revision": 0,
         "task_id": 1
       }

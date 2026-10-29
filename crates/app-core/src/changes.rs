@@ -163,6 +163,7 @@ unsafe extern "C" fn updated(
             | b"conversations"
             | b"conversation_messages"
             | b"conversation_runs"
+            | b"work_questions"
             | b"task_teams"
             | b"git_workspaces"
             | b"orchestrations"

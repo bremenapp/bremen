@@ -2,7 +2,7 @@ use super::work_store::{list, read, save, text};
 use super::{SourceVersion, WorkTask};
 use crate::Store;
 use anyhow::{ensure, Result};
-use rusqlite::{params, TransactionBehavior};
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +32,81 @@ pub struct Decision {
     pub source: Option<SourceVersion>,
 }
 
+pub(super) fn insert(
+    db: &Connection,
+    task: i64,
+    change: DecisionChange,
+    source: Option<SourceVersion>,
+) -> Result<Decision> {
+    let target = match &change {
+        DecisionChange::Add { text: value } => {
+            text(value, "the decision")?;
+            None
+        }
+        DecisionChange::Amend {
+            decision_id,
+            text: value,
+        } => {
+            text(value, "the corrected decision")?;
+            Some(*decision_id)
+        }
+        DecisionChange::Cancel {
+            decision_id,
+            reason,
+        } => {
+            if let Some(reason) = reason {
+                text(reason, "a cancellation reason")?;
+            }
+            Some(*decision_id)
+        }
+    };
+    let _: WorkTask = read(db, "work_tasks", task)?;
+    if let Some(reference) = source {
+        let source = super::source::load(db, reference.id, Some(reference.revision))?;
+        ensure!(
+            source.task_id == task,
+            "The decision source belongs to another task"
+        );
+    }
+    if let Some(id) = target {
+        let prior: Decision = read(db, "work_decisions", id)?;
+        ensure!(
+            prior.task_id == task,
+            "The decision belongs to another task"
+        );
+        ensure!(
+            !matches!(prior.change, DecisionChange::Cancel { .. }),
+            "The decision is already canceled"
+        );
+        let replaced: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM work_decisions WHERE target_id=?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            !replaced,
+            "The decision changed. Reload before correcting it."
+        );
+    }
+    let seq: i64 = db.query_row(
+        "SELECT COALESCE(MAX(seq),0)+1 FROM work_decisions WHERE task_id=?1",
+        [task],
+        |r| r.get(0),
+    )?;
+    db.execute("INSERT INTO work_decisions(task_id,seq,target_id,source_id,source_revision,data) VALUES(?1,?2,?3,?4,?5,'{}')", params![task, seq, target, source.map(|s| s.id), source.map(|s| s.revision)])?;
+    let id = db.last_insert_rowid();
+    let decision = Decision {
+        id,
+        address: format!("bremen://decisions/{id}"),
+        task_id: task,
+        seq,
+        change,
+        source,
+    };
+    save(db, "work_decisions", id, &decision)?;
+    Ok(decision)
+}
+
 impl Store {
     /// The desktop user is the author. This is not a model-authenticated tool.
     pub fn append_work_decision(
@@ -40,75 +115,10 @@ impl Store {
         change: DecisionChange,
         source: Option<SourceVersion>,
     ) -> Result<Decision> {
-        let target = match &change {
-            DecisionChange::Add { text: value } => {
-                text(value, "the decision")?;
-                None
-            }
-            DecisionChange::Amend {
-                decision_id,
-                text: value,
-            } => {
-                text(value, "the corrected decision")?;
-                Some(*decision_id)
-            }
-            DecisionChange::Cancel {
-                decision_id,
-                reason,
-            } => {
-                if let Some(reason) = reason {
-                    text(reason, "a cancellation reason")?;
-                }
-                Some(*decision_id)
-            }
-        };
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let _: WorkTask = read(&tx, "work_tasks", task)?;
-        if let Some(reference) = source {
-            let source = super::source::load(&tx, reference.id, Some(reference.revision))?;
-            ensure!(
-                source.task_id == task,
-                "The decision source belongs to another task"
-            );
-        }
-        if let Some(id) = target {
-            let prior: Decision = read(&tx, "work_decisions", id)?;
-            ensure!(
-                prior.task_id == task,
-                "The decision belongs to another task"
-            );
-            ensure!(
-                !matches!(prior.change, DecisionChange::Cancel { .. }),
-                "The decision is already canceled"
-            );
-            let replaced: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM work_decisions WHERE target_id=?1)",
-                [id],
-                |r| r.get(0),
-            )?;
-            ensure!(
-                !replaced,
-                "The decision changed. Reload before correcting it."
-            );
-        }
-        let seq: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(seq),0)+1 FROM work_decisions WHERE task_id=?1",
-            [task],
-            |r| r.get(0),
-        )?;
-        tx.execute("INSERT INTO work_decisions(task_id,seq,target_id,source_id,source_revision,data) VALUES(?1,?2,?3,?4,?5,'{}')", params![task, seq, target, source.map(|s| s.id), source.map(|s| s.revision)])?;
-        let id = tx.last_insert_rowid();
-        let decision = Decision {
-            id,
-            address: format!("bremen://decisions/{id}"),
-            task_id: task,
-            seq,
-            change,
-            source,
-        };
-        save(&tx, "work_decisions", id, &decision)?;
+        let decision = insert(&tx, task, change, source)?;
         tx.commit()?;
         Ok(decision)
     }

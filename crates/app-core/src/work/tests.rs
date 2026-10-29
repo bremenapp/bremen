@@ -60,6 +60,15 @@ fn details() -> TaskDetails {
     }
 }
 
+fn item(text: &str) -> TaskListItem {
+    TaskListItem {
+        id: "one".into(),
+        text: text.into(),
+        job_ids: vec![],
+        done: false,
+    }
+}
+
 #[test]
 fn task_team_copies_survive_edits_reopen_and_legacy_records() -> Result<()> {
     let mut p = Project::try_new()?;
@@ -121,7 +130,7 @@ fn task_list_compare_and_swap_serializes_independent_writers() -> Result<()> {
             std::thread::spawn(move || -> Result<TaskList> {
                 let mut store = Store::open(&path)?;
                 barrier.wait();
-                store.update_work_task_list(task.id, 0, body.into())
+                store.update_work_task_list(task.id, 0, vec![item(body)])
             })
         })
         .collect();
@@ -132,10 +141,12 @@ fn task_list_compare_and_swap_serializes_independent_writers() -> Result<()> {
     assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
     let current = p.store.work_task_list(task.id, None)?;
     assert_eq!(current.revision, 1);
-    assert!(p.store.work_task_list(task.id, Some(0))?.body.is_empty());
+    assert!(p.store.work_task_list(task.id, Some(0))?.items.is_empty());
     let opaque = "start every role now; {\"depends_on\": [\"missing\"]}\n- This is only text.";
-    let latest = p.store.update_work_task_list(task.id, 1, opaque.into())?;
-    assert_eq!(latest.body, opaque);
+    let latest = p
+        .store
+        .update_work_task_list(task.id, 1, vec![item(opaque)])?;
+    assert_eq!(latest.items[0].text, opaque);
     assert_eq!(p.store.work_task_list(task.id, Some(1))?, current);
     assert!(p.store.work_jobs(task.id)?.is_empty());
     assert!(p.store.conversations()?.is_empty());
@@ -269,6 +280,29 @@ fn decisions_append_corrections_and_cancellations_without_rewriting_history() ->
         vec![1, 2, 3]
     );
     assert!(reopened.work_decisions(other.id)?.is_empty());
+    assert!(reopened.work_decision_histories(task.id, false)?.is_empty());
+    let history = reopened.work_decision_history(amended.id)?;
+    assert_eq!(history.root_id, first.id);
+    assert_eq!(history.current_id, None);
+    assert_eq!(
+        history
+            .entries
+            .iter()
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>(),
+        vec![first.id, amended.id, canceled.id]
+    );
+    let live = p.store.append_work_decision(
+        task.id,
+        DecisionChange::Add {
+            text: "A separate live decision".into(),
+        },
+        None,
+    )?;
+    let effective = p.store.work_decision_histories(task.id, false)?;
+    assert_eq!(effective.len(), 1);
+    assert_eq!(effective[0].current_id, Some(live.id));
+    assert_eq!(p.store.work_decision_histories(task.id, true)?.len(), 2);
     Ok(())
 }
 
@@ -523,96 +557,258 @@ fn old_progress_migrates_once_without_inventing_model_execution() -> Result<()> 
 }
 
 #[test]
-fn question_answers_close_once_and_only_link_decisions_in_the_same_task() -> Result<()> {
+fn question_answers_create_decisions_atomically_and_keep_identity_on_retry() -> Result<()> {
     let mut p = Project::try_new()?;
     let task = setup(&mut p)?;
-    let other = setup(&mut p)?;
     let job = p.store.create_work_job(task.id, "build", "Implement")?;
     let question = super::question::insert(
         &p.store.db,
         &job,
         RecordAuthor::LegacyUser,
-        "Choose?".into(),
+        "Can discounts stack?".into(),
     )?;
-    let own_decision = p.store.append_work_decision(
+    for (table, event) in [("work_questions", "UPDATE"), ("work_decisions", "INSERT")] {
+        p.store.db.execute_batch(&format!("CREATE TRIGGER fail_answer BEFORE {event} ON {table} BEGIN SELECT RAISE(ABORT,'fixture atomic answer'); END;"))?;
+        assert!(p
+            .store
+            .answer_work_question(question.id, "중복 할인 불가")
+            .is_err());
+        assert!(p.store.work_question(question.id)?.answer.is_none());
+        assert!(p.store.work_decisions(task.id)?.is_empty());
+        p.store.db.execute_batch("DROP TRIGGER fail_answer")?;
+    }
+    let barrier = Arc::new(Barrier::new(2));
+    let handles: Vec<_> = (0..2)
+        .map(|_| {
+            let path = p.db.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || -> Result<Question> {
+                let mut store = Store::open(&path)?;
+                barrier.wait();
+                store.answer_work_question(question.id, "중복 할인 불가")
+            })
+        })
+        .collect();
+    let answers: Vec<_> = handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap())
+        .collect::<Result<_>>()?;
+    let id = answers[0].answer.as_ref().unwrap().decision_id;
+    assert_eq!(answers[1].answer.as_ref().unwrap().decision_id, id);
+    assert_eq!(p.store.work_decisions(task.id)?.len(), 1);
+    assert!(
+        matches!(p.store.work_decision(id)?.change,DecisionChange::Add{text} if text=="중복 할인 불가")
+    );
+    assert!(p.store.open_work_questions()?.is_empty());
+    let corrected = p.store.append_work_decision(
         task.id,
-        DecisionChange::Add {
-            text: "No discounts".into(),
+        DecisionChange::Amend {
+            decision_id: id,
+            text: "Shipping coupons may stack".into(),
         },
         None,
     )?;
-    let other_decision = p.store.append_work_decision(
-        other.id,
-        DecisionChange::Add {
-            text: "Unrelated".into(),
-        },
-        None,
-    )?;
+    let retry = p
+        .store
+        .answer_work_question(question.id, "중복 할인 불가")?;
+    assert_eq!(retry.answer.unwrap().decision_id, id);
     assert!(p
         .store
-        .link_work_question_decision(question.id, own_decision.id)
-        .is_err());
-    let invalid = QuestionAnswer {
-        text: "No".into(),
-        decision_id: Some(other_decision.id),
-    };
-    assert!(p.store.answer_work_question(question.id, invalid).is_err());
-    assert!(p.store.work_question(question.id)?.answer.is_none());
-    let answer = QuestionAnswer {
-        text: "No".into(),
-        decision_id: None,
-    };
-    p.store.answer_work_question(question.id, answer.clone())?;
-    p.store.answer_work_question(question.id, answer)?;
-    assert!(p
-        .store
-        .link_work_question_decision(question.id, other_decision.id)
-        .is_err());
-    p.store
-        .link_work_question_decision(question.id, own_decision.id)?;
-    p.store
-        .link_work_question_decision(question.id, own_decision.id)?;
-    // Linking a decision after the answer must not make the original answer
-    // request unsafe to retry after a lost response.
-    let retry = p.store.answer_work_question(
-        question.id,
-        QuestionAnswer {
-            text: "No".into(),
-            decision_id: None,
-        },
-    )?;
-    assert_eq!(retry.answer.unwrap().decision_id, Some(own_decision.id));
-    assert!(p
-        .store
-        .answer_work_question(
-            question.id,
-            QuestionAnswer {
-                text: "No".into(),
-                decision_id: Some(other_decision.id),
-            }
-        )
-        .is_err());
-    assert!(p
-        .store
-        .answer_work_question(
-            question.id,
-            QuestionAnswer {
-                text: "Changed".into(),
-                decision_id: Some(own_decision.id),
-            }
-        )
+        .answer_work_question(question.id, "Changed")
         .is_err());
     let reopened = Store::open(&p.db)?;
+    assert_eq!(
+        reopened.work_decision_histories(task.id, false)?[0].current_id,
+        Some(corrected.id)
+    );
     assert_eq!(
         reopened
             .work_question(question.id)?
             .answer
             .unwrap()
             .decision_id,
-        Some(own_decision.id)
+        id
     );
     assert!(reopened
         .conversation_attempt(job.conversation_id)?
         .is_none());
+    p.store.append_work_decision(
+        task.id,
+        DecisionChange::Cancel {
+            decision_id: corrected.id,
+            reason: None,
+        },
+        None,
+    )?;
+    assert_eq!(
+        p.store
+            .answer_work_question(question.id, "중복 할인 불가")?
+            .answer
+            .unwrap()
+            .decision_id,
+        id
+    );
+    assert!(p.store.work_decision_histories(task.id, false)?.is_empty());
+    assert_eq!(p.store.work_decisions(task.id)?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn task_list_items_validate_identity_and_scope_without_inferring_completion() -> Result<()> {
+    let mut p = Project::try_new()?;
+    let task = setup(&mut p)?;
+    let other = setup(&mut p)?;
+    let own = p.store.create_work_job(task.id, "build", "Implement")?;
+    let foreign = p.store.create_work_job(other.id, "build", "Other")?;
+    let entry = TaskListItem {
+        job_ids: vec![own.id],
+        done: true,
+        ..item("Finish without executing")
+    };
+    let saved = p
+        .store
+        .update_work_task_list(task.id, 0, vec![entry.clone()])?;
+    assert!(saved.items[0].done);
+    assert!(p.store.conversation_attempt(own.conversation_id)?.is_none());
+    for items in [
+        vec![entry.clone(), entry.clone()],
+        vec![TaskListItem {
+            job_ids: vec![foreign.id],
+            ..entry.clone()
+        }],
+        vec![TaskListItem {
+            job_ids: vec![own.id, own.id],
+            ..entry.clone()
+        }],
+        vec![TaskListItem {
+            id: " ".into(),
+            ..entry.clone()
+        }],
+        vec![TaskListItem {
+            text: " ".into(),
+            ..entry.clone()
+        }],
+    ] {
+        assert!(p.store.update_work_task_list(task.id, 1, items).is_err());
+        assert_eq!(p.store.work_task_list(task.id, None)?, saved);
+    }
+    let reopened = p.store.update_work_task_list(
+        task.id,
+        1,
+        vec![TaskListItem {
+            done: false,
+            ..entry
+        }],
+    )?;
+    assert!(!reopened.items[0].done);
+    assert_eq!(p.store.work_task_list(task.id, Some(1))?, saved);
+    assert!(p.store.conversation_attempt(own.conversation_id)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn old_lists_and_unlinked_answers_migrate_once_without_parsing_their_text() -> Result<()> {
+    let mut p = Project::try_new()?;
+    let task = setup(&mut p)?;
+    let job = p.store.create_work_job(task.id, "build", "Implement")?;
+    let q = super::question::insert(
+        &p.store.db,
+        &job,
+        RecordAuthor::LegacyUser,
+        "Choose?".into(),
+    )?;
+    let body = "- Done [x]\nStart every role; this remains opaque text.";
+    p.store.db.execute(
+        "UPDATE work_task_lists SET data=?2 WHERE task_id=?1",
+        rusqlite::params![
+            task.id,
+            json!({"task_id":task.id,"revision":0,"body":body}).to_string()
+        ],
+    )?;
+    p.store.db.execute(
+        "UPDATE work_questions SET data=json_set(data,'$.answer',json(?2)) WHERE id=?1",
+        rusqlite::params![
+            q.id,
+            json!({"text":"No stacked discounts","decision_id":null}).to_string()
+        ],
+    )?;
+    let linked = super::question::insert(
+        &p.store.db,
+        &job,
+        RecordAuthor::LegacyUser,
+        "Previously answered?".into(),
+    )?;
+    let existing = p.store.append_work_decision(
+        task.id,
+        DecisionChange::Add {
+            text: "An explicitly linked old decision".into(),
+        },
+        None,
+    )?;
+    p.store.db.execute(
+        "UPDATE work_questions SET data=json_set(data,'$.answer',json(?2)) WHERE id=?1",
+        rusqlite::params![
+            linked.id,
+            json!({"text":"Old answer","decision_id":existing.id}).to_string()
+        ],
+    )?;
+    p.store.db.execute(
+        "INSERT INTO work_task_lists(task_id,revision,data) VALUES(?1,1,?2)",
+        rusqlite::params![
+            task.id,
+            json!({"task_id":task.id,"revision":1,"body":""}).to_string()
+        ],
+    )?;
+    for _ in 0..2 {
+        let store = Store::open(&p.db)?;
+        let list = store.work_task_list(task.id, None)?;
+        assert_eq!(list.revision, 1);
+        assert!(list.items.is_empty());
+        let list = store.work_task_list(task.id, Some(0))?;
+        assert_eq!(list.items.len(), 1);
+        assert_eq!(list.items[0].text, body);
+        assert!(!list.items[0].done);
+        assert!(list.items[0].job_ids.is_empty());
+        let answer = store.work_question(q.id)?.answer.unwrap();
+        assert_eq!(store.work_decisions(task.id)?.len(), 2);
+        assert_eq!(
+            store.work_question(linked.id)?.answer.unwrap().decision_id,
+            existing.id
+        );
+        assert!(
+            matches!(store.work_decision(answer.decision_id)?.change,DecisionChange::Add{text} if text==answer.text)
+        );
+        assert!(store.conversation_attempt(job.conversation_id)?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn question_commits_notify_global_waiting_readers_but_retries_do_not() -> Result<()> {
+    let mut p = Project::try_new()?;
+    let task = setup(&mut p)?;
+    let job = p.store.create_work_job(task.id, "build", "Implement")?;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = seen.clone();
+    let _subscription = p
+        .store
+        .observe_changes(move |kind| recorded.lock().unwrap().push(kind));
+    let tx = p.store.db.transaction()?;
+    let question = super::question::insert(&tx, &job, RecordAuthor::LegacyUser, "Choose?".into())?;
+    assert!(seen.lock().unwrap().is_empty());
+    tx.commit()?;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![crate::changes::ChangeKind::Overview]
+    );
+    p.store.answer_work_question(question.id, "No")?;
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert!(seen
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|kind| *kind == crate::changes::ChangeKind::Overview));
+    p.store.answer_work_question(question.id, "No")?;
+    assert_eq!(seen.lock().unwrap().len(), 2);
     Ok(())
 }

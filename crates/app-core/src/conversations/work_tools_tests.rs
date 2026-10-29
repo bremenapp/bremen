@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_support::{Project, Provider};
-use crate::work::{self, QuestionAnswer, TaskDetails, TeamDefinition, TeamRole, TeamVersion};
+use crate::work::{self, TaskDetails, TeamDefinition, TeamRole, TeamVersion};
 use crate::Store;
 use anyhow::Result;
 use serde_json::json;
@@ -81,39 +81,19 @@ fn every_adapter_records_questions_and_reports_through_its_native_tools() -> Res
             || false
         )
         .is_err());
-        let answer = QuestionAnswer {
-            text: "No".into(),
-            decision_id: None,
-        };
         let closed = p
             .store
-            .answer_work_question(questions[0].id, answer.clone())?;
-        assert!(closed.answer.is_some());
-        p.store.answer_work_question(questions[0].id, answer)?;
+            .answer_work_question(questions[0].id, "No stacked discounts")?;
+        let decision_id = closed.answer.as_ref().unwrap().decision_id;
+        p.store
+            .answer_work_question(questions[0].id, "No stacked discounts")?;
         assert!(p
             .store
-            .answer_work_question(
-                questions[0].id,
-                QuestionAnswer {
-                    text: "Different".into(),
-                    decision_id: None
-                }
-            )
+            .answer_work_question(questions[0].id, "Different")
             .is_err());
-        let decision = p.store.append_work_decision(
-            job.task_id,
-            work::DecisionChange::Add {
-                text: "No stacked discounts".into(),
-            },
-            None,
-        )?;
-        assert_eq!(
-            p.store
-                .link_work_question_decision(questions[0].id, decision.id)?
-                .answer
-                .unwrap()
-                .decision_id,
-            Some(decision.id)
+        assert_eq!(p.store.work_decisions(job.task_id)?.len(), 1);
+        assert!(
+            matches!(p.store.work_decision(decision_id)?.change, work::DecisionChange::Add { text } if text == "No stacked discounts")
         );
     }
     Ok(())

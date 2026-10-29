@@ -1,11 +1,11 @@
 //! Data-only C bridge requests: `{"op":"work","request":{"action":"list_tasks",...}}`.
 //! The local user is the author; this is not a model-authenticated MCP surface.
 //! Questions and reports are separate records. Only native work tools create
-//! model-authored records; the user answers questions and links decisions here.
+//! model-authored records; user answers create decisions here.
 use super::app_host::AppHost;
 use anyhow::Result;
 use app_core::work::{
-    DecisionChange, Job, QuestionAnswer, SourceInput, SourceVersion, TaskDetails, TeamDefinition,
+    DecisionChange, Job, SourceInput, SourceVersion, TaskDetails, TaskListItem, TeamDefinition,
     TeamVersion, WorkTask,
 };
 use serde::{Deserialize, Serialize};
@@ -81,10 +81,15 @@ pub enum WorkRequest {
     },
     AnswerQuestion {
         question_id: i64,
-        answer: QuestionAnswer,
+        text: String,
     },
-    LinkQuestionDecision {
-        question_id: i64,
+    ListWaiting {},
+    ListDecisions {
+        task_id: i64,
+        #[serde(default)]
+        include_inactive: bool,
+    },
+    ReadDecisionHistory {
         decision_id: i64,
     },
     ReadReport {
@@ -105,7 +110,7 @@ pub enum WorkRequest {
     UpdateTaskList {
         task_id: i64,
         revision: i64,
-        body: String,
+        items: Vec<TaskListItem>,
     },
     CreateSource {
         task_id: i64,
@@ -155,6 +160,9 @@ impl WorkRequest {
                 | Self::ReadDecision { .. }
                 | Self::ReadQuestion { .. }
                 | Self::ReadReport { .. }
+                | Self::ListWaiting {}
+                | Self::ListDecisions { .. }
+                | Self::ReadDecisionHistory { .. }
                 | Self::ReadTaskList { .. }
                 | Self::ReadSource { .. }
                 | Self::ReadArtifact { .. }
@@ -180,7 +188,7 @@ impl AppHost {
             "jobs": jobs,
             "questions": self.store.work_questions(id)?,
             "reports": self.store.work_reports(id)?,
-            "decisions": self.store.work_decisions(id)?,
+            "decisions": self.store.work_decision_histories(id, false)?,
             "sources": self.store.work_sources(id)?,
             "artifacts": self.store.work_artifacts(id)?,
         }))
@@ -285,15 +293,18 @@ impl AppHost {
             WorkRequest::ReadQuestion { question_id } => {
                 json!({"question":self.store.work_question(question_id)?})
             }
-            WorkRequest::AnswerQuestion {
-                question_id,
-                answer,
-            } => json!({"question":self.store.answer_work_question(question_id,answer)?}),
-            WorkRequest::LinkQuestionDecision {
-                question_id,
-                decision_id,
-            } => {
-                json!({"question":self.store.link_work_question_decision(question_id,decision_id)?})
+            WorkRequest::AnswerQuestion { question_id, text } => {
+                json!({"question":self.store.answer_work_question(question_id,&text)?})
+            }
+            WorkRequest::ListWaiting {} => {
+                json!({"waiting":super::waiting_item::collect(&self.store, self.conversations.pending_approvals()?)?})
+            }
+            WorkRequest::ListDecisions {
+                task_id,
+                include_inactive,
+            } => json!({"decisions":self.store.work_decision_histories(task_id,include_inactive)?}),
+            WorkRequest::ReadDecisionHistory { decision_id } => {
+                json!({"decision_history":self.store.work_decision_history(decision_id)?})
             }
             WorkRequest::ReadReport { report_id } => {
                 json!({"report":self.store.work_report(report_id)?})
@@ -312,8 +323,8 @@ impl AppHost {
             WorkRequest::UpdateTaskList {
                 task_id,
                 revision,
-                body,
-            } => json!({"task_list": self.store.update_work_task_list(task_id, revision, body)?}),
+                items,
+            } => json!({"task_list": self.store.update_work_task_list(task_id, revision, items)?}),
             WorkRequest::CreateSource {
                 task_id,
                 title,

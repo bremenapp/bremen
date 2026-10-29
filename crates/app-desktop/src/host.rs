@@ -17,6 +17,7 @@ mod quota_settings;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+pub(crate) mod waiting_item;
 mod work_api;
 use app_host::Settings;
 pub(super) use app_host::{AppHost, Request};

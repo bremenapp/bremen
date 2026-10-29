@@ -30,3 +30,4 @@ mod task_creation;
 
 #[cfg(target_os = "macos")]
 pub use host::conversation_api::{ConversationDecision, ConversationRequest, ConversationSnapshot};
+pub use host::waiting_item::{WaitingItem, WaitingRequest, WaitingScope};

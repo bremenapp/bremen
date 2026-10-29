@@ -1,5 +1,6 @@
 mod artifact;
 mod decision;
+mod decision_history;
 mod job;
 mod job_report;
 mod question;
@@ -14,11 +15,12 @@ mod work_task;
 
 pub use artifact::{Artifact, ArtifactVersion};
 pub use decision::{Decision, DecisionChange};
+pub use decision_history::DecisionHistory;
 pub use job::Job;
 pub use job_report::{ArtifactReference, JobReport, RecordAuthor, ReportInput, ReportKind};
 pub use question::{Question, QuestionAnswer};
 pub use source::{Source, SourceInput, SourceOrigin, SourceVersion};
-pub use task_list::TaskList;
+pub use task_list::{TaskList, TaskListItem};
 pub use task_team::TaskTeam;
 pub use team::{Team, TeamDefinition, TeamRole, TeamVersion};
 pub use tool_connection::ToolConnection;

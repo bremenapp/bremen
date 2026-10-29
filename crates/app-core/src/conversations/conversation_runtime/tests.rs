@@ -129,3 +129,65 @@ fn a_panicked_worker_keeps_cleanup_ownership_without_poisoning_the_runtime() -> 
     assert!(runtime.shutdown().is_err());
     Ok(())
 }
+
+#[test]
+fn pending_approvals_only_reads_live_requests_still_waiting_for_the_user() -> Result<()> {
+    let project = Project::try_new()?;
+    let mut runtime = ConversationRuntime::new();
+    let state = Arc::new(Mutex::new(WorkerState {
+        started: true,
+        approval: Some(ConversationPermission {
+            receipt: "receipt".into(),
+            run_id: 42,
+            kind: "codex_approval",
+            detail: json!({"method":"test"}),
+            answering: false,
+        }),
+        ..WorkerState::default()
+    }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (answers, _) = mpsc::sync_channel(1);
+    runtime.workers.insert(
+        7,
+        Worker {
+            settings: ConversationSettings {
+                model: crate::ModelId {
+                    provider: "openai".into(),
+                    product: "codex".into(),
+                    account: "fixture".into(),
+                    model: "fixture".into(),
+                },
+                billing: crate::Billing::Subscription,
+                selection: crate::ExecutionSelection {
+                    preferences: Default::default(),
+                    effort: crate::Effort::ModelDefined,
+                    reason: "Fixture".into(),
+                },
+                instructions: String::new(),
+                writes_workspace: false,
+            },
+            stop: stop.clone(),
+            state: state.clone(),
+            answers,
+            handle: None,
+            retained: None,
+            signal: project.store.change_signal(),
+            wake: Arc::new(Condvar::new()),
+        },
+    );
+    let pending = runtime.pending_approvals()?;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].0, 7);
+    assert_eq!(pending[0].1.receipt, "receipt");
+    state.lock().unwrap().approval.as_mut().unwrap().answering = true;
+    assert!(runtime.pending_approvals()?.is_empty());
+    state.lock().unwrap().approval.as_mut().unwrap().answering = false;
+    stop.store(true, Ordering::Release);
+    assert!(runtime.pending_approvals()?.is_empty());
+    stop.store(false, Ordering::Release);
+    state.lock().unwrap().finished = true;
+    assert!(runtime.pending_approvals()?.is_empty());
+    assert!(project.store.conversations()?.is_empty());
+    runtime.shutdown()?;
+    Ok(())
+}
