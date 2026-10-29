@@ -781,6 +781,8 @@ impl CodexDiscovery {
 
 pub struct CodexAttempt {
     pub(super) running: Option<RunningProcess>,
+    // The thread-idle receipt remains valid while retrying persistence after EOF.
+    closing_idle: Option<bool>,
     pub(super) wire: Wire,
     pub(super) state: CodexState,
     pub(super) assignment: Assignment,
@@ -880,6 +882,7 @@ impl CodexAttempt {
         )?;
         let mut this = Self {
             running: Some(running),
+            closing_idle: None,
             wire,
             state: CodexState {
                 hidden_thread: discovery.source_tag_supported
@@ -1909,58 +1912,71 @@ impl CodexAttempt {
         store: &mut Store,
         cleanup: Option<&mut crate::providers::WriterCleanup<'_>>,
     ) -> Result<StopEvidence> {
+        if self
+            .running
+            .as_ref()
+            .is_some_and(RunningProcess::has_pending_finish)
+        {
+            return self.finish_closed(store, ProviderStop::default());
+        }
         ensure!(
             self.state.turn_status != Some(TurnStatus::Running),
             "Codex turn is still active; interrupt and observe completion first"
         );
         ensure!(self.running.is_some(), "Codex attempt is already closed");
-        let thread = self
-            .state
-            .thread_id
-            .clone()
-            .context("missing Codex thread")?;
-        let clean = self.rpc(
-            store,
-            "thread/backgroundTerminals/clean",
-            json!({"threadId":thread}),
-        );
-        let terminals = self.rpc(
-            store,
-            "thread/backgroundTerminals/list",
-            json!({"threadId":thread, "limit":100}),
-        );
-        self.state.background_cleaned = clean.is_ok()
-            && terminals.as_ref().is_ok_and(|v| {
-                v.get("data")
-                    .and_then(Value::as_array)
-                    .is_some_and(Vec::is_empty)
-                    && v.get("nextCursor").is_none_or(Value::is_null)
-            });
-        let idle = self
-            .rpc(
+        let idle = if let Some(idle) = self.closing_idle {
+            idle
+        } else {
+            let thread = self
+                .state
+                .thread_id
+                .clone()
+                .context("missing Codex thread")?;
+            let clean = self.rpc(
                 store,
-                "thread/read",
-                json!({"threadId":thread,"includeTurns":false}),
-            )
-            .is_ok_and(|v| {
-                v.pointer("/thread/id").and_then(Value::as_str) == Some(&thread)
-                    && v.pointer("/thread/status/type").and_then(Value::as_str) == Some("idle")
-            });
-        if (self.state.turns_started == 0
-            || self.state.protocol_failed
-            || matches!(
-                self.state.turn_status,
-                Some(TurnStatus::Failed | TurnStatus::Interrupted)
-            ))
-            && store
-                .attempt(self.state.attempt_id)?
-                .stop_requested
-                .is_none()
-        {
-            store.request_stop(self.state.attempt_id, Outcome::Failed)?;
-        }
-        store.save_provider_state(self.state.attempt_id, &self.state)?;
-        self.wire.close_input();
+                "thread/backgroundTerminals/clean",
+                json!({"threadId":thread}),
+            );
+            let terminals = self.rpc(
+                store,
+                "thread/backgroundTerminals/list",
+                json!({"threadId":thread, "limit":100}),
+            );
+            self.state.background_cleaned = clean.is_ok()
+                && terminals.as_ref().is_ok_and(|v| {
+                    v.get("data")
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty)
+                        && v.get("nextCursor").is_none_or(Value::is_null)
+                });
+            let idle = self
+                .rpc(
+                    store,
+                    "thread/read",
+                    json!({"threadId":thread,"includeTurns":false}),
+                )
+                .is_ok_and(|v| {
+                    v.pointer("/thread/id").and_then(Value::as_str) == Some(&thread)
+                        && v.pointer("/thread/status/type").and_then(Value::as_str) == Some("idle")
+                });
+            if (self.state.turns_started == 0
+                || self.state.protocol_failed
+                || matches!(
+                    self.state.turn_status,
+                    Some(TurnStatus::Failed | TurnStatus::Interrupted)
+                ))
+                && store
+                    .attempt(self.state.attempt_id)?
+                    .stop_requested
+                    .is_none()
+            {
+                store.request_stop(self.state.attempt_id, Outcome::Failed)?;
+            }
+            store.save_provider_state(self.state.attempt_id, &self.state)?;
+            self.closing_idle = Some(idle);
+            self.wire.close_input();
+            idle
+        };
         let deadline = Instant::now() + RPC_WAIT;
         while Instant::now() < deadline {
             let running = self.running.as_mut().context("missing provider process")?;
@@ -2015,11 +2031,7 @@ impl CodexAttempt {
                     }
                 }
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
-                return self
-                    .running
-                    .take()
-                    .context("missing Codex process")?
-                    .finish(store, provider);
+                return self.finish_closed(store, provider);
             }
             match self.wire.next(Duration::from_millis(50)) {
                 Ok(Some(value)) => {
@@ -2044,6 +2056,16 @@ impl CodexAttempt {
             .as_mut()
             .context("missing Codex process")?
             .stop(store, Outcome::Failed, ProviderStop::default())
+    }
+
+    fn finish_closed(&mut self, store: &mut Store, provider: ProviderStop) -> Result<StopEvidence> {
+        let evidence = self
+            .running
+            .as_mut()
+            .context("missing Codex process")?
+            .finish(store, provider)?;
+        self.running = None;
+        Ok(evidence)
     }
 
     /// Connection loss or unparseable events cannot prove remote completion.

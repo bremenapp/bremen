@@ -1003,6 +1003,7 @@ impl ClaudeDiscovery {
 }
 pub struct ClaudeAttempt {
     pub(super) running: Option<RunningProcess>,
+    closing: bool,
     pub(super) wire: Wire,
     pub(super) state: ClaudeState,
     pub(super) assignment: Assignment,
@@ -1153,6 +1154,7 @@ impl ClaudeAttempt {
         )?;
         let mut this = Self {
             running: Some(running),
+            closing: false,
             wire,
             state: ClaudeState {
                 attempt_id: id,
@@ -1996,27 +1998,37 @@ impl ClaudeAttempt {
         store: &mut Store,
         cleanup: Option<&mut crate::providers::WriterCleanup<'_>>,
     ) -> Result<StopEvidence> {
+        if self
+            .running
+            .as_ref()
+            .is_some_and(RunningProcess::has_pending_finish)
+        {
+            return self.finish_closed(store, ProviderStop::default());
+        }
         ensure!(
             self.running.is_some() && self.state.turn_status != Some(TurnStatus::Running),
             "Wait for the Claude turn to end before closing the connection"
         );
-        let cancelled = self
-            .rpc(store, "interrupt", json!({"cancel_queued":true}))
-            .and_then(|reply| self.check_receipt(&reply));
-        if let Err(error) = cancelled {
-            self.state.protocol_failed = true;
-            store.save_provider_state(self.state.attempt_id, &self.state)?;
-            return Err(error);
+        if !self.closing {
+            let cancelled = self
+                .rpc(store, "interrupt", json!({"cancel_queued":true}))
+                .and_then(|reply| self.check_receipt(&reply));
+            if let Err(error) = cancelled {
+                self.state.protocol_failed = true;
+                store.save_provider_state(self.state.attempt_id, &self.state)?;
+                return Err(error);
+            }
+            if self.state.turn_status != Some(TurnStatus::Completed)
+                && store
+                    .attempt(self.state.attempt_id)?
+                    .stop_requested
+                    .is_none()
+            {
+                store.request_stop(self.state.attempt_id, Outcome::Failed)?;
+            }
+            self.wire.close_input();
+            self.closing = true;
         }
-        if self.state.turn_status != Some(TurnStatus::Completed)
-            && store
-                .attempt(self.state.attempt_id)?
-                .stop_requested
-                .is_none()
-        {
-            store.request_stop(self.state.attempt_id, Outcome::Failed)?;
-        }
-        self.wire.close_input();
         let deadline = Instant::now() + RPC_WAIT;
         loop {
             let running = self.running.as_mut().context("missing provider process")?;
@@ -2084,10 +2096,16 @@ impl ClaudeAttempt {
             }
         }
         store.save_provider_state(self.state.attempt_id, &self.state)?;
-        self.running
-            .take()
+        self.finish_closed(store, provider)
+    }
+    fn finish_closed(&mut self, store: &mut Store, provider: ProviderStop) -> Result<StopEvidence> {
+        let evidence = self
+            .running
+            .as_mut()
             .context("The Claude process is missing")?
-            .finish(store, provider)
+            .finish(store, provider)?;
+        self.running = None;
+        Ok(evidence)
     }
     pub fn abort(&mut self, store: &mut Store, outcome: Outcome) -> Result<StopEvidence> {
         self.state.protocol_failed = true;

@@ -212,7 +212,8 @@ impl Client {
         }
     }
 
-    pub(crate) fn matches(&self, model: &ModelId) -> bool {
+    #[must_use]
+    pub fn matches(&self, model: &ModelId) -> bool {
         self.provider.matches(model)
             && (self.account.is_some() || self.profile.is_none())
             && self

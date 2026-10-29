@@ -299,6 +299,61 @@ fn stop_cleans_signal_resistant_children_before_releasing_workspace() {
 }
 
 #[test]
+fn finish_retains_observed_evidence_and_claim_until_persistence_succeeds() {
+    let mut p = Project::new();
+    let mut running = RunningProcess::spawn(&mut p.store, p.attempt.id, command("pass")).unwrap();
+    until(|| running.poll(&mut p.store).unwrap().is_some());
+    p.store.db.execute_batch("CREATE TRIGGER fail_attempt_finish BEFORE UPDATE ON attempts WHEN json_extract(NEW.data,'$.ended_ms') IS NOT NULL BEGIN SELECT RAISE(FAIL,'fixture finish persistence failed'); END;").unwrap();
+    assert!(running
+        .finish(&mut p.store, local_only(p.attempt.id))
+        .is_err());
+    assert!(running.has_pending_finish());
+    assert!(Claim::acquire(&p.store, p.attempt.id).is_err());
+    assert!(p.store.attempt(p.attempt.id).unwrap().ended_ms.is_none());
+    p.store
+        .db
+        .execute_batch("DROP TRIGGER fail_attempt_finish")
+        .unwrap();
+    // The retry uses the original observed receipt, even without new provider evidence.
+    assert!(running
+        .finish(&mut p.store, ProviderStop::default())
+        .unwrap()
+        .confirmed());
+    assert!(!running.has_pending_finish());
+    assert!(Claim::acquire(&p.store, p.attempt.id).is_ok());
+}
+
+#[test]
+fn stop_retains_ownership_when_final_attempt_persistence_fails() {
+    let mut p = Project::new();
+    let mut running = RunningProcess::spawn(
+        &mut p.store,
+        p.attempt.id,
+        command("import time; time.sleep(60)"),
+    )
+    .unwrap();
+    p.store.db.execute_batch("CREATE TRIGGER fail_attempt_finish BEFORE UPDATE ON attempts WHEN json_extract(NEW.data,'$.ended_ms') IS NOT NULL BEGIN SELECT RAISE(FAIL,'fixture finish persistence failed'); END;").unwrap();
+    assert!(running
+        .stop(&mut p.store, Outcome::Cancelled, local_only(p.attempt.id))
+        .is_err());
+    assert!(Claim::acquire(&p.store, p.attempt.id).is_err());
+    assert!(p.store.attempt(p.attempt.id).unwrap().ended_ms.is_none());
+    p.store
+        .db
+        .execute_batch("DROP TRIGGER fail_attempt_finish")
+        .unwrap();
+    assert!(running
+        .stop(&mut p.store, Outcome::Cancelled, ProviderStop::default())
+        .unwrap()
+        .confirmed());
+    assert_eq!(
+        p.store.attempt(p.attempt.id).unwrap().outcome,
+        Some(Outcome::Cancelled)
+    );
+    assert!(Claim::acquire(&p.store, p.attempt.id).is_ok());
+}
+
+#[test]
 fn signal_permission_error_requires_fresh_group_termination() {
     let mut p = Project::new();
     let mut running = RunningProcess::spawn(
@@ -1052,11 +1107,12 @@ fn cleanup_failure_to_save_checkpoint_keeps_lease_until_repaired() {
         ProcessPhase::GroupStopped
     );
     fs::rename(&moved, &p.task.workspace).unwrap();
-    until(|| Claim::acquire(&p.store, p.attempt.id).is_ok());
+    assert!(Claim::acquire(&p.store, p.attempt.id).is_err());
     assert!(running
         .stop(&mut p.store, Outcome::Cancelled, local_only(p.attempt.id))
         .unwrap()
         .confirmed());
+    assert!(Claim::acquire(&p.store, p.attempt.id).is_ok());
     assert_eq!(
         p.store.task(p.task.id).unwrap().state,
         TaskState::Interrupted

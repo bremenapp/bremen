@@ -81,6 +81,62 @@ fn complete(session: &mut ConversationSession) -> Result<()> {
 }
 
 #[test]
+fn cleanup_persistence_can_retry_after_each_provider_transport_closes() -> Result<()> {
+    for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
+        for trigger in [
+            "CREATE TRIGGER fail_close BEFORE UPDATE ON attempts WHEN json_extract(NEW.data,'$.ended_ms') IS NOT NULL BEGIN SELECT RAISE(FAIL,'fixture close persistence failed'); END;",
+            "CREATE TRIGGER fail_close BEFORE UPDATE ON provider_states WHEN EXISTS (SELECT 1 FROM processes WHERE attempt_id=NEW.attempt_id AND json_extract(data,'$.phase')='GroupStopped') BEGIN SELECT RAISE(FAIL,'fixture close persistence failed'); END;",
+            "CREATE TRIGGER fail_close BEFORE UPDATE ON processes WHEN json_extract(NEW.data,'$.phase')='GroupStopped' BEGIN SELECT RAISE(FAIL,'fixture close persistence failed'); END;",
+        ] {
+        let mut project = Project::try_new()?;
+        let (client, settings, policy) = setup(&mut project, provider)?;
+        let conversation = project
+            .store
+            .create_conversation(&project.workspace, settings)?;
+        project.store.send_conversation_message(
+            conversation.id,
+            "one",
+            "Complete this turn",
+            None,
+        )?;
+        let mut session = ConversationSession::start(
+            Store::open(&project.db)?,
+            conversation.id,
+            &client,
+            &policy,
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !session.poll(Duration::from_millis(20), |_| {})? {
+            assert!(Instant::now() < deadline, "conversation did not settle");
+            if let Some(approval) = session.pending_approval() {
+                session.answer(&approval, &ApprovalDecision::Approve.into())?;
+            }
+        }
+        project.store.db.execute_batch(trigger)?;
+        let error = session.close().unwrap_err();
+        assert!(format!("{error:#}").contains("fixture close persistence failed"));
+        assert!(project
+            .store
+            .attempt(session.run().attempt_id)?
+            .ended_ms
+            .is_none());
+        project
+            .store
+            .db
+            .execute_batch("DROP TRIGGER fail_close")?;
+        assert!(session.close()?.confirmed());
+        assert!(project
+            .store
+            .attempt(session.run().attempt_id)?
+            .stop
+            .unwrap()
+            .confirmed());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn independent_conversation_runs_through_each_official_adapter_and_reopens() -> Result<()> {
     for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
         let mut project = Project::try_new()?;

@@ -402,6 +402,13 @@ impl Update {
                 state.as_ref().is_some_and(|s| s.stage == UpdateStage::Reconnecting)
             })
     }
+    pub fn blocks(&self, provider: Provider) -> bool {
+        self.busy()
+            && self
+                .plan
+                .as_ref()
+                .is_none_or(|p| p.recovery.provider == provider)
+    }
     pub fn prepare(&mut self, recovery: Recovery, blocked_reason: Option<String>) -> Result<Plan> {
         ensure!(!self.busy(), "Wait for the current CLI update to finish.");
         let fingerprint = recovery

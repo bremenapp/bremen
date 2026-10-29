@@ -1,7 +1,22 @@
 #!/usr/bin/python3
-import json, os, sys, time, sqlite3, hashlib, subprocess, shlex, threading, re
+import json, os, sys, time, sqlite3, hashlib, subprocess, shlex, threading, re, fcntl
+from contextlib import contextmanager
 from pathlib import Path
 root = Path(__file__).parent
+
+@contextmanager
+def native_records_lock():
+    # Independent fixture processes share the same CLI account ledger.
+    with (root/'native-records.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try: yield
+        finally: fcntl.flock(lock, fcntl.LOCK_UN)
+
+def write_native_json(path, value):
+    temporary = path.with_name(path.name+'.'+str(os.getpid())+'.tmp')
+    temporary.write_text(json.dumps(value))
+    temporary.replace(path)
+
 if (root/"trace-metadata").exists():
  with (root/"processes").open("a") as log: log.write("process\n")
 profile = Path(os.environ['CODEX_HOME']) if os.environ.get('CODEX_HOME') else None
@@ -445,23 +460,24 @@ for line in sys.stdin:
         thread_sandbox = ('workspace-write' if selected_profile.get('extends') == ':workspace' else 'read-only') if selected_profile else p.get('sandbox', 'workspace-write')
         native = True
         if native:
-            ledger = root/'native-threads.json'
-            threads = json.loads(ledger.read_text()) if ledger.exists() else {}
-            sources_file = root/'native-thread-sources.json'
-            sources = json.loads(sources_file.read_text()) if sources_file.exists() else {}
-            if method == 'thread/resume':
-                thread_id = p['threadId']; count = threads[thread_id]
-            else:
-                thread_id = 'fixture-native-'+str(len(threads)+1); threads[thread_id] = 0
-                ledger.write_text(json.dumps(threads))
-                sources[thread_id] = p.get('threadSource')
-                sources_file.write_text(json.dumps(sources))
-            with (root/'thread-requests').open('a') as log:
-                log.write(json.dumps({'method':method, 'thread':thread_id, 'pid':os.getpid(), 'threadSource':sources.get(thread_id), 'ephemeral':p.get('ephemeral'), 'developerInstructions':p.get('developerInstructions')})+'\n')
-            metadata_file = root/'native-thread-metadata.json'
-            thread_records = json.loads(metadata_file.read_text()) if metadata_file.exists() else {}
-            thread_records[thread_id] = {'id':thread_id, 'cwd':p['cwd'], 'originator':'app', 'status':{'type':'notLoaded'}}
-            metadata_file.write_text(json.dumps(thread_records))
+            with native_records_lock():
+                ledger = root/'native-threads.json'
+                threads = json.loads(ledger.read_text()) if ledger.exists() else {}
+                sources_file = root/'native-thread-sources.json'
+                sources = json.loads(sources_file.read_text()) if sources_file.exists() else {}
+                if method == 'thread/resume':
+                    thread_id = p['threadId']; count = threads[thread_id]
+                else:
+                    thread_id = 'fixture-native-'+str(len(threads)+1); threads[thread_id] = 0
+                    write_native_json(ledger, threads)
+                    sources[thread_id] = p.get('threadSource')
+                    write_native_json(sources_file, sources)
+                with (root/'thread-requests').open('a') as log:
+                    log.write(json.dumps({'method':method, 'thread':thread_id, 'pid':os.getpid(), 'threadSource':sources.get(thread_id), 'ephemeral':p.get('ephemeral'), 'developerInstructions':p.get('developerInstructions')})+'\n')
+                metadata_file = root/'native-thread-metadata.json'
+                thread_records = json.loads(metadata_file.read_text()) if metadata_file.exists() else {}
+                thread_records[thread_id] = {'id':thread_id, 'cwd':p['cwd'], 'originator':'app', 'status':{'type':'notLoaded'}}
+                write_native_json(metadata_file, thread_records)
         (root/'thread-params').write_text(json.dumps(p))
         version = mode().removeprefix('version-') if mode().startswith('version-') else ('0.158.0' if mode()=='old-version' else '0.159.2')
         t = {'id':thread_id,'cliVersion':version,'ephemeral':p.get('ephemeral',False) or mode()=='ephemeral-native'}
@@ -474,10 +490,11 @@ for line in sys.stdin:
         (root/'turn-params').write_text(json.dumps(p))
         count += 1; turn = 'turn-'+str(count); status = 'active'; start_request_id = i; interrupted.clear()
         if native:
-            ledger = root/'native-threads.json'; threads = json.loads(ledger.read_text())
-            threads[thread_id] = count; ledger.write_text(json.dumps(threads))
-            with (root/'native-turns').open('a') as log:
-                log.write(json.dumps({'thread':thread_id,'turn':turn,'pid':os.getpid(),'params':p})+'\n')
+            with native_records_lock():
+                ledger = root/'native-threads.json'; threads = json.loads(ledger.read_text())
+                threads[thread_id] = count; write_native_json(ledger, threads)
+                with (root/'native-turns').open('a') as log:
+                    log.write(json.dumps({'thread':thread_id,'turn':turn,'pid':os.getpid(),'params':p})+'\n')
         with open(root/'turn-requests','a') as f: f.write(turn+'\n')
         with open(root/'account-turns','a') as f: f.write(account_identity()+'\n')
         if mode() == 'start-reply-first': reply(i, {'turn':{'id':turn,'status':'inProgress','items':[]}})
@@ -565,6 +582,9 @@ for line in sys.stdin:
         reply(i,{})
         complete('interrupted')
     elif method == 'thread/backgroundTerminals/clean':
+        if native and count > 0 and (root/'pause-settlement').exists():
+            (root/'settlement-ready').touch()
+            while not (root/'settlement-release').exists(): time.sleep(.002)
         for process, _ in background_processes:
             if process.poll() is None: process.terminate(); Path('background-killed').touch()
         reply(i,{})
@@ -592,7 +612,7 @@ for line in sys.stdin:
             send({'id':i,'error':{'code':-32600,'message':'no rollout found for thread id '+p['threadId']}});continue
         del thread_records[p['threadId']]
         thread_records = {k:v for k,v in thread_records.items() if v.get('parentThreadId') != p['threadId']}
-        metadata_file.write_text(json.dumps(thread_records))
+        write_native_json(metadata_file, thread_records)
         if (root/'cleanup-lost-reply').exists():
             (root/'cleanup-lost-reply').unlink();sys.exit(0)
         reply(i,{})

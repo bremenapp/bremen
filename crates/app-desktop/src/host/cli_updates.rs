@@ -86,8 +86,9 @@ impl AppHost {
         if self.creation.as_ref().is_some_and(|c| c.response.is_none()) {
             return Some("Wait for workspace creation and stop confirmation.".into());
         }
-        self.runtime
-            .ensure_provider_idle(provider)
+        self.conversations
+            .ensure_account_idle(provider.identity().0, None)
+            .and_then(|()| self.runtime.ensure_provider_idle(provider))
             .err()
             .map(|_| "Wait for tasks using this CLI to finish.".into())
     }

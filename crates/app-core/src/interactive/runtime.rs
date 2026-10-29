@@ -421,14 +421,9 @@ impl TaskRuntime {
         Ok(())
     }
 
-    /// Stop admission and wake every worker before persisting cancellation and
-    /// joining them. A blocked database write must not delay other stop signals.
-    /// Recovery closure retains unconfirmed owners and queued input. Failed
-    /// cancellation writes are reported and can be retried by calling again;
-    /// execution still stops even when persistence fails.
-    pub fn shutdown(&mut self) -> Result<()> {
+    /// Signal all owned workers without waiting for persistence or cleanup.
+    pub fn request_stop(&mut self) {
         self.closed = true;
-        let mut errors = Vec::new();
         for task in self.tasks.values_mut() {
             let mut state = task.execution.shared.lock();
             if !state.closed && state.running && !state.recovering {
@@ -443,6 +438,16 @@ impl TaskRuntime {
             }
             task.execution.shared.ready.notify_all();
         }
+    }
+
+    /// Stop admission and wake every worker before persisting cancellation and
+    /// joining them. A blocked database write must not delay other stop signals.
+    /// Recovery closure retains unconfirmed owners and queued input. Failed
+    /// cancellation writes are reported and can be retried by calling again;
+    /// execution still stops even when persistence fails.
+    pub fn shutdown(&mut self) -> Result<()> {
+        self.request_stop();
+        let mut errors = Vec::new();
         // No state locks remain held, and every worker has received the signal.
         for (&task_id, task) in &mut self.tasks {
             if task.cancel_pending {
