@@ -716,3 +716,42 @@ fn quota_pause_exposes_reason_and_resume_time_and_stop_cancels_the_timer() -> Re
     )?;
     Ok(())
 }
+
+#[test]
+fn clean_cancellation_retires_an_earlier_approval_answer_error() -> Result<()> {
+    let (project, mut host, settings) = fixture()?;
+    let id = create(&mut host, &settings, Some(project.workspace))?;
+    send(&mut host, id, "one", "Perform the approved operation")?;
+    call(
+        &mut host,
+        ConversationRequest::Start {
+            conversation_id: id,
+        },
+    )?;
+    let waiting = wait_for(&mut host, id, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+    })?;
+    let approval = &waiting["execution"]["approval"];
+    call(
+        &mut host,
+        ConversationRequest::Answer {
+            conversation_id: id,
+            run_id: approval["run_id"].as_i64().unwrap(),
+            receipt: approval["receipt"].as_str().unwrap().into(),
+            decision: ConversationDecision::Approve,
+            content: Some(json!({})),
+        },
+    )?;
+    wait_for(&mut host, id, |v| v["execution"]["error"].is_string())?;
+    call(
+        &mut host,
+        ConversationRequest::Interrupt {
+            conversation_id: id,
+        },
+    )?;
+    let stopped = wait_for(&mut host, id, |v| v["execution"]["active"] == false)?;
+    assert_eq!(stopped["execution"]["attempt"]["outcome"], "Cancelled");
+    assert_eq!(stopped["execution"]["phase"], "cancelled");
+    assert!(stopped["execution"]["error"].is_null());
+    Ok(())
+}

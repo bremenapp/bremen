@@ -635,7 +635,7 @@ impl AntigravityAttempt {
                 return Err(crate::providers::ResumeUnavailable.into());
             }
             let v = next?.ok_or_else(|| {
-                provider_io::protocol_failure("Timed out waiting for Antigravity initialization")
+                provider_io::timeout("Timed out waiting for Antigravity initialization")
             })?;
             match protocol::text(&v, "event")? {
                 "host_account" => {
@@ -668,9 +668,7 @@ impl AntigravityAttempt {
                 }
             }
             if Instant::now() >= deadline {
-                return Err(provider_io::protocol_failure(
-                    "Antigravity initialization timed out",
-                ));
+                return Err(provider_io::timeout("Antigravity initialization timed out"));
             }
         }
         this.state.isolation_verified = true;

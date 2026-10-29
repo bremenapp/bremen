@@ -548,8 +548,12 @@ for line in sys.stdin:
         if mode() in ['command','native-file']:
             notify('item/started', {'threadId':thread_id,'turnId':turn,'item':{'type':'commandExecution' if mode()=='command' else 'fileChange','id':'unsafe-command'}})
             continue
-        if mode() == 'quota-event':
+        if mode() in ['quota-event', 'quota-completed']:
             notify('account/rateLimits/updated', {'rateLimits':{'limitId':'codex','primary':{'usedPercent':90,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}})
+            if mode() == 'quota-completed':
+                usage(100)
+                notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':{'type':'agentMessage','id':'late-answer','text':'Work completed','phase':'final_answer'}})
+                complete('completed')
             continue
         if mode() == 'empty-quota-event':
             notify('account/rateLimits/updated', {'rateLimits':{'limitId':'unmapped-product','primary':None,'secondary':None}})
@@ -571,6 +575,7 @@ for line in sys.stdin:
         db = sqlite3.connect('file:'+os.path.realpath(root/'tasks.sqlite')+'?mode=ro', uri=True)
         saved = json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
         (root/'cancel-observed').write_text(str(saved['stop_requested']))
+        if mode() == 'quota-completed': reply(i,{}); continue
         if mode() == 'terminal-interrupt-race':
             send({'id':i,'error':{'code':-32600,'message':'no active turn to interrupt'}}); continue
         if detached_workers:

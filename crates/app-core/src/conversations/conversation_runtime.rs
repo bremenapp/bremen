@@ -200,8 +200,11 @@ impl ConversationRuntime {
                 recovery.retry_at_ms = None;
             }
         }
+        let clean = attempt.as_ref().is_none_or(|attempt| {
+            attempt.ended_ms.is_some() && attempt.stop.as_ref().is_some_and(StopEvidence::confirmed)
+        });
         let can_resume = !active
-            && store.conversation_cleanup_confirmed(id)?
+            && clean
             && !store.conversation_delivery_uncertain(id)?
             && (store.conversation_has_pending_input(id)?
                 || recovery
@@ -231,27 +234,8 @@ impl ConversationRuntime {
             } else {
                 ConversationPhase::Starting
             }
-        } else if let Some(attempt) = &attempt {
-            if attempt.ended_ms.is_none()
-                || !attempt.stop.as_ref().is_some_and(StopEvidence::confirmed)
-            {
-                ConversationPhase::CleanupRequired
-            } else if recovery.as_ref().is_some_and(|r| {
-                matches!(
-                    r.reason,
-                    RecoveryReason::Quota | RecoveryReason::TemporaryError
-                )
-            }) {
-                ConversationPhase::Paused
-            } else if recovery.is_some() || state.as_ref().is_some_and(|s| s.error.is_some()) {
-                ConversationPhase::Failed
-            } else {
-                match attempt.outcome {
-                    Some(Outcome::Succeeded) => ConversationPhase::Completed,
-                    Some(Outcome::Cancelled) => ConversationPhase::Cancelled,
-                    _ => ConversationPhase::Failed,
-                }
-            }
+        } else if !clean {
+            ConversationPhase::CleanupRequired
         } else if recovery.as_ref().is_some_and(|r| {
             matches!(
                 r.reason,
@@ -262,7 +246,12 @@ impl ConversationRuntime {
         } else if recovery.is_some() || state.as_ref().is_some_and(|s| s.error.is_some()) {
             ConversationPhase::Failed
         } else {
-            ConversationPhase::Idle
+            match attempt.as_ref().map(|attempt| attempt.outcome) {
+                None => ConversationPhase::Idle,
+                Some(Some(Outcome::Succeeded)) => ConversationPhase::Completed,
+                Some(Some(Outcome::Cancelled)) => ConversationPhase::Cancelled,
+                _ => ConversationPhase::Failed,
+            }
         };
         Ok(ConversationExecution {
             phase,
@@ -386,11 +375,12 @@ impl ConversationRuntime {
         for (&id, worker) in &mut self.workers {
             worker.join();
             if let Some(session) = &mut worker.retained {
-                match session.close() {
-                    Ok(_) => {
+                match session.close().and_then(|_| session.reconcile_recovery()) {
+                    Ok(()) => {
                         worker.retained = None;
                         if let Ok(mut state) = worker.state.lock() {
                             state.cleanup_required = false;
+                            state.error = None;
                         }
                     }
                     Err(error) => {

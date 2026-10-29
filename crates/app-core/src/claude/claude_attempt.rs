@@ -1267,15 +1267,13 @@ impl ClaudeAttempt {
             let v = self
                 .wire
                 .next(deadline.saturating_duration_since(Instant::now()))?
-                .ok_or_else(|| provider_io::protocol_failure("Timed out waiting for Claude"))?;
+                .ok_or_else(|| provider_io::timeout("Timed out waiting for Claude"))?;
             if wire::response_id(&v) == Some(id.as_str()) {
                 return wire::response(v);
             }
             self.handle(store, v)?;
             if Instant::now() >= deadline {
-                return Err(provider_io::protocol_failure(
-                    "Timed out waiting for Claude",
-                ));
+                return Err(provider_io::timeout("Timed out waiting for Claude"));
             }
         }
     }

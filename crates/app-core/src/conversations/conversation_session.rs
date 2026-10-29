@@ -1,6 +1,6 @@
 use super::{
     ContinuationStatus, Conversation, ConversationConnection, ConversationMessage, ConversationRun,
-    MessageKind,
+    MessageKind, RecoveryReason,
 };
 use crate::orchestration::Activity;
 use crate::providers::{
@@ -544,7 +544,10 @@ impl ConversationSession {
         Ok(())
     }
 
-    pub(super) fn quota_wait(&self) -> Result<Option<crate::policy::QuotaLimitReached>> {
+    pub(super) fn quota_wait(
+        &self,
+        error: Option<&anyhow::Error>,
+    ) -> Result<Option<crate::policy::QuotaLimitReached>> {
         if self.terminal == Some(Terminal::Completed)
             && !self
                 .store
@@ -552,7 +555,50 @@ impl ConversationSession {
         {
             return Ok(None);
         }
-        self.store.quota_stop(self.run.attempt_id)
+        Ok(self.store.quota_stop(self.run.attempt_id)?.or_else(|| {
+            error
+                .and_then(|error| error.downcast_ref::<crate::policy::QuotaLimitReached>())
+                .cloned()
+        }))
+    }
+
+    /// A retained owner's cleanup has just succeeded. Preserve interrupted
+    /// work for an explicit start, but never restore its automatic timer.
+    pub(super) fn reconcile_recovery(&self) -> Result<()> {
+        let id = self.run.conversation_id;
+        let Some(mut recovery) = self.store.conversation_recovery(id)? else {
+            return Ok(());
+        };
+        if recovery.reason != RecoveryReason::CleanupRequired {
+            return Ok(());
+        }
+        let quota = self.quota_wait(None)?;
+        recovery.detail = format!(
+            "Cleanup is now confirmed. Previous error: {}",
+            recovery.detail
+        );
+        recovery.reason = if self.store.conversation_delivery_uncertain(id)? {
+            RecoveryReason::DeliveryUncertain
+        } else if quota.is_some() {
+            RecoveryReason::Quota
+        } else {
+            RecoveryReason::Failed
+        };
+        if let Some(quota) = quota {
+            if recovery.reason == RecoveryReason::Quota {
+                recovery.detail = quota.to_string();
+            }
+            recovery.window = Some(quota.window);
+            recovery.resets_ms = Some(quota.resets_ms);
+            if self.unfinished_turn() {
+                recovery.resume_run = Some(self.run.attempt_id);
+            }
+        }
+        if self.terminal == Some(Terminal::Completed) {
+            recovery.resume_run = None;
+        }
+        recovery.retry_at_ms = None;
+        self.store.save_conversation_recovery(id, Some(&recovery))
     }
 
     pub(super) fn unfinished_turn(&self) -> bool {

@@ -211,9 +211,7 @@ fn read_frame_bytes(
 ) -> Result<()> {
     while !bytes.is_empty() {
         if Instant::now() >= deadline {
-            return Err(provider_io::protocol_failure(
-                "code-mode host handshake timed out",
-            ));
+            return Err(provider_io::timeout("code-mode host handshake timed out"));
         }
         let mut fd = libc::pollfd {
             fd: stdout.as_raw_fd(),

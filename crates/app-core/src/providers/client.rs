@@ -348,11 +348,15 @@ impl Client {
                     .iter()
                     .find(|client| self.same_connection(client))
                 {
+                    // A rejected metadata read can leave no accepted catalog.
+                    // It must perform full discovery again; that path verifies
+                    // this selection before any execution session is opened.
                     ensure!(
-                        connections
-                            .catalog
-                            .iter()
-                            .any(|entry| entry.model == assignment.model),
+                        client.connection_error.is_some()
+                            || connections
+                                .catalog
+                                .iter()
+                                .any(|entry| entry.model == assignment.model),
                         "The selected model is not in the connected account's catalog"
                     );
                     client.clone()

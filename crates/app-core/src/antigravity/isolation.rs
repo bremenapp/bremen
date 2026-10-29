@@ -657,9 +657,7 @@ impl Profile {
                 Err(e) => return Err(e),
             }
             if Instant::now() >= deadline {
-                return Err(provider_io::protocol_failure(
-                    "The Antigravity query timed out",
-                ));
+                return Err(provider_io::timeout("The Antigravity query timed out"));
             }
         }
         // EOF of stdout may precede the last diagnostic chunk. Drain both pipes
@@ -681,7 +679,7 @@ impl Profile {
                 }
             }
             if Instant::now() >= deadline {
-                return Err(provider_io::protocol_failure(
+                return Err(provider_io::timeout(
                     "Timed out waiting for the Antigravity query to exit",
                 ));
             }

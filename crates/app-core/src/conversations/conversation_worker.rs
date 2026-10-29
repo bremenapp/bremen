@@ -43,9 +43,7 @@ impl ConversationWorker {
                 .store
                 .conversation_cleanup_confirmed(self.conversation.id)
                 .unwrap_or(false);
-        if let Err(error) = result {
-            state.error = Some(format!("{error:#}"));
-        }
+        state.error = result.err().map(|error| format!("{error:#}"));
         drop(state);
         self.signal.notify(ChangeKind::Overview);
         retained
@@ -87,7 +85,10 @@ impl ConversationWorker {
                     &self.client,
                     &self.policy,
                     Some(self.stop.clone()),
-                )?;
+                )
+                .inspect_err(|error| {
+                    quota = error.downcast_ref::<QuotaLimitReached>().cloned();
+                })?;
                 let execution = session.initialize().and_then(|()| {
                     drive(
                         &mut session,
@@ -98,14 +99,19 @@ impl ConversationWorker {
                     )
                 });
                 turns_started = session.turns_started();
-                unfinished_turn = session.unfinished_turn();
-                let observed_quota = session.quota_wait();
                 let cleanup = session.close();
+                // Cleanup drains provider events. Its final observations govern
+                // whether any work remains, even if persistence must be retried.
+                unfinished_turn = session.unfinished_turn();
+                let observed_quota = session.quota_wait(execution.as_ref().err());
+                if let Ok(observed) = &observed_quota {
+                    quota = observed.clone();
+                }
                 if let Err(error) = cleanup {
                     *retained = Some(session);
                     return Err(error.context("Execution cleanup failed"));
                 }
-                quota = observed_quota?;
+                observed_quota?;
                 execution
             })();
             let clean = retained.is_none() && self.store.conversation_cleanup_confirmed(id)?;
@@ -118,13 +124,6 @@ impl ConversationWorker {
                 }
                 return Ok(());
             }
-            quota = quota.or_else(|| {
-                result
-                    .as_ref()
-                    .err()
-                    .and_then(|e| e.downcast_ref::<QuotaLimitReached>())
-                    .cloned()
-            });
             if result.is_ok() && quota.is_none() {
                 self.store.save_conversation_recovery(id, None)?;
                 return Ok(());
@@ -220,9 +219,17 @@ fn quota_retry_at(resets_ms: i64, now: i64) -> Option<i64> {
 }
 
 fn transient(error: &anyhow::Error) -> bool {
-    if let Some(error) = error.downcast_ref::<std::io::Error>() {
+    let io_kind = error
+        .downcast_ref::<std::io::Error>()
+        .map(std::io::Error::kind)
+        .or_else(|| {
+            error
+                .downcast_ref::<crate::providers::CompatibilityError>()
+                .and_then(|error| error.io_kind)
+        });
+    if let Some(kind) = io_kind {
         return matches!(
-            error.kind(),
+            kind,
             std::io::ErrorKind::Interrupted
                 | std::io::ErrorKind::WouldBlock
                 | std::io::ErrorKind::TimedOut
