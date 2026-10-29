@@ -680,3 +680,43 @@ fn decision_queries_return_current_records_and_complete_correction_history() -> 
     assert!(host.store.conversations()?.is_empty());
     Ok(())
 }
+
+#[test]
+fn failed_job_dispatch_retains_the_request_without_retrying_or_creating_another_job() -> Result<()>
+{
+    let (_root, mut host, workspace) = fixture()?;
+    let team = call(
+        &mut host,
+        json!({"action":"create_team","definition":definition()}),
+    )?;
+    let task = call(
+        &mut host,
+        json!({"action":"create_task","details":{"title":"Coupons","goal":"Add coupons"},"workspace":workspace,"team":{"id":team["team"]["id"],"revision":0}}),
+    )?;
+    let request = json!({"action":"start_job","task_id":task["task"]["id"],"request_id":"first-start","role_id":"server","purpose":"Implement coupons"});
+    let failed = call(&mut host, request.clone())?;
+    assert!(failed["start"]["dispatch_error"]
+        .as_str()
+        .unwrap()
+        .contains("Connect the selected model"));
+    let repeated = call(&mut host, request)?;
+    assert_eq!(repeated, failed);
+    assert_eq!(
+        host.store
+            .work_jobs(task["task"]["id"].as_i64().unwrap())?
+            .len(),
+        1
+    );
+    assert_eq!(host.conversations.active_count(), 0);
+    assert!(host
+        .store
+        .conversation_attempt(failed["job"]["conversation_id"].as_i64().unwrap())?
+        .is_none());
+    host.dispatch(Request::Shutdown {})?;
+    assert!(call(
+        &mut host,
+        json!({"action":"resume_job","job_id":failed["job"]["id"]})
+    )
+    .is_err());
+    Ok(())
+}

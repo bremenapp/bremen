@@ -1,6 +1,6 @@
 use super::work_store::read;
 use super::{Job, WorkTask};
-use crate::conversations::ConversationRun;
+use crate::conversations::{ConversationRun, ConversationSettings};
 use crate::Attempt;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{Connection, OptionalExtension};
@@ -16,7 +16,11 @@ pub struct ToolConnection {
 }
 
 impl ToolConnection {
-    pub(crate) fn bind(db: &Connection, conversation: i64) -> Result<Option<Self>> {
+    pub(crate) fn bind(
+        db: &Connection,
+        conversation: i64,
+        settings: &ConversationSettings,
+    ) -> Result<Option<Self>> {
         let job: Option<String> = db
             .query_row(
                 "SELECT data FROM work_jobs WHERE conversation_id=?1",
@@ -29,6 +33,9 @@ impl ToolConnection {
         };
         let job: Job = crate::store::decode(job)?;
         let task: WorkTask = read(db, "work_tasks", job.task_id)?;
+        let role = task.team.definition.role(&job.role.id)?;
+        ensure!(role.settings.model == settings.model,
+            "The selected model is not assigned to this job's role in the task team. Update the conversation settings or the task team before starting.");
         Ok(Some(Self {
             task_id: task.id,
             job_id: job.id,

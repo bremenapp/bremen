@@ -17,6 +17,7 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
                     AND h.revision=COALESCE(json_extract(t.data,'$.team_revision'),0));
         CREATE TABLE IF NOT EXISTS work_jobs(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL REFERENCES work_tasks(id), conversation_id INTEGER NOT NULL UNIQUE REFERENCES conversations(id), data TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS work_jobs_task ON work_jobs(task_id,id);
+        CREATE TABLE IF NOT EXISTS work_job_starts(task_id INTEGER NOT NULL REFERENCES work_tasks(id), request_id TEXT NOT NULL, arguments TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(task_id,request_id));
         CREATE TABLE IF NOT EXISTS work_questions(id INTEGER PRIMARY KEY AUTOINCREMENT,task_id INTEGER NOT NULL REFERENCES work_tasks(id),job_id INTEGER NOT NULL REFERENCES work_jobs(id),data TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS work_questions_task ON work_questions(task_id,id);
         CREATE TABLE IF NOT EXISTS work_reports(id INTEGER PRIMARY KEY AUTOINCREMENT,task_id INTEGER NOT NULL REFERENCES work_tasks(id),job_id INTEGER NOT NULL REFERENCES work_jobs(id),data TEXT NOT NULL);

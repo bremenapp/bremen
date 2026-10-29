@@ -1341,3 +1341,134 @@ fn follow_up_observes_metadata_response_tails_before_sending() -> Result<()> {
     }
     Ok(())
 }
+
+fn work_call(host: &mut AppHost, request: Value) -> Result<Value> {
+    host.dispatch(serde_json::from_value(
+        json!({"op":"work","request":request}),
+    )?)
+}
+
+fn execution_task(
+    host: &mut AppHost,
+    project: &Project,
+    settings: ConversationSettings,
+) -> Result<i64> {
+    use app_core::work::{TaskDetails, TeamDefinition, TeamRole, TeamVersion};
+    let team = host.store.create_work_team(TeamDefinition {
+        name: "Execution team".into(),
+        coordinator_role_id: "coordinate".into(),
+        roles: vec![
+            TeamRole {
+                id: "coordinate".into(),
+                name: "Coordinator".into(),
+                settings: settings.clone(),
+            },
+            TeamRole {
+                id: "build".into(),
+                name: "Builder".into(),
+                settings,
+            },
+        ],
+    })?;
+    Ok(host
+        .store
+        .create_work_task(
+            TaskDetails {
+                title: "Coupons".into(),
+                goal: "Add coupons".into(),
+            },
+            &project.workspace,
+            TeamVersion {
+                id: team.id,
+                revision: team.revision,
+            },
+        )?
+        .id)
+}
+
+#[test]
+fn work_start_returns_a_job_before_completion_and_retries_never_dispatch_it_again() -> Result<()> {
+    let (project, mut host, settings) = fixture()?;
+    let task = execution_task(&mut host, &project, settings.clone())?;
+    let request = json!({"action":"start_job","task_id":task,"request_id":"coupon-server","role_id":"build","purpose":"Implement coupons"});
+    let accepted = work_call(&mut host, request.clone())?;
+    let job = accepted["job"]["id"].as_i64().unwrap();
+    let conversation = accepted["job"]["conversation_id"].as_i64().unwrap();
+    assert!(accepted["start"]["dispatch_error"].is_null());
+    assert!(accepted["execution"]["active"].as_bool().unwrap());
+    assert_ne!(accepted["execution"]["phase"], "completed");
+    assert!(host.view.is_none());
+    let waiting = wait_for(&mut host, conversation, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+    })?;
+    assert_eq!(
+        waiting["execution"]["run"]["settings"],
+        serde_json::to_value(&settings)?
+    );
+    assert_eq!(
+        waiting["conversation"]["workspace"],
+        project.workspace.canonicalize()?.to_string_lossy().as_ref()
+    );
+    let retry = work_call(&mut host, request.clone())?;
+    assert_eq!(retry["start"], accepted["start"]);
+    assert_eq!(host.store.work_jobs(task)?.len(), 1);
+    assert_eq!(host.store.conversation_runs(conversation)?.len(), 1);
+    assert!(work_call(&mut host, json!({"action":"resume_job","job_id":job})).is_err());
+    approve(&mut host, conversation, &waiting)?;
+    wait_for(&mut host, conversation, |v| {
+        v["execution"]["phase"] == "completed"
+    })?;
+    let retry = work_call(&mut host, request.clone())?;
+    assert_eq!(retry["execution"]["phase"], "completed");
+    assert_eq!(host.store.conversation_runs(conversation)?.len(), 1);
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let mut host = AppHost::open(project.root.path())?;
+    let retry = work_call(&mut host, request)?;
+    assert_eq!(retry["job"]["id"], job);
+    assert_eq!(host.conversations.active_count(), 0);
+    assert_eq!(host.store.conversation_runs(conversation)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn saved_job_needs_explicit_resume_and_stops_through_its_conversation() -> Result<()> {
+    let (project, mut host, settings) = fixture()?;
+    let task = execution_task(&mut host, &project, settings)?;
+    let (start, _) = host.store.prepare_work_job_start(
+        task,
+        "saved-before-dispatch",
+        "build",
+        "Implement coupons",
+    )?;
+    // A saved request is not an instruction to launch on a read or retry.
+    let request = json!({"action":"start_job","task_id":task,"request_id":"saved-before-dispatch","role_id":"build","purpose":"Implement coupons"});
+    let retry = work_call(&mut host, request.clone())?;
+    assert_eq!(retry["execution"]["phase"], "idle");
+    assert!(host
+        .store
+        .conversation_attempt(start.conversation_id)?
+        .is_none());
+    work_call(
+        &mut host,
+        json!({"action":"resume_job","job_id":start.job_id}),
+    )?;
+    wait_for(&mut host, start.conversation_id, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+    })?;
+    work_call(
+        &mut host,
+        json!({"action":"interrupt_job","job_id":start.job_id}),
+    )?;
+    let stopped = wait_for(&mut host, start.conversation_id, |v| {
+        v["execution"]["active"] == false
+    })?;
+    assert_eq!(stopped["execution"]["phase"], "cancelled");
+    assert!(work_call(&mut host, request)?["execution"]["approval"].is_null());
+    assert_eq!(
+        host.store.conversation_runs(start.conversation_id)?.len(),
+        1
+    );
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}

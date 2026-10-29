@@ -131,6 +131,35 @@ impl ConversationRuntime {
     /// `store` carries the host's shared metadata and live policy gates. All
     /// discovery, process launch and protocol I/O run outside the host thread.
     pub fn start(&mut self, store: Store, id: i64, client: Client, policy: Policy) -> Result<()> {
+        self.start_bound(store, id, client, policy, None)
+    }
+
+    /// Dispatch one newly accepted request. A retry must read its recorded job,
+    /// never call this method again; explicit resume uses the conversation API.
+    pub fn start_work_job(
+        &mut self,
+        store: Store,
+        start: &crate::work::JobStart,
+        client: Client,
+        policy: Policy,
+    ) -> Result<()> {
+        self.start_bound(
+            store,
+            start.conversation_id,
+            client,
+            policy,
+            Some(start.authority()),
+        )
+    }
+
+    fn start_bound(
+        &mut self,
+        store: Store,
+        id: i64,
+        client: Client,
+        policy: Policy,
+        expected: Option<crate::work::ToolConnection>,
+    ) -> Result<()> {
         ensure!(!self.closed, "The conversation runtime has stopped");
         self.reap(id);
         ensure!(
@@ -152,12 +181,24 @@ impl ConversationRuntime {
             "Choose the connection for this model and account"
         );
         let settings = conversation.settings.clone();
+        if let Some(expected) = &expected {
+            ensure!(store.work_job(expected.job_id)?.role.settings == settings,
+                "The conversation settings changed after this job was accepted. Review them before resuming.");
+        }
+        let work = crate::work::ToolConnection::bind(&store.db, id, &settings)?;
+        ensure!(
+            expected
+                .as_ref()
+                .is_none_or(|expected| work.as_ref() == Some(expected)),
+            "This job's team authority changed before dispatch. Review it before resuming."
+        );
         let state = Arc::new(Mutex::new(WorkerState::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let (answers, receiver) = mpsc::sync_channel(1);
         let signal = store.change_signal();
         let wake = Arc::new(Condvar::new());
         let worker = ConversationWorker {
+            work,
             store,
             conversation,
             client,

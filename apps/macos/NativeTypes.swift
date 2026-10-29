@@ -2,12 +2,20 @@ import Foundation
 
 // The work-record API has its own contract in host/work_api.rs and fixtures;
 // the legacy task/team types below do not decode those records yet.
+// start_job accepts task_id/request_id/role_id/purpose and returns the new job
+// without waiting for completion. Its start receipt is durable acceptance only;
+// dispatch_error records a known failure before the worker took ownership.
+// Retrying the same request returns that job without launching it again.
+// resume_job and interrupt_job use the job's existing conversation. Approval,
+// uncertain-message retry and cleanup recovery use the conversation API.
 // execution reports the actual run; questions and reports are separate records.
 // A non-null answer closes a question; its required decision_id is created in
 // the same transaction. Retrying the same text keeps that original decision ID.
 // Reports retain their author and pinned source/artifact versions.
 // job.role is a copied team preset. Promoting a conversation preserves its ID,
 // messages and settings, so that preset may differ from conversation.settings.
+// Start validates the selected model against that role in the current task team;
+// it never silently replaces a promoted conversation's settings.
 // task.revision detects task edits; team_revision identifies an applied team copy.
 // Changing the task team preserves existing jobs and conversation settings.
 // task_list.revision detects concurrent edits; items have editor-owned IDs,

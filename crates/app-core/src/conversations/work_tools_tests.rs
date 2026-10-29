@@ -342,3 +342,124 @@ fn record_and_request_receipt_roll_back_together_and_require_execution_ownership
     super::tests::complete(&mut session)?;
     Ok(())
 }
+
+#[test]
+fn work_admission_rechecks_team_authority_and_reserves_one_execution_slot() -> Result<()> {
+    use std::sync::{Arc, Barrier};
+    let mut p = Project::try_new()?;
+    let (client, settings, policy) = super::tests::setup(&mut p, Provider::Codex)?;
+    let job = job(&mut p, settings)?;
+    p.store
+        .send_conversation_message(job.conversation_id, "initial", "Implement coupons", None)?;
+    let conversation = p.store.conversation(job.conversation_id)?;
+    let authority =
+        work::ToolConnection::bind(&p.store.db, conversation.id, &conversation.settings)?.unwrap();
+    let discovery = client.discover(&mut p.store, &p.workspace)?;
+    let connection = ConversationConnection {
+        provider: client.provider,
+        account: discovery.account().into(),
+        billing: crate::Billing::Subscription,
+        executable: client.executable,
+        profile: client.profile,
+        cli_version: discovery.cli_version().into(),
+    };
+    let observations = discovery.observations().to_vec();
+    let task = p.store.work_task(job.task_id)?;
+    let mut definition = task.team.definition;
+    definition.roles[1].settings.instructions = "Changed for future jobs".into();
+    let team = p
+        .store
+        .update_work_team(task.team.id, task.team.revision, definition)?;
+    p.store.update_work_task_team(
+        task.id,
+        task.revision,
+        TeamVersion {
+            id: team.id,
+            revision: team.revision,
+        },
+    )?;
+    assert!(p
+        .store
+        .admit_conversation(
+            &conversation,
+            connection.clone(),
+            &policy,
+            &observations,
+            Some(&authority)
+        )
+        .is_err());
+    assert!(p.store.conversation_attempt(conversation.id)?.is_none());
+    let authority =
+        work::ToolConnection::bind(&p.store.db, conversation.id, &conversation.settings)?.unwrap();
+    let barrier = Arc::new(Barrier::new(2));
+    let writers: Vec<_> = (0..2)
+        .map(|_| {
+            let db = p.db.clone();
+            let conversation = conversation.clone();
+            let connection = connection.clone();
+            let policy = policy.clone();
+            let observations = observations.clone();
+            let authority = authority.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || -> Result<_> {
+                let mut store = Store::open(&db)?;
+                barrier.wait();
+                store.admit_conversation(
+                    &conversation,
+                    connection,
+                    &policy,
+                    &observations,
+                    Some(&authority),
+                )
+            })
+        })
+        .collect();
+    let results: Vec<_> = writers
+        .into_iter()
+        .map(|writer| writer.join().unwrap())
+        .collect();
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    let runs = p.store.conversation_runs(conversation.id)?;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].work, Some(authority));
+    assert!(p.store.process(runs[0].attempt_id)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn accepted_job_dispatch_rejects_settings_or_team_changes_before_the_worker_starts() -> Result<()> {
+    let mut p = Project::try_new()?;
+    let (client, settings, policy) = super::tests::setup(&mut p, Provider::Codex)?;
+    let first = job(&mut p, settings.clone())?;
+    let (start, _) =
+        p.store
+            .prepare_work_job_start(first.task_id, "start", "work", "Implement coupons")?;
+    let mut edited = settings.clone();
+    edited.instructions = "Use these instructions on the next explicit start".into();
+    p.store
+        .update_conversation(start.conversation_id, 0, edited, None)?;
+    let mut runtime = ConversationRuntime::new();
+    assert!(runtime
+        .start_work_job(Store::open(&p.db)?, &start, client.clone(), policy.clone())
+        .is_err());
+    p.store
+        .update_conversation(start.conversation_id, 1, settings, None)?;
+    let task = p.store.work_task(first.task_id)?;
+    p.store.update_work_task_team(
+        task.id,
+        task.revision,
+        TeamVersion {
+            id: task.team.id,
+            revision: task.team.revision,
+        },
+    )?;
+    assert!(runtime
+        .start_work_job(Store::open(&p.db)?, &start, client, policy)
+        .is_err());
+    assert_eq!(runtime.active_count(), 0);
+    assert!(p
+        .store
+        .conversation_attempt(start.conversation_id)?
+        .is_none());
+    Ok(())
+}

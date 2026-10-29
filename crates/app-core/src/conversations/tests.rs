@@ -1247,6 +1247,7 @@ fn cleanup_recovers_admission_before_launch_and_rejects_stale_or_foreign_runs() 
         connection,
         &policy,
         discovery.observations(),
+        None,
     )?;
     assert!(project.store.process(attempt.id)?.is_none());
     let mut runtime = ConversationRuntime::new();
@@ -1316,6 +1317,7 @@ fn cleanup_status_persistence_failure_stays_blocked_after_reopen_until_reconcile
         connection,
         &policy,
         discovery.observations(),
+        None,
     )?;
     project.store.db.execute_batch("CREATE TRIGGER fail_reconciled BEFORE UPDATE ON conversation_recovery WHEN json_extract(NEW.data,'$.reason')!='cleanup_required' BEGIN SELECT RAISE(FAIL,'fixture recovery persistence failed'); END;")?;
     let mut runtime = ConversationRuntime::new();

@@ -17,6 +17,7 @@ const MIN_QUOTA_RETRY_MS: i64 = 30_000;
 const MAX_TRANSIENT_RETRIES: u32 = 3;
 
 pub(super) struct ConversationWorker {
+    pub work: Option<crate::work::ToolConnection>,
     pub store: Store,
     pub conversation: Conversation,
     pub client: Client,
@@ -85,6 +86,7 @@ impl ConversationWorker {
                     &self.client,
                     &self.policy,
                     Some(self.stop.clone()),
+                    self.work.as_ref(),
                 )
                 .inspect_err(|error| {
                     quota = error.downcast_ref::<QuotaLimitReached>().cloned();

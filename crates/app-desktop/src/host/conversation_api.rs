@@ -114,6 +114,46 @@ impl ConversationRequest {
 }
 
 impl AppHost {
+    pub(super) fn start_conversation(
+        &mut self,
+        conversation_id: i64,
+        start: Option<&app_core::work::JobStart>,
+    ) -> Result<()> {
+        self.runtime
+            .refresh_configuration(&mut self.settings.runtime)?;
+        // Work requests keep reads and stop controls outside host maintenance.
+        // Starting must consume completed setup and retry durable removals first.
+        self.finish_connection();
+        self.finish_cli_checks()?;
+        self.finish_cli_update();
+        self.finish_account_removal()?;
+        ensure!(
+            !self.connection.login_active(),
+            "Finish or cancel account sign-in before starting a conversation"
+        );
+        let conversation = self.store.conversation(conversation_id)?;
+        let config = self.runtime.configuration()?;
+        let client = config
+            .clients
+            .into_iter()
+            .find(|c| c.matches(&conversation.settings.model))
+            .context("Connect the selected model's account before starting this conversation")?;
+        ensure!(
+            !self.cli_update.blocks(client.provider),
+            "Wait for this CLI update and reconnection to finish"
+        );
+        let mut store = Store::open(&self.directory.join("tasks.sqlite"))?;
+        self.runtime.attach_metadata_store(&mut store);
+        if let Some(start) = start {
+            self.conversations
+                .start_work_job(store, start, client, config.policy)?;
+        } else {
+            self.conversations
+                .start(store, conversation_id, client, config.policy)?;
+        }
+        Ok(())
+    }
+
     fn conversation_snapshot(&mut self, id: i64) -> Result<ConversationSnapshot> {
         Ok(ConversationSnapshot {
             conversation: self.store.conversation(id)?,
@@ -171,27 +211,7 @@ impl AppHost {
                 conversation_id
             }
             ConversationRequest::Start { conversation_id } => {
-                ensure!(
-                    !self.connection.login_active(),
-                    "Finish or cancel account sign-in before starting a conversation"
-                );
-                let conversation = self.store.conversation(conversation_id)?;
-                let config = self.runtime.configuration()?;
-                let client = config
-                    .clients
-                    .into_iter()
-                    .find(|c| c.matches(&conversation.settings.model))
-                    .context(
-                        "Connect the selected model's account before starting this conversation",
-                    )?;
-                ensure!(
-                    !self.cli_update.blocks(client.provider),
-                    "Wait for this CLI update and reconnection to finish"
-                );
-                let mut store = Store::open(&self.directory.join("tasks.sqlite"))?;
-                self.runtime.attach_metadata_store(&mut store);
-                self.conversations
-                    .start(store, conversation_id, client, config.policy)?;
+                self.start_conversation(conversation_id, None)?;
                 conversation_id
             }
             ConversationRequest::Update {
