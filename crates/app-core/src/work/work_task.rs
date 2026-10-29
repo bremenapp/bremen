@@ -30,6 +30,8 @@ pub struct WorkTask {
     pub revision: i64,
     pub details: TaskDetails,
     pub workspace: PathBuf,
+    #[serde(default)]
+    pub team_revision: i64,
     /// A complete copy of the selected team revision, not a live team reference.
     pub team: Team,
 }
@@ -48,9 +50,11 @@ pub(super) fn insert(
         revision: 0,
         details,
         workspace,
+        team_revision: 0,
         team,
     };
     save(db, "work_tasks", id, &task)?;
+    super::task_team::append(db, &task)?;
     let list = super::TaskList {
         task_id: id,
         revision: 0,

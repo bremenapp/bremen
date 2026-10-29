@@ -8,6 +8,13 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS work_teams(id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS work_tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS work_task_teams(task_id INTEGER NOT NULL REFERENCES work_tasks(id), revision INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(task_id,revision));
+        INSERT OR IGNORE INTO work_task_teams(task_id,revision,data)
+            SELECT id,COALESCE(json_extract(data,'$.team_revision'),0),
+                json_object('task_id',id,'revision',COALESCE(json_extract(data,'$.team_revision'),0),'team',json_extract(data,'$.team'))
+            FROM work_tasks t WHERE NOT EXISTS (
+                SELECT 1 FROM work_task_teams h WHERE h.task_id=t.id
+                    AND h.revision=COALESCE(json_extract(t.data,'$.team_revision'),0));
         CREATE TABLE IF NOT EXISTS work_jobs(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL REFERENCES work_tasks(id), conversation_id INTEGER NOT NULL UNIQUE REFERENCES conversations(id), data TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS work_jobs_task ON work_jobs(task_id,id);
         CREATE TABLE IF NOT EXISTS work_sources(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL REFERENCES work_tasks(id));

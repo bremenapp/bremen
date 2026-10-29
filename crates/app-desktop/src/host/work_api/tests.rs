@@ -354,3 +354,70 @@ fn data_api_enforces_revisions_and_retains_history_after_reopen() -> Result<()> 
     );
     Ok(())
 }
+
+#[test]
+fn explicit_task_team_changes_preserve_existing_jobs_and_versions() -> Result<()> {
+    let (root, mut host, workspace) = fixture()?;
+    let team = call(
+        &mut host,
+        json!({"action":"create_team","definition":definition()}),
+    )?;
+    let team_id = team["team"]["id"].as_i64().unwrap();
+    let created = call(
+        &mut host,
+        json!({"action":"create_task","details":{"title":"Checkout","goal":"Add coupons"},"workspace":workspace,"team":{"id":team_id,"revision":0}}),
+    )?;
+    let task_id = created["task"]["id"].as_i64().unwrap();
+    let original_job = call(
+        &mut host,
+        json!({"action":"create_job","task_id":task_id,"role_id":"server","purpose":"Implement validation"}),
+    )?;
+    let mut definition = definition();
+    definition["roles"][4]["settings"]["model"]["model"] = json!("changed-model");
+    let edited = call(
+        &mut host,
+        json!({"action":"update_team","team_id":team_id,"revision":0,"definition":definition}),
+    )?;
+    assert_eq!(
+        call(&mut host, json!({"action":"read_task","task_id":task_id}))?["task"]["team"],
+        team["team"]
+    );
+    let update = json!({"action":"update_task_team","task_id":task_id,"revision":0,"team":{"id":team_id,"revision":1}});
+    let changed = call(&mut host, update.clone())?;
+    assert_eq!(changed["task"]["team"], edited["team"]);
+    assert_eq!(changed["task"]["revision"], 1);
+    assert_eq!(changed["task"]["team_revision"], 1);
+    assert!(call(&mut host, update).is_err());
+    assert!(call(&mut host, json!({"action":"update_task_team","task_id":task_id,"revision":1,"team":{"id":team_id,"revision":0}})).is_err());
+    assert_eq!(
+        call(
+            &mut host,
+            json!({"action":"read_job","job_id":original_job["job"]["id"]})
+        )?,
+        original_job
+    );
+    let next = call(
+        &mut host,
+        json!({"action":"create_job","task_id":task_id,"role_id":"server","purpose":"Continue validation"}),
+    )?;
+    assert_eq!(
+        next["conversation"]["settings"]["model"]["model"],
+        "changed-model"
+    );
+    assert!(!next["execution"]["active"].as_bool().unwrap());
+    drop(host);
+    let mut host = AppHost::open(root.path())?;
+    let old = call(
+        &mut host,
+        json!({"action":"read_task_team","task_id":task_id,"revision":0}),
+    )?;
+    assert_eq!(old["task_team"]["team"], team["team"]);
+    let current = call(
+        &mut host,
+        json!({"action":"read_task_team","task_id":task_id}),
+    )?;
+    assert_eq!(current["task_team"]["team"], edited["team"]);
+    assert_eq!(current["task_team"]["revision"], 1);
+    assert_eq!(host.conversations.active_count(), 0);
+    Ok(())
+}

@@ -6,6 +6,8 @@ import Foundation
 // that a model is running or has completed; execution reports the actual run.
 // job.role is a copied team preset. Promoting a conversation preserves its ID,
 // messages and settings, so that preset may differ from conversation.settings.
+// task.revision detects task edits; team_revision identifies an applied team copy.
+// Changing the task team preserves existing jobs and conversation settings.
 // task_list.revision detects concurrent edits. Decisions append by seq, including
 // corrections/cancellations, and source references pin an immutable revision.
 

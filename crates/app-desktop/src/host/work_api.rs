@@ -5,8 +5,8 @@
 use super::app_host::AppHost;
 use anyhow::Result;
 use app_core::work::{
-    DecisionChange, JobProgress, SourceInput, SourceVersion, TaskDetails, TeamDefinition,
-    TeamVersion,
+    DecisionChange, Job, JobProgress, SourceInput, SourceVersion, TaskDetails, TeamDefinition,
+    TeamVersion, WorkTask,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -43,6 +43,15 @@ pub enum WorkRequest {
         task_id: i64,
         revision: i64,
         details: TaskDetails,
+    },
+    UpdateTaskTeam {
+        task_id: i64,
+        revision: i64,
+        team: TeamVersion,
+    },
+    ReadTaskTeam {
+        task_id: i64,
+        revision: Option<i64>,
     },
     PromoteConversation {
         conversation_id: i64,
@@ -127,6 +136,7 @@ impl WorkRequest {
                 | Self::ReadTeam { .. }
                 | Self::ListTasks { .. }
                 | Self::ReadTask { .. }
+                | Self::ReadTaskTeam { .. }
                 | Self::ConversationJob { .. }
                 | Self::ReadJob { .. }
                 | Self::ReadDecision { .. }
@@ -138,9 +148,10 @@ impl WorkRequest {
 }
 
 impl AppHost {
-    fn work_task_snapshot(&self, id: i64) -> Result<Value> {
+    fn work_task_snapshot(&self, task: WorkTask) -> Result<Value> {
+        let id = task.id;
         Ok(json!({
-            "task": self.store.work_task(id)?,
+            "task": task,
             "task_list": self.store.work_task_list(id, None)?,
             "jobs": self.store.work_jobs(id)?,
             "decisions": self.store.work_decisions(id)?,
@@ -149,8 +160,7 @@ impl AppHost {
         }))
     }
 
-    fn work_job_snapshot(&mut self, id: i64) -> Result<Value> {
-        let job = self.store.work_job(id)?;
+    fn work_job_snapshot(&mut self, job: Job) -> Result<Value> {
         Ok(json!({
             "conversation": self.store.conversation(job.conversation_id)?,
             "conversation_address": format!("bremen://conversations/{}", job.conversation_id),
@@ -178,19 +188,32 @@ impl AppHost {
                 team,
             } => {
                 let task = self.store.create_work_task(details, &workspace, team)?;
-                self.work_task_snapshot(task.id)?
+                self.work_task_snapshot(task)?
             }
             WorkRequest::ListTasks { before, limit } => {
                 json!({"tasks": self.store.work_tasks(before, limit)?})
             }
-            WorkRequest::ReadTask { task_id } => self.work_task_snapshot(task_id)?,
+            WorkRequest::ReadTask { task_id } => {
+                self.work_task_snapshot(self.store.work_task(task_id)?)?
+            }
             WorkRequest::UpdateTask {
                 task_id,
                 revision,
                 details,
             } => {
-                self.store.update_work_task(task_id, revision, details)?;
-                self.work_task_snapshot(task_id)?
+                let task = self.store.update_work_task(task_id, revision, details)?;
+                self.work_task_snapshot(task)?
+            }
+            WorkRequest::UpdateTaskTeam {
+                task_id,
+                revision,
+                team,
+            } => {
+                let task = self.store.update_work_task_team(task_id, revision, team)?;
+                self.work_task_snapshot(task)?
+            }
+            WorkRequest::ReadTaskTeam { task_id, revision } => {
+                json!({"task_team": self.store.work_task_team(task_id, revision)?})
             }
             WorkRequest::PromoteConversation {
                 conversation_id,
@@ -206,7 +229,7 @@ impl AppHost {
                     &role_id,
                     &purpose,
                 )?;
-                json!({"task": self.work_task_snapshot(task.id)?, "job": self.work_job_snapshot(job.id)?})
+                json!({"task": self.work_task_snapshot(task)?, "job": self.work_job_snapshot(job)?})
             }
             WorkRequest::ConversationJob { conversation_id } => json!({
                 "conversation_address": format!("bremen://conversations/{conversation_id}"),
@@ -218,18 +241,21 @@ impl AppHost {
                 purpose,
             } => {
                 let job = self.store.create_work_job(task_id, &role_id, &purpose)?;
-                self.work_job_snapshot(job.id)?
+                self.work_job_snapshot(job)?
             }
-            WorkRequest::ReadJob { job_id } => self.work_job_snapshot(job_id)?,
+            WorkRequest::ReadJob { job_id } => {
+                self.work_job_snapshot(self.store.work_job(job_id)?)?
+            }
             WorkRequest::UpdateJob {
                 job_id,
                 revision,
                 purpose,
                 progress,
             } => {
-                self.store
+                let job = self
+                    .store
                     .update_work_job(job_id, revision, &purpose, progress)?;
-                self.work_job_snapshot(job_id)?
+                self.work_job_snapshot(job)?
             }
             WorkRequest::AppendDecision {
                 task_id,

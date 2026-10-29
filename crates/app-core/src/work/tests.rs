@@ -443,3 +443,37 @@ fn invalid_team_and_cross_scope_inputs_leave_no_partial_records() -> Result<()> 
     assert!(p.store.conversations()?.is_empty());
     Ok(())
 }
+
+#[test]
+fn task_team_history_upgrades_old_records_and_rolls_back_failed_changes() -> Result<()> {
+    let mut p = Project::try_new()?;
+    let task = setup(&mut p)?;
+    // Recreate the initial work-record schema, before task-team history existed.
+    p.store.db.execute_batch("DROP TABLE work_task_teams; UPDATE work_tasks SET data=json_remove(data,'$.team_revision');")?;
+    let mut store = Store::open(&p.db)?;
+    let first = store.work_task_team(task.id, Some(0))?;
+    assert_eq!(first.team, task.team);
+    assert_eq!(store.work_task(task.id)?.team_revision, 0);
+    let mut edited = definition();
+    edited.roles[1].settings.instructions = "Revised task instructions".into();
+    let team = store.update_work_team(task.team.id, 0, edited)?;
+    let selection = TeamVersion {
+        id: team.id,
+        revision: team.revision,
+    };
+    store.db.execute_batch("CREATE TRIGGER fail_task_team BEFORE INSERT ON work_task_teams BEGIN SELECT RAISE(FAIL,'team version write failure'); END;")?;
+    assert!(store.update_work_task_team(task.id, 0, selection).is_err());
+    assert_eq!(store.work_task_team(task.id, None)?, first);
+    assert_eq!(store.work_task(task.id)?.team, task.team);
+    assert_eq!(store.work_task(task.id)?.revision, 0);
+    store.db.execute_batch("DROP TRIGGER fail_task_team")?;
+    let changed = store.update_work_task_team(task.id, 0, selection)?;
+    assert_eq!(changed.team_revision, 1);
+    assert_eq!(changed.team, team);
+    let reopened = Store::open(&p.db)?;
+    assert_eq!(reopened.work_task_team(task.id, Some(0))?, first);
+    assert_eq!(reopened.work_task_team(task.id, None)?.team, team);
+    assert!(reopened.work_task_team(task.id, Some(2)).is_err());
+    assert!(reopened.conversations()?.is_empty());
+    Ok(())
+}

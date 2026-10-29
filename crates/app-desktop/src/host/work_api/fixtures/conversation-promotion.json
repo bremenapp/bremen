@@ -451,6 +451,7 @@
           "id": 1,
           "revision": 0
         },
+        "team_revision": 0,
         "workspace": "/example/app-data/workspace"
       },
       "task_list": {
