@@ -435,8 +435,19 @@ impl CodexAttempt {
         // Process exit removes the live entry before its output/completion
         // watcher necessarily finishes. Wait for each observed command's own
         // completion; never-observed launch failures still reach blocked cleanup.
-        self.message_background_items
-            .retain(|id| self.native_inflight.contains(id));
+        let tools = store.agent_turn_tools(
+            self.state.attempt_id,
+            self.state
+                .turn_id
+                .as_deref()
+                .context("missing Codex turn")?,
+        )?;
+        self.message_background_items.retain(|id| {
+            tools
+                .iter()
+                .find(|tool| &tool.item_id == id)
+                .is_none_or(|tool| tool.status == AgentToolStatus::Running)
+        });
         // One live entry is sufficient; a further page also prevents cleanup.
         // The RPC can queue completion events. Let the host observe those
         // before releasing the buffered turn completion.

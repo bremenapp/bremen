@@ -923,6 +923,9 @@ pub(crate) struct Prompt {
     pub input: PromptInput,
 }
 pub(crate) fn session_instructions(store: &Store, attempt: &Attempt) -> Result<String> {
+    if let Some(run) = store.conversation_run(attempt.id)? {
+        return Ok(run.settings.instructions);
+    }
     let crew = store.task_crew_revision(attempt.task_id)?;
     prompt::session_rules(&attempt.assignment, &crew.config)
 }

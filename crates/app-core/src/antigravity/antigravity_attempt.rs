@@ -605,7 +605,7 @@ impl AntigravityAttempt {
                 .wire
                 .next(deadline.saturating_duration_since(Instant::now()));
             if next.is_err()
-                && attempt.question_for.is_some()
+                && (attempt.question_for.is_some() || store.conversation_run(attempt.id)?.is_some())
                 && this.state.resumed
                 && this.state.turns_started == 0
                 && this.wire.output_closed()

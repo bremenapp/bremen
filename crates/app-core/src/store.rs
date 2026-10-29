@@ -312,7 +312,7 @@ pub(crate) fn workspace_free(db: &Connection, workspace: &Path) -> Result<()> {
         "workspace identity changed"
     );
     let mut query =
-        db.prepare("SELECT workspace FROM leases UNION ALL SELECT workspace FROM command_leases")?;
+        db.prepare("SELECT t.workspace FROM leases l JOIN tasks t ON t.id=l.task_id UNION ALL SELECT workspace FROM command_leases")?;
     let paths = query.query_map([], |r| r.get::<_, String>(0))?;
     for path in paths {
         let path = PathBuf::from(path?);
@@ -650,6 +650,8 @@ impl Store {
             );
         }
         crate::thread::install(&db)?;
+        #[cfg(target_os = "macos")]
+        crate::conversations::conversation_store::install(&db)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
         // Opening another connection is not proof that another runtime died.
@@ -702,8 +704,11 @@ impl Store {
             "task page must contain 1–100 entries"
         );
         let tx = self.db.unchecked_transaction()?;
-        let mut query =
-            tx.prepare("SELECT id FROM tasks WHERE id < ?1 AND id NOT IN (SELECT task_id FROM task_trash) ORDER BY id DESC LIMIT ?2")?;
+        #[cfg(target_os = "macos")]
+        let sql = "SELECT id FROM tasks WHERE id < ?1 AND id NOT IN (SELECT task_id FROM task_trash) AND id NOT IN (SELECT execution_task FROM conversations) ORDER BY id DESC LIMIT ?2";
+        #[cfg(not(target_os = "macos"))]
+        let sql = "SELECT id FROM tasks WHERE id < ?1 AND id NOT IN (SELECT task_id FROM task_trash) ORDER BY id DESC LIMIT ?2";
+        let mut query = tx.prepare(sql)?;
         let ids = query.query_map(params![before.unwrap_or(i64::MAX), limit as i64], |r| {
             r.get(0)
         })?;
@@ -902,10 +907,17 @@ impl Store {
             observed.validate(&tx, &task)?;
             let saved =
                 latest_checkpoint(&tx, task.id)?.context("missing provider input checkpoint")?;
-            ensure!(
-                observed.revision == saved.workspace_revision,
-                "artifacts changed before native turn submission; reconcile before continuing"
-            );
+            let independent: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversation_runs WHERE attempt_id=?1)",
+                [id],
+                |row| row.get(0),
+            )?;
+            if !independent {
+                ensure!(
+                    observed.revision == saved.workspace_revision,
+                    "artifacts changed before native turn submission; reconcile before continuing"
+                );
+            }
         }
         let mut policy = policy.clone();
         crate::limits::apply_grants(&tx, value.task_id, &mut policy)?;

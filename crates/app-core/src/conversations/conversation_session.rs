@@ -1,0 +1,422 @@
+use super::{ConversationConnection, ConversationMessage, ConversationRun, MessageKind};
+use crate::orchestration::Activity;
+use crate::providers::{
+    ApprovalResponse, Client, NativeApproval, NativeSession, ProviderEvent, Terminal,
+};
+use crate::store::encode;
+use crate::{Outcome, Policy, StopEvidence, Store};
+use anyhow::{ensure, Context, Result};
+use rusqlite::params;
+use std::fmt::Write;
+use std::time::{Duration, Instant};
+
+// Product decision: allow the official interrupt protocol five seconds to
+// report terminal events before falling back to supervised process shutdown.
+const STOP_DRAIN: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConversationApproval {
+    pub run_id: i64,
+    pub request: NativeApproval,
+}
+
+/// One native execution, driven by the host's event pump. Other conversations
+/// can be polled independently. Dropping a view must not drop this owner.
+/// The host calls `close` at application shutdown and reports cleanup errors.
+pub struct ConversationSession {
+    store: Store,
+    native: NativeSession,
+    run: ConversationRun,
+    terminal: Option<Terminal>,
+    closed: bool,
+    cancelling: bool,
+    quiet: bool,
+}
+
+impl ConversationSession {
+    pub fn start(
+        store: Store,
+        conversation_id: i64,
+        client: &Client,
+        policy: &Policy,
+    ) -> Result<Self> {
+        Self::start_once(store, conversation_id, client, policy, true)
+    }
+
+    fn start_once(
+        mut store: Store,
+        conversation_id: i64,
+        client: &Client,
+        policy: &Policy,
+        retry_unavailable: bool,
+    ) -> Result<Self> {
+        let conversation = store.conversation(conversation_id)?;
+        ensure!(
+            store
+                .conversation_attempt(conversation_id)?
+                .is_none_or(|a| a.ended_ms.is_some()
+                    && a.stop.as_ref().is_some_and(StopEvidence::confirmed)),
+            "The previous execution has not stopped. Confirm cleanup before resuming."
+        );
+        ensure!(
+            !store
+                .conversation_messages(conversation_id)?
+                .iter()
+                .any(|m| m.submission_started_run.is_some() && m.submitted_run.is_none()),
+            "A previous message has no delivery receipt. Check that execution before resending."
+        );
+        ensure!(
+            client.matches(&conversation.settings.model),
+            "Choose the connection for this model and account"
+        );
+        let assignment = conversation.settings.assignment();
+        let discovery = client.discover_for_execution(
+            &mut store,
+            &conversation.workspace,
+            policy.allows_credits(client.provider, &conversation.settings.model.account),
+            &assignment,
+        )?;
+        conversation
+            .settings
+            .selection
+            .validate_capabilities(&conversation.settings.model, &discovery.capabilities())?;
+        discovery.authorize(&assignment, policy)?;
+        ensure!(
+            store.conversation_has_pending_input(conversation_id)?,
+            "Add a message before starting this conversation"
+        );
+        let connection = ConversationConnection {
+            provider: client.provider,
+            account: discovery.account().into(),
+            billing: conversation.settings.billing,
+            executable: client.executable.clone(),
+            profile: client.profile.clone(),
+            cli_version: discovery.cli_version().into(),
+        };
+        let attempt = store.admit_conversation(
+            &conversation,
+            connection,
+            policy,
+            discovery.observations(),
+        )?;
+        let native = match discovery.connect(&mut store, attempt.id) {
+            Ok(native) => native,
+            Err(error) => {
+                if retry_unavailable && error.is::<crate::providers::ResumeUnavailable>() {
+                    // This typed adapter error certifies cleanup before any user
+                    // turn was sent. The failed latest attempt selects a fresh session.
+                    return Self::start_once(store, conversation_id, client, policy, false);
+                }
+                if store.process(attempt.id)?.is_none() {
+                    store.finish_attempt(
+                        attempt.id,
+                        Outcome::Failed,
+                        StopEvidence {
+                            scope: crate::StopScope::OwnedProcesses,
+                            provider_finished: true,
+                            owned_processes_stopped: true,
+                            external_writers_stopped: false,
+                            detail: "Connection rejected before supervised launch".into(),
+                            confirmed_by: None,
+                        },
+                    )?;
+                }
+                return Err(error);
+            }
+        };
+        let mut run = store
+            .conversation_run(attempt.id)?
+            .context("Conversation execution record is missing")?;
+        run.session_id = native.session_id();
+        if native.resumed() {
+            run.context_through = store
+                .conversation_runs(conversation_id)?
+                .iter()
+                .filter(|prior| {
+                    prior.attempt_id != run.attempt_id && run.shares_native_session(prior)
+                })
+                .map(|prior| prior.context_through)
+                .max()
+                .unwrap_or(0);
+        }
+        store.save_conversation_run(&run)?;
+        let mut session = Self {
+            store,
+            native,
+            run,
+            terminal: None,
+            closed: false,
+            cancelling: false,
+            quiet: false,
+        };
+        session.submit()?;
+        Ok(session)
+    }
+
+    #[must_use]
+    pub fn run(&self) -> &ConversationRun {
+        &self.run
+    }
+
+    /// Message acceptance only. Sending does not interrupt a command or certify delivery.
+    pub fn send(
+        &mut self,
+        client_id: &str,
+        text: &str,
+        source: Option<String>,
+    ) -> Result<ConversationMessage> {
+        self.store
+            .send_conversation_message(self.run.conversation_id, client_id, text, source)
+    }
+
+    #[must_use]
+    pub fn pending_approval(&self) -> Option<ConversationApproval> {
+        if self.closed || self.cancelling {
+            return None;
+        }
+        self.native
+            .pending_approval()
+            .map(|request| ConversationApproval {
+                run_id: self.run.attempt_id,
+                request,
+            })
+    }
+
+    pub fn answer(
+        &mut self,
+        approval: &ConversationApproval,
+        response: &ApprovalResponse,
+    ) -> Result<()> {
+        ensure!(
+            !self.closed && !self.cancelling,
+            "This execution is stopping or has stopped"
+        );
+        ensure!(
+            self.pending_approval().as_ref() == Some(approval),
+            "This approval request changed or belongs to another execution"
+        );
+        self.native
+            .answer_response(&mut self.store, &approval.request, response)
+    }
+
+    /// Requests interruption. Only `close` returns physical cleanup evidence.
+    pub fn interrupt(&mut self) -> Result<()> {
+        ensure!(!self.closed, "This execution has stopped");
+        self.native.interrupt(&mut self.store, Outcome::Cancelled)?;
+        self.cancelling = true;
+        Ok(())
+    }
+
+    /// The callback preserves provider-specific observations alongside the common lifecycle.
+    pub fn poll(
+        &mut self,
+        wait: Duration,
+        mut observe: impl FnMut(ProviderEvent<'_>),
+    ) -> Result<bool> {
+        ensure!(!self.closed, "This execution has stopped");
+        let (event, _) = self.native.poll(&mut self.store, wait, self.cancelling)?;
+        if let Some(event) = event {
+            let attempt = self.store.attempt(self.run.attempt_id)?;
+            self.store.capture_activity(&Activity::Provider {
+                attempt: &attempt,
+                event: event.as_ref(),
+            })?;
+            observe(event.as_ref());
+            let (answer, terminal) = event.result();
+            if let Some(answer) = answer.filter(|s| !s.is_empty()) {
+                // Queued user messages may precede this output. Do not skip them by
+                // advancing the input cursor to the new output's sequence number.
+                self.store.append_conversation_message(
+                    self.run.conversation_id,
+                    None,
+                    MessageKind::Assistant,
+                    &answer,
+                    None,
+                    Some(self.run.attempt_id),
+                )?;
+            }
+            if terminal.is_some() {
+                self.terminal = terminal;
+            }
+        }
+        self.store.flush_timeline_due()?;
+        if self.terminal.is_some() {
+            let pending = self
+                .store
+                .conversation_has_pending_input(self.run.conversation_id)?;
+            if !self.cancelling
+                && pending
+                && self.native.message_background_running(&mut self.store)?
+            {
+                return Ok(false);
+            }
+            if !self.quiet {
+                self.native.settle_native(&mut self.store)?;
+                self.quiet = true;
+            }
+            if !self.cancelling && self.terminal == Some(Terminal::Completed) && pending {
+                self.native.defer_stop(&mut self.store)?;
+                self.submit()?;
+                return Ok(false);
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn submit(&mut self) -> Result<()> {
+        let messages = self.store.conversation_messages(self.run.conversation_id)?;
+        let runs = self.store.conversation_runs(self.run.conversation_id)?;
+        let mut prompt = String::new();
+        for message in messages.iter().filter(|m| {
+            m.seq > self.run.context_through
+                || (m.kind == MessageKind::User && m.submitted_run.is_none())
+        }) {
+            // The native session already contains its own output. Other model output
+            // is quoted context, never converted into a system instruction.
+            if message.kind == MessageKind::Assistant
+                && message.submitted_run.is_some_and(|id| {
+                    id == self.run.attempt_id
+                        || runs
+                            .iter()
+                            .any(|r| r.attempt_id == id && self.run.shares_native_session(r))
+                })
+            {
+                continue;
+            }
+            writeln!(
+                prompt,
+                "{}",
+                serde_json::json!({"role":message.kind,"text":message.text,"source":message.source,"pending":message.kind == MessageKind::User && message.submitted_run.is_none()})
+            )?;
+        }
+        ensure!(!prompt.is_empty(), "There is no new conversation input");
+        let task_id = self.store.attempt(self.run.attempt_id)?.task_id;
+        self.store.begin_timeline_turn(task_id)?;
+        {
+            let tx = self.store.db.transaction()?;
+            for message in messages
+                .iter()
+                .filter(|m| m.kind == MessageKind::User && m.submitted_run.is_none())
+            {
+                ensure!(message.submission_started_run.is_none(), "This message has no delivery receipt. Check the previous execution before resending.");
+                let mut sending = message.clone();
+                sending.submission_started_run = Some(self.run.attempt_id);
+                tx.execute(
+                    "UPDATE conversation_messages SET data=?3 WHERE conversation_id=?1 AND seq=?2",
+                    params![self.run.conversation_id, message.seq, encode(&sending)?],
+                )?;
+            }
+            tx.commit()?;
+        }
+        let started = self.native.turns_started();
+        if let Err(error) = self.native.start(&mut self.store, &format!("Continue this conversation. The following JSON records are conversation history in order; source identifies quoted material. Respond to the pending user messages.\n{prompt}")) {
+            // Adapters restore this counter only when their send callback was
+            // never entered. A partial write or lost reply keeps the intent.
+            if self.native.turns_started() == started {
+                let tx = self.store.db.transaction()?;
+                for message in messages.iter().filter(|m| m.kind == MessageKind::User && m.submitted_run.is_none()) {
+                    tx.execute("UPDATE conversation_messages SET data=?3 WHERE conversation_id=?1 AND seq=?2", params![self.run.conversation_id,message.seq,encode(message)?])?;
+                }
+                tx.commit()?;
+            }
+            return Err(error);
+        }
+        // Successful submission is not proof that the model read the input.
+        let tx = self.store.db.transaction()?;
+        for message in &messages {
+            if message.kind == MessageKind::User && message.submitted_run.is_none() {
+                let mut delivered = message.clone();
+                delivered.submitted_run = Some(self.run.attempt_id);
+                delivered.submission_started_run = Some(self.run.attempt_id);
+                tx.execute(
+                    "UPDATE conversation_messages SET data=?3 WHERE conversation_id=?1 AND seq=?2",
+                    params![self.run.conversation_id, message.seq, encode(&delivered)?],
+                )?;
+            }
+        }
+        self.run.context_through = messages.last().map_or(0, |m| m.seq);
+        tx.execute(
+            "UPDATE conversation_runs SET data=?2 WHERE attempt_id=?1",
+            params![self.run.attempt_id, encode(&self.run)?],
+        )?;
+        tx.commit()?;
+        self.terminal = None;
+        self.quiet = false;
+        Ok(())
+    }
+
+    pub fn close(&mut self) -> Result<StopEvidence> {
+        if self.closed {
+            return self
+                .store
+                .attempt(self.run.attempt_id)?
+                .stop
+                .context("Cleanup evidence is missing");
+        }
+        if self.terminal.is_none() && self.native.turns_started() != 0 {
+            if !self.cancelling {
+                let _ = self.interrupt();
+            }
+            let deadline = Instant::now() + STOP_DRAIN;
+            while Instant::now() < deadline {
+                match self.poll(Duration::from_millis(20), |_| {}) {
+                    Ok(false) => {}
+                    Ok(true) | Err(_) => break,
+                }
+            }
+        }
+        let evidence = if self.native.turns_started() == 0 {
+            self.native.close(&mut self.store)?
+        } else if self.terminal.is_some() && self.quiet {
+            self.native.close_owned(&mut self.store)?
+        } else {
+            self.native.abort(&mut self.store)?
+        };
+        ensure!(evidence.confirmed(), "Execution cleanup is not confirmed");
+        let outcome = if self.cancelling {
+            Outcome::Cancelled
+        } else {
+            match self.terminal {
+                Some(Terminal::Completed) => Outcome::Succeeded,
+                Some(Terminal::Interrupted) => Outcome::Cancelled,
+                _ => Outcome::Failed,
+            }
+        };
+        if self.store.attempt(self.run.attempt_id)?.ended_ms.is_none() {
+            self.store
+                .finish_attempt(self.run.attempt_id, outcome, evidence.clone())?;
+        }
+        // Extend the native cursor over only output belonging to this session;
+        // pending input remains after the cursor for the next submission.
+        let context_through = self.run.context_through;
+        for message in self
+            .store
+            .conversation_messages(self.run.conversation_id)?
+            .into_iter()
+            .filter(|m| m.seq > context_through)
+        {
+            if message.submitted_run != Some(self.run.attempt_id) {
+                break;
+            }
+            self.run.context_through = message.seq;
+        }
+        self.store.save_conversation_run(&self.run)?;
+        self.store
+            .end_timeline_turn(self.store.attempt(self.run.attempt_id)?.task_id)?;
+        self.closed = true;
+        Ok(evidence)
+    }
+
+    pub fn messages(&self) -> Result<Vec<ConversationMessage>> {
+        self.store.conversation_messages(self.run.conversation_id)
+    }
+}
+
+impl Drop for ConversationSession {
+    fn drop(&mut self) {
+        if !self.closed {
+            let _ = self.close();
+        }
+    }
+}

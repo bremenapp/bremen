@@ -49,7 +49,7 @@ fn stopped(db: &Connection, id: i64, workspace: &Path) -> Result<()> {
         "Confirm execution has stopped before moving the task to Trash"
     );
     let mut q =
-        db.prepare("SELECT workspace FROM leases UNION ALL SELECT workspace FROM command_leases")?;
+        db.prepare("SELECT t.workspace FROM leases l JOIN tasks t ON t.id=l.task_id UNION ALL SELECT workspace FROM command_leases")?;
     for path in q.query_map([], |r| r.get::<_, String>(0))? {
         let path = std::path::PathBuf::from(path?);
         ensure!(

@@ -1,0 +1,589 @@
+use super::*;
+use crate::providers::{ApprovalDecision, ApprovalResponse, Client};
+use crate::test_support::{Project, Provider};
+use crate::{
+    Billing, ExecutionPreferences, ExecutionSelection, ModelPolicy, Policy, QuotaLimit, Store,
+};
+use anyhow::{Context, Result};
+use std::time::{Duration, Instant};
+
+fn setup(
+    project: &mut Project,
+    provider: Provider,
+) -> Result<(Client, ConversationSettings, Policy)> {
+    let fixture = project.fixture(provider)?;
+    let mut client = fixture.configured();
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    client.accept_discovery(&discovery)?;
+    let capability = discovery
+        .capabilities()
+        .into_iter()
+        .find(|c| c.model.model == fixture.model)
+        .unwrap();
+    let effort = match &capability.effort {
+        crate::EffortSupport::Levels(levels) => levels[0].as_str().into(),
+        crate::EffortSupport::ModelDefined => crate::Effort::ModelDefined,
+    };
+    let settings = ConversationSettings {
+        model: capability.model.clone(),
+        billing: Billing::Subscription,
+        selection: ExecutionSelection::resolve(
+            ExecutionPreferences::default(),
+            &capability.model,
+            effort,
+            "User selected this model".into(),
+            std::slice::from_ref(&capability),
+        )?,
+        instructions: "Complete the user's request and report the result.".into(),
+        writes_workspace: true,
+    };
+    let policy = Policy {
+        revision: "conversation-fixture".into(),
+        account_credits: Default::default(),
+        models: vec![ModelPolicy {
+            model: settings.model.clone(),
+            allow_workspace_write: true,
+            limits: discovery
+                .observations()
+                .iter()
+                .filter(|o| o.bucket.product == settings.model.product)
+                .map(|o| QuotaLimit {
+                    continue_until_reset: None,
+                    window: o.bucket.window.clone(),
+                    max_percent: 100.,
+                    max_age_ms: 120_000,
+                })
+                .collect(),
+        }],
+    };
+    Ok((client, settings, policy))
+}
+
+fn complete(session: &mut ConversationSession) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(Instant::now() < deadline, "conversation did not settle");
+        if session.poll(Duration::from_millis(20), |_| {})? {
+            break;
+        }
+        if let Some(approval) = session.pending_approval() {
+            session.answer(
+                &approval,
+                &ApprovalResponse {
+                    decision: ApprovalDecision::Approve,
+                    content: None,
+                },
+            )?;
+        }
+    }
+    assert!(session.close()?.confirmed());
+    Ok(())
+}
+
+#[test]
+fn independent_conversation_runs_through_each_official_adapter_and_reopens() -> Result<()> {
+    for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
+        let mut project = Project::try_new()?;
+        let (client, settings, policy) = setup(&mut project, provider)?;
+        let conversation = project
+            .store
+            .create_conversation(&project.workspace, settings)?;
+        project.store.send_conversation_message(
+            conversation.id,
+            "first",
+            "Write the first result",
+            None,
+        )?;
+        let mut run = ConversationSession::start(
+            Store::open(&project.db)?,
+            conversation.id,
+            &client,
+            &policy,
+        )?;
+        complete(&mut run)?;
+        let first_run = run.run().clone();
+        assert_eq!(run.messages()?[0].submitted_run, Some(first_run.attempt_id));
+        drop(run);
+        project.reopen()?;
+        project.store.send_conversation_message(
+            conversation.id,
+            "second",
+            "Continue with the next result",
+            None,
+        )?;
+        let mut second = ConversationSession::start(
+            Store::open(&project.db)?,
+            conversation.id,
+            &client,
+            &policy,
+        )?;
+        complete(&mut second)?;
+        assert_eq!(second.run().conversation_id, conversation.id);
+        assert_ne!(second.run().attempt_id, first_run.attempt_id);
+        assert_eq!(project.store.conversation_runs(conversation.id)?.len(), 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn pending_messages_settings_and_ownership_are_independent() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (client, settings, policy) = setup(&mut project, Provider::Codex)?;
+    let a = project
+        .store
+        .create_conversation(&project.workspace, settings.clone())?;
+    let b = project
+        .store
+        .create_conversation(&project.workspace, settings.clone())?;
+    project
+        .store
+        .send_conversation_message(a.id, "a", "First", None)?;
+    project
+        .store
+        .send_conversation_message(b.id, "b", "Independent", None)?;
+    let mut first = ConversationSession::start(Store::open(&project.db)?, a.id, &client, &policy)?;
+    assert!(ConversationSession::start(Store::open(&project.db)?, a.id, &client, &policy).is_err());
+    let mut second = ConversationSession::start(Store::open(&project.db)?, b.id, &client, &policy)?;
+    let queued = first.send("next", "Follow up", Some("bremen://conversation/2".into()))?;
+    assert!(queued.submitted_run.is_none());
+    let mut next = settings.clone();
+    next.instructions = "New instructions".into();
+    project.store.update_conversation(
+        a.id,
+        a.revision,
+        next.clone(),
+        Some("Optional group".into()),
+    )?;
+    assert_eq!(first.run().settings, settings);
+    assert_eq!(project.store.conversation(a.id)?.settings, next);
+    assert_eq!(project.store.conversation(b.id)?.settings, settings);
+    assert!(project
+        .store
+        .update_conversation(a.id, a.revision, next, None)
+        .is_err());
+    complete(&mut first)?;
+    complete(&mut second)?;
+    assert!(first
+        .messages()?
+        .iter()
+        .filter(|m| m.kind == MessageKind::User)
+        .all(|m| m.submitted_run == Some(first.run().attempt_id)));
+    Ok(())
+}
+
+#[test]
+fn receipts_are_idempotent_and_api_billing_is_rejected() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (_, mut settings, _) = setup(&mut project, Provider::Codex)?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings.clone())?;
+    let a = project
+        .store
+        .send_conversation_message(conversation.id, "key", "Message", None)?;
+    let b = project
+        .store
+        .send_conversation_message(conversation.id, "key", "Message", None)?;
+    assert_eq!(a.seq, b.seq);
+    assert!(project
+        .store
+        .send_conversation_message(conversation.id, "key", "Different", None)
+        .is_err());
+    settings.billing = Billing::Api;
+    assert!(project
+        .store
+        .create_conversation(&project.workspace, settings)
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn returning_to_a_provider_includes_the_intervening_conversation() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (codex, settings, policy) = setup(&mut project, Provider::Codex)?;
+    let (claude, other_settings, other_policy) = setup(&mut project, Provider::Claude)?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings.clone())?;
+    project.store.send_conversation_message(
+        conversation.id,
+        "one",
+        "original-codex-request",
+        None,
+    )?;
+    let mut first =
+        ConversationSession::start(Store::open(&project.db)?, conversation.id, &codex, &policy)?;
+    complete(&mut first)?;
+    drop(first);
+    let changed = project
+        .store
+        .update_conversation(conversation.id, 0, other_settings, None)?;
+    project.store.send_conversation_message(
+        conversation.id,
+        "two",
+        "intervening-claude-decision",
+        None,
+    )?;
+    let mut second = ConversationSession::start(
+        Store::open(&project.db)?,
+        conversation.id,
+        &claude,
+        &other_policy,
+    )?;
+    complete(&mut second)?;
+    drop(second);
+    project
+        .store
+        .update_conversation(conversation.id, changed.revision, settings, None)?;
+    project
+        .store
+        .send_conversation_message(conversation.id, "three", "back-to-codex", None)?;
+    let mut third =
+        ConversationSession::start(Store::open(&project.db)?, conversation.id, &codex, &policy)?;
+    complete(&mut third)?;
+    let prompt = std::fs::read_to_string(codex.executable.parent().unwrap().join("turn-params"))?;
+    assert!(prompt.contains("intervening-claude-decision"));
+    assert!(prompt.contains("back-to-codex"));
+    assert_eq!(project.store.conversation_runs(conversation.id)?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn cancellation_preserves_history_and_requires_confirmed_cleanup_before_resume() -> Result<()> {
+    for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
+        let mut project = Project::try_new()?;
+        let (client, settings, policy) = setup(&mut project, provider)?;
+        project.mode(provider, "hold")?;
+        let conversation = project
+            .store
+            .create_conversation(&project.workspace, settings)?;
+        project.store.send_conversation_message(
+            conversation.id,
+            "one",
+            "Keep this request in history",
+            None,
+        )?;
+        let mut run = ConversationSession::start(
+            Store::open(&project.db)?,
+            conversation.id,
+            &client,
+            &policy,
+        )?;
+        run.interrupt()?;
+        assert!(ConversationSession::start(
+            Store::open(&project.db)?,
+            conversation.id,
+            &client,
+            &policy
+        )
+        .is_err());
+        assert!(run.close()?.confirmed());
+        let saved = project
+            .store
+            .conversation_attempt(conversation.id)?
+            .unwrap();
+        assert_eq!(saved.outcome, Some(crate::Outcome::Cancelled));
+        drop(run);
+        project.mode(provider, "handoff")?;
+        project.store.send_conversation_message(
+            conversation.id,
+            "resume",
+            "Continue from the saved state",
+            None,
+        )?;
+        let mut resumed = ConversationSession::start(
+            Store::open(&project.db)?,
+            conversation.id,
+            &client,
+            &policy,
+        )?;
+        complete(&mut resumed)?;
+        assert_eq!(resumed.messages()?[0].text, "Keep this request in history");
+    }
+    Ok(())
+}
+
+#[test]
+fn uncertain_submission_survives_reopen_and_only_explicit_retry_can_replay_it() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (client, settings, policy) = setup(&mut project, Provider::Codex)?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings)?;
+    let message = project.store.send_conversation_message(
+        conversation.id,
+        "uncertain",
+        "Explicitly retry this input only",
+        None,
+    )?;
+    let mut run =
+        ConversationSession::start(Store::open(&project.db)?, conversation.id, &client, &policy)?;
+    complete(&mut run)?;
+    let attempt = run.run().attempt_id;
+    drop(run);
+    // Simulate the durable intent left by a lost start receipt.
+    project.store.db.execute("UPDATE conversation_messages SET data=json_set(data,'$.submitted_run',NULL) WHERE conversation_id=?1 AND seq=?2",rusqlite::params![conversation.id,message.seq])?;
+    project.reopen()?;
+    assert!(ConversationSession::start(
+        Store::open(&project.db)?,
+        conversation.id,
+        &client,
+        &policy
+    )
+    .is_err());
+    assert_eq!(project.store.conversation_runs(conversation.id)?.len(), 1);
+    assert!(project
+        .store
+        .retry_conversation_message(conversation.id, message.seq, attempt + 1)
+        .is_err());
+    project
+        .store
+        .retry_conversation_message(conversation.id, message.seq, attempt)?;
+    let mut retried =
+        ConversationSession::start(Store::open(&project.db)?, conversation.id, &client, &policy)?;
+    complete(&mut retried)?;
+    let prompt = std::fs::read_to_string(client.executable.parent().unwrap().join("turn-params"))?;
+    assert!(prompt.contains("Explicitly retry this input only"));
+    assert_eq!(project.store.tasks(None, 100)?.len(), 1);
+    assert_eq!(project.store.conversations()?.len(), 1);
+    assert!(!project
+        .store
+        .conversation_timeline(conversation.id, None, 100)?
+        .entries
+        .is_empty());
+    Ok(())
+}
+
+#[test]
+fn unavailable_native_session_rebuilds_context_only_after_confirmed_pre_turn_failure() -> Result<()>
+{
+    for provider in [Provider::Claude, Provider::Antigravity] {
+        let mut project = Project::try_new()?;
+        let (client, settings, policy) = setup(&mut project, provider)?;
+        let conversation = project
+            .store
+            .create_conversation(&project.workspace, settings)?;
+        project.store.send_conversation_message(
+            conversation.id,
+            "one",
+            "Preserve this earlier decision",
+            None,
+        )?;
+        let mut first = ConversationSession::start(
+            Store::open(&project.db)?,
+            conversation.id,
+            &client,
+            &policy,
+        )?;
+        complete(&mut first)?;
+        drop(first);
+        std::fs::write(
+            client.executable.parent().unwrap().join("archive-resume"),
+            "",
+        )?;
+        project.store.send_conversation_message(
+            conversation.id,
+            "next",
+            "Continue after session removal",
+            None,
+        )?;
+        let mut next = ConversationSession::start(
+            Store::open(&project.db)?,
+            conversation.id,
+            &client,
+            &policy,
+        )?;
+        complete(&mut next)?;
+        assert_eq!(project.store.conversation_runs(conversation.id)?.len(), 3);
+        assert_eq!(next.messages()?[0].text, "Preserve this earlier decision");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_old_approval_cannot_authorize_a_later_execution() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (client, settings, policy) = setup(&mut project, Provider::Codex)?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings)?;
+    project
+        .store
+        .send_conversation_message(conversation.id, "one", "First execution", None)?;
+    let mut first =
+        ConversationSession::start(Store::open(&project.db)?, conversation.id, &client, &policy)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let old = loop {
+        assert!(Instant::now() < deadline);
+        first.poll(Duration::from_millis(20), |_| {})?;
+        if let Some(approval) = first.pending_approval() {
+            break approval;
+        }
+    };
+    complete(&mut first)?;
+    drop(first);
+    project
+        .store
+        .send_conversation_message(conversation.id, "two", "Second execution", None)?;
+    let mut second =
+        ConversationSession::start(Store::open(&project.db)?, conversation.id, &client, &policy)?;
+    assert!(second
+        .answer(
+            &old,
+            &ApprovalResponse {
+                decision: ApprovalDecision::Approve,
+                content: None
+            }
+        )
+        .is_err());
+    complete(&mut second)?;
+    Ok(())
+}
+
+#[test]
+fn a_conversation_cannot_reenter_a_retired_managed_workspace() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (_, settings, _) = setup(&mut project, Provider::Codex)?;
+    let crew = crate::CrewSelection::Saved {
+        crew: project.store.default_crew()?.reference,
+    };
+    let task = project
+        .store
+        .create_chat_task_notified("Owned workspace", &crew, |_| {})?;
+    project.store.trash_task(task.id)?;
+    assert!(project
+        .store
+        .create_conversation(&task.workspace, settings)
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn existing_workspace_guards_see_an_independent_conversation() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (client, settings, policy) = setup(&mut project, Provider::Codex)?;
+    project.mode(Provider::Codex, "hold")?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings)?;
+    project
+        .store
+        .send_conversation_message(conversation.id, "one", "Keep working", None)?;
+    let mut run =
+        ConversationSession::start(Store::open(&project.db)?, conversation.id, &client, &policy)?;
+    assert!(crate::store::workspace_free(&project.store.db, &project.workspace).is_err());
+    assert!(project.store.trash_task(project.task.id).is_err());
+    run.interrupt()?;
+    assert!(run.close()?.confirmed());
+    Ok(())
+}
+
+#[test]
+fn a_rejection_before_input_submission_keeps_the_message_pending_and_resumable() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (client, settings, mut policy) = setup(&mut project, Provider::Claude)?;
+    for limit in &mut policy.models[0].limits {
+        limit.max_percent = 80.;
+    }
+    project.mode(Provider::Claude, "quota-before-first-turn")?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings)?;
+    project.store.send_conversation_message(
+        conversation.id,
+        "one",
+        "Run after quota allows it",
+        None,
+    )?;
+    assert!(ConversationSession::start(
+        Store::open(&project.db)?,
+        conversation.id,
+        &client,
+        &policy
+    )
+    .is_err());
+    let message = project
+        .store
+        .conversation_messages(conversation.id)?
+        .remove(0);
+    assert!(message.submitted_run.is_none());
+    assert!(
+        message.submission_started_run.is_none(),
+        "No input was sent before the quota rejection"
+    );
+    assert!(project
+        .store
+        .conversation_attempt(conversation.id)?
+        .unwrap()
+        .stop
+        .unwrap()
+        .confirmed());
+    project.mode(Provider::Claude, "handoff")?;
+    let mut resumed =
+        ConversationSession::start(Store::open(&project.db)?, conversation.id, &client, &policy)?;
+    complete(&mut resumed)?;
+    Ok(())
+}
+
+#[test]
+fn queued_input_waits_for_a_background_command_and_its_terminal_output() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (client, settings, policy) = setup(&mut project, Provider::Codex)?;
+    project.mode(Provider::Codex, "workflow")?;
+    std::fs::write(
+        client.executable.parent().unwrap().join("workflow.json"),
+        serde_json::to_vec(&serde_json::json!([
+            {"text":"Command continues in background", "native_commands":[["/bin/sh","-c","touch command-started; while [ ! -f release-command ]; do sleep 0.02; done; touch command-finished"]], "parallel_commands":true,"finish_after_turn":true,"delay_background_result":true,"preapproved":true},
+            {"text":"Follow-up complete"}
+        ]))?,
+    )?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings)?;
+    project
+        .store
+        .send_conversation_message(conversation.id, "one", "Run the command", None)?;
+    let mut run =
+        ConversationSession::start(Store::open(&project.db)?, conversation.id, &client, &policy)?;
+    run.send("two", "Continue after the command", None)?;
+    std::fs::write(project.workspace.join("finish-current"), "")?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline);
+        run.poll(Duration::from_millis(20), |_| {})
+            .context("waiting for initial response")?;
+        if run
+            .messages()?
+            .iter()
+            .any(|m| m.text == "Command continues in background")
+        {
+            break;
+        }
+    }
+    // Observe the terminal event while the command is deliberately still alive.
+    for _ in 0..10 {
+        assert!(!run
+            .poll(Duration::from_millis(10), |_| {})
+            .context("waiting for background completion")?);
+    }
+    assert!(!project.workspace.join("background-killed").exists());
+    std::fs::write(project.workspace.join("release-command"), "")?;
+    while !project.workspace.join("background-process-exited").exists() {
+        assert!(Instant::now() < deadline);
+        assert!(!run
+            .poll(Duration::from_millis(10), |_| {})
+            .context("waiting for background completion")?);
+    }
+    assert!(run
+        .messages()?
+        .iter()
+        .find(|m| m.text == "Continue after the command")
+        .unwrap()
+        .submitted_run
+        .is_none());
+    std::fs::write(project.workspace.join("publish-background-result"), "")?;
+    complete(&mut run).context("completing the follow-up")?;
+    assert!(project.workspace.join("command-finished").exists());
+    assert!(!project.workspace.join("background-killed").exists());
+    Ok(())
+}
