@@ -53,7 +53,7 @@
 | 기능 | 공식 경로 | 현재 독립 대화 경로 |
 |---|---|---|
 | 새 세션·재개 | Codex 스레드 생성·재개, Claude 세션 재개, Antigravity `--conversation` | 기존 어댑터의 재개 판단을 사용하고, 재사용할 수 없으면 저장된 메시지로 새 세션 시작 |
-| 후속 지시 | Codex 실행 중 지시 추가, Claude 스트리밍 입력, Antigravity `stream-json` 입력 | 메시지를 먼저 저장하고 현재 턴의 도구 처리가 끝나면 같은 세션에 전달 |
+| 후속 지시 | Codex 실행 중 지시 추가, Claude 스트리밍 입력, Antigravity `stream-json` 입력 | 메시지를 먼저 저장하고 지원을 확인한 Codex 연결은 현재 턴에, 나머지 연결은 턴의 도구 처리가 끝나면 전달 |
 | 승인·진행 | 제공사별 승인 요청과 이벤트 | `NativeApproval`·`ApprovalResponse`·`ProviderEvent`로 고유 내용을 보존 |
 | 중단·종료 | 제공사 중단 프로토콜과 소유 프로세스 정리 | `interrupt`는 요청, `close`의 `StopEvidence`는 확인된 종료 |
 | 분기·기존 대화 연결 | 제공사별 세션 기능 | 공통 대화 API에는 아직 연결하지 않음 |

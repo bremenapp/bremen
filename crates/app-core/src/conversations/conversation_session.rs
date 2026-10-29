@@ -402,7 +402,13 @@ impl ConversationSession {
             stop.is_some_and(|s| s.load(Ordering::Acquire))
         }) {
             InputSubmission::Accepted => self.confirm_input(&messages),
-            InputSubmission::Deferred => self.restore_input(&messages),
+            InputSubmission::Deferred => {
+                self.restore_input(&messages)?;
+                // Pending protocol events can change admission or the active
+                // turn. Poll them before trying this still-unsent input again.
+                self.input_pending();
+                Ok(())
+            }
             InputSubmission::NotSent(error) => {
                 self.restore_input(&messages)?;
                 Err(error)
@@ -466,29 +472,27 @@ impl ConversationSession {
     }
 
     fn prepare_input(&mut self, messages: &[ConversationMessage]) -> Result<()> {
+        let tx = self.store.db.transaction()?;
+        for message in messages
+            .iter()
+            .filter(|m| m.kind == MessageKind::User && m.submitted_run.is_none())
         {
-            let tx = self.store.db.transaction()?;
-            for message in messages
-                .iter()
-                .filter(|m| m.kind == MessageKind::User && m.submitted_run.is_none())
-            {
-                ensure!(message.submission_started_run.is_none(), "This message has no delivery receipt. Check the previous execution before resending.");
-                let mut sending = message.clone();
-                sending.submission_started_run = Some(self.run.attempt_id);
-                tx.execute(
-                    "UPDATE conversation_messages SET data=?3 WHERE conversation_id=?1 AND seq=?2",
-                    params![self.run.conversation_id, message.seq, encode(&sending)?],
-                )?;
-            }
-            if self.continuation_needed {
-                self.run.continuation = Some(ContinuationStatus::Sending);
-                tx.execute(
-                    "UPDATE conversation_runs SET data=?2 WHERE attempt_id=?1",
-                    params![self.run.attempt_id, encode(&self.run)?],
-                )?;
-            }
-            tx.commit()?;
+            ensure!(message.submission_started_run.is_none(), "This message has no delivery receipt. Check the previous execution before resending.");
+            let mut sending = message.clone();
+            sending.submission_started_run = Some(self.run.attempt_id);
+            tx.execute(
+                "UPDATE conversation_messages SET data=?3 WHERE conversation_id=?1 AND seq=?2",
+                params![self.run.conversation_id, message.seq, encode(&sending)?],
+            )?;
         }
+        if self.continuation_needed {
+            self.run.continuation = Some(ContinuationStatus::Sending);
+            tx.execute(
+                "UPDATE conversation_runs SET data=?2 WHERE attempt_id=?1",
+                params![self.run.attempt_id, encode(&self.run)?],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

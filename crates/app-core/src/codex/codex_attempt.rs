@@ -1261,6 +1261,9 @@ impl CodexAttempt {
                 !self.state.protocol_failed,
                 "The Codex connection needs recovery"
             );
+            // Drain pending frames through the normal poll path before issuing
+            // metadata RPCs, including a partial frame left by the previous try.
+            self.wire.ensure_input_idle()?;
             self.refresh_quota(store)?;
             // Metadata replies can contain completion events for the old turn.
             if self.state.turn_status != Some(TurnStatus::Running) {
@@ -1285,6 +1288,9 @@ impl CodexAttempt {
                         !cancelled(),
                         "Follow-up delivery was cancelled before submission"
                     );
+                    // The metadata reply may share a read with an account,
+                    // quota or terminal event. Do not send ahead of that event.
+                    self.wire.ensure_input_idle()?;
                     sent = true;
                     self.wire.request("turn/steer", params)
                 },
@@ -1301,6 +1307,9 @@ impl CodexAttempt {
             Ok(false) => InputSubmission::Deferred,
             Err(error) if error.is::<wire::SteerDeferred>() => {
                 self.steer_deferred_turn = target;
+                InputSubmission::Deferred
+            }
+            Err(error) if !sent && error.is::<crate::providers::ApprovalPendingInput>() => {
                 InputSubmission::Deferred
             }
             Err(error) if !sent => InputSubmission::NotSent(error),

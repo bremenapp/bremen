@@ -509,7 +509,7 @@ impl ClaudeAttempt {
                 &self.policy,
                 &state.quota.observations,
                 || {
-                    self.wire.ensure_approval_idle()?;
+                    self.wire.ensure_input_idle()?;
                     self.wire.reply(&request.request_id, response)
                 },
             )?;

@@ -102,7 +102,23 @@ def send(v):
     with output_lock: print(json.dumps(v), flush=True)
 def reply(i, v):
     response = {'id':i, 'result':v}
-    if mode().startswith('approval-refresh-tail-') and 'rateLimitsByLimitId' in v:
+    steer_tail = root/'steer-refresh-tail'
+    if steer_tail.exists() and 'rateLimitsByLimitId' in v:
+        kind = steer_tail.read_text(); steer_tail.unlink()
+        event = {'method':'account/updated','params':{}}
+        if kind == 'quota': (root/'native-quota').write_text('90')
+        if kind == 'quota': event = {'method':'account/rateLimits/updated','params':{'rateLimits':{'limitId':'codex','primary':{'usedPercent':90,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}}}
+        if kind in ['plan', 'partial_cancel']:
+            event = {'method':'turn/plan/updated','params':{'threadId':thread_id,'turnId':turn,'plan':[{'step':'Follow-up metadata tail','status':'inProgress'}]}}
+        tail = json.dumps(event)+'\n'
+        if kind == 'partial_cancel':
+            os.write(sys.stdout.fileno(), (json.dumps(response)+'\n'+tail[:9]).encode())
+            (root/'steer-tail-ready').touch()
+            while not (root/'steer-tail-release').exists(): time.sleep(.001)
+            os.write(sys.stdout.fileno(), tail[9:].encode())
+        else:
+            os.write(sys.stdout.fileno(), (json.dumps(response)+'\n'+tail).encode())
+    elif mode().startswith('approval-refresh-tail-') and 'rateLimitsByLimitId' in v:
         kind = mode().removeprefix('approval-refresh-tail-')
         event = {'method':'account/updated','params':{}}
         if kind == 'terminal': event = {'method':'turn/completed','params':{'threadId':thread_id,'turn':{'id':turn,'status':'failed','items':[]}}}
@@ -219,6 +235,8 @@ def native_permission(plan, item, method):
         saved = json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
         (root/'cancel-observed').write_text(str(saved['stop_requested']))
         reply(answer['id'], {}); item['status'] = 'declined'
+        # Official interruption retires the pending request before turn/completed.
+        notify('serverRequest/resolved', {'threadId':thread_id,'requestId':'native-approval'})
         notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
         complete('interrupted'); return None
     assert answer['id'] == 'native-approval'

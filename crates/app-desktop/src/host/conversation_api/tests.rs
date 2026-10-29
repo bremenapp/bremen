@@ -1252,3 +1252,83 @@ fn follow_up_checks_quota_and_preserves_a_failed_delivery_commit() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn follow_up_observes_metadata_response_tails_before_sending() -> Result<()> {
+    for kind in ["account", "quota", "partial_cancel", "plan"] {
+        let (project, mut host, settings) = fixture_with_steering(Some("accepted"))?;
+        let cli = project.root.path().join("codex");
+        let id = create(&mut host, &settings, None)?;
+        send(&mut host, id, "one", "First request")?;
+        call(
+            &mut host,
+            ConversationRequest::Start {
+                conversation_id: id,
+            },
+        )?;
+        let approval = wait_for(&mut host, id, |v| {
+            v["execution"]["phase"] == "awaiting_approval"
+        })?;
+        std::fs::write(cli.join("steer-refresh-tail"), kind)?;
+        send(&mut host, id, "two", "Follow-up input")?;
+        if kind == "partial_cancel" {
+            wait_for(&mut host, id, |_| cli.join("steer-tail-ready").exists())?;
+            call(
+                &mut host,
+                ConversationRequest::Interrupt {
+                    conversation_id: id,
+                },
+            )?;
+            std::fs::write(cli.join("steer-tail-release"), "")?;
+        }
+        if kind == "plan" {
+            let delivered = wait_for(&mut host, id, |v| {
+                v["messages"][1]["submitted_run"].is_i64()
+            })?;
+            assert_eq!(
+                delivered["execution"]["approval"],
+                approval["execution"]["approval"]
+            );
+            assert_eq!(
+                std::fs::read_to_string(cli.join("steer-requests"))?
+                    .lines()
+                    .count(),
+                1
+            );
+            approve(&mut host, id, &delivered)?;
+            wait_for(&mut host, id, |v| v["execution"]["phase"] == "completed")?;
+        } else {
+            let done = wait_for(&mut host, id, |v| {
+                v["execution"]["active"] == false
+                    || v["execution"]["can_recover"] == true
+                    || v["execution"]["phase"] == "waiting_for_quota"
+            })?;
+            assert!(
+                !cli.join("steer-requests").exists(),
+                "{kind}: follow-up crossed an unread metadata event"
+            );
+            assert!(
+                done["messages"][1]["submitted_run"].is_null(),
+                "{kind}: {done}"
+            );
+            assert!(
+                done["messages"][1]["submission_started_run"].is_null(),
+                "{kind}: {done}"
+            );
+            if kind == "account" {
+                assert_eq!(done["execution"]["can_recover"], true);
+            } else {
+                assert_eq!(
+                    done["execution"]["phase"],
+                    if kind == "quota" {
+                        "waiting_for_quota"
+                    } else {
+                        "cancelled"
+                    }
+                );
+                host.dispatch(Request::Shutdown {})?;
+            }
+        }
+    }
+    Ok(())
+}
