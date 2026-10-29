@@ -119,10 +119,9 @@ impl Store {
         Ok(())
     }
 
-    pub fn work_job_starts(&self, job_id: i64) -> Result<Vec<JobStart>> {
-        let job: Job = self.work_job(job_id)?;
+    pub fn work_job_starts(&self, job: &Job) -> Result<Vec<JobStart>> {
         let mut query = self.db.prepare("SELECT data FROM work_job_starts WHERE task_id=?1 AND json_extract(data,'$.job_id')=?2 ORDER BY request_id")?;
-        let rows = query.query_map(params![job.task_id, job_id], |row| row.get::<_, String>(0))?;
+        let rows = query.query_map(params![job.task_id, job.id], |row| row.get::<_, String>(0))?;
         rows.map(|row| decode(row?)).collect()
     }
 }

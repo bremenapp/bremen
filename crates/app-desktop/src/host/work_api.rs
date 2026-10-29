@@ -208,7 +208,7 @@ impl AppHost {
 
     fn work_job_snapshot(&mut self, job: Job) -> Result<Value> {
         Ok(json!({
-            "starts": self.store.work_job_starts(job.id)?,
+            "starts": self.store.work_job_starts(&job)?,
             "questions": self.store.work_job_questions(&job)?,
             "reports": self.store.work_job_reports(&job)?,
             "conversation": self.store.conversation(job.conversation_id)?,
