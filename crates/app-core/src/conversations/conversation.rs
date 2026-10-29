@@ -13,6 +13,14 @@ pub struct ConversationSettings {
 }
 
 impl ConversationSettings {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.billing == Billing::Subscription,
+            "API billing is not available yet"
+        );
+        self.selection.validate(&self.model)
+    }
+
     pub(super) fn assignment(&self) -> Assignment {
         Assignment {
             model: self.model.clone(),

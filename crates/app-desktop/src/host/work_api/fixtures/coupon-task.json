@@ -1,0 +1,1605 @@
+{
+  "after_decision": {
+    "artifacts": [
+      {
+        "address": "bremen://artifacts/1",
+        "id": 1,
+        "job_id": 1,
+        "latest_version": 1,
+        "task_id": 1,
+        "title": "쿠폰 요구사항"
+      }
+    ],
+    "decisions": [
+      {
+        "address": "bremen://decisions/1",
+        "change": {
+          "kind": "add",
+          "text": "중복 할인 불가"
+        },
+        "id": 1,
+        "seq": 1,
+        "source": {
+          "id": 1,
+          "revision": 0
+        },
+        "task_id": 1
+      }
+    ],
+    "jobs": [
+      {
+        "address": "bremen://jobs/1",
+        "conversation_id": 1,
+        "id": 1,
+        "progress": {
+          "status": "completed",
+          "summary": "입력·적용·해제 조건을 정리했다."
+        },
+        "purpose": "쿠폰 적용 요구사항 정리",
+        "revision": 1,
+        "role": {
+          "id": "requirements",
+          "name": "GPT 요구사항",
+          "settings": {
+            "billing": "Subscription",
+            "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+            "model": {
+              "account": "example-account",
+              "model": "gpt-example",
+              "product": "codex",
+              "provider": "openai"
+            },
+            "selection": {
+              "effort": {
+                "kind": "level",
+                "value": "high"
+              },
+              "preferences": {
+                "effort": {
+                  "mode": "auto"
+                },
+                "model": {
+                  "mode": "auto"
+                },
+                "speed": "standard"
+              },
+              "reason": "User selected this model"
+            },
+            "writes_workspace": true
+          }
+        },
+        "task_id": 1
+      },
+      {
+        "address": "bremen://jobs/2",
+        "conversation_id": 2,
+        "id": 2,
+        "progress": {
+          "status": "in_progress"
+        },
+        "purpose": "쿠폰 입력과 할인 표시 디자인",
+        "revision": 1,
+        "role": {
+          "id": "design",
+          "name": "Claude 디자인",
+          "settings": {
+            "billing": "Subscription",
+            "instructions": "사용자 흐름과 화면을 설계한다.",
+            "model": {
+              "account": "example-account",
+              "model": "claude-example",
+              "product": "claude-code",
+              "provider": "anthropic"
+            },
+            "selection": {
+              "effort": {
+                "kind": "level",
+                "value": "high"
+              },
+              "preferences": {
+                "effort": {
+                  "mode": "auto"
+                },
+                "model": {
+                  "mode": "auto"
+                },
+                "speed": "standard"
+              },
+              "reason": "User selected this model"
+            },
+            "writes_workspace": true
+          }
+        },
+        "task_id": 1
+      },
+      {
+        "address": "bremen://jobs/3",
+        "conversation_id": 3,
+        "id": 3,
+        "progress": {
+          "status": "in_progress"
+        },
+        "purpose": "쿠폰 입력 컴포넌트 구현",
+        "revision": 1,
+        "role": {
+          "id": "ui",
+          "name": "Claude 화면",
+          "settings": {
+            "billing": "Subscription",
+            "instructions": "사용자 흐름과 화면을 설계한다.",
+            "model": {
+              "account": "example-account",
+              "model": "claude-example",
+              "product": "claude-code",
+              "provider": "anthropic"
+            },
+            "selection": {
+              "effort": {
+                "kind": "level",
+                "value": "high"
+              },
+              "preferences": {
+                "effort": {
+                  "mode": "auto"
+                },
+                "model": {
+                  "mode": "auto"
+                },
+                "speed": "standard"
+              },
+              "reason": "User selected this model"
+            },
+            "writes_workspace": true
+          }
+        },
+        "task_id": 1
+      },
+      {
+        "address": "bremen://jobs/4",
+        "conversation_id": 4,
+        "id": 4,
+        "progress": {
+          "question": "다른 할인과 쿠폰 할인을 함께 적용할 수 있나요?",
+          "status": "waiting_for_input"
+        },
+        "purpose": "할인 계산과 쿠폰 검증",
+        "revision": 1,
+        "role": {
+          "id": "server",
+          "name": "GPT 서버",
+          "settings": {
+            "billing": "Subscription",
+            "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+            "model": {
+              "account": "example-account",
+              "model": "gpt-example",
+              "product": "codex",
+              "provider": "openai"
+            },
+            "selection": {
+              "effort": {
+                "kind": "level",
+                "value": "high"
+              },
+              "preferences": {
+                "effort": {
+                  "mode": "auto"
+                },
+                "model": {
+                  "mode": "auto"
+                },
+                "speed": "standard"
+              },
+              "reason": "User selected this model"
+            },
+            "writes_workspace": true
+          }
+        },
+        "task_id": 1
+      },
+      {
+        "address": "bremen://jobs/5",
+        "conversation_id": 5,
+        "id": 5,
+        "progress": {
+          "status": "planned"
+        },
+        "purpose": "화면·서버 통합 리뷰",
+        "revision": 1,
+        "role": {
+          "id": "review",
+          "name": "GPT 리뷰",
+          "settings": {
+            "billing": "Subscription",
+            "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+            "model": {
+              "account": "example-account",
+              "model": "gpt-example",
+              "product": "codex",
+              "provider": "openai"
+            },
+            "selection": {
+              "effort": {
+                "kind": "level",
+                "value": "high"
+              },
+              "preferences": {
+                "effort": {
+                  "mode": "auto"
+                },
+                "model": {
+                  "mode": "auto"
+                },
+                "speed": "standard"
+              },
+              "reason": "User selected this model"
+            },
+            "writes_workspace": true
+          }
+        },
+        "task_id": 1
+      }
+    ],
+    "sources": [
+      {
+        "address": "bremen://sources/1",
+        "content": "중복 할인 불가",
+        "id": 1,
+        "origin": {
+          "kind": "snapshot",
+          "uri": null
+        },
+        "revision": 0,
+        "task_id": 1,
+        "title": "할인 정책에 대한 사용자 답변",
+        "version_address": "bremen://sources/1/versions/0"
+      }
+    ],
+    "task": {
+      "address": "bremen://tasks/1",
+      "details": {
+        "goal": "쿠폰 입력·적용·해제를 결제 화면과 서버에 연결한다.",
+        "title": "결제 화면에 쿠폰 적용 기능 추가"
+      },
+      "id": 1,
+      "revision": 0,
+      "team": {
+        "address": "bremen://teams/1",
+        "definition": {
+          "coordinator_role_id": "coordinate",
+          "name": "제품 개발 팀",
+          "roles": [
+            {
+              "id": "coordinate",
+              "name": "조율",
+              "settings": {
+                "billing": "Subscription",
+                "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+                "model": {
+                  "account": "example-account",
+                  "model": "gpt-example",
+                  "product": "codex",
+                  "provider": "openai"
+                },
+                "selection": {
+                  "effort": {
+                    "kind": "level",
+                    "value": "high"
+                  },
+                  "preferences": {
+                    "effort": {
+                      "mode": "auto"
+                    },
+                    "model": {
+                      "mode": "auto"
+                    },
+                    "speed": "standard"
+                  },
+                  "reason": "User selected this model"
+                },
+                "writes_workspace": true
+              }
+            },
+            {
+              "id": "design",
+              "name": "Claude 디자인",
+              "settings": {
+                "billing": "Subscription",
+                "instructions": "사용자 흐름과 화면을 설계한다.",
+                "model": {
+                  "account": "example-account",
+                  "model": "claude-example",
+                  "product": "claude-code",
+                  "provider": "anthropic"
+                },
+                "selection": {
+                  "effort": {
+                    "kind": "level",
+                    "value": "high"
+                  },
+                  "preferences": {
+                    "effort": {
+                      "mode": "auto"
+                    },
+                    "model": {
+                      "mode": "auto"
+                    },
+                    "speed": "standard"
+                  },
+                  "reason": "User selected this model"
+                },
+                "writes_workspace": true
+              }
+            },
+            {
+              "id": "ui",
+              "name": "Claude 화면",
+              "settings": {
+                "billing": "Subscription",
+                "instructions": "사용자 흐름과 화면을 설계한다.",
+                "model": {
+                  "account": "example-account",
+                  "model": "claude-example",
+                  "product": "claude-code",
+                  "provider": "anthropic"
+                },
+                "selection": {
+                  "effort": {
+                    "kind": "level",
+                    "value": "high"
+                  },
+                  "preferences": {
+                    "effort": {
+                      "mode": "auto"
+                    },
+                    "model": {
+                      "mode": "auto"
+                    },
+                    "speed": "standard"
+                  },
+                  "reason": "User selected this model"
+                },
+                "writes_workspace": true
+              }
+            },
+            {
+              "id": "requirements",
+              "name": "GPT 요구사항",
+              "settings": {
+                "billing": "Subscription",
+                "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+                "model": {
+                  "account": "example-account",
+                  "model": "gpt-example",
+                  "product": "codex",
+                  "provider": "openai"
+                },
+                "selection": {
+                  "effort": {
+                    "kind": "level",
+                    "value": "high"
+                  },
+                  "preferences": {
+                    "effort": {
+                      "mode": "auto"
+                    },
+                    "model": {
+                      "mode": "auto"
+                    },
+                    "speed": "standard"
+                  },
+                  "reason": "User selected this model"
+                },
+                "writes_workspace": true
+              }
+            },
+            {
+              "id": "server",
+              "name": "GPT 서버",
+              "settings": {
+                "billing": "Subscription",
+                "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+                "model": {
+                  "account": "example-account",
+                  "model": "gpt-example",
+                  "product": "codex",
+                  "provider": "openai"
+                },
+                "selection": {
+                  "effort": {
+                    "kind": "level",
+                    "value": "high"
+                  },
+                  "preferences": {
+                    "effort": {
+                      "mode": "auto"
+                    },
+                    "model": {
+                      "mode": "auto"
+                    },
+                    "speed": "standard"
+                  },
+                  "reason": "User selected this model"
+                },
+                "writes_workspace": true
+              }
+            },
+            {
+              "id": "review",
+              "name": "GPT 리뷰",
+              "settings": {
+                "billing": "Subscription",
+                "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+                "model": {
+                  "account": "example-account",
+                  "model": "gpt-example",
+                  "product": "codex",
+                  "provider": "openai"
+                },
+                "selection": {
+                  "effort": {
+                    "kind": "level",
+                    "value": "high"
+                  },
+                  "preferences": {
+                    "effort": {
+                      "mode": "auto"
+                    },
+                    "model": {
+                      "mode": "auto"
+                    },
+                    "speed": "standard"
+                  },
+                  "reason": "User selected this model"
+                },
+                "writes_workspace": true
+              }
+            }
+          ]
+        },
+        "id": 1,
+        "revision": 0
+      },
+      "team_revision": 0,
+      "workspace": "/example/app-data/workspace"
+    },
+    "task_list": {
+      "body": "- 요구사항과 할인 정책 확인\n- 쿠폰 입력·오류·적용 상태 디자인\n- 화면과 서버 구현을 함께 진행\n- 통합 검증과 리뷰",
+      "revision": 1,
+      "task_id": 1
+    }
+  },
+  "artifact_response": {
+    "artifact": {
+      "address": "bremen://artifacts/1",
+      "id": 1,
+      "job_id": 1,
+      "latest_version": 1,
+      "task_id": 1,
+      "title": "쿠폰 요구사항"
+    },
+    "version": {
+      "address": "bremen://artifacts/1/versions/1",
+      "artifact_id": 1,
+      "content": "# 쿠폰\n입력, 적용, 해제를 제공한다. 중복 할인 여부는 사용자 확인이 필요하다.",
+      "media_type": "text/markdown",
+      "version": 1
+    }
+  },
+  "before_decision": {
+    "artifacts": [
+      {
+        "address": "bremen://artifacts/1",
+        "id": 1,
+        "job_id": 1,
+        "latest_version": 1,
+        "task_id": 1,
+        "title": "쿠폰 요구사항"
+      }
+    ],
+    "decisions": [],
+    "jobs": [
+      {
+        "address": "bremen://jobs/1",
+        "conversation_id": 1,
+        "id": 1,
+        "progress": {
+          "status": "completed",
+          "summary": "입력·적용·해제 조건을 정리했다."
+        },
+        "purpose": "쿠폰 적용 요구사항 정리",
+        "revision": 1,
+        "role": {
+          "id": "requirements",
+          "name": "GPT 요구사항",
+          "settings": {
+            "billing": "Subscription",
+            "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+            "model": {
+              "account": "example-account",
+              "model": "gpt-example",
+              "product": "codex",
+              "provider": "openai"
+            },
+            "selection": {
+              "effort": {
+                "kind": "level",
+                "value": "high"
+              },
+              "preferences": {
+                "effort": {
+                  "mode": "auto"
+                },
+                "model": {
+                  "mode": "auto"
+                },
+                "speed": "standard"
+              },
+              "reason": "User selected this model"
+            },
+            "writes_workspace": true
+          }
+        },
+        "task_id": 1
+      },
+      {
+        "address": "bremen://jobs/2",
+        "conversation_id": 2,
+        "id": 2,
+        "progress": {
+          "status": "in_progress"
+        },
+        "purpose": "쿠폰 입력과 할인 표시 디자인",
+        "revision": 1,
+        "role": {
+          "id": "design",
+          "name": "Claude 디자인",
+          "settings": {
+            "billing": "Subscription",
+            "instructions": "사용자 흐름과 화면을 설계한다.",
+            "model": {
+              "account": "example-account",
+              "model": "claude-example",
+              "product": "claude-code",
+              "provider": "anthropic"
+            },
+            "selection": {
+              "effort": {
+                "kind": "level",
+                "value": "high"
+              },
+              "preferences": {
+                "effort": {
+                  "mode": "auto"
+                },
+                "model": {
+                  "mode": "auto"
+                },
+                "speed": "standard"
+              },
+              "reason": "User selected this model"
+            },
+            "writes_workspace": true
+          }
+        },
+        "task_id": 1
+      },
+      {
+        "address": "bremen://jobs/3",
+        "conversation_id": 3,
+        "id": 3,
+        "progress": {
+          "status": "in_progress"
+        },
+        "purpose": "쿠폰 입력 컴포넌트 구현",
+        "revision": 1,
+        "role": {
+          "id": "ui",
+          "name": "Claude 화면",
+          "settings": {
+            "billing": "Subscription",
+            "instructions": "사용자 흐름과 화면을 설계한다.",
+            "model": {
+              "account": "example-account",
+              "model": "claude-example",
+              "product": "claude-code",
+              "provider": "anthropic"
+            },
+            "selection": {
+              "effort": {
+                "kind": "level",
+                "value": "high"
+              },
+              "preferences": {
+                "effort": {
+                  "mode": "auto"
+                },
+                "model": {
+                  "mode": "auto"
+                },
+                "speed": "standard"
+              },
+              "reason": "User selected this model"
+            },
+            "writes_workspace": true
+          }
+        },
+        "task_id": 1
+      },
+      {
+        "address": "bremen://jobs/4",
+        "conversation_id": 4,
+        "id": 4,
+        "progress": {
+          "question": "다른 할인과 쿠폰 할인을 함께 적용할 수 있나요?",
+          "status": "waiting_for_input"
+        },
+        "purpose": "할인 계산과 쿠폰 검증",
+        "revision": 1,
+        "role": {
+          "id": "server",
+          "name": "GPT 서버",
+          "settings": {
+            "billing": "Subscription",
+            "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+            "model": {
+              "account": "example-account",
+              "model": "gpt-example",
+              "product": "codex",
+              "provider": "openai"
+            },
+            "selection": {
+              "effort": {
+                "kind": "level",
+                "value": "high"
+              },
+              "preferences": {
+                "effort": {
+                  "mode": "auto"
+                },
+                "model": {
+                  "mode": "auto"
+                },
+                "speed": "standard"
+              },
+              "reason": "User selected this model"
+            },
+            "writes_workspace": true
+          }
+        },
+        "task_id": 1
+      },
+      {
+        "address": "bremen://jobs/5",
+        "conversation_id": 5,
+        "id": 5,
+        "progress": {
+          "status": "planned"
+        },
+        "purpose": "화면·서버 통합 리뷰",
+        "revision": 1,
+        "role": {
+          "id": "review",
+          "name": "GPT 리뷰",
+          "settings": {
+            "billing": "Subscription",
+            "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+            "model": {
+              "account": "example-account",
+              "model": "gpt-example",
+              "product": "codex",
+              "provider": "openai"
+            },
+            "selection": {
+              "effort": {
+                "kind": "level",
+                "value": "high"
+              },
+              "preferences": {
+                "effort": {
+                  "mode": "auto"
+                },
+                "model": {
+                  "mode": "auto"
+                },
+                "speed": "standard"
+              },
+              "reason": "User selected this model"
+            },
+            "writes_workspace": true
+          }
+        },
+        "task_id": 1
+      }
+    ],
+    "sources": [],
+    "task": {
+      "address": "bremen://tasks/1",
+      "details": {
+        "goal": "쿠폰 입력·적용·해제를 결제 화면과 서버에 연결한다.",
+        "title": "결제 화면에 쿠폰 적용 기능 추가"
+      },
+      "id": 1,
+      "revision": 0,
+      "team": {
+        "address": "bremen://teams/1",
+        "definition": {
+          "coordinator_role_id": "coordinate",
+          "name": "제품 개발 팀",
+          "roles": [
+            {
+              "id": "coordinate",
+              "name": "조율",
+              "settings": {
+                "billing": "Subscription",
+                "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+                "model": {
+                  "account": "example-account",
+                  "model": "gpt-example",
+                  "product": "codex",
+                  "provider": "openai"
+                },
+                "selection": {
+                  "effort": {
+                    "kind": "level",
+                    "value": "high"
+                  },
+                  "preferences": {
+                    "effort": {
+                      "mode": "auto"
+                    },
+                    "model": {
+                      "mode": "auto"
+                    },
+                    "speed": "standard"
+                  },
+                  "reason": "User selected this model"
+                },
+                "writes_workspace": true
+              }
+            },
+            {
+              "id": "design",
+              "name": "Claude 디자인",
+              "settings": {
+                "billing": "Subscription",
+                "instructions": "사용자 흐름과 화면을 설계한다.",
+                "model": {
+                  "account": "example-account",
+                  "model": "claude-example",
+                  "product": "claude-code",
+                  "provider": "anthropic"
+                },
+                "selection": {
+                  "effort": {
+                    "kind": "level",
+                    "value": "high"
+                  },
+                  "preferences": {
+                    "effort": {
+                      "mode": "auto"
+                    },
+                    "model": {
+                      "mode": "auto"
+                    },
+                    "speed": "standard"
+                  },
+                  "reason": "User selected this model"
+                },
+                "writes_workspace": true
+              }
+            },
+            {
+              "id": "ui",
+              "name": "Claude 화면",
+              "settings": {
+                "billing": "Subscription",
+                "instructions": "사용자 흐름과 화면을 설계한다.",
+                "model": {
+                  "account": "example-account",
+                  "model": "claude-example",
+                  "product": "claude-code",
+                  "provider": "anthropic"
+                },
+                "selection": {
+                  "effort": {
+                    "kind": "level",
+                    "value": "high"
+                  },
+                  "preferences": {
+                    "effort": {
+                      "mode": "auto"
+                    },
+                    "model": {
+                      "mode": "auto"
+                    },
+                    "speed": "standard"
+                  },
+                  "reason": "User selected this model"
+                },
+                "writes_workspace": true
+              }
+            },
+            {
+              "id": "requirements",
+              "name": "GPT 요구사항",
+              "settings": {
+                "billing": "Subscription",
+                "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+                "model": {
+                  "account": "example-account",
+                  "model": "gpt-example",
+                  "product": "codex",
+                  "provider": "openai"
+                },
+                "selection": {
+                  "effort": {
+                    "kind": "level",
+                    "value": "high"
+                  },
+                  "preferences": {
+                    "effort": {
+                      "mode": "auto"
+                    },
+                    "model": {
+                      "mode": "auto"
+                    },
+                    "speed": "standard"
+                  },
+                  "reason": "User selected this model"
+                },
+                "writes_workspace": true
+              }
+            },
+            {
+              "id": "server",
+              "name": "GPT 서버",
+              "settings": {
+                "billing": "Subscription",
+                "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+                "model": {
+                  "account": "example-account",
+                  "model": "gpt-example",
+                  "product": "codex",
+                  "provider": "openai"
+                },
+                "selection": {
+                  "effort": {
+                    "kind": "level",
+                    "value": "high"
+                  },
+                  "preferences": {
+                    "effort": {
+                      "mode": "auto"
+                    },
+                    "model": {
+                      "mode": "auto"
+                    },
+                    "speed": "standard"
+                  },
+                  "reason": "User selected this model"
+                },
+                "writes_workspace": true
+              }
+            },
+            {
+              "id": "review",
+              "name": "GPT 리뷰",
+              "settings": {
+                "billing": "Subscription",
+                "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+                "model": {
+                  "account": "example-account",
+                  "model": "gpt-example",
+                  "product": "codex",
+                  "provider": "openai"
+                },
+                "selection": {
+                  "effort": {
+                    "kind": "level",
+                    "value": "high"
+                  },
+                  "preferences": {
+                    "effort": {
+                      "mode": "auto"
+                    },
+                    "model": {
+                      "mode": "auto"
+                    },
+                    "speed": "standard"
+                  },
+                  "reason": "User selected this model"
+                },
+                "writes_workspace": true
+              }
+            }
+          ]
+        },
+        "id": 1,
+        "revision": 0
+      },
+      "team_revision": 0,
+      "workspace": "/example/app-data/workspace"
+    },
+    "task_list": {
+      "body": "- 요구사항과 할인 정책 확인\n- 쿠폰 입력·오류·적용 상태 디자인\n- 화면과 서버 구현을 함께 진행\n- 통합 검증과 리뷰",
+      "revision": 1,
+      "task_id": 1
+    }
+  },
+  "decision_response": {
+    "decision": {
+      "address": "bremen://decisions/1",
+      "change": {
+        "kind": "add",
+        "text": "중복 할인 불가"
+      },
+      "id": 1,
+      "seq": 1,
+      "source": {
+        "id": 1,
+        "revision": 0
+      },
+      "task_id": 1
+    }
+  },
+  "job_responses": [
+    {
+      "conversation": {
+        "group": null,
+        "id": 1,
+        "revision": 0,
+        "settings": {
+          "billing": "Subscription",
+          "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+          "model": {
+            "account": "example-account",
+            "model": "gpt-example",
+            "product": "codex",
+            "provider": "openai"
+          },
+          "selection": {
+            "effort": {
+              "kind": "level",
+              "value": "high"
+            },
+            "preferences": {
+              "effort": {
+                "mode": "auto"
+              },
+              "model": {
+                "mode": "auto"
+              },
+              "speed": "standard"
+            },
+            "reason": "User selected this model"
+          },
+          "writes_workspace": true
+        },
+        "workspace": "/example/app-data/workspace"
+      },
+      "conversation_address": "bremen://conversations/1",
+      "execution": {
+        "active": false,
+        "active_settings": null,
+        "approval": null,
+        "attempt": null,
+        "can_recover": false,
+        "can_resume": false,
+        "error": null,
+        "follow_up": null,
+        "phase": "idle",
+        "recovery": null,
+        "run": null
+      },
+      "job": {
+        "address": "bremen://jobs/1",
+        "conversation_id": 1,
+        "id": 1,
+        "progress": {
+          "status": "completed",
+          "summary": "입력·적용·해제 조건을 정리했다."
+        },
+        "purpose": "쿠폰 적용 요구사항 정리",
+        "revision": 1,
+        "role": {
+          "id": "requirements",
+          "name": "GPT 요구사항",
+          "settings": {
+            "billing": "Subscription",
+            "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+            "model": {
+              "account": "example-account",
+              "model": "gpt-example",
+              "product": "codex",
+              "provider": "openai"
+            },
+            "selection": {
+              "effort": {
+                "kind": "level",
+                "value": "high"
+              },
+              "preferences": {
+                "effort": {
+                  "mode": "auto"
+                },
+                "model": {
+                  "mode": "auto"
+                },
+                "speed": "standard"
+              },
+              "reason": "User selected this model"
+            },
+            "writes_workspace": true
+          }
+        },
+        "task_id": 1
+      }
+    },
+    {
+      "conversation": {
+        "group": null,
+        "id": 2,
+        "revision": 0,
+        "settings": {
+          "billing": "Subscription",
+          "instructions": "사용자 흐름과 화면을 설계한다.",
+          "model": {
+            "account": "example-account",
+            "model": "claude-example",
+            "product": "claude-code",
+            "provider": "anthropic"
+          },
+          "selection": {
+            "effort": {
+              "kind": "level",
+              "value": "high"
+            },
+            "preferences": {
+              "effort": {
+                "mode": "auto"
+              },
+              "model": {
+                "mode": "auto"
+              },
+              "speed": "standard"
+            },
+            "reason": "User selected this model"
+          },
+          "writes_workspace": true
+        },
+        "workspace": "/example/app-data/workspace"
+      },
+      "conversation_address": "bremen://conversations/2",
+      "execution": {
+        "active": false,
+        "active_settings": null,
+        "approval": null,
+        "attempt": null,
+        "can_recover": false,
+        "can_resume": false,
+        "error": null,
+        "follow_up": null,
+        "phase": "idle",
+        "recovery": null,
+        "run": null
+      },
+      "job": {
+        "address": "bremen://jobs/2",
+        "conversation_id": 2,
+        "id": 2,
+        "progress": {
+          "status": "in_progress"
+        },
+        "purpose": "쿠폰 입력과 할인 표시 디자인",
+        "revision": 1,
+        "role": {
+          "id": "design",
+          "name": "Claude 디자인",
+          "settings": {
+            "billing": "Subscription",
+            "instructions": "사용자 흐름과 화면을 설계한다.",
+            "model": {
+              "account": "example-account",
+              "model": "claude-example",
+              "product": "claude-code",
+              "provider": "anthropic"
+            },
+            "selection": {
+              "effort": {
+                "kind": "level",
+                "value": "high"
+              },
+              "preferences": {
+                "effort": {
+                  "mode": "auto"
+                },
+                "model": {
+                  "mode": "auto"
+                },
+                "speed": "standard"
+              },
+              "reason": "User selected this model"
+            },
+            "writes_workspace": true
+          }
+        },
+        "task_id": 1
+      }
+    },
+    {
+      "conversation": {
+        "group": null,
+        "id": 3,
+        "revision": 0,
+        "settings": {
+          "billing": "Subscription",
+          "instructions": "사용자 흐름과 화면을 설계한다.",
+          "model": {
+            "account": "example-account",
+            "model": "claude-example",
+            "product": "claude-code",
+            "provider": "anthropic"
+          },
+          "selection": {
+            "effort": {
+              "kind": "level",
+              "value": "high"
+            },
+            "preferences": {
+              "effort": {
+                "mode": "auto"
+              },
+              "model": {
+                "mode": "auto"
+              },
+              "speed": "standard"
+            },
+            "reason": "User selected this model"
+          },
+          "writes_workspace": true
+        },
+        "workspace": "/example/app-data/workspace"
+      },
+      "conversation_address": "bremen://conversations/3",
+      "execution": {
+        "active": false,
+        "active_settings": null,
+        "approval": null,
+        "attempt": null,
+        "can_recover": false,
+        "can_resume": false,
+        "error": null,
+        "follow_up": null,
+        "phase": "idle",
+        "recovery": null,
+        "run": null
+      },
+      "job": {
+        "address": "bremen://jobs/3",
+        "conversation_id": 3,
+        "id": 3,
+        "progress": {
+          "status": "in_progress"
+        },
+        "purpose": "쿠폰 입력 컴포넌트 구현",
+        "revision": 1,
+        "role": {
+          "id": "ui",
+          "name": "Claude 화면",
+          "settings": {
+            "billing": "Subscription",
+            "instructions": "사용자 흐름과 화면을 설계한다.",
+            "model": {
+              "account": "example-account",
+              "model": "claude-example",
+              "product": "claude-code",
+              "provider": "anthropic"
+            },
+            "selection": {
+              "effort": {
+                "kind": "level",
+                "value": "high"
+              },
+              "preferences": {
+                "effort": {
+                  "mode": "auto"
+                },
+                "model": {
+                  "mode": "auto"
+                },
+                "speed": "standard"
+              },
+              "reason": "User selected this model"
+            },
+            "writes_workspace": true
+          }
+        },
+        "task_id": 1
+      }
+    },
+    {
+      "conversation": {
+        "group": null,
+        "id": 4,
+        "revision": 0,
+        "settings": {
+          "billing": "Subscription",
+          "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+          "model": {
+            "account": "example-account",
+            "model": "gpt-example",
+            "product": "codex",
+            "provider": "openai"
+          },
+          "selection": {
+            "effort": {
+              "kind": "level",
+              "value": "high"
+            },
+            "preferences": {
+              "effort": {
+                "mode": "auto"
+              },
+              "model": {
+                "mode": "auto"
+              },
+              "speed": "standard"
+            },
+            "reason": "User selected this model"
+          },
+          "writes_workspace": true
+        },
+        "workspace": "/example/app-data/workspace"
+      },
+      "conversation_address": "bremen://conversations/4",
+      "execution": {
+        "active": false,
+        "active_settings": null,
+        "approval": null,
+        "attempt": null,
+        "can_recover": false,
+        "can_resume": false,
+        "error": null,
+        "follow_up": null,
+        "phase": "idle",
+        "recovery": null,
+        "run": null
+      },
+      "job": {
+        "address": "bremen://jobs/4",
+        "conversation_id": 4,
+        "id": 4,
+        "progress": {
+          "question": "다른 할인과 쿠폰 할인을 함께 적용할 수 있나요?",
+          "status": "waiting_for_input"
+        },
+        "purpose": "할인 계산과 쿠폰 검증",
+        "revision": 1,
+        "role": {
+          "id": "server",
+          "name": "GPT 서버",
+          "settings": {
+            "billing": "Subscription",
+            "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+            "model": {
+              "account": "example-account",
+              "model": "gpt-example",
+              "product": "codex",
+              "provider": "openai"
+            },
+            "selection": {
+              "effort": {
+                "kind": "level",
+                "value": "high"
+              },
+              "preferences": {
+                "effort": {
+                  "mode": "auto"
+                },
+                "model": {
+                  "mode": "auto"
+                },
+                "speed": "standard"
+              },
+              "reason": "User selected this model"
+            },
+            "writes_workspace": true
+          }
+        },
+        "task_id": 1
+      }
+    },
+    {
+      "conversation": {
+        "group": null,
+        "id": 5,
+        "revision": 0,
+        "settings": {
+          "billing": "Subscription",
+          "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+          "model": {
+            "account": "example-account",
+            "model": "gpt-example",
+            "product": "codex",
+            "provider": "openai"
+          },
+          "selection": {
+            "effort": {
+              "kind": "level",
+              "value": "high"
+            },
+            "preferences": {
+              "effort": {
+                "mode": "auto"
+              },
+              "model": {
+                "mode": "auto"
+              },
+              "speed": "standard"
+            },
+            "reason": "User selected this model"
+          },
+          "writes_workspace": true
+        },
+        "workspace": "/example/app-data/workspace"
+      },
+      "conversation_address": "bremen://conversations/5",
+      "execution": {
+        "active": false,
+        "active_settings": null,
+        "approval": null,
+        "attempt": null,
+        "can_recover": false,
+        "can_resume": false,
+        "error": null,
+        "follow_up": null,
+        "phase": "idle",
+        "recovery": null,
+        "run": null
+      },
+      "job": {
+        "address": "bremen://jobs/5",
+        "conversation_id": 5,
+        "id": 5,
+        "progress": {
+          "status": "planned"
+        },
+        "purpose": "화면·서버 통합 리뷰",
+        "revision": 1,
+        "role": {
+          "id": "review",
+          "name": "GPT 리뷰",
+          "settings": {
+            "billing": "Subscription",
+            "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+            "model": {
+              "account": "example-account",
+              "model": "gpt-example",
+              "product": "codex",
+              "provider": "openai"
+            },
+            "selection": {
+              "effort": {
+                "kind": "level",
+                "value": "high"
+              },
+              "preferences": {
+                "effort": {
+                  "mode": "auto"
+                },
+                "model": {
+                  "mode": "auto"
+                },
+                "speed": "standard"
+              },
+              "reason": "User selected this model"
+            },
+            "writes_workspace": true
+          }
+        },
+        "task_id": 1
+      }
+    }
+  ],
+  "scope": "User-recorded work progress; all provider executions remain idle.",
+  "team": {
+    "team": {
+      "address": "bremen://teams/1",
+      "definition": {
+        "coordinator_role_id": "coordinate",
+        "name": "제품 개발 팀",
+        "roles": [
+          {
+            "id": "coordinate",
+            "name": "조율",
+            "settings": {
+              "billing": "Subscription",
+              "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+              "model": {
+                "account": "example-account",
+                "model": "gpt-example",
+                "product": "codex",
+                "provider": "openai"
+              },
+              "selection": {
+                "effort": {
+                  "kind": "level",
+                  "value": "high"
+                },
+                "preferences": {
+                  "effort": {
+                    "mode": "auto"
+                  },
+                  "model": {
+                    "mode": "auto"
+                  },
+                  "speed": "standard"
+                },
+                "reason": "User selected this model"
+              },
+              "writes_workspace": true
+            }
+          },
+          {
+            "id": "design",
+            "name": "Claude 디자인",
+            "settings": {
+              "billing": "Subscription",
+              "instructions": "사용자 흐름과 화면을 설계한다.",
+              "model": {
+                "account": "example-account",
+                "model": "claude-example",
+                "product": "claude-code",
+                "provider": "anthropic"
+              },
+              "selection": {
+                "effort": {
+                  "kind": "level",
+                  "value": "high"
+                },
+                "preferences": {
+                  "effort": {
+                    "mode": "auto"
+                  },
+                  "model": {
+                    "mode": "auto"
+                  },
+                  "speed": "standard"
+                },
+                "reason": "User selected this model"
+              },
+              "writes_workspace": true
+            }
+          },
+          {
+            "id": "ui",
+            "name": "Claude 화면",
+            "settings": {
+              "billing": "Subscription",
+              "instructions": "사용자 흐름과 화면을 설계한다.",
+              "model": {
+                "account": "example-account",
+                "model": "claude-example",
+                "product": "claude-code",
+                "provider": "anthropic"
+              },
+              "selection": {
+                "effort": {
+                  "kind": "level",
+                  "value": "high"
+                },
+                "preferences": {
+                  "effort": {
+                    "mode": "auto"
+                  },
+                  "model": {
+                    "mode": "auto"
+                  },
+                  "speed": "standard"
+                },
+                "reason": "User selected this model"
+              },
+              "writes_workspace": true
+            }
+          },
+          {
+            "id": "requirements",
+            "name": "GPT 요구사항",
+            "settings": {
+              "billing": "Subscription",
+              "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+              "model": {
+                "account": "example-account",
+                "model": "gpt-example",
+                "product": "codex",
+                "provider": "openai"
+              },
+              "selection": {
+                "effort": {
+                  "kind": "level",
+                  "value": "high"
+                },
+                "preferences": {
+                  "effort": {
+                    "mode": "auto"
+                  },
+                  "model": {
+                    "mode": "auto"
+                  },
+                  "speed": "standard"
+                },
+                "reason": "User selected this model"
+              },
+              "writes_workspace": true
+            }
+          },
+          {
+            "id": "server",
+            "name": "GPT 서버",
+            "settings": {
+              "billing": "Subscription",
+              "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+              "model": {
+                "account": "example-account",
+                "model": "gpt-example",
+                "product": "codex",
+                "provider": "openai"
+              },
+              "selection": {
+                "effort": {
+                  "kind": "level",
+                  "value": "high"
+                },
+                "preferences": {
+                  "effort": {
+                    "mode": "auto"
+                  },
+                  "model": {
+                    "mode": "auto"
+                  },
+                  "speed": "standard"
+                },
+                "reason": "User selected this model"
+              },
+              "writes_workspace": true
+            }
+          },
+          {
+            "id": "review",
+            "name": "GPT 리뷰",
+            "settings": {
+              "billing": "Subscription",
+              "instructions": "사용자가 맡긴 범위에서 구현하고 검증한다.",
+              "model": {
+                "account": "example-account",
+                "model": "gpt-example",
+                "product": "codex",
+                "provider": "openai"
+              },
+              "selection": {
+                "effort": {
+                  "kind": "level",
+                  "value": "high"
+                },
+                "preferences": {
+                  "effort": {
+                    "mode": "auto"
+                  },
+                  "model": {
+                    "mode": "auto"
+                  },
+                  "speed": "standard"
+                },
+                "reason": "User selected this model"
+              },
+              "writes_workspace": true
+            }
+          }
+        ]
+      },
+      "id": 1,
+      "revision": 0
+    }
+  }
+}

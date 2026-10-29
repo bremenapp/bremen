@@ -20,6 +20,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
+    Work {
+        request: super::work_api::WorkRequest,
+    },
     Conversation {
         request: super::conversation_api::ConversationRequest,
     },
@@ -1837,6 +1840,13 @@ impl AppHost {
             self.maintenance.take();
             return Ok(json!({ "stopped": true }));
         }
+        if let Request::Work { request } = request {
+            ensure!(
+                !self.closing || request.read_only(),
+                "App shutdown is in progress. Wait before editing records."
+            );
+            return self.work_request(request);
+        }
         if self.closing {
             if let Request::Conversation { request } = request {
                 if request.observes_or_stops() {
@@ -1904,6 +1914,7 @@ impl AppHost {
             );
         }
         match request {
+            Request::Work { .. } => unreachable!("Data requests return before runtime maintenance"),
             Request::Conversation { request } => self.conversation_request(request),
             Request::Open { .. } | Request::ShutdownStatus {} | Request::Shutdown {} => {
                 bail!("The app is already open")

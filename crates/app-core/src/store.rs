@@ -652,6 +652,8 @@ impl Store {
         crate::thread::install(&db)?;
         #[cfg(target_os = "macos")]
         crate::conversations::conversation_store::install(&db)?;
+        #[cfg(target_os = "macos")]
+        crate::work::install(&db)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
         // Opening another connection is not proof that another runtime died.
