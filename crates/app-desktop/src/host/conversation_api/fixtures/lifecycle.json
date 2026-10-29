@@ -58,8 +58,8 @@
         "content": null,
         "conversation_id": 1,
         "decision": "approve",
-        "receipt": "af20b060572aa768d3b422598133053404931b83076bffa2a2c7ddc923f4e478",
-        "run_id": 2
+        "receipt": "8f849861089e7c07d2e6c194e0c132c3e153d1ccbe787c728cd181106bccf6e4",
+        "run_id": 1
       }
     }
   ],
@@ -101,6 +101,33 @@
         },
         "execution": {
           "active": true,
+          "active_settings": {
+            "billing": "Subscription",
+            "instructions": "Complete the request",
+            "model": {
+              "account": "account-fixture",
+              "model": "fixture-model",
+              "product": "codex",
+              "provider": "openai"
+            },
+            "selection": {
+              "effort": {
+                "kind": "level",
+                "value": "low"
+              },
+              "preferences": {
+                "effort": {
+                  "mode": "auto"
+                },
+                "model": {
+                  "mode": "auto"
+                },
+                "speed": "standard"
+              },
+              "reason": "Fixture choice"
+            },
+            "writes_workspace": true
+          },
           "approval": {
             "answering": false,
             "detail": {
@@ -109,13 +136,13 @@
                 "cwd": "/example/app-data/workspace",
                 "itemId": "native-file-turn-1",
                 "reason": "fixture permission request",
-                "threadId": "fixture-native-2",
+                "threadId": "fixture-native-1",
                 "turnId": "turn-1"
               }
             },
             "kind": "codex_approval",
-            "receipt": "af20b060572aa768d3b422598133053404931b83076bffa2a2c7ddc923f4e478",
-            "run_id": 2
+            "receipt": "8f849861089e7c07d2e6c194e0c132c3e153d1ccbe787c728cd181106bccf6e4",
+            "run_id": 1
           },
           "attempt": {
             "account_label": null,
@@ -149,8 +176,8 @@
               "writes_workspace": true
             },
             "ended_ms": null,
-            "id": 2,
-            "input_checkpoint": 2,
+            "id": 1,
+            "input_checkpoint": 1,
             "last_seq": 0,
             "outcome": null,
             "parent_attempt": null,
@@ -159,15 +186,17 @@
             "question_for": null,
             "question_id": null,
             "reason": "User started this conversation",
-            "started_ms": 1793239720060,
+            "started_ms": 1793243958285,
             "stop": null,
             "stop_requested": null,
             "task_id": 2
           },
+          "can_resume": false,
           "error": null,
           "phase": "awaiting_approval",
+          "recovery": null,
           "run": {
-            "attempt_id": 2,
+            "attempt_id": 1,
             "connection": {
               "account": "account-fixture",
               "billing": "Subscription",
@@ -177,6 +206,7 @@
               "provider": "codex"
             },
             "context_through": 1,
+            "continuation": null,
             "conversation_id": 1,
             "policy": {
               "account_credits": {},
@@ -203,9 +233,9 @@
                   }
                 }
               ],
-              "revision": "desktop-1793239719943384000"
+              "revision": "desktop-1793243958168312000"
             },
-            "session_id": "fixture-native-2",
+            "session_id": "fixture-native-1",
             "settings": {
               "billing": "Subscription",
               "instructions": "Complete the request",
@@ -240,8 +270,8 @@
             "kind": "user",
             "seq": 1,
             "source": null,
-            "submission_started_run": 2,
-            "submitted_run": 2,
+            "submission_started_run": 1,
+            "submitted_run": 1,
             "text": "First conversation"
           }
         ]
@@ -285,6 +315,7 @@
         },
         "execution": {
           "active": false,
+          "active_settings": null,
           "approval": null,
           "attempt": {
             "account_label": null,
@@ -317,9 +348,9 @@
               "team": null,
               "writes_workspace": true
             },
-            "ended_ms": 1793239720248,
-            "id": 2,
-            "input_checkpoint": 2,
+            "ended_ms": 1793243958491,
+            "id": 1,
+            "input_checkpoint": 1,
             "last_seq": 2,
             "outcome": "Succeeded",
             "parent_attempt": null,
@@ -328,7 +359,7 @@
             "question_for": null,
             "question_id": null,
             "reason": "User started this conversation",
-            "started_ms": 1793239720060,
+            "started_ms": 1793243958285,
             "stop": {
               "detail": "local process group stopped=true; provider evidence: Provider terminal state, pending tools and queues checked; app-owned processes are cleaned by the supervisor. External service and application effects are outside this receipt.",
               "external_writers_stopped": false,
@@ -339,10 +370,12 @@
             "stop_requested": null,
             "task_id": 2
           },
+          "can_resume": false,
           "error": null,
           "phase": "completed",
+          "recovery": null,
           "run": {
-            "attempt_id": 2,
+            "attempt_id": 1,
             "connection": {
               "account": "account-fixture",
               "billing": "Subscription",
@@ -352,6 +385,7 @@
               "provider": "codex"
             },
             "context_through": 2,
+            "continuation": null,
             "conversation_id": 1,
             "policy": {
               "account_credits": {},
@@ -378,9 +412,9 @@
                   }
                 }
               ],
-              "revision": "desktop-1793239719943384000"
+              "revision": "desktop-1793243958168312000"
             },
-            "session_id": "fixture-native-2",
+            "session_id": "fixture-native-1",
             "settings": {
               "billing": "Subscription",
               "instructions": "Complete the request",
@@ -415,16 +449,16 @@
             "kind": "user",
             "seq": 1,
             "source": null,
-            "submission_started_run": 2,
-            "submitted_run": 2,
+            "submission_started_run": 1,
+            "submitted_run": 1,
             "text": "First conversation"
           },
           {
             "kind": "assistant",
             "seq": 2,
             "source": null,
-            "submission_started_run": 2,
-            "submitted_run": 2,
+            "submission_started_run": 1,
+            "submitted_run": 1,
             "text": "Conversation result"
           }
         ]
@@ -464,14 +498,25 @@
             },
             "writes_workspace": true
           },
-          "workspace": "/example/app-data/conversations/chat-0GWTk8"
+          "workspace": "/example/app-data/conversations/chat-d2x9ex"
         },
         "execution": {
           "active": false,
+          "active_settings": null,
           "approval": null,
           "attempt": null,
+          "can_resume": false,
           "error": "Add a message before starting this conversation",
           "phase": "failed",
+          "recovery": {
+            "detail": "Add a message before starting this conversation",
+            "reason": "failed",
+            "resets_ms": null,
+            "resume_run": null,
+            "retry_at_ms": null,
+            "retry_count": 0,
+            "window": null
+          },
           "run": null
         },
         "messages": []

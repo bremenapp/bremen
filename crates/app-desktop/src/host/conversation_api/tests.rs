@@ -187,6 +187,7 @@ fn conversations_run_without_views_and_isolate_failures_approvals_and_settings()
     }
     let completed = wait_for(&mut host, a, |v| v["execution"]["phase"] == "completed")?;
     export_contract_example(
+        "lifecycle",
         &json!({
             "requests": [
                 {"op":"conversation","request":{"action":"create","workspace":null,"settings":settings}},
@@ -448,7 +449,7 @@ fn protocol_failure_retains_cleanup_ownership_without_stopping_other_conversatio
 // Regenerate with BREMEN_EXPORT_CONVERSATION_CONTRACT=1 cargo test -p app-desktop
 // --lib host::conversation_api::tests::conversations_run_without_views_and_isolate_failures_approvals_and_settings
 // The export is a wire example, not a replayable permission or a golden timing test.
-fn export_contract_example(value: &Value, project: &Project) -> Result<()> {
+fn export_contract_example(name: &str, value: &Value, project: &Project) -> Result<()> {
     if std::env::var_os("BREMEN_EXPORT_CONVERSATION_CONTRACT").is_none() {
         return Ok(());
     }
@@ -460,7 +461,7 @@ fn export_contract_example(value: &Value, project: &Project) -> Result<()> {
         .replace(project.root.path().to_str().unwrap(), "/example/app-data");
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/host/conversation_api/fixtures");
     std::fs::create_dir_all(&path)?;
-    std::fs::write(path.join("lifecycle.json"), text + "\n")?;
+    std::fs::write(path.join(format!("{name}.json")), text + "\n")?;
     Ok(())
 }
 
@@ -673,5 +674,45 @@ fn interruption_during_settlement_leaves_follow_up_input_pending() -> Result<()>
         assert!(message["submitted_run"].is_null());
     }
     host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn quota_pause_exposes_reason_and_resume_time_and_stop_cancels_the_timer() -> Result<()> {
+    let (project, mut host, settings) = fixture()?;
+    let id = create(&mut host, &settings, None)?;
+    send(&mut host, id, "one", "Wait for available quota")?;
+    std::fs::write(project.root.path().join("codex/native-quota"), "100")?;
+    call(
+        &mut host,
+        ConversationRequest::Start {
+            conversation_id: id,
+        },
+    )?;
+    let waiting = wait_for(&mut host, id, |v| {
+        v["execution"]["phase"] == "waiting_for_quota"
+    })?;
+    assert_eq!(waiting["execution"]["recovery"]["reason"], "quota");
+    assert!(waiting["execution"]["recovery"]["resets_ms"].is_i64());
+    assert!(waiting["execution"]["recovery"]["retry_at_ms"].is_i64());
+    assert_eq!(waiting["execution"]["active"], true);
+    assert_eq!(waiting["execution"]["can_resume"], false);
+    call(
+        &mut host,
+        ConversationRequest::Interrupt {
+            conversation_id: id,
+        },
+    )?;
+    let paused = wait_for(&mut host, id, |v| v["execution"]["active"] == false)?;
+    assert_eq!(paused["execution"]["phase"], "paused");
+    assert!(paused["execution"]["recovery"]["retry_at_ms"].is_null());
+    assert_eq!(paused["execution"]["can_resume"], true);
+    assert!(paused["messages"][0]["submission_started_run"].is_null());
+    export_contract_example(
+        "recovery",
+        &json!({"waiting": waiting, "paused": paused,
+        "retry_continuation_request": {"op":"conversation","request":{"action":"retry_continuation","conversation_id":id,"previous_run":42}}}),
+        &project,
+    )?;
     Ok(())
 }

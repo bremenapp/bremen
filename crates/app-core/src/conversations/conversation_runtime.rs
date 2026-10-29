@@ -1,13 +1,17 @@
-use super::{ConversationApproval, ConversationMessage, ConversationRun, ConversationSession};
+use super::conversation_worker::ConversationWorker;
+use super::{
+    ConversationApproval, ConversationMessage, ConversationRecovery, ConversationRun,
+    ConversationSession, ConversationSettings, RecoveryReason,
+};
 use crate::changes::{ChangeKind, Signal};
 use crate::providers::{ApprovalResponse, Client, NativeApproval};
-use crate::{Attempt, ModelId, Outcome, Policy, StopEvidence, Store};
+use crate::{Attempt, Outcome, Policy, StopEvidence, Store};
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::sync::{mpsc, Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -20,6 +24,9 @@ const POLL_WAIT: Duration = Duration::from_millis(20);
 pub enum ConversationPhase {
     Idle,
     Starting,
+    WaitingForQuota,
+    Retrying,
+    Paused,
     Running,
     AwaitingApproval,
     Stopping,
@@ -47,31 +54,38 @@ pub struct ConversationExecution {
     /// Ownership in this app session. A reopened `cleanup_required` record can
     /// have `active=false` and still prohibit another start.
     pub active: bool,
+    /// Settings captured at Start, including pre-admission waiting. Edits to
+    /// conversation.settings apply to the next explicit Start.
+    pub active_settings: Option<ConversationSettings>,
     /// Latest durable run; starting can precede admission of a new run ID.
     pub run: Option<ConversationRun>,
     pub attempt: Option<Attempt>,
     pub approval: Option<ConversationPermission>,
     pub error: Option<String>,
+    pub recovery: Option<ConversationRecovery>,
+    /// True only when cleanup and delivery receipts permit an explicit start.
+    pub can_resume: bool,
 }
 
 #[derive(Default)]
-struct WorkerState {
-    started: bool,
-    finished: bool,
-    finishing: bool,
-    cleanup_required: bool,
-    approval: Option<ConversationPermission>,
-    error: Option<String>,
+pub(super) struct WorkerState {
+    pub started: bool,
+    pub waiting: bool,
+    pub finished: bool,
+    pub finishing: bool,
+    pub cleanup_required: bool,
+    pub approval: Option<ConversationPermission>,
+    pub error: Option<String>,
 }
 
-struct Answer {
+pub(super) struct Answer {
     receipt: String,
     run_id: i64,
     response: ApprovalResponse,
 }
 
 struct Worker {
-    model: ModelId,
+    settings: ConversationSettings,
     stop: Arc<AtomicBool>,
     state: Arc<Mutex<WorkerState>>,
     answers: mpsc::SyncSender<Answer>,
@@ -79,6 +93,7 @@ struct Worker {
     handle: Option<JoinHandle<Option<ConversationSession>>>,
     retained: Option<ConversationSession>,
     signal: Arc<Signal>,
+    wake: Arc<Condvar>,
 }
 
 /// Application-owned executions. Reading or detaching a view has no effect on
@@ -120,89 +135,37 @@ impl ConversationRuntime {
             client.matches(&conversation.settings.model),
             "Choose the connection for this model and account"
         );
-        let model = conversation.settings.model.clone();
+        let settings = conversation.settings.clone();
         let state = Arc::new(Mutex::new(WorkerState::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let (answers, receiver) = mpsc::sync_channel(1);
-        let worker_state = state.clone();
-        let worker_stop = stop.clone();
         let signal = store.change_signal();
-        let worker_signal = signal.clone();
-        let path = store.path.clone();
+        let wake = Arc::new(Condvar::new());
+        let worker = ConversationWorker {
+            store,
+            conversation,
+            client,
+            policy,
+            state: state.clone(),
+            stop: stop.clone(),
+            wake: wake.clone(),
+            answers: receiver,
+            signal: signal.clone(),
+        };
         let handle = thread::Builder::new()
             .name(format!("conversation-{id}"))
-            .spawn(move || {
-                let signal = worker_signal;
-                let mut session = match ConversationSession::connect_selected(
-                    store,
-                    conversation,
-                    &client,
-                    &policy,
-                    Some(worker_stop.clone()),
-                ) {
-                    Ok(session) => session,
-                    Err(error) => {
-                        let error = format!("{error:#}");
-                        let cleanup = Store::open(&path).and_then(|s| s.conversation_attempt(id));
-                        let clean = cleanup.as_ref().is_ok_and(|a| {
-                            a.as_ref().is_none_or(|a| {
-                                a.ended_ms.is_some()
-                                    && a.stop.as_ref().is_some_and(StopEvidence::confirmed)
-                            })
-                        });
-                        {
-                            let mut state = worker_state.lock().expect(
-                                "Conversation state must not be used after a panicking update",
-                            );
-                            state.finished = true;
-                            state.cleanup_required = !clean;
-                            state.error = Some(error);
-                        }
-                        signal.notify(ChangeKind::Overview);
-                        return None;
-                    }
-                };
-                let result = session.initialize().and_then(|()| {
-                    drive(
-                        &mut session,
-                        &worker_state,
-                        &worker_stop,
-                        &receiver,
-                        &signal,
-                    )
-                });
-                let execution_error = result.err().map(|e| format!("{e:#}"));
-                let cleanup = session.close();
-                let error = match &cleanup {
-                    Ok(_) => execution_error,
-                    Err(error) => Some(match execution_error {
-                        Some(prior) => format!("{prior}\nCleanup: {error:#}"),
-                        None => format!("Cleanup: {error:#}"),
-                    }),
-                };
-                {
-                    let mut state = worker_state
-                        .lock()
-                        .expect("Conversation state must not be used after a panicking update");
-                    state.started = true;
-                    state.finished = true;
-                    state.cleanup_required = cleanup.is_err();
-                    state.approval = None;
-                    state.error = error;
-                }
-                signal.notify(ChangeKind::Overview);
-                cleanup.err().map(|_| session)
-            })?;
+            .spawn(move || worker.run())?;
         self.workers.insert(
             id,
             Worker {
-                model,
+                settings,
                 stop,
                 state,
                 answers,
                 handle: Some(handle),
                 retained: None,
                 signal,
+                wake,
             },
         );
         Ok(())
@@ -231,11 +194,34 @@ impl ConversationRuntime {
             .as_ref()
             .and_then(|s| s.approval.clone())
             .filter(|_| active && !stopping);
+        let mut recovery = store.conversation_recovery(id)?;
+        if !active || !state.as_ref().is_some_and(|s| s.waiting) {
+            if let Some(recovery) = &mut recovery {
+                recovery.retry_at_ms = None;
+            }
+        }
+        let can_resume = !active
+            && store.conversation_cleanup_confirmed(id)?
+            && !store.conversation_delivery_uncertain(id)?
+            && (store.conversation_has_pending_input(id)?
+                || recovery
+                    .as_ref()
+                    .and_then(|r| r.resume_run)
+                    .is_some_and(|id| attempt.as_ref().is_some_and(|a| a.id == id)));
         let phase = if active {
             if state.as_ref().is_some_and(|s| s.cleanup_required) {
                 ConversationPhase::CleanupRequired
             } else if stopping {
                 ConversationPhase::Stopping
+            } else if state.as_ref().is_some_and(|s| s.waiting) {
+                if recovery
+                    .as_ref()
+                    .is_some_and(|r| r.reason == RecoveryReason::Quota)
+                {
+                    ConversationPhase::WaitingForQuota
+                } else {
+                    ConversationPhase::Retrying
+                }
             } else if state.as_ref().is_some_and(|s| s.finishing) {
                 ConversationPhase::Finishing
             } else if approval.is_some() {
@@ -250,7 +236,14 @@ impl ConversationRuntime {
                 || !attempt.stop.as_ref().is_some_and(StopEvidence::confirmed)
             {
                 ConversationPhase::CleanupRequired
-            } else if state.as_ref().is_some_and(|s| s.error.is_some()) {
+            } else if recovery.as_ref().is_some_and(|r| {
+                matches!(
+                    r.reason,
+                    RecoveryReason::Quota | RecoveryReason::TemporaryError
+                )
+            }) {
+                ConversationPhase::Paused
+            } else if recovery.is_some() || state.as_ref().is_some_and(|s| s.error.is_some()) {
                 ConversationPhase::Failed
             } else {
                 match attempt.outcome {
@@ -259,7 +252,14 @@ impl ConversationRuntime {
                     _ => ConversationPhase::Failed,
                 }
             }
-        } else if state.as_ref().is_some_and(|s| s.error.is_some()) {
+        } else if recovery.as_ref().is_some_and(|r| {
+            matches!(
+                r.reason,
+                RecoveryReason::Quota | RecoveryReason::TemporaryError
+            )
+        }) {
+            ConversationPhase::Paused
+        } else if recovery.is_some() || state.as_ref().is_some_and(|s| s.error.is_some()) {
             ConversationPhase::Failed
         } else {
             ConversationPhase::Idle
@@ -267,10 +267,13 @@ impl ConversationRuntime {
         Ok(ConversationExecution {
             phase,
             active,
+            active_settings: worker.filter(|_| active).map(|w| w.settings.clone()),
             run,
             attempt,
             approval,
             error: state.as_ref().and_then(|s| s.error.clone()),
+            recovery,
+            can_resume,
         })
     }
 
@@ -346,6 +349,7 @@ impl ConversationRuntime {
             .context("This conversation is not running")?;
         ensure!(worker.active(), "This conversation is not running");
         worker.stop.store(true, Ordering::Release);
+        worker.wake();
         worker.signal.notify(ChangeKind::Overview);
         Ok(())
     }
@@ -358,8 +362,8 @@ impl ConversationRuntime {
     pub fn ensure_account_idle(&self, provider: &str, account: Option<&str>) -> Result<()> {
         ensure!(
             !self.workers.values().any(|w| w.active()
-                && w.model.provider == provider
-                && account.is_none_or(|a| w.model.account == a)),
+                && w.settings.model.provider == provider
+                && account.is_none_or(|a| w.settings.model.account == a)),
             "Stop conversations using this account and confirm cleanup first"
         );
         Ok(())
@@ -370,6 +374,9 @@ impl ConversationRuntime {
         self.closed = true;
         for worker in self.workers.values() {
             worker.stop.store(true, Ordering::Release);
+        }
+        for worker in self.workers.values() {
+            worker.wake();
         }
     }
 
@@ -436,6 +443,11 @@ impl ConversationRuntime {
 }
 
 impl Worker {
+    fn wake(&self) {
+        // Hold the same lock as wait_timeout to avoid losing a stop notification.
+        let _state = self.state.lock();
+        self.wake.notify_all();
+    }
     fn active(&self) -> bool {
         self.retained.is_some()
             || self
@@ -502,7 +514,7 @@ fn permission(approval: &ConversationApproval) -> Result<ConversationPermission>
     })
 }
 
-fn drive(
+pub(super) fn drive(
     session: &mut ConversationSession,
     state: &Mutex<WorkerState>,
     stop: &AtomicBool,

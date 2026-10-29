@@ -11,7 +11,8 @@ use std::path::Path;
 pub(crate) fn install(db: &rusqlite::Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS conversations(id INTEGER PRIMARY KEY, execution_task INTEGER NOT NULL UNIQUE REFERENCES tasks(id), data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS conversation_messages(conversation_id INTEGER NOT NULL REFERENCES conversations(id), seq INTEGER NOT NULL, client_id TEXT, data TEXT NOT NULL, PRIMARY KEY(conversation_id,seq), UNIQUE(conversation_id,client_id));
-    CREATE TABLE IF NOT EXISTS conversation_runs(attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id), conversation_id INTEGER NOT NULL REFERENCES conversations(id), data TEXT NOT NULL);")?;
+    CREATE TABLE IF NOT EXISTS conversation_runs(attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id), conversation_id INTEGER NOT NULL REFERENCES conversations(id), data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS conversation_recovery(conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id), data TEXT NOT NULL);")?;
     Ok(())
 }
 
@@ -295,15 +296,12 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (task_id, current): (i64, String) = tx.query_row(
-            "SELECT execution_task,data FROM conversations WHERE id=?1",
+        // Start owns this settings snapshot; edits apply to the next explicit start.
+        let task_id: i64 = tx.query_row(
+            "SELECT execution_task FROM conversations WHERE id=?1",
             [value.id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )?;
-        ensure!(
-            decode::<Conversation>(current)?.revision == value.revision,
-            "The conversation settings changed before execution"
-        );
         let previous = store::last_attempt(&tx, task_id)?;
         ensure!(
             previous.as_ref().is_none_or(|p| p.ended_ms.is_some()
@@ -362,11 +360,17 @@ impl Store {
             connection,
             session_id: None,
             context_through: 0,
+            continuation: None,
         };
         tx.execute(
             "INSERT INTO conversation_runs VALUES(?1,?2,?3)",
             params![attempt.id, value.id, encode(&run)?],
         )?;
+        // Transfer a paused continuation to the admitted run in the same
+        // transaction, including a crash before the first protocol submission.
+        if let Some(previous) = previous {
+            tx.execute("UPDATE conversation_recovery SET data=json_set(data,'$.resume_run',?3) WHERE conversation_id=?1 AND json_extract(data,'$.resume_run')=?2", params![value.id, previous.id, attempt.id])?;
+        }
         tx.commit()?;
         Ok(attempt)
     }

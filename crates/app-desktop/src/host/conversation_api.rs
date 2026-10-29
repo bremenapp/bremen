@@ -34,7 +34,7 @@ pub enum ConversationRequest {
         text: String,
         source: Option<String>,
     },
-    /// Start or resume pending input. Never resends an uncertain submission.
+    /// Start pending input or paused work. Never resends an uncertain submission.
     Start {
         conversation_id: i64,
     },
@@ -57,6 +57,10 @@ pub enum ConversationRequest {
     RetryMessage {
         conversation_id: i64,
         message_seq: i64,
+        previous_run: i64,
+    },
+    RetryContinuation {
+        conversation_id: i64,
         previous_run: i64,
     },
     History {
@@ -227,6 +231,21 @@ impl AppHost {
                     message_seq,
                     previous_run,
                 )?;
+                conversation_id
+            }
+            ConversationRequest::RetryContinuation {
+                conversation_id,
+                previous_run,
+            } => {
+                ensure!(
+                    !self
+                        .conversations
+                        .execution(&self.store, conversation_id)?
+                        .active,
+                    "Stop this conversation before retrying its continuation"
+                );
+                self.store
+                    .retry_conversation_continuation(conversation_id, previous_run)?;
                 conversation_id
             }
             ConversationRequest::History {

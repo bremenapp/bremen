@@ -1,12 +1,15 @@
 mod conversation;
+mod conversation_recovery;
 mod conversation_runtime;
+pub use conversation_recovery::{ConversationRecovery, RecoveryReason};
 mod conversation_session;
+mod conversation_worker;
 pub use conversation_runtime::{
     ConversationExecution, ConversationPermission, ConversationPhase, ConversationRuntime,
 };
 pub(crate) mod conversation_store;
 pub use conversation::{
-    Conversation, ConversationConnection, ConversationMessage, ConversationRun,
+    ContinuationStatus, Conversation, ConversationConnection, ConversationMessage, ConversationRun,
     ConversationSettings, MessageKind,
 };
 pub use conversation_session::{ConversationApproval, ConversationSession};
