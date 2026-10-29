@@ -1,33 +1,81 @@
 # 구조
 
-Bremen은 세 계층이며 의존은 위에서 아래로만 흐른다.
+대화 중심 코어의 설계 기준과 현재 코드 배치를 구분한다. Rust 코어에는 독립 대화 실행 경로가 있으며, 데스크톱 화면과 호스트는 기존 작업·팀·리드 경로를 사용한다.
 
-| 계층 | 디렉터리 | 책임 |
+## 코어의 기본 단위
+
+| 단위 | 책임 |
+|---|---|
+| 작업 | 관련 대화·산출물·작업 공간을 선택적으로 묶음 |
+| 대화 | 고유 ID, 순서가 있는 메시지와 출처, 현재 지침과 다음 실행 설정을 보관 |
+| 실행 | 소속 대화, 실제 적용한 모델·계정·설정·권한, 진행 상태와 결과를 보관 |
+| 제공사 세션 연결 | Bremen 대화와 공식 실행기 세션을 연결하고, 어디까지 문맥을 전달했는지 추적 |
+
+- 대화는 작업 없이 존재할 수 있다. 작업 소속을 바꿔도 대화 ID와 기록은 유지한다.
+- 메시지와 실행은 대화에 연결한다. 역할·모델·실행 설정의 일치 여부로 이어갈 대화를 찾지 않는다.
+- 한 대화에 여러 실행과 제공사 세션 연결이 속할 수 있다. 제공사 세션 ID를 Bremen 대화의 ID로 쓰지 않는다.
+- 현재 대화 설정과 실행에 실제 적용한 설정을 분리한다. 이후 설정 변경으로 과거 실행 기록을 덮어쓰지 않는다.
+- 한 대화의 실행 흐름은 겹치지 않게 관리하고, 서로 다른 대화는 독립적으로 실행한다. 공식 실행기 내부의 병렬 처리는 이 대화 단위 실행 조정과 구분한다.
+- 역할은 대화의 초기 지침과 설정을 제공하는 프리셋이다. Lead와 팀은 코어의 필수 상위 단위가 아니다.
+- 대화의 소속 관계와 파일 작업 공간의 연결을 분리한다. 대화 기록의 분기와 작업 공간의 분리도 별도 동작이다.
+
+## 연결과 과금 경로
+
+- 모델 선택, 공식 실행기 연결, 계정·인증·과금 경로를 구분한다. 대화의 정체성을 구독 연결에 종속시키지 않는다.
+- 실행에는 실제 사용한 연결과 과금 경로를 기록한다. 이후 연결 설정을 바꿔도 과거 실행의 계정·사용량·비용 기록은 유지한다.
+- 현재는 구독 경로만 활성화하며, API 경로를 추가할 때 연결 어댑터와 사용량·비용 정책을 확장할 수 있게 경계를 둔다. API 전용 설정 화면이나 실행 기능을 미리 추가하지 않는다.
+- 제공사 세션의 재개 가능 여부와 Bremen 대화의 연속성을 별도로 판단한다. 인증·과금 경로가 달라져 기존 제공사 세션을 재개할 수 없어도 대화 기록으로 이어갈 수 있게 한다.
+
+## 책임과 의존 방향
+
+- 코어는 대화 기록·실행 상태·문맥 전달을 관리하고, 공식 실행기를 통해 비용·권한·종료를 집행한다.
+- 제공사 어댑터는 공식 프로토콜의 기능과 제약을 코어에 전달한다. 미지원 기능과 어댑터 미구현을 구분한다.
+- 코어는 확인된 자원 경합과 실행의 대기·재개를 조정하고, 내용의 의미에 따른 충돌 해결은 작업 중인 모델에 맡긴다. 어댑터가 관측하거나 제어할 수 없는 동시 쓰기를 사전 차단한다고 가정하지 않는다.
+- 제공사 고유의 도구 실행·문맥 압축·캐시는 공식 실행기가 맡는다. 코어는 공식 세션을 재개하거나 Bremen 기록으로 문맥을 인계한다.
+- UI는 대화와 실행의 상태를 보여주고 사용자 지시·선택·승인 응답을 전한다. 실행의 성공이나 종료 여부를 UI에서 추정하지 않는다.
+- 플랫폼 기능을 대신 구현하거나 판단용 모델 호출을 늘리지 않는다. 필요한 실행 조정과 실제 충돌 처리에 책임을 한정한다.
+
+## 공식 실행기와 공통 실행 경계
+
+| 기능 | 공식 경로 | 현재 독립 대화 경로 |
 |---|---|---|
-| Rust 코어 `app-core` | `crates/app-core/src` | 작업·역할·팀 저장, 리드와 역할 실행, 제공사 어댑터, 봉쇄·종료 확인, 사용량 판정, 화면에 그릴 표시 항목 |
-| 데스크톱 호스트 `app-desktop` | `crates/app-desktop/src` | 앱 설정·계정 연결·CLI 업데이트, 요청과 응답, Swift가 부르는 C FFI |
-| Swift 앱 | `apps/macos` | 화면과 앱 수명주기. 요청 정의는 `apps/macos/NativeRequests.swift`, 응답 필드의 의미는 `apps/macos/NativeTypes.swift` |
+| 새 세션·재개 | Codex 스레드 생성·재개, Claude 세션 재개, Antigravity `--conversation` | 기존 어댑터의 재개 판단을 사용하고, 재사용할 수 없으면 저장된 메시지로 새 세션 시작 |
+| 후속 지시 | Codex 실행 중 지시 추가, Claude 스트리밍 입력, Antigravity `stream-json` 입력 | 메시지를 먼저 저장하고 현재 턴의 도구 처리가 끝나면 같은 세션에 전달 |
+| 승인·진행 | 제공사별 승인 요청과 이벤트 | `NativeApproval`·`ApprovalResponse`·`ProviderEvent`로 고유 내용을 보존 |
+| 중단·종료 | 제공사 중단 프로토콜과 소유 프로세스 정리 | `interrupt`는 요청, `close`의 `StopEvidence`는 확인된 종료 |
+| 분기·기존 대화 연결 | 제공사별 세션 기능 | 공통 대화 API에는 아직 연결하지 않음 |
 
-- 제공사 어댑터는 `crates/app-core/src/codex`, `crates/app-core/src/claude`, `crates/app-core/src/antigravity`이고, 제공사 정체성과 dispatch는 `crates/app-core/src/providers/client.rs`, CLI 성질은 `crates/app-core/src/providers/properties.rs`에 있다.
-- 사용량 전용 읽기·실행 전 읽기·연결 검사는 `crates/app-core/src/providers/client.rs`에서 따로 dispatch하며, `crates/app-core/src/providers/rehearsal.rs`는 실행 파일별 리허설 결과를 식별한다. 화면 갱신은 `apps/macos/AppModel.swift`의 스케줄러와 `crates/app-desktop/src/usage_refresh.rs`를 거쳐 기존 메타데이터 파서에 저장한다.
-- `crates/app-core/src/providers/connection_evidence.rs`는 연결에서 확인한 실행 파일·모델·기능 증거를, `connection_cache.rs`는 작업자들이 공유하는 연결과 카탈로그를 보관한다. 전체 검사로 갱신한 증거와 새 사용량 상한은 `crates/app-core/src/metadata_policy.rs`의 호스트 쓰기 경계를 거쳐 저장하며, 호스트 종료는 이 경계를 닫는다.
-- 역할 도구와 리드 실행은 `crates/app-core/src/role_tools`와 `crates/app-core/src/orchestration`, 표시 항목은 `crates/app-core/src/thread`에 있다. `crates/app-core/src/role_tools/history.rs`는 현재 작업의 저장 기록을 크기 상한 안에서 읽고, `crates/app-core/src/orchestration/role_question.rs`는 직접 질문의 역할 실행과 대기 상태 복귀를 맡는다.
-- 모델 추천 표는 `crates/app-core/data/role-recommendations.json`이다.
-- 테스트: Rust 단위 테스트는 각 모듈 옆에, 제공사 프로토콜 피어와 통합 테스트는 `crates/app-core/tests`, 네이티브 검사는 `apps/macos/tests`에 있다.
-- 제품 메타데이터는 `product.json`에 있으며 코어가 빌드에 포함하고 C 브리지로 Swift에 전달한다. 앱 문구와 macOS 패키징은 같은 표시명을 쓰고, 저장 값·프로토콜 이름·설치 식별자는 표시명과 독립적이다.
-- 빌드·검사 진입점은 `scripts`, Rust 구문 검사는 `tools/rust-style`이다. 사용법은 각 스크립트의 머리 주석에 있다.
+공식 기능의 근거는 [Codex App Server](https://learn.chatgpt.com/docs/app-server), [Claude 스트리밍 입력](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode)과 [세션](https://code.claude.com/docs/en/agent-sdk/sessions), [Antigravity CLI](https://antigravity.google/docs/cli/reference/)다. 공식 실행기의 기능과 Bremen 어댑터가 연결한 범위를 구분한다.
 
-## 의존 방향
+- `ConversationSession`은 호스트가 소유하고 이벤트 루프로 구동한다. 화면을 닫을 때 소유권을 버리지 않으며, 앱 종료 때 `close` 결과를 확인해야 한다. 새 화면의 앱 수명주기 연결은 아직 없다.
+- 메시지는 접수, 전송 시도, 전송 확인을 구분한다. 전송 확인이 없는 시도는 자동 재전송하지 않는다. 명시적인 재시도는 이전 실행의 종료를 확인하고 기록한다.
+- 제공사 세션별로 전달한 기록 위치를 저장한다. 다른 모델을 거쳐 돌아오면 그 뒤의 메시지를 추가한다. 실행 설정과 정책은 실행 기록에 복사한다.
+- 기존 제공사 어댑터의 프로세스·사용량·승인 저장을 재사용하기 위해 대화마다 내부 실행용 작업 행을 둔다. 이 행은 선택적인 사용자 작업 묶음과 다르며 팀·리드를 만들지 않는다. 실행 소유권 키는 대화별이고 폴더 전체를 잠그지 않는다.
 
-- Swift는 호스트 응답을 그릴 뿐 표시 상태를 계산하지 않는다. 대화의 표시 항목도 코어가 만들어 저장한다.
-- 호스트는 코어에만 의존한다. 코어는 UI를 모른다.
-- 제공사별 차이는 `crates/app-core/src/providers`의 dispatch와 성질 안에만 둔다. 코어의 다른 모듈은 `codex`·`claude`·`antigravity` 모듈을 직접 쓰지 않는다.
-- 역할은 호스트에 도구로만 닿는다. 역할의 결과는 평문 보고다.
+## 현재 코드 배치
+
+이 절은 파일을 찾기 위한 현재 구현의 지도다. 기존 계층·디렉터리·저장 형식은 새 코어를 구현할 때 바꿀 수 있다.
+
+| 계층 | 디렉터리 | 현재 책임 |
+|---|---|---|
+| Rust 코어 | `crates/app-core/src` | 독립 대화와 기존 작업·팀 실행, 제공사 어댑터, 사용량·권한·종료 관리 |
+| 데스크톱 호스트 | `crates/app-desktop/src` | 앱 설정·계정 연결·CLI 업데이트, 요청과 응답, Swift C FFI |
+| Swift 앱 | `apps/macos` | 화면과 앱 수명주기 |
+
+- 현재 의존은 Swift 앱에서 데스크톱 호스트를 거쳐 코어로 향한다. 제공사별 구현은 코어의 어댑터 안에 있다.
+- 독립 대화의 타입·저장·실행은 `crates/app-core/src/conversations`에 있다. `conversations`·`conversation_messages`·`conversation_runs`는 대화 ID를 기준으로 연결하며, 선택적인 묶음은 대화 속성으로 보관한다.
+- 기존 작업 저장 타입은 `crates/app-core/src/model.rs`, SQLite 기반 저장과 어댑터 실행 기록은 `crates/app-core/src/store.rs`에 있다. 독립 대화 경로는 이 어댑터 실행 기록을 참조한다.
+- 리드 실행은 `crates/app-core/src/orchestration`, 역할 도구는 `crates/app-core/src/role_tools`, 대화 표시 항목은 `crates/app-core/src/thread`에 있다.
+- 제공사 연결 경계는 `crates/app-core/src/providers`, 실제 어댑터는 `crates/app-core/src/codex`, `crates/app-core/src/claude`, `crates/app-core/src/antigravity`에 있다.
+- 네이티브 요청은 `apps/macos/NativeRequests.swift`, 응답 데이터의 의미는 `apps/macos/NativeTypes.swift`에서 확인한다.
+- Rust 단위 테스트는 각 모듈 옆에, 통합 테스트는 `crates/app-core/tests`, 네이티브 검사는 `apps/macos/tests`에 있다.
+- 빌드·검사 진입점은 `scripts`, Rust 스타일 검사는 `tools/rust-style`, 제품 표시명과 설치 식별자는 `product.json`에 있다.
 
 ## 구조 불변 규칙
 
-- 상주 프로세스가 없다. 앱이 꺼지면 아무것도 돌지 않고, 역할 도구의 HTTP 리스너도 그 연결 동안만 도는 스레드다.
-- 판단용 모델 호출이 없다. 모델은 사용자가 맡긴 역할을 실행할 때만 부른다.
-- 작업 기록은 SQLite 한 파일(`tasks.sqlite`)에, 앱 설정은 `settings.json`에 둔다. 앱은 DB 파일을 SQLite 밖에서 열지 않는다.
-- 봉쇄는 각 CLI의 공식 샌드박스·권한 경로를 재사용한다. 공식 샌드박스가 작업 공간 쓰기까지 막는 Antigravity만 Bremen 울타리로 감싼다.
-- 사용자의 CLI 설정은 상속하되 고치지 않는다.
+- 대화의 정체성, 실행 설정, 제공사 세션, 캐시를 분리한다.
+- 실행의 실패·취소·설정 변경 때문에 대화 기록을 초기화하지 않는다.
+- 재개할 때는 대화의 최신 흐름을 반영한다. 오래된 제공사 세션의 문맥이 현재 대화 기록을 대신하지 않는다.
+- 대화 사이의 전달은 내용과 출처를 남긴다. 링크를 열거나 작업에 함께 묶었다는 이유로 다른 대화의 내용을 모델 입력에 자동 포함하지 않는다.
+- 승인 범위와 실제 자원 충돌을 기준으로 실행을 조정한다. 역할 이름이나 모델 이름만으로 권한·독립성·병렬 실행 여부를 결정하지 않는다.
+- 앱이 관리하는 실행은 앱 종료 때 정리한다. 저장된 상태의 복원과 실제 실행의 재개를 분리한다.

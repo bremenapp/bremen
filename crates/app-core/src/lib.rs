@@ -36,6 +36,8 @@ mod command_store;
 #[cfg(target_os = "macos")]
 pub mod commands;
 pub mod content;
+#[cfg(target_os = "macos")]
+pub mod conversations;
 mod crews;
 pub mod diagnostics;
 pub mod folder_access;

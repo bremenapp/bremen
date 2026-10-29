@@ -62,6 +62,13 @@ pub(crate) fn conversation_matches<S: State>(
                 .as_deref()
                 == target);
     }
+    if let Some(current) = store.conversation_run(owner.id)? {
+        return Ok(store.conversation_run(previous.id)?.is_some_and(|prior| {
+            current.conversation_id == prior.conversation_id
+                && current.settings == prior.settings
+                && current.connection == prior.connection
+        }));
+    }
     let original = previous
         .question_for
         .map(|id| store.attempt(id))

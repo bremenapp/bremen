@@ -667,12 +667,12 @@ impl Discovery {
 }
 
 /// A saved conversation failed before any user turn was submitted. Cleanup
-/// is confirmed; a role question may rebuild context in one fresh attempt.
+/// is confirmed; the caller may rebuild context in one fresh attempt.
 #[derive(Debug)]
 pub(crate) struct ResumeUnavailable;
 impl std::fmt::Display for ResumeUnavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("The saved role session is unavailable")
+        f.write_str("The saved provider session is unavailable")
     }
 }
 impl std::error::Error for ResumeUnavailable {}
@@ -856,6 +856,13 @@ impl NativeSession {
         }
     }
 
+    pub(crate) fn session_id(&self) -> Option<String> {
+        match self {
+            Self::Codex(s, _) => s.state().thread_id.clone(),
+            Self::Claude(s, _) => Some(s.state().session_id.clone()),
+            Self::Antigravity(s, _) => Some(s.state().session_id.clone()),
+        }
+    }
     /// The connection reopened an earlier attempt's conversation of this execution.
     pub fn resumed(&self) -> bool {
         match self {
@@ -1021,6 +1028,34 @@ impl NativeSession {
             Self::Antigravity(s, _) => s.settle_native(store),
         }
     }
+    pub(crate) fn defer_stop(&mut self, store: &mut Store) -> Result<()> {
+        match self {
+            Self::Codex(s, _) => s.defer_native_stop(store),
+            Self::Claude(s, _) => s.defer_native_stop(store),
+            Self::Antigravity(s, _) => s.defer_native_stop(store),
+        }
+    }
+
+    pub(crate) fn close_owned(&mut self, store: &mut Store) -> Result<StopEvidence> {
+        let id = self.attempt_id();
+        let turn = self
+            .turn_id()
+            .ok_or_else(|| anyhow::anyhow!("The native turn is missing"))?
+            .to_owned();
+        let mut turns = self.deferred_turns().to_vec();
+        if !turns.contains(&turn) {
+            turns.push(turn.clone());
+        }
+        self.close_observed(store, &mut |store, process| {
+            for turn in &turns {
+                ensure!(store.agent_turn_tools(id, turn)?.iter().all(|run| run.status != crate::AgentToolStatus::Running), "A provider tool is still active");
+            }
+            ensure!(process.cleanup_owned(store)?, "App-owned processes are still active");
+            Ok(AgentStop { scope: crate::StopScope::OwnedProcesses, attempt_id: id, turn_id: turn.clone(), external_writers_stopped: false,
+                detail: "Provider execution ended and app-owned processes stopped. External service and application effects are outside this receipt.".into() })
+        })
+    }
+
     pub fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
         match self {
             Self::Codex(s, _) => s.interrupt(store, outcome),

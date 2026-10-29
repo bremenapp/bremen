@@ -5,7 +5,7 @@
   <img src="docs/assets/banner-light.gif" alt="네 조각이 모여 B가 되는 Bremen 표식">
 </picture>
 
-<h3 align="center">쓰던 AI 코딩 CLI들이 한 작업을 팀으로 맡는다.</h3>
+<h3 align="center">원하는 AI 모델을 고르고, 작업의 흐름을 연결한다.</h3>
 
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-26-B8842F?labelColor=22252A" alt="macOS 26">
@@ -13,18 +13,15 @@
   <img src="https://img.shields.io/badge/Rust-1.98-B8842F?labelColor=22252A" alt="Rust 1.98">
 </p>
 
-Bremen은 이미 쓰는 AI 코딩 CLI들을 한 팀으로 묶는 로컬 macOS 앱이다. 작업을 맡기면 리드 에이전트가 일을 역할에 나누고, 역할마다 사용자가 고른 CLI와 모델로 실행해 검증된 결과까지 이어 간다. CLI는 자기 도구·설정·로그인을 그대로 쓰고, Bremen은 사용자의 선택과 승인을 전한다.
+Bremen은 여러 AI 모델과의 작업을 한곳에서 진행하는 로컬 macOS 앱이다. 사용자가 어떤 모델에 무엇을 맡길지 정하고, 각 대화를 독립적으로 이어가며, 선택한 메시지나 결과를 다른 대화에 전달한다. Bremen은 공식 코딩 CLI를 연결하고 그 도구·설정·승인 흐름을 활용한다.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/app-ko-dark.png">
-  <img src="docs/assets/app-ko-light.png" alt="Bremen 작업 화면: Codex의 리드가 Claude의 Architecture로 원인을 찾고 Codex의 Coding에 수정을 맡기며, 오른쪽에 바뀐 파일이 보인다">
-</picture>
+Rust 코어에는 독립 대화 실행 경로가 있다. 아래 동작은 합의한 설계이며, 데스크톱 호스트와 화면은 아직 팀과 Lead 구조를 사용한다. 결정과 한계는 [제품 기준](docs/product-contract.md), 새 구조와 현재 코드 배치는 [구조](docs/architecture.md)에 정리한다.
 
-## 동작 방식
+## 설계한 동작
 
-1. 로그인해 둔 CLI를 연결한다: Codex, Claude Code, Antigravity 중 하나면 된다.
-2. Lead가 작업을 계획하고 팀의 다른 역할(Architecture, Coding 등)을 부른다. 역할마다 사용자가 고른 모델과 effort로 실행된다.
-3. 역할은 Lead에게 보고하고, Lead는 실제 실행으로 결과를 확인하며 사용자가 정할 선택일 때만 묻는다.
+1. 모델을 골라 대화를 바로 시작한다. 관련 대화는 필요할 때 작업으로 묶는다.
+2. 각 모델은 사용자가 맡긴 범위에서 일한다. 사용자는 지시를 추가하거나 다음 실행의 설정을 바꾸고, 필요하면 실행을 중단한다.
+3. 선택한 내용과 출처를 다른 대화에 전달한다. 같은 대화에서는 모델을 바꿔도 최신 진행을 이어간다.
 
 ## 빌드와 실행
 
