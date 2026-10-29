@@ -6,27 +6,6 @@ use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
-/// User-recorded work progress, not provider execution state or proof of success.
-/// Only the existing conversation runtime can report a live execution.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
-pub enum JobProgress {
-    Planned,
-    InProgress,
-    WaitingForInput { question: String },
-    Completed { summary: String },
-}
-
-impl JobProgress {
-    fn validate(&self) -> Result<()> {
-        match self {
-            Self::WaitingForInput { question } => text(question, "the question"),
-            Self::Completed { summary } => text(summary, "a result summary"),
-            Self::Planned | Self::InProgress => Ok(()),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Job {
     pub id: i64,
@@ -38,7 +17,6 @@ pub struct Job {
     /// Assigned team preset. Promotion preserves the conversation's existing
     /// settings separately; a later execution must validate its effective choice.
     pub role: TeamRole,
-    pub progress: JobProgress,
 }
 
 pub(super) fn insert(
@@ -67,7 +45,6 @@ pub(super) fn insert(
         revision: 0,
         purpose,
         role,
-        progress: JobProgress::Planned,
     };
     save(db, "work_jobs", id, &job)?;
     Ok(job)
@@ -115,22 +92,14 @@ impl Store {
         list(&self.db, "work_jobs", task)
     }
 
-    pub fn update_work_job(
-        &mut self,
-        id: i64,
-        expected: i64,
-        purpose: &str,
-        progress: JobProgress,
-    ) -> Result<Job> {
+    pub fn update_work_job(&mut self, id: i64, expected: i64, purpose: &str) -> Result<Job> {
         text(purpose, "a job purpose")?;
-        progress.validate()?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut job: Job = read(&tx, "work_jobs", id)?;
         revision(job.revision, expected)?;
         job.purpose = purpose.to_owned();
-        job.progress = progress;
         job.revision += 1;
         save(&tx, "work_jobs", id, &job)?;
         tx.commit()?;

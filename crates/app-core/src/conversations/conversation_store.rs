@@ -368,6 +368,7 @@ impl Store {
             &(policy, observations),
         )?;
         let run = ConversationRun {
+            work: crate::work::ToolConnection::bind(&tx, value.id)?,
             attempt_id: attempt.id,
             conversation_id: value.id,
             settings: value.settings.clone(),

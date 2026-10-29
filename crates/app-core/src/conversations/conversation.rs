@@ -93,6 +93,9 @@ pub enum ContinuationStatus {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ConversationRun {
+    /// Tool authority captured at admission, before the provider is connected.
+    #[serde(default)]
+    pub work: Option<crate::work::ToolConnection>,
     pub attempt_id: i64,
     pub conversation_id: i64,
     pub settings: ConversationSettings,
@@ -112,5 +115,6 @@ impl ConversationRun {
             && self.session_id == other.session_id
             && self.connection == other.connection
             && self.settings.model == other.settings.model
+            && self.work == other.work
     }
 }

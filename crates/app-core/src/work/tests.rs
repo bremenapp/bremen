@@ -396,19 +396,11 @@ fn source_and_artifact_snapshots_survive_later_changes() -> Result<()> {
             "x".into()
         )
         .is_err());
-    let completed = p.store.update_work_job(
-        job.id,
-        0,
-        "Write the API contract",
-        JobProgress::Completed {
-            summary: "A user-recorded result".into(),
-        },
-    )?;
-    assert_eq!(completed.revision, 1);
-    assert!(p
+    let completed = p
         .store
-        .update_work_job(job.id, 0, "Stale purpose", JobProgress::InProgress)
-        .is_err());
+        .update_work_job(job.id, 0, "Write the API contract")?;
+    assert_eq!(completed.revision, 1);
+    assert!(p.store.update_work_job(job.id, 0, "Stale purpose").is_err());
     assert!(p.store.conversation_attempt(job.conversation_id)?.is_none());
     let store = Store::open(&p.db)?;
     assert_eq!(
@@ -475,5 +467,104 @@ fn task_team_history_upgrades_old_records_and_rolls_back_failed_changes() -> Res
     assert_eq!(reopened.work_task_team(task.id, None)?.team, team);
     assert!(reopened.work_task_team(task.id, Some(2)).is_err());
     assert!(reopened.conversations()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn old_progress_migrates_once_without_inventing_model_execution() -> Result<()> {
+    let mut p = Project::try_new()?;
+    let task = setup(&mut p)?;
+    for progress in [
+        json!({"status":"planned"}),
+        json!({"status":"in_progress"}),
+        json!({"status":"waiting_for_input","question":"Can discounts stack?"}),
+        json!({"status":"completed","summary":"Original user summary"}),
+    ] {
+        let job = p.store.create_work_job(task.id, "build", "Implement")?;
+        p.store.db.execute(
+            "UPDATE work_jobs SET data=json_set(data,'$.progress',json(?1)) WHERE id=?2",
+            rusqlite::params![progress.to_string(), job.id],
+        )?;
+    }
+    for _ in 0..2 {
+        let store = Store::open(&p.db)?;
+        let questions = store.work_questions(task.id)?;
+        let reports = store.work_reports(task.id)?;
+        assert_eq!(questions.len(), 1);
+        assert_eq!(reports.len(), 1);
+        assert_eq!(questions[0].author, RecordAuthor::LegacyUser);
+        assert_eq!(questions[0].text, "Can discounts stack?");
+        assert_eq!(reports[0].author, RecordAuthor::LegacyUser);
+        assert_eq!(reports[0].report.text, "Original user summary");
+        for job in store.work_jobs(task.id)? {
+            assert!(serde_json::to_value(&job)?.get("progress").is_none());
+            assert!(store.conversation_attempt(job.conversation_id)?.is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn question_answers_close_once_and_only_link_decisions_in_the_same_task() -> Result<()> {
+    let mut p = Project::try_new()?;
+    let task = setup(&mut p)?;
+    let other = setup(&mut p)?;
+    let job = p.store.create_work_job(task.id, "build", "Implement")?;
+    let question = super::question::insert(
+        &p.store.db,
+        &job,
+        RecordAuthor::LegacyUser,
+        "Choose?".into(),
+    )?;
+    let own_decision = p.store.append_work_decision(
+        task.id,
+        DecisionChange::Add {
+            text: "No discounts".into(),
+        },
+        None,
+    )?;
+    let other_decision = p.store.append_work_decision(
+        other.id,
+        DecisionChange::Add {
+            text: "Unrelated".into(),
+        },
+        None,
+    )?;
+    assert!(p
+        .store
+        .link_work_question_decision(question.id, own_decision.id)
+        .is_err());
+    let invalid = QuestionAnswer {
+        text: "No".into(),
+        decision_id: Some(other_decision.id),
+    };
+    assert!(p.store.answer_work_question(question.id, invalid).is_err());
+    assert!(p.store.work_question(question.id)?.answer.is_none());
+    let answer = QuestionAnswer {
+        text: "No".into(),
+        decision_id: None,
+    };
+    p.store.answer_work_question(question.id, answer.clone())?;
+    p.store.answer_work_question(question.id, answer)?;
+    assert!(p
+        .store
+        .link_work_question_decision(question.id, other_decision.id)
+        .is_err());
+    p.store
+        .link_work_question_decision(question.id, own_decision.id)?;
+    p.store
+        .link_work_question_decision(question.id, own_decision.id)?;
+    let reopened = Store::open(&p.db)?;
+    assert_eq!(
+        reopened
+            .work_question(question.id)?
+            .answer
+            .unwrap()
+            .decision_id,
+        Some(own_decision.id)
+    );
+    assert!(reopened
+        .conversation_attempt(job.conversation_id)?
+        .is_none());
     Ok(())
 }

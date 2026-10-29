@@ -40,6 +40,12 @@ pub(crate) fn name(index: usize) -> String {
 
 impl Tools {
     pub fn for_attempt(store: &Store, attempt: &Attempt) -> Result<Self> {
+        if store.work_tools_enabled(attempt.id)? {
+            return Ok(Self {
+                specs: crate::work::tool_specs(),
+                pending: VecDeque::new(),
+            });
+        }
         if !is_lead(store, attempt)? {
             return Ok(Self::default());
         }

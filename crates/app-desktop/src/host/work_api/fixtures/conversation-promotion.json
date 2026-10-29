@@ -63,9 +63,6 @@
       "address": "bremen://jobs/1",
       "conversation_id": 1,
       "id": 1,
-      "progress": {
-        "status": "planned"
-      },
       "purpose": "기존 대화에서 요구사항 구체화",
       "revision": 0,
       "role": {
@@ -159,9 +156,6 @@
         "address": "bremen://jobs/1",
         "conversation_id": 1,
         "id": 1,
-        "progress": {
-          "status": "planned"
-        },
         "purpose": "기존 대화에서 요구사항 구체화",
         "revision": 0,
         "role": {
@@ -196,7 +190,9 @@
           }
         },
         "task_id": 1
-      }
+      },
+      "questions": [],
+      "reports": []
     },
     "task": {
       "artifacts": [],
@@ -205,10 +201,20 @@
         {
           "address": "bremen://jobs/1",
           "conversation_id": 1,
-          "id": 1,
-          "progress": {
-            "status": "planned"
+          "execution": {
+            "active": false,
+            "active_settings": null,
+            "approval": null,
+            "attempt": null,
+            "can_recover": false,
+            "can_resume": true,
+            "error": null,
+            "follow_up": null,
+            "phase": "idle",
+            "recovery": null,
+            "run": null
           },
+          "id": 1,
           "purpose": "기존 대화에서 요구사항 구체화",
           "revision": 0,
           "role": {
@@ -245,6 +251,8 @@
           "task_id": 1
         }
       ],
+      "questions": [],
+      "reports": [],
       "sources": [],
       "task": {
         "address": "bremen://tasks/1",

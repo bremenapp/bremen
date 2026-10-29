@@ -332,6 +332,26 @@ impl ConversationSession {
                 self.terminal = terminal;
             }
         }
+        if self.run.work.is_some() {
+            // The connection supplies its admitted run ID; tool arguments cannot
+            // choose another job, turn a report into a decision, or launch work.
+            if let Some(call) = self.native.take_role_call(&mut self.store)? {
+                let stopped = self.closed || self.cancelling || self.terminal.is_some();
+                let stop = self.stop.as_deref();
+                let result = crate::work::execute_tool(
+                    &mut self.store,
+                    self.run.attempt_id,
+                    &call.name,
+                    call.arguments,
+                    || stopped || stop.is_some_and(|s| s.load(Ordering::Acquire)),
+                );
+                let (text, success) = match result {
+                    Ok(value) => (serde_json::to_string(&value)?, true),
+                    Err(error) => (error.to_string(), false),
+                };
+                self.native.role_result(&call.receipt, &text, success)?;
+            }
+        }
         self.store.flush_timeline_due()?;
         if std::mem::take(&mut self.input_pending)
             && self.terminal.is_none()
