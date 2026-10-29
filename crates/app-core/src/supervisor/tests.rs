@@ -791,6 +791,20 @@ impl Drop for HostGuard {
 }
 
 #[test]
+fn recovery_rejects_a_missing_process_record_after_preparation() {
+    let mut p = Project::new();
+    p.store.prepare_process(p.attempt.id).unwrap();
+    p.store.db.execute("DELETE FROM processes", []).unwrap();
+    assert!(p.store.attempt(p.attempt.id).unwrap().ended_ms.is_none());
+    let error = super::recover(&mut p.store, p.attempt.id, ProviderStop::default()).unwrap_err();
+    assert!(error.to_string().contains("process record is missing"));
+    let attempt = p.store.attempt(p.attempt.id).unwrap();
+    assert!(attempt.ended_ms.is_none());
+    assert!(attempt.stop.is_none());
+    assert!(crate::store::workspace_free(&p.store.db, &p.task.workspace).is_err());
+}
+
+#[test]
 fn supervisor_sigkill_before_exec_never_starts_command() {
     let mut p = Project::new();
     let mut host = HostGuard(host(&p, "gate"));

@@ -755,3 +755,185 @@ fn clean_cancellation_retires_an_earlier_approval_answer_error() -> Result<()> {
     assert!(stopped["execution"]["error"].is_null());
     Ok(())
 }
+
+#[test]
+fn cleanup_recovery_keeps_other_conversations_running_and_requires_a_fresh_confirmation(
+) -> Result<()> {
+    let (project, mut host, settings) = fixture()?;
+    let a = create(&mut host, &settings, Some(project.workspace.clone()))?;
+    let b = create(&mut host, &settings, Some(project.workspace.clone()))?;
+    project.mode(Provider::Codex, "hold")?;
+    send(&mut host, a, "a", "Continue independently")?;
+    call(&mut host, ConversationRequest::Start { conversation_id: a })?;
+    let running = wait_for(&mut host, a, |v| v["execution"]["phase"] == "running")?;
+    let active_run = running["execution"]["run"]["attempt_id"].as_i64().unwrap();
+    assert!(call(
+        &mut host,
+        ConversationRequest::Recover {
+            conversation_id: a,
+            previous_run: active_run
+        }
+    )
+    .is_err());
+    project.mode(Provider::Codex, "early-eof")?;
+    send(&mut host, b, "b", "Fail in the protocol")?;
+    let db = rusqlite::Connection::open(project.root.path().join("tasks.sqlite"))?;
+    db.execute_batch(&format!("CREATE TRIGGER fail_delivery BEFORE UPDATE ON conversation_messages WHEN NEW.conversation_id={b} AND json_extract(NEW.data,'$.submitted_run') IS NOT NULL BEGIN SELECT RAISE(FAIL,'fixture delivery receipt failed'); END;"))?;
+    call(&mut host, ConversationRequest::Start { conversation_id: b })?;
+    let failed = wait_for(&mut host, b, |v| v["execution"]["can_recover"] == true)?;
+    db.execute_batch("DROP TRIGGER fail_delivery")?;
+    assert!(failed["messages"][0]["submission_started_run"].is_number());
+    assert!(failed["messages"][0]["submitted_run"].is_null());
+    let run = failed["execution"]["run"]["attempt_id"].as_i64().unwrap();
+    let messages = failed["messages"].clone();
+    let request = json!({"op":"conversation", "request":{"action":"recover", "conversation_id":b, "previous_run":run}});
+    let accepted = host.dispatch(serde_json::from_value(request.clone())?)?;
+    let first = wait_for(&mut host, b, |v| {
+        v["execution"]["approval"]["kind"] == "execution_cleanup"
+    })?;
+    assert_eq!(read(&mut host, a)?["execution"]["phase"], "running");
+    assert!(call(&mut host, ConversationRequest::Start { conversation_id: b }).is_err());
+    let old = first["execution"]["approval"].clone();
+    call(
+        &mut host,
+        ConversationRequest::Answer {
+            conversation_id: b,
+            run_id: run,
+            receipt: old["receipt"].as_str().unwrap().into(),
+            decision: ConversationDecision::Decline,
+            content: None,
+        },
+    )?;
+    wait_for(&mut host, b, |v| v["execution"]["can_recover"] == true)?;
+    call(
+        &mut host,
+        ConversationRequest::Recover {
+            conversation_id: b,
+            previous_run: run,
+        },
+    )?;
+    let second = wait_for(&mut host, b, |v| v["execution"]["approval"].is_object())?;
+    assert_ne!(second["execution"]["approval"]["receipt"], old["receipt"]);
+    assert!(approve(&mut host, b, &first).is_err());
+    approve(&mut host, b, &second)?;
+    let recovered = wait_for(&mut host, b, |v| v["execution"]["active"] == false)?;
+    assert_eq!(recovered["messages"], messages);
+    assert_eq!(
+        recovered["execution"]["attempt"]["stop"]["confirmed_by"],
+        "user"
+    );
+    assert_eq!(recovered["execution"]["can_recover"], false);
+    assert_eq!(
+        recovered["execution"]["can_resume"], false,
+        "uncertain input cannot be replayed"
+    );
+    assert_eq!(read(&mut host, a)?["execution"]["phase"], "running");
+    assert_eq!(host.store.conversation_runs(b)?.len(), 1);
+    export_contract_example(
+        "cleanup",
+        &json!({"request":request,"accepted":accepted,"confirmation":second,"recovered":recovered}),
+        &project,
+    )?;
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn cleanup_can_be_retried_after_shutdown_and_cancellation_invalidates_its_receipt() -> Result<()> {
+    let (project, mut host, settings) = fixture()?;
+    let id = create(&mut host, &settings, None)?;
+    project.mode(Provider::Codex, "early-eof")?;
+    send(&mut host, id, "one", "Preserve this execution")?;
+    call(
+        &mut host,
+        ConversationRequest::Start {
+            conversation_id: id,
+        },
+    )?;
+    let failed = wait_for(&mut host, id, |v| v["execution"]["can_recover"] == true)?;
+    let run = failed["execution"]["run"]["attempt_id"].as_i64().unwrap();
+    assert!(host.dispatch(Request::Shutdown {}).is_err());
+    call(
+        &mut host,
+        ConversationRequest::Recover {
+            conversation_id: id,
+            previous_run: run,
+        },
+    )?;
+    let first = wait_for(&mut host, id, |v| v["execution"]["approval"].is_object())?;
+    assert!(host.dispatch(Request::Shutdown {}).is_err());
+    assert!(read(&mut host, id)?["execution"]["approval"].is_null());
+    assert!(approve(&mut host, id, &first).is_err());
+    call(
+        &mut host,
+        ConversationRequest::Recover {
+            conversation_id: id,
+            previous_run: run,
+        },
+    )?;
+    let second = wait_for(&mut host, id, |v| v["execution"]["approval"].is_object())?;
+    assert_ne!(
+        first["execution"]["approval"]["receipt"],
+        second["execution"]["approval"]["receipt"]
+    );
+    approve(&mut host, id, &second)?;
+    wait_for(&mut host, id, |v| v["execution"]["active"] == false)?;
+    assert!(call(
+        &mut host,
+        ConversationRequest::Start {
+            conversation_id: id
+        }
+    )
+    .is_err());
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn cleanup_retries_retained_cursor_writes_without_replaying_completed_work() -> Result<()> {
+    let (project, mut host, settings) = fixture()?;
+    let id = create(&mut host, &settings, None)?;
+    send(&mut host, id, "one", "Complete once")?;
+    call(
+        &mut host,
+        ConversationRequest::Start {
+            conversation_id: id,
+        },
+    )?;
+    let pending = wait_for(&mut host, id, |v| v["execution"]["approval"].is_object())?;
+    let db = rusqlite::Connection::open(&project.db)?;
+    db.execute_batch("CREATE TRIGGER fail_cursor BEFORE UPDATE ON conversation_runs BEGIN SELECT RAISE(FAIL,'fixture cursor persistence failed'); END;")?;
+    approve(&mut host, id, &pending)?;
+    let failed = wait_for(&mut host, id, |v| v["execution"]["can_recover"] == true)?;
+    let run = failed["execution"]["run"]["attempt_id"].as_i64().unwrap();
+    call(
+        &mut host,
+        ConversationRequest::Recover {
+            conversation_id: id,
+            previous_run: run,
+        },
+    )?;
+    wait_for(&mut host, id, |v| {
+        v["execution"]["can_recover"] == true
+            && v["execution"]["error"]
+                .as_str()
+                .is_some_and(|s| s.contains("cursor persistence failed"))
+    })?;
+    db.execute_batch("DROP TRIGGER fail_cursor")?;
+    call(
+        &mut host,
+        ConversationRequest::Recover {
+            conversation_id: id,
+            previous_run: run,
+        },
+    )?;
+    let recovered = wait_for(&mut host, id, |v| v["execution"]["active"] == false)?;
+    assert_eq!(recovered["messages"], failed["messages"]);
+    assert!(recovered["execution"]["recovery"]["resume_run"].is_null());
+    assert!(recovered["execution"]["recovery"]["retry_at_ms"].is_null());
+    assert_eq!(recovered["execution"]["can_resume"], false);
+    assert_eq!(host.store.conversation_runs(id)?.len(), 1);
+    assert!(recovered["execution"]["approval"].is_null());
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}

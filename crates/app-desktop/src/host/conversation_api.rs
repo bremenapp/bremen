@@ -54,6 +54,11 @@ pub enum ConversationRequest {
     Interrupt {
         conversation_id: i64,
     },
+    /// Cleanup only. Targets the observed latest run; never resends input.
+    Recover {
+        conversation_id: i64,
+        previous_run: i64,
+    },
     RetryMessage {
         conversation_id: i64,
         message_seq: i64,
@@ -102,6 +107,7 @@ impl ConversationRequest {
                 | Self::History { .. }
                 | Self::Interrupt { .. }
                 | Self::Answer { .. }
+                | Self::Recover { .. }
         )
     }
 }
@@ -221,11 +227,29 @@ impl AppHost {
                 self.conversations.interrupt(conversation_id)?;
                 conversation_id
             }
+            ConversationRequest::Recover {
+                conversation_id,
+                previous_run,
+            } => {
+                self.conversations.recover(
+                    Store::open(&self.directory.join("tasks.sqlite"))?,
+                    conversation_id,
+                    previous_run,
+                )?;
+                conversation_id
+            }
             ConversationRequest::RetryMessage {
                 conversation_id,
                 message_seq,
                 previous_run,
             } => {
+                ensure!(
+                    !self
+                        .conversations
+                        .execution(&self.store, conversation_id)?
+                        .active,
+                    "Stop this conversation before retrying its message"
+                );
                 self.store.retry_conversation_message(
                     conversation_id,
                     message_seq,

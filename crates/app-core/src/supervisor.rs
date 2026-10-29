@@ -1107,16 +1107,46 @@ impl Drop for RunningProcess {
 /// Explicit restart reconciliation. Never reruns the saved command. Unknown
 /// identity, active owner or provider cleanup leaves the core lease in place.
 pub fn recover(store: &mut Store, id: i64, provider: ProviderStop) -> Result<StopEvidence> {
+    recover_with(store, id, provider, |_| Ok(()))
+}
+
+/// Run the caller's durable recovery intent after acquiring ownership, before
+/// physical cleanup can release the lease. A live supervisor is never modified.
+pub(crate) fn recover_with(
+    store: &mut Store,
+    id: i64,
+    provider: ProviderStop,
+    before_cleanup: impl FnOnce(&Store) -> Result<()>,
+) -> Result<StopEvidence> {
     crate::diagnostic!("process", "attempt {id} recovery requested");
     let _claim = Claim::acquire(store, id)?;
-    let mut record = store
-        .process(id)?
-        .context("no supervised launch to recover")?;
     let attempt = store.attempt(id)?;
     ensure!(
         !attempt.stop.as_ref().is_some_and(StopEvidence::confirmed),
         "attempt already reconciled"
     );
+    before_cleanup(store)?;
+    let Some(mut record) = store.process(id)? else {
+        ensure!(
+            attempt.ended_ms.is_none() && !store.process_was_prepared(id)?,
+            "The supervised process record is missing; execution cleanup cannot be confirmed"
+        );
+        // Admission can commit before a supervisor is created. Holding the
+        // same claim as spawn, then ending the attempt, closes that launch gap:
+        // prepare_process rejects this attempt even after the claim is released.
+        // Its audit event commits with the process record, so a missing record
+        // after preparation cannot be mistaken for this pre-launch gap.
+        let proof = StopEvidence {
+            scope: crate::StopScope::OwnedProcesses,
+            provider_finished: true,
+            owned_processes_stopped: true,
+            external_writers_stopped: false,
+            detail: "No supervised launch was registered; no provider work started".into(),
+            confirmed_by: None,
+        };
+        store.finish_attempt(id, Outcome::Failed, proof.clone())?;
+        return Ok(proof);
+    };
     if matches!(
         record.phase,
         ProcessPhase::Preparing | ProcessPhase::NeverExecuted

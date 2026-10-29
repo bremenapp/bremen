@@ -15,6 +15,25 @@ pub(crate) struct Transition {
     pub external_writers_possible: Option<bool>,
 }
 
+/// Read a terminal observation without opening or resuming a provider session.
+pub(crate) fn saved_turn_status(
+    store: &crate::Store,
+    provider: Provider,
+    id: i64,
+) -> Result<Option<TurnStatus>> {
+    Ok(match provider {
+        Provider::Codex => store
+            .provider_state::<CodexState>(id)?
+            .and_then(|s| s.turn_status),
+        Provider::Claude => store
+            .provider_state::<ClaudeState>(id)?
+            .and_then(|s| s.turn_status),
+        Provider::Antigravity => store
+            .provider_state::<AntigravityState>(id)?
+            .and_then(|s| s.turn_status),
+    })
+}
+
 // A direct question belongs to one call's conversation even though its turn
 // has stricter permissions. Later work must use that conversation's latest
 // usage baseline, including the question, rather than charge its tokens twice.

@@ -31,20 +31,21 @@
         },
         "writes_workspace": true
       },
-      "workspace": "/example/app-data/conversations/chat-OBZgnW"
+      "workspace": "/example/app-data/conversations/chat-hNkthz"
     },
     "execution": {
       "active": false,
       "active_settings": null,
       "approval": null,
       "attempt": null,
+      "can_recover": false,
       "can_resume": true,
       "error": null,
       "phase": "paused",
       "recovery": {
         "detail": "300m: quota limit reached",
         "reason": "quota",
-        "resets_ms": 1793247557000,
+        "resets_ms": 1793251533000,
         "resume_run": null,
         "retry_at_ms": null,
         "retry_count": 0,
@@ -103,7 +104,7 @@
         },
         "writes_workspace": true
       },
-      "workspace": "/example/app-data/conversations/chat-OBZgnW"
+      "workspace": "/example/app-data/conversations/chat-hNkthz"
     },
     "execution": {
       "active": true,
@@ -136,15 +137,16 @@
       },
       "approval": null,
       "attempt": null,
+      "can_recover": false,
       "can_resume": false,
       "error": null,
       "phase": "waiting_for_quota",
       "recovery": {
         "detail": "300m: quota limit reached",
         "reason": "quota",
-        "resets_ms": 1793247557000,
+        "resets_ms": 1793251533000,
         "resume_run": null,
-        "retry_at_ms": 1793247562000,
+        "retry_at_ms": 1793251538000,
         "retry_count": 0,
         "window": "300m"
       },

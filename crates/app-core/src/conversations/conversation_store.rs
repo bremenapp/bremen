@@ -101,6 +101,10 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(
+            !tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_recovery WHERE conversation_id=?1 AND json_extract(data,'$.reason')='cleanup_required')", [id], |r| r.get::<_, bool>(0))?,
+            "Finish execution cleanup recovery before retrying input"
+        );
         let mut message: ConversationMessage = decode(tx.query_row(
             "SELECT data FROM conversation_messages WHERE conversation_id=?1 AND seq=?2",
             params![id, seq],
@@ -303,6 +307,10 @@ impl Store {
             |r| r.get(0),
         )?;
         let previous = store::last_attempt(&tx, task_id)?;
+        ensure!(
+            !tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_recovery WHERE conversation_id=?1 AND json_extract(data,'$.reason')='cleanup_required')", [value.id], |r| r.get::<_, bool>(0))?,
+            "Recover execution cleanup before starting this conversation"
+        );
         ensure!(
             previous.as_ref().is_none_or(|p| p.ended_ms.is_some()
                 && p.stop.as_ref().is_some_and(crate::StopEvidence::confirmed)),

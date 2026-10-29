@@ -1,0 +1,634 @@
+{
+  "accepted": {
+    "conversation": {
+      "group": null,
+      "id": 2,
+      "revision": 0,
+      "settings": {
+        "billing": "Subscription",
+        "instructions": "Complete the request",
+        "model": {
+          "account": "account-fixture",
+          "model": "fixture-model",
+          "product": "codex",
+          "provider": "openai"
+        },
+        "selection": {
+          "effort": {
+            "kind": "level",
+            "value": "low"
+          },
+          "preferences": {
+            "effort": {
+              "mode": "auto"
+            },
+            "model": {
+              "mode": "auto"
+            },
+            "speed": "standard"
+          },
+          "reason": "Fixture choice"
+        },
+        "writes_workspace": true
+      },
+      "workspace": "/example/app-data/workspace"
+    },
+    "execution": {
+      "active": true,
+      "active_settings": {
+        "billing": "Subscription",
+        "instructions": "Complete the request",
+        "model": {
+          "account": "account-fixture",
+          "model": "fixture-model",
+          "product": "codex",
+          "provider": "openai"
+        },
+        "selection": {
+          "effort": {
+            "kind": "level",
+            "value": "low"
+          },
+          "preferences": {
+            "effort": {
+              "mode": "auto"
+            },
+            "model": {
+              "mode": "auto"
+            },
+            "speed": "standard"
+          },
+          "reason": "Fixture choice"
+        },
+        "writes_workspace": true
+      },
+      "approval": null,
+      "attempt": {
+        "account_label": null,
+        "assignment": {
+          "billing": "Subscription",
+          "model": {
+            "account": "account-fixture",
+            "model": "fixture-model",
+            "product": "codex",
+            "provider": "openai"
+          },
+          "purpose": "work",
+          "role": "conversation",
+          "selection": {
+            "effort": {
+              "kind": "level",
+              "value": "low"
+            },
+            "preferences": {
+              "effort": {
+                "mode": "auto"
+              },
+              "model": {
+                "mode": "auto"
+              },
+              "speed": "standard"
+            },
+            "reason": "Fixture choice"
+          },
+          "team": null,
+          "writes_workspace": true
+        },
+        "ended_ms": 1793247933637,
+        "id": 2,
+        "input_checkpoint": 2,
+        "last_seq": 0,
+        "outcome": "Cancelled",
+        "parent_attempt": null,
+        "previous_attempt": null,
+        "previous_seq": null,
+        "question_for": null,
+        "question_id": null,
+        "reason": "User started this conversation",
+        "started_ms": 1793247933477,
+        "stop": {
+          "detail": "local process group stopped=true; provider evidence: unavailable",
+          "external_writers_stopped": false,
+          "owned_processes_stopped": true,
+          "provider_finished": false,
+          "scope": "all_writers"
+        },
+        "stop_requested": "Cancelled",
+        "task_id": 3
+      },
+      "can_recover": false,
+      "can_resume": false,
+      "error": null,
+      "phase": "recovering",
+      "recovery": {
+        "detail": "Execution cleanup recovery requested",
+        "reason": "cleanup_required",
+        "resets_ms": null,
+        "resume_run": null,
+        "retry_at_ms": null,
+        "retry_count": 0,
+        "window": null
+      },
+      "run": {
+        "attempt_id": 2,
+        "connection": {
+          "account": "account-fixture",
+          "billing": "Subscription",
+          "cli_version": "0.159.2",
+          "executable": "/example/app-data/codex/peer",
+          "profile": null,
+          "provider": "codex"
+        },
+        "context_through": 0,
+        "continuation": null,
+        "conversation_id": 2,
+        "policy": {
+          "account_credits": {},
+          "models": [
+            {
+              "allow_workspace_write": true,
+              "limits": [
+                {
+                  "max_age_ms": 60000,
+                  "max_percent": 90.0,
+                  "window": "300m"
+                },
+                {
+                  "max_age_ms": 60000,
+                  "max_percent": 90.0,
+                  "window": "10080m"
+                }
+              ],
+              "model": {
+                "account": "account-fixture",
+                "model": "fixture-model",
+                "product": "codex",
+                "provider": "openai"
+              }
+            }
+          ],
+          "revision": "desktop-1793247933137157000"
+        },
+        "session_id": "fixture-native-2",
+        "settings": {
+          "billing": "Subscription",
+          "instructions": "Complete the request",
+          "model": {
+            "account": "account-fixture",
+            "model": "fixture-model",
+            "product": "codex",
+            "provider": "openai"
+          },
+          "selection": {
+            "effort": {
+              "kind": "level",
+              "value": "low"
+            },
+            "preferences": {
+              "effort": {
+                "mode": "auto"
+              },
+              "model": {
+                "mode": "auto"
+              },
+              "speed": "standard"
+            },
+            "reason": "Fixture choice"
+          },
+          "writes_workspace": true
+        }
+      }
+    },
+    "messages": [
+      {
+        "kind": "user",
+        "seq": 1,
+        "source": null,
+        "submission_started_run": 2,
+        "submitted_run": null,
+        "text": "Fail in the protocol"
+      }
+    ]
+  },
+  "confirmation": {
+    "conversation": {
+      "group": null,
+      "id": 2,
+      "revision": 0,
+      "settings": {
+        "billing": "Subscription",
+        "instructions": "Complete the request",
+        "model": {
+          "account": "account-fixture",
+          "model": "fixture-model",
+          "product": "codex",
+          "provider": "openai"
+        },
+        "selection": {
+          "effort": {
+            "kind": "level",
+            "value": "low"
+          },
+          "preferences": {
+            "effort": {
+              "mode": "auto"
+            },
+            "model": {
+              "mode": "auto"
+            },
+            "speed": "standard"
+          },
+          "reason": "Fixture choice"
+        },
+        "writes_workspace": true
+      },
+      "workspace": "/example/app-data/workspace"
+    },
+    "execution": {
+      "active": true,
+      "active_settings": {
+        "billing": "Subscription",
+        "instructions": "Complete the request",
+        "model": {
+          "account": "account-fixture",
+          "model": "fixture-model",
+          "product": "codex",
+          "provider": "openai"
+        },
+        "selection": {
+          "effort": {
+            "kind": "level",
+            "value": "low"
+          },
+          "preferences": {
+            "effort": {
+              "mode": "auto"
+            },
+            "model": {
+              "mode": "auto"
+            },
+            "speed": "standard"
+          },
+          "reason": "Fixture choice"
+        },
+        "writes_workspace": true
+      },
+      "approval": {
+        "answering": false,
+        "detail": {
+          "message": "Confirm only after this execution's provider tasks, queues and detached effects have stopped. Cleanup does not resend messages or resume work.",
+          "stop": {
+            "detail": "local process group stopped=true; provider evidence: local process group stopped=true; provider evidence: unavailable",
+            "external_writers_stopped": false,
+            "owned_processes_stopped": true,
+            "provider_finished": false,
+            "scope": "all_writers"
+          },
+          "workspace": "/example/app-data/workspace"
+        },
+        "kind": "execution_cleanup",
+        "receipt": "5474dc746a3efa2554e982358e7bf69be53fe5558a9e1672cef9511afd45a854",
+        "run_id": 2
+      },
+      "attempt": {
+        "account_label": null,
+        "assignment": {
+          "billing": "Subscription",
+          "model": {
+            "account": "account-fixture",
+            "model": "fixture-model",
+            "product": "codex",
+            "provider": "openai"
+          },
+          "purpose": "work",
+          "role": "conversation",
+          "selection": {
+            "effort": {
+              "kind": "level",
+              "value": "low"
+            },
+            "preferences": {
+              "effort": {
+                "mode": "auto"
+              },
+              "model": {
+                "mode": "auto"
+              },
+              "speed": "standard"
+            },
+            "reason": "Fixture choice"
+          },
+          "team": null,
+          "writes_workspace": true
+        },
+        "ended_ms": 1793247933637,
+        "id": 2,
+        "input_checkpoint": 2,
+        "last_seq": 0,
+        "outcome": "Cancelled",
+        "parent_attempt": null,
+        "previous_attempt": null,
+        "previous_seq": null,
+        "question_for": null,
+        "question_id": null,
+        "reason": "User started this conversation",
+        "started_ms": 1793247933477,
+        "stop": {
+          "detail": "local process group stopped=true; provider evidence: unavailable",
+          "external_writers_stopped": false,
+          "owned_processes_stopped": true,
+          "provider_finished": false,
+          "scope": "all_writers"
+        },
+        "stop_requested": "Cancelled",
+        "task_id": 3
+      },
+      "can_recover": false,
+      "can_resume": false,
+      "error": null,
+      "phase": "awaiting_approval",
+      "recovery": {
+        "detail": "Owned processes stopped, but provider work and detached effects still need confirmation",
+        "reason": "cleanup_required",
+        "resets_ms": null,
+        "resume_run": null,
+        "retry_at_ms": null,
+        "retry_count": 0,
+        "window": null
+      },
+      "run": {
+        "attempt_id": 2,
+        "connection": {
+          "account": "account-fixture",
+          "billing": "Subscription",
+          "cli_version": "0.159.2",
+          "executable": "/example/app-data/codex/peer",
+          "profile": null,
+          "provider": "codex"
+        },
+        "context_through": 0,
+        "continuation": null,
+        "conversation_id": 2,
+        "policy": {
+          "account_credits": {},
+          "models": [
+            {
+              "allow_workspace_write": true,
+              "limits": [
+                {
+                  "max_age_ms": 60000,
+                  "max_percent": 90.0,
+                  "window": "300m"
+                },
+                {
+                  "max_age_ms": 60000,
+                  "max_percent": 90.0,
+                  "window": "10080m"
+                }
+              ],
+              "model": {
+                "account": "account-fixture",
+                "model": "fixture-model",
+                "product": "codex",
+                "provider": "openai"
+              }
+            }
+          ],
+          "revision": "desktop-1793247933137157000"
+        },
+        "session_id": "fixture-native-2",
+        "settings": {
+          "billing": "Subscription",
+          "instructions": "Complete the request",
+          "model": {
+            "account": "account-fixture",
+            "model": "fixture-model",
+            "product": "codex",
+            "provider": "openai"
+          },
+          "selection": {
+            "effort": {
+              "kind": "level",
+              "value": "low"
+            },
+            "preferences": {
+              "effort": {
+                "mode": "auto"
+              },
+              "model": {
+                "mode": "auto"
+              },
+              "speed": "standard"
+            },
+            "reason": "Fixture choice"
+          },
+          "writes_workspace": true
+        }
+      }
+    },
+    "messages": [
+      {
+        "kind": "user",
+        "seq": 1,
+        "source": null,
+        "submission_started_run": 2,
+        "submitted_run": null,
+        "text": "Fail in the protocol"
+      }
+    ]
+  },
+  "recovered": {
+    "conversation": {
+      "group": null,
+      "id": 2,
+      "revision": 0,
+      "settings": {
+        "billing": "Subscription",
+        "instructions": "Complete the request",
+        "model": {
+          "account": "account-fixture",
+          "model": "fixture-model",
+          "product": "codex",
+          "provider": "openai"
+        },
+        "selection": {
+          "effort": {
+            "kind": "level",
+            "value": "low"
+          },
+          "preferences": {
+            "effort": {
+              "mode": "auto"
+            },
+            "model": {
+              "mode": "auto"
+            },
+            "speed": "standard"
+          },
+          "reason": "Fixture choice"
+        },
+        "writes_workspace": true
+      },
+      "workspace": "/example/app-data/workspace"
+    },
+    "execution": {
+      "active": false,
+      "active_settings": null,
+      "approval": null,
+      "attempt": {
+        "account_label": null,
+        "assignment": {
+          "billing": "Subscription",
+          "model": {
+            "account": "account-fixture",
+            "model": "fixture-model",
+            "product": "codex",
+            "provider": "openai"
+          },
+          "purpose": "work",
+          "role": "conversation",
+          "selection": {
+            "effort": {
+              "kind": "level",
+              "value": "low"
+            },
+            "preferences": {
+              "effort": {
+                "mode": "auto"
+              },
+              "model": {
+                "mode": "auto"
+              },
+              "speed": "standard"
+            },
+            "reason": "Fixture choice"
+          },
+          "team": null,
+          "writes_workspace": true
+        },
+        "ended_ms": 1793247933637,
+        "id": 2,
+        "input_checkpoint": 2,
+        "last_seq": 0,
+        "outcome": "Cancelled",
+        "parent_attempt": null,
+        "previous_attempt": null,
+        "previous_seq": null,
+        "question_for": null,
+        "question_id": null,
+        "reason": "User started this conversation",
+        "started_ms": 1793247933477,
+        "stop": {
+          "confirmed_by": "user",
+          "detail": "local process group stopped=true; provider evidence: The user confirmed this execution's provider tasks, queues and detached effects have stopped",
+          "external_writers_stopped": true,
+          "owned_processes_stopped": true,
+          "provider_finished": true,
+          "scope": "all_writers"
+        },
+        "stop_requested": "Cancelled",
+        "task_id": 3
+      },
+      "can_recover": false,
+      "can_resume": false,
+      "error": null,
+      "phase": "failed",
+      "recovery": {
+        "detail": "Cleanup is confirmed. Check uncertain delivery before explicitly retrying the message or continuation.",
+        "reason": "delivery_uncertain",
+        "resets_ms": null,
+        "resume_run": null,
+        "retry_at_ms": null,
+        "retry_count": 0,
+        "window": null
+      },
+      "run": {
+        "attempt_id": 2,
+        "connection": {
+          "account": "account-fixture",
+          "billing": "Subscription",
+          "cli_version": "0.159.2",
+          "executable": "/example/app-data/codex/peer",
+          "profile": null,
+          "provider": "codex"
+        },
+        "context_through": 0,
+        "continuation": null,
+        "conversation_id": 2,
+        "policy": {
+          "account_credits": {},
+          "models": [
+            {
+              "allow_workspace_write": true,
+              "limits": [
+                {
+                  "max_age_ms": 60000,
+                  "max_percent": 90.0,
+                  "window": "300m"
+                },
+                {
+                  "max_age_ms": 60000,
+                  "max_percent": 90.0,
+                  "window": "10080m"
+                }
+              ],
+              "model": {
+                "account": "account-fixture",
+                "model": "fixture-model",
+                "product": "codex",
+                "provider": "openai"
+              }
+            }
+          ],
+          "revision": "desktop-1793247933137157000"
+        },
+        "session_id": "fixture-native-2",
+        "settings": {
+          "billing": "Subscription",
+          "instructions": "Complete the request",
+          "model": {
+            "account": "account-fixture",
+            "model": "fixture-model",
+            "product": "codex",
+            "provider": "openai"
+          },
+          "selection": {
+            "effort": {
+              "kind": "level",
+              "value": "low"
+            },
+            "preferences": {
+              "effort": {
+                "mode": "auto"
+              },
+              "model": {
+                "mode": "auto"
+              },
+              "speed": "standard"
+            },
+            "reason": "Fixture choice"
+          },
+          "writes_workspace": true
+        }
+      }
+    },
+    "messages": [
+      {
+        "kind": "user",
+        "seq": 1,
+        "source": null,
+        "submission_started_run": 2,
+        "submitted_run": null,
+        "text": "Fail in the protocol"
+      }
+    ]
+  },
+  "request": {
+    "op": "conversation",
+    "request": {
+      "action": "recover",
+      "conversation_id": 2,
+      "previous_run": 2
+    }
+  }
+}

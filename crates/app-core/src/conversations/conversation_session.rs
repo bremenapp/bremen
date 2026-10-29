@@ -85,6 +85,12 @@ impl ConversationSession {
             "The previous execution has not stopped. Confirm cleanup before resuming."
         );
         ensure!(
+            !store
+                .conversation_recovery(conversation_id)?
+                .is_some_and(|r| r.reason == RecoveryReason::CleanupRequired),
+            "Recover execution cleanup before starting this conversation"
+        );
+        ensure!(
             !store.conversation_delivery_uncertain(conversation_id)?,
             "A previous message or continuation has no delivery receipt. Check that execution before retrying."
         );
@@ -520,6 +526,32 @@ impl ConversationSession {
         }
         self.finish_close()?;
         Ok(evidence)
+    }
+
+    /// Retry a retained owner's physical cleanup and final local writes before
+    /// restart recovery can acquire its supervisor claim. This never submits input.
+    pub(super) fn prepare_recovery(&mut self) -> Result<()> {
+        if self.close().is_ok() {
+            return Ok(());
+        }
+        if !self
+            .store
+            .attempt(self.run.attempt_id)?
+            .stop
+            .as_ref()
+            .is_some_and(|proof| proof.owned_processes_stopped)
+        {
+            self.native.abort(&mut self.store)?;
+        }
+        ensure!(
+            self.store
+                .attempt(self.run.attempt_id)?
+                .stop
+                .as_ref()
+                .is_some_and(|proof| proof.owned_processes_stopped),
+            "Execution cleanup could not stop the owned processes"
+        );
+        self.finish_close()
     }
 
     fn finish_close(&mut self) -> Result<()> {
