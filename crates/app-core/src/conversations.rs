@@ -16,3 +16,6 @@ pub use conversation::{
 pub use conversation_session::{ConversationApproval, ConversationSession};
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod work_tools_tests;

@@ -30,11 +30,20 @@
       {
         "address": "bremen://jobs/1",
         "conversation_id": 1,
-        "id": 1,
-        "progress": {
-          "status": "completed",
-          "summary": "입력·적용·해제 조건을 정리했다."
+        "execution": {
+          "active": false,
+          "active_settings": null,
+          "approval": null,
+          "attempt": null,
+          "can_recover": false,
+          "can_resume": false,
+          "error": null,
+          "follow_up": null,
+          "phase": "idle",
+          "recovery": null,
+          "run": null
         },
+        "id": 1,
         "purpose": "쿠폰 적용 요구사항 정리",
         "revision": 1,
         "role": {
@@ -73,10 +82,20 @@
       {
         "address": "bremen://jobs/2",
         "conversation_id": 2,
-        "id": 2,
-        "progress": {
-          "status": "in_progress"
+        "execution": {
+          "active": false,
+          "active_settings": null,
+          "approval": null,
+          "attempt": null,
+          "can_recover": false,
+          "can_resume": false,
+          "error": null,
+          "follow_up": null,
+          "phase": "idle",
+          "recovery": null,
+          "run": null
         },
+        "id": 2,
         "purpose": "쿠폰 입력과 할인 표시 디자인",
         "revision": 1,
         "role": {
@@ -115,10 +134,20 @@
       {
         "address": "bremen://jobs/3",
         "conversation_id": 3,
-        "id": 3,
-        "progress": {
-          "status": "in_progress"
+        "execution": {
+          "active": false,
+          "active_settings": null,
+          "approval": null,
+          "attempt": null,
+          "can_recover": false,
+          "can_resume": false,
+          "error": null,
+          "follow_up": null,
+          "phase": "idle",
+          "recovery": null,
+          "run": null
         },
+        "id": 3,
         "purpose": "쿠폰 입력 컴포넌트 구현",
         "revision": 1,
         "role": {
@@ -157,11 +186,20 @@
       {
         "address": "bremen://jobs/4",
         "conversation_id": 4,
-        "id": 4,
-        "progress": {
-          "question": "다른 할인과 쿠폰 할인을 함께 적용할 수 있나요?",
-          "status": "waiting_for_input"
+        "execution": {
+          "active": false,
+          "active_settings": null,
+          "approval": null,
+          "attempt": null,
+          "can_recover": false,
+          "can_resume": false,
+          "error": null,
+          "follow_up": null,
+          "phase": "idle",
+          "recovery": null,
+          "run": null
         },
+        "id": 4,
         "purpose": "할인 계산과 쿠폰 검증",
         "revision": 1,
         "role": {
@@ -200,10 +238,20 @@
       {
         "address": "bremen://jobs/5",
         "conversation_id": 5,
-        "id": 5,
-        "progress": {
-          "status": "planned"
+        "execution": {
+          "active": false,
+          "active_settings": null,
+          "approval": null,
+          "attempt": null,
+          "can_recover": false,
+          "can_resume": false,
+          "error": null,
+          "follow_up": null,
+          "phase": "idle",
+          "recovery": null,
+          "run": null
         },
+        "id": 5,
         "purpose": "화면·서버 통합 리뷰",
         "revision": 1,
         "role": {
@@ -240,6 +288,8 @@
         "task_id": 1
       }
     ],
+    "questions": [],
+    "reports": [],
     "sources": [
       {
         "address": "bremen://sources/1",
@@ -502,11 +552,20 @@
       {
         "address": "bremen://jobs/1",
         "conversation_id": 1,
-        "id": 1,
-        "progress": {
-          "status": "completed",
-          "summary": "입력·적용·해제 조건을 정리했다."
+        "execution": {
+          "active": false,
+          "active_settings": null,
+          "approval": null,
+          "attempt": null,
+          "can_recover": false,
+          "can_resume": false,
+          "error": null,
+          "follow_up": null,
+          "phase": "idle",
+          "recovery": null,
+          "run": null
         },
+        "id": 1,
         "purpose": "쿠폰 적용 요구사항 정리",
         "revision": 1,
         "role": {
@@ -545,10 +604,20 @@
       {
         "address": "bremen://jobs/2",
         "conversation_id": 2,
-        "id": 2,
-        "progress": {
-          "status": "in_progress"
+        "execution": {
+          "active": false,
+          "active_settings": null,
+          "approval": null,
+          "attempt": null,
+          "can_recover": false,
+          "can_resume": false,
+          "error": null,
+          "follow_up": null,
+          "phase": "idle",
+          "recovery": null,
+          "run": null
         },
+        "id": 2,
         "purpose": "쿠폰 입력과 할인 표시 디자인",
         "revision": 1,
         "role": {
@@ -587,10 +656,20 @@
       {
         "address": "bremen://jobs/3",
         "conversation_id": 3,
-        "id": 3,
-        "progress": {
-          "status": "in_progress"
+        "execution": {
+          "active": false,
+          "active_settings": null,
+          "approval": null,
+          "attempt": null,
+          "can_recover": false,
+          "can_resume": false,
+          "error": null,
+          "follow_up": null,
+          "phase": "idle",
+          "recovery": null,
+          "run": null
         },
+        "id": 3,
         "purpose": "쿠폰 입력 컴포넌트 구현",
         "revision": 1,
         "role": {
@@ -629,11 +708,20 @@
       {
         "address": "bremen://jobs/4",
         "conversation_id": 4,
-        "id": 4,
-        "progress": {
-          "question": "다른 할인과 쿠폰 할인을 함께 적용할 수 있나요?",
-          "status": "waiting_for_input"
+        "execution": {
+          "active": false,
+          "active_settings": null,
+          "approval": null,
+          "attempt": null,
+          "can_recover": false,
+          "can_resume": false,
+          "error": null,
+          "follow_up": null,
+          "phase": "idle",
+          "recovery": null,
+          "run": null
         },
+        "id": 4,
         "purpose": "할인 계산과 쿠폰 검증",
         "revision": 1,
         "role": {
@@ -672,10 +760,20 @@
       {
         "address": "bremen://jobs/5",
         "conversation_id": 5,
-        "id": 5,
-        "progress": {
-          "status": "planned"
+        "execution": {
+          "active": false,
+          "active_settings": null,
+          "approval": null,
+          "attempt": null,
+          "can_recover": false,
+          "can_resume": false,
+          "error": null,
+          "follow_up": null,
+          "phase": "idle",
+          "recovery": null,
+          "run": null
         },
+        "id": 5,
         "purpose": "화면·서버 통합 리뷰",
         "revision": 1,
         "role": {
@@ -712,6 +810,8 @@
         "task_id": 1
       }
     ],
+    "questions": [],
+    "reports": [],
     "sources": [],
     "task": {
       "address": "bremen://tasks/1",
@@ -996,10 +1096,6 @@
         "address": "bremen://jobs/1",
         "conversation_id": 1,
         "id": 1,
-        "progress": {
-          "status": "completed",
-          "summary": "입력·적용·해제 조건을 정리했다."
-        },
         "purpose": "쿠폰 적용 요구사항 정리",
         "revision": 1,
         "role": {
@@ -1034,7 +1130,9 @@
           }
         },
         "task_id": 1
-      }
+      },
+      "questions": [],
+      "reports": []
     },
     {
       "conversation": {
@@ -1088,9 +1186,6 @@
         "address": "bremen://jobs/2",
         "conversation_id": 2,
         "id": 2,
-        "progress": {
-          "status": "in_progress"
-        },
         "purpose": "쿠폰 입력과 할인 표시 디자인",
         "revision": 1,
         "role": {
@@ -1125,7 +1220,9 @@
           }
         },
         "task_id": 1
-      }
+      },
+      "questions": [],
+      "reports": []
     },
     {
       "conversation": {
@@ -1179,9 +1276,6 @@
         "address": "bremen://jobs/3",
         "conversation_id": 3,
         "id": 3,
-        "progress": {
-          "status": "in_progress"
-        },
         "purpose": "쿠폰 입력 컴포넌트 구현",
         "revision": 1,
         "role": {
@@ -1216,7 +1310,9 @@
           }
         },
         "task_id": 1
-      }
+      },
+      "questions": [],
+      "reports": []
     },
     {
       "conversation": {
@@ -1270,10 +1366,6 @@
         "address": "bremen://jobs/4",
         "conversation_id": 4,
         "id": 4,
-        "progress": {
-          "question": "다른 할인과 쿠폰 할인을 함께 적용할 수 있나요?",
-          "status": "waiting_for_input"
-        },
         "purpose": "할인 계산과 쿠폰 검증",
         "revision": 1,
         "role": {
@@ -1308,7 +1400,9 @@
           }
         },
         "task_id": 1
-      }
+      },
+      "questions": [],
+      "reports": []
     },
     {
       "conversation": {
@@ -1362,9 +1456,6 @@
         "address": "bremen://jobs/5",
         "conversation_id": 5,
         "id": 5,
-        "progress": {
-          "status": "planned"
-        },
         "purpose": "화면·서버 통합 리뷰",
         "revision": 1,
         "role": {
@@ -1399,10 +1490,12 @@
           }
         },
         "task_id": 1
-      }
+      },
+      "questions": [],
+      "reports": []
     }
   ],
-  "scope": "User-recorded work progress; all provider executions remain idle.",
+  "scope": "Work records only; questions and reports are empty and all provider executions remain idle.",
   "team": {
     "team": {
       "address": "bremen://teams/1",

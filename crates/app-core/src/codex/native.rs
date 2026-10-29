@@ -259,6 +259,16 @@ impl CodexAttempt {
         &mut self,
         store: &mut Store,
     ) -> Result<Option<crate::role_tools::Call>> {
+        // Work tools only read or append records; they do not hand execution to
+        // another role and need not wait for unrelated native commands/agents.
+        if self
+            .tools
+            .pending
+            .front()
+            .is_some_and(|call| call.name.starts_with("work_"))
+        {
+            return Ok(self.tools.pending.pop_front());
+        }
         if self.tools.pending.is_empty() || !self.message_boundary_ready(store)? {
             return Ok(None);
         }

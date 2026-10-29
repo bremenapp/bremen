@@ -97,28 +97,12 @@ fn coupon_task_records_and_decision_fixture_require_no_execution() -> Result<()>
         json!({"action":"update_task_list","task_id":task_id,"revision":0,"body":list}),
     )?;
     let mut job_ids = Vec::new();
-    for (role, purpose, progress) in [
-        (
-            "requirements",
-            "쿠폰 적용 요구사항 정리",
-            json!({"status":"completed","summary":"입력·적용·해제 조건을 정리했다."}),
-        ),
-        (
-            "design",
-            "쿠폰 입력과 할인 표시 디자인",
-            json!({"status":"in_progress"}),
-        ),
-        (
-            "ui",
-            "쿠폰 입력 컴포넌트 구현",
-            json!({"status":"in_progress"}),
-        ),
-        (
-            "server",
-            "할인 계산과 쿠폰 검증",
-            json!({"status":"waiting_for_input","question":"다른 할인과 쿠폰 할인을 함께 적용할 수 있나요?"}),
-        ),
-        ("review", "화면·서버 통합 리뷰", json!({"status":"planned"})),
+    for (role, purpose) in [
+        ("requirements", "쿠폰 적용 요구사항 정리"),
+        ("design", "쿠폰 입력과 할인 표시 디자인"),
+        ("ui", "쿠폰 입력 컴포넌트 구현"),
+        ("server", "할인 계산과 쿠폰 검증"),
+        ("review", "화면·서버 통합 리뷰"),
     ] {
         let created = call(
             &mut host,
@@ -127,7 +111,7 @@ fn coupon_task_records_and_decision_fixture_require_no_execution() -> Result<()>
         let id = created["job"]["id"].as_i64().unwrap();
         let updated = call(
             &mut host,
-            json!({"action":"update_job","job_id":id,"revision":0,"purpose":purpose,"progress":progress}),
+            json!({"action":"update_job","job_id":id,"revision":0,"purpose":purpose}),
         )?;
         assert_eq!(updated["execution"]["phase"], "idle");
         assert_eq!(updated["execution"]["active"], false);
@@ -148,7 +132,7 @@ fn coupon_task_records_and_decision_fixture_require_no_execution() -> Result<()>
         json!({"action":"append_decision","task_id":task_id,"change":{"kind":"add","text":"중복 할인 불가"},"source":{"id":source["source"]["id"],"revision":source["source"]["revision"]}}),
     )?;
     let after = call(&mut host, json!({"action":"read_task","task_id":task_id}))?;
-    assert_eq!(after["jobs"], before["jobs"]); // Recording a decision does not route it or change progress.
+    assert_eq!(after["jobs"], before["jobs"]); // Recording a decision does not route it or change execution.
     assert_eq!(after["task_list"], before["task_list"]);
     let mut jobs = Vec::new();
     for id in job_ids {
@@ -160,7 +144,7 @@ fn coupon_task_records_and_decision_fixture_require_no_execution() -> Result<()>
     contract(
         "coupon-task",
         json!({
-            "scope":"User-recorded work progress; all provider executions remain idle.",
+            "scope":"Work records only; questions and reports are empty and all provider executions remain idle.",
             "team":team, "before_decision":before, "decision_response":decision,
             "after_decision":after, "job_responses":jobs, "artifact_response":artifact
         }),
@@ -419,5 +403,68 @@ fn explicit_task_team_changes_preserve_existing_jobs_and_versions() -> Result<()
     assert_eq!(current["task_team"]["team"], edited["team"]);
     assert_eq!(current["task_team"]["revision"], 1);
     assert_eq!(host.conversations.active_count(), 0);
+    Ok(())
+}
+
+#[test]
+fn question_api_closes_migrated_question_and_links_an_explicit_decision() -> Result<()> {
+    let (root, mut host, workspace) = fixture()?;
+    let team = call(
+        &mut host,
+        json!({"action":"create_team","definition":definition()}),
+    )?;
+    let task = call(
+        &mut host,
+        json!({"action":"create_task","details":{"title":"Coupons","goal":"Add coupons"},"workspace":workspace,"team":{"id":team["team"]["id"],"revision":0}}),
+    )?;
+    let task_id = task["task"]["id"].as_i64().unwrap();
+    let job = call(
+        &mut host,
+        json!({"action":"create_job","task_id":task_id,"role_id":"server","purpose":"Implement coupons"}),
+    )?;
+    let job_id = job["job"]["id"].as_i64().unwrap();
+    assert!(call(&mut host,json!({"action":"update_job","job_id":job_id,"revision":0,"purpose":"Implement","progress":{"status":"in_progress"}})).is_err());
+    // Seed the previous persisted format to exercise its real migration and host
+    // response without misrepresenting a local edit as a model-authored question.
+    let db = rusqlite::Connection::open(root.path().join("tasks.sqlite"))?;
+    db.execute("UPDATE work_jobs SET data=json_set(data,'$.progress',json(?1)) WHERE id=?2",rusqlite::params![json!({"status":"waiting_for_input","question":"다른 할인과 쿠폰을 함께 적용할 수 있나요?"}).to_string(),job_id])?;
+    drop(db);
+    drop(host);
+    let mut host = AppHost::open(root.path())?;
+    let pending = call(&mut host, json!({"action":"read_job","job_id":job_id}))?;
+    let question_id = pending["questions"][0]["id"].as_i64().unwrap();
+    let answer_request = json!({"action":"answer_question","question_id":question_id,"answer":{"text":"아니요. 중복 할인은 허용하지 않습니다.","decision_id":null}});
+    let answered = call(&mut host, answer_request.clone())?;
+    assert_eq!(call(&mut host, answer_request.clone())?, answered);
+    let decision = call(
+        &mut host,
+        json!({"action":"append_decision","task_id":task_id,"change":{"kind":"add","text":"중복 할인 불가"}}),
+    )?;
+    let link_request = json!({"action":"link_question_decision","question_id":question_id,"decision_id":decision["decision"]["id"]});
+    let linked = call(&mut host, link_request.clone())?;
+    assert_eq!(
+        call(
+            &mut host,
+            json!({"action":"read_question","question_id":question_id})
+        )?,
+        linked
+    );
+    let after = call(&mut host, json!({"action":"read_job","job_id":job_id}))?;
+    assert_eq!(pending["execution"], after["execution"]);
+    assert_eq!(host.conversations.active_count(), 0);
+    contract(
+        "question-answer",
+        json!({"scope":"Question migrated from an old user record; no model execution or automatic answer delivery.","before":pending,"answer_request":answer_request,"answer_response":answered,"decision_response":decision,"link_request":link_request,"linked_response":linked,"after":after}),
+        root.path(),
+    )?;
+    drop(host);
+    let mut host = AppHost::open(root.path())?;
+    assert_eq!(
+        call(
+            &mut host,
+            json!({"action":"read_question","question_id":question_id})
+        )?,
+        linked
+    );
     Ok(())
 }

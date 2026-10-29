@@ -1,11 +1,11 @@
 //! Data-only C bridge requests: `{"op":"work","request":{"action":"list_tasks",...}}`.
 //! The local user is the author; this is not a model-authenticated MCP surface.
-//! Job progress is a stored user report. `execution` is the separate live
-//! conversation state, so marking a job in progress never launches a model.
+//! Questions and reports are separate records. Only native work tools create
+//! model-authored records; the user answers questions and links decisions here.
 use super::app_host::AppHost;
 use anyhow::Result;
 use app_core::work::{
-    DecisionChange, Job, JobProgress, SourceInput, SourceVersion, TaskDetails, TeamDefinition,
+    DecisionChange, Job, QuestionAnswer, SourceInput, SourceVersion, TaskDetails, TeamDefinition,
     TeamVersion, WorkTask,
 };
 use serde::{Deserialize, Serialize};
@@ -75,7 +75,20 @@ pub enum WorkRequest {
         job_id: i64,
         revision: i64,
         purpose: String,
-        progress: JobProgress,
+    },
+    ReadQuestion {
+        question_id: i64,
+    },
+    AnswerQuestion {
+        question_id: i64,
+        answer: QuestionAnswer,
+    },
+    LinkQuestionDecision {
+        question_id: i64,
+        decision_id: i64,
+    },
+    ReadReport {
+        report_id: i64,
     },
     AppendDecision {
         task_id: i64,
@@ -140,6 +153,8 @@ impl WorkRequest {
                 | Self::ConversationJob { .. }
                 | Self::ReadJob { .. }
                 | Self::ReadDecision { .. }
+                | Self::ReadQuestion { .. }
+                | Self::ReadReport { .. }
                 | Self::ReadTaskList { .. }
                 | Self::ReadSource { .. }
                 | Self::ReadArtifact { .. }
@@ -148,12 +163,23 @@ impl WorkRequest {
 }
 
 impl AppHost {
-    fn work_task_snapshot(&self, task: WorkTask) -> Result<Value> {
+    fn work_task_snapshot(&mut self, task: WorkTask) -> Result<Value> {
         let id = task.id;
+        let mut jobs = Vec::new();
+        for job in self.store.work_jobs(id)? {
+            let mut row = serde_json::to_value(&job)?;
+            row["execution"] = serde_json::to_value(
+                self.conversations
+                    .execution(&self.store, job.conversation_id)?,
+            )?;
+            jobs.push(row);
+        }
         Ok(json!({
             "task": task,
             "task_list": self.store.work_task_list(id, None)?,
-            "jobs": self.store.work_jobs(id)?,
+            "jobs": jobs,
+            "questions": self.store.work_questions(id)?,
+            "reports": self.store.work_reports(id)?,
             "decisions": self.store.work_decisions(id)?,
             "sources": self.store.work_sources(id)?,
             "artifacts": self.store.work_artifacts(id)?,
@@ -162,6 +188,8 @@ impl AppHost {
 
     fn work_job_snapshot(&mut self, job: Job) -> Result<Value> {
         Ok(json!({
+            "questions": self.store.work_job_questions(&job)?,
+            "reports": self.store.work_job_reports(&job)?,
             "conversation": self.store.conversation(job.conversation_id)?,
             "conversation_address": format!("bremen://conversations/{}", job.conversation_id),
             "execution": self.conversations.execution(&self.store, job.conversation_id)?,
@@ -250,12 +278,25 @@ impl AppHost {
                 job_id,
                 revision,
                 purpose,
-                progress,
             } => {
-                let job = self
-                    .store
-                    .update_work_job(job_id, revision, &purpose, progress)?;
+                let job = self.store.update_work_job(job_id, revision, &purpose)?;
                 self.work_job_snapshot(job)?
+            }
+            WorkRequest::ReadQuestion { question_id } => {
+                json!({"question":self.store.work_question(question_id)?})
+            }
+            WorkRequest::AnswerQuestion {
+                question_id,
+                answer,
+            } => json!({"question":self.store.answer_work_question(question_id,answer)?}),
+            WorkRequest::LinkQuestionDecision {
+                question_id,
+                decision_id,
+            } => {
+                json!({"question":self.store.link_work_question_decision(question_id,decision_id)?})
+            }
+            WorkRequest::ReadReport { report_id } => {
+                json!({"report":self.store.work_report(report_id)?})
             }
             WorkRequest::AppendDecision {
                 task_id,
