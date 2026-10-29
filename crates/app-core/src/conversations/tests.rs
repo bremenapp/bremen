@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Context, Result};
 use std::time::{Duration, Instant};
 
-fn setup(
+pub(super) fn setup(
     project: &mut Project,
     provider: Provider,
 ) -> Result<(Client, ConversationSettings, Policy)> {
@@ -59,7 +59,7 @@ fn setup(
     Ok((client, settings, policy))
 }
 
-fn complete(session: &mut ConversationSession) -> Result<()> {
+pub(super) fn complete(session: &mut ConversationSession) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         assert!(Instant::now() < deadline, "conversation did not settle");

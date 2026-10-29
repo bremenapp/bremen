@@ -83,26 +83,36 @@ impl ConversationCleanup {
             .store
             .conversation_attempt(self.id)?
             .context("The conversation execution is missing")?;
-        let proof = if let Some(proof) = attempt.stop.filter(StopEvidence::confirmed) {
-            self.store.record_conversation_cleanup(
-                self.id,
-                self.run_id,
-                "Execution cleanup recovery requested",
-            )?;
-            *intent_recorded = true;
-            proof
-        } else {
-            let provider = self.saved_provider_stop()?;
-            let (id, run_id) = (self.id, self.run_id);
-            supervisor::recover_with(&mut self.store, run_id, provider, |store| {
-                store.record_conversation_cleanup(
-                    id,
-                    run_id,
+        let proof = match attempt.stop {
+            Some(proof) if proof.confirmed() => {
+                self.store.record_conversation_cleanup(
+                    self.id,
+                    self.run_id,
                     "Execution cleanup recovery requested",
                 )?;
                 *intent_recorded = true;
-                Ok(())
-            })?
+                proof
+            }
+            stop => {
+                let provider = stop.map_or_else(ProviderStop::default, |proof| ProviderStop {
+                    scope: proof.scope,
+                    attempt_id: Some(self.run_id),
+                    provider_finished: proof.provider_finished,
+                    external_writers_stopped: proof.external_writers_stopped,
+                    detail: proof.detail,
+                    confirmed_by: proof.confirmed_by,
+                });
+                let (id, run_id) = (self.id, self.run_id);
+                supervisor::recover_with(&mut self.store, run_id, provider, |store| {
+                    store.record_conversation_cleanup(
+                        id,
+                        run_id,
+                        "Execution cleanup recovery requested",
+                    )?;
+                    *intent_recorded = true;
+                    Ok(())
+                })?
+            }
         };
         if !proof.confirmed() {
             ensure!(
@@ -129,23 +139,6 @@ impl ConversationCleanup {
             ensure!(proof.confirmed(), "Execution cleanup remains unconfirmed");
         }
         self.store.finish_conversation_cleanup(self.id, self.run_id)
-    }
-
-    fn saved_provider_stop(&self) -> Result<ProviderStop> {
-        self.store
-            .conversation_cleanup_target(self.id, self.run_id)?;
-        Ok(self
-            .store
-            .attempt(self.run_id)?
-            .stop
-            .map_or_else(ProviderStop::default, |proof| ProviderStop {
-                scope: proof.scope,
-                attempt_id: Some(self.run_id),
-                provider_finished: proof.provider_finished,
-                external_writers_stopped: proof.external_writers_stopped,
-                detail: proof.detail,
-                confirmed_by: proof.confirmed_by,
-            }))
     }
 
     fn confirm(&self, proof: &StopEvidence) -> Result<bool> {

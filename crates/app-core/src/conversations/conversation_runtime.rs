@@ -188,7 +188,7 @@ impl ConversationRuntime {
     pub fn recover(&mut self, store: Store, id: i64, run_id: i64) -> Result<()> {
         self.reap(id);
         let run = store.conversation_cleanup_target(id, run_id)?;
-        if let Some(worker) = self.workers.get(&id) {
+        if let Some(worker) = self.workers.get_mut(&id) {
             ensure!(
                 worker
                     .state
@@ -197,6 +197,10 @@ impl ConversationRuntime {
                     .finished,
                 "Stop this execution before recovering its cleanup"
             );
+            // The final state is published before the thread returns its owner.
+            // Collect that owner before replacing the worker, even if the
+            // JoinHandle had not finished when reap checked it.
+            worker.join();
         }
         let needs_cleanup = !store.conversation_cleanup_confirmed(id)?
             || store
