@@ -718,6 +718,15 @@ impl Store {
         attempt(&self.db, id)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn process_was_prepared(&self, id: i64) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE attempt_id=?1 AND kind='process_prepared')",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn process(&self, id: i64) -> Result<Option<ProcessRecord>> {
         let raw: Option<String> = self
             .db

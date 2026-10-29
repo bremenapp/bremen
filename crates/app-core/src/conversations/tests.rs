@@ -1078,3 +1078,331 @@ fn quota_continuation_survives_cleanup_persistence_retry_and_reopen() -> Result<
     );
     Ok(())
 }
+
+#[test]
+fn cleanup_crash_fixture_child() -> Result<()> {
+    let Some(path) = std::env::var_os("BREMEN_CONVERSATION_CRASH_FIXTURE") else {
+        return Ok(());
+    };
+    let path = std::path::PathBuf::from(path);
+    let (db, id, client, policy): (std::path::PathBuf, i64, Client, Policy) =
+        serde_json::from_slice(&std::fs::read(&path)?)?;
+    let store = Store::open(&db)?;
+    let mut runtime = ConversationRuntime::new();
+    runtime.start(Store::open(&db)?, id, client, policy)?;
+    wait_execution(&mut runtime, &store, id, |e| {
+        e.phase == ConversationPhase::Running
+    })?;
+    std::fs::write(path.with_extension("ready"), "ready")?;
+    loop {
+        std::thread::park();
+    }
+}
+
+struct CrashHost {
+    child: std::process::Child,
+    db: std::path::PathBuf,
+    id: i64,
+}
+impl Drop for CrashHost {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Ok(mut store) = Store::open(&self.db) {
+            if let Ok(Some(attempt)) = store.conversation_attempt(self.id) {
+                if !attempt
+                    .stop
+                    .as_ref()
+                    .is_some_and(crate::StopEvidence::confirmed)
+                {
+                    let _ = crate::supervisor::recover(&mut store, attempt.id, Default::default());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cleanup_after_a_killed_host_preserves_input_and_requires_an_explicit_restart() -> Result<()> {
+    for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
+        let mut project = Project::try_new()?;
+        let (client, settings, policy) = setup(&mut project, provider)?;
+        project.mode(provider, "hold")?;
+        let conversation = project
+            .store
+            .create_conversation(&project.workspace, settings)?;
+        let id = conversation.id;
+        project
+            .store
+            .send_conversation_message(id, "one", "Keep working", None)?;
+        let path = project.root.path().join("crash-host.json");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&(project.db.clone(), id, client, policy))?,
+        )?;
+        let mut host = CrashHost {
+            child: std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "conversations::tests::cleanup_crash_fixture_child",
+                    "--nocapture",
+                ])
+                .env("BREMEN_CONVERSATION_CRASH_FIXTURE", &path)
+                .stdout(std::process::Stdio::null())
+                .spawn()?,
+            db: project.db.clone(),
+            id,
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !path.with_extension("ready").exists() {
+            assert!(
+                host.child.try_wait()?.is_none(),
+                "fixture host exited before starting"
+            );
+            assert!(Instant::now() < deadline, "fixture host did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let run_id = project.store.conversation_attempt(id)?.unwrap().id;
+        let delivered = project.store.conversation_messages(id)?;
+        assert_eq!(delivered[0].submitted_run, Some(run_id));
+        let mut runtime = ConversationRuntime::new();
+        // Even another runtime cannot stop a live supervisor through recovery.
+        runtime.recover(Store::open(&project.db)?, id, run_id)?;
+        let denied = wait_execution(&mut runtime, &project.store, id, |e| e.error.is_some())?;
+        assert!(denied.error.unwrap().contains("active supervisor"));
+        assert!(project.store.attempt(run_id)?.ended_ms.is_none());
+        assert!(
+            project.store.conversation_recovery(id)?.is_none(),
+            "another live supervisor's state must not change"
+        );
+        assert!(host.child.try_wait()?.is_none());
+        host.child.kill()?;
+        host.child.wait()?;
+
+        runtime.recover(Store::open(&project.db)?, id, run_id)?;
+        let waiting = wait_execution(&mut runtime, &project.store, id, |e| e.approval.is_some())?;
+        let approval = waiting.approval.unwrap();
+        assert_eq!(approval.kind, "execution_cleanup");
+        assert!(!waiting.can_resume);
+        assert!(!waiting.can_recover);
+        runtime.send(
+            &mut project.store,
+            id,
+            "two",
+            "Inspect the saved result",
+            None,
+        )?;
+        runtime.answer(
+            id,
+            &approval.receipt,
+            run_id,
+            ApprovalDecision::Approve.into(),
+        )?;
+        let recovered = wait_execution(&mut runtime, &project.store, id, |e| !e.active)?;
+        assert!(recovered.attempt.unwrap().stop.unwrap().confirmed());
+        assert!(recovered.can_resume);
+        assert!(!recovered.can_recover);
+        assert!(recovered.recovery.unwrap().retry_at_ms.is_none());
+        assert_eq!(project.store.conversation_runs(id)?.len(), 1);
+        let after = project.store.conversation_messages(id)?;
+        assert_eq!(
+            serde_json::to_value(&after[0])?,
+            serde_json::to_value(&delivered[0])?
+        );
+        assert!(after[1].submission_started_run.is_none());
+        runtime.shutdown()?;
+        let mut reopened = ConversationRuntime::new();
+        let paused = reopened.execution(&project.store, id)?;
+        assert!(!paused.active);
+        assert!(paused.can_resume);
+        assert!(paused.approval.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn cleanup_recovers_admission_before_launch_and_rejects_stale_or_foreign_runs() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (client, settings, policy) = setup(&mut project, Provider::Codex)?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings.clone())?;
+    let other = project
+        .store
+        .create_conversation(&project.workspace, settings)?;
+    project
+        .store
+        .send_conversation_message(conversation.id, "one", "Run once", None)?;
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    let connection = ConversationConnection {
+        provider: client.provider,
+        account: discovery.account().into(),
+        billing: Billing::Subscription,
+        executable: client.executable.clone(),
+        profile: client.profile.clone(),
+        cli_version: discovery.cli_version().into(),
+    };
+    let attempt = project.store.admit_conversation(
+        &conversation,
+        connection,
+        &policy,
+        discovery.observations(),
+    )?;
+    assert!(project.store.process(attempt.id)?.is_none());
+    let mut runtime = ConversationRuntime::new();
+    assert!(runtime
+        .recover(Store::open(&project.db)?, other.id, attempt.id)
+        .is_err());
+    assert!(runtime
+        .recover(Store::open(&project.db)?, conversation.id, attempt.id + 1)
+        .is_err());
+    runtime.recover(Store::open(&project.db)?, conversation.id, attempt.id)?;
+    let recovered = wait_execution(&mut runtime, &project.store, conversation.id, |e| !e.active)?;
+    assert!(recovered.can_resume);
+    assert!(recovered.approval.is_none());
+    assert!(recovered.attempt.unwrap().stop.unwrap().confirmed());
+    assert!(project.store.process(attempt.id)?.is_none());
+    assert!(project.store.prepare_process(attempt.id).is_err());
+    assert!(project.store.conversation_messages(conversation.id)?[0]
+        .submission_started_run
+        .is_none());
+    runtime.start(Store::open(&project.db)?, conversation.id, client, policy)?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let value = runtime.execution(&project.store, conversation.id)?;
+        if !value.active {
+            assert_eq!(value.phase, ConversationPhase::Completed);
+            break;
+        }
+        if let Some(approval) = value.approval.filter(|a| !a.answering) {
+            runtime.answer(
+                conversation.id,
+                &approval.receipt,
+                approval.run_id,
+                ApprovalDecision::Approve.into(),
+            )?;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(runtime
+        .recover(Store::open(&project.db)?, conversation.id, attempt.id)
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn cleanup_status_persistence_failure_stays_blocked_after_reopen_until_reconciled() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (client, settings, policy) = setup(&mut project, Provider::Codex)?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings)?;
+    let id = conversation.id;
+    project
+        .store
+        .send_conversation_message(id, "one", "Wait for an explicit start", None)?;
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    let connection = ConversationConnection {
+        provider: client.provider,
+        account: discovery.account().into(),
+        billing: Billing::Subscription,
+        executable: client.executable,
+        profile: client.profile,
+        cli_version: discovery.cli_version().into(),
+    };
+    let attempt = project.store.admit_conversation(
+        &conversation,
+        connection,
+        &policy,
+        discovery.observations(),
+    )?;
+    project.store.db.execute_batch("CREATE TRIGGER fail_reconciled BEFORE UPDATE ON conversation_recovery WHEN json_extract(NEW.data,'$.reason')!='cleanup_required' BEGIN SELECT RAISE(FAIL,'fixture recovery persistence failed'); END;")?;
+    let mut runtime = ConversationRuntime::new();
+    runtime.recover(Store::open(&project.db)?, id, attempt.id)?;
+    let failed = wait_execution(&mut runtime, &project.store, id, |e| {
+        e.can_recover && e.error.is_some()
+    })?;
+    assert!(failed.attempt.unwrap().stop.unwrap().confirmed());
+    assert!(!failed.can_resume);
+    assert!(failed
+        .error
+        .unwrap()
+        .contains("recovery persistence failed"));
+    assert!(runtime.shutdown().is_err());
+    drop(runtime);
+    project.reopen()?;
+    let mut runtime = ConversationRuntime::new();
+    let reopened = runtime.execution(&project.store, id)?;
+    assert_eq!(reopened.phase, ConversationPhase::CleanupRequired);
+    assert!(reopened.can_recover);
+    assert!(!reopened.can_resume);
+    project
+        .store
+        .db
+        .execute_batch("DROP TRIGGER fail_reconciled")?;
+    runtime.recover(Store::open(&project.db)?, id, attempt.id)?;
+    let recovered = wait_execution(&mut runtime, &project.store, id, |e| !e.active)?;
+    assert!(recovered.can_resume);
+    assert!(!recovered.can_recover);
+    assert!(recovered.recovery.unwrap().retry_at_ms.is_none());
+    assert_eq!(project.store.conversation_runs(id)?.len(), 1);
+    assert!(project.store.conversation_messages(id)?[0]
+        .submission_started_run
+        .is_none());
+    Ok(())
+}
+
+#[test]
+fn cleanup_preserves_uncertain_message_and_continuation_journals_until_explicit_retry() -> Result<()>
+{
+    let mut project = Project::try_new()?;
+    let (client, settings, policy) = setup(&mut project, Provider::Codex)?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings)?;
+    let id = conversation.id;
+    project
+        .store
+        .send_conversation_message(id, "one", "Run once", None)?;
+    let mut session = ConversationSession::start(Store::open(&project.db)?, id, &client, &policy)?;
+    complete(&mut session)?;
+    let run = session.run().attempt_id;
+    drop(session);
+    // Durable intents after transport acknowledgements were lost. Cleanup is
+    // physically complete, but its final reconciliation has not committed.
+    project.store.db.execute("UPDATE conversation_messages SET data=json_set(data,'$.submitted_run',NULL) WHERE conversation_id=?1 AND seq=1", [id])?;
+    project.store.db.execute("UPDATE conversation_runs SET data=json_set(data,'$.continuation','sending') WHERE attempt_id=?1", [run])?;
+    project
+        .store
+        .record_conversation_cleanup(id, run, "Interrupted cleanup status write")?;
+    assert!(project
+        .store
+        .retry_conversation_continuation(id, run)
+        .is_err());
+    assert!(project
+        .store
+        .retry_conversation_message(id, 1, run)
+        .is_err());
+    let mut runtime = ConversationRuntime::new();
+    runtime.recover(Store::open(&project.db)?, id, run)?;
+    let recovered = wait_execution(&mut runtime, &project.store, id, |e| !e.active)?;
+    assert!(!recovered.can_resume);
+    assert_eq!(
+        recovered.recovery.unwrap().reason,
+        RecoveryReason::DeliveryUncertain
+    );
+    assert_eq!(
+        project.store.conversation_run(run)?.unwrap().continuation,
+        Some(ContinuationStatus::Sending)
+    );
+    let message = &project.store.conversation_messages(id)?[0];
+    assert_eq!(message.submission_started_run, Some(run));
+    assert!(message.submitted_run.is_none());
+    project.store.retry_conversation_continuation(id, run)?;
+    assert!(!runtime.execution(&project.store, id)?.can_resume);
+    project.store.retry_conversation_message(id, 1, run)?;
+    assert!(runtime.execution(&project.store, id)?.can_resume);
+    assert_eq!(project.store.conversation_runs(id)?.len(), 1);
+    Ok(())
+}

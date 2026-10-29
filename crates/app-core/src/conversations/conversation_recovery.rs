@@ -1,7 +1,7 @@
 use super::{ContinuationStatus, ConversationRun};
 use crate::store::{self, decode, encode};
 use crate::{StopEvidence, Store};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
@@ -79,12 +79,122 @@ impl Store {
         }))
     }
 
+    pub(super) fn conversation_cleanup_target(
+        &self,
+        id: i64,
+        run_id: i64,
+    ) -> Result<ConversationRun> {
+        ensure!(
+            self.conversation_attempt(id)?
+                .is_some_and(|a| a.id == run_id),
+            "The conversation execution changed. Reload before recovering it."
+        );
+        let run = self
+            .conversation_run(run_id)?
+            .context("The conversation execution is missing")?;
+        ensure!(
+            run.conversation_id == id,
+            "This execution belongs to another conversation"
+        );
+        Ok(run)
+    }
+
+    pub(super) fn record_conversation_cleanup(
+        &self,
+        id: i64,
+        run_id: i64,
+        detail: &str,
+    ) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        self.conversation_cleanup_target(id, run_id)?;
+        let mut recovery = self
+            .conversation_recovery(id)?
+            .unwrap_or(ConversationRecovery {
+                reason: RecoveryReason::CleanupRequired,
+                detail: String::new(),
+                window: None,
+                resets_ms: None,
+                retry_at_ms: None,
+                retry_count: 0,
+                resume_run: None,
+            });
+        recovery.reason = RecoveryReason::CleanupRequired;
+        recovery.detail = detail.into();
+        recovery.retry_at_ms = None;
+        self.save_conversation_recovery(id, Some(&recovery))?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Reconcile only the selected latest run. Delivery journals and provider
+    /// history remain unchanged; a new execution always requires an explicit start.
+    pub(super) fn finish_conversation_cleanup(&self, id: i64, run_id: i64) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        let run = self.conversation_cleanup_target(id, run_id)?;
+        ensure!(
+            self.conversation_cleanup_confirmed(id)?,
+            "Execution cleanup remains unconfirmed"
+        );
+        let completed = crate::providers::saved_turn_status(self, run.connection.provider, run_id)?
+            == Some(crate::providers::TurnStatus::Completed);
+        let uncertain = self.conversation_delivery_uncertain(id)?;
+        let submitted = run.continuation == Some(ContinuationStatus::Submitted)
+            || self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversation_messages WHERE conversation_id=?1 AND json_extract(data,'$.submitted_run')=?2)",
+                params![id, run_id], |r| r.get::<_, bool>(0),
+            )?;
+        let previous = self.conversation_recovery(id)?;
+        let resume_run = (!completed
+            && (submitted || previous.as_ref().and_then(|r| r.resume_run) == Some(run_id)))
+        .then_some(run_id);
+        let quota = if !completed || self.conversation_has_pending_input(id)? {
+            self.quota_stop(run_id)?
+        } else {
+            None
+        };
+        let recovery = ConversationRecovery {
+            reason: if uncertain {
+                RecoveryReason::DeliveryUncertain
+            } else if quota.is_some() {
+                RecoveryReason::Quota
+            } else {
+                RecoveryReason::Failed
+            },
+            detail: if uncertain {
+                "Cleanup is confirmed. Check uncertain delivery before explicitly retrying the message or continuation.".into()
+            } else if let Some(quota) = &quota {
+                quota.to_string()
+            } else {
+                "Execution cleanup is confirmed. No input was sent.".into()
+            },
+            window: quota.as_ref().map(|q| q.window.clone()),
+            resets_ms: quota.as_ref().map(|q| q.resets_ms),
+            retry_at_ms: None,
+            retry_count: previous.as_ref().map_or(0, |r| r.retry_count),
+            resume_run,
+        };
+        self.save_conversation_recovery(id, Some(&recovery))?;
+        store::audit(
+            &tx,
+            self.attempt(run_id)?.task_id,
+            Some(run_id),
+            "conversation_cleanup_reconciled",
+            &recovery,
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Explicit acknowledgement that an uncertain continuation may already have
     /// run. This retires its intent; it never launches an execution itself.
     pub fn retry_conversation_continuation(&mut self, id: i64, previous_run: i64) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(
+            !tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_recovery WHERE conversation_id=?1 AND json_extract(data,'$.reason')='cleanup_required')", [id], |r| r.get::<_, bool>(0))?,
+            "Finish execution cleanup recovery before retrying input"
+        );
         let mut run: ConversationRun = decode(tx.query_row(
             "SELECT data FROM conversation_runs WHERE conversation_id=?1 AND attempt_id=?2",
             params![id, previous_run],

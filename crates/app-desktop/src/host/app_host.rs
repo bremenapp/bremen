@@ -1839,7 +1839,7 @@ impl AppHost {
         }
         if self.closing {
             if let Request::Conversation { request } = request {
-                if request.read_only() {
+                if request.observes_or_stops() {
                     return self.conversation_request(request);
                 }
             }

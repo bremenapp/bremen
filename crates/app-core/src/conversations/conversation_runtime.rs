@@ -1,3 +1,4 @@
+use super::conversation_cleanup::ConversationCleanup;
 use super::conversation_worker::ConversationWorker;
 use super::{
     ConversationApproval, ConversationMessage, ConversationRecovery, ConversationRun,
@@ -26,6 +27,7 @@ pub enum ConversationPhase {
     Starting,
     WaitingForQuota,
     Retrying,
+    Recovering,
     Paused,
     Running,
     AwaitingApproval,
@@ -37,7 +39,7 @@ pub enum ConversationPhase {
     CleanupRequired,
 }
 
-/// A receipt for an in-memory permission request, never restored from history.
+/// A receipt for an in-memory permission or cleanup request, never restored from history.
 /// Echo the receipt and run ID to answer; `detail` is untrusted provider content.
 #[derive(Clone, Debug, Serialize)]
 pub struct ConversationPermission {
@@ -65,6 +67,9 @@ pub struct ConversationExecution {
     pub recovery: Option<ConversationRecovery>,
     /// True only when cleanup and delivery receipts permit an explicit start.
     pub can_resume: bool,
+    /// The latest run can be passed to Recover. A retained failed owner may
+    /// still be active; no running or already-recovering worker is eligible.
+    pub can_recover: bool,
 }
 
 #[derive(Default)]
@@ -74,14 +79,15 @@ pub(super) struct WorkerState {
     pub finished: bool,
     pub finishing: bool,
     pub cleanup_required: bool,
+    pub recovering: bool,
     pub approval: Option<ConversationPermission>,
     pub error: Option<String>,
 }
 
 pub(super) struct Answer {
-    receipt: String,
-    run_id: i64,
-    response: ApprovalResponse,
+    pub(super) receipt: String,
+    pub(super) run_id: i64,
+    pub(super) response: ApprovalResponse,
 }
 
 struct Worker {
@@ -130,6 +136,12 @@ impl ConversationRuntime {
         if let Some(worker) = self.workers.get_mut(&id) {
             worker.join();
         }
+        ensure!(
+            !store
+                .conversation_recovery(id)?
+                .is_some_and(|r| r.reason == RecoveryReason::CleanupRequired),
+            "Recover execution cleanup before starting this conversation"
+        );
         let conversation = store.conversation(id)?;
         ensure!(
             client.matches(&conversation.settings.model),
@@ -159,6 +171,90 @@ impl ConversationRuntime {
             id,
             Worker {
                 settings,
+                stop,
+                state,
+                answers,
+                handle: Some(handle),
+                retained: None,
+                signal,
+                wake,
+            },
+        );
+        Ok(())
+    }
+
+    /// Clean up the exact stopped execution in a background worker. Never
+    /// launches a provider or replays a user message/continuation.
+    pub fn recover(&mut self, store: Store, id: i64, run_id: i64) -> Result<()> {
+        self.reap(id);
+        let run = store.conversation_cleanup_target(id, run_id)?;
+        if let Some(worker) = self.workers.get(&id) {
+            ensure!(
+                worker
+                    .state
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Conversation state is unavailable"))?
+                    .finished,
+                "Stop this execution before recovering its cleanup"
+            );
+        }
+        let needs_cleanup = !store.conversation_cleanup_confirmed(id)?
+            || store
+                .conversation_recovery(id)?
+                .is_some_and(|r| r.reason == RecoveryReason::CleanupRequired)
+            || self.workers.get(&id).is_some_and(Worker::active);
+        ensure!(
+            needs_cleanup,
+            "This execution's cleanup is already confirmed"
+        );
+        let retained = self.workers.get_mut(&id).and_then(|w| w.retained.take());
+        // Keep the original owner here if thread creation fails. Moving the only
+        // handle into a failed spawn would drop cleanup ownership on the caller.
+        let handoff = Arc::new(Mutex::new(retained));
+        let owned = handoff.clone();
+        let state = Arc::new(Mutex::new(WorkerState {
+            recovering: true,
+            ..WorkerState::default()
+        }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (answers, receiver) = mpsc::sync_channel(1);
+        let signal = store.change_signal();
+        let wake = Arc::new(Condvar::new());
+        let cleanup = ConversationCleanup {
+            store,
+            id,
+            run_id,
+            state: state.clone(),
+            stop: stop.clone(),
+            wake: wake.clone(),
+            answers: receiver,
+            signal: signal.clone(),
+        };
+        let handle = thread::Builder::new()
+            .name(format!("conversation-cleanup-{id}"))
+            .spawn(move || {
+                let retained = owned
+                    .lock()
+                    .expect("Cleanup ownership transfer must not be poisoned")
+                    .take();
+                cleanup.run(retained)
+            });
+        let handle = match handle {
+            Ok(handle) => handle,
+            Err(error) => {
+                if let Some(worker) = self.workers.get_mut(&id) {
+                    worker.retained = handoff
+                        .lock()
+                        .expect("Cleanup ownership transfer must not be poisoned")
+                        .take();
+                }
+                return Err(error.into());
+            }
+        };
+        self.workers.insert(
+            id,
+            Worker {
+                settings: run.settings,
                 stop,
                 state,
                 answers,
@@ -202,7 +298,9 @@ impl ConversationRuntime {
         }
         let clean = attempt.as_ref().is_none_or(|attempt| {
             attempt.ended_ms.is_some() && attempt.stop.as_ref().is_some_and(StopEvidence::confirmed)
-        });
+        }) && !recovery
+            .as_ref()
+            .is_some_and(|r| r.reason == RecoveryReason::CleanupRequired);
         let can_resume = !active
             && clean
             && !store.conversation_delivery_uncertain(id)?
@@ -229,6 +327,8 @@ impl ConversationRuntime {
                 ConversationPhase::Finishing
             } else if approval.is_some() {
                 ConversationPhase::AwaitingApproval
+            } else if state.as_ref().is_some_and(|s| s.recovering) {
+                ConversationPhase::Recovering
             } else if state.as_ref().is_some_and(|s| s.started) {
                 ConversationPhase::Running
             } else {
@@ -253,6 +353,9 @@ impl ConversationRuntime {
                 _ => ConversationPhase::Failed,
             }
         };
+        let can_recover = attempt.is_some()
+            && (!clean || state.as_ref().is_some_and(|s| s.cleanup_required))
+            && state.as_ref().is_none_or(|s| s.finished);
         Ok(ConversationExecution {
             phase,
             active,
@@ -263,6 +366,7 @@ impl ConversationRuntime {
             error: state.as_ref().and_then(|s| s.error.clone()),
             recovery,
             can_resume,
+            can_recover,
         })
     }
 
@@ -298,7 +402,6 @@ impl ConversationRuntime {
         run_id: i64,
         response: ApprovalResponse,
     ) -> Result<()> {
-        ensure!(!self.closed, "The conversation runtime has stopped");
         let worker = self
             .workers
             .get(&id)
@@ -315,8 +418,16 @@ impl ConversationRuntime {
             .as_mut()
             .context("This approval request is no longer pending")?;
         ensure!(
+            !self.closed || approval.kind == "execution_cleanup",
+            "The conversation runtime has stopped"
+        );
+        ensure!(
             approval.receipt == receipt && approval.run_id == run_id && !approval.answering,
             "This approval request changed or already has a response"
+        );
+        ensure!(
+            approval.kind != "execution_cleanup" || response.content.is_none(),
+            "Cleanup confirmation does not accept form content"
         );
         worker
             .answers
@@ -328,6 +439,7 @@ impl ConversationRuntime {
             .context("This execution cannot accept an approval response")?;
         approval.answering = true;
         state.error = None;
+        worker.wake.notify_all();
         Ok(())
     }
 
