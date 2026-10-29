@@ -684,6 +684,7 @@ pub struct RunningProcess {
     record: ProcessRecord,
     child: Option<Child>,
     claim: Option<Claim>,
+    pending_finish: Option<(Outcome, StopEvidence)>,
 }
 impl RunningProcess {
     fn attempt_id(&self) -> Result<i64> {
@@ -872,6 +873,7 @@ impl RunningProcess {
                     record,
                     child: Some(child),
                     claim: Some(claim),
+                    pending_finish: None,
                 };
                 if let Err(error) = &activation {
                     crate::diagnostic!(
@@ -958,29 +960,48 @@ impl RunningProcess {
 
     /// Normal command exit is not task completion. Remaining group members are
     /// cleaned, and provider evidence determines whether the workspace can pass on.
-    pub fn finish(self, store: &mut Store, provider: ProviderStop) -> Result<StopEvidence> {
+    pub fn finish(&mut self, store: &mut Store, provider: ProviderStop) -> Result<StopEvidence> {
         self.finish_with(store, provider, |_, _, _| Ok(()))
+    }
+
+    pub(crate) fn has_pending_finish(&self) -> bool {
+        self.pending_finish.is_some()
     }
 
     /// Save provider-owned conversation data after physical cleanup, while the
     /// workspace lease still prevents a competing resume or reassignment.
     pub(crate) fn finish_with(
-        mut self,
+        &mut self,
         store: &mut Store,
         provider: ProviderStop,
         before_release: impl FnOnce(&mut Store, Outcome, &StopEvidence) -> Result<()>,
     ) -> Result<StopEvidence> {
         let id = self.attempt_id()?;
-        let status = self.poll(store)?.context("command is still running")?;
-        let owned = cleanup(store, &mut self.record, self.child.as_mut())?;
-        let proof = evidence(id, owned, provider);
-        let outcome = if status.success() {
-            Outcome::Succeeded
+        let (outcome, proof) = if let Some(pending) = &self.pending_finish {
+            pending.clone()
         } else {
-            Outcome::Failed
+            let status = self.poll(store)?.context("command is still running")?;
+            let owned = cleanup(store, &mut self.record, self.child.as_mut())?;
+            let proof = evidence(id, owned, provider);
+            let outcome = if status.success() {
+                Outcome::Succeeded
+            } else {
+                Outcome::Failed
+            };
+            // Keep the observed receipt and ownership when final persistence fails;
+            // retrying must not query a provider whose transport has already closed.
+            if owned {
+                self.pending_finish = Some((outcome, proof.clone()));
+            }
+            (outcome, proof)
         };
         before_release(store, outcome, &proof)?;
         store.finish_attempt(id, outcome, proof.clone())?;
+        self.pending_finish = None;
+        if proof.owned_processes_stopped {
+            self.child.take();
+            self.claim.take();
+        }
         Ok(proof)
     }
 
@@ -994,14 +1015,22 @@ impl RunningProcess {
     ) -> Result<StopEvidence> {
         let id = self.attempt_id()?;
         store.request_stop(id, outcome)?;
-        let owned = cleanup(store, &mut self.record, self.child.as_mut())?;
-        let proof = evidence(id, owned, provider);
-        let finished = store.finish_attempt(id, outcome, proof.clone());
-        if owned {
+        let (outcome, proof) = if let Some(pending) = &self.pending_finish {
+            pending.clone()
+        } else {
+            let owned = cleanup(store, &mut self.record, self.child.as_mut())?;
+            let proof = evidence(id, owned, provider);
+            if owned {
+                self.pending_finish = Some((outcome, proof.clone()));
+            }
+            (outcome, proof)
+        };
+        store.finish_attempt(id, outcome, proof.clone())?;
+        self.pending_finish = None;
+        if proof.owned_processes_stopped {
             self.child.take(); // cleanup has reaped the leader.
             self.claim.take();
         }
-        finished?;
         Ok(proof)
     }
 

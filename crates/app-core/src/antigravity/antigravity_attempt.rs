@@ -1003,6 +1003,13 @@ impl AntigravityAttempt {
         store: &mut Store,
         cleanup: Option<&mut crate::providers::WriterCleanup<'_>>,
     ) -> Result<StopEvidence> {
+        if self
+            .running
+            .as_ref()
+            .is_some_and(RunningProcess::has_pending_finish)
+        {
+            return self.finish_closed(store, ProviderStop::default());
+        }
         ensure!(
             self.running.is_some() && self.state.turn_status != Some(TurnStatus::Running),
             "Wait for the Antigravity turn to finish before closing the connection"
@@ -1081,8 +1088,12 @@ impl AntigravityAttempt {
             }
         }
         store.save_provider_state(self.state.attempt_id, &self.state)?;
-        self.running
-            .take()
+        self.finish_closed(store, provider)
+    }
+    fn finish_closed(&mut self, store: &mut Store, provider: ProviderStop) -> Result<StopEvidence> {
+        let evidence = self
+            .running
+            .as_mut()
             .context("The Antigravity process is missing")?
             .finish_with(store, provider, |store, outcome, evidence| {
                 let attempt = store.attempt(self.state.attempt_id)?;
@@ -1100,7 +1111,9 @@ impl AntigravityAttempt {
                     store.save_provider_state(self.state.attempt_id, &self.state)?;
                 }
                 Ok(())
-            })
+            })?;
+        self.running = None;
+        Ok(evidence)
     }
     pub fn abort(&mut self, store: &mut Store, outcome: Outcome) -> Result<StopEvidence> {
         self.fail(store)?;

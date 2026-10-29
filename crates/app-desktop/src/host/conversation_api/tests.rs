@@ -570,3 +570,108 @@ fn queued_input_stays_in_the_active_run_and_settings_apply_only_to_the_next_run(
     host.dispatch(Request::Shutdown {})?;
     Ok(())
 }
+
+#[test]
+fn startup_failure_keeps_session_cleanup_available_for_shutdown_retry() -> Result<()> {
+    let (project, mut host, settings) = fixture()?;
+    let id = create(&mut host, &settings, None)?;
+    send(
+        &mut host,
+        id,
+        "one",
+        "Keep this input until startup succeeds",
+    )?;
+    let db = rusqlite::Connection::open(&project.db)?;
+    db.execute_batch("CREATE TRIGGER fail_conversation_initialization BEFORE UPDATE ON conversation_runs BEGIN SELECT RAISE(FAIL,'fixture initialization write failed'); END;")?;
+    call(
+        &mut host,
+        ConversationRequest::Start {
+            conversation_id: id,
+        },
+    )?;
+    let failed = wait_for(&mut host, id, |v| {
+        v["execution"]["phase"] == "cleanup_required"
+    })?;
+    assert_eq!(failed["execution"]["active"], true);
+    assert!(failed["execution"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("fixture initialization write failed"));
+    assert!(failed["messages"][0]["submission_started_run"].is_null());
+    assert!(!project.root.path().join("codex/turn-requests").exists());
+    assert!(host.dispatch(Request::Shutdown {}).is_err());
+    db.execute_batch("DROP TRIGGER fail_conversation_initialization")?;
+    host.dispatch(Request::Shutdown {})?;
+    assert_eq!(host.conversations.active_count(), 0);
+    let attempt = host.store.conversation_attempt(id)?.unwrap();
+    assert!(attempt.ended_ms.is_some());
+    assert!(attempt.stop.unwrap().confirmed());
+    assert!(read(&mut host, id)?["messages"][0]["submission_started_run"].is_null());
+    Ok(())
+}
+
+#[test]
+fn interruption_during_settlement_leaves_follow_up_input_pending() -> Result<()> {
+    let (project, mut host, settings) = fixture()?;
+    let id = create(&mut host, &settings, None)?;
+    let root = project.root.path().join("codex");
+    std::fs::write(root.join("pause-settlement"), "")?;
+    // Release the blocked RPC before host teardown even if an assertion fails.
+    struct Release(PathBuf);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let _ = std::fs::write(&self.0, "");
+        }
+    }
+    let release = Release(root.join("settlement-release"));
+    send(&mut host, id, "one", "Finish the first turn")?;
+    call(
+        &mut host,
+        ConversationRequest::Start {
+            conversation_id: id,
+        },
+    )?;
+    let pending = wait_for(&mut host, id, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+    })?;
+    send(&mut host, id, "two", "Keep this queued follow-up")?;
+    approve(&mut host, id, &pending)?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !root.join("settlement-ready").exists() {
+        ensure!(
+            Instant::now() < deadline,
+            "Fixture settlement did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    call(
+        &mut host,
+        ConversationRequest::Interrupt {
+            conversation_id: id,
+        },
+    )?;
+    send(&mut host, id, "three", "Keep input accepted while stopping")?;
+    drop(release);
+    let stopped = wait_for(&mut host, id, |v| v["execution"]["active"] == false)?;
+    assert_eq!(
+        std::fs::read_to_string(root.join("turn-requests"))?
+            .lines()
+            .count(),
+        1
+    );
+    for text in [
+        "Keep this queued follow-up",
+        "Keep input accepted while stopping",
+    ] {
+        let message = stopped["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["text"] == text)
+            .unwrap();
+        assert!(message["submission_started_run"].is_null());
+        assert!(message["submitted_run"].is_null());
+    }
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}

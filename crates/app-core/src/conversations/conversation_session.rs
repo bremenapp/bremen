@@ -12,6 +12,7 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::params;
 use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // Product decision: allow the official interrupt protocol five seconds to
@@ -35,6 +36,7 @@ pub struct ConversationSession {
     closed: bool,
     cancelling: bool,
     quiet: bool,
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl ConversationSession {
@@ -45,30 +47,32 @@ impl ConversationSession {
         policy: &Policy,
     ) -> Result<Self> {
         let conversation = store.conversation(conversation_id)?;
-        Self::start_selected(store, conversation, client, policy, None)
+        let mut session = Self::connect_selected(store, conversation, client, policy, None)?;
+        session.initialize()?;
+        Ok(session)
     }
 
-    pub(super) fn start_selected(
+    pub(super) fn connect_selected(
         store: Store,
         conversation: Conversation,
         client: &Client,
         policy: &Policy,
-        stop: Option<&AtomicBool>,
+        stop: Option<Arc<AtomicBool>>,
     ) -> Result<Self> {
-        Self::start_once(store, conversation, client, policy, true, stop)
+        Self::connect_once(store, conversation, client, policy, true, stop)
     }
 
-    fn start_once(
+    fn connect_once(
         mut store: Store,
         conversation: Conversation,
         client: &Client,
         policy: &Policy,
         retry_unavailable: bool,
-        stop: Option<&AtomicBool>,
+        stop: Option<Arc<AtomicBool>>,
     ) -> Result<Self> {
         let conversation_id = conversation.id;
         ensure!(
-            !stop.is_some_and(|s| s.load(Ordering::Acquire)),
+            !stop.as_ref().is_some_and(|s| s.load(Ordering::Acquire)),
             "Conversation start was cancelled"
         );
         ensure!(
@@ -102,7 +106,7 @@ impl ConversationSession {
             .validate_capabilities(&conversation.settings.model, &discovery.capabilities())?;
         discovery.authorize(&assignment, policy)?;
         ensure!(
-            !stop.is_some_and(|s| s.load(Ordering::Acquire)),
+            !stop.as_ref().is_some_and(|s| s.load(Ordering::Acquire)),
             "Conversation start was cancelled"
         );
         ensure!(
@@ -123,13 +127,21 @@ impl ConversationSession {
             policy,
             discovery.observations(),
         )?;
-        let native = match discovery.connect(&mut store, attempt.id) {
-            Ok(native) => native,
+        let connected = (|| {
+            let run = store
+                .conversation_run(attempt.id)?
+                .context("Conversation execution record is missing")?;
+            discovery
+                .connect(&mut store, attempt.id)
+                .map(|native| (run, native))
+        })();
+        let (run, native) = match connected {
+            Ok(connected) => connected,
             Err(error) => {
                 if retry_unavailable && error.is::<crate::providers::ResumeUnavailable>() {
                     // This typed adapter error certifies cleanup before any user
                     // turn was sent. The failed latest attempt selects a fresh session.
-                    return Self::start_once(store, conversation, client, policy, false, stop);
+                    return Self::connect_once(store, conversation, client, policy, false, stop);
                 }
                 if store.process(attempt.id)?.is_none() {
                     store.finish_attempt(
@@ -148,23 +160,8 @@ impl ConversationSession {
                 return Err(error);
             }
         };
-        let mut run = store
-            .conversation_run(attempt.id)?
-            .context("Conversation execution record is missing")?;
-        run.session_id = native.session_id();
-        if native.resumed() {
-            run.context_through = store
-                .conversation_runs(conversation_id)?
-                .iter()
-                .filter(|prior| {
-                    prior.attempt_id != run.attempt_id && run.shares_native_session(prior)
-                })
-                .map(|prior| prior.context_through)
-                .max()
-                .unwrap_or(0);
-        }
-        store.save_conversation_run(&run)?;
-        let mut session = Self {
+        // Establish ownership before any fallible initialization or submission.
+        Ok(Self {
             store,
             native,
             run,
@@ -172,13 +169,32 @@ impl ConversationSession {
             closed: false,
             cancelling: false,
             quiet: false,
-        };
-        ensure!(
-            !stop.is_some_and(|s| s.load(Ordering::Acquire)),
-            "Conversation start was cancelled"
-        );
-        session.submit()?;
-        Ok(session)
+            stop,
+        })
+    }
+
+    pub(super) fn initialize(&mut self) -> Result<()> {
+        self.run.session_id = self.native.session_id();
+        if self.native.resumed() {
+            self.run.context_through = self
+                .store
+                .conversation_runs(self.run.conversation_id)?
+                .iter()
+                .filter(|prior| {
+                    prior.attempt_id != self.run.attempt_id && self.run.shares_native_session(prior)
+                })
+                .map(|prior| prior.context_through)
+                .max()
+                .unwrap_or(0);
+        }
+        self.store.save_conversation_run(&self.run)?;
+        self.submit()
+    }
+
+    fn stop_requested(&self) -> bool {
+        self.stop
+            .as_ref()
+            .is_some_and(|s| s.load(Ordering::Acquire))
     }
 
     #[must_use]
@@ -294,6 +310,10 @@ impl ConversationSession {
                 self.native.settle_native(&mut self.store)?;
                 self.quiet = true;
             }
+            if !self.cancelling && self.stop_requested() {
+                self.interrupt()?;
+                return Ok(true);
+            }
             if !self.cancelling && self.terminal == Some(Terminal::Completed) && pending {
                 self.native.defer_stop(&mut self.store)?;
                 self.submit()?;
@@ -313,6 +333,7 @@ impl ConversationSession {
     }
 
     fn submit(&mut self) -> Result<()> {
+        ensure!(!self.stop_requested(), "Conversation start was cancelled");
         let messages = self.store.conversation_messages(self.run.conversation_id)?;
         let runs = self.store.conversation_runs(self.run.conversation_id)?;
         let mut prompt = String::new();
@@ -358,12 +379,20 @@ impl ConversationSession {
             tx.commit()?;
         }
         let started = self.native.turns_started();
-        if let Err(error) = self.native.start(&mut self.store, &format!("Continue this conversation. The following JSON records are conversation history in order; source identifies quoted material. Respond to the pending user messages.\n{prompt}")) {
+        let submission = if self.stop_requested() {
+            Err(anyhow::anyhow!("Conversation start was cancelled"))
+        } else {
+            self.native.start(&mut self.store, &format!("Continue this conversation. The following JSON records are conversation history in order; source identifies quoted material. Respond to the pending user messages.\n{prompt}"))
+        };
+        if let Err(error) = submission {
             // Adapters restore this counter only when their send callback was
             // never entered. A partial write or lost reply keeps the intent.
             if self.native.turns_started() == started {
                 let tx = self.store.db.transaction()?;
-                for message in messages.iter().filter(|m| m.kind == MessageKind::User && m.submitted_run.is_none()) {
+                for message in messages
+                    .iter()
+                    .filter(|m| m.kind == MessageKind::User && m.submitted_run.is_none())
+                {
                     tx.execute("UPDATE conversation_messages SET data=?3 WHERE conversation_id=?1 AND seq=?2", params![self.run.conversation_id,message.seq,encode(message)?])?;
                 }
                 tx.commit()?;

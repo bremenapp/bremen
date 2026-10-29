@@ -70,18 +70,13 @@ struct Answer {
     response: ApprovalResponse,
 }
 
-struct WorkerExit {
-    // Failed physical cleanup keeps the session reachable for an explicit retry.
-    session: Option<ConversationSession>,
-    error: Option<String>,
-}
-
 struct Worker {
     model: ModelId,
     stop: Arc<AtomicBool>,
     state: Arc<Mutex<WorkerState>>,
     answers: mpsc::SyncSender<Answer>,
-    handle: Option<JoinHandle<WorkerExit>>,
+    // Failed cleanup returns its session so shutdown can retry it.
+    handle: Option<JoinHandle<Option<ConversationSession>>>,
     retained: Option<ConversationSession>,
     signal: Arc<Signal>,
 }
@@ -138,12 +133,12 @@ impl ConversationRuntime {
             .name(format!("conversation-{id}"))
             .spawn(move || {
                 let signal = worker_signal;
-                let mut session = match ConversationSession::start_selected(
+                let mut session = match ConversationSession::connect_selected(
                     store,
                     conversation,
                     &client,
                     &policy,
-                    Some(&worker_stop),
+                    Some(worker_stop.clone()),
                 ) {
                     Ok(session) => session,
                     Err(error) => {
@@ -161,21 +156,21 @@ impl ConversationRuntime {
                             );
                             state.finished = true;
                             state.cleanup_required = !clean;
+                            state.error = Some(error);
                         }
-                        publish_error(&worker_state, &signal, &error);
-                        return WorkerExit {
-                            session: None,
-                            error: Some(error),
-                        };
+                        signal.notify(ChangeKind::Overview);
+                        return None;
                     }
                 };
-                let result = drive(
-                    &mut session,
-                    &worker_state,
-                    &worker_stop,
-                    &receiver,
-                    &signal,
-                );
+                let result = session.initialize().and_then(|()| {
+                    drive(
+                        &mut session,
+                        &worker_state,
+                        &worker_stop,
+                        &receiver,
+                        &signal,
+                    )
+                });
                 let execution_error = result.err().map(|e| format!("{e:#}"));
                 let cleanup = session.close();
                 let error = match &cleanup {
@@ -193,13 +188,10 @@ impl ConversationRuntime {
                     state.finished = true;
                     state.cleanup_required = cleanup.is_err();
                     state.approval = None;
-                    state.error.clone_from(&error);
+                    state.error = error;
                 }
                 signal.notify(ChangeKind::Overview);
-                WorkerExit {
-                    session: cleanup.err().map(|_| session),
-                    error,
-                }
+                cleanup.err().map(|_| session)
             })?;
         self.workers.insert(
             id,
@@ -462,10 +454,7 @@ impl Worker {
         let result = handle.join();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         match result {
-            Ok(exit) => {
-                self.retained = exit.session;
-                state.error = exit.error;
-            }
+            Ok(session) => self.retained = session,
             Err(_) => {
                 state.finished = true;
                 state.cleanup_required = true;
@@ -483,14 +472,6 @@ impl Drop for ConversationRuntime {
     fn drop(&mut self) {
         let _ = self.shutdown();
     }
-}
-
-fn publish_error(state: &Mutex<WorkerState>, signal: &Signal, error: &str) {
-    state
-        .lock()
-        .expect("Conversation state must not be used after a panicking update")
-        .error = Some(error.into());
-    signal.notify(ChangeKind::Overview);
 }
 
 fn permission(approval: &ConversationApproval) -> Result<ConversationPermission> {

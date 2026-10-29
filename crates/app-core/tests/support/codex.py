@@ -582,6 +582,9 @@ for line in sys.stdin:
         reply(i,{})
         complete('interrupted')
     elif method == 'thread/backgroundTerminals/clean':
+        if native and count > 0 and (root/'pause-settlement').exists():
+            (root/'settlement-ready').touch()
+            while not (root/'settlement-release').exists(): time.sleep(.002)
         for process, _ in background_processes:
             if process.poll() is None: process.terminate(); Path('background-killed').touch()
         reply(i,{})
