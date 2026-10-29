@@ -256,7 +256,8 @@ impl TaskRuntime {
             json_extract(o.data,'$.title'),json_extract(o.data,'$.workspace_conflict') IS NOT NULL,
             EXISTS(SELECT 1 FROM user_messages WHERE task_id=t.id AND status='pending')
             FROM tasks t LEFT JOIN orchestrations o ON o.task_id=t.id
-            WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) ORDER BY t.id DESC")?;
+            WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id)
+            AND NOT EXISTS(SELECT 1 FROM conversations WHERE execution_task=t.id) ORDER BY t.id DESC")?;
         let rows = scan.query_map([query], |r| {
             Ok((
                 r.get::<_, i64>(0)?,

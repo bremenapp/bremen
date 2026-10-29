@@ -20,6 +20,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
+    Conversation {
+        request: super::conversation_api::ConversationRequest,
+    },
     Open {
         directory: PathBuf,
     },
@@ -336,6 +339,7 @@ pub(crate) struct AppHost {
     pub(super) store: Store,
     pub(super) reader: TimelineReader,
     pub(super) runtime: TaskRuntime,
+    pub(super) conversations: app_core::conversations::ConversationRuntime,
     pub(super) view: Option<(i64, TaskController)>,
     pub(super) closing: bool,
     pub(super) creation: Option<crate::task_creation::Creation>,
@@ -349,6 +353,8 @@ pub(crate) struct AppHost {
 
 impl Drop for AppHost {
     fn drop(&mut self) {
+        self.conversations.request_stop();
+        self.runtime.request_stop();
         if let Some(policy) = self.runtime.metadata_policy() {
             policy.close();
         }
@@ -360,6 +366,7 @@ impl Drop for AppHost {
         if let Some(creation) = &mut self.creation {
             let _ = creation.stop();
         }
+        let _ = self.conversations.shutdown();
         let _ = self.runtime.shutdown();
         let _ = self.connection.stop();
         let _ = self.cli_update.stop();
@@ -550,6 +557,7 @@ impl AppHost {
             store,
             reader,
             runtime,
+            conversations: Default::default(),
             view: None,
             closing: false,
             creation: None,
@@ -612,9 +620,14 @@ impl AppHost {
     }
 
     pub(super) fn internal_workspace(&self, path: &Path) -> bool {
-        ["chats", "role-recommendations", "discovery"]
-            .iter()
-            .any(|name| path.starts_with(self.directory.join(name)))
+        [
+            "chats",
+            "conversations",
+            "role-recommendations",
+            "discovery",
+        ]
+        .iter()
+        .any(|name| path.starts_with(self.directory.join(name)))
     }
 
     // Splits a task page into project tasks and chats; the cursor covers both.
@@ -761,6 +774,8 @@ impl AppHost {
             !self.connection.busy(),
             "Wait for CLI connection verification before changing settings"
         );
+        self.conversations
+            .ensure_account_idle(client.provider.identity().0, client.account.as_deref())?;
         self.runtime.end_limit_waits()?;
         ensure!(
             !self.runtime.has_active_work(),
@@ -821,6 +836,8 @@ impl AppHost {
         max_percent: f64,
         overrides: &BTreeMap<String, f64>,
     ) -> Result<Value> {
+        self.conversations
+            .ensure_account_idle(client.provider.identity().0, Some(discovery.account()))?;
         self.runtime.end_limit_waits()?;
         ensure!(
             !self.runtime.has_active_work(),
@@ -942,6 +959,8 @@ impl AppHost {
             !self.connection.busy(),
             "Wait for CLI connection verification to finish, then check again"
         );
+        self.conversations
+            .ensure_account_idle(client.provider.identity().0, None)?;
         self.runtime.end_limit_waits()?;
         ensure!(
             !self.runtime.has_active_work(),
@@ -972,6 +991,8 @@ impl AppHost {
         discovery: &app_core::providers::Discovery,
         model_catalog: &mut app_core::providers::ModelCatalogDiagnostics,
     ) -> Result<()> {
+        self.conversations
+            .ensure_account_idle(client.provider.identity().0, None)?;
         self.runtime.ensure_provider_idle(client.provider)?;
         self.store
             .observe_quota_metadata(discovery.observations())?;
@@ -1072,6 +1093,8 @@ impl AppHost {
         max_percent: f64,
         limits: BTreeMap<String, f64>,
     ) -> Result<Value> {
+        self.conversations
+            .ensure_account_idle(provider.identity().0, account.as_deref())?;
         self.runtime.end_limit_waits()?;
         ensure!(
             !self.runtime.has_active_work(),
@@ -1137,6 +1160,8 @@ impl AppHost {
             provider.properties().multiple_accounts,
             "GPT and Claude support adding accounts"
         );
+        self.conversations
+            .ensure_account_idle(provider.identity().0, None)?;
         self.runtime.end_limit_waits()?;
         ensure!(
             !self.runtime.has_active_work(),
@@ -1333,6 +1358,8 @@ impl AppHost {
         account: &str,
         allowed: bool,
     ) -> Result<Value> {
+        self.conversations
+            .ensure_account_idle(provider.identity().0, Some(account))?;
         self.runtime.end_limit_waits()?;
         ensure!(
             !self.runtime.has_active_work(),
@@ -1764,15 +1791,21 @@ impl AppHost {
     }
 
     pub(crate) fn dispatch(&mut self, request: Request) -> Result<Value> {
+        // Shutdown must remain reachable if a worker failed unexpectedly.
+        if !matches!(request, Request::Shutdown {}) {
+            self.conversations.refresh();
+        }
         if matches!(request, Request::ShutdownStatus {}) {
             return Ok(json!({
-                "running_tasks": self.runtime.active_task_count(),
+                "running_tasks": self.runtime.active_task_count() + self.conversations.active_count(),
                 "creating_task": self.creation.as_ref().is_some_and(|c| c.response.is_none()),
                 "connecting": self.connection.busy() || self.cli_update.busy(),
             }));
         }
         if matches!(request, Request::Shutdown {}) {
             self.closing = true;
+            self.conversations.request_stop();
+            self.runtime.request_stop();
             if let Some(policy) = self.runtime.metadata_policy() {
                 policy.close();
             }
@@ -1786,11 +1819,13 @@ impl AppHost {
             // Stop existing executions even if creation termination is uncertain.
             // A current-folder creation may share their workspace, so defer its
             // trash transition until cancellation has been durably saved.
+            let conversations_stopped = self.conversations.shutdown();
             let runtime_stopped = self.runtime.shutdown();
             let connection_stopped = self.connection.stop();
             let update_stopped = self.cli_update.stop();
             self.cli_checks.stop();
             let task_id = creation_task?;
+            conversations_stopped?;
             runtime_stopped?;
             connection_stopped?;
             update_stopped?;
@@ -1802,10 +1837,14 @@ impl AppHost {
             self.maintenance.take();
             return Ok(json!({ "stopped": true }));
         }
-        ensure!(
-            !self.closing,
-            "App shutdown is in progress. Try shutting down again."
-        );
+        if self.closing {
+            if let Request::Conversation { request } = request {
+                if request.read_only() {
+                    return self.conversation_request(request);
+                }
+            }
+            bail!("App shutdown is in progress. Try shutting down again.");
+        }
         // Cleanup must remain reachable even if a metadata writer poisoned the
         // policy. Ordinary requests still reject that state.
         self.runtime
@@ -1831,21 +1870,25 @@ impl AppHost {
         // A failed account cleanup must not prevent observing or stopping an
         // existing worker. These requests cannot start a new task execution;
         // responses only control work that was already admitted.
-        if !matches!(
-            request,
-            Request::OpenTask { .. }
-                | Request::Poll { .. }
-                | Request::ThreadOpen { .. }
-                | Request::ThreadChanges { .. }
-                | Request::ThreadEarlier { .. }
-                | Request::Detach {}
-                | Request::Action {
-                    action: interactive::Action::Cancel { .. }
-                        | interactive::Action::Recover { .. }
-                        | interactive::Action::Respond { .. },
-                    ..
-                }
-        ) {
+        let conversation_control =
+            matches!(&request, Request::Conversation { request } if request.observes_or_stops());
+        if !conversation_control
+            && !matches!(
+                request,
+                Request::OpenTask { .. }
+                    | Request::Poll { .. }
+                    | Request::ThreadOpen { .. }
+                    | Request::ThreadChanges { .. }
+                    | Request::ThreadEarlier { .. }
+                    | Request::Detach {}
+                    | Request::Action {
+                        action: interactive::Action::Cancel { .. }
+                            | interactive::Action::Recover { .. }
+                            | interactive::Action::Respond { .. },
+                        ..
+                    }
+            )
+        {
             self.finish_account_removal()?;
         }
         if matches!(
@@ -1861,6 +1904,7 @@ impl AppHost {
             );
         }
         match request {
+            Request::Conversation { request } => self.conversation_request(request),
             Request::Open { .. } | Request::ShutdownStatus {} | Request::Shutdown {} => {
                 bail!("The app is already open")
             }

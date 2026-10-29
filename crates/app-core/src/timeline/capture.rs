@@ -65,7 +65,11 @@ impl Store {
     pub(crate) fn begin_timeline_turn(&mut self, task_id: i64) -> Result<()> {
         self.finish_content(task_id, ContentStatus::Interrupted)?;
         self.flush_timeline()?;
-        let tx = self.db.transaction()?;
+        // Reserve the writer before reading the capture head. Independent
+        // conversations may commit between a deferred read and its write.
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let open: bool = tx.query_row(
             "SELECT capture_open FROM timeline_heads WHERE task_id=?1",
             [task_id],

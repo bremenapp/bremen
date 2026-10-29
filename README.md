@@ -15,7 +15,7 @@
 
 Bremen is a local macOS app for working with multiple AI models in one place. You choose which model to ask, continue each conversation independently, and pass selected messages or results between conversations. Bremen connects official coding CLIs and uses their tools, settings and approval flows.
 
-The Rust core provides an independent conversation execution path. The workflow below describes the agreed design; the desktop host and screens still use a team and Lead structure. See the [product contract](docs/product-contract.md) for decisions and limitations, and [architecture](docs/architecture.md) for the proposed structure and current code layout.
+The Rust core and desktop host provide an independent conversation execution path. The workflow below describes the agreed design; the screens still use a team and Lead structure. See the [product contract](docs/product-contract.md) for decisions and limitations, and [architecture](docs/architecture.md) for the proposed structure and current code layout.
 
 ## Planned workflow
 

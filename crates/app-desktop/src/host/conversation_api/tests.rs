@@ -1,0 +1,572 @@
+use super::*;
+use crate::host::Request;
+use crate::test_support::{Project, Provider};
+use app_core::{Billing, EffortSupport, ExecutionPreferences, ExecutionSelection};
+use std::time::{Duration, Instant};
+
+fn fixture() -> Result<(Project, AppHost, ConversationSettings)> {
+    let project = Project::try_new()?;
+    let fixture = project.fixture(Provider::Codex)?;
+    project.mode(Provider::Codex, "workflow")?;
+    std::fs::write(
+        project.root.path().join("codex/workflow.json"),
+        serde_json::to_vec(
+            &json!({"text":"Conversation result", "write":{"path":"result.txt","content":"done"}}),
+        )?,
+    )?;
+    let mut host = AppHost::open(project.root.path())?;
+    host.dispatch(Request::Connect {
+        client: fixture.configured(),
+        workspace: Some(project.workspace.clone()),
+        max_percent: 90.,
+        limits: Default::default(),
+    })?;
+    let capability = host
+        .settings
+        .runtime
+        .catalog
+        .first()
+        .context("No fixture model")?;
+    let effort = match &capability.effort {
+        EffortSupport::Levels(levels) => levels[0].as_str().into(),
+        EffortSupport::ModelDefined => app_core::Effort::ModelDefined,
+    };
+    let settings = ConversationSettings {
+        model: capability.model.clone(),
+        billing: Billing::Subscription,
+        selection: ExecutionSelection::resolve(
+            ExecutionPreferences::default(),
+            &capability.model,
+            effort,
+            "Fixture choice".into(),
+            std::slice::from_ref(capability),
+        )?,
+        instructions: "Complete the request".into(),
+        writes_workspace: true,
+    };
+    Ok((project, host, settings))
+}
+
+fn call(host: &mut AppHost, request: ConversationRequest) -> Result<Value> {
+    // Exercise the JSON contract consumed by the C bridge, not private methods.
+    let request = serde_json::from_value(json!({"op":"conversation","request":request}))?;
+    host.dispatch(request)
+}
+
+fn create(
+    host: &mut AppHost,
+    settings: &ConversationSettings,
+    workspace: Option<PathBuf>,
+) -> Result<i64> {
+    Ok(call(
+        host,
+        ConversationRequest::Create {
+            workspace,
+            settings: settings.clone(),
+        },
+    )?["conversation"]["id"]
+        .as_i64()
+        .unwrap())
+}
+fn send(host: &mut AppHost, id: i64, key: &str, text: &str) -> Result<Value> {
+    call(
+        host,
+        ConversationRequest::Send {
+            conversation_id: id,
+            client_id: key.into(),
+            text: text.into(),
+            source: None,
+        },
+    )
+}
+fn read(host: &mut AppHost, id: i64) -> Result<Value> {
+    call(
+        host,
+        ConversationRequest::Read {
+            conversation_id: id,
+        },
+    )
+}
+fn wait_for(host: &mut AppHost, id: i64, predicate: impl Fn(&Value) -> bool) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        let value = read(host, id)?;
+        if predicate(&value) {
+            return Ok(value);
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Conversation did not reach expected state: {value}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+fn approve(host: &mut AppHost, id: i64, value: &Value) -> Result<Value> {
+    let approval = &value["execution"]["approval"];
+    call(
+        host,
+        ConversationRequest::Answer {
+            conversation_id: id,
+            run_id: approval["run_id"].as_i64().unwrap(),
+            receipt: approval["receipt"].as_str().unwrap().into(),
+            decision: ConversationDecision::Approve,
+            content: None,
+        },
+    )
+}
+
+#[test]
+fn conversations_run_without_views_and_isolate_failures_approvals_and_settings() -> Result<()> {
+    let (project, mut host, settings) = fixture()?;
+    let a = create(&mut host, &settings, Some(project.workspace.clone()))?;
+    let b = create(&mut host, &settings, Some(project.workspace.clone()))?;
+    let empty = create(&mut host, &settings, None)?;
+    send(&mut host, a, "a", "First conversation")?;
+    send(&mut host, b, "b", "Second conversation")?;
+    for id in [a, b, empty] {
+        call(
+            &mut host,
+            ConversationRequest::Start {
+                conversation_id: id,
+            },
+        )?;
+    }
+    assert!(host.view.is_none());
+    let approval_a = wait_for(&mut host, a, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+    })?;
+    let approval_b = wait_for(&mut host, b, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+    })?;
+    let failure = wait_for(&mut host, empty, |v| v["execution"]["phase"] == "failed")?;
+    assert!(failure["execution"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("Add a message"));
+    assert_eq!(host.conversations.active_count(), 2);
+    assert_ne!(
+        approval_a["execution"]["run"]["session_id"],
+        approval_b["execution"]["run"]["session_id"]
+    );
+    assert!(call(&mut host, ConversationRequest::Start { conversation_id: a }).is_err());
+    assert!(host
+        .conversations
+        .ensure_account_idle("openai", Some(&settings.model.account))
+        .is_err());
+    let mut next = settings.clone();
+    next.instructions = "Use the changed instructions next time".into();
+    call(
+        &mut host,
+        ConversationRequest::Update {
+            conversation_id: a,
+            revision: 0,
+            settings: next.clone(),
+            group: Some("Optional group".into()),
+        },
+    )?;
+    assert_eq!(
+        read(&mut host, a)?["execution"]["run"]["settings"]["instructions"],
+        settings.instructions
+    );
+    assert!(approve(&mut host, b, &approval_a).is_err());
+    approve(&mut host, a, &approval_a)?;
+    // Wait on durable state only. No view polling is driving the provider.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while host
+        .store
+        .conversation_attempt(a)?
+        .unwrap()
+        .ended_ms
+        .is_none()
+    {
+        ensure!(
+            Instant::now() < deadline,
+            "The worker did not finish without a view"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let completed = wait_for(&mut host, a, |v| v["execution"]["phase"] == "completed")?;
+    export_contract_example(
+        &json!({
+            "requests": [
+                {"op":"conversation","request":{"action":"create","workspace":null,"settings":settings}},
+                {"op":"conversation","request":{"action":"send","conversation_id":a,"client_id":"stable-client-id","text":"First conversation","source":null}},
+                {"op":"conversation","request":{"action":"start","conversation_id":a}},
+                {"op":"conversation","request":{"action":"answer","conversation_id":a,"run_id":approval_a["execution"]["approval"]["run_id"],"receipt":approval_a["execution"]["approval"]["receipt"],"decision":"approve","content":null}}
+            ],
+            "responses": {
+                "approval": {"ok":true,"data":approval_a},
+                "completed": {"ok":true,"data":completed},
+                "failed_start": {"ok":true,"data":failure}
+            }
+        }),
+        &project,
+    )?;
+    assert_eq!(
+        completed["conversation"]["settings"]["instructions"],
+        next.instructions
+    );
+    assert!(completed["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["kind"] == "assistant"));
+    assert_eq!(
+        read(&mut host, b)?["execution"]["phase"],
+        "awaiting_approval"
+    );
+    assert!(approve(&mut host, a, &approval_a).is_err());
+    approve(&mut host, b, &approval_b)?;
+    wait_for(&mut host, b, |v| v["execution"]["phase"] == "completed")?;
+    let history = call(
+        &mut host,
+        ConversationRequest::History {
+            conversation_id: a,
+            cursor: None,
+            limit: 20,
+        },
+    )?;
+    assert!(history.is_object());
+    // Internal adapter ownership rows do not become broken legacy task pages.
+    let legacy = host.runtime.overview(None, 100)?;
+    assert!(!legacy.tasks.iter().any(|t| t.request == "Conversation"));
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn shutdown_preserves_pending_input_and_reopen_requires_explicit_start() -> Result<()> {
+    let (project, mut host, settings) = fixture()?;
+    let a = create(&mut host, &settings, None)?;
+    let b = create(&mut host, &settings, None)?;
+    let first = send(&mut host, a, "one", "Keep this conversation")?;
+    let repeated = send(&mut host, a, "one", "Keep this conversation")?;
+    assert_eq!(first["messages"], repeated["messages"]);
+    assert!(send(&mut host, a, "one", "Different content").is_err());
+    send(&mut host, b, "one", "Other conversation")?;
+    for id in [a, b] {
+        call(
+            &mut host,
+            ConversationRequest::Start {
+                conversation_id: id,
+            },
+        )?;
+    }
+    let old = wait_for(&mut host, a, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+    })?;
+    wait_for(&mut host, b, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+    })?;
+    send(&mut host, a, "queued", "Continue after reopening")?;
+    host.dispatch(Request::Shutdown {})?;
+    for id in [a, b] {
+        let attempt = host.store.conversation_attempt(id)?.unwrap();
+        assert!(attempt.ended_ms.is_some());
+        assert!(attempt.stop.unwrap().confirmed());
+    }
+    drop(host);
+    let mut host = AppHost::open(project.root.path())?;
+    assert_eq!(host.conversations.active_count(), 0);
+    let restored = read(&mut host, a)?;
+    assert_eq!(restored["execution"]["phase"], "cancelled");
+    assert!(restored["execution"]["approval"].is_null());
+    assert_eq!(restored["messages"].as_array().unwrap().len(), 2);
+    assert!(restored["messages"][1]["submitted_run"].is_null());
+    assert!(approve(&mut host, a, &old).is_err());
+    call(&mut host, ConversationRequest::Start { conversation_id: a })?;
+    let fresh = wait_for(&mut host, a, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+    })?;
+    assert_ne!(
+        old["execution"]["approval"]["receipt"],
+        fresh["execution"]["approval"]["receipt"]
+    );
+    approve(&mut host, a, &fresh)?;
+    wait_for(&mut host, a, |v| v["execution"]["phase"] == "completed")?;
+    assert_eq!(host.store.conversation_runs(b)?.len(), 1);
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn slow_discovery_does_not_block_requests_and_cancel_prevents_submission() -> Result<()> {
+    let (project, mut host, settings) = fixture()?;
+    let id = create(&mut host, &settings, None)?;
+    send(&mut host, id, "one", "Do not submit after cancellation")?;
+    let mut next = host.settings.clone();
+    next.runtime.clients[0].connection_evidence = None;
+    host.save_settings(&next)?;
+    host.replace_settings(next)?;
+    project.mode(Provider::Codex, "pause-model-list")?;
+    let root = project.root.path().join("codex");
+    // Always release the fixture so a failed assertion can still join workers.
+    struct Release(PathBuf);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let _ = std::fs::write(&self.0, "");
+        }
+    }
+    let release = Release(root.join("models-release"));
+    call(
+        &mut host,
+        ConversationRequest::Start {
+            conversation_id: id,
+        },
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !root.join("models-ready").exists() {
+        ensure!(Instant::now() < deadline, "Fixture discovery did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // These calls complete while the model-list RPC remains deliberately blocked.
+    assert_eq!(read(&mut host, id)?["execution"]["phase"], "starting");
+    let other = create(&mut host, &settings, None)?;
+    assert_ne!(other, id);
+    assert!(host
+        .cli_update_blocked(app_core::providers::Provider::Codex)
+        .is_some());
+    call(
+        &mut host,
+        ConversationRequest::Interrupt {
+            conversation_id: id,
+        },
+    )?;
+    assert!(!root.join("models-release").exists());
+    drop(release);
+    let ended = wait_for(&mut host, id, |v| v["execution"]["active"] == false)?;
+    assert!(ended["execution"]["attempt"].is_null());
+    assert!(ended["messages"][0]["submission_started_run"].is_null());
+    assert!(!root.join("turn-requests").exists());
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn uncertain_input_needs_its_exact_run_receipt_before_explicit_retry() -> Result<()> {
+    let (project, mut host, settings) = fixture()?;
+    let id = create(&mut host, &settings, None)?;
+    send(&mut host, id, "one", "Keep one durable message")?;
+    call(
+        &mut host,
+        ConversationRequest::Start {
+            conversation_id: id,
+        },
+    )?;
+    let pending = wait_for(&mut host, id, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+    })?;
+    approve(&mut host, id, &pending)?;
+    let ended = wait_for(&mut host, id, |v| v["execution"]["phase"] == "completed")?;
+    let run = ended["execution"]["run"]["attempt_id"].as_i64().unwrap();
+    let db = rusqlite::Connection::open(&project.db)?;
+    db.execute("UPDATE conversation_messages SET data=json_set(data,'$.submitted_run',NULL) WHERE conversation_id=?1 AND seq=1", [id])?;
+    call(
+        &mut host,
+        ConversationRequest::Start {
+            conversation_id: id,
+        },
+    )?;
+    wait_for(&mut host, id, |v| v["execution"]["phase"] == "failed")?;
+    assert_eq!(host.store.conversation_runs(id)?.len(), 1);
+    assert!(call(
+        &mut host,
+        ConversationRequest::RetryMessage {
+            conversation_id: id,
+            message_seq: 1,
+            previous_run: run + 1
+        }
+    )
+    .is_err());
+    call(
+        &mut host,
+        ConversationRequest::RetryMessage {
+            conversation_id: id,
+            message_seq: 1,
+            previous_run: run,
+        },
+    )?;
+    call(
+        &mut host,
+        ConversationRequest::Start {
+            conversation_id: id,
+        },
+    )?;
+    let pending = wait_for(&mut host, id, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+    })?;
+    approve(&mut host, id, &pending)?;
+    let ended = wait_for(&mut host, id, |v| v["execution"]["phase"] == "completed")?;
+    assert_eq!(
+        ended["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["kind"] == "user")
+            .count(),
+        1
+    );
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn protocol_failure_retains_cleanup_ownership_without_stopping_other_conversations() -> Result<()> {
+    let (project, mut host, settings) = fixture()?;
+    let a = create(&mut host, &settings, None)?;
+    let b = create(&mut host, &settings, None)?;
+    project.mode(Provider::Codex, "hold")?;
+    send(&mut host, a, "a", "Continue independently")?;
+    call(&mut host, ConversationRequest::Start { conversation_id: a })?;
+    wait_for(&mut host, a, |v| v["execution"]["phase"] == "running")?;
+    project.mode(Provider::Codex, "early-eof")?;
+    send(&mut host, b, "b", "Fail in the protocol")?;
+    call(&mut host, ConversationRequest::Start { conversation_id: b })?;
+    let failed = wait_for(&mut host, b, |v| {
+        v["execution"]["phase"] == "cleanup_required"
+    })?;
+    assert!(failed["execution"]["active"].as_bool().unwrap());
+    assert!(failed["execution"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("cleanup"));
+    assert_eq!(read(&mut host, a)?["execution"]["phase"], "running");
+    assert!(call(&mut host, ConversationRequest::Start { conversation_id: b }).is_err());
+    let error = host.dispatch(Request::Shutdown {}).unwrap_err();
+    assert!(error.to_string().contains("cleanup"));
+    let a = host.store.conversation_attempt(a)?.unwrap();
+    assert!(a.stop.unwrap().confirmed());
+    let b = host.store.conversation_attempt(b)?.unwrap();
+    assert!(!b.stop.unwrap().confirmed());
+    assert!(host
+        .runtime
+        .ensure_account_idle("openai", &settings.model.account)
+        .is_err());
+    Ok(())
+}
+
+// Regenerate with BREMEN_EXPORT_CONVERSATION_CONTRACT=1 cargo test -p app-desktop
+// --lib host::conversation_api::tests::conversations_run_without_views_and_isolate_failures_approvals_and_settings
+// The export is a wire example, not a replayable permission or a golden timing test.
+fn export_contract_example(value: &Value, project: &Project) -> Result<()> {
+    if std::env::var_os("BREMEN_EXPORT_CONVERSATION_CONTRACT").is_none() {
+        return Ok(());
+    }
+    let text = serde_json::to_string_pretty(value)?
+        .replace(
+            project.root.path().canonicalize()?.to_str().unwrap(),
+            "/example/app-data",
+        )
+        .replace(project.root.path().to_str().unwrap(), "/example/app-data");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/host/conversation_api/fixtures");
+    std::fs::create_dir_all(&path)?;
+    std::fs::write(path.join("lifecycle.json"), text + "\n")?;
+    Ok(())
+}
+
+#[test]
+fn shutdown_retries_persistence_after_confirmed_process_cleanup() -> Result<()> {
+    let (project, mut host, settings) = fixture()?;
+    let id = create(&mut host, &settings, None)?;
+    send(&mut host, id, "one", "Finish and save the session cursor")?;
+    call(
+        &mut host,
+        ConversationRequest::Start {
+            conversation_id: id,
+        },
+    )?;
+    let pending = wait_for(&mut host, id, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+    })?;
+    let db = rusqlite::Connection::open(&project.db)?;
+    db.execute_batch("CREATE TRIGGER fail_conversation_cursor BEFORE UPDATE ON conversation_runs BEGIN SELECT RAISE(FAIL,'fixture cursor write failed'); END;")?;
+    approve(&mut host, id, &pending)?;
+    wait_for(&mut host, id, |v| {
+        v["execution"]["phase"] == "cleanup_required"
+    })?;
+    assert!(host
+        .store
+        .conversation_attempt(id)?
+        .unwrap()
+        .stop
+        .unwrap()
+        .confirmed());
+    assert!(host.dispatch(Request::Shutdown {}).is_err());
+    assert_eq!(
+        read(&mut host, id)?["execution"]["phase"],
+        "cleanup_required"
+    );
+    db.execute_batch("DROP TRIGGER fail_conversation_cursor")?;
+    host.dispatch(Request::Shutdown {})?;
+    assert_eq!(host.conversations.active_count(), 0);
+    Ok(())
+}
+
+#[test]
+fn queued_input_stays_in_the_active_run_and_settings_apply_only_to_the_next_run() -> Result<()> {
+    let (_project, mut host, settings) = fixture()?;
+    let id = create(&mut host, &settings, None)?;
+    send(&mut host, id, "one", "First turn")?;
+    call(
+        &mut host,
+        ConversationRequest::Start {
+            conversation_id: id,
+        },
+    )?;
+    let first = wait_for(&mut host, id, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+    })?;
+    send(&mut host, id, "two", "Queued follow-up")?;
+    let mut next = settings.clone();
+    next.instructions = "Instructions for the next run".into();
+    call(
+        &mut host,
+        ConversationRequest::Update {
+            conversation_id: id,
+            revision: 0,
+            settings: next.clone(),
+            group: None,
+        },
+    )?;
+    approve(&mut host, id, &first)?;
+    let second = wait_for(&mut host, id, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+            && v["execution"]["approval"]["receipt"] != first["execution"]["approval"]["receipt"]
+    })?;
+    assert_eq!(
+        first["execution"]["run"]["attempt_id"],
+        second["execution"]["run"]["attempt_id"]
+    );
+    assert_eq!(
+        second["execution"]["run"]["settings"]["instructions"],
+        settings.instructions
+    );
+    assert_eq!(
+        second["messages"][1]["submitted_run"],
+        first["execution"]["run"]["attempt_id"]
+    );
+    approve(&mut host, id, &second)?;
+    wait_for(&mut host, id, |v| v["execution"]["phase"] == "completed")?;
+    send(&mut host, id, "three", "Start with the new settings")?;
+    call(
+        &mut host,
+        ConversationRequest::Start {
+            conversation_id: id,
+        },
+    )?;
+    let third = wait_for(&mut host, id, |v| {
+        v["execution"]["phase"] == "awaiting_approval"
+    })?;
+    assert_ne!(
+        third["execution"]["run"]["attempt_id"],
+        first["execution"]["run"]["attempt_id"]
+    );
+    assert_eq!(
+        third["execution"]["run"]["settings"]["instructions"],
+        next.instructions
+    );
+    approve(&mut host, id, &third)?;
+    wait_for(&mut host, id, |v| v["execution"]["phase"] == "completed")?;
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}

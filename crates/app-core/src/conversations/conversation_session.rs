@@ -1,13 +1,17 @@
-use super::{ConversationConnection, ConversationMessage, ConversationRun, MessageKind};
+use super::{
+    Conversation, ConversationConnection, ConversationMessage, ConversationRun, MessageKind,
+};
 use crate::orchestration::Activity;
 use crate::providers::{
-    ApprovalResponse, Client, NativeApproval, NativeSession, ProviderEvent, Terminal,
+    ApprovalDecision, ApprovalResponse, Client, NativeApproval, NativeSession, ProviderEvent,
+    Terminal,
 };
 use crate::store::encode;
 use crate::{Outcome, Policy, StopEvidence, Store};
 use anyhow::{ensure, Context, Result};
 use rusqlite::params;
 use std::fmt::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 // Product decision: allow the official interrupt protocol five seconds to
@@ -40,17 +44,33 @@ impl ConversationSession {
         client: &Client,
         policy: &Policy,
     ) -> Result<Self> {
-        Self::start_once(store, conversation_id, client, policy, true)
+        let conversation = store.conversation(conversation_id)?;
+        Self::start_selected(store, conversation, client, policy, None)
+    }
+
+    pub(super) fn start_selected(
+        store: Store,
+        conversation: Conversation,
+        client: &Client,
+        policy: &Policy,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Self> {
+        Self::start_once(store, conversation, client, policy, true, stop)
     }
 
     fn start_once(
         mut store: Store,
-        conversation_id: i64,
+        conversation: Conversation,
         client: &Client,
         policy: &Policy,
         retry_unavailable: bool,
+        stop: Option<&AtomicBool>,
     ) -> Result<Self> {
-        let conversation = store.conversation(conversation_id)?;
+        let conversation_id = conversation.id;
+        ensure!(
+            !stop.is_some_and(|s| s.load(Ordering::Acquire)),
+            "Conversation start was cancelled"
+        );
         ensure!(
             store
                 .conversation_attempt(conversation_id)?
@@ -82,6 +102,10 @@ impl ConversationSession {
             .validate_capabilities(&conversation.settings.model, &discovery.capabilities())?;
         discovery.authorize(&assignment, policy)?;
         ensure!(
+            !stop.is_some_and(|s| s.load(Ordering::Acquire)),
+            "Conversation start was cancelled"
+        );
+        ensure!(
             store.conversation_has_pending_input(conversation_id)?,
             "Add a message before starting this conversation"
         );
@@ -105,7 +129,7 @@ impl ConversationSession {
                 if retry_unavailable && error.is::<crate::providers::ResumeUnavailable>() {
                     // This typed adapter error certifies cleanup before any user
                     // turn was sent. The failed latest attempt selects a fresh session.
-                    return Self::start_once(store, conversation_id, client, policy, false);
+                    return Self::start_once(store, conversation, client, policy, false, stop);
                 }
                 if store.process(attempt.id)?.is_none() {
                     store.finish_attempt(
@@ -149,6 +173,10 @@ impl ConversationSession {
             cancelling: false,
             quiet: false,
         };
+        ensure!(
+            !stop.is_some_and(|s| s.load(Ordering::Acquire)),
+            "Conversation start was cancelled"
+        );
         session.submit()?;
         Ok(session)
     }
@@ -202,8 +230,20 @@ impl ConversationSession {
     /// Requests interruption. Only `close` returns physical cleanup evidence.
     pub fn interrupt(&mut self) -> Result<()> {
         ensure!(!self.closed, "This execution has stopped");
-        self.native.interrupt(&mut self.store, Outcome::Cancelled)?;
         self.cancelling = true;
+        // Resolve the exact outstanding permission through the adapter. A turn
+        // interrupt alone does not retire the provider's request receipt.
+        let answer = match self.native.pending_approval() {
+            Some(request) => self.native.answer_response(
+                &mut self.store,
+                &request,
+                &ApprovalDecision::Cancel.into(),
+            ),
+            None => Ok(()),
+        };
+        let interrupted = self.native.interrupt(&mut self.store, Outcome::Cancelled);
+        answer?;
+        interrupted?;
         Ok(())
     }
 
@@ -262,6 +302,14 @@ impl ConversationSession {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    pub(super) fn can_continue(&self) -> Result<bool> {
+        Ok(!self.cancelling
+            && self.terminal == Some(Terminal::Completed)
+            && self
+                .store
+                .conversation_has_pending_input(self.run.conversation_id)?)
     }
 
     fn submit(&mut self) -> Result<()> {
@@ -347,12 +395,20 @@ impl ConversationSession {
     }
 
     pub fn close(&mut self) -> Result<StopEvidence> {
+        let attempt = self.store.attempt(self.run.attempt_id)?;
         if self.closed {
-            return self
-                .store
-                .attempt(self.run.attempt_id)?
-                .stop
-                .context("Cleanup evidence is missing");
+            return attempt.stop.context("Cleanup evidence is missing");
+        }
+        if attempt.ended_ms.is_some() && !attempt.stop.as_ref().is_some_and(StopEvidence::confirmed)
+        {
+            anyhow::bail!(
+                "Execution cleanup is not confirmed. Check the previous execution before resuming."
+            );
+        }
+        if attempt.ended_ms.is_some() {
+            let evidence = attempt.stop.context("Cleanup evidence is missing")?;
+            self.finish_close()?;
+            return Ok(evidence);
         }
         if self.terminal.is_none() && self.native.turns_started() != 0 {
             if !self.cancelling {
@@ -387,6 +443,11 @@ impl ConversationSession {
             self.store
                 .finish_attempt(self.run.attempt_id, outcome, evidence.clone())?;
         }
+        self.finish_close()?;
+        Ok(evidence)
+    }
+
+    fn finish_close(&mut self) -> Result<()> {
         // Extend the native cursor over only output belonging to this session;
         // pending input remains after the cursor for the next submission.
         let context_through = self.run.context_through;
@@ -405,7 +466,7 @@ impl ConversationSession {
         self.store
             .end_timeline_turn(self.store.attempt(self.run.attempt_id)?.task_id)?;
         self.closed = true;
-        Ok(evidence)
+        Ok(())
     }
 
     pub fn messages(&self) -> Result<Vec<ConversationMessage>> {

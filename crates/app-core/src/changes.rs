@@ -160,6 +160,9 @@ unsafe extern "C" fn updated(
     if matches!(
         table,
         b"tasks"
+            | b"conversations"
+            | b"conversation_messages"
+            | b"conversation_runs"
             | b"task_teams"
             | b"git_workspaces"
             | b"orchestrations"

@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod accounts;
 mod app_host;
 mod cli_updates;
+pub(crate) mod conversation_api;
 mod notifications;
 mod quota_settings;
 #[cfg(test)]

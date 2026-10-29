@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const MANAGED_PATHS: [&str; 12] = [
+const MANAGED_PATHS: [&str; 13] = [
     "settings.json",
     "diagnostics.log",
     "diagnostics.log.1",
@@ -24,6 +24,7 @@ const MANAGED_PATHS: [&str; 12] = [
     "tasks.git-lock",
     "tasks.process-locks",
     "chats",
+    "conversations",
 ];
 
 #[derive(Clone, Default, Serialize)]
@@ -182,13 +183,17 @@ mod tests {
     #[test]
     fn managed_measurement_includes_chat_files() -> Result<()> {
         let root = tempfile::tempdir()?;
-        let workspace = root.path().join("chats/task-one");
-        fs::create_dir_all(&workspace)?;
-        let file = workspace.join("artifact");
-        fs::write(&file, vec![1; 64 * 1024])?;
+        let mut expected = 0;
+        for directory in ["chats/task-one", "conversations/chat-one"] {
+            let workspace = root.path().join(directory);
+            fs::create_dir_all(&workspace)?;
+            let file = workspace.join("artifact");
+            fs::write(&file, vec![1; 64 * 1024])?;
+            expected += fs::metadata(file)?.blocks() * 512;
+        }
         let roots = MANAGED_PATHS.map(|name| root.path().join(name));
         let bytes = super::measure(&roots, &(Mutex::new(false), Condvar::new()))?;
-        assert!(bytes >= fs::metadata(file)?.blocks() * 512);
+        assert!(bytes >= expected);
         assert!(bytes > 0);
         Ok(())
     }
