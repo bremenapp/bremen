@@ -7,9 +7,10 @@ set -eu
 # Without --all, checks only what changed from origin/main (commits, staged,
 # unstaged and untracked files): Rust edits run fmt, Clippy and the unit tests
 # of the changed modules plus changed integration test files; Swift or bridge
-# edits run the native checks. --all runs every check with the test binaries
-# running at once, and waits while another checkout on this Mac runs --all,
-# because parallel full runs overload the timing-sensitive tests.
+# edits run the native checks. --all runs every check, letting Cargo run test
+# binaries in sequence while each binary keeps its normal test parallelism.
+# It waits while another checkout on this Mac runs --all so the full runs do
+# not compete for resources used by timing-sensitive process tests.
 #
 # Each step prints one line; a failed step prints its log tail. Full logs are
 # in target/check/, one file per step. Tests that use a real subscription are
@@ -58,9 +59,8 @@ serial_tests() {
   cargo test --workspace --all-targets --locked -- --exact --test-threads=1 "$@"
 }
 
-# Runs every test binary at once from its package directory, as cargo test
-# would one after another. The tests mostly wait on fixture processes, so the
-# run takes about as long as the slowest binary instead of their sum.
+# Keep a single Cargo runner. Launching every binary at once multiplies their
+# test thread pools and CLI children, delaying connection and cleanup checks.
 pids=
 # Background jobs ignore SIGINT, so an interrupted run stops them itself.
 stop_tests() {
@@ -70,29 +70,13 @@ stop_tests() {
   done
 }
 rust_tests() {
-  cargo test --workspace --all-targets --locked --no-run --message-format=json-render-diagnostics \
-    > "$logs/build.json" || return 1
-  # Tab-separated: worktrees can live under paths with spaces (Application Support).
-  sed -n 's#.*"manifest_path":"\([^"]*\)/Cargo.toml".*"executable":"\([^"]*\)".*#\1\t\2#p' \
-    "$logs/build.json" > "$logs/tests.txt"
-  [ -s "$logs/tests.txt" ] || { printf '%s\n' 'No test binaries were built.'; return 1; }
-  out="$PWD/$logs"
-  while IFS="$(printf '\t')" read -r dir exe; do
-    bin=${exe##*/}
-    bin=${bin%-*}
-    (cd "$dir" && "$exe" --exact $skip > "$out/test-$bin.log" 2>&1 || : > "$out/test-$bin.failed") &
-    pids="$pids $!"
-  done < "$logs/tests.txt"
-  wait
+  # Still run the remaining binaries after a failure, and return Cargo's status.
+  cargo test --workspace --all-targets --locked --no-fail-fast -- --exact $skip &
+  pids=$!
+  test_status=0
+  wait "$pids" || test_status=$?
   pids=
-  failed=0
-  for mark in "$logs"/*.failed; do
-    [ -e "$mark" ] || continue
-    failed=1
-    printf '%s\n' "${mark%.failed}.log"
-    sed -n '/^failures:$/,$p' "${mark%.failed}.log"
-  done
-  return $failed
+  return "$test_status"
 }
 
 if [ -n "$all" ]; then
