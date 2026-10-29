@@ -323,7 +323,7 @@ impl JsonLines {
 
     /// Metadata requests can bring new input after the caller's last idle poll.
     /// Preserve it for normal event delivery instead of consuming it here.
-    pub(crate) fn ensure_approval_idle(&mut self) -> Result<()> {
+    pub(crate) fn ensure_input_idle(&mut self) -> Result<()> {
         if self.frames.is_empty() {
             self.drain(Duration::ZERO, false, &[])?;
         }

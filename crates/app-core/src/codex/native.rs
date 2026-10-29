@@ -648,7 +648,7 @@ impl CodexAttempt {
                 &self.policy,
                 &state.quota.observations,
                 || {
-                    self.wire.ensure_approval_idle()?;
+                    self.wire.ensure_input_idle()?;
                     if matches!(
                         request.method.as_str(),
                         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"

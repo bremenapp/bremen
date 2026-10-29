@@ -51,7 +51,8 @@
         "retry_count": 0,
         "window": "300m"
       },
-      "run": null
+      "run": null,
+      "follow_up": null
     },
     "messages": [
       {
@@ -150,7 +151,8 @@
         "retry_count": 0,
         "window": "300m"
       },
-      "run": null
+      "run": null,
+      "follow_up": null
     },
     "messages": [
       {

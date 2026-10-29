@@ -36,6 +36,9 @@ if 'generate-json-schema' in sys.argv:
   return {'oneOf':[{'properties':{'method':{'enum':[method]},'params':{'$ref':'#/definitions/'+{'thread/start':'ThreadStartParams','thread/resume':'ThreadResumeParams','turn/start':'TurnStartParams'}.get(method,'MetadataParams')}}} for method in methods], 'definitions':{name:{'properties':{field:({'type':'boolean'} if field in ['allowProviderModelFallback','ephemeral'] else {'type':'array','items':{'type':'string'}} if field=='runtimeWorkspaceRoots' else {'type':'string'}) for field in fields}} for name,fields in definitions.items()}}
  fields=['approvalPolicy','approvalsReviewer','permissions','model','modelProvider','runtimeWorkspaceRoots']
  requests=schema(['account/read','account/rateLimits/read','model/list','config/read','server/diagnostics','thread/start','thread/resume','turn/start','turn/interrupt','thread/read','thread/backgroundTerminals/list','thread/backgroundTerminals/clean'], {'ThreadStartParams':fields+['allowProviderModelFallback','threadSource','ephemeral'], 'ThreadResumeParams':fields, 'TurnStartParams':['permissions','approvalsReviewer','serviceTierForTurn']})
+ if (root/'steering').exists():
+  requests['oneOf'].append({'properties':{'method':{'enum':['turn/steer']},'params':{'$ref':'#/definitions/TurnSteerParams'}}})
+  requests['definitions']['TurnSteerParams']={'properties':{'threadId':{'type':'string'},'expectedTurnId':{'type':'string'},'input':{'type':'array'}}}
  approvals=schema(['item/commandExecution/requestApproval','item/fileChange/requestApproval','item/permissions/requestApproval'])
  if fixture_mode != 'no-crew-tools':
   requests['definitions']['ThreadStartParams']['properties']['dynamicTools']={'type':'array'}
@@ -99,7 +102,23 @@ def send(v):
     with output_lock: print(json.dumps(v), flush=True)
 def reply(i, v):
     response = {'id':i, 'result':v}
-    if mode().startswith('approval-refresh-tail-') and 'rateLimitsByLimitId' in v:
+    steer_tail = root/'steer-refresh-tail'
+    if steer_tail.exists() and 'rateLimitsByLimitId' in v:
+        kind = steer_tail.read_text(); steer_tail.unlink()
+        event = {'method':'account/updated','params':{}}
+        if kind == 'quota': (root/'native-quota').write_text('90')
+        if kind == 'quota': event = {'method':'account/rateLimits/updated','params':{'rateLimits':{'limitId':'codex','primary':{'usedPercent':90,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}}}
+        if kind in ['plan', 'partial_cancel']:
+            event = {'method':'turn/plan/updated','params':{'threadId':thread_id,'turnId':turn,'plan':[{'step':'Follow-up metadata tail','status':'inProgress'}]}}
+        tail = json.dumps(event)+'\n'
+        if kind == 'partial_cancel':
+            os.write(sys.stdout.fileno(), (json.dumps(response)+'\n'+tail[:9]).encode())
+            (root/'steer-tail-ready').touch()
+            while not (root/'steer-tail-release').exists(): time.sleep(.001)
+            os.write(sys.stdout.fileno(), tail[9:].encode())
+        else:
+            os.write(sys.stdout.fileno(), (json.dumps(response)+'\n'+tail).encode())
+    elif mode().startswith('approval-refresh-tail-') and 'rateLimitsByLimitId' in v:
         kind = mode().removeprefix('approval-refresh-tail-')
         event = {'method':'account/updated','params':{}}
         if kind == 'terminal': event = {'method':'turn/completed','params':{'threadId':thread_id,'turn':{'id':turn,'status':'failed','items':[]}}}
@@ -133,8 +152,12 @@ def complete(state):
     global status
     status = 'idle'
     notify('turn/completed', {'threadId':thread_id,'turn':{'id':turn,'status':state,'items':[]}})
+    if (root/'pause-steer-refresh').exists(): (root/'steer-turn-completed').touch()
 def metadata(method, i):
     if method == 'account/read':
+        if count > 0 and (root/'pause-steer-refresh').exists():
+            (root/'steer-refresh-ready').touch()
+            while not (root/'steer-refresh-release').exists(): time.sleep(.002)
         reply(i, {'account':{'type':'apiKey' if mode()=='apikey' else 'chatgpt','planType':mode().removeprefix('plan-') if mode().startswith('plan-') else 'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':account_identity()}})
     elif method == 'account/rateLimits/read':
         with (root/'quota-reads').open('a') as log: log.write('read\n')
@@ -153,6 +176,20 @@ def metadata(method, i):
         allowed = None if mode()=='ordinary-unknown-high' else mode()!='ordinary-block-high'
         reply(i, {'accountId':'wrong' if mode()=='wrong-account' else account_identity(),'ordinaryUsageAllowed':allowed,'rateLimits':bucket,'rateLimitsByLimitId':{'codex':bucket}})
     else: return False
+    return True
+def steer(message):
+    if message.get('method') != 'turn/steer': return False
+    p = message['params']; i = message['id']
+    assert p['threadId'] == thread_id and p['expectedTurnId'] == turn
+    with (root/'steer-requests').open('a') as log: log.write(json.dumps(p)+'\n')
+    behavior = (root/'steering').read_text()
+    if behavior == 'lost': sys.exit(0)
+    if behavior == 'deferred':
+        send({'id':i,'error':{'code':-32600,'message':'cannot steer a review turn'}})
+    elif behavior == 'rejected':
+        send({'id':i,'error':{'code':-32600,'message':'unrecognized failure'}})
+    else:
+        reply(i, {'turnId':'wrong-turn' if behavior == 'wrong' else turn})
     return True
 def native_permission(plan, item, method):
     approval = plan.get('approval', {}) if method == 'item/commandExecution/requestApproval' else {}
@@ -191,12 +228,15 @@ def native_permission(plan, item, method):
             complete('failed')
         if answer.get('method') == 'account/read' and mode() == 'approval-refresh-account-change':
             notify('account/updated', {})
+        if steer(answer): continue
         if not metadata(answer.get('method'), answer.get('id')): break
     if answer.get('method') == 'turn/interrupt':
         db = sqlite3.connect('file:'+os.path.realpath(root/'tasks.sqlite')+'?mode=ro', uri=True)
         saved = json.loads(db.execute('SELECT data FROM attempts ORDER BY id DESC LIMIT 1').fetchone()[0])
         (root/'cancel-observed').write_text(str(saved['stop_requested']))
         reply(answer['id'], {}); item['status'] = 'declined'
+        # Official interruption retires the pending request before turn/completed.
+        notify('serverRequest/resolved', {'threadId':thread_id,'requestId':'native-approval'})
         notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
         complete('interrupted'); return None
     assert answer['id'] == 'native-approval'
@@ -372,7 +412,7 @@ for line in sys.stdin:
     method = message['method']; p = message.get('params',{}); i = message.get('id')
     if (root/'trace-metadata').exists():
         with (root/'requests').open('a') as log: log.write(method+'\n')
-    if method == 'initialized': continue
+    if method == 'initialized' or steer(message): continue
     if mode() == 'stderr': sys.stderr.write('x'*200000); sys.stderr.flush()
     if method == 'initialize':
         version = mode()[8:] if mode().startswith('version-') else '0.159.2'
