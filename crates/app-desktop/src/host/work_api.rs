@@ -1,0 +1,307 @@
+//! Data-only C bridge requests: `{"op":"work","request":{"action":"list_tasks",...}}`.
+//! The local user is the author; this is not a model-authenticated MCP surface.
+//! Job progress is a stored user report. `execution` is the separate live
+//! conversation state, so marking a job in progress never launches a model.
+use super::app_host::AppHost;
+use anyhow::Result;
+use app_core::work::{
+    DecisionChange, JobProgress, SourceInput, SourceVersion, TaskDetails, TeamDefinition,
+    TeamVersion,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkRequest {
+    CreateTeam {
+        definition: TeamDefinition,
+    },
+    ListTeams {},
+    ReadTeam {
+        team_id: i64,
+    },
+    UpdateTeam {
+        team_id: i64,
+        revision: i64,
+        definition: TeamDefinition,
+    },
+    CreateTask {
+        details: TaskDetails,
+        workspace: PathBuf,
+        team: TeamVersion,
+    },
+    ListTasks {
+        before: Option<i64>,
+        limit: usize,
+    },
+    ReadTask {
+        task_id: i64,
+    },
+    UpdateTask {
+        task_id: i64,
+        revision: i64,
+        details: TaskDetails,
+    },
+    PromoteConversation {
+        conversation_id: i64,
+        details: TaskDetails,
+        team: TeamVersion,
+        role_id: String,
+        purpose: String,
+    },
+    ConversationJob {
+        conversation_id: i64,
+    },
+    CreateJob {
+        task_id: i64,
+        role_id: String,
+        purpose: String,
+    },
+    ReadJob {
+        job_id: i64,
+    },
+    UpdateJob {
+        job_id: i64,
+        revision: i64,
+        purpose: String,
+        progress: JobProgress,
+    },
+    AppendDecision {
+        task_id: i64,
+        change: DecisionChange,
+        source: Option<SourceVersion>,
+    },
+    ReadDecision {
+        decision_id: i64,
+    },
+    ReadTaskList {
+        task_id: i64,
+        revision: Option<i64>,
+    },
+    UpdateTaskList {
+        task_id: i64,
+        revision: i64,
+        body: String,
+    },
+    CreateSource {
+        task_id: i64,
+        title: String,
+        origin: SourceInput,
+    },
+    ReadSource {
+        source_id: i64,
+        revision: Option<i64>,
+    },
+    UpdateSource {
+        source_id: i64,
+        revision: i64,
+        title: String,
+        origin: SourceInput,
+    },
+    CreateArtifact {
+        task_id: i64,
+        job_id: Option<i64>,
+        title: String,
+        media_type: String,
+        content: String,
+    },
+    ReadArtifact {
+        artifact_id: i64,
+        version: Option<i64>,
+    },
+    UpdateArtifact {
+        artifact_id: i64,
+        version: i64,
+        media_type: String,
+        content: String,
+    },
+}
+
+impl WorkRequest {
+    pub(super) fn read_only(&self) -> bool {
+        matches!(
+            self,
+            Self::ListTeams {}
+                | Self::ReadTeam { .. }
+                | Self::ListTasks { .. }
+                | Self::ReadTask { .. }
+                | Self::ConversationJob { .. }
+                | Self::ReadJob { .. }
+                | Self::ReadDecision { .. }
+                | Self::ReadTaskList { .. }
+                | Self::ReadSource { .. }
+                | Self::ReadArtifact { .. }
+        )
+    }
+}
+
+impl AppHost {
+    fn work_task_snapshot(&self, id: i64) -> Result<Value> {
+        Ok(json!({
+            "task": self.store.work_task(id)?,
+            "task_list": self.store.work_task_list(id, None)?,
+            "jobs": self.store.work_jobs(id)?,
+            "decisions": self.store.work_decisions(id)?,
+            "sources": self.store.work_sources(id)?,
+            "artifacts": self.store.work_artifacts(id)?,
+        }))
+    }
+
+    fn work_job_snapshot(&mut self, id: i64) -> Result<Value> {
+        let job = self.store.work_job(id)?;
+        Ok(json!({
+            "conversation": self.store.conversation(job.conversation_id)?,
+            "conversation_address": format!("bremen://conversations/{}", job.conversation_id),
+            "execution": self.conversations.execution(&self.store, job.conversation_id)?,
+            "job": job,
+        }))
+    }
+
+    pub(super) fn work_request(&mut self, request: WorkRequest) -> Result<Value> {
+        let notify = !request.read_only();
+        let value = match request {
+            WorkRequest::CreateTeam { definition } => {
+                json!({"team": self.store.create_work_team(definition)?})
+            }
+            WorkRequest::ListTeams {} => json!({"teams": self.store.work_teams()?}),
+            WorkRequest::ReadTeam { team_id } => json!({"team": self.store.work_team(team_id)?}),
+            WorkRequest::UpdateTeam {
+                team_id,
+                revision,
+                definition,
+            } => json!({"team": self.store.update_work_team(team_id, revision, definition)?}),
+            WorkRequest::CreateTask {
+                details,
+                workspace,
+                team,
+            } => {
+                let task = self.store.create_work_task(details, &workspace, team)?;
+                self.work_task_snapshot(task.id)?
+            }
+            WorkRequest::ListTasks { before, limit } => {
+                json!({"tasks": self.store.work_tasks(before, limit)?})
+            }
+            WorkRequest::ReadTask { task_id } => self.work_task_snapshot(task_id)?,
+            WorkRequest::UpdateTask {
+                task_id,
+                revision,
+                details,
+            } => {
+                self.store.update_work_task(task_id, revision, details)?;
+                self.work_task_snapshot(task_id)?
+            }
+            WorkRequest::PromoteConversation {
+                conversation_id,
+                details,
+                team,
+                role_id,
+                purpose,
+            } => {
+                let (task, job) = self.store.promote_conversation(
+                    conversation_id,
+                    details,
+                    team,
+                    &role_id,
+                    &purpose,
+                )?;
+                json!({"task": self.work_task_snapshot(task.id)?, "job": self.work_job_snapshot(job.id)?})
+            }
+            WorkRequest::ConversationJob { conversation_id } => json!({
+                "conversation_address": format!("bremen://conversations/{conversation_id}"),
+                "job": self.store.conversation_work_job(conversation_id)?,
+            }),
+            WorkRequest::CreateJob {
+                task_id,
+                role_id,
+                purpose,
+            } => {
+                let job = self.store.create_work_job(task_id, &role_id, &purpose)?;
+                self.work_job_snapshot(job.id)?
+            }
+            WorkRequest::ReadJob { job_id } => self.work_job_snapshot(job_id)?,
+            WorkRequest::UpdateJob {
+                job_id,
+                revision,
+                purpose,
+                progress,
+            } => {
+                self.store
+                    .update_work_job(job_id, revision, &purpose, progress)?;
+                self.work_job_snapshot(job_id)?
+            }
+            WorkRequest::AppendDecision {
+                task_id,
+                change,
+                source,
+            } => json!({"decision": self.store.append_work_decision(task_id, change, source)?}),
+            WorkRequest::ReadDecision { decision_id } => {
+                json!({"decision": self.store.work_decision(decision_id)?})
+            }
+            WorkRequest::ReadTaskList { task_id, revision } => {
+                json!({"task_list": self.store.work_task_list(task_id, revision)?})
+            }
+            WorkRequest::UpdateTaskList {
+                task_id,
+                revision,
+                body,
+            } => json!({"task_list": self.store.update_work_task_list(task_id, revision, body)?}),
+            WorkRequest::CreateSource {
+                task_id,
+                title,
+                origin,
+            } => json!({"source": self.store.create_work_source(task_id, title, origin)?}),
+            WorkRequest::ReadSource {
+                source_id,
+                revision,
+            } => {
+                json!({"source": self.store.work_source(source_id, revision)?})
+            }
+            WorkRequest::UpdateSource {
+                source_id,
+                revision,
+                title,
+                origin,
+            } => {
+                json!({"source": self.store.update_work_source(source_id, revision, title, origin)?})
+            }
+            WorkRequest::CreateArtifact {
+                task_id,
+                job_id,
+                title,
+                media_type,
+                content,
+            } => {
+                let (artifact, version) = self
+                    .store
+                    .create_work_artifact(task_id, job_id, title, media_type, content)?;
+                json!({"artifact": artifact, "version": version})
+            }
+            WorkRequest::ReadArtifact {
+                artifact_id,
+                version,
+            } => {
+                json!({"artifact": self.store.work_artifact(artifact_id)?, "version": self.store.work_artifact_version(artifact_id, version)?})
+            }
+            WorkRequest::UpdateArtifact {
+                artifact_id,
+                version,
+                media_type,
+                content,
+            } => {
+                let version =
+                    self.store
+                        .update_work_artifact(artifact_id, version, media_type, content)?;
+                json!({"artifact": self.store.work_artifact(artifact_id)?, "version": version})
+            }
+        };
+        if notify {
+            crate::bridge::changed();
+        }
+        Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests;

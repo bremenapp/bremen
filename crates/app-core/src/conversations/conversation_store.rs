@@ -3,7 +3,7 @@ use super::{
     ConversationSettings, MessageKind,
 };
 use crate::store::{self, decode, encode};
-use crate::{Attempt, Billing, Policy, Progress, Store, TaskState};
+use crate::{Attempt, Policy, Progress, Store, TaskState};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use std::path::Path;
@@ -16,45 +16,56 @@ pub(crate) fn install(db: &rusqlite::Connection) -> Result<()> {
     Ok(())
 }
 
+// The caller owns a transaction and has validated the canonical workspace and settings.
+// This shared insert keeps task/job creation atomic with its empty conversation.
+pub(crate) fn insert_conversation(
+    db: &rusqlite::Connection,
+    workspace: std::path::PathBuf,
+    settings: ConversationSettings,
+) -> Result<Conversation> {
+    crate::trash::ensure_workspace_available(db, &workspace)?;
+    db.execute("INSERT INTO tasks(id,request,workspace,state) VALUES((SELECT value+1 FROM task_sequence),'Conversation',?1,?2)", params![workspace.to_str().context("Workspace path is not UTF-8")?, encode(&TaskState::Ready)?])?;
+    let task_id = db.last_insert_rowid();
+    db.execute(
+        "INSERT INTO conversations(execution_task,data) VALUES(?1,'{}')",
+        [task_id],
+    )?;
+    let value = Conversation {
+        id: db.last_insert_rowid(),
+        group: None,
+        workspace,
+        settings,
+        revision: 0,
+    };
+    db.execute(
+        "UPDATE conversations SET data=?2 WHERE id=?1",
+        params![value.id, encode(&value)?],
+    )?;
+    Ok(value)
+}
+
 impl Store {
-    pub fn create_conversation(
-        &mut self,
-        workspace: &Path,
-        settings: ConversationSettings,
-    ) -> Result<Conversation> {
-        ensure!(
-            settings.billing == Billing::Subscription,
-            "API billing is not available yet"
-        );
-        settings.selection.validate(&settings.model)?;
+    pub(crate) fn conversation_workspace(&self, workspace: &Path) -> Result<std::path::PathBuf> {
         let workspace = workspace.canonicalize()?;
         ensure!(workspace.is_dir(), "Choose a workspace directory");
         ensure!(
             !self.path.starts_with(&workspace),
             "The conversation database must be outside the workspace"
         );
+        Ok(workspace)
+    }
+
+    pub fn create_conversation(
+        &mut self,
+        workspace: &Path,
+        settings: ConversationSettings,
+    ) -> Result<Conversation> {
+        settings.validate()?;
+        let workspace = self.conversation_workspace(workspace)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        crate::trash::ensure_workspace_available(&tx, &workspace)?;
-        // These rows are adapter process ownership records, not user-facing task groups.
-        tx.execute("INSERT INTO tasks(id,request,workspace,state) VALUES((SELECT value+1 FROM task_sequence),'Conversation',?1,?2)", params![workspace.to_str().context("Workspace path is not UTF-8")?, encode(&TaskState::Ready)?])?;
-        let task_id = tx.last_insert_rowid();
-        tx.execute(
-            "INSERT INTO conversations(execution_task,data) VALUES(?1,'{}')",
-            [task_id],
-        )?;
-        let value = Conversation {
-            id: tx.last_insert_rowid(),
-            group: None,
-            workspace,
-            settings,
-            revision: 0,
-        };
-        tx.execute(
-            "UPDATE conversations SET data=?2 WHERE id=?1",
-            params![value.id, encode(&value)?],
-        )?;
+        let value = insert_conversation(&tx, workspace, settings)?;
         tx.commit()?;
         Ok(value)
     }
@@ -157,11 +168,7 @@ impl Store {
         settings: ConversationSettings,
         group: Option<String>,
     ) -> Result<Conversation> {
-        ensure!(
-            settings.billing == Billing::Subscription,
-            "API billing is not available yet"
-        );
-        settings.selection.validate(&settings.model)?;
+        settings.validate()?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

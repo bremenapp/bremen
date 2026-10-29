@@ -1,5 +1,14 @@
 import Foundation
 
+// The work-record API has its own contract in host/work_api.rs and fixtures;
+// the legacy task/team types below do not decode those records yet.
+// job.progress is a user-recorded status, question or result. It does not prove
+// that a model is running or has completed; execution reports the actual run.
+// job.role is a copied team preset. Promoting a conversation preserves its ID,
+// messages and settings, so that preset may differ from conversation.settings.
+// task_list.revision detects concurrent edits. Decisions append by seq, including
+// corrections/cancellations, and source references pin an immutable revision.
+
 // Wire values are encoded and decoded on the Rust queue as well as read by UI.
 // Protocol inference also keeps property-wrapper storage nonisolated; marking
 // wrapped structs nonisolated directly is rejected by Swift's storage checks.
