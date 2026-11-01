@@ -165,9 +165,10 @@ Bremen 코드로 지키는 안전장치는 다음과 같다.
 **한계**
 
 - [Claude 공식 SDK 안내](https://code.claude.com/docs/en/agent-sdk/overview#get-started)는 제3자 제품의 claude.ai 로그인·사용량 한도 제공에 사전 승인을 요구한다. Bremen의 로컬 CLI 로그인 연결에 적용되는 허용 범위는 확인하지 않았다.
-- Antigravity [헤드리스 실행](https://antigravity.google/docs/cli/headless/)은 승인받지 못한 도구를 거절하고도 종료 코드 0으로 끝날 수 있다. [MCP 설정](https://antigravity.google/docs/mcp?tab=cli)과 [공식 훅](https://antigravity.google/docs/hooks?tab=cli)은 문서화돼 있지만, 이 조합의 Bremen 승인 대기·철회·재연결은 검증이 필요하다.
+- Antigravity [헤드리스 실행](https://antigravity.google/docs/cli/headless/)에서 승인 필요 도구는 Bremen의 기다림 목록에 오르지 않고 거절될 수 있으며, 허용·세션 허용·거절·대체 지시를 보내는 사용자 승인 통로는 현재 연결되지 않았다. 승인 응답 대기와 대기 중 중단·철회·앱 종료·재시작·재연결은 검증하지 못했다.
+- Antigravity 실구독에서는 명령 입력의 `Cwd` 누락으로 어댑터가 중단되고, 기존 허용이 없는 업무 MCP가 거절된 뒤 종료 확인을 마치지 못하는 문제가 있다. [MCP 설정](https://antigravity.google/docs/mcp?tab=cli)과 [공식 훅](https://antigravity.google/docs/hooks?tab=cli)은 문서화돼 있지만, 권한을 미리 허용한 공통 업무 MCP의 정상 완료는 검증하지 않았다.
 - Claude Code의 [bare 모드](https://code.claude.com/docs/en/headless#start-faster-with-bare-mode)는 구독 로그인을 읽지 않으므로 구독 연결에서는 쓰지 않는다.
-- 새 공통 업무 MCP 흐름의 실구독 실행, 승인 철회, 앱 종료, 재시작 복구는 아직 검증하지 않았다.
+- 공통 업무 MCP 흐름의 정상 실구독 완료, 승인 철회, 실행 중 앱 종료와 재시작 복구는 아직 검증하지 않았다.
 - 독립 대화의 자동 오류 복구는 입력 전송 전의 확인 가능한 일시 오류에 한정한다. 전달 확인이 없는 메시지와 재개 요청은 종료 확인 후 명시적으로 재시도해야 한다.
 - 제공사 작업·대기열·분리된 동작의 종료 증거가 부족하면 사용자 확인 전까지 재실행을 막는다. 프로세스가 사라진 것만으로 이 작업들이 끝났다고 판정하지 않는다.
 

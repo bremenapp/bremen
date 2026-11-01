@@ -269,7 +269,24 @@ fn a_saved_permission_denial_is_reported_instead_of_an_empty_success() -> Result
             "{mode}"
         );
         assert_eq!(p.workspace.join("marker.txt").exists(), !denied, "{mode}");
+        assert_eq!(
+            s.state().turn_status,
+            Some(if denied {
+                app_core::antigravity::TurnStatus::Failed
+            } else {
+                app_core::antigravity::TurnStatus::Completed
+            })
+        );
+        let attempt_id = s.state().attempt_id;
         assert!(s.close(&mut p.store)?.confirmed());
+        assert_eq!(
+            p.store.attempt(attempt_id)?.outcome,
+            Some(if denied {
+                Outcome::Failed
+            } else {
+                Outcome::Succeeded
+            })
+        );
     }
     Ok(())
 }
