@@ -949,15 +949,15 @@ impl AntigravityAttempt {
             .attempt(self.state.attempt_id)?
             .stop_requested
             .is_some();
+        let denied = protocol::denied_actions(v)?;
         let turn_status = if stopping || matches!(status, "CANCELED" | "INTERRUPTED") {
             TurnStatus::Interrupted
-        } else if status == "SUCCESS" {
+        } else if status == "SUCCESS" && denied.is_empty() {
             TurnStatus::Completed
         } else {
             TurnStatus::Failed
         };
         self.state.turn_status = Some(turn_status);
-        let denied = protocol::denied_actions(v)?;
         let summary = if status == "SUCCESS" && !stopping {
             match protocol::denial_report(&denied, &self.native.denied_commands) {
                 // A soft-denied turn ends with an empty response.
