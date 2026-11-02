@@ -71,28 +71,10 @@ nonisolated enum NativeRequests {
     typealias Reply = HomeReply
     var before: Int64? = nil
   }
-  struct SearchTasks: NativeRequest {
-    static let operation = "search_tasks"
-    typealias Reply = TaskSearchReply
-    let query: String
-    var before: Int64? = nil
-  }
   struct SetNotifications: NativeRequest {
     static let operation = "set_notifications"
     typealias Reply = HomeReply
     let notifications: NotificationPreferences
-  }
-  struct RenameProject: NativeRequest {
-    static let operation = "rename_project"
-    typealias Reply = HomeReply
-    let project: String
-    let name: String?
-  }
-  struct SetProjectHidden: NativeRequest {
-    static let operation = "set_project_hidden"
-    typealias Reply = HomeReply
-    let project: String
-    let hidden: Bool
   }
   struct Storage: NativeRequest {
     static let operation = "storage"
@@ -155,27 +137,6 @@ nonisolated enum NativeRequests {
     let client: ClientConfiguration
     let workspace: String?
     let max_percent: Double
-  }
-  struct CheckCLIVersions: NativeRequest {
-    static let operation = "check_cli_versions"
-    typealias Reply = HomeReply
-  }
-  struct PrepareCLIUpdate: NativeRequest {
-    static let operation = "prepare_cli_update"
-    typealias Reply = CLIUpdatePlan
-    let provider: String
-    var account: String? = nil
-    var profile: String? = nil
-    var executable: String? = nil
-  }
-  struct ConfirmCLIUpdate: NativeRequest {
-    static let operation = "confirm_cli_update"
-    typealias Reply = HomeReply
-    let confirmation: String
-  }
-  struct CancelCLIUpdate: NativeRequest {
-    static let operation = "cancel_cli_update"
-    typealias Reply = HomeReply
   }
   struct BeginConnection: NativeRequest {
     static let operation = "begin_connection"
@@ -280,12 +241,6 @@ nonisolated enum NativeRequests {
     typealias Reply = TaskCreation
     let operation_id: String
   }
-  struct ContinueWithoutWorktree: NativeRequest {
-    // Legacy compatibility only; do not expose this fallback in 0.1.
-    static let operation = "continue_without_worktree"
-    typealias Reply = TaskCreation
-    let operation_id: String
-  }
   struct Roles: NativeRequest {
     static let operation = "roles"
     typealias Reply = RolesReply
@@ -335,13 +290,6 @@ nonisolated enum NativeRequests {
     static let operation = "apply_role_recommendations"
     typealias Reply = RolesReply
     let roles: [Int64]
-  }
-  // Adds a default role the user lacks, by its recommendation-table key, with
-  // that row's recommended model and effort. It joins no crew.
-  struct AddRecommendedRole: NativeRequest {
-    static let operation = "add_recommended_role"
-    typealias Reply = RoleRevision
-    let role: String
   }
   struct TaskExecution: NativeRequest {
     static let operation = "task_execution"
@@ -394,19 +342,6 @@ nonisolated enum NativeRequests {
     let task_id: Int64
     let session: String
   }
-  struct Files: NativeRequest {
-    static let operation = "workspace_tree"
-    typealias Reply = WorkspaceTree
-    let task_id: Int64
-    let session: String
-  }
-  struct ReadFile: NativeRequest {
-    static let operation = "workspace_file"
-    typealias Reply = WorkspaceFileContent
-    let task_id: Int64
-    let session: String
-    let path: [UInt8]
-  }
   struct Detach: NativeRequest {
     static let operation = "detach"
     typealias Reply = DetachReply
@@ -418,7 +353,8 @@ nonisolated enum NativeRequests {
 }
 
 nonisolated enum TaskAction: Encodable, Sendable {
-  case askRole(session: String, revision: UInt64, workflow: Int64, attempt: Int64, text: String)
+  // Use the running delegated attempt ID. The Lead resumes after role cleanup.
+  case stopRole(session: String, revision: UInt64, attempt: Int64)
   case run(session: String, revision: UInt64, workflow: Int64)
   // Resume is an explicit cancellation reset; Run alone keeps a stopped task stopped.
   case resume(session: String, revision: UInt64, workflow: Int64)
@@ -427,7 +363,10 @@ nonisolated enum TaskAction: Encodable, Sendable {
   case recover(session: String, revision: UInt64, workflow: Int64, owner: ProcessOwner)
   case reconcileWorkspace(session: String, revision: UInt64, workflow: Int64, checkpoint: Int64)
   // Echo a NativeApprovalChoice.response; this never accepts an inferred grant.
-  case respondNative(session: String, revision: UInt64, request: UInt64, response: JSON)
+  // instructions is accepted only with a platform decline choice, saved as a
+  // user message, then delivered after the native decline. Session grants must
+  // be offered by the platform in ApprovalPrompt.choices.
+  case respondNative(session: String, revision: UInt64, request: UInt64, response: JSON, instructions: String? = nil)
   case respondElicitation(session: String, revision: UInt64, request: UInt64, decision: ElicitationDecision, content: JSON?)
   case respond(session: String, revision: UInt64, request: UInt64, accept: Bool)
   case editPendingMessage(session: String, id: Int64, expectedText: String, text: String)
@@ -435,23 +374,21 @@ nonisolated enum TaskAction: Encodable, Sendable {
   case message(session: String, id: String, text: String, reply: Int64?)
   private enum Key: String, CodingKey {
     case action, session, revision, workflow_revision, owner, request_id, accept, message_id, text, checkpoint,
-      reply_to, choice, expected_text, decision, content, attempt_id, response
+      reply_to, choice, expected_text, decision, content, attempt_id, response, instructions
   }
   func encode(to encoder: Encoder) throws {
     var fields = encoder.container(keyedBy: Key.self)
     switch self {
+    case .stopRole(let session, let revision, let attempt):
+      try fields.encode("stop_role", forKey: .action)
+      try fields.encode(session, forKey: .session)
+      try fields.encode(revision, forKey: .revision)
+      try fields.encode(attempt, forKey: .attempt_id)
     case .resume(let session, let revision, let workflow):
       try fields.encode("resume", forKey: .action)
       try fields.encode(session, forKey: .session)
       try fields.encode(revision, forKey: .revision)
       try fields.encode(workflow, forKey: .workflow_revision)
-    case .askRole(let session, let revision, let workflow, let attempt, let text):
-      try fields.encode("ask_role", forKey: .action)
-      try fields.encode(session, forKey: .session)
-      try fields.encode(revision, forKey: .revision)
-      try fields.encode(workflow, forKey: .workflow_revision)
-      try fields.encode(attempt, forKey: .attempt_id)
-      try fields.encode(text, forKey: .text)
     case .run(let session, let revision, let workflow):
       try fields.encode("run", forKey: .action)
       try fields.encode(session, forKey: .session)
@@ -481,12 +418,13 @@ nonisolated enum TaskAction: Encodable, Sendable {
       try fields.encode(revision, forKey: .revision)
       try fields.encode(workflow, forKey: .workflow_revision)
       try fields.encode(owner, forKey: .owner)
-    case .respondNative(let session, let revision, let request, let response):
+    case .respondNative(let session, let revision, let request, let response, let instructions):
       try fields.encode("respond_native", forKey: .action)
       try fields.encode(session, forKey: .session)
       try fields.encode(revision, forKey: .revision)
       try fields.encode(request, forKey: .request_id)
       try fields.encode(response, forKey: .response)
+      try fields.encodeIfPresent(instructions, forKey: .instructions)
     case .respondElicitation(let session, let revision, let request, let decision, let content):
       try fields.encode("respond_elicitation", forKey: .action)
       try fields.encode(session, forKey: .session)
@@ -626,5 +564,29 @@ extension NativeRequests {
     let revision: Int64
     let project: String
     var base = ""
+  }
+}
+
+extension NativeRequests {
+  // Restores a built-in role's instructions, symbol and connected recommended
+  // model. No available candidate leaves the model unset. Existing tasks keep
+  // their pinned role revisions. Custom roles have no built-in default.
+  struct ResetRole: NativeRequest {
+    static let operation = "reset_role"
+    typealias Reply = RoleRevision
+    let expected: RoleReference
+  }
+  struct TaskServers: NativeRequest {
+    static let operation = "task_servers"
+    typealias Reply = TaskServersReply
+    let task_id: Int64
+    let session: String
+  }
+  struct StopServer: NativeRequest {
+    static let operation = "stop_server"
+    typealias Reply = TaskServersReply
+    let task_id: Int64
+    let session: String
+    let reference: ServerReference
   }
 }

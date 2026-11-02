@@ -169,7 +169,13 @@ private struct TaskComposer: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       if let error = model.error { ErrorLine(text: error, opensSettings: model.errorOpensSettings) { model.error = nil } }
-      if showsStrip && !model.waitsForUser { RoleProgressStrip(model: model, open: openRole).padding(.bottom, 2) }
+      if showsStrip && !model.waitsForUser {
+        VStack(spacing: 0) {
+          RoleProgressStrip(model: model, open: openRole)
+          ServerStrip(model: model)
+        }
+        .padding(.bottom, 2)
+      }
       LeadStopRow(model: model)
       if model.waitsForUser && model.control?.limit_question?.waiting != true {
         WaitSheet(model: model).padding(.bottom, 14)
@@ -228,14 +234,13 @@ struct IslandView: View {
     seen.insert(row.id)
     model.openNotificationTask(row.id)
   }
-  private func note(_ status: TaskStatus?) -> String {
-    switch (status?.kind, status?.reason) {
+  private func note(_ row: TaskNotificationState) -> String {
+    switch (row.status?.kind, row.status?.reason) {
     case (.done, _): "Finished"
     case (.stopped, .error): "Failed"
     case (.stopped, _): "Stopped"
-    case (_, .approval): "Needs approval"
     case (_, .limit): "At its limit"
-    default: "Asks"
+    default: (row.requesting_role?.name ?? "Lead") + " asks"
     }
   }
   private func pill(_ row: TaskNotificationState) -> some View {
@@ -244,10 +249,10 @@ struct IslandView: View {
       if done {
         Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.brassFill)
       } else {
-        RoleTile(symbol: .compass, size: 20, solid: true)
+        RoleTile(symbol: row.requesting_role?.symbol ?? .compass, size: 20, solid: true)
       }
       Text(row.title ?? row.request.taskTitle).font(Typeface.text(12.5, .medium)).foregroundStyle(.white).lineLimit(1)
-      Text(note(row.status)).font(Typeface.text(12.5)).foregroundStyle(Palette.Island.note).fixedSize()
+      Text(note(row)).font(Typeface.text(12.5)).foregroundStyle(Palette.Island.note).fixedSize()
       if rows.count > 1 { Text("+\(rows.count - 1)").font(Typeface.text(12.5)).foregroundStyle(Palette.Island.note).fixedSize() }
       if !done { TurnDot(size: 6).padding(.leading, 2) }
     }
@@ -336,25 +341,32 @@ struct PlanPanel: View {
                 if item.done {
                   Circle().fill(Palette.brand).frame(width: 14, height: 14)
                   Image(systemName: "checkmark").font(.system(size: 7, weight: .bold)).foregroundStyle(Palette.onBrand)
+                } else if item.running == true {
+                  Spinner(size: 10.5)
                 } else {
                   Circle().strokeBorder(Palette.ink.opacity(0.3), lineWidth: 1.2).frame(width: 14, height: 14)
                 }
               }
               .frame(width: 16)
-              Text(item.text).font(Typeface.text(13)).foregroundStyle(item.done ? Palette.fog : Palette.ink)
-                .fixedSize(horizontal: false, vertical: true)
+              Text(item.text).font(Typeface.text(13, item.running == true ? .medium : .regular))
+                .foregroundStyle(item.done ? Palette.fog : Palette.ink).fixedSize(horizontal: false, vertical: true)
               Spacer(minLength: 0)
+              if let role = item.role { RoleTile(symbol: role.symbol, size: 22) }
             }
             .padding(.vertical, 3).frame(minHeight: 42)
             .overlay(alignment: .bottom) { Rectangle().fill(Palette.hair).frame(height: 1) }
           }
         }
-        if let decisions = plan?.decisions, !decisions.isEmpty {
+        if let decisions = plan?.decision_details, !decisions.isEmpty {
           PanelLabel(text: "Decisions")
           ForEach(Array(decisions.enumerated()), id: \.offset) { _, decision in
-            Text(decision).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.ink)
-              .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
-              .overlay(alignment: .bottom) { Rectangle().fill(Palette.hair).frame(height: 1) }
+            HStack(spacing: 10) {
+              if let role = decision.source_role { RoleTile(symbol: role.symbol, size: 18) }
+              Text(decision.text).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.ink)
+              Spacer(minLength: 0)
+            }
+            .padding(.vertical, 8)
+            .overlay(alignment: .bottom) { Rectangle().fill(Palette.hair).frame(height: 1) }
           }
         }
       }

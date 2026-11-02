@@ -8,6 +8,7 @@ extension AppModel {
   // The role a waiting request came from: the one at work, since the Lead waits on
   // the role it called, or the role whose report raised the question.
   var askingRole: (name: String, symbol: RoleSymbol) {
+    if let role = control?.requesting_role { return (role.name, role.symbol) }
     for entry in trunk.reversed() {
       if case .branch(let branch) = entry.value, branch.state == .now { return (branch.role, branch.symbol) }
       if case .question = entry.value, let origin = entry.render.question_from { return (origin.role, origin.symbol) }
@@ -33,6 +34,9 @@ struct WaitSheet: View {
         HStack(spacing: 9) {
           RoleTile(symbol: who.symbol, size: 22)
           Text(who.name).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.ink)
+          if let more = model.control?.queued_requests, more > 0 {
+            Text("+\(more)").font(Typeface.text(13)).foregroundStyle(Palette.fog)
+          }
           Spacer()
           Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.fog)
             .rotationEffect(.degrees(collapsed ? 180 : 0)).frame(width: 24, height: 24)
@@ -210,8 +214,16 @@ private struct ApprovalChoices: View {
   let model: AppModel
   let prompt: ApprovalPrompt
   @State private var chosen: Int?
+  @State private var typed = ""
   // The platform's own choices, or plain allow and deny when it gives none.
   private var titles: [String] { prompt.choices.isEmpty ? ["Allow", "Deny"] : prompt.choices.map(\.label) }
+  // Words for the role go with the platform's plain decline, never a stop.
+  private var decline: NativeApprovalChoice? {
+    prompt.choices.first {
+      $0.response["decision"].text == "decline" || ($0.response["behavior"].text == "deny" && !$0.response["interrupt"].flag)
+    }
+  }
+  private var own: String { typed.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var command: String? {
     [prompt.detail["params"]["command"].text, prompt.detail["input"]["command"].text].first { !$0.isEmpty }
   }
@@ -223,7 +235,7 @@ private struct ApprovalChoices: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       Text(title).font(Typeface.text(15, .medium)).foregroundStyle(Palette.ink).frame(height: 22)
-        .padding(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
+        .padding(EdgeInsets(top: 10, leading: 10, bottom: 12, trailing: 10))
       if let reason = ApprovalPrompt.reason(prompt.detail) {
         Text(verbatim: reason).font(Typeface.text(13)).foregroundStyle(Palette.quiet)
           .fixedSize(horizontal: false, vertical: true).padding(EdgeInsets(top: 0, leading: 10, bottom: 10, trailing: 10))
@@ -232,11 +244,16 @@ private struct ApprovalChoices: View {
       ForEach(Array(titles.enumerated()), id: \.offset) { index, title in
         ChoiceRow(index: index + 1, title: title, selected: chosen == index) { chosen = index }
       }
-      SheetFooter(enabled: model.canAct && chosen != nil, answer: answer)
+      if decline != nil {
+        OwnAnswerRow(index: titles.count + 1, prompt: "Tell \(model.askingRole.name) what to do instead", text: $typed, submit: answer)
+          .onChange(of: typed) { _, text in if !text.isEmpty { chosen = nil } }
+      }
+      SheetFooter(enabled: model.canAct && (chosen != nil || !own.isEmpty), answer: answer)
     }
-    .modifier(SheetKeys(count: titles.count) { chosen = $0 })
+    .modifier(SheetKeys(count: titles.count) { chosen = $0; typed = "" })
   }
   private func answer() {
+    if let decline, !own.isEmpty { return model.action(.respondNative(decline.response, instructions: own)) }
     guard let chosen else { return }
     if prompt.choices.isEmpty {
       model.action(.respond(chosen == 0))
@@ -250,7 +267,7 @@ private struct ApprovalChoices: View {
       if command != nil, !folder.isEmpty { Text(verbatim: folder + " $").foregroundStyle(Palette.fog) }
       Text(verbatim: text).foregroundStyle(Palette.ink).lineLimit(6).textSelection(.enabled)
     }
-    .font(Typeface.mono(12.5)).padding(.horizontal, 12).padding(.vertical, 10)
+    .font(Typeface.mono(12.5)).padding(.horizontal, 12).padding(.vertical, 11)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(RoundedRectangle(cornerRadius: 8).fill(Palette.soft))
   }
@@ -272,11 +289,13 @@ struct LeadStopRow: View {
   private var waitingUntil: Int64? {
     model.control?.waiting_until ?? (model.control?.limit_question?.waiting == true ? model.control?.limit_question?.resets_ms : nil)
   }
+  private var provider: String? { model.control?.limit_question?.model.provider ?? model.chatModel?.provider }
+  private var providerName: String { provider.map(ProviderDirectory.name) ?? "Lead" }
   var body: some View {
     if let until = waitingUntil {
       row {
-        if let limit = model.control?.limit_question { ProviderMark(provider: limit.model.provider, size: 7) }
-        Text(limitName + " limit")
+        if let provider { ProviderMark(provider: provider, size: 7) }
+        Text(providerName + " limit")
       } action: {
         TimelineView(.periodic(from: .now, by: 30)) { context in
           HStack(spacing: 6) {
@@ -288,6 +307,20 @@ struct LeadStopRow: View {
       }
     } else if model.control?.running == true || model.waitsForUser {
       EmptyView()
+    } else if model.control?.lead_stop_reason == .signedOut {
+      row {
+        ProblemMark(size: 11)
+        if let provider { ProviderMark(provider: provider, size: 7) }
+        Text(providerName + " signed out")
+      } action: {
+        Button("Reconnect") { if let provider { model.beginConnection(ProviderDirectory.info(provider)?.provider ?? provider) } }
+          .buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+      }
+    } else if model.control?.lead_stop_reason == .disconnected {
+      row {
+        Image(systemName: "wifi.slash").font(.system(size: 11))
+        Text("Connection lost")
+      } action: { button("Try again") }
     } else if task?.status?.kind == .stopped, task?.status?.reason == .error {
       row {
         ProblemMark(size: 11)
@@ -300,10 +333,9 @@ struct LeadStopRow: View {
       } action: { button("Resume") }
     }
   }
-  private var limitName: String { model.control?.limit_question.map { ProviderDirectory.name($0.model.provider) } ?? "Usage" }
   private func button(_ title: String) -> some View {
-    Button(title) { model.action(model.control?.can_resume == true ? .resume : .run) }.buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium))
-      .foregroundStyle(Palette.ink).disabled(!model.canAct)
+    Button(title) { model.action(model.control?.can_resume == true ? .resume : .run) }.buttonStyle(.tactile(.ghost))
+      .font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink).disabled(!model.canAct)
   }
   private func row<Line: View, Action: View>(@ViewBuilder _ line: () -> Line, @ViewBuilder action: () -> Action) -> some View {
     HStack(spacing: 10) {
@@ -313,5 +345,34 @@ struct LeadStopRow: View {
       action()
     }
     .frame(minHeight: 36)
+  }
+}
+
+// Servers a role started keep running after it finishes, so they stay on the strip with a Stop.
+struct ServerStrip: View {
+  let model: AppModel
+  // Product decision: read every five seconds while a task runs or a server is up.
+  private static let interval = Duration.seconds(5)
+  var body: some View {
+    VStack(spacing: 0) {
+      ForEach(Array(model.servers.enumerated()), id: \.offset) { _, server in
+        HStack(spacing: 10) {
+          RoleTile(symbol: server.role?.symbol ?? .code, size: 22)
+          Text(server.role?.name ?? "Server").font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink).frame(width: 92, alignment: .leading)
+          Text(server.endpoints.map { "\($0.address):\($0.port)" }.joined(separator: ", "))
+            .font(Typeface.text(13)).foregroundStyle(Palette.quiet).lineLimit(1).textSelection(.enabled)
+          Spacer()
+          Button("Stop") { model.stopServer(server) }.buttonStyle(.tactile(.ghost)).font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.ink)
+        }
+        .frame(height: 30)
+      }
+    }
+    .task(id: model.selected) {
+      model.servers = []
+      while !Task.isCancelled {
+        if model.control?.running == true || !model.servers.isEmpty { model.loadServers() }
+        try? await Task.sleep(for: Self.interval)
+      }
+    }
   }
 }

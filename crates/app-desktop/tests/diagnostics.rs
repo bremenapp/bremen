@@ -56,8 +56,8 @@ fn failed_requests_and_connection_checks_are_recorded_without_their_payloads() {
         assert!(Instant::now() < deadline, "connection check did not finish");
         std::thread::sleep(Duration::from_millis(20));
     }
-    let failed = request(json!({"op": "set_project_hidden",
-        "project": "relative/PAYLOAD-SECRET-4b2e", "hidden": true}));
+    let failed = request(json!({"op": "project_info",
+        "project": "relative/PAYLOAD-SECRET-4b2e"}));
     assert_eq!(failed["ok"], false);
     assert_eq!(request(json!({"op": "shutdown"}))["data"]["stopped"], true);
 
@@ -65,7 +65,7 @@ fn failed_requests_and_connection_checks_are_recorded_without_their_payloads() {
     for expected in [
         " host opened\n",
         " connection Codex check failed at FindingExecutable: ",
-        " host request set_project_hidden failed: Specify the full project folder path\n",
+        " host request project_info failed: ",
         " host closed\n",
     ] {
         assert!(text.contains(expected), "missing {expected:?} in {text}");

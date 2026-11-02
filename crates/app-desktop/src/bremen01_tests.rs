@@ -29,6 +29,7 @@ fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history(
         fs::read_to_string(p.root.path().join("codex/native-turns"))?
             .contains(saved_path.to_str().unwrap())
     );
+    let old_work_ms = host.store.report(id)?.totals.active_ms;
     let old_attempts = host.store.report(id)?.attempts.len();
     assert_eq!(old_attempts, 1);
     assert_eq!(host.store.task_crew_revision(id)?.config.roles.len(), 1);
@@ -70,6 +71,7 @@ fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history(
     assert!(!host.store.is_standalone_chat(id)?);
     assert_eq!(host.store.task_attachments(id)?.len(), 1);
     assert!(host.store.report(id)?.attempts.len() > old_attempts);
+    assert!(host.store.report(id)?.totals.active_ms >= old_work_ms);
     assert!(host.store.task_crew_revision(id)?.config.roles.len() > 1);
     assert_eq!(
         host.store
@@ -175,5 +177,281 @@ fn stopped_task_resumes_without_adding_or_replaying_a_user_message() -> Result<(
     )
     .is_err());
     host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn native_approval_decline_with_instructions_preserves_choice_and_requester() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    command(&p, &host, "print('never approved')")?;
+    run(&mut host)?;
+    let pending = wait(&host, |s| s.pending.is_some())?;
+    let prompt = pending.pending.as_ref().unwrap();
+    let role = pending
+        .requesting_role
+        .as_ref()
+        .context("requesting role")?;
+    assert!(!role.name.is_empty());
+    let home = host.home(None)?;
+    let notification = home["notification_tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == p.task.id)
+        .unwrap();
+    assert_eq!(notification["requesting_role"]["name"], role.name);
+    let choices = prompt.detail["choices"]
+        .as_array()
+        .context("platform choices")?;
+    assert!(choices
+        .iter()
+        .any(|c| c["response"]["decision"] == "acceptForSession"));
+    let decline = choices
+        .iter()
+        .find(|c| c["response"]["decision"] == "decline")
+        .unwrap()["response"]
+        .clone();
+    let text = "Do not change files; explain the existing result";
+    let action = json!({"action":"respond_native","session":pending.session,"revision":pending.revision,
+        "request_id":prompt.id,"response":decline,"instructions":text});
+    apply(&mut host, serde_json::from_value(action.clone())?)?;
+    assert!(apply(&mut host, serde_json::from_value(action)?).is_err());
+    wait(&host, |_| {
+        p.root.path().join("codex/native-approval-answer").exists()
+    })?;
+    let answer: Value = serde_json::from_slice(&fs::read(
+        p.root.path().join("codex/native-approval-answer"),
+    )?)?;
+    assert_eq!(answer["result"]["decision"], "decline");
+    assert!(host
+        .store
+        .user_messages(p.task.id, 0, 100)?
+        .iter()
+        .any(|m| m.text == text));
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn default_role_reset_restores_renamed_preset_and_keeps_task_settings() -> Result<()> {
+    let (_p, mut host) = fixture()?;
+    let task_id = host.view.as_ref().unwrap().0;
+    let pinned = host.store.task_crew_revision(task_id)?;
+    let role = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Coding")
+        .unwrap();
+    let mut edited = role.definition.clone();
+    edited.name = "My coder".into();
+    edited.instructions = "Custom directions".into();
+    edited.symbol = RoleSymbol::Bug;
+    let edited: RoleRevision = serde_json::from_value(host.dispatch(Request::UpdateRole {
+        expected: role.reference,
+        definition: edited,
+    })?)?;
+    let restored: RoleRevision = serde_json::from_value(host.dispatch(Request::ResetRole {
+        expected: edited.reference,
+    })?)?;
+    assert_eq!(restored.definition.name, "Coding");
+    assert_eq!(
+        restored.definition.instructions,
+        RoleDefinition::defaults()?
+            .into_iter()
+            .find(|r| r.name == "Coding")
+            .unwrap()
+            .instructions
+    );
+    assert_ne!(restored.definition.symbol, RoleSymbol::Bug);
+    assert_eq!(host.store.task_crew_revision(task_id)?, pinned);
+    assert!(host
+        .dispatch(Request::ResetRole {
+            expected: edited.reference
+        })
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn removed_screen_requests_are_rejected_at_the_host_boundary() {
+    for op in [
+        "search_tasks",
+        "continue_without_worktree",
+        "workspace_tree",
+        "workspace_file",
+        "rename_project",
+        "set_project_hidden",
+        "check_cli_versions",
+        "prepare_cli_update",
+        "confirm_cli_update",
+        "cancel_cli_update",
+        "add_recommended_role",
+    ] {
+        assert!(
+            serde_json::from_value::<Request>(json!({"op":op})).is_err(),
+            "{op}"
+        );
+    }
+    assert!(serde_json::from_value::<Action>(json!({"action":"ask_role","session":"old","revision":1,"workflow_revision":1,"attempt_id":1,"text":"old"})).is_err());
+}
+
+#[test]
+#[ignore = "requires APP_NATIVE_CONTRACT_CHECK; offline Native DTO contract only"]
+fn native_contract_matches_swift() -> Result<()> {
+    let checker =
+        std::env::var_os("APP_NATIVE_CONTRACT_CHECK").context("missing Native contract checker")?;
+    let (p, mut host) = fixture()?;
+    command(&p,&host,"import socket,time\ns=socket.socket();s.bind(('127.0.0.1',0));s.listen()\nwhile True: time.sleep(.02)")?;
+    run(&mut host)?;
+    let pending = wait(&host, |s| s.pending.is_some())?;
+    let crew = host.store.task_crew_revision(p.task.id)?;
+    let role_id = &crew.config.roles[0].id;
+    let plan: app_core::TaskPlan = serde_json::from_value(
+        json!({"goal":"Ship","items":[{"id":"one","text":"Implement","done":false,"running":true,"role_id":role_id}],"decisions":[{"text":"Preserve the conversation","source_role_id":role_id}]}),
+    )?;
+    host.store.save_task_plan(p.task.id, &plan)?;
+    // A chat pins one Lead role. Saved teams without a folder remain Tasks.
+    let lead = crew.config.roles[0].definition.unwrap();
+    let chat = host.store.create_chat_task_notified(
+        "Native chat",
+        &CrewSelection::Role { role: lead },
+        |_| {},
+    )?;
+    host.prepare(chat.id)?;
+    let home = host.home(None)?;
+    assert!(home["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == chat.id));
+    respond(&mut host, &pending)?;
+    let running = wait(&host, |s| {
+        !s.running_commands.is_empty() && host.store.task(p.task.id).is_ok()
+    })?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let servers = loop {
+        let value = host.dispatch(Request::TaskServers {
+            task_id: p.task.id,
+            session: running.session.clone(),
+        })?;
+        if !value["servers"].as_array().unwrap().is_empty() {
+            break value;
+        }
+        ensure!(Instant::now() < deadline, "fixture server did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let role = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Coding")
+        .unwrap();
+    let path = p.root.path().join("core-contract.json");
+    fs::write(
+        &path,
+        serde_json::to_vec(&json!({
+            "task_id":p.task.id,"chat_id":chat.id,"pending":pending,"home":home,
+            "plan":host.store.task_plan(p.task.id)?,"running":running,"servers":servers,
+            "role":role,"chat":host.store.chat_settings(chat.id)?,"report":host.store.report(p.task.id)?,
+            "reasons":[app_core::LeadStopReason::SignedOut,app_core::LeadStopReason::Disconnected,app_core::LeadStopReason::Other]
+        }))?,
+    )?;
+    let output = std::process::Command::new(checker).arg(path).output()?;
+    ensure!(
+        output.status.success(),
+        "Native core checker failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(requests.len(), 7);
+    assert!(
+        matches!(&requests[0],Request::Action{action:Action::RespondNative{instructions:Some(text),..},..} if text=="Explain instead")
+    );
+    assert!(matches!(
+        &requests[1],
+        Request::Action {
+            action: Action::StopRole { .. },
+            ..
+        }
+    ));
+    for request in requests {
+        if matches!(request, Request::StopServer { .. }) {
+            host.dispatch(request)?;
+        }
+    }
+    assert!(host.store.role_servers(p.task.id)?.is_empty());
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn session_approval_echoes_the_platform_grant_without_expanding_it() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    command(&p, &host, "open('session-approved','w').write('approved')")?;
+    run(&mut host)?;
+    let pending = wait(&host, |s| s.pending.is_some())?;
+    let prompt = pending.pending.as_ref().unwrap();
+    let response = prompt.detail["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["response"]["decision"] == "acceptForSession")
+        .unwrap()["response"]
+        .clone();
+    apply(
+        &mut host,
+        Action::RespondNative {
+            session: pending.session,
+            revision: pending.revision,
+            request_id: prompt.id,
+            response: response.clone(),
+            instructions: None,
+        },
+    )?;
+    wait(&host, |s| !s.running)?;
+    let answer: Value = serde_json::from_slice(&fs::read(
+        p.root.path().join("codex/native-approval-answer"),
+    )?)?;
+    assert_eq!(answer["result"], response);
+    assert_eq!(
+        fs::read_to_string(p.workspace.join("session-approved"))?,
+        "approved"
+    );
+    Ok(())
+}
+
+#[test]
+fn lead_stop_reason_distinguishes_expired_login_and_closed_transport() -> Result<()> {
+    for signed_out in [true, false] {
+        let (p, mut host) = fixture()?;
+        if signed_out {
+            p.mode(FixtureProvider::Codex, "signed-out")?;
+        } else {
+            command(&p, &host, "print('never approved')")?;
+            let path = p.root.path().join("codex/workflow.json");
+            let mut plan: Value = serde_json::from_slice(&fs::read(&path)?)?;
+            plan["during_approval"] = json!("disconnect");
+            fs::write(path, serde_json::to_vec(&plan)?)?;
+        }
+        run(&mut host)?;
+        if !signed_out {
+            wait(&host, |s| s.pending.is_some())?;
+            fs::write(
+                p.root.path().join("codex/release-approval-event"),
+                b"release",
+            )?;
+        }
+        let stopped = wait(&host, |s| !s.running)?;
+        assert_eq!(
+            stopped.lead_stop_reason,
+            Some(if signed_out {
+                app_core::LeadStopReason::SignedOut
+            } else {
+                app_core::LeadStopReason::Disconnected
+            })
+        );
+        host.dispatch(Request::Shutdown {})?;
+    }
     Ok(())
 }

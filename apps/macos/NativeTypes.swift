@@ -572,13 +572,19 @@ struct ControlSnapshot: Codable, Equatable, NativeValue {
   @RequiredNullable var workspace_conflict: Int64? = nil
   @RequiredNullable var pending: ApprovalPrompt?
   @RequiredNullable var status: String?
+  // Pending native request (or Lead question) uses the task's pinned role identity.
+  var requesting_role: RoleIdentity? = nil
+  // Requests behind the displayed request, excluding the displayed one.
+  var queued_requests: UInt64? = nil
+  var running_commands: [RunningCommandData]? = nil
+  // Only the current delegated lease owner is stoppable; never the waiting Lead.
+  var running_role: RunningRoleData? = nil
+  // Machine account/transport evidence; nil while running or after a normal stop.
+  var lead_stop_reason: LeadStopReason? = nil
   let can_run: Bool
   // Enable TaskAction.resume for a user-stopped task; Run does not reset cancellation.
   var can_resume: Bool? = nil
-  // Direct role questions require an idle user boundary without limits, cleanup
-  // or pending acceptance of external file changes.
-  // Questions are saved in the original branch's replies before execution starts;
-  // their answers and retries stay in that question's attempts.
+  // Legacy field, always false. User input goes to Lead; ask_role is removed.
   let can_ask_role: Bool
   // Stop also cleans up the saved owner after a crash; send its owner and workflow revision.
   let can_cancel: Bool
@@ -949,6 +955,7 @@ struct TaskNotificationState: Decodable, NativeValue {
   let request: String
   @RequiredNullable var title: String?
   @RequiredNullable var status: TaskStatus?
+  var requesting_role: RoleIdentity? = nil
 }
 
 // Local app preferences, separate from macOS authorization and Focus settings.
@@ -1845,11 +1852,81 @@ struct TaskPlanData: Decodable, NativeValue {
     let id: String
     let text: String
     let done: Bool
+    // Lead-authored plan state; actual stop targets come from running_role.
+    let running: Bool?
+    let role_id: String?
+    let role: RoleIdentity?
+  }
+  struct Decision: Decodable, Sendable {
+    let text: String
+    let source_role_id: String?
+    let source_role: RoleIdentity?
+    init(from decoder: Decoder) throws {
+      if let text = try? decoder.singleValueContainer().decode(String.self) {
+        self.text = text; source_role_id = nil; source_role = nil
+      } else {
+        let fields = try decoder.container(keyedBy: Key.self)
+        text = try fields.decode(String.self, forKey: .text)
+        source_role_id = try fields.decodeIfPresent(String.self, forKey: .source_role_id)
+        source_role = try fields.decodeIfPresent(RoleIdentity.self, forKey: .source_role)
+      }
+    }
+    private enum Key: String, CodingKey { case text, source_role_id, source_role }
   }
   let goal: String
   let items: [Item]
-  let decisions: [String]
+  // Use decision_details to display each decision's source. decisions keeps the
+  // existing text-only screen call sites buildable during the screen handoff.
+  let decision_details: [Decision]
+  var decisions: [String] { decision_details.map(\.text) }
+  private enum CodingKeys: String, CodingKey {
+    case goal, items, decision_details = "decisions"
+  }
 }
+
+struct RoleIdentity: Codable, Equatable, NativeValue {
+  let id: String
+  let name: String
+  let symbol: RoleSymbol
+}
+enum LeadStopReason: String, Codable, NativeValue {
+  case signedOut = "signed_out", disconnected, other
+}
+struct RunningCommandData: Codable, Equatable, NativeValue {
+  let tool_id: Int64
+  // Match CommandRecord.id within the branch for attempt_id.
+  let record_id: String
+  let attempt_id: Int64
+  let role: RoleIdentity?
+  let command: String
+  let directory: String
+  // First observed start in Unix milliseconds; nil for older saved commands.
+  let started_ms: Int64?
+}
+struct RunningRoleData: Codable, Equatable, NativeValue {
+  let attempt_id: Int64
+  let role: RoleIdentity?
+  let started_ms: Int64
+}
+struct ServerProcessIdentity: Codable, Equatable, NativeValue {
+  let pid: Int32
+  let started_seconds: UInt64
+  let started_microseconds: UInt64
+}
+struct ServerReference: Codable, Equatable, NativeValue {
+  let attempt_id: Int64
+  let process: ServerProcessIdentity
+}
+struct RoleServerData: Decodable, NativeValue {
+  struct Endpoint: Decodable, Sendable { let address: String; let port: UInt16 }
+  let reference: ServerReference
+  let role: RoleIdentity?
+  let endpoints: [Endpoint]
+}
+// Only live TCP listeners inside an owned CLI group. Detached/remote processes
+// are outside ownership. StopServer terminates this process, including its other
+// listeners, and verifies its exit. Never send a PID assembled by the screen.
+struct TaskServersReply: Decodable, NativeValue { let servers: [RoleServerData] }
 struct ArchiveReply: Decodable, NativeValue {
   struct Row: Decodable, Sendable, Identifiable {
     let id: Int64

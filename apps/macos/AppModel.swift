@@ -13,7 +13,6 @@ final class AppModel {
   @ObservationIgnored private var changesRefresh = RefreshRead()
   @ObservationIgnored private var executionRefresh = RefreshRead()
   @ObservationIgnored private var refreshTimer: Task<Void, Never>?
-  @ObservationIgnored private var cliCheckTimer: Task<Void, Never>?
   @ObservationIgnored private var refreshDeadline: ContinuousClock.Instant?
   @ObservationIgnored private var observing = false
   @ObservationIgnored private var needsReattach = false
@@ -85,6 +84,7 @@ final class AppModel {
   var newAttachments: [TaskAttachment] = []
   var attachmentDraftID = UUID()
   var chatSettings: ChatSettingsReply?
+  var servers: [RoleServerData] = []
   var draft = ""
   var detail = ""
   var detailTitle = ""
@@ -284,7 +284,6 @@ final class AppModel {
       case .success(let home):
         self.opened = true
         self.startupFailure = nil
-        self.scheduleCLICheck()
         self.updateHome(home)
         self.refreshUsage(self.scheduledUsage, force: true)
         self.startObserving()
@@ -297,7 +296,6 @@ final class AppModel {
   func shown() {
     visible = true
     if opened {
-      checkCLIVersions()
       refreshHome()
       if !openPendingNotificationTask() {
         if busy { reattachRequested = true } else if let selected { openTask(selected) }
@@ -702,8 +700,9 @@ final class AppModel {
   enum Action {
     case run, resume, cancel, recover, reconcileWorkspace
     case respond(Bool)
-    // A platform choice, echoed as the host gave it.
-    case respondNative(JSON)
+    // A platform choice, echoed as the host gave it, with the user's words on a decline.
+    case respondNative(JSON, instructions: String? = nil)
+    case stopRole(Int64)
     case respondElicitation(ElicitationDecision, JSON?)
     case answerLimit(LimitChoice)
   }
@@ -739,9 +738,11 @@ final class AppModel {
       guard let prompt = control.pending else { return }
       action = .respond(
         session: control.session, revision: control.revision, request: prompt.id, accept: accept)
-    case .respondNative(let response):
+    case .respondNative(let response, let instructions):
       guard let prompt = control.pending else { return }
-      action = .respondNative(session: control.session, revision: control.revision, request: prompt.id, response: response)
+      action = .respondNative(session: control.session, revision: control.revision, request: prompt.id, response: response, instructions: instructions)
+    case .stopRole(let attempt):
+      action = .stopRole(session: control.session, revision: control.revision, attempt: attempt)
     case .respondElicitation(let decision, let content):
       guard let prompt = control.pending,
         ["mcp_elicitation", "codex_user_input", "claude_user_input"].contains(prompt.kind)
@@ -943,32 +944,6 @@ final class AppModel {
       if reply.removed { self.loadCrews() } else { preview(reply.uses) }
     }
   }
-  private func checkCLIVersions() {
-    guard opened && !closing else { return }
-    native.call(NativeRequests.CheckCLIVersions()) { [weak self] result in
-      if case .success(let home) = result { self?.updateHome(home) }
-    }
-  }
-  // One sleeping task, no resident polling or model calls. The core also gates
-  // repeated foreground notifications to one automatic check per day.
-  private func scheduleCLICheck() {
-    cliCheckTimer?.cancel()
-    cliCheckTimer = Task { [weak self] in
-      while !Task.isCancelled {
-        do { try await Task.sleep(for: .seconds(24 * 60 * 60)) } catch { return }
-        guard let self else { return }
-        self.checkCLIVersions()
-      }
-    }
-  }
-  func prepareCLIUpdate(_ recovery: CLIRecovery, ready: @escaping @MainActor @Sendable (CLIUpdatePlan) -> Void) {
-    submit(NativeRequests.PrepareCLIUpdate(provider: recovery.provider, account: recovery.account,
-      profile: recovery.profile, executable: recovery.executable), success: ready)
-  }
-  func prepareCLIUpdate(_ client: ClientConfiguration, ready: @escaping @MainActor @Sendable (CLIUpdatePlan) -> Void) {
-    submit(NativeRequests.PrepareCLIUpdate(provider: client.provider, account: client.account,
-      profile: client.profile, executable: client.executable), success: ready)
-  }
   func cancelConnection() {
     submit(NativeRequests.CancelConnection()) { self.updateHome($0) }
   }
@@ -1108,6 +1083,20 @@ final class AppModel {
       }
     }
   }
+  // Servers a role left running. They outlive the role, so the list has its own read.
+  func loadServers() {
+    guard let selected, let control else { return servers = [] }
+    native.call(NativeRequests.TaskServers(task_id: selected, session: control.session)) { [weak self] result in
+      guard let self, self.selected == selected, case .success(let value) = result else { return }
+      self.servers = value.servers
+    }
+  }
+  func stopServer(_ server: RoleServerData) {
+    guard let selected, let control else { return }
+    submit(NativeRequests.StopServer(task_id: selected, session: control.session, reference: server.reference)) {
+      self.servers = $0.servers
+    }
+  }
   func setChatModel(_ model: ModelIdentity) {
     guard let selected, let control, let settings = chatSettings else { return }
     submit(NativeRequests.SetChatModel(task_id: selected, session: control.session, revision: settings.revision, model: model)) {
@@ -1152,6 +1141,13 @@ final class AppModel {
       self.receiveRoles([saved])
       self.crewEdited()
       done()
+    }
+  }
+  func resetRole(_ role: RoleRevision, done: @escaping @MainActor @Sendable (RoleRevision) -> Void) {
+    submit(NativeRequests.ResetRole(expected: role.reference)) { saved in
+      self.receiveRoles([saved])
+      self.crewEdited()
+      done(saved)
     }
   }
   func deleteRole(_ role: RoleRevision) {
@@ -1451,8 +1447,6 @@ final class AppModel {
     startObserving()
   }
   func shutdown(completion: @escaping @MainActor @Sendable (Bool) -> Void) {
-    cliCheckTimer?.cancel()
-    cliCheckTimer = nil
     closing = true
     quitWait?.cancel()
     quitWait = nil

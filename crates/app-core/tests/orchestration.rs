@@ -1903,7 +1903,7 @@ fn lead_plan_tool_replaces_effective_decisions_and_survives_reopen() -> Result<(
         p.reopen()?;
         let plan = p.store.task_plan(p.task.id)?;
         assert_eq!(plan.goal, "Saved goal");
-        assert_eq!(plan.decisions, ["Current choice"]);
+        assert_eq!(plan.decisions[0].text, "Current choice");
         assert_eq!(plan.items[0].id, "verify");
         assert!(plan.items[0].done);
         assert_eq!(

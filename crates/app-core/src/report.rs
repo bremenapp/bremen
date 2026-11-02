@@ -265,6 +265,26 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn total_work_time_includes_followups_without_idle_gaps_or_overlapping_roles() -> Result<()> {
+        let p = crate::supervisor::tests::Project::new();
+        let mut lead = p.store.report(p.task.id)?.attempts.remove(0);
+        lead.attempt.started_ms = 1_000;
+        lead.attempt.ended_ms = Some(5_000);
+        let mut child = lead.clone();
+        child.attempt.started_ms = 2_000;
+        child.attempt.ended_ms = Some(4_000);
+        let mut followup = lead.clone();
+        followup.attempt.started_ms = 10_000;
+        followup.attempt.ended_ms = Some(12_000);
+        let totals = summary(&[lead, child, followup], &BTreeMap::new(), 20_000)?;
+        assert_eq!(totals.active_ms, 6_000);
+        assert!(!totals.running);
+        assert_eq!(totals.measured_ms, 12_000);
+        Ok(())
+    }
+
+    #[test]
     fn report_revisions_follow_committed_facts_across_connections() -> Result<()> {
         let root = tempfile::tempdir()?;
         let workspace = root.path().join("workspace");

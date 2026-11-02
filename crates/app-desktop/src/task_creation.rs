@@ -11,11 +11,8 @@ type CreatedTask = Result<(Task, Option<GitStart>)>;
 pub(super) struct Creation {
     pub id: String,
     pub project: Option<PathBuf>,
-    pub request: String,
-    pub crew: CrewSelection,
     pub attachments: Vec<String>,
     pub control: GitCreationControl,
-    pub fallback: bool,
     pub cancelled: bool,
     worker: Option<JoinHandle<CreatedTask>>,
     pub response: Option<serde_json::Value>,
@@ -32,8 +29,8 @@ impl Creation {
         let control = GitCreationControl::new(crate::bridge::changed);
         let copy = control.clone();
         let worker_project = project.clone();
-        let worker_request = request.clone();
-        let worker_crew = crew.clone();
+        let worker_request = request;
+        let worker_crew = crew;
         let id = format!(
             "creation-{}",
             std::time::SystemTime::now()
@@ -84,11 +81,8 @@ impl Creation {
         Ok(Self {
             id,
             project,
-            request,
-            crew,
             attachments: Vec::new(),
             control,
-            fallback: false,
             cancelled: false,
             worker: Some(worker),
             response: None,

@@ -19,7 +19,8 @@ pub(super) fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
 pub(super) fn account(v: &Value) -> Result<(String, String)> {
     let a = v
         .get("account")
-        .context("Claude account information is missing")?;
+        .filter(|value| !value.is_null())
+        .ok_or(crate::LeadStopReason::SignedOut)?;
     ensure!(
         text(a, "apiProvider")? == "firstParty",
         "Sign in with a Claude subscription"
@@ -29,6 +30,9 @@ pub(super) fn account(v: &Value) -> Result<(String, String)> {
             .is_none_or(|v| v.is_null() || v.as_str() == Some("none")),
         "Claude API billing is unsupported"
     );
+    if a.get("subscriptionType").is_some_and(Value::is_null) {
+        return Err(crate::LeadStopReason::SignedOut.into());
+    }
     let plan = text(a, "subscriptionType")?;
     ensure!(
         matches!(plan, "Claude Pro" | "Claude Max"),

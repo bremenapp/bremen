@@ -928,6 +928,10 @@ struct RoleConversationView: View {
           ProviderMark(provider: branch.provider, size: 6).padding(.leading, 6)
           Text(branch.model).font(Typeface.text(12.5)).foregroundStyle(Palette.quiet).padding(.leading, -4)
           Spacer()
+          if model.control?.running_role?.attempt_id == branch.attemptID {
+            Button("Stop") { model.action(.stopRole(branch.attemptID)) }
+              .buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+          }
         }
         AuthorRow(symbol: .compass, name: "Lead") {
           Text(branch.title).font(Typeface.text(13.5)).lineSpacing(4).foregroundStyle(Palette.ink).textSelection(.enabled)
@@ -983,6 +987,13 @@ struct RoleConversationView: View {
           .frame(width: 12)
           Text("\(Text(record.running ? "Running" : "Ran").font(Typeface.text(13))) \(Text(record.command ?? "a command").font(Typeface.mono(12.5)))")
             .foregroundStyle(Palette.ink).lineLimit(2).textSelection(.enabled)
+          Spacer(minLength: 8)
+          if let started = model.control?.running_commands?.first(where: { $0.attempt_id == branch.attemptID && $0.record_id == record.id })?.started_ms {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+              Text(Clock.format(Int64(context.date.timeIntervalSince1970 * 1000) - started))
+                .font(Typeface.text(12)).monospacedDigit().foregroundStyle(Palette.fog)
+            }
+          }
         }
       }
     }

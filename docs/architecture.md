@@ -15,7 +15,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - `crates/app-core/src/roles.rs`는 공유 역할 정의와 기본 팀을, `crates/app-core/src/crews.rs`는 저장된 팀과 작업별 설정 사본을 관리한다. 팀 수정은 이미 시작한 작업의 설정을 바꾸지 않는다.
 - `crates/app-core/src/orchestration`은 Lead의 공식 세션과 역할 도구 호출을 이어 준다. 역할 선택·Review 시점·완료는 Lead의 판단이며 코드가 고정된 리뷰 순서를 강제하지 않는다.
 - `crates/app-core/src/role_tools`는 역할 호출·질문·제목·완료·Plan 저장 도구를 제공한다. 도구는 현재 실행의 작업·역할·팀 범위 안에서 처리한다.
-- `crates/app-core/src/task_plan.rs`는 제목·Archive·Chat 구분과 Lead가 작성한 Plan 사본을 보관한다. 할 일이나 결정은 구조화된 도구 입력을 저장하며 모델의 일반 응답을 해석하지 않는다.
+- `crates/app-core/src/task_plan.rs`는 제목·Archive·Chat 구분과 Lead가 작성한 Plan 사본을 보관한다. 할 일의 역할·진행 상태와 결정의 출처는 구조화된 도구 입력을 저장하며, 역할 이름·표식은 작업에 고정된 팀에서 읽는다.
 - `crates/app-core/src/task_chat.rs`는 다음 Chat 턴의 모델 설정을 바꾼다. 설정 변경은 실행 중 허용하지 않고 기존 기록을 보존한다.
 - Let Lead choose와 폴더 없음은 Lead 역할 하나를 복사한 Chat이며 조율 도구를 주지 않는다. 명시적 팀과 폴더 없음은 앱 관리 폴더의 Task다.
 - Chat 승격은 기존 작업 ID를 유지한 채 Git 워크트리와 팀을 연결한다. 이전 작업 폴더의 Native 세션은 재사용하지 않고 저장된 대화로 문맥을 구성한다.
@@ -25,9 +25,10 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - `crates/app-core/src/messages.rs`는 사용자 입력의 접수·전송 준비·확인을 구분한다. 전송 여부가 불확실한 입력을 자동으로 다시 보내지 않는다.
 - `crates/app-core/src/attachment.rs`는 일반 파일을 앱 저장소에 복사하고 해시·소속·이름을 기록한다. 새 작업의 선택된 첨부만 최초 입력에 넣고, Task에 붙이지 않은 초안 파일은 보존 기간 뒤 정리한다.
 - `crates/app-core/src/interactive`는 화면과 분리된 작업자·입력 대기·취소·종료 복구를 관리한다. 조회나 화면 전환은 작업을 시작하지 않는다.
+- `crates/app-core/src/role_identity.rs`는 요청과 알림의 역할 이름·표식을 작업의 팀 사본에서 읽는다. 대기 수는 현재 요청 뒤에 도착한 플랫폼 요청만 센다.
 - Native 승인에는 실제 제공사 요청과 현재 실행에만 유효한 영수증을 붙인다. 제공사가 제안한 권한 응답만 전달하고, stale·중복·다른 실행의 응답을 거절한다.
 - Codex 질문은 `crates/app-core/src/codex/user_input.rs`에서 질문 ID별 답변을 검증한다. Claude AskUserQuestion은 `crates/app-core/src/claude/approval_choice.rs`에서 원래 질문 입력을 보존한 채 답변을 추가한다.
-- `crates/app-core/src/providers/approval_choice.rs`는 호스트 접수 전에 응답 형식을 확인한다. 선택값이나 질문 답을 앱이 미리 정하지 않는다.
+- `crates/app-core/src/providers/approval_choice.rs`는 호스트 접수 전에 응답 형식을 확인한다. 선택값이나 질문 답을 앱이 미리 정하지 않으며, 거절에 붙인 지시는 영수증 확인 후 저장하고 공식 거절 뒤 전달한다.
 
 ## 워크트리와 정리
 
@@ -42,14 +43,21 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 
 - `crates/app-core/src/report.rs`는 저장된 실행과 공식 사용량을 읽어 보고서를 만든다. 작성기 합계는 실행 구간의 합집합과 input·output 토큰의 보고된 합계이며 cache·reasoning 하위 수치를 중복 합산하지 않는다.
 - `crates/app-core/src/interactive/overview.rs`는 페이지와 독립적인 응답 필요 수·실행 수·알림 상태를 만든다. 절전과 종료 확인은 알림 목록이 아닌 전역 실행 수를 사용한다.
-- 공식 한도 대기는 같은 모델을 유지하고, 살아 있는 앱 작업자만 해제 시각 뒤 다시 admission을 확인한다. 앱 재시작은 저장된 입력이나 승인을 자동 실행하지 않는다.
+- 공식 한도 대기는 Native 질문을 숨기고 해제 시각과 같은 모델을 유지하며, 살아 있는 앱 작업자만 해제 시각 뒤 다시 admission을 확인한다. 앱 재시작은 저장된 입력이나 승인을 자동 실행하지 않는다.
+- `crates/app-core/src/lead_stop_reason.rs`는 구조화된 계정·통신 오류를 로그인 종료와 연결 단절로 구분해 저장한다. CLI 응답 문구를 해석해 분류하지 않는다.
+- `crates/app-core/src/role_stop.rs`는 위임된 역할의 현재 lease를 중단한다. 정리 뒤 Lead에게 lease를 돌려주며 전체 취소가 들어오면 Lead 중단을 우선한다.
+- `crates/app-core/src/running_command.rs`는 종료하지 않은 도구의 첫 관측 시각을 제공한다. 시각은 이후 상태 갱신에도 유지한다.
+- `crates/app-core/src/role_server.rs`와 `crates/app-core/src/server_socket.c`는 Darwin libproc으로 소유한 실행 그룹의 TCP 수신 소켓을 읽는다. 서버 중단은 프로세스 시작 식별자와 현재 소유권을 다시 확인하고 종료를 관측한다.
 - 실행 종료는 공식 종료 상태와 소유 프로세스 정리를 모두 확인한다. 정리 실패 중에는 lease와 종료 증거를 유지하며 취소나 호스트 종료가 정리를 건너뛰지 않는다.
 
 ## 데스크톱 연결
 
 - `crates/app-desktop/src/host/app_host.rs`는 0.1의 `new_task`, `chat_settings`, `set_chat_model`, `promote_chat`, 첨부·Plan·Rename·Archive 요청을 받는다. 생성은 `crates/app-desktop/src/task_creation.rs`에서 준비하고 호스트가 선택된 첨부를 연결한 뒤 실행한다.
-- Native 요청·응답의 필드와 화면 사용법은 Native 파일의 주석을 기준으로 한다. 새 화면은 NewTask를 사용하고 기존 생성 API의 current-folder·fallback 선택을 노출하지 않는다.
-- 화면 담당자는 질문·승인 시트, Chat 모델 변경과 승격, Plan·첨부, Archive, 작업 합계와 전역 실행 수를 연결한다. 코어 구현과 화면 연결·실구독 검증은 별도로 확인한다.
+- Native 요청·응답의 필드와 화면 사용법은 Native 파일의 주석을 기준으로 한다. 새 화면은 NewTask를 사용하며 워크트리 생략 요청은 받지 않는다.
+- 검색·파일 트리·파일 미리보기·프로젝트 이름 변경과 숨기기·역할 직접 질문·추천 역할 추가·CLI 자체 업데이트 요청은 제거한다. 저장된 프로젝트 설정과 과거 역할 질문의 재개 경로, 계정 연결 검사는 이력 호환과 복구에 남긴다.
+- Native의 일부 옛 요청 선언은 화면 인계 중 기존 호출부의 빌드를 유지하기 위해 남아 있지만 호스트가 받지 않는다. 화면 담당자는 사용하지 않는 호출부와 함께 제거한다.
+- 화면 담당자는 승인 선택지·요청 역할과 대기 수·Plan 출처·멈춤 사유·Chat 설정·역할 중단과 복원·실행 시간·서버 목록과 중단을 연결한다. 코어 구현과 화면 연결·실구독 검증은 별도로 확인한다.
+- `scripts/check-native-core.sh`는 화면과 독립적으로 Native 응답을 디코딩하고 Swift 요청을 Rust로 되돌려 확인한다. 검사 코드는 `apps/macos/Bridge/CoreContractCheck.swift`에 둔다.
 
 ## 별도 기록 API
 

@@ -71,6 +71,8 @@ pub struct ToolMetadata {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ToolActivity {
+    #[serde(default)]
+    pub started_ms: Option<i64>,
     pub turn_id: String,
     pub item_id: String,
     pub status: AgentToolStatus,
@@ -473,6 +475,9 @@ impl Store {
         e.source = Some(super::source(&self.db, attempt)?);
         e.payload = Some(TimelinePayload::Tool {
             activity: ToolActivity {
+                started_ms: (status == AgentToolStatus::Running)
+                    .then(crate::store::now)
+                    .transpose()?,
                 turn_id: turn.into(),
                 item_id: item.into(),
                 status,

@@ -406,6 +406,7 @@ fn pr_observations_keep_one_entry_per_url_without_restamping_the_same_tool() -> 
     let parent = f.parent()?;
     let record = |f: &mut Fixture, item: &str, pr: serde_json::Value| -> Result<i64> {
         let mut run = f.store.record_agent_tool(AgentToolRun {
+            started_ms: None,
             display: None,
             id: 0,
             attempt_id: parent.id,
@@ -584,5 +585,67 @@ fn fresh_lead_context_excludes_private_role_questions() -> Result<()> {
     assert!(prompt.text.contains("Observed files"));
     assert!(!prompt.text.contains("Private user question"));
     assert!(!prompt.text.contains("Private role answer"));
+    Ok(())
+}
+
+#[test]
+fn stopping_one_role_resumes_its_lead_after_cleanup_and_task_stop_wins() -> Result<()> {
+    for stop_task in [false, true] {
+        let mut f = Fixture::try_new()?;
+        let parent = f.parent()?;
+        let child = f.child(parent.id)?;
+        assert!(f.store.stop_role(f.flow.task_id, parent.id).is_err());
+        f.store.stop_role(f.flow.task_id, child.id)?;
+        assert!(f.store.stop_role(f.flow.task_id, child.id).is_err());
+        let mut incomplete = stopped();
+        incomplete.owned_processes_stopped = false;
+        f.store
+            .finish_attempt(child.id, Outcome::Cancelled, incomplete)?;
+        assert!(store::owns_lease(&f.store.db, &parent).is_err());
+        if stop_task {
+            f.store.cancel_task(f.flow.task_id)?;
+        }
+        f.store.reconcile_stop(child.id, stopped())?;
+        store::owns_lease(&f.store.db, &parent)?;
+        assert_eq!(
+            f.store.attempt(parent.id)?.stop_requested,
+            stop_task.then_some(Outcome::Cancelled)
+        );
+        assert!(f.store.stop_role(f.flow.task_id, child.id).is_err());
+        f.store.finish_attempt(
+            parent.id,
+            if stop_task {
+                Outcome::Cancelled
+            } else {
+                Outcome::Succeeded
+            },
+            stopped(),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn task_plan_roles_come_from_the_task_snapshot_and_legacy_decisions_still_read() -> Result<()> {
+    let f = Fixture::try_new()?;
+    let crew = f.store.task_crew_revision(f.flow.task_id)?;
+    let id = &crew.config.roles[0].id;
+    let plan: crate::TaskPlan = serde_json::from_value(json!({
+        "goal":"Ship", "items":[{"id":"one","text":"Implement","done":false,"running":true,"role_id":id,
+            "role":{"id":"fake","name":"Spoofed","symbol":"bug"}}],
+        "decisions":[{"text":"Keep the existing storage","source_role_id":id},"Legacy note"]
+    }))?;
+    f.store.save_task_plan(f.flow.task_id, &plan)?;
+    let saved = f.store.task_plan(f.flow.task_id)?;
+    assert_eq!(saved.items[0].role.as_ref().unwrap().id, *id);
+    assert_eq!(saved.items[0].role, saved.decisions[0].source_role);
+    assert!(saved.items[0].running);
+    assert_eq!(saved.decisions[1].text, "Legacy note");
+    let mut invalid = saved.clone();
+    invalid.items[0].role_id = Some("not-in-this-team".into());
+    assert!(f.store.save_task_plan(f.flow.task_id, &invalid).is_err());
+    invalid = saved;
+    invalid.items[0].done = true;
+    assert!(f.store.save_task_plan(f.flow.task_id, &invalid).is_err());
     Ok(())
 }

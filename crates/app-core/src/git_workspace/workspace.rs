@@ -2172,34 +2172,6 @@ fn copy_environment_files(lock: &Lock, source: &Path, destination: &Path) -> Res
 // Capture source files using their ordinary ignore rules, pinned to the selected
 // folder even when repository configuration names another worktree. Verification
 // fingerprints deliberately retain their separate, broader artifact scope.
-/// The tracked and untracked files Git does not ignore, for the panel's file
-/// list. A nested repository is listed as its folder and not entered.
-pub(crate) fn listed_paths(database: &Path, root: &Path, managed: bool) -> Result<Vec<Vec<u8>>> {
-    let lock = Lock::at(&database.with_extension("git-lock"))?;
-    let context = if managed {
-        GitContext::Managed
-    } else {
-        GitContext::CurrentFolder
-    };
-    let out = metadata_in(
-        &lock,
-        root,
-        context,
-        &[
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-z",
-        ],
-    )?;
-    Ok(out
-        .split(|b| *b == 0)
-        .filter(|r| !r.is_empty())
-        .map(|r| r.strip_suffix(b"/").unwrap_or(r).to_vec())
-        .collect())
-}
-
 pub(crate) fn current_paths(database: &Path, root: &Path) -> Result<BTreeSet<PathBuf>> {
     let lock = Lock::at(&database.with_extension("git-lock"))?;
     let head = metadata_in(

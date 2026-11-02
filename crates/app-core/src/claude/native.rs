@@ -220,6 +220,10 @@ impl ClaudeAttempt {
             .any(|tool| tool.permission != Some(false) && !subagents::is_tool(&tool.name)))
     }
 
+    pub(crate) fn pending_approval_count(&self) -> usize {
+        self.native.approvals.len()
+    }
+
     pub(crate) fn pending_approval(&self) -> Option<&ClaudeApproval> {
         self.native.approvals.first()
     }
@@ -315,6 +319,7 @@ impl ClaudeAttempt {
             let run = tool
                 .map(|tool| {
                     store.record_agent_tool(AgentToolRun {
+                        started_ms: None,
                         display: None,
                         id: 0,
                         attempt_id: self.state.attempt_id,

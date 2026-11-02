@@ -1,5 +1,5 @@
 //! Bounded JSONL over the owned child's pipes. No idle reader or polling thread.
-use anyhow::{anyhow, bail, ensure, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -261,7 +261,13 @@ impl JsonLines {
                 .context("provider input is closed")?
                 .write(&bytes[offset..])
             {
-                Ok(0) => bail!("provider input closed while sending a request"),
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "provider input closed while sending a request",
+                    )
+                    .into())
+                }
                 Ok(n) => offset += n,
                 Err(e)
                     if matches!(
@@ -304,7 +310,7 @@ impl JsonLines {
             }
             ensure!(
                 self.stdout.is_some() || (self.diagnostic.is_some() && self.stderr.is_some()),
-                "provider event stream closed"
+                io::Error::new(io::ErrorKind::UnexpectedEof, "provider event stream closed")
             );
             let ready = self.drain(
                 deadline.saturating_duration_since(Instant::now()),
@@ -327,7 +333,10 @@ impl JsonLines {
         if self.frames.is_empty() {
             self.drain(Duration::ZERO, false, &[])?;
         }
-        ensure!(!self.output_closed(), "provider event stream closed");
+        ensure!(
+            !self.output_closed(),
+            io::Error::new(io::ErrorKind::UnexpectedEof, "provider event stream closed")
+        );
         ensure!(
             self.frames.is_empty() && !self.has_partial_frame(),
             crate::providers::ApprovalPendingInput

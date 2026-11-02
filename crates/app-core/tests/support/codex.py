@@ -158,7 +158,7 @@ def metadata(method, i):
         if count > 0 and (root/'pause-steer-refresh').exists():
             (root/'steer-refresh-ready').touch()
             while not (root/'steer-refresh-release').exists(): time.sleep(.002)
-        reply(i, {'account':{'type':'apiKey' if mode()=='apikey' else 'chatgpt','planType':mode().removeprefix('plan-') if mode().startswith('plan-') else 'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':account_identity()}})
+        reply(i, {'account':None if mode()=='signed-out' else {'type':'apiKey' if mode()=='apikey' else 'chatgpt','planType':mode().removeprefix('plan-') if mode().startswith('plan-') else 'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':account_identity()}})
     elif method == 'account/rateLimits/read':
         with (root/'quota-reads').open('a') as log: log.write('read\n')
         if mode() == 'cancel-before-submit':
@@ -242,7 +242,7 @@ def native_permission(plan, item, method):
         complete('interrupted'); return None
     assert answer['id'] == 'native-approval'
     (root/'native-approval-answer').write_text(json.dumps(answer))
-    if answer['result'].get('decision') != 'accept' and answer['result'].get('action') != 'accept' and not answer['result'].get('permissions'):
+    if answer['result'].get('decision') not in ['accept', 'acceptForSession'] and answer['result'].get('action') != 'accept' and not answer['result'].get('permissions'):
         item['status'] = 'declined'
         notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
         return False

@@ -13,17 +13,19 @@ use app_core::RoleDefinition;
 use app_core::RoleRef;
 use app_core::{
     Assignment, Attempt, Billing, CompositionKind, Cost, CostBasis, Effort, EffortSupport,
-    ExecutionPreferences, ExecutionSelection, FileChangeRole, LimitChoice, ModelId, NativePlan,
-    NativePlanStatus, NativePlanStep, Outcome, Preference, ProviderUsage, Purpose, RoleRevision,
-    RoleSymbol, Speed, SpeedUnavailableReason, StaleMessageQuestion, StopEvidence, TaskState,
-    UnavailableSpeed, Usage, UsageWindow, WorkspaceChanges,
+    ExecutionPreferences, ExecutionSelection, LimitChoice, ModelId, NativePlanStatus, Outcome,
+    Preference, Purpose, RoleRevision, RoleSymbol, Speed, SpeedUnavailableReason,
+    StaleMessageQuestion, StopEvidence, TaskState, UnavailableSpeed, Usage,
 };
+use std::collections::BTreeMap;
 use std::os::fd::AsRawFd;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use support::{Project, Provider as FixtureProvider};
 
-#[path = "cli_update_tests.rs"]
-mod cli_updates;
+#[path = "cli_health_tests.rs"]
+mod cli_health;
+
 #[path = "quota_tests.rs"]
 mod quotas;
 
@@ -284,18 +286,25 @@ fn project_preferences_preserve_tasks_menu_and_history_across_restart() -> Resul
     host.settings.projects = vec![project.clone()];
     let before = host.home(None)?;
     let timeline = host.current(None, None)?["thread"].clone();
-    let renamed = host.dispatch(serde_json::from_value(json!({
-        "op": "rename_project", "project": project, "name": "  내 프로젝트  "
-    }))?)?;
+    let renamed = project_edit_test(
+        &mut host,
+        ProjectEdit::RenameProject {
+            project: project.clone(),
+            name: Some("  내 프로젝트  ".into()),
+        },
+    )?;
     assert_eq!(
         renamed["project_preferences"][key]["display_name"],
         "내 프로젝트"
     );
     assert_eq!(renamed["project_preferences"][key]["hidden"], false);
-    let hidden = host.dispatch(Request::SetProjectHidden {
-        project: project.clone(),
-        hidden: true,
-    })?;
+    let hidden = project_edit_test(
+        &mut host,
+        ProjectEdit::SetProjectHidden {
+            project: project.clone(),
+            hidden: true,
+        },
+    )?;
     for field in ["tasks", "projects", "response_needed"] {
         assert_eq!(hidden[field], before[field]);
     }
@@ -319,21 +328,30 @@ fn project_preferences_preserve_tasks_menu_and_history_across_restart() -> Resul
     assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
     for name in [Some(" \n\t".into()), None] {
-        host.dispatch(Request::RenameProject {
-            project: project.clone(),
-            name: Some("Name".into()),
-        })?;
-        let cleared = host.dispatch(Request::RenameProject {
-            project: project.clone(),
-            name,
-        })?;
+        project_edit_test(
+            &mut host,
+            ProjectEdit::RenameProject {
+                project: project.clone(),
+                name: Some("Name".into()),
+            },
+        )?;
+        let cleared = project_edit_test(
+            &mut host,
+            ProjectEdit::RenameProject {
+                project: project.clone(),
+                name,
+            },
+        )?;
         assert!(cleared["project_preferences"][key]["display_name"].is_null());
         assert_eq!(cleared["project_preferences"][key]["hidden"], true);
     }
-    let revealed = host.dispatch(Request::SetProjectHidden {
-        project,
-        hidden: false,
-    })?;
+    let revealed = project_edit_test(
+        &mut host,
+        ProjectEdit::SetProjectHidden {
+            project,
+            hidden: false,
+        },
+    )?;
     assert_eq!(revealed["project_preferences"], json!({}));
     assert_eq!(revealed["projects"], before["projects"]);
     Ok(())
@@ -356,31 +374,38 @@ fn project_preferences_load_legacy_settings_and_edit_unavailable_folders_atomica
     assert_eq!(host.home(None)?["project_preferences"], json!({}));
     let project = root.path().join("unavailable");
     let key = project.to_str().unwrap();
-    let home = host.dispatch(Request::RenameProject {
-        project: project.clone(),
-        name: Some("Saved name".into()),
-    })?;
+    let home = project_edit_test(
+        &mut host,
+        ProjectEdit::RenameProject {
+            project: project.clone(),
+            name: Some("Saved name".into()),
+        },
+    )?;
     assert_eq!(
         home["project_preferences"][key]["display_name"],
         "Saved name"
     );
     assert_eq!(home["projects"], json!([]));
     assert!(!project.exists());
-    assert!(host
-        .dispatch(Request::SetProjectHidden {
+    assert!(project_edit_test(
+        &mut host,
+        ProjectEdit::SetProjectHidden {
             project: "relative".into(),
             hidden: true
-        })
-        .is_err());
+        }
+    )
+    .is_err());
     // A failed settings replacement must not change the in-memory preferences.
     fs::remove_file(root.path().join("settings.json"))?;
     fs::create_dir(root.path().join("settings.json"))?;
-    assert!(host
-        .dispatch(Request::SetProjectHidden {
+    assert!(project_edit_test(
+        &mut host,
+        ProjectEdit::SetProjectHidden {
             project,
             hidden: true
-        })
-        .is_err());
+        }
+    )
+    .is_err());
     assert_eq!(
         host.home(None)?["project_preferences"],
         home["project_preferences"]
@@ -654,762 +679,6 @@ fn native_ui_fixture() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires the Swift protocol checker built by scripts/test-macos.sh"]
-fn native_contract_matches_swift() -> Result<()> {
-    let checker =
-        std::env::var_os("APP_NATIVE_CONTRACT_CHECK").context("missing Swift protocol checker")?;
-    let (p, mut host) = fixture()?;
-    fs::write(
-        p.workspace.join("baseline-fixture"),
-        "changed after creation",
-    )?;
-    let initial = snapshot(&host)?;
-    let changes = host.dispatch(Request::CurrentFolderChanges {
-        task_id: p.task.id,
-        session: initial.session.clone(),
-    })?;
-    assert!(host
-        .dispatch(Request::CurrentFolderChanges {
-            task_id: p.task.id,
-            session: "stale".into()
-        })
-        .is_err());
-    let diff = host.dispatch(Request::Diff {
-        task_id: p.task.id,
-        session: initial.session.clone(),
-    })?;
-    assert_eq!(diff["location"]["mode"], "current");
-    assert_eq!(
-        diff["files"][0]["display_path"],
-        changes["changes"][0]["display_path"]
-    );
-    assert_eq!(diff["files"][0]["additions"], 1);
-    let tree = host.dispatch(Request::WorkspaceTree {
-        task_id: p.task.id,
-        session: initial.session.clone(),
-    })?;
-    let listed = tree["entries"]
-        .as_array()
-        .context("tree entries")?
-        .iter()
-        .find(|e| e["display_path"] == "baseline-fixture")
-        .context("listed fixture")?
-        .clone();
-    let file = host.dispatch(Request::WorkspaceFile {
-        task_id: p.task.id,
-        session: initial.session.clone(),
-        path: serde_json::from_value(listed["path"].clone())?,
-    })?;
-    assert_eq!(file["text"], "changed after creation");
-    assert!(host
-        .dispatch(Request::WorkspaceFile {
-            task_id: p.task.id,
-            session: initial.session,
-            path: b"../outside".to_vec(),
-        })
-        .is_err());
-    fs::remove_file(p.workspace.join("baseline-fixture"))?;
-    // A completed turn records the task plan and evidence that the state
-    // fixture shows beside the next turn's pending native approval.
-    response(&p, &host, flow::Action::Complete)?;
-    run(&mut host)?;
-    wait(&host, |s| !s.running)?;
-    command(&p, &host, "print('must not execute without approval')")?;
-    // A message to the completed task starts the next turn itself.
-    let s = snapshot(&host)?;
-    let action = apply(
-        &mut host,
-        Action::Message {
-            session: s.session,
-            message_id: "contract-followup".into(),
-            text: "Run the fixture command".into(),
-            reply_to: None,
-        },
-    )?;
-    let pending = wait(&host, |s| s.pending.is_some())?;
-    let mut replies = serde_json::Map::new();
-    replies.insert(
-        "usage_views".into(),
-        serde_json::to_value(usage_contract_replies()?)?,
-    );
-    use app_core::timeline::{MessageDelivery, MessageDeliveryState};
-    replies.insert(
-        "receipt".into(),
-        serde_json::to_value(MessageDelivery {
-            text: Some("Pending instruction".into()),
-            editable: false,
-            deleted: false,
-            message_id: 7,
-            state: Some(MessageDeliveryState::Delivered),
-            delivered_ms: Some(150),
-            attempt_id: Some(42),
-        })?,
-    );
-    replies.insert(
-        "pending_receipt".into(),
-        serde_json::to_value(MessageDelivery {
-            text: Some("Edited instruction".into()),
-            editable: true,
-            deleted: false,
-            message_id: 8,
-            state: Some(MessageDeliveryState::Pending),
-            delivered_ms: None,
-            attempt_id: None,
-        })?,
-    );
-    replies.insert(
-        "deleted_receipt".into(),
-        serde_json::to_value(MessageDelivery {
-            text: Some("".into()),
-            editable: false,
-            deleted: true,
-            message_id: 9,
-            state: Some(MessageDeliveryState::Cancelled),
-            delivered_ms: None,
-            attempt_id: None,
-        })?,
-    );
-    replies.insert(
-        "usage".into(),
-        serde_json::to_value(vec![ProviderUsage {
-            plan: Default::default(),
-            provider: "google".into(),
-            account: "fixture".into(),
-            windows: vec![UsageWindow {
-                product: "antigravity-cli".into(),
-                window: "gemini-weekly".into(),
-                duration_minutes: Some(10080),
-                used_percent: Some(25.),
-                resets_ms: None,
-                observed_ms: 100,
-                scope: None,
-            }],
-        }])?,
-    );
-
-    replies.insert(
-        "role_symbols".into(),
-        serde_json::to_value([
-            RoleSymbol::Compass,
-            RoleSymbol::MagnifyingGlass,
-            RoleSymbol::Code,
-            RoleSymbol::ShieldCheck,
-            RoleSymbol::Sparkles,
-            RoleSymbol::Pen,
-            RoleSymbol::Brush,
-            RoleSymbol::Eye,
-            RoleSymbol::Flask,
-            RoleSymbol::Book,
-            RoleSymbol::Bug,
-            RoleSymbol::Layers,
-            RoleSymbol::Nodes,
-            RoleSymbol::Cursor,
-        ])?,
-    );
-    replies.insert(
-        "computer_use_role".into(),
-        serde_json::to_value(saved_computer_use_role(&mut host)?)?,
-    );
-    let lead = configured_host_lead(&mut host)?;
-    let created_role = host.dispatch(Request::CreateRole {
-        definition: RoleDefinition {
-            requires_computer_use: false,
-            fresh_session: false,
-
-            speed: Default::default(),
-            symbol: RoleSymbol::Sparkles,
-            effort: Some(Effort::Level("low".into())),
-            model: Some(host.settings.runtime.catalog[0].model.clone()),
-            name: "Protocol role".into(),
-            instructions: "Inspect the fixture".into(),
-            functions: vec![],
-        },
-    })?;
-    let role: RoleRevision = serde_json::from_value(created_role.clone())?;
-    let mut definition = role.definition;
-    definition.instructions = "Inspect the fixture without writes".into();
-    definition.symbol = RoleSymbol::Eye;
-    let updated_role = host.dispatch(Request::UpdateRole {
-        expected: role.reference,
-        definition,
-    })?;
-    let role: RoleRevision = serde_json::from_value(updated_role.clone())?;
-    let team_value = host.dispatch(Request::CreateCrewFromRoles {
-        name: "Protocol crew".into(),
-        bindings: vec![
-            RoleBinding {
-                role: role.reference,
-                required: true,
-            },
-            host_lead_binding(lead.reference),
-        ],
-        planner: None,
-    })?;
-    let crew: CrewRevision = serde_json::from_value(team_value.clone())?;
-    let inherited_value = team_value.clone();
-    let configured = crew;
-    replies.insert(
-        "updated_team".into(),
-        host.dispatch(Request::UpdateCrewRoles {
-            expected: configured.reference,
-            bindings: vec![
-                RoleBinding {
-                    role: role.reference,
-                    required: true,
-                },
-                host_lead_binding(lead.reference),
-            ],
-            planner: None,
-        })?,
-    );
-    let removed = create_host_role(&mut host, "Removed role")?;
-    replies.insert(
-        "deleted_role".into(),
-        host.dispatch(Request::DeleteRole {
-            expected: removed.reference,
-        })?,
-    );
-    let original_default = host.store.default_crew()?.reference;
-    let deleted_team = host
-        .store
-        .copy_crew(original_default, "Deleted crew".into())?;
-    host.store.set_default_crew(deleted_team.reference.id)?;
-    replies.insert(
-        "deleted_team_target".into(),
-        serde_json::to_value(&deleted_team)?,
-    );
-    replies.insert(
-        "deleted_team".into(),
-        host.dispatch(Request::DeleteCrew {
-            expected: deleted_team.reference,
-            replacement_default: Some(original_default.id),
-        })?,
-    );
-    replies.insert(
-        "task_execution".into(),
-        host.dispatch(Request::TaskExecution {
-            task_id: p.task.id,
-            session: pending.session.clone(),
-        })?,
-    );
-    replies.insert("crews".into(), host.dispatch(Request::Crews {})?);
-    replies.insert("roles".into(), host.dispatch(Request::Roles {})?);
-    replies.insert("teams".into(), host.dispatch(Request::SavedCrews {})?);
-    replies.insert("created_role".into(), created_role);
-    replies.insert("updated_role".into(), updated_role);
-    replies.insert("created_role_team".into(), team_value);
-    replies.insert("inherited_role_team".into(), inherited_value);
-    replies.insert("changes".into(), changes);
-    let mut attributed: WorkspaceChanges = serde_json::from_value(diff.clone())?;
-    attributed.files[0].last_attempt_id = Some(42);
-    attributed.files[0].last_role = Some(FileChangeRole {
-        id: "implementation".into(),
-        name: Some("Implementation".into()),
-        symbol: Some(RoleSymbol::Code),
-    });
-    attributed.files[0].modifying_attempt_ids = vec![7, 42];
-    replies.insert("attributed_diff".into(), serde_json::to_value(attributed)?);
-    replies.insert("diff".into(), diff);
-    replies.insert("workspace_tree".into(), tree);
-    replies.insert("workspace_file".into(), file);
-    replies.insert(
-        "project_renamed".into(),
-        host.dispatch(Request::RenameProject {
-            project: p.workspace.clone(),
-            name: Some("계약 프로젝트".into()),
-        })?,
-    );
-    replies.insert(
-        "project_hidden".into(),
-        host.dispatch(Request::SetProjectHidden {
-            project: p.workspace.clone(),
-            hidden: true,
-        })?,
-    );
-    replies.insert(
-        "project_name_cleared".into(),
-        host.dispatch(Request::RenameProject {
-            project: p.workspace.clone(),
-            name: None,
-        })?,
-    );
-    replies.insert("cli_updates".into(), cli_updates::contract_replies()?);
-    replies.insert("home".into(), host.home(None)?);
-    replies.insert(
-        "notification_settings".into(),
-        host.dispatch(Request::SetNotifications {
-            notifications: serde_json::from_value(json!({
-                "response_needed": "off", "completed": "sound", "failed": "silent"
-            }))?,
-        })?,
-    );
-    let (connection_fixture, mut connection_host) = fixture()?;
-    connection_host.dispatch(Request::BeginConnection {
-        account: None,
-        provider: Provider::Codex,
-        executable: None,
-        workspace: None,
-        max_percent: 90.,
-        limits: BTreeMap::new(),
-    })?;
-    replies.insert(
-        "home_connected".into(),
-        connection_result(&mut connection_host)?,
-    );
-    connection_fixture.mode(FixtureProvider::Codex, "version-0.153.4")?;
-    connection_host.dispatch(Request::BeginConnection {
-        account: None,
-        provider: Provider::Codex,
-        executable: None,
-        workspace: None,
-        max_percent: 90.,
-        limits: BTreeMap::new(),
-    })?;
-    replies.insert(
-        "home_capabilities_verified".into(),
-        connection_result(&mut connection_host)?,
-    );
-    connection_fixture.mode(FixtureProvider::Codex, "missing-hidden-protocol")?;
-    connection_host.dispatch(Request::BeginConnection {
-        account: None,
-        provider: Provider::Codex,
-        executable: None,
-        workspace: None,
-        max_percent: 90.,
-        limits: BTreeMap::new(),
-    })?;
-    replies.insert(
-        "home_optional_unverified".into(),
-        connection_result(&mut connection_host)?,
-    );
-    connection_fixture.mode(FixtureProvider::Codex, "mixed-models")?;
-    connection_host.dispatch(Request::BeginConnection {
-        account: None,
-        provider: Provider::Codex,
-        executable: None,
-        workspace: None,
-        max_percent: 90.,
-        limits: BTreeMap::new(),
-    })?;
-    replies.insert(
-        "home_model_excluded".into(),
-        connection_result(&mut connection_host)?,
-    );
-    connection_fixture.mode(FixtureProvider::Codex, "missing-resume-model")?;
-    connection_host.dispatch(Request::BeginConnection {
-        account: None,
-        provider: Provider::Codex,
-        executable: None,
-        workspace: None,
-        max_percent: 90.,
-        limits: BTreeMap::new(),
-    })?;
-    replies.insert(
-        "home_capability_missing".into(),
-        connection_result(&mut connection_host)?,
-    );
-    connection_host.dispatch(Request::BeginConnection {
-        account: None,
-        provider: Provider::Codex,
-        executable: Some(PathBuf::from("/missing/app-cli")),
-        workspace: None,
-        max_percent: 90.,
-        limits: BTreeMap::new(),
-    })?;
-    replies.insert(
-        "home_connection_failed".into(),
-        connection_result(&mut connection_host)?,
-    );
-    replies.insert(
-        "home_connection_cancelled".into(),
-        runtime_check_connection_result(true)?,
-    );
-    replies.extend(synchronous_catalog_replies()?);
-
-    replies.insert("view".into(), host.current(None, None)?);
-    replies.insert("action".into(), action);
-    replies.insert(
-        "state".into(),
-        host.dispatch(Request::Poll {
-            task_id: p.task.id,
-            session: pending.session,
-            since_revision: None,
-            state_only: Some(true),
-            report_revision: None,
-        })?,
-    );
-    replies.insert(
-        "thread_open".into(),
-        host.dispatch(Request::ThreadOpen {
-            task_id: p.task.id,
-            count: 40,
-        })?,
-    );
-    replies.insert("storage".into(), host.dispatch(Request::Storage {})?);
-    host.dispatch(Request::TrashTask { task_id: p.task.id })?;
-    replies.insert(
-        "trash".into(),
-        host.dispatch(Request::Trash { before: None })?,
-    );
-    // Exercise actual response constructors without a real provider or a model
-    // request. The pending local command above was never approved.
-    let client = host.settings.runtime.clients[0].clone();
-    replies.insert(
-        "connection".into(),
-        host.dispatch(Request::Connect {
-            client,
-            workspace: Some(p.workspace.clone()),
-            max_percent: 90.0,
-            limits: BTreeMap::new(),
-        })?,
-    );
-    let crew = host.store.default_crew()?.reference;
-    replies.insert(
-        "created".into(),
-        host.dispatch(Request::CreateTask {
-            project: Some(p.workspace.clone()),
-            mode: WorkspaceMode::Current,
-            base: "HEAD".into(),
-            crew,
-            request: "Native contract fixture".into(),
-        })?,
-    );
-    replies.insert(
-        "project_info".into(),
-        host.dispatch(Request::ProjectInfo {
-            project: p.workspace.clone(),
-        })?,
-    );
-    let chat_lead = host.store.crew_revision(crew)?.config.roles[0]
-        .definition
-        .unwrap();
-    let chat = host.store.create_chat_task_notified(
-        "Contract chat",
-        &CrewSelection::Role { role: chat_lead },
-        |_| {},
-    )?;
-    let chat_home = host.home(None)?;
-    assert!(chat_home["chats"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|t| t["id"] == chat.id));
-    replies.insert("home_chat".into(), chat_home);
-    let found = host.dispatch(Request::SearchTasks {
-        query: "CONTRACT".into(),
-        before: None,
-    })?;
-    assert_eq!(found["chats"][0]["id"], chat.id);
-    assert!(!found["tasks"].as_array().unwrap().is_empty());
-    replies.insert("search_tasks".into(), found);
-    replies.insert("detach".into(), host.dispatch(Request::Detach {})?);
-    replies.insert(
-        "shutdown_status".into(),
-        host.dispatch(Request::ShutdownStatus {})?,
-    );
-    replies.insert("shutdown".into(), host.dispatch(Request::Shutdown {})?);
-    // Stored recovery prompts from older executions remain decodable.
-    replies.insert("cleanup_prompt".into(), serde_json::to_value(app_core::interactive::Prompt {
-        id: 42, kind: "command_cleanup", detail: serde_json::json!({
-            "targets":[{"command":"python3 -c \"print('cleanup target')\"", "working_directory":p.workspace, "truncated":false}],
-            "targets_omitted":false
-        })
-    })?);
-    let (limit_project, mut limit_host) = fixture()?;
-    limit_project.mode(FixtureProvider::Codex, "quota-high")?;
-    run(&mut limit_host)?;
-    let limit = wait(&limit_host, |s| {
-        s.waiting_until.is_some() && s.limit_question.is_some()
-    })?;
-    replies.insert("limit_control".into(), serde_json::to_value(limit)?);
-    replies.insert(
-        "native_plan".into(),
-        serde_json::to_value(NativePlan {
-            attempt_id: 42,
-            role: "orchestrator".into(),
-            turn_id: "turn".into(),
-            steps: vec![NativePlanStep {
-                step: "Inspect".into(),
-                status: NativePlanStatus::InProgress,
-            }],
-        })?,
-    );
-    limit_host.dispatch(Request::Shutdown {})?;
-    for with_options in [false, true] {
-        let (question_project, mut question_host) = fixture()?;
-        response(
-            &question_project,
-            &question_host,
-            flow::Action::Ask {
-                question: "다음에 무엇을 할까요?".into(),
-            },
-        )?;
-        if with_options {
-            fs::write(
-                question_project.root.path().join("codex/workflow.json"),
-                serde_json::to_vec(&json!({"text":"Unused final response","calls":[
-                    {"name":"team_title","arguments":{"title":"다음 작업 선택"}},
-                    {"name":"team_ask","arguments":{"question":"다음에 무엇을 할까요?",
-                        "options":[{"label":"Wait","description":"Leave the task here"},
-                            {"label":"Inspect","description":"Inspect the current changes"}],"recommended":1}}
-                ]}))?,
-            )?;
-        }
-        run(&mut question_host)?;
-        let question = wait(&question_host, |s| !s.running && s.question.is_some())?;
-        replies.insert(
-            if with_options {
-                "options_control"
-            } else {
-                "question_control"
-            }
-            .into(),
-            serde_json::to_value(question)?,
-        );
-        question_host.dispatch(Request::Shutdown {})?;
-    }
-    let (suggestion_project, mut suggestion_host) = fixture()?;
-    response(
-        &suggestion_project,
-        &suggestion_host,
-        flow::Action::Complete,
-    )?;
-    fs::write(
-        suggestion_project.root.path().join("codex/workflow.json"),
-        serde_json::to_vec(&json!({"text":"Done","calls":[
-            {"name":"team_finish","arguments":{"suggestion":"Review the changes"}}
-        ]}))?,
-    )?;
-    run(&mut suggestion_host)?;
-    let suggestion = wait(&suggestion_host, |s| {
-        !s.running && s.next_instruction.is_some()
-    })?;
-    replies.insert(
-        "suggestion_control".into(),
-        serde_json::to_value(suggestion)?,
-    );
-    suggestion_host.dispatch(Request::Shutdown {})?;
-    replies.extend(recommendations::contract_replies()?);
-    replies.extend(accounts::contract()?);
-    let path = p.root.path().join("native-contract.json");
-    fs::write(&path, serde_json::to_vec(&replies)?)?;
-    let output = std::process::Command::new(checker).arg(path).output()?;
-    ensure!(
-        output.status.success(),
-        "Swift protocol checker failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 90);
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::ThreadOpen { count: 40, .. })));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::ThreadChanges { .. })));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::ThreadEarlier { count: 40, .. })));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::CheckCliVersions {})));
-    assert!(requests.iter().any(|r| matches!(r,
-        Request::PrepareCliUpdate { provider: Provider::Codex, account: Some(account), profile: None, executable: None }
-        if account == "fixture"
-    )));
-    assert!(requests.iter().any(|r| matches!(r,
-        Request::ConfirmCliUpdate { confirmation } if confirmation == "reviewed-command"
-    )));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::CancelCliUpdate {})));
-    assert!(requests.iter().any(|r| matches!(r,
-        Request::SetNotifications { notifications } if serde_json::to_value(notifications).unwrap()
-            == json!({"response_needed":"off","completed":"sound","failed":"silent"})
-    )));
-    assert!(requests.iter().any(|r| matches!(r,
-        Request::Action { action: Action::Message { message_id, text, reply_to, .. }, .. }
-        if message_id == "option-reply" && text == "Inspect"
-            && *reply_to == replies["options_control"]["workflow_revision"].as_i64()
-    )));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::ShutdownStatus {})));
-    assert!(requests.iter().any(
-        |r| matches!(r, Request::SetLimits { limits, .. } if limits.get("five_hour") == Some(&100.))
-    ));
-    assert!(requests.iter().any(|r| matches!(r, Request::RenameAccount { provider: Provider::Codex, label, .. } if label == "Renamed")));
-    assert!(requests.iter().any(|r| matches!(
-        r,
-        Request::RemoveAccount {
-            confirmed_uses: None,
-            ..
-        }
-    )));
-    assert!(requests.iter().any(|r| matches!(r, Request::RemoveAccount { confirmed_uses: Some(uses), .. } if serde_json::to_value(uses).unwrap() == replies["account_remove_preview"]["uses"])));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::BeginAccountLogin {
-        provider: Provider::Codex, label, executable: None, profile: None
-    } if label == "회사")));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::BeginAccountLogin {
-        provider: Provider::Claude, label, executable: Some(_), profile: Some(_)
-    } if label == "개인")));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::CancelConnection {})));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::BeginConnection {
-        account: Some(account), ..
-    } if account == "second")));
-    assert!(requests.iter().any(|r| matches!(r, Request::SetLimits {
-        account: Some(account), limits, ..
-    } if account == "second" && limits.get("300m") == Some(&70.))));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::BeginConnection {
-        account: None,
-        provider: Provider::Codex, executable: None, workspace: None, max_percent: 90.0, limits
-    } if limits.is_empty())));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::ConnectionStatus {})));
-    for (provider, allowed) in [
-        (Provider::Codex, true),
-        (Provider::Claude, true),
-        (Provider::Antigravity, false),
-    ] {
-        assert!(requests
-            .iter()
-            .any(|r| matches!(r, Request::SetAccountCredits {
-            provider: found, account, allowed: value
-        } if *found == provider && account == "second" && *value == allowed)));
-    }
-    for name in [Some("계약 프로젝트"), Some(""), None] {
-        assert!(requests.iter().any(|r| matches!(r,
-            Request::RenameProject { project, name: value }
-            if project == &p.workspace && value.as_deref() == name)));
-    }
-    for hidden in [true, false] {
-        assert!(requests.iter().any(|r| matches!(r,
-            Request::SetProjectHidden { project, hidden: value }
-            if project == &p.workspace && *value == hidden)));
-    }
-    for replacement in [None, Some(original_default.id)] {
-        assert!(requests.iter().any(|request| matches!(request,
-            Request::DeleteCrew { expected, replacement_default }
-                if *expected == deleted_team.reference && *replacement_default == replacement)));
-    }
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::DeleteRole { .. })));
-    assert!(requests.iter().any(|r| matches!(r, Request::UpdateCrewRoles { bindings, planner: None, .. } if bindings.len() == 1)));
-    assert!(requests.iter().any(|r| matches!(
-        r,
-        Request::Action {
-            action: Action::AnswerLimit {
-                choice: LimitChoice::ContinueTo100,
-                ..
-            },
-            ..
-        }
-    )));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::CreateCrewTask { project: None, .. })));
-    assert!(requests.iter().any(|r| matches!(
-        r,
-        Request::Action {
-            action: Action::EditPendingMessage { .. },
-            ..
-        }
-    )));
-    assert!(requests.iter().any(|r| matches!(
-        r,
-        Request::Action {
-            action: Action::DeletePendingMessage { .. },
-            ..
-        }
-    )));
-    assert!(requests.iter().any(|r| matches!(r, Request::Crews {})));
-    for kind in ["role", "team", "ad_hoc"] {
-        assert!(requests.iter().any(|r| match r {
-            Request::CreateCrewTask { crew, .. } =>
-                serde_json::to_value(crew).unwrap()["kind"] == kind,
-            _ => false,
-        }));
-    }
-    // The app omits the workspace mode, so every new task is created in the background.
-    assert!(requests.iter().all(|r| match r {
-        Request::CreateCrewTask { mode, .. } => *mode == WorkspaceMode::Auto,
-        _ => true,
-    }));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::PollTaskCreation { .. })));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::CancelTaskCreation { .. })));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::ContinueWithoutWorktree { .. })));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::ApplyRoleRecommendations { roles } if !roles.is_empty())));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::TaskExecution { .. })));
-    assert!(requests.iter().any(|r| matches!(
-        r,
-        Request::Action {
-            action: Action::AnswerLimit {
-                choice: LimitChoice::Switch {
-                    effort: Some(Effort::Level(_)),
-                    ..
-                },
-                ..
-            },
-            ..
-        }
-    )));
-    let restored: RoleRevision =
-        serde_json::from_value(replies["recommendation_restored"].clone())?;
-    assert!(requests.iter().any(|r| matches!(r, Request::UpdateRole { definition, .. } if *definition == restored.definition)));
-    assert!(requests.iter().any(|r| matches!(r, Request::Action {
-        action: Action::RespondElicitation { decision: app_core::interactive::ElicitationDecision::Accept, content: Some(content), .. }, ..
-    } if content == &json!({"choice":"verify"}))));
-    assert!(requests.iter().any(|r| matches!(
-        r,
-        Request::Action {
-            action: Action::RespondElicitation {
-                decision: app_core::interactive::ElicitationDecision::Cancel,
-                content: None,
-                ..
-            },
-            ..
-        }
-    )));
-    for one in [true, false] {
-        assert!(requests
-            .iter()
-            .any(|r| matches!(r, Request::DeleteTrashed { task_id } if task_id.is_some() == one)));
-    }
-    assert!(requests.iter().any(|r| matches!(
-        r,
-        Request::Action {
-            action: Action::ReconcileWorkspace { checkpoint: 17, .. },
-            ..
-        }
-    )));
-    assert!(matches!(requests.last(), Some(Request::Shutdown {})));
-    println!("Rust/Swift native contract checks passed");
-    Ok(())
-}
-
-#[test]
 fn trash_detaches_controllers_and_restore_does_not_execute() -> Result<()> {
     let (p, mut host) = fixture()?;
     let old = snapshot(&host)?;
@@ -1668,9 +937,7 @@ fn native_host_answers_limit_questions_through_text_and_structured_requests() ->
         let (p, mut host) = fixture()?;
         p.mode(FixtureProvider::Codex, "quota-high")?;
         run(&mut host)?;
-        let question = wait(&host, |s| {
-            s.waiting_until.is_some() && s.limit_question.is_some()
-        })?;
+        let question = wait(&host, |s| s.waiting_until.is_some())?;
         assert!(!question.can_run);
         assert!(question.question.is_none());
         let page = host.store.timeline(p.task.id, None, 200)?;
@@ -1680,7 +947,8 @@ fn native_host_answers_limit_questions_through_text_and_structured_requests() ->
             .map(|e| format!("{} {}", e.text, e.detail))
             .collect::<Vec<_>>()
             .join("\n");
-        let details = question.limit_question.as_ref().unwrap();
+        assert!(question.limit_question.is_none());
+        let details = host.store.limit_question(p.task.id)?.unwrap();
         assert!(!body.contains(&details.model.account));
         for forbidden in ["모델 1:", "모델 번호", "답변:", " / effort "] {
             assert!(!body.contains(forbidden), "{body}");
@@ -1794,9 +1062,7 @@ fn a_limit_offers_connected_models_without_reading_other_accounts_before_the_run
     fs::write(claude.join("trace-metadata"), "")?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
-    wait(&host, |s| {
-        s.waiting_until.is_some() && s.limit_question.is_some()
-    })?;
+    wait(&host, |s| s.waiting_until.is_some())?;
     let question = host.store.limit_question(p.task.id)?.unwrap();
     assert!(
         question
@@ -1818,9 +1084,7 @@ fn connecting_a_model_refreshes_the_pending_limit_question_without_execution() -
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
-    let original = wait(&host, |s| {
-        s.waiting_until.is_some() && s.limit_question.is_some()
-    })?;
+    let original = wait(&host, |s| s.waiting_until.is_some())?;
     assert!(host
         .store
         .limit_question(p.task.id)?
@@ -1892,11 +1156,10 @@ fn a_new_limit_question_rejects_only_unreceived_unbound_messages() -> Result<()>
     host.store
         .send_message_at(p.task.id, "saved", "멈추기", None)?;
     run(&mut host)?;
-    let question = wait(&host, |s| {
-        s.waiting_until.is_some() && s.limit_question.is_some()
-    })?;
+    let question = wait(&host, |s| s.waiting_until.is_some())?;
     apply(&mut host, unbound("saved"))?;
-    assert!(snapshot(&host)?.limit_question.is_some());
+    assert!(snapshot(&host)?.limit_question.is_none());
+    assert!(host.store.limit_question(p.task.id)?.is_some());
     assert!(apply(&mut host, unbound("unreceived"))
         .unwrap_err()
         .is::<StaleMessageQuestion>());
@@ -1922,9 +1185,7 @@ fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<(
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
-    wait(&host, |s| {
-        s.waiting_until.is_some() && s.limit_question.is_some()
-    })?;
+    wait(&host, |s| s.waiting_until.is_some())?;
     response(&p, &host, flow::Action::Complete)?;
     // Pause the automatic wait as closing the app does, then let the reset
     // pass; dispatch must still use fresh admission.
@@ -2206,9 +1467,7 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
         let result = host.dispatch(request)?;
         assert!(result["run_error"].is_null());
         let id = result["task_id"].as_i64().unwrap();
-        let question = wait(&host, |s| {
-            s.waiting_until.is_some() && s.limit_question.is_some()
-        })?;
+        let question = wait(&host, |s| s.waiting_until.is_some())?;
         let selected = host.store.task_crew_revision(id)?;
         assert_eq!(
             selected.config.composition,
@@ -2246,9 +1505,7 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
-    let original = wait(&host, |s| {
-        s.waiting_until.is_some() && s.limit_question.is_some()
-    })?;
+    let original = wait(&host, |s| s.waiting_until.is_some())?;
     let pinned = host.store.task_crew_revision(p.task.id)?;
     let other = p.fixture(FixtureProvider::Claude)?;
     host.dispatch(Request::Connect {
@@ -2381,10 +1638,8 @@ fn structured_continue_uses_task_grant_with_live_desktop_policy() -> Result<()> 
     let policy = serde_json::to_value(&host.settings.runtime.policy)?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
-    let limit = wait(&host, |s| {
-        s.waiting_until.is_some() && s.limit_question.is_some()
-    })?;
-    let question = limit.limit_question.as_ref().unwrap();
+    let limit = wait(&host, |s| s.waiting_until.is_some())?;
+    let question = host.store.limit_question(p.task.id)?.unwrap();
     assert_eq!(question.reason, "The app usage cap has been reached.");
     assert!(question.text().contains("reached the usage limit"));
     response(
@@ -3388,24 +2643,33 @@ fn automatic_creation_uses_default_or_chosen_branch_and_reopening_reuses_workspa
     init_creation_project(&p)?;
     let project = p.workspace.canonicalize()?;
     let key = project.to_str().unwrap();
-    host.dispatch(Request::RenameProject {
-        project: project.clone(),
-        name: Some("Git project".into()),
-    })?;
+    project_edit_test(
+        &mut host,
+        ProjectEdit::RenameProject {
+            project: project.clone(),
+            name: Some("Git project".into()),
+        },
+    )?;
     // Filling the existing recent menu must not evict another project's preferences.
     host.settings.projects = (0..20)
         .map(|n| p.root.path().join(format!("old-{n}")))
         .collect();
     let oldest = host.settings.projects[19].clone();
-    host.dispatch(Request::RenameProject {
-        project: oldest.clone(),
-        name: Some("Old project".into()),
-    })?;
+    project_edit_test(
+        &mut host,
+        ProjectEdit::RenameProject {
+            project: oldest.clone(),
+            name: Some("Old project".into()),
+        },
+    )?;
     for (base, expected) in [(None, "main"), (Some("feature"), "feature")] {
-        host.dispatch(Request::SetProjectHidden {
-            project: project.clone(),
-            hidden: true,
-        })?;
+        project_edit_test(
+            &mut host,
+            ProjectEdit::SetProjectHidden {
+                project: project.clone(),
+                hidden: true,
+            },
+        )?;
         let id = begin_creation(&mut host, &p.workspace, base)?;
         assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
         let done = finish_creation(&mut host, &id)?;
@@ -3428,9 +2692,7 @@ fn automatic_creation_uses_default_or_chosen_branch_and_reopening_reuses_workspa
             fs::read_to_string(task.workspace.join("tracked.txt"))?,
             "base\n"
         );
-        let stopped = wait(&host, |s| {
-            s.waiting_until.is_some() && s.limit_question.is_some()
-        })?;
+        let stopped = wait(&host, |s| s.waiting_until.is_some())?;
         apply(
             &mut host,
             Action::AnswerLimit {
@@ -3454,16 +2716,19 @@ fn automatic_creation_uses_default_or_chosen_branch_and_reopening_reuses_workspa
 }
 
 #[test]
-fn automatic_creation_cancel_and_current_folder_fallback_are_scoped_to_one_request() -> Result<()> {
+fn automatic_creation_cancellation_are_scoped_to_one_request() -> Result<()> {
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     init_creation_project(&p)?;
     let project = p.workspace.canonicalize()?;
     let key = project.to_str().unwrap();
-    host.dispatch(Request::SetProjectHidden {
-        project: project.clone(),
-        hidden: true,
-    })?;
+    project_edit_test(
+        &mut host,
+        ProjectEdit::SetProjectHidden {
+            project: project.clone(),
+            hidden: true,
+        },
+    )?;
     let invalid = begin_creation(&mut host, &project, Some("refs/heads/missing"))?;
     assert_eq!(finish_creation(&mut host, &invalid)?["state"], "failed");
     assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
@@ -3477,49 +2742,20 @@ fn automatic_creation_cancel_and_current_folder_fallback_are_scoped_to_one_reque
     assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
     assert_eq!(host.view.as_ref().map(|v| v.0), original_view);
     assert!(!host.runtime.has_active_work());
-    assert!(host
-        .dispatch(Request::ContinueWithoutWorktree { operation_id: id })
-        .is_err());
-
+    assert!(serde_json::from_value::<Request>(
+        json!({"op":"continue_without_worktree","operation_id":id})
+    )
+    .is_err());
     let id = begin_creation(&mut host, &p.workspace, None)?;
-    // Also cover a stop arriving after preparation finished but before the host
-    // accepts it: it must never run that prepared worktree.
     let deadline = Instant::now() + Duration::from_secs(10);
     while !host.creation.as_ref().unwrap().finished() {
         ensure!(Instant::now() < deadline, "worker did not finish");
         std::thread::sleep(Duration::from_millis(10));
     }
-    host.dispatch(Request::ContinueWithoutWorktree {
+    host.dispatch(Request::CancelTaskCreation {
         operation_id: id.clone(),
     })?;
-    let fallback = finish_creation(&mut host, &id)?;
-    assert_eq!(fallback["state"], "ready", "{fallback}");
-    assert!(fallback["result"]["home"]["project_preferences"][key].is_null());
-    assert_eq!(fallback["result"]["without_worktree"], true);
-    assert_eq!(fallback["result"]["source_uncommitted"], 1);
-    let fallback_id = fallback["result"]["task_id"].as_i64().unwrap();
-    assert_eq!(
-        host.store.task(fallback_id)?.workspace,
-        p.workspace.canonicalize()?
-    );
-    assert!(host.store.git_workspace(fallback_id)?.is_none());
-    wait(&host, settled)?;
-    let id = begin_creation(&mut host, &p.workspace, None)?;
-    let next = finish_creation(&mut host, &id)?;
-    assert_eq!(next["state"], "ready", "{next}");
-    assert!(host
-        .store
-        .git_workspace(next["result"]["task_id"].as_i64().unwrap())?
-        .is_some());
-    wait(&host, settled)?;
-    host.dispatch(Request::OpenTask {
-        task_id: fallback_id,
-    })?;
-    assert_eq!(
-        host.store.task(fallback_id)?.workspace,
-        p.workspace.canonicalize()?
-    );
-    assert!(settled(&snapshot(&host)?));
+    assert_eq!(finish_creation(&mut host, &id)?["state"], "cancelled");
     assert_eq!(
         fs::read_to_string(p.workspace.join("tracked.txt"))?,
         "dirty\n"
@@ -3533,10 +2769,13 @@ fn automatic_creation_plain_folder_and_legacy_current_git_requests_follow_projec
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     let project = p.workspace.canonicalize()?;
-    host.dispatch(Request::SetProjectHidden {
-        project: project.clone(),
-        hidden: true,
-    })?;
+    project_edit_test(
+        &mut host,
+        ProjectEdit::SetProjectHidden {
+            project: project.clone(),
+            hidden: true,
+        },
+    )?;
     let id = begin_creation(&mut host, &p.workspace, None)?;
     let done = finish_creation(&mut host, &id)?;
     assert_eq!(done["state"], "ready", "{done}");
@@ -4746,9 +3985,7 @@ fn folderless_requests_return_chats_and_hide_internal_projects_without_rewriting
     let id = result["task_id"].as_i64().unwrap();
     let task = host.store.task(id)?;
     assert!(task.workspace.starts_with(host.directory.join("chats")));
-    wait(&host, |s| {
-        s.waiting_until.is_some() && s.limit_question.is_some()
-    })?;
+    wait(&host, |s| s.waiting_until.is_some())?;
     let home = host.home(None)?;
     assert!(home["tasks"]
         .as_array()
@@ -5135,4 +4372,31 @@ fn startup_errors_name_the_saved_file_and_allow_retry_after_restoration() -> Res
         drop(AppHost::open(root.path())?);
     }
     Ok(())
+}
+
+enum ProjectEdit {
+    RenameProject {
+        project: PathBuf,
+        name: Option<String>,
+    },
+    SetProjectHidden {
+        project: PathBuf,
+        hidden: bool,
+    },
+}
+fn project_edit_test(host: &mut AppHost, edit: ProjectEdit) -> Result<Value> {
+    match edit {
+        ProjectEdit::RenameProject { project, name } => {
+            let name = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+            ensure!(
+                name.as_ref().is_none_or(|n| n.len() <= 256),
+                "Enter a project name within 256 bytes"
+            );
+            host.update_project_preferences(&project, |p| p.display_name = name)?;
+        }
+        ProjectEdit::SetProjectHidden { project, hidden } => {
+            host.update_project_preferences(&project, |p| p.hidden = hidden)?
+        }
+    }
+    host.home(None)
 }

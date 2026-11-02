@@ -1,4 +1,4 @@
-use super::{bail, ensure, fs, AppHost, BTreeMap, PathBuf, Provider, Result, Value};
+use super::{AppHost, Result};
 use crate::cli_updates::{Health, Recovery};
 
 impl AppHost {
@@ -43,7 +43,7 @@ impl AppHost {
     }
 
     pub(super) fn check_cli_versions(&mut self) {
-        if self.cli_update.busy() || self.connection.busy() {
+        if self.connection.busy() {
             return;
         }
         let clients = self
@@ -69,30 +69,6 @@ impl AppHost {
         );
     }
 
-    pub(super) fn cli_update_blocked(&self, provider: Provider) -> Option<String> {
-        if self.cli_update.busy() {
-            return Some("Wait for the CLI update and reconnection to finish.".into());
-        }
-        if self.connection.busy()
-            || self.cli_checks.busy()
-            || self
-                .usage_refresh
-                .running()
-                .iter()
-                .any(|(p, _)| p == provider.identity().0)
-        {
-            return Some("Wait for the CLI check to finish.".into());
-        }
-        if self.creation.as_ref().is_some_and(|c| c.response.is_none()) {
-            return Some("Wait for workspace creation and stop confirmation.".into());
-        }
-        self.conversations
-            .ensure_account_idle(provider.identity().0, None)
-            .and_then(|()| self.runtime.ensure_provider_idle(provider))
-            .err()
-            .map(|_| "Wait for tasks using this CLI to finish.".into())
-    }
-
     pub(super) fn cli_health(&self) -> Vec<Health> {
         self.cli_checks
             .rows
@@ -107,101 +83,6 @@ impl AppHost {
             })
             .cloned()
             .collect()
-    }
-
-    pub(super) fn prepare_cli_update(
-        &mut self,
-        provider: Provider,
-        account: Option<String>,
-        profile: Option<PathBuf>,
-        executable: Option<PathBuf>,
-    ) -> Result<Value> {
-        let saved = self.settings.runtime.clients.iter().find(|client| {
-            client.provider == provider
-                && match (&account, &profile) {
-                    (Some(account), _) => client.account.as_ref() == Some(account),
-                    (_, Some(profile)) => client.profile.as_ref() == Some(profile),
-                    _ => client.profile.is_none(),
-                }
-        });
-        ensure!(
-            account.is_none() && profile.is_none() || saved.is_some(),
-            "The registered account was not found."
-        );
-        let path = executable.or_else(|| saved.map(|c| c.executable.clone()));
-        // An explicit missing path stays visible for repair; never substitute a
-        // different installation behind the confirmation dialog.
-        let path = path.or_else(|| crate::connections::find_executable(provider, None).ok());
-        let recovery = Recovery::new(
-            provider,
-            saved.and_then(|c| c.account.clone()).or(account),
-            saved.and_then(|c| c.profile.clone()).or(profile),
-            path,
-        );
-        let blocked = self.cli_update_blocked(provider);
-        Ok(serde_json::to_value(
-            self.cli_update.prepare(recovery, blocked)?,
-        )?)
-    }
-
-    pub(super) fn confirm_cli_update(&mut self, confirmation: &str) -> Result<Value> {
-        let recovery = self.cli_update.confirmed(confirmation)?;
-        if let Some(reason) = self.cli_update_blocked(recovery.provider) {
-            bail!("{reason}");
-        }
-        let workspace = self.directory.join("discovery");
-        fs::create_dir_all(&workspace)?;
-        self.runtime.set_cli_updating(Some(recovery.provider))?;
-        if let Err(error) = self.cli_update.start(confirmation, workspace) {
-            self.runtime.set_cli_updating(None)?;
-            return Err(error);
-        }
-        self.home(None)
-    }
-
-    pub(super) fn finish_cli_update(&mut self) {
-        let Some(result) = self.cli_update.take_finished() else {
-            return;
-        };
-        if let Ok(recovery) = result {
-            let result = self.reconnect_updated_cli(recovery);
-            if result.is_err() {
-                self.cli_update.reconnected(&result);
-            }
-        }
-        if !self.cli_update.busy() {
-            let _ = self.runtime.set_cli_updating(None);
-        }
-        crate::bridge::changed();
-    }
-
-    fn reconnect_updated_cli(&mut self, recovery: Recovery) -> Result<()> {
-        let saved = self.settings.runtime.clients.iter().find(|client| {
-            client.provider == recovery.provider
-                && client.account == recovery.account
-                && client.profile == recovery.profile
-        });
-        self.connection.start(
-            crate::connections::Pending {
-                provider: recovery.provider,
-                account: recovery.account.clone(),
-                profile: recovery.profile,
-                label: saved.and_then(|c| c.label.clone()),
-                login: false,
-                executable: recovery.executable,
-                workspace: self.directory.join("discovery"),
-                max_percent: 90.0,
-                limits: BTreeMap::new(),
-                policy_revision: self.settings.runtime.policy.revision.clone(),
-                rehearsal: None,
-                preserve_policy: saved.is_some_and(|c| c.account.is_some()),
-            },
-            self.directory.join("tasks.sqlite"),
-            self.settings
-                .runtime
-                .policy
-                .allows_credits(recovery.provider, recovery.account.as_deref().unwrap_or("")),
-        )
     }
 
     pub(super) fn record_cli_connection(&mut self, required_error: Option<String>) {

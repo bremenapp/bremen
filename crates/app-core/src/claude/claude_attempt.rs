@@ -1541,6 +1541,15 @@ impl ClaudeAttempt {
             }
             "system" => self.system(store, &value)?,
             "assistant" => {
+                if value.get("error").and_then(Value::as_str) == Some("authentication_failed") {
+                    let attempt = store.attempt(self.state.attempt_id)?;
+                    if attempt.parent_attempt.is_none() {
+                        store.record_lead_error(
+                            attempt.task_id,
+                            &crate::LeadStopReason::SignedOut.into(),
+                        )?;
+                    }
+                }
                 self.assistant(store, &value)?;
                 if let Some(mut observed) = value
                     .get("message")

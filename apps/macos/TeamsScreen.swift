@@ -192,6 +192,7 @@ private struct RoleDetail: View {
   }
   private var capability: ModelCapability? { capabilities.first { $0.model == draft.model } }
   private var lead: Bool { role.id == model.leadRoleReference?.id }
+  private var builtIn: Bool { model.home?.recommendations?.roles.contains { $0.name == role.definition.name } == true }
   private var usedIn: [String] {
     model.savedTeams.filter { team in team.config.roles.contains { $0.definition?.id == role.id } }.map(\.config.name)
   }
@@ -208,6 +209,10 @@ private struct RoleDetail: View {
             TextField("Role name", text: $draft.name).textFieldStyle(.plain).font(Typeface.text(20, .semibold))
           }
           Spacer()
+          if builtIn {
+            Button("Reset") { model.resetRole(role) { draft = $0.definition } }
+              .buttonStyle(.tactile(.ghost)).font(Typeface.text(13)).foregroundStyle(Palette.quiet).padding(.trailing, 8)
+          }
           if !lead {
             Button("Delete") {
               modal.confirm(title: "Delete \(role.definition.name)?", message: "Tasks that used it keep their settings.", action: "Delete") {
