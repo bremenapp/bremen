@@ -7,8 +7,8 @@ use super::tests;
 use crate::providers::{ApprovalDecision, ApprovalResponse, NativeApproval};
 use crate::{
     orchestration as flow, AgentStop, AgentTool, AgentToolRun, AgentToolStatus, Attempt,
-    CommandPermission, CommandRequest, CommandRun, CommandStop, LimitChoice, ModelCapabilities,
-    ModelId, Policy, ProcessOwner, PullRequestObservation, Store, TaskState,
+    CommandPermission, CommandRequest, CommandRun, CommandStop, ModelCapabilities, Policy,
+    ProcessOwner, PullRequestObservation, Store, TaskState,
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,6 @@ pub(super) struct RuntimeSettings {
     pub(super) metadata_policy: Option<crate::MetadataPolicy>,
     pub(super) connections: Arc<RwLock<crate::providers::ConnectionCache>>,
     pub(super) policy: Arc<RwLock<Policy>>,
-    pub(super) updating: RwLock<Option<flow::Provider>>,
 }
 impl RuntimeSettings {
     pub(super) fn new(config: RuntimeConfig) -> Self {
@@ -41,7 +40,6 @@ impl RuntimeSettings {
                 catalog: config.catalog,
             })),
             policy: Arc::new(RwLock::new(config.policy)),
-            updating: RwLock::new(None),
         }
     }
     pub(super) fn snapshot(&self) -> RuntimeConfig {
@@ -87,7 +85,12 @@ pub struct Snapshot {
     pub recovery_detail: Option<Value>,
     pub workspace_conflict: Option<i64>,
     pub pending: Option<Prompt>,
+    pub requesting_role: Option<crate::RoleIdentity>,
+    pub queued_requests: usize,
+    pub running_commands: Vec<crate::RunningCommand>,
+    pub running_role: Option<crate::RunningRole>,
     pub status: Option<String>,
+    pub lead_stop_reason: Option<crate::LeadStopReason>,
     pub can_run: bool,
     pub can_resume: bool,
     pub can_ask_role: bool,
@@ -108,12 +111,10 @@ pub struct Snapshot {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
-    AskRole {
+    StopRole {
         session: String,
         revision: u64,
-        workflow_revision: i64,
         attempt_id: i64,
-        text: String,
     },
     EditPendingMessage {
         session: String,
@@ -178,6 +179,8 @@ pub enum Action {
         revision: u64,
         request_id: u64,
         response: Value,
+        #[serde(default)]
+        instructions: Option<String>,
     },
     RespondElicitation {
         session: String,
@@ -214,9 +217,9 @@ impl Action {
     pub(super) fn session(&self) -> &str {
         match self {
             Self::EditPendingMessage { session, .. }
+            | Self::StopRole { session, .. }
             | Self::DeletePendingMessage { session, .. }
             | Self::Message { session, .. }
-            | Self::AskRole { session, .. }
             | Self::Run { session, .. }
             | Self::Resume { session, .. }
             | Self::Answer { session, .. }
@@ -234,7 +237,7 @@ impl Action {
             Self::Message { .. }
             | Self::EditPendingMessage { .. }
             | Self::DeletePendingMessage { .. } => None,
-            Self::AskRole { revision, .. }
+            Self::StopRole { revision, .. }
             | Self::Run { revision, .. }
             | Self::Resume { revision, .. }
             | Self::Answer { revision, .. }
@@ -261,6 +264,7 @@ pub(super) struct State {
     pub(super) closed: bool,
     pub(super) next_request: u64,
     pub(super) pending: Option<Prompt>,
+    pub(super) queued_requests: usize,
     pub(super) answer: Option<ApprovalResponse>,
     pub(super) status: Option<String>,
     pub(super) waiting_until: Option<i64>,
@@ -359,6 +363,19 @@ impl TaskController {
             revision: state.revision,
             workflow_revision: flow.revision,
             running: state.running,
+            running_role: if state.running && !state.cancelling {
+                store.running_role(self.task_id)?
+            } else {
+                None
+            },
+            lead_stop_reason: if state.running
+                || limit.is_some()
+                || matches!(task.state, TaskState::Interrupted | TaskState::Completed)
+            {
+                None
+            } else {
+                store.lead_stop_reason(self.task_id)?
+            },
             cancelling: state.cancelling,
             recovering: state.recovering,
             waiting_until: state.waiting_until,
@@ -372,6 +389,19 @@ impl TaskController {
             },
             workspace_conflict: flow.workspace_conflict,
             pending: state.pending.clone(),
+            requesting_role: if state.pending.is_some() || question.is_some() {
+                store.requesting_role(
+                    self.task_id,
+                    state
+                        .pending
+                        .as_ref()
+                        .and_then(|p| p.detail["attempt_id"].as_i64()),
+                )?
+            } else {
+                None
+            },
+            queued_requests: state.queued_requests,
+            running_commands: store.running_commands(self.task_id)?,
             status: if state.closed {
                 Some("The app runtime has shut down".into())
             } else if state.cancelling && !state.running {
@@ -395,15 +425,7 @@ impl TaskController {
                     _ => None,
                 })
             },
-            can_ask_role: !state.closed
-                && flow.workspace_conflict.is_none()
-                && !state.running
-                && owner.is_none()
-                && flow.active.is_none()
-                && flow.role_question.is_none()
-                && limit.is_none()
-                && outstanding_messages == 0
-                && (question.is_some() || task.state == TaskState::Completed),
+            can_ask_role: false,
             can_resume: !state.closed
                 && !state.running
                 && owner.is_none()
@@ -440,7 +462,7 @@ impl TaskController {
                 None
             },
             question,
-            limit_question: limit,
+            limit_question: limit.filter(|question| !question.waiting),
             native_plan: if state.running && !state.recovering {
                 crate::native_plan::native_plan(&store.db, &flow)?
             } else {
@@ -455,53 +477,6 @@ impl TaskController {
             action.session() == self.session,
             "This request belongs to an earlier runtime. Refresh the view."
         );
-        if matches!(
-            action,
-            Action::Run { .. }
-                | Action::Resume { .. }
-                | Action::AskRole { .. }
-                | Action::Message { .. }
-                | Action::Answer { .. }
-                | Action::AnswerLimit { .. }
-        ) {
-            if let Some(provider) = *self
-                .config
-                .updating
-                .read()
-                .expect("Runtime settings must not be used after a panicking update")
-            {
-                let limit_choice = match &action {
-                    Action::AnswerLimit { choice, .. } => Some(choice.clone()),
-                    Action::Answer { answer, .. } => self
-                        .store
-                        .limit_question(self.task_id)?
-                        .map(|question| question.parse(answer))
-                        .transpose()?,
-                    _ => None,
-                };
-                let uses = |model: &ModelId| model.provider == provider.identity().0;
-                let crew_uses = self.store.task(self.task_id)?.crew.is_some()
-                    && self
-                        .store
-                        .task_crew_revision(self.task_id)?
-                        .config
-                        .selected_models()?
-                        .iter()
-                        .any(uses);
-                let workflow_uses = self.store.workflow(self.task_id)?.is_some_and(|flow|
-                    uses(&flow.source.model)
-                    || matches!(&flow.action, flow::Action::Model { request } if uses(&request.model)));
-                let switches_to_updating = matches!(
-                    &limit_choice,
-                    Some(LimitChoice::Switch { model, .. }) if uses(model)
-                );
-                ensure!(
-                    matches!(limit_choice, Some(LimitChoice::Stop))
-                        || (!crew_uses && !workflow_uses && !switches_to_updating),
-                    "Wait for the CLI update and reconnection to finish."
-                );
-            }
-        }
         if let Action::Recover {
             revision,
             workflow_revision,
@@ -566,6 +541,16 @@ impl TaskController {
             }
         }
         match action {
+            Action::StopRole { attempt_id, .. } => {
+                ensure!(
+                    state.running && !state.cancelling,
+                    "This task is no longer running"
+                );
+                store.stop_role(self.task_id, attempt_id)?;
+                state.changed();
+                self.execution.shared.ready.notify_all();
+                return Ok(());
+            }
             Action::Cancel {
                 workflow_revision,
                 owner: shown_owner,
@@ -622,6 +607,7 @@ impl TaskController {
             Action::RespondNative {
                 request_id,
                 response,
+                instructions,
                 ..
             } => {
                 let prompt = state
@@ -650,6 +636,18 @@ impl TaskController {
                     )?,
                     _ => anyhow::bail!("Choose a native approval option for this request"),
                 };
+                if let Some(text) = instructions.filter(|text| !text.trim().is_empty()) {
+                    ensure!(
+                        response.decision == ApprovalDecision::Decline,
+                        "Instructions can accompany only a declined request"
+                    );
+                    store.send_message_at(
+                        self.task_id,
+                        &format!("approval-{}-{request_id}", self.session),
+                        &text,
+                        None,
+                    )?;
+                }
                 state.pending = None;
                 state.answer = Some(response);
                 state.changed();
@@ -821,17 +819,6 @@ impl TaskController {
                 saved = store
                     .workflow(self.task_id)?
                     .context("The task execution record was not found")?;
-            }
-            Action::AskRole {
-                workflow_revision,
-                attempt_id,
-                text,
-                ..
-            } => {
-                store.ask_role(self.task_id, workflow_revision, attempt_id, &text)?;
-                saved = store
-                    .workflow(self.task_id)?
-                    .context("The task has no conversation")?;
             }
             Action::Message { .. } => {}
             Action::EditPendingMessage { .. } | Action::DeletePendingMessage { .. } => {
@@ -1013,6 +1000,7 @@ impl TaskController {
                 state.waiting_until = None;
                 state.reset_ms = None;
                 state.pending = None;
+                state.queued_requests = 0;
                 state.answer = None;
                 state.status = Some(status);
                 state.result_reason = result_reason;
@@ -1205,7 +1193,10 @@ pub(super) fn run(
             &mut host,
             Some(revision),
         )
-        .unwrap_or_else(|error| flow::Status::Paused(format!("{error:#}")));
+        .unwrap_or_else(|error| {
+            let _ = store.record_lead_error(task_id, &error);
+            flow::Status::Paused(format!("{error:#}"))
+        });
         // Input can arrive after the last boundary check, including during a
         // completion transaction. Drain it only after the old owner has stopped.
         let mut saved = store
@@ -1419,6 +1410,27 @@ impl InteractiveHost {
     }
 }
 impl flow::Host for InteractiveHost {
+    fn approval_queue(&mut self, queued: usize) {
+        let mut state = self.shared.lock();
+        if state.queued_requests != queued {
+            state.queued_requests = queued;
+            state.changed();
+        }
+    }
+    fn accepted_approval(&mut self, request: &NativeApproval) -> Result<Option<ApprovalResponse>> {
+        let answered = self.shared.lock().answer.is_some();
+        if answered
+            && self
+                .input_request
+                .as_ref()
+                .and_then(|r| r.approval.as_ref())
+                == Some(request)
+        {
+            self.native_approval(request.clone())
+        } else {
+            Ok(None)
+        }
+    }
     /// Checks are delegated by the task; permissions, limits and cancellation
     /// are checked again immediately before execution.
     fn command_permission(

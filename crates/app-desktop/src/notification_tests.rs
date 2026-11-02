@@ -68,10 +68,7 @@ fn notification_snapshot_includes_old_hidden_and_chat_tasks_without_attaching() 
     for n in 0..55 {
         host.store.create_task(&format!("Recent {n}"), &project)?;
     }
-    host.dispatch(Request::SetProjectHidden {
-        project: project.clone(),
-        hidden: true,
-    })?;
+    host.update_project_preferences(&project, |p| p.hidden = true)?;
     let first = host.home(None)?;
     assert_eq!(first["tasks"].as_array().unwrap().len(), 50);
     assert_eq!(first["notification_tasks"].as_array().unwrap().len(), 57);

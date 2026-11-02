@@ -265,6 +265,7 @@ pub(crate) fn audit(
             );
             e.payload = Some(TimelinePayload::Tool {
                 activity: ToolActivity {
+                    started_ms: run.started_ms,
                     turn_id: run.turn_id.clone(),
                     item_id: run.item_id.clone(),
                     status: run.status.clone(),

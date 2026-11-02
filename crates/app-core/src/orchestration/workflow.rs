@@ -5,6 +5,7 @@ use super::session::Session;
 use super::storage;
 use crate::providers::Client;
 use crate::providers::Terminal;
+use crate::providers::{ApprovalResponse, NativeApproval};
 use crate::store;
 use crate::store::{Store, WorkflowBoundary};
 use crate::Purpose;
@@ -153,6 +154,10 @@ pub enum Active {
 /// Command authorization must cover the exact invocation; cleanup evidence must
 /// cover detached/remote work too. There is deliberately no permissive default.
 pub trait Host {
+    fn approval_queue(&mut self, _queued: usize) {}
+    fn accepted_approval(&mut self, _request: &NativeApproval) -> Result<Option<ApprovalResponse>> {
+        Ok(None)
+    }
     /// Observe progress without changing the execution result. Return promptly;
     /// enqueue bounded UI work rather than rendering or doing blocking I/O here.
     /// This callback has no permission or cancellation semantics.
@@ -348,6 +353,7 @@ pub fn advance_at(
     flow.question_options.clear();
     flow.next_instruction = None;
     store.claim_workflow(&mut flow)?;
+    store.clear_lead_error(task_id)?;
     let result = Runner {
         clients,
         policy,
@@ -399,6 +405,7 @@ pub fn advance_at(
             }
         }
         Err(error) => {
+            store.record_lead_error(task_id, &error)?;
             if store::workspace_free(&store.db, &store.task(task_id)?.workspace).is_ok() {
                 flow.active = None;
                 if let Some(changed) = error.downcast_ref::<store::WorkspaceChanged>() {

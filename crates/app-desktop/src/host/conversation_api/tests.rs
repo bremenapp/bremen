@@ -342,9 +342,6 @@ fn slow_discovery_does_not_block_requests_and_cancel_prevents_submission() -> Re
     assert_eq!(read(&mut host, id)?["execution"]["phase"], "starting");
     let other = create(&mut host, &settings, None)?;
     assert_ne!(other, id);
-    assert!(host
-        .cli_update_blocked(app_core::providers::Provider::Codex)
-        .is_some());
     call(
         &mut host,
         ConversationRequest::Interrupt {

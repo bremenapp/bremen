@@ -466,7 +466,11 @@ fn release(db: &Connection, value: &Attempt, task: &Task, revision: Option<Strin
             "UPDATE leases SET attempt_id=?2 WHERE attempt_id=?1",
             params![value.id, parent],
         )?;
-        if value.outcome == Some(Outcome::Cancelled) {
+        let role_only = db.execute(
+            "DELETE FROM role_stop_requests WHERE attempt_id=?1",
+            [value.id],
+        )? != 0;
+        if value.outcome == Some(Outcome::Cancelled) && !role_only {
             return stop_attempt(db, parent, Outcome::Cancelled);
         }
         return state(db, task.id, TaskState::Running);
@@ -656,6 +660,8 @@ impl Store {
             );
         }
         crate::task_plan::install(&db)?;
+        crate::role_stop::install(&db)?;
+        crate::lead_stop_reason::install(&db)?;
         #[cfg(target_os = "macos")]
         crate::attachment::install(&db)?;
         crate::thread::install(&db)?;

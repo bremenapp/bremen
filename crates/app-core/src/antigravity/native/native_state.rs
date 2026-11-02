@@ -310,6 +310,7 @@ impl AntigravityAttempt {
                     )? {
                         tool.run = Some(
                             store.record_agent_tool(AgentToolRun {
+                                started_ms: None,
                                 display: None,
                                 id: 0,
                                 attempt_id: self.state.attempt_id,
@@ -547,6 +548,7 @@ impl AntigravityAttempt {
             let run = recorded_tool(name, input, &self.assignment)?
                 .map(|tool| {
                     store.record_agent_tool(AgentToolRun {
+                        started_ms: None,
                         display: None,
                         id: 0,
                         attempt_id: self.state.attempt_id,

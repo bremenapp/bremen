@@ -429,7 +429,8 @@ fn bucket(
 pub(super) fn account(value: &Value) -> Result<(String, String)> {
     let account = value
         .get("account")
-        .context("Codex account is unavailable")?;
+        .filter(|value| !value.is_null())
+        .ok_or(crate::LeadStopReason::SignedOut)?;
     ensure!(
         text(account, "type")? == "chatgpt",
         "The app requires ChatGPT sign-in for Codex"
@@ -441,6 +442,28 @@ pub(super) fn account(value: &Value) -> Result<(String, String)> {
         "chatgptAccountId",
     )?;
     Ok((id.into(), text(account, "planType")?.into()))
+}
+
+pub(super) fn stop_reason(error: &Value) -> crate::LeadStopReason {
+    use crate::LeadStopReason;
+    let info = &error["codexErrorInfo"];
+    if info.as_str() == Some("unauthorized") {
+        return LeadStopReason::SignedOut;
+    }
+    for key in [
+        "httpConnectionFailed",
+        "responseStreamConnectionFailed",
+        "responseStreamDisconnected",
+    ] {
+        if let Some(info) = info.get(key) {
+            return match info["httpStatusCode"].as_u64() {
+                Some(401) => LeadStopReason::SignedOut,
+                Some(400..=499) => LeadStopReason::Other,
+                _ => LeadStopReason::Disconnected,
+            };
+        }
+    }
+    LeadStopReason::Other
 }
 
 pub(super) fn quota(account: &str, value: &Value, now: i64) -> Result<CodexQuota> {

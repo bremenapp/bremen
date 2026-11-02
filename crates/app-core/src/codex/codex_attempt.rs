@@ -1599,6 +1599,15 @@ impl CodexAttempt {
                         "inconsistent Codex turn event"
                     );
                     self.state.turn_status = Some(status);
+                    if status == TurnStatus::Failed {
+                        if let Some(error) = turn.get("error") {
+                            let reason = protocol::stop_reason(error);
+                            let attempt = store.attempt(self.state.attempt_id)?;
+                            if attempt.parent_attempt.is_none() {
+                                store.record_lead_error(attempt.task_id, &reason.into())?;
+                            }
+                        }
+                    }
                     state_changed = true;
                     self.emit(CodexEvent::Turn {
                         id: id.into(),

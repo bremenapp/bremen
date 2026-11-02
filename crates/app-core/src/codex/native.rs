@@ -176,6 +176,7 @@ pub(super) fn tool(
         }
     }
     Ok(AgentToolRun {
+        started_ms: None,
         display: Some(display),
         id: 0,
         attempt_id,
@@ -488,6 +489,10 @@ impl CodexAttempt {
             .all(|tool| {
                 tool.status != AgentToolStatus::Running || pending.contains(tool.item_id.as_str())
             }))
+    }
+
+    pub(crate) fn pending_approval_count(&self) -> usize {
+        self.approvals.len()
     }
 
     pub(crate) fn pending_approval(&self) -> Option<&CodexApproval> {

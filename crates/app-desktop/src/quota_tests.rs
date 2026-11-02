@@ -206,7 +206,7 @@ fn closing_does_not_wait_for_metadata_or_let_it_overwrite_the_next_host() -> Res
             let check_reader = if check_cli {
                 host.settings.runtime.clients[0].compatibility = None;
                 host.cli_checks.expire();
-                host.dispatch(Request::CheckCliVersions {})?;
+                host.check_cli_versions();
                 Some(host.cli_checks.worker_lifetime())
             } else {
                 host.dispatch(Request::RefreshUsage {
@@ -486,7 +486,7 @@ fn daily_timeout_is_rechecked_at_execution_and_the_saved_error_is_cleared() -> R
     host.replace_settings(next)?;
     p.mode(FixtureProvider::Codex, "pause-model-list")?;
     host.cli_checks.expire();
-    host.dispatch(Request::CheckCliVersions {})?;
+    host.check_cli_versions();
     let deadline = Instant::now() + Duration::from_secs(60);
     while host.cli_checks.busy() {
         ensure!(

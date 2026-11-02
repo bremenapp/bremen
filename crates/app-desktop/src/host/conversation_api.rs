@@ -125,7 +125,6 @@ impl AppHost {
         // Starting must consume completed setup and retry durable removals first.
         self.finish_connection();
         self.finish_cli_checks()?;
-        self.finish_cli_update();
         self.finish_account_removal()?;
         ensure!(
             !self.connection.login_active(),
@@ -138,10 +137,6 @@ impl AppHost {
             .into_iter()
             .find(|c| c.matches(&conversation.settings.model))
             .context("Connect the selected model's account before starting this conversation")?;
-        ensure!(
-            !self.cli_update.blocks(client.provider),
-            "Wait for this CLI update and reconnection to finish"
-        );
         let mut store = Store::open(&self.directory.join("tasks.sqlite"))?;
         self.runtime.attach_metadata_store(&mut store);
         if let Some(start) = start {

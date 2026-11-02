@@ -1,12 +1,11 @@
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use app_core::orchestration::{Client, Provider};
 use app_core::{AccountLabel, AccountUse};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 mod accounts;
 mod app_host;
@@ -22,7 +21,7 @@ mod work_api;
 use app_host::Settings;
 pub(super) use app_host::{AppHost, Request};
 
-/// Maintenance needs current launchers for CLI updates and legacy conversations.
+/// Maintenance needs current launchers for legacy conversations.
 /// The conversation's saved storage location remains authoritative.
 pub(super) fn cleanup_clients(directory: &Path) -> Result<Vec<Client>> {
     let path = directory.join("settings.json");

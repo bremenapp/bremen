@@ -110,8 +110,8 @@ pub(crate) fn specs(crew: &CrewConfig) -> Vec<Value> {
     specs.push(json!({"name":PLAN,"description":"Save the current Plan panel: goal, stable-ID to-do items with completion, and only currently effective decisions. Replace the previous snapshot; retain item IDs while updating progress. Record user answers as decisions. Do not infer acceptance from silence.",
         "inputSchema":{"type":"object","properties":{
             "goal":{"type":"string"},
-            "items":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"text":{"type":"string"},"done":{"type":"boolean"}},"required":["id","text","done"],"additionalProperties":false}},
-            "decisions":{"type":"array","items":{"type":"string"}}},
+            "items":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"text":{"type":"string"},"done":{"type":"boolean"},"running":{"type":"boolean","description":"True while this item is in progress; false when done"},"role_id":{"type":["string","null"],"description":"Assigned role ID from this task team"}},"required":["id","text","done"],"additionalProperties":false}},
+            "decisions":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"source_role_id":{"type":["string","null"]}},"required":["text"],"additionalProperties":false}}},
             "required":["goal","items","decisions"],"additionalProperties":false}}));
     specs.push(json!({"name":FINISH,"description":"Finish the task with an optional one-line suggestion for the user's next instruction, then give your final response.",
         "inputSchema":{"type":"object","properties":{"suggestion":{"type":"string","pattern":"^[^\\r\\n\\u2028\\u2029]*$"}},"additionalProperties":false}}));

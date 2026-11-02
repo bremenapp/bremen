@@ -207,6 +207,7 @@ impl Store {
             ensure!(matches, "The termination confirmation target changed");
         }
         if let Some(id) = attempt {
+            tx.execute("DELETE FROM role_stop_requests WHERE task_id=?1", [task_id])?;
             store::stop_attempt(&tx, id, Outcome::Cancelled)?;
         } else if let Some(id) = command {
             crate::command_store::stop_command(&tx, id, Outcome::Cancelled)?;

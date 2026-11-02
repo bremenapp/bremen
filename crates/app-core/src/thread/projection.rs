@@ -512,6 +512,7 @@ impl Tools {
             let activity = &self.items[key];
             if activity.metadata.kind == ToolKind::Command || activity.metadata.command.is_some() {
                 tally.records.push(CommandRecord {
+                    started_ms: activity.started_ms,
                     id: key.clone(),
                     command: activity.metadata.command.clone(),
                     directory: activity.metadata.working_directory.clone(),
@@ -584,7 +585,13 @@ pub(super) fn blocks(
             if !tools.items.contains_key(&key) {
                 tools.order.push(key.clone());
             }
-            tools.items.insert(key.clone(), activity.clone());
+            let mut observed = activity.clone();
+            observed.started_ms = tools
+                .items
+                .get(&key)
+                .and_then(|p| p.started_ms)
+                .or(observed.started_ms);
+            tools.items.insert(key.clone(), observed);
             if let Some(reference) = &row.reference {
                 tools.references.insert(key, reference.clone());
             }

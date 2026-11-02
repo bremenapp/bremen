@@ -44,6 +44,9 @@ pub enum AgentTool {
 /// final artifacts. Native tools run inside their owning model attempt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentToolRun {
+    /// First command/tool observation, preserved across later status updates.
+    #[serde(default)]
+    pub started_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<crate::timeline::ToolMetadata>,
     pub id: i64,
@@ -170,6 +173,7 @@ impl Store {
             let mut previous: AgentToolRun = store::decode(raw)?;
             previous.id = id;
             run.id = id;
+            run.started_ms = previous.started_ms;
             ensure!(
                 std::mem::discriminant(&previous.tool) == std::mem::discriminant(&run.tool),
                 "agent tool kind changed"
@@ -245,6 +249,7 @@ impl Store {
                 run.status == AgentToolStatus::Running,
                 "agent tool completion has no start"
             );
+            run.started_ms = Some(store::now()?);
             tx.execute(
                 "INSERT INTO agent_tools(task_id,attempt_id,turn_id,item_id,data) VALUES(?1,?2,?3,?4,?5)",
                 params![owner.task_id, run.attempt_id, run.turn_id, run.item_id, store::encode(&run)?],

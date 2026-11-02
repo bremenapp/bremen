@@ -157,20 +157,6 @@ impl TaskRuntime {
         Ok(())
     }
 
-    /// The desktop serializes admission with starting maintenance. Existing
-    /// controllers share this gate, including detached views and pending input.
-    pub fn set_cli_updating(&mut self, provider: Option<flow::Provider>) -> Result<()> {
-        if let Some(provider) = provider {
-            self.ensure_provider_idle(provider)?;
-        }
-        *self
-            .config
-            .updating
-            .write()
-            .expect("Runtime settings must not be used after a panicking update") = provider;
-        Ok(())
-    }
-
     /// Includes detached workers and cancellation writes still awaiting retry.
     /// Hosts must not replace the runtime while either responsibility remains.
     pub fn has_active_work(&self) -> bool {

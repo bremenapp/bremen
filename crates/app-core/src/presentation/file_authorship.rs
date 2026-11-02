@@ -159,6 +159,7 @@ mod tests {
             })
             .unwrap();
         let run = AgentToolRun {
+            started_ms: None,
             display: None,
             id,
             attempt_id: attempt,
@@ -447,6 +448,7 @@ mod tests {
                 params![task.workspace.to_str(), task.id],
             )?;
             let run = AgentToolRun {
+                started_ms: None,
                 display: None,
                 id: 0,
                 attempt_id: 10,

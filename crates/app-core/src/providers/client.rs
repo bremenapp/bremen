@@ -944,6 +944,13 @@ impl NativeSession {
             }
         }
     }
+    pub fn pending_approval_count(&self) -> usize {
+        match self {
+            Self::Codex(s, _) => s.pending_approval_count(),
+            Self::Claude(s, _) => s.pending_approval_count(),
+            Self::Antigravity(s, _) => usize::from(s.pending_approval().is_some()),
+        }
+    }
     pub fn pending_approval(&self) -> Option<NativeApproval> {
         match self {
             Self::Codex(s, _) => s.pending_approval().cloned().map(NativeApproval::Codex),
