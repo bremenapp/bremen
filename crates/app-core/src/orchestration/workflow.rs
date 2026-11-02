@@ -752,6 +752,18 @@ impl<H: Host> Runner<'_, H> {
                     session.role_result(&call.receipt, &message, success)?;
                     continue;
                 }
+                if call.name == crate::role_tools::PLAN {
+                    let result = serde_json::from_value::<crate::TaskPlan>(call.arguments)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|plan| store.save_task_plan(flow.task_id, &plan));
+                    let success = result.is_ok();
+                    let message = result
+                        .err()
+                        .map(|e| e.to_string())
+                        .unwrap_or_else(|| "Plan saved.".into());
+                    session.role_result(&call.receipt, &message, success)?;
+                    continue;
+                }
                 if call.name == crate::role_tools::HISTORY {
                     let result =
                         serde_json::from_value::<crate::role_tools::History>(call.arguments)

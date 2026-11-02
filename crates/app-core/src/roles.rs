@@ -54,6 +54,9 @@ pub struct RoleDefinition {
     /// Requires a provider screen tool with host approval and cleanup support.
     #[serde(default)]
     pub requires_computer_use: bool,
+    /// Built-in Review policy; preserved through edits and task snapshots.
+    #[serde(default)]
+    pub fresh_session: bool,
     pub symbol: RoleSymbol,
     /// None represents an unconfigured role, including a restored empty choice.
     #[serde(default)]
@@ -95,6 +98,8 @@ impl RoleDefinition {
 struct SavedRoleDefinition {
     #[serde(default)]
     requires_computer_use: bool,
+    #[serde(default)]
+    fresh_session: bool,
     model: Option<ModelId>,
     effort: Option<Effort>,
     #[serde(default)]
@@ -108,6 +113,7 @@ impl From<SavedRoleDefinition> for RoleDefinition {
     fn from(saved: SavedRoleDefinition) -> Self {
         Self {
             requires_computer_use: saved.requires_computer_use,
+            fresh_session: saved.fresh_session,
 
             symbol: saved
                 .symbol
@@ -195,6 +201,7 @@ pub enum CompositionKind {
 fn definition(config: &CrewConfig, role: &CrewRole) -> Result<RoleDefinition> {
     Ok(RoleDefinition {
         requires_computer_use: role.requires_computer_use,
+        fresh_session: role.fresh_session,
 
         speed: config.execution_preferences(&role.id, None)?.speed,
         symbol: role.symbol,
@@ -279,21 +286,51 @@ pub(crate) fn require_lead(config: &CrewConfig) -> Result<()> {
     Ok(())
 }
 
-/// First-install defaults: every default role definition plus the Default
-/// crew bound to the first four. Called once inside the schema transaction.
+/// First-install roles are shared by the four 0.1 teams. Task selections pin
+/// their resolved revision, so editing a role cannot alter an existing task.
 pub(crate) fn seed(db: &Connection) -> Result<()> {
-    let defaults = RoleDefinition::defaults()?;
-    let mut config = CrewConfig::try_new("Default".into())?;
-    for (member, definition) in config.roles.iter_mut().zip(defaults.iter().cloned()) {
+    let mut base = CrewConfig::starter("Product build".into(), true)?;
+    let definitions = base
+        .roles
+        .iter()
+        .map(|role| definition(&base, role))
+        .collect::<Result<Vec<_>>>()?;
+    for (member, definition) in base.roles.iter_mut().zip(definitions) {
         let role = insert(db, definition)?;
         member.definition = Some(role.reference);
         member.execution = overrides(role.execution());
     }
-    let crew = crate::crews::insert(db, config)?;
-    db.execute("INSERT INTO team_default VALUES(1,?1)", [crew.reference.id])?;
-    index_crew(db, &crew)?;
-    for definition in defaults.into_iter().skip(crew.config.roles.len()) {
-        insert(db, definition)?;
+    for (index, (name, ids)) in [
+        (
+            "Product build",
+            vec![
+                "product",
+                "design",
+                "architecture",
+                "implementation",
+                "verification",
+            ],
+        ),
+        ("Bug fix", vec!["implementation", "verification"]),
+        (
+            "Design pass",
+            vec!["design", "implementation", "verification"],
+        ),
+        ("Research", vec!["research", "verification"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut config = base.clone();
+        config.name = name.into();
+        config
+            .roles
+            .retain(|role| role.id == "orchestrator" || ids.contains(&role.id.as_str()));
+        let crew = crate::crews::insert(db, config)?;
+        if index == 0 {
+            db.execute("INSERT INTO team_default VALUES(1,?1)", [crew.reference.id])?;
+        }
+        index_crew(db, &crew)?;
     }
     Ok(())
 }
@@ -491,6 +528,7 @@ fn compose_revisions(
         }
         config.roles.push(CrewRole {
             requires_computer_use: role.definition.requires_computer_use,
+            fresh_session: role.definition.fresh_session,
 
             symbol: role.definition.symbol,
             definition: Some(*reference),
@@ -559,6 +597,7 @@ pub(crate) fn restore_composition(db: &Connection, saved: SavedComposition) -> R
         config.roles.push(CrewRole {
             execution: overrides(role.execution()),
             requires_computer_use: role.definition.requires_computer_use,
+            fresh_session: role.definition.fresh_session,
 
             symbol: role.definition.symbol,
             effort_requires_selection: false,
@@ -601,6 +640,7 @@ fn update_role_in(
     );
     // Tool requirements are internal metadata, not editable role settings.
     definition.requires_computer_use = role.definition.requires_computer_use;
+    definition.fresh_session = role.definition.fresh_session;
     ensure!(
         (role.definition.name == "Lead") == (definition.name == "Lead"),
         "The Lead name and other roles' lead status cannot be changed"
@@ -708,6 +748,7 @@ pub(crate) fn refresh_role_crews(db: &Connection, roles: &[RoleRevision]) -> Res
             member.name = role.definition.name.clone();
             member.symbol = role.definition.symbol;
             member.requires_computer_use = role.definition.requires_computer_use;
+            member.fresh_session = role.definition.fresh_session;
             member.instructions = role.definition.instructions.clone();
         }
         config.functions.retain(|f| {

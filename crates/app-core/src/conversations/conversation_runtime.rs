@@ -680,7 +680,9 @@ impl Drop for ConversationRuntime {
 fn permission(approval: &ConversationApproval) -> Result<ConversationPermission> {
     let (kind, detail) = match &approval.request {
         NativeApproval::Codex(r) => (
-            if r.method == "mcpServer/elicitation/request" {
+            if r.method == "item/tool/requestUserInput" {
+                "codex_user_input"
+            } else if r.method == "mcpServer/elicitation/request" {
                 "mcp_elicitation"
             } else {
                 "codex_approval"

@@ -252,11 +252,11 @@ impl TaskRuntime {
             EXISTS(SELECT 1 FROM task_limits WHERE task_id=t.id),
             EXISTS(SELECT 1 FROM json_each(o.data,'$.pull_requests') WHERE json_extract(value,'$.state')='open'),
             json_extract(o.data,'$.pull_requests'),substr(t.request,1,180),
-            CASE WHEN ?1 IS NULL THEN 1 ELSE instr(lower(t.request||' '||coalesce(json_extract(o.data,'$.title'),'')),?1)>0 END,
-            json_extract(o.data,'$.title'),json_extract(o.data,'$.workspace_conflict') IS NOT NULL,
+            CASE WHEN ?1 IS NULL THEN 1 ELSE instr(lower(t.request||' '||coalesce(coalesce((SELECT title FROM task_details WHERE task_id=t.id),json_extract(o.data,'$.title')),'')),?1)>0 END,
+            coalesce((SELECT title FROM task_details WHERE task_id=t.id),json_extract(o.data,'$.title')),json_extract(o.data,'$.workspace_conflict') IS NOT NULL,
             EXISTS(SELECT 1 FROM user_messages WHERE task_id=t.id AND status='pending')
             FROM tasks t LEFT JOIN orchestrations o ON o.task_id=t.id
-            WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id)
+            WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) AND NOT EXISTS(SELECT 1 FROM task_details WHERE task_id=t.id AND archived=1)
             AND NOT EXISTS(SELECT 1 FROM conversations WHERE execution_task=t.id) ORDER BY t.id DESC")?;
         let rows = scan.query_map([query], |r| {
             Ok((

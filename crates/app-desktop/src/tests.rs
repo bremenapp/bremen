@@ -812,6 +812,7 @@ fn native_contract_matches_swift() -> Result<()> {
     let created_role = host.dispatch(Request::CreateRole {
         definition: RoleDefinition {
             requires_computer_use: false,
+            fresh_session: false,
 
             speed: Default::default(),
             symbol: RoleSymbol::Sparkles,
@@ -1994,6 +1995,7 @@ fn host_lead_binding(role: RoleRef) -> RoleBinding {
 fn create_host_role(host: &mut AppHost, name: &str) -> Result<RoleRevision> {
     let definition = RoleDefinition {
         requires_computer_use: false,
+        fresh_session: false,
 
         speed: Default::default(),
         symbol: RoleSymbol::Sparkles,
@@ -2632,6 +2634,7 @@ fn saved_computer_use_role(host: &mut AppHost) -> Result<RoleRevision> {
     host.store.create_role(
         RoleDefinition {
             requires_computer_use: true,
+            fresh_session: false,
 
             symbol: RoleSymbol::Cursor,
             model: Some(host.settings.runtime.catalog[0].model.clone()),

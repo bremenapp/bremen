@@ -497,6 +497,7 @@ struct BranchView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var canAsk = false
   var ask: ((Int64, String) -> Void)? = nil
+  @State private var showing = false
   @State private var grown: CGFloat = 1
 
   private var now: Bool { branch.state == .now }
@@ -571,6 +572,9 @@ struct BranchView: View {
         .offset(x: Geometry.hang - 14, y: -6)
     }
     .opacity(arrived && grown < 1 ? 0 : 1)
+    .sheet(isPresented: $showing) {
+      RoleConversationView(branch: branch, render: render, inspect: inspect)
+    }
     .onAppear {
       guard arrived, !state.arrivalConsumed else { return }
       state.arrivalConsumed = true
@@ -586,10 +590,7 @@ struct BranchView: View {
     ask?(branch.attemptID, text)
   }
 
-  private func toggle() {
-    scroll?.hold()
-    withAnimation(reduceMotion ? nil : Motion.ease) { expanded.toggle() }
-  }
+  private func toggle() { showing = true }
 
   private var header: some View {
     HStack(spacing: 8) {
@@ -1790,5 +1791,42 @@ private struct CommandTools: View {
         }
       }
     }
+  }
+}
+
+
+struct RoleConversationView: View {
+  let branch: TrunkBranch
+  let render: ThreadRender
+  let inspect: (TimelineReference) -> Void
+  @Environment(\.dismiss) private var dismiss
+  @State private var actions = false
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 10) {
+        RoleMark(symbol: branch.symbol, size: 18, color: Palette.ink)
+        Text(branch.role).font(Typeface.text(15, .semibold)).foregroundStyle(Palette.black)
+        Text(branch.model).font(Typeface.text(12)).foregroundStyle(Palette.fog)
+        Spacer()
+        Button { dismiss() } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+      }.padding(20)
+      Divider().overlay(Palette.rule)
+      ScrollView {
+        VStack(alignment: .leading, spacing: 22) {
+          Text("Lead's instructions").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog)
+          Text(branch.title).font(Typeface.text(13)).foregroundStyle(Palette.ink).textSelection(.enabled)
+          if let status = branch.liveLabel ?? branch.summary {
+            Text(status).font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+          }
+          BlockList(blocks: branch.blocks.filter { if case .prose = $0 { return true }; return false }, inspect: inspect,
+            live: branch.state == .now)
+          DisclosureGroup("Actions", isExpanded: $actions) {
+            if !render.files.isEmpty { FlowChips(files: render.files).padding(.vertical, 8) }
+            BlockList(blocks: branch.blocks.filter { if case .prose = $0 { return false }; return true },
+              inspect: inspect, live: branch.state == .now, liveLabel: branch.liveLabel)
+          }.font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.ink)
+        }.padding(28).frame(maxWidth: .infinity, alignment: .leading)
+      }
+    }.frame(width: 720, height: 640).background(Palette.sheet)
   }
 }

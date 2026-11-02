@@ -56,3 +56,5 @@ pub use connection_evidence::ConnectionEvidence;
 
 mod rehearsal;
 pub use rehearsal::Rehearsal;
+
+pub(crate) use crate::codex::user_input_response;

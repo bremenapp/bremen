@@ -8,9 +8,9 @@ struct TrashScreen: View {
 
   private var rows: [TrashReply.Row] { model.trash?.tasks ?? [] }
   static let policy =
-    "After 30 days, \(Product.name) removes its history, worktrees, linked Codex conversations and task-owned Antigravity storage. Claude Code transcripts remain. Failed cleanup is retried. Restoring doesn't rerun a task."
+    "Tasks stay in Trash for 30 days. Deleting a task keeps your project folders and branches."
   static let removed = "\(Product.name)'s history, worktrees, linked Codex conversations and task-owned Antigravity storage are permanently removed. Claude Code transcripts remain."
-  static let kept = "Your project folders and pushed branches stay. This can't be undone."
+  static let kept = "Your project folders and branches stay. This can't be undone."
 
   // A section of the settings page; the page scrolls, so this does not.
   var body: some View {

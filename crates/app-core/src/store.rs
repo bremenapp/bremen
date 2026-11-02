@@ -649,6 +649,7 @@ impl Store {
                 "The task store uses schema v{version}, which this build does not open. Delete the pre-release store and start again."
             );
         }
+        crate::task_details::install(&db)?;
         crate::thread::install(&db)?;
         #[cfg(target_os = "macos")]
         crate::conversations::conversation_store::install(&db)?;
@@ -707,9 +708,9 @@ impl Store {
         );
         let tx = self.db.unchecked_transaction()?;
         #[cfg(target_os = "macos")]
-        let sql = "SELECT id FROM tasks WHERE id < ?1 AND id NOT IN (SELECT task_id FROM task_trash) AND id NOT IN (SELECT execution_task FROM conversations) ORDER BY id DESC LIMIT ?2";
+        let sql = "SELECT id FROM tasks WHERE id < ?1 AND id NOT IN (SELECT task_id FROM task_trash) AND id NOT IN (SELECT task_id FROM task_details WHERE archived=1) AND id NOT IN (SELECT execution_task FROM conversations) ORDER BY id DESC LIMIT ?2";
         #[cfg(not(target_os = "macos"))]
-        let sql = "SELECT id FROM tasks WHERE id < ?1 AND id NOT IN (SELECT task_id FROM task_trash) ORDER BY id DESC LIMIT ?2";
+        let sql = "SELECT id FROM tasks WHERE id < ?1 AND id NOT IN (SELECT task_id FROM task_trash) AND id NOT IN (SELECT task_id FROM task_details WHERE archived=1) ORDER BY id DESC LIMIT ?2";
         let mut query = tx.prepare(sql)?;
         let ids = query.query_map(params![before.unwrap_or(i64::MAX), limit as i64], |r| {
             r.get(0)

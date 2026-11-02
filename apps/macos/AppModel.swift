@@ -47,7 +47,7 @@ final class AppModel {
   var control: ControlSnapshot? {
     didSet {
       guard let control, let selected, let draft = elicitationDrafts[selected] else { return }
-      if control.pending?.kind != "mcp_elicitation" || control.pending?.id != draft.request
+      if !(["mcp_elicitation", "codex_user_input"].contains(control.pending?.kind ?? "")) || control.pending?.id != draft.request
         || control.pending?.detail != draft.detail {
         elicitationDrafts[selected] = nil
       }
@@ -107,16 +107,27 @@ final class AppModel {
   var opened = false
   private(set) var startupFailure: String?
   private(set) var dataDirectory: URL?
+  var attachmentDrafts: [Int64: [TaskAttachment]] = [:]
+  var attachments: [TaskAttachment] {
+    get { selected.flatMap { attachmentDrafts[$0] } ?? [] }
+    set { if let selected { attachmentDrafts[selected] = newValue } }
+  }
+  var newAttachments: [TaskAttachment] = []
+  var attachmentDraftID = UUID()
   var draft = ""
   var detail = ""
   var detailTitle = ""
   var showDetail = false
   // Set for the full diff, shown as colored patches instead of raw text.
   var detailChanges: WorkspaceChanges?
+  var taskPlan: TaskPlanData?
+  var archive: ArchiveReply?
   var project = ""
   var newRequest = ""
   // The new task's crew; nil means the user's default crew.
-  var newChoice: CrewChoice?
+  var newChoice: CrewChoice? {
+    didSet { if case .team(let id) = newChoice { UserDefaults.standard.set(id, forKey: "lastTeam") } else { UserDefaults.standard.set(0, forKey: "lastTeam") } }
+  }
   // The draft that "새 작업" set aside, restorable once while the new one is empty.
   private(set) var previousDraft: NewTaskDraft?
   var selectedTeam: Int64 = 0
@@ -136,7 +147,12 @@ final class AppModel {
     let editable: Bool
   }
   private let native: any NativeCalling
-  init(native: any NativeCalling = NativeClient()) { self.native = native }
+  init(native: any NativeCalling = NativeClient()) {
+    self.native = native
+    let id = UserDefaults.standard.integer(forKey: "lastTeam")
+    if id > 0 { newChoice = .team(Int64(id)) }
+    project = UserDefaults.standard.string(forKey: "lastFolder") ?? ""
+  }
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var visible = false
   @ObservationIgnored private var reattachRequested = false
@@ -454,13 +470,14 @@ final class AppModel {
     home = value
     storage = value.storage
     if selectedTeam == 0 { selectedTeam = value.default_team.id }
-    if !projectChosen, project.isEmpty, let first = value.projects.first { selectProject(first) }
+    if !projectChosen { selectProject(project) }
   }
   /// Read the project's branches; a new project starts from its default branch.
   func selectProject(_ path: String) {
     projectChosen = true
     if project != path { base = "" }
     project = path
+    UserDefaults.standard.set(path, forKey: "lastFolder")
     projectInfo = nil
     guard opened && !closing && !path.isEmpty else { return }
     native.call(NativeRequests.ProjectInfo(project: path)) { [weak self] result in
@@ -468,6 +485,12 @@ final class AppModel {
       switch result {
       case .success(let info):
         if self.errorOpensSettings { self.error = nil }
+        guard info.git != nil else {
+          self.project = ""
+          UserDefaults.standard.set("", forKey: "lastFolder")
+          self.error = "Choose a Git repository folder."
+          return
+        }
         self.projectInfo = info
         if !(info.git?.branches.contains { $0.reference == self.base } ?? false) { self.base = "" }
       case .failure(let failure):
@@ -918,7 +941,7 @@ final class AppModel {
       action = .respond(
         session: control.session, revision: control.revision, request: prompt.id, accept: accept)
     case .respondElicitation(let decision, let content):
-      guard let prompt = control.pending, prompt.kind == "mcp_elicitation" else { return }
+      guard let prompt = control.pending, ["mcp_elicitation", "codex_user_input"].contains(prompt.kind) else { return }
       action = .respondElicitation(
         session: control.session, revision: control.revision, request: prompt.id, decision: decision,
         content: decision == .accept ? content : nil)
@@ -955,10 +978,10 @@ final class AppModel {
       self.poll()
     }
   }
-  func sendMessage() { send(draft) }
+  func sendMessage() { send(draft + attachmentText(attachments), composedDraft: draft) }
   func answer(_ option: QuestionOption) { send(option.label) }
   // A chosen option answers exactly like typing its label; the draft stays as it is.
-  private func send(_ text: String) {
+  private func send(_ text: String, composedDraft: String? = nil) {
     guard canAct, let selected, let control,
       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { return }
@@ -981,8 +1004,12 @@ final class AppModel {
       switch result {
       case .success(let value):
         self.messageReceipts.removeValue(forKey: selected)
-        if self.drafts[selected] == text { self.drafts[selected] = "" }
-        if self.selected == selected && self.draft == text { self.draft = "" }
+        let draftText = composedDraft ?? text
+        if self.drafts[selected] == draftText { self.drafts[selected] = "" }
+        if self.selected == selected && self.draft == draftText {
+          self.draft = ""
+          if composedDraft != nil { self.attachmentDrafts[selected] = nil }
+        }
         if self.generation == epoch && self.visible {
           self.control = value.control
           self.poll()
@@ -1058,7 +1085,7 @@ final class AppModel {
   // A chosen executable replaces the search for this connection.
   func beginConnection(_ provider: String, account: String? = nil, executable: String? = nil) {
     submit(NativeRequests.BeginConnection(
-      provider: provider, account: account, executable: executable, max_percent: 90)) {
+      provider: provider, account: account, executable: executable, max_percent: 100)) {
       self.updateHome($0)
     }
   }
@@ -1145,7 +1172,7 @@ final class AppModel {
     crew: CrewSelection? = nil, done: @escaping @MainActor @Sendable () -> Void
   ) {
     guard creation?.active != true else { return }
-    let request = newRequest
+    let request = newRequest + attachmentText(newAttachments)
     guard
       let crew = crew
         ?? teams.first(where: { $0.reference.id == selectedTeam }).map({ .team($0.reference) })
@@ -1165,7 +1192,8 @@ final class AppModel {
     let current = NewTaskDraft(request: newRequest, choice: newChoice, base: base)
     if !current.isEmpty { previousDraft = current }
     newRequest = ""
-    newChoice = nil
+    newAttachments = []
+    attachmentDraftID = UUID()
     base = ""
   }
   func restoreDraft() {
@@ -1278,10 +1306,11 @@ final class AppModel {
     if let failure = value.run_error {
       error = "Saved the task but couldn't run it: " + failure
     }
-    if newRequest == request {
+    if newRequest + attachmentText(newAttachments) == request {
       newRequest = ""
-      newChoice = nil
       previousDraft = nil
+      newAttachments = []
+      attachmentDraftID = UUID()
       done()
     }
   }
@@ -1514,6 +1543,32 @@ final class AppModel {
       case .success(let value): self?.trash = value
       case .failure(let failure): self?.failed(failure)
       }
+    }
+  }
+  func internalProjectName(_ path: String) -> String {
+    if path.contains("/chats/") { return "Tasks" }
+    return projectName(path)
+  }
+  func refreshPlan() {
+    guard let selected else { return }
+    native.call(NativeRequests.TaskPlan(task_id: selected)) { [weak self] result in
+      guard self?.selected == selected else { return }
+      if case .success(let plan) = result { self?.taskPlan = plan }
+    }
+  }
+  func renameTask(_ id: Int64, title: String) {
+    submit(NativeRequests.RenameTask(task_id: id, title: title)) { self.updateHome($0) }
+  }
+  func archiveTask(_ id: Int64, archived: Bool = true) {
+    submit(NativeRequests.ArchiveTask(task_id: id, archived: archived)) {
+      self.updateHome($0)
+      self.reloadOlderTasks()
+      self.refreshArchive()
+    }
+  }
+  func refreshArchive() {
+    native.call(NativeRequests.Archive()) { [weak self] result in
+      if case .success(let value) = result { self?.archive = value }
     }
   }
   func trashTask(_ id: Int64) {

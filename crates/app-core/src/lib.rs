@@ -80,6 +80,8 @@ mod role_tools;
 mod roles;
 mod selection;
 mod store;
+mod task_details;
+pub use task_details::{TaskPlan, TaskPlanItem};
 #[cfg(target_os = "macos")]
 pub mod supervisor;
 pub mod thread;

@@ -8,6 +8,7 @@ mod isolation;
 mod native;
 mod protocol;
 mod runtime;
+mod user_input;
 mod wire;
 pub use crate::providers::ApprovalDecision;
 use crate::supervisor::ProcessCommand;
@@ -38,3 +39,5 @@ pub(crate) use codex_attempt::{login_command, saved_native_plan, CLI_VERSIONS};
 pub use codex_attempt::{CodexAttempt, CodexDiscovery};
 
 pub(crate) use codex_attempt::read_usage;
+
+pub(crate) use user_input::response as user_input_response;

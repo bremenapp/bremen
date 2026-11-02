@@ -39,6 +39,7 @@ pub(super) fn approval_method(method: &str) -> bool {
             | "item/fileChange/requestApproval"
             | "item/permissions/requestApproval"
             | "mcpServer/elicitation/request"
+            | super::user_input::METHOD
     )
 }
 
@@ -560,7 +561,9 @@ impl CodexAttempt {
         mut decision: ApprovalDecision,
         content: Option<&Value>,
     ) -> Result<()> {
-        if request.method == "mcpServer/elicitation/request" {
+        if request.method == super::user_input::METHOD {
+            super::user_input::response(&request.params, decision, content)?;
+        } else if request.method == "mcpServer/elicitation/request" {
             crate::providers::elicitation::validate(&request.params, decision, content)?;
         } else {
             ensure!(
@@ -639,7 +642,9 @@ impl CodexAttempt {
             self.interrupt(store, outcome)?;
             decision = ApprovalDecision::Cancel;
         }
-        let result = if request.method == "mcpServer/elicitation/request" {
+        let result = if request.method == super::user_input::METHOD {
+            super::user_input::response(&request.params, decision, content)?
+        } else if request.method == "mcpServer/elicitation/request" {
             json!({"action":match decision { ApprovalDecision::Approve => "accept", ApprovalDecision::Decline => "decline", ApprovalDecision::Cancel => "cancel" },
                 "content":if decision == ApprovalDecision::Approve && request.params["mode"] != "url" { content.cloned().unwrap_or_else(|| json!({})) } else { Value::Null }})
         } else if request.method == "item/permissions/requestApproval" {

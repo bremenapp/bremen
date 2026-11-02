@@ -53,6 +53,18 @@ pub(crate) enum Request {
     Trash {
         before: Option<i64>,
     },
+    TaskPlan {
+        task_id: i64,
+    },
+    RenameTask {
+        task_id: i64,
+        title: String,
+    },
+    ArchiveTask {
+        task_id: i64,
+        archived: bool,
+    },
+    Archive {},
     TrashTask {
         task_id: i64,
     },
@@ -639,9 +651,13 @@ impl AppHost {
         page: Vec<TaskListItem>,
     ) -> (Vec<TaskListItem>, Vec<TaskListItem>, Option<i64>) {
         let next_before = page.last().map(|task| task.id);
-        let (chats, tasks) = page
-            .into_iter()
-            .partition(|task| self.internal_workspace(&task.project));
+        let (chats, tasks) = page.into_iter().partition(|task| {
+            self.internal_workspace(&task.project)
+                && self
+                    .store
+                    .task_crew_revision(task.id)
+                    .is_ok_and(|crew| crew.config.roles.len() == 1)
+        });
         (tasks, chats, next_before)
     }
 
@@ -1963,6 +1979,18 @@ impl AppHost {
             Request::Trash { before } => {
                 Ok(json!({"tasks": self.store.trashed_tasks(before, 50)?}))
             }
+            Request::TaskPlan { task_id } => {
+                Ok(serde_json::to_value(self.store.task_plan(task_id)?)?)
+            }
+            Request::RenameTask { task_id, title } => {
+                self.store.rename_task(task_id, &title)?;
+                self.home(None)
+            }
+            Request::ArchiveTask { task_id, archived } => {
+                self.store.set_task_archived(task_id, archived)?;
+                self.home(None)
+            }
+            Request::Archive {} => Ok(json!({"tasks":self.store.archived_tasks()?})),
             Request::TrashTask { task_id } => {
                 self.ensure_creation_released(task_id)?;
                 self.runtime.close_task(task_id)?;

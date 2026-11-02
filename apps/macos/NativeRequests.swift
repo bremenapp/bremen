@@ -514,3 +514,27 @@ extension NativeRequests {
     let session: String
   }
 }
+
+extension NativeRequests {
+  struct TaskPlan: NativeRequest {
+    static let operation = "task_plan"
+    typealias Reply = TaskPlanData
+    let task_id: Int64
+  }
+  struct RenameTask: NativeRequest {
+    static let operation = "rename_task"
+    typealias Reply = HomeReply
+    let task_id: Int64
+    let title: String
+  }
+  struct ArchiveTask: NativeRequest {
+    static let operation = "archive_task"
+    typealias Reply = HomeReply
+    let task_id: Int64
+    let archived: Bool
+  }
+  struct Archive: NativeRequest {
+    static let operation = "archive"
+    typealias Reply = ArchiveReply
+  }
+}

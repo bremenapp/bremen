@@ -88,8 +88,8 @@ fn source_metadata_is_optional_but_native_threads_must_remain_durable() -> Resul
             serde_json::from_slice(&fs::read(p.root.path().join("thread-params"))?)?;
         assert_eq!(params["ephemeral"], false);
         assert_eq!(params["threadSource"], HIDDEN_THREAD_SOURCE);
-        assert!(params.get("approvalPolicy").is_none());
-        assert!(params.get("approvalsReviewer").is_none());
+        assert_eq!(params["approvalPolicy"], "on-request");
+        assert_eq!(params["approvalsReviewer"], "user");
         assert!(!p.root.path().join("turn-requests").exists());
         if matches!(mode, "normal" | "missing-thread-source") {
             let mut session = connected?;
@@ -2922,5 +2922,74 @@ fn provider_resolution_retires_only_the_matching_form_receipt() -> Result<()> {
         .iter()
         .any(|event| matches!(event, CodexEvent::ApprovalRevoked(r) if r == &request)));
     s.abort(&mut p.store, Outcome::Cancelled)?;
+    Ok(())
+}
+
+#[test]
+fn user_input_questions_use_native_receipts_and_question_ids() -> Result<()> {
+    for accept in [true, false] {
+        let mut p = Project::new("workflow");
+        fs::write(p.root.path().join("workflow.json"),json!({"text":"done","native_commands":[["/usr/bin/true"]],
+            "approval":{"method":"item/tool/requestUserInput","params":{"isBlocking":true,
+                "questions":[{"id":"placement","header":"Placement","question":"Where?","isOther":true,
+                    "options":[{"label":"Top","description":"First screen"}]}]}}
+        }).to_string())?;
+        let mut s = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
+        s.start_turn(&mut p.store, "Ask where to place the video")?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while s.pending_approval().is_none() {
+            assert!(Instant::now() < deadline);
+            s.next_event(&mut p.store, Duration::from_millis(10))?;
+        }
+        let request = s.pending_approval().unwrap().clone();
+        assert_eq!(request.method, "item/tool/requestUserInput");
+        assert!(s
+            .answer_approval_content(
+                &mut p.store,
+                &request,
+                ApprovalDecision::Approve,
+                Some(&json!({"answers":{"stale-id":{"answers":["Top"]}}}))
+            )
+            .is_err());
+        assert!(s.pending_approval().is_some());
+        let content =
+            accept.then(|| json!({"answers":{"placement":{"answers":["Below the schedule"]}}}));
+        let decision = if accept {
+            ApprovalDecision::Approve
+        } else {
+            ApprovalDecision::Decline
+        };
+        loop {
+            match s.answer_approval_content(&mut p.store, &request, decision, content.as_ref()) {
+                Ok(()) => break,
+                Err(e) if e.is::<crate::providers::ApprovalPendingInput>() => {
+                    s.next_event(&mut p.store, Duration::from_millis(10))?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        assert!(s
+            .answer_approval_content(&mut p.store, &request, decision, content.as_ref())
+            .is_err());
+        completed(&mut s, &mut p.store);
+        let answer: Value =
+            serde_json::from_slice(&fs::read(p.root.path().join("native-approval-answer"))?)?;
+        assert_eq!(
+            answer["result"],
+            content.unwrap_or_else(|| json!({"answers":{}}))
+        );
+        s.settle_native(&mut p.store)?;
+        s.confirm_native_stop(
+            &mut p.store,
+            &AgentStop {
+                scope: StopScope::OwnedProcesses,
+                attempt_id: p.attempt.id,
+                turn_id: s.state.turn_id.clone().unwrap(),
+                external_writers_stopped: false,
+                detail: "Fixture execution settled".into(),
+            },
+        )?;
+        assert!(s.close(&mut p.store)?.confirmed());
+    }
     Ok(())
 }

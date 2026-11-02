@@ -272,10 +272,6 @@ fi
         }))
     }
 
-    pub fn managed(&self) -> bool {
-        self.managed
-    }
-
     pub fn environment(&self, spec: &mut ProcessCommand) -> Result<()> {
         let inherited = spec
             .env

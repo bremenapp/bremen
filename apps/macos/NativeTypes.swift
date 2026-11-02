@@ -89,6 +89,7 @@ struct RoleDefinition: Codable, Equatable, NativeValue {
   // Internal tool requirement, preserved through edits, not a user permission.
   // Missing on historical roles means false.
   var requires_computer_use: Bool? = nil
+  var fresh_session: Bool? = nil
   var speed: Speed = .standard
   var model: ModelIdentity?
   var effort: Effort? = nil
@@ -475,6 +476,9 @@ enum ProcessOwner: Codable, Equatable, NativeValue {
   }
 }
 
+// pending.kind == "codex_user_input" preserves the official questions in
+// detail.params. Send {answers:{questionID:{answers:[text]}}} using the same
+// respondElicitation envelope. No selection or timer supplies an answer.
 // For pending.kind == "mcp_elicitation", detail.params preserves serverName,
 // message and mode. Form modes carry requestedSchema (properties/required);
 // URL mode carries url/elicitationId. Render provider text as untrusted content.
@@ -893,6 +897,8 @@ struct CLIUpdateProgress: Decodable, NativeValue {
 }
 
 struct CLIConnectionProgress: Decodable, NativeValue {
+  // Only terminal connection states are idle; shared by status displays.
+  var running: Bool { ![.connected, .failed, .cancelled].contains(stage) }
   enum Stage: String, Decodable, Sendable {
     case findingExecutable = "finding_executable"
     case checkingLogin = "checking_login"
@@ -1797,4 +1803,24 @@ extension String {
     }
     return lines.first { heading($0) == nil } ?? lines.first.map { heading($0) ?? $0 } ?? self
   }
+}
+
+// Lead-authored snapshots, supplied only by team_plan. Prose is never parsed.
+struct TaskPlanData: Decodable, NativeValue {
+  struct Item: Decodable, Sendable, Identifiable {
+    let id: String
+    let text: String
+    let done: Bool
+  }
+  let goal: String
+  let items: [Item]
+  let decisions: [String]
+}
+struct ArchiveReply: Decodable, NativeValue {
+  struct Row: Decodable, Sendable, Identifiable {
+    let id: Int64
+    let request: String
+    let title: String?
+  }
+  let tasks: [Row]
 }

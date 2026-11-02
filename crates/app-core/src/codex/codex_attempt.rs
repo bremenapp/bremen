@@ -863,19 +863,14 @@ impl CodexAttempt {
         if let Some(git) = &git {
             git.environment(&mut spec)?;
         }
-        let native_policy = (!attempt.assignment.writes_workspace
-            || git.as_ref().is_some_and(|g| g.managed()))
-        .then(|| {
-            isolation::NativePolicy::apply(
-                &mut spec,
-                store,
-                &workspace,
-                &discovery.codex_home.logical,
-                attempt.assignment.writes_workspace,
-                git.as_ref(),
-            )
-        })
-        .transpose()?;
+        let native_policy = Some(isolation::NativePolicy::apply(
+            &mut spec,
+            store,
+            &workspace,
+            &discovery.codex_home.logical,
+            attempt.assignment.writes_workspace,
+            git.as_ref(),
+        )?);
         // the app's fixed task rules go to the thread's developer instructions,
         // which Codex renders ahead of the conversation as a developer message.
         let rules = crate::orchestration::session_instructions(store, &attempt)?;
@@ -979,6 +974,7 @@ impl CodexAttempt {
         };
         let mut params = json!({"model":this.assignment.model.model,
             "modelProvider":"openai", "cwd":workspace,
+            "approvalPolicy":"on-request", "approvalsReviewer":"user",
             "developerInstructions":developer_instructions,
             "runtimeWorkspaceRoots":[workspace]});
         if let Some(policy) = &this.native_policy {
@@ -1015,6 +1011,10 @@ impl CodexAttempt {
         ensure!(
             Path::new(protocol::text(&response, "cwd")?).canonicalize()? == workspace,
             "Codex workspace changed"
+        );
+        ensure!(
+            response["approvalPolicy"] == "on-request" && response["approvalsReviewer"] == "user",
+            "Codex did not apply the requested approval policy"
         );
         if !this.assignment.writes_workspace {
             ensure!(
@@ -1193,7 +1193,7 @@ impl CodexAttempt {
             .turns_started
             .checked_add(1)
             .context("Codex turn count overflow")?;
-        let mut params = json!({"threadId":self.state.thread_id,
+        let mut params = json!({"threadId":self.state.thread_id, "approvalPolicy":"on-request",
             "input":[{"type":"text","text":input}], "model":self.assignment.model.model,
             "effort":self.effort, "summary":"auto", "serviceTierForTurn":self.assignment.selection.as_ref().context("missing speed selection")?.preferences.speed.codex_tier()});
         if let Some(policy) = &self.native_policy {

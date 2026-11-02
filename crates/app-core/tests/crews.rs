@@ -631,6 +631,7 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
         .create_role(
             RoleDefinition {
                 requires_computer_use: false,
+                fresh_session: false,
 
                 speed: Default::default(),
                 symbol: RoleSymbol::Sparkles,
@@ -812,6 +813,7 @@ fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definiti
         .create_role(
             RoleDefinition {
                 requires_computer_use: false,
+                fresh_session: false,
 
                 speed: Default::default(),
                 symbol: RoleSymbol::Sparkles,
@@ -887,6 +889,7 @@ fn user_role(store: &mut Store, name: &str, selected: &str) -> RoleRevision {
         .create_role(
             RoleDefinition {
                 requires_computer_use: false,
+                fresh_session: false,
 
                 speed: Default::default(),
                 symbol: RoleSymbol::Sparkles,
@@ -1647,6 +1650,7 @@ fn saved_computer_use_role(store: &mut Store) -> RoleRevision {
         .create_role(
             RoleDefinition {
                 requires_computer_use: true,
+                fresh_session: false,
 
                 symbol: RoleSymbol::Cursor,
                 model: Some(model("a")),

@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import IOKit.pwr_mgt
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
@@ -13,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
   private var quitDialog = false
   private let notifier = TaskNotifier()
   private var homeObservation: Task<Void, Never>?
+  private var activity: NSObjectProtocol?
   private var appearance: NSKeyValueObservation?
   private var closeNoticeShown: Bool {
     get { UserDefaults.standard.bool(forKey: "closeNoticeShown") }
@@ -44,6 +46,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
       }
       for await (home, showing) in updates {
         guard let self else { return }
+        let working = home?.notification_tasks.contains { $0.status?.kind == .running || $0.status?.kind == .stopping } == true
+        if working && self.activity == nil {
+          self.activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled], reason: "Bremen tasks are running")
+        } else if !working, let activity = self.activity {
+          ProcessInfo.processInfo.endActivity(activity)
+          self.activity = nil
+        }
         let count = home?.response_needed ?? 0
         NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
         if let home {
@@ -280,7 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     bar.addItem(appItem)
     let file = NSMenu(title: "File")
     for (title, action, key) in [
-      ("New Task", #selector(newTask), "n"), ("Search Tasks", #selector(searchTasks), "k"),
+      ("New Task", #selector(newTask), "n"),
     ] {
       let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
       item.target = self
@@ -296,9 +305,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     fileItem.submenu = file
     bar.addItem(fileItem)
     let view = NSMenu(title: "View")
-    let sidebar = NSMenuItem(title: "Hide Sidebar", action: #selector(toggleSidebar), keyEquivalent: "\\")
-    sidebar.target = self
-    view.addItem(sidebar)
     let pane = NSMenuItem(title: "Right Panel", action: #selector(togglePane), keyEquivalent: "0")
     pane.keyEquivalentModifierMask = [.command, .option]
     pane.target = self

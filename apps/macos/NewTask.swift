@@ -53,295 +53,117 @@ struct NewTaskScreen: View {
   var connect: () -> Void = {}
   var editCrews: () -> Void = {}
   let created: () -> Void
-  @State private var picking = false
-  @State private var hovering = false
-  @State private var peeking = false
   @FocusState private var focused: Bool
 
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  // Sending turns the screen into the task's conversation at once: the request
-  // moves up as the first message and the workspace is made beneath it.
   var body: some View {
-    Group {
-      if let creation = model.creation {
-        CreationThread(model: model, creation: creation, branch: branchName)
-          .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 16)), removal: .opacity))
-      } else {
-        start.transition(.opacity)
-      }
-    }
-    .animation(reduceMotion ? nil : Motion.ease, value: model.creation == nil)
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(Palette.sheet)
-    .onAppear {
-      model.loadCrews()
-      focused = true
-    }
-    // The screen can appear before the host connection opens.
-    .onChange(of: model.opened) { _, opened in if opened { model.loadCrews() } }
-  }
-
-  private var start: some View {
     VStack(spacing: 0) {
       ScreenBar()
-      Spacer(minLength: 24)
-      VStack(spacing: 14) {
-        AssemblingMark(activity: model.newRequest).flight(AssemblingMark.flight).padding(.bottom, 4)
-        Text("What should we work on?").font(Typeface.text(26, .semibold)).foregroundStyle(Palette.black)
-          .kerning(-0.5)
-        projectChip
-      }
-      .padding(.bottom, 22)
-      VStack(alignment: .leading, spacing: 8) {
+      Spacer()
+      AssemblingMark(activity: model.newRequest).frame(width: 64, height: 64).padding(.bottom, 36)
+      VStack(alignment: .leading, spacing: 12) {
         if let error = model.error {
+          ErrorLine(text: error, opensSettings: model.errorOpensSettings) { model.error = nil }
+        }
+        if let creation = model.creation {
           HStack(spacing: 8) {
-            Label(error, systemImage: "exclamationmark.triangle").font(Typeface.text(12.5))
-              .foregroundStyle(Palette.red).textSelection(.enabled)
-            if model.errorOpensSettings { FolderAccessButton() }
-          }
-        }
-        composer
-        if unconnected {
-          HStack(spacing: 8) {
-            Text("No provider connected").font(Typeface.text(12)).foregroundStyle(Palette.fog)
-            Button("Connect…", action: connect)
-              .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
-          }
-          .padding(.horizontal, 8)
-        }
-        if let warning = uncommittedWarning {
-          Label(warning, systemImage: "exclamationmark.triangle")
-            .font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.horizontal, 8)
-        }
-        if model.previousDraft != nil && model.newRequest.isEmpty && model.creation == nil {
-          HStack(spacing: 10) {
-            Text("Draft cleared").font(Typeface.text(12)).foregroundStyle(Palette.fog)
-            Button("Undo", action: model.restoreDraft).buttonStyle(.tactile(.ghost))
-              .font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
-          }
-          .padding(.horizontal, 8)
-        }
-      }
-      .frame(maxWidth: 720)
-      .padding(.horizontal, 24)
-      Spacer(minLength: 24)
-    }
-    .padding(.bottom, 56)  // a little above the middle
-  }
-
-  private var projectChip: some View {
-    Chooser(width: 280, filterPrompt: "Filter projects") {
-      [
-        ChoiceSection(
-          choices: (model.home?.projects ?? []).map { path in
-            Choice(id: path, title: model.projectName(path), selected: model.project == path) {
-              model.selectProject(path)
+            if creation.active { Spinner(size: 12) }
+            Text(creation.state == "failed" ? "Couldn't create the worktree" : "Creating a worktree…")
+            Spacer()
+            Button(creation.active ? "Stop" : "Try again") {
+              if creation.active { model.cancelCreation() } else { model.dismissCreation(); send() }
+            }.buttonStyle(.tactile(.ghost))
+          }.font(Typeface.text(13)).foregroundStyle(Palette.ink)
+        } else {
+          VStack(alignment: .leading, spacing: 16) {
+            AttachmentChips(items: model.newAttachments) { id in model.newAttachments.removeAll { $0.id == id } }
+            ZStack(alignment: .topLeading) {
+              if model.newRequest.isEmpty {
+                Text("Describe the goal").foregroundStyle(Palette.fog)
+                  .padding(.leading, EditorInset.leading).allowsHitTesting(false)
+              }
+              TextEditor(text: $model.newRequest)
+                .font(Typeface.text(14)).scrollContentBackground(.hidden).scrollIndicators(.never)
+                .frame(minHeight: 64, maxHeight: 180).fixedSize(horizontal: false, vertical: true)
+                .focused($focused).acceptsAttachments(model, newTask: true).accessibilityLabel("Describe the goal")
+                .sendsOnReturn($model.newRequest) { if sendable { send() } }
+            }.font(Typeface.text(14))
+            HStack(spacing: 8) {
+              teamPicker
+              folderPicker
+              if model.projectInfo?.git != nil { branchPicker }
+              Spacer(minLength: 4)
+              Button(action: send) {
+                Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
+                  .foregroundStyle(sendable ? Palette.onBrand : Palette.fog).frame(width: 32, height: 32)
+                  .background(Circle().fill(sendable ? Palette.brand : Palette.soft))
+              }.buttonStyle(.tactile(.solid, radius: 16)).disabled(!sendable)
+                .keyboardShortcut(.return, modifiers: .command).accessibilityLabel("Send")
             }
-          }),
-        ChoiceSection(choices: [
-          Choice(id: "no-folder", title: "No folder", selected: model.project.isEmpty) { model.selectNoFolder() },
-          Choice(id: "open-folder", title: "Open folder…", detail: "⌘O") { model.pickFolder() },
-        ]),
-      ]
-    } label: {
-      HStack(spacing: 6) {
-        Image(systemName: model.project.isEmpty ? "bubble.left" : "folder").font(.system(size: 11))
-        Text(model.project.isEmpty ? "No folder" : model.projectName(model.project))
-        Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
-      }
-      .font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
-      .padding(.horizontal, 10).frame(height: 28).contentShape(Rectangle())
-    }
-    // ⌘O opens a folder while this screen shows, as the row says.
-    .background {
-      Button("") { model.pickFolder() }.keyboardShortcut("o").opacity(0).allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-    .tip(model.project.isEmpty ? "Chat without a project folder" : abbreviated(model.project))
-    .accessibilityLabel("Project, " + (model.project.isEmpty ? "No folder" : model.projectName(model.project)))
-  }
-
-  private var composer: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      ZStack(alignment: .topLeading) {
-        if model.newRequest.isEmpty {
-          Text("Describe the task").font(Typeface.text(14)).foregroundStyle(Palette.fog)
-            .padding(.leading, EditorInset.leading).allowsHitTesting(false)
+          }.padding(16).inputCard()
         }
-        TextEditor(text: $model.newRequest)
-          .editorFind()
-          .font(Typeface.text(14)).scrollContentBackground(.hidden).scrollIndicators(.never)
-          .frame(minHeight: 44, maxHeight: 180).fixedSize(horizontal: false, vertical: true)
-          .focused($focused).accessibilityLabel("New task request")
-          .sendsOnReturn($model.newRequest) { if sendable { send() } }
-      }
-      .padding(.leading, 6)
-      HStack(spacing: 6) {
-        if model.projectInfo?.git != nil { branchChip }
-        crewChip
-        Spacer()
-        Button(action: send) {
-          Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
-            .foregroundStyle(sendable ? Palette.onBrand : Palette.fog).frame(width: 32, height: 32)
-            .background(Circle().fill(sendable ? Palette.brand : Palette.soft))
+        if model.home?.clients.isEmpty == true {
+          Button("Connect Claude or Codex", action: connect)
+            .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
         }
-        .buttonStyle(.tactile(.solid, radius: 16)).keyboardShortcut(.return, modifiers: .command)
-        .disabled(!sendable).tip("↩ to send and run, ⇧↩ for a new line").accessibilityLabel("Send and run")
-      }
-    }
-    .padding(.top, 14).padding(.leading, 12).padding(.trailing, 10).padding(.bottom, 10)
-    .inputCard()
+      }.frame(maxWidth: 680).padding(.horizontal, 24)
+      Spacer()
+      Spacer().frame(height: 56)
+    }.background(Palette.sheet).onAppear { model.loadCrews(); focused = true }
+      .onChange(of: model.opened) { _, opened in if opened { model.loadCrews() } }
   }
-
-  // New Git tasks always get their own workspace; only the starting branch is a
-  // choice, and it starts on the repository's default branch.
-  private var branchChip: some View {
-    Chooser(width: 320, filterPrompt: "Filter branches") {
-      let git = model.projectInfo?.git
-      let branches = git?.branches ?? []
-      let selectedReference = selectedBranch?.reference
-      let remote = { (branch: GitBranchRow) in branch.reference.hasPrefix("refs/remotes/") }
-      func choices(_ rows: [GitBranchRow]) -> [Choice] {
-        rows.map { branch in
-          Choice(
-            id: branch.reference, title: branch.name, tag: branch.default ? "default" : nil, mono: true,
-            selected: branch.reference == selectedReference
-          ) { model.base = branch.default ? "" : branch.reference }
-        }
-      }
-      var sections = [ChoiceSection(title: "Local", choices: choices(branches.filter { !remote($0) }))]
-      let remotes = branches.filter(remote)
-      if !remotes.isEmpty { sections.append(ChoiceSection(title: "Remote", choices: choices(remotes))) }
-      if git?.truncated == true {
-        sections.append(ChoiceSection(choices: [Choice(id: "more", title: "Showing some branches", enabled: false) {}]))
-      }
-      return sections.filter { !$0.choices.isEmpty }
-    } label: {
-      HStack(spacing: 6) {
-        Image(systemName: "arrow.triangle.branch").font(.system(size: 10.5))
-        Text(branchName ?? "Default branch").lineLimit(1)
-        Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
-          .foregroundStyle(Palette.fog)
-      }
-      .font(Typeface.mono(12)).foregroundStyle(Palette.ink)
-      .padding(.horizontal, 10).frame(height: 28)
-      .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.rule))
-      .contentShape(Rectangle())
-    }
-    .tip("Branch to start from. Work happens in a separate worktree, so files in this folder don't change")
-    .accessibilityLabel("Starting branch, " + (branchName ?? "Default branch"))
+  private var teamName: String {
+    if case .team(let id) = model.newChoice { return model.savedTeams.first { $0.id == id }?.config.name ?? "Let Lead choose" }
+    return "Let Lead choose"
   }
-
-  private var selectedBranch: GitBranchRow? {
-    let branches = model.projectInfo?.git?.branches ?? []
-    return model.base.isEmpty
-      ? branches.first { $0.default } : branches.first { $0.reference == model.base }
+  private var teamPicker: some View {
+    Menu {
+      Button("Let Lead choose") { model.newChoice = nil }
+      Divider()
+      ForEach(model.savedTeams) { team in Button(team.config.name) { model.newChoice = .team(team.id) } }
+    } label: { chip(teamName, symbol: "person.2") }
+      .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Team, " + teamName)
   }
-  private var branchName: String? { selectedBranch?.name }
-
-  // The chip names the crew and its size; resting on it lists every role with
-  // its model, so nobody has to read the role marks.
-  private var crewChip: some View {
-    Button {
-      peeking = false
-      picking.toggle()
-    } label: {
-      HStack(spacing: 6) {
-        Text(chosenName).font(Typeface.text(12.5)).foregroundStyle(Palette.ink).lineLimit(1)
-        Text("· \(RoleCount.text(members.count))").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
-          .lineLimit(1).padding(.trailing, 2)
-        Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
-          .foregroundStyle(Palette.ink)
+  private var folderPicker: some View {
+    Menu {
+      Button("No folder") { model.selectNoFolder() }
+      ForEach(model.home?.projects ?? [], id: \.self) { path in
+        Button(model.projectName(path)) { model.selectProject(path) }
       }
-      .fixedSize()
-      .padding(.horizontal, 10).frame(height: 28)
-      .overlay(
-        RoundedRectangle(cornerRadius: 8).strokeBorder(picking ? Palette.brand : Palette.rule))
-      .contentShape(Rectangle())
-      .onHover { hovering = $0 }
-      .task(id: hovering) {
-        guard hovering, !picking else { return peeking = false }
-        try? await Task.sleep(for: .milliseconds(350))
-        if !Task.isCancelled && !picking { peeking = true }
+      Divider()
+      Button("Choose folder…") { model.pickFolder() }
+    } label: { chip(model.project.isEmpty ? "No folder" : model.projectName(model.project), symbol: "folder") }
+      .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Folder")
+  }
+  private var branchPicker: some View {
+    Menu {
+      ForEach(model.projectInfo?.git?.branches ?? []) { branch in
+        Button(branch.name) { model.base = branch.reference }
       }
-      .popover(isPresented: $peeking, arrowEdge: .top) {
-        CrewCard(title: chosenName, isDefault: isDefaultChoice, members: members)
-      }
-    }
-    .buttonStyle(.tactile)
-    .accessibilityLabel("Team, \(chosenName), \(RoleCount.text(members.count))")
-    .popover(isPresented: $picking, arrowEdge: .top) {
-      CrewPicker(model: model, choice: resolvedChoice, editCrews: {
-        picking = false
-        editCrews()
-      }) { model.newChoice = $0 }
-    }
+    } label: { chip(branchName, symbol: "arrow.triangle.branch") }
+      .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Starting branch")
   }
-
-  private var resolvedChoice: CrewChoice? {
-    if let choice = model.newChoice { return choice }
-    guard let id = model.home?.default_team.id else { return nil }
-    return .team(id)
+  private var branchName: String {
+    let rows = model.projectInfo?.git?.branches ?? []
+    return (model.base.isEmpty ? rows.first { $0.default } : rows.first { $0.reference == model.base })?.name ?? "Default branch"
   }
-
-  private var isDefaultChoice: Bool {
-    if case .team(let id) = resolvedChoice { return id == model.home?.default_team.id }
-    return false
+  private func chip(_ text: String, symbol: String) -> some View {
+    Label(text, systemImage: symbol).font(Typeface.text(12)).foregroundStyle(Palette.ink)
+      .padding(.horizontal, 8).frame(height: 28)
   }
-
-  // Which crew is picked, readable without opening the picker.
-  private var chosenName: String {
-    switch resolvedChoice {
-    case .team(let id):
-      // Home names the crews before the crew list loads.
-      return model.savedTeams.first { $0.reference.id == id }?.config.name
-        ?? model.teams.first { $0.reference.id == id }?.config["name"].text ?? "Team"
-    case .roles(let ids):
-      return ids.subtracting([model.leadRoleReference?.id].compactMap { $0 }).isEmpty ? "Lead only" : "Custom"
-    case nil:
-      return "Team"
-    }
-  }
-
-  private var members: [CrewMember] { model.crewMembers(resolvedChoice) }
-
   private var selection: CrewSelection? {
-    switch resolvedChoice {
-    case .team(let id):
-      return model.crewReference(id).map { .team($0) }
-    case .roles(let ids):
-      guard let lead = model.leadRoleReference else { return nil }
-      let extra = model.roleList.filter { ids.contains($0.id) && $0.id != lead.id }.map(\.reference)
-      return extra.isEmpty ? .role(lead) : .adHoc(roles: [lead] + extra)
-    case nil:
-      return nil
-    }
+    if case .team(let id) = model.newChoice { return model.crewReference(id).map { .team($0) } }
+    guard let lead = model.leadRoleReference else { return nil }
+    if model.project.isEmpty { return .role(lead) }
+    return .adHoc(roles: [lead] + model.roleList.filter { $0.id != lead.id }.map(\.reference))
   }
-
   private var sendable: Bool {
-    model.opened && !model.busy && model.creation == nil && !unconnected
-      && selection != nil
+    model.opened && !model.busy && model.home?.clients.isEmpty == false && selection != nil
+      && (model.project.isEmpty || model.projectInfo?.git != nil)
       && !model.newRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
-
-  // Nothing can run until a provider is connected.
-  private var unconnected: Bool { model.home?.clients.isEmpty == true }
-
-  private var uncommittedWarning: String? {
-    guard model.creation == nil, let count = model.projectInfo?.git?.uncommitted, count > 0
-    else { return nil }
-    return "\(count) uncommitted changes won't be included"
-  }
-
   private func send() {
-    guard let selection else { return }
+    guard let selection, sendable else { return }
     model.createTask(crew: selection) { created() }
-  }
-
-  private func abbreviated(_ path: String) -> String {
-    let home = NSHomeDirectory()
-    return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
   }
 }
 

@@ -68,6 +68,18 @@ pub(crate) fn conversation_matches<S: State>(
     previous: &crate::Attempt,
     target: Option<&str>,
 ) -> Result<bool> {
+    if owner.question_for.is_none() {
+        if let Some(binding) = &owner.assignment.crew {
+            if store
+                .crew_revision(binding.crew)?
+                .config
+                .role(&owner.assignment.role)?
+                .fresh_session
+            {
+                return Ok(false);
+            }
+        }
+    }
     if owner.task_id != previous.task_id || owner.assignment.model != previous.assignment.model {
         return Ok(false);
     }

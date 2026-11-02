@@ -293,6 +293,7 @@ struct ChangesPane: View {
   let changes: WorkspaceChanges?
   // A failed read keeps the last list and says so in one line; the reason is its tip.
   var error: String? = nil
+  var inspect: (() -> Void)? = nil
   @State private var open: Set<String> = []
 
   var body: some View {
@@ -314,6 +315,7 @@ struct ChangesPane: View {
           }
           ForEach(changes.files, id: \.display_path) { file in
             FileRow(file: file, open: open.contains(file.display_path)) {
+              if let inspect { inspect(); return }
               withAnimation(Motion.ease) {
                 if open.contains(file.display_path) {
                   open.remove(file.display_path)

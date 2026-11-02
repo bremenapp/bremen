@@ -1296,6 +1296,10 @@ impl ClaudeAttempt {
         let params = json!({"sdkMcpServers":if self.tools.enabled() { vec![crate::role_tools::SERVER] } else { vec![] },"hooks":{}});
         let init = self.rpc(store, "initialize", params)?;
         ensure!(
+            init["current_permission_mode"] == "auto",
+            "Claude did not apply auto mode for this execution"
+        );
+        ensure!(
             protocol::account(&init)?.0 == self.state.account,
             "The signed-in Claude account changed"
         );

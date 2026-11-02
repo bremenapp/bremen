@@ -608,7 +608,7 @@ impl TaskController {
                     .as_ref()
                     .context("This request has already been handled")?;
                 ensure!(
-                    prompt.kind == "mcp_elicitation"
+                    matches!(prompt.kind, "mcp_elicitation" | "codex_user_input")
                         && prompt.id == request_id
                         && state.answer.is_none(),
                     "This form response belongs to another request"
@@ -622,11 +622,19 @@ impl TaskController {
                     "The form response exceeds the input limit"
                 );
                 let decision = decision.into();
-                crate::providers::elicitation::validate(
-                    &prompt.detail["params"],
-                    decision,
-                    content.as_ref(),
-                )?;
+                if prompt.kind == "codex_user_input" {
+                    crate::providers::user_input_response(
+                        &prompt.detail["params"],
+                        decision,
+                        content.as_ref(),
+                    )?;
+                } else {
+                    crate::providers::elicitation::validate(
+                        &prompt.detail["params"],
+                        decision,
+                        content.as_ref(),
+                    )?;
+                }
                 state.pending = None;
                 state.answer = Some(ApprovalResponse { decision, content });
                 state.changed();
@@ -648,6 +656,17 @@ impl TaskController {
                     !state.cancelling || prompt.survives_cancel(),
                     "A cancelled execution cannot be approved"
                 );
+                if prompt.kind == "codex_user_input" {
+                    crate::providers::user_input_response(
+                        &prompt.detail["params"],
+                        if accept {
+                            ApprovalDecision::Approve
+                        } else {
+                            ApprovalDecision::Decline
+                        },
+                        None,
+                    )?;
+                }
                 if prompt.kind == "mcp_elicitation" {
                     crate::providers::elicitation::validate(
                         &prompt.detail["params"],
@@ -1151,7 +1170,9 @@ impl InteractiveHost {
         );
         let (kind, detail) = match &request {
             NativeApproval::Codex(r) => (
-                if r.method == "mcpServer/elicitation/request" {
+                if r.method == "item/tool/requestUserInput" {
+                    "codex_user_input"
+                } else if r.method == "mcpServer/elicitation/request" {
                     "mcp_elicitation"
                 } else {
                     "codex_approval"

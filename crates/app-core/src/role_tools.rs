@@ -39,7 +39,7 @@ mod tests {
 mod tools;
 pub(crate) use tools::{
     metadata, name, result, Ask, Call, Finish, Instructions, Title, Tools, ASK, CAPABILITY, FINISH,
-    SERVER, TITLE,
+    PLAN, SERVER, TITLE,
 };
 
 #[cfg(test)]

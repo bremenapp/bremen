@@ -66,7 +66,7 @@ fn rules(path: &Path, suffix: &str, into: &mut std::collections::BTreeSet<String
 
 /// Work inside the task, reads and network run without asking; edits outside
 /// the task come to the host as approval requests, since the app fixes the
-/// permission mode to `default`. A `work` run also asks before leaving the
+/// permission mode to `auto`. A `work` run also asks before leaving the
 /// command sandbox. Any other purpose keeps the task and its Git metadata
 /// unwritten. `runtime` is this run's temporary directory. Returns the forced
 /// permission rules for [`verify`].
@@ -133,10 +133,10 @@ pub(super) fn apply(
     settings["sandbox"] = sandbox;
     settings["permissions"] = permissions.clone();
     spec.args[index] = serde_json::to_string(&settings)?.into();
-    // The user's own mode could otherwise pass edits outside the task
-    // without a request (bypass) or through a classifier (auto).
+    // Product decision: use the platform's auto mode. Its classifier decides
+    // routine permissions; explicit ask rules and platform prompts stay live.
     spec.args
-        .extend(["--permission-mode".into(), "default".into()]);
+        .extend(["--permission-mode".into(), "auto".into()]);
     // Commands get this run's own temporary directory instead of the shared one.
     spec.env
         .insert("CLAUDE_CODE_TMPDIR".into(), runtime.as_os_str().into());
