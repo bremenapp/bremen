@@ -3,21 +3,21 @@ import Combine
 import SwiftUI
 
 struct WorkspaceView: View {
+  enum Screen { case work, newTask, settings, teams }
   let model: AppModel
   var modal: ModalCenter
   var commands = WorkspaceCommands()
-  @State private var newTask = false
-  @State private var settings: SettingsPage?
+  @State private var screen = Screen.work
   @State private var paneOpen = false
-  @State private var planOpen = true
-  @State private var searchRequested = false
-  @State private var islandSeen: Set<Int64> = []
+  @State private var reading = false
+  // The role conversation in the center column, by its thread entry.
+  @State private var roleOpen: String?
 
   var body: some View {
     HStack(spacing: 0) {
-      Sidebar(model: model, settingsOpen: settings != nil, settingsPage: settings ?? .providers,
-        searchRequested: $searchRequested, newTask: startNewTask,
-        openSettings: { settings = $0; newTask = false }, opened: { newTask = false; settings = nil },
+      Sidebar(model: model, settingsOpen: screen == .settings, teamsOpen: screen == .teams,
+        newTaskOpen: screen == .newTask || (screen == .work && model.selected == nil), newTask: startNewTask,
+        openSettings: { screen = .settings }, openTeams: { screen = .teams }, opened: { screen = .work },
         newTaskIn: { path in startNewTask(); model.selectProject(path) },
         newChat: { startNewTask(); model.selectNoFolder(); model.newChoice = nil })
       Group {
@@ -27,96 +27,85 @@ struct WorkspaceView: View {
             Text(failure).font(Typeface.text(13)).textSelection(.enabled)
             Button("Try again") { model.open() }.buttonStyle(CardButton(primary: true))
           }.padding(32).frame(maxWidth: .infinity, maxHeight: .infinity).onPaper()
-        } else if settings == .roles {
+        } else if screen == .teams {
           TeamsScreen(model: model).onPaper()
-        } else if let settings {
-          SettingsScreen(model: model, page: settings).onPaper()
-        } else if newTask || model.selected == nil {
-          NewTaskScreen(model: model, connect: { settings = .providers }, editCrews: { settings = .roles }) {
-            newTask = false
-          }.onPaper()
+        } else if screen == .settings {
+          SettingsScreen(model: model).onPaper()
+        } else if screen == .newTask || model.selected == nil {
+          NewTaskScreen(model: model, connect: { screen = .settings }) { screen = .work }.onPaper()
         } else if let id = model.selected {
-          task(id)
+          TaskScreen(model: model, id: id, paneOpen: $paneOpen, reading: $reading, roleOpen: $roleOpen)
         }
       }.padding(EdgeInsets(top: Elevation.margin, leading: 0, bottom: Elevation.margin, trailing: Elevation.margin))
-    }.background(Palette.paper).ignoresSafeArea(.container, edges: .top)
-      .modalHost(modal).focusEffectDisabled(!KeyboardFocus.shared.visible)
-      .onReceive(commands.newTask) { startNewTask() }
-      .onReceive(commands.openSettings) { settings = .providers; newTask = false }
-      .onReceive(commands.togglePane) { paneOpen.toggle() }
-      .onChange(of: model.selectionRevision) { _, _ in newTask = false; settings = nil; model.refreshPlan() }
-      .onChange(of: model.control?.workflow_revision) { _, _ in model.refreshPlan() }
-      .onChange(of: newTask) { _, _ in updateDisplayed() }
-      .onChange(of: settings) { _, _ in updateDisplayed() }
-      .onChange(of: model.selected, initial: true) { _, _ in updateDisplayed() }
-      .onDisappear { model.displayedTask = nil }
-      .onChange(of: model.showDetail) { _, shown in
-        if shown { modal.present(onDismiss: { model.showDetail = false }) {
+    }
+    .background(Palette.paper).ignoresSafeArea(.container, edges: .top)
+    .overlay(alignment: .top) {
+      IslandView(model: model, quiet: taskShown).padding(.top, 11)
+    }
+    .ignoresSafeArea(.container, edges: .top)
+    .modalHost(modal).focusEffectDisabled(!KeyboardFocus.shared.visible)
+    .onReceive(commands.newTask) { startNewTask() }
+    .onReceive(commands.openSettings) { screen = .settings }
+    .onReceive(commands.openTeams) { screen = .teams }
+    .onReceive(commands.togglePane) { withAnimation(Motion.ease) { paneOpen.toggle() } }
+    .onChange(of: model.selectionRevision) { _, _ in screen = .work; roleOpen = nil; reading = false; model.refreshPlan() }
+    .onChange(of: model.control?.workflow_revision) { _, _ in model.refreshPlan() }
+    .onChange(of: screen) { _, _ in updateDisplayed() }
+    .onChange(of: model.selected, initial: true) { _, _ in updateDisplayed() }
+    .onChange(of: paneOpen) { _, open in if !open { reading = false } }
+    .onDisappear { model.displayedTask = nil }
+    .onChange(of: model.showDetail) { _, shown in
+      if shown {
+        modal.present(onDismiss: { model.showDetail = false }) {
           DetailCard(title: model.detailTitle, text: model.detail, changes: model.detailChanges, close: modal.dismiss)
-        } }
+        }
       }
+    }
   }
+  private var taskShown: Bool { screen == .work && model.selected != nil }
   private func startNewTask() {
     guard !model.closing else { return }
-    model.startNewDraft(); newTask = true; settings = nil
+    model.startNewDraft()
+    screen = .newTask
   }
-  private func updateDisplayed() { model.displayedTask = newTask || settings != nil ? nil : model.selected }
-  private func task(_ id: Int64) -> some View {
+  private func updateDisplayed() { model.displayedTask = screen == .work ? model.selected : nil }
+}
+
+// A task: the conversation, and the panel beside it. Its own view, so typing and
+// thread updates redraw this rather than the window.
+private struct TaskScreen: View {
+  let model: AppModel
+  let id: Int64
+  @Binding var paneOpen: Bool
+  @Binding var reading: Bool
+  @Binding var roleOpen: String?
+  private var role: TrunkEntry? { model.trunk.first { $0.id == roleOpen } }
+  var body: some View {
+    let chat = model.isChat(id)
     HStack(spacing: Elevation.margin) {
       GeometryReader { proxy in
         VStack(spacing: 0) {
-          TaskHeader(model: model, paneOpen: $paneOpen,
-            title: model.taskRows.first { $0.id == id }?.name ?? "",
-            project: model.isChat(id) ? "" : model.internalProjectName(model.workspace?.project ?? ""),
-            moveToTrash: { modal.confirmTrash(id, model: model) })
-            .overlay { island }
-          TaskThread(model: model)
-          ResultChips(model: model)
-          TaskComposer(model: model, id: id)
-        }.environment(\.trunkColumn, TrunkColumn(proxy.size.width))
-      }.frame(minWidth: 380).onPaper(clip: false)
-      if paneOpen { panel.frame(width: 340).onPaper() }
-    }
-  }
-  private var islandRows: [TaskNotificationState] {
-    (model.home?.notification_tasks ?? []).filter {
-      $0.id != model.selected && ($0.status?.kind == .responseNeeded || $0.status?.kind == .stopped
-        || ($0.status?.kind == .done && !islandSeen.contains($0.id)))
-    }
-  }
-  @ViewBuilder private var island: some View {
-    if let first = islandRows.first {
-      Button {
-        islandSeen.insert(first.id)
-        model.openNotificationTask(first.id)
-      } label: {
-        HStack(spacing: 8) {
-          ProductMark().fill(Palette.onBrand).frame(width: 14, height: 14)
-          Text(first.title ?? first.request.taskTitle).lineLimit(1)
-          if islandRows.count > 1 { Text("+\(islandRows.count - 1)") }
-        }.font(Typeface.text(11.5, .medium)).foregroundStyle(Palette.onBrand)
-          .padding(.horizontal, 12).frame(height: 28).background(Capsule().fill(Palette.brand))
-      }.buttonStyle(.plain).frame(maxWidth: 260)
-    }
-  }
-  private var panel: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack {
-        Button("Plan") { planOpen = true }.foregroundStyle(planOpen ? Palette.black : Palette.fog)
-        Button("Changes") { planOpen = false }.foregroundStyle(planOpen ? Palette.fog : Palette.black)
-        Spacer()
-        Button { paneOpen = false } label: { Image(systemName: "sidebar.right") }
-      }.buttonStyle(.tactile(.ghost)).font(Typeface.text(12.5, .medium))
-        .padding(.horizontal, 16).frame(height: Toolbar.height)
-      if planOpen {
-        PlanPanel(model: model)
-      } else {
-        HStack {
-          Text(model.workspace?.branch ?? "").font(Typeface.mono(11)).lineLimit(1)
-          Spacer()
-          WorkspaceOpenMenu(path: model.workspace?.path)
-        }.padding(14)
-        ChangesPane(changes: model.changes, error: model.changesError, inspect: model.diff)
+          TaskHeader(paneOpen: chat ? .constant(true) : $paneOpen, title: model.taskRows.first { $0.id == id }?.name ?? "") {
+            if chat, let lead = model.chatModel {
+              HStack(spacing: 6) {
+                ProviderMark(provider: lead.provider, size: 6)
+                Text(lead.model).font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+              }
+            }
+          }
+          if let role, case .branch(let branch) = role.value {
+            RoleConversationView(model: model, branch: branch, render: role.render) { roleOpen = nil }
+          } else {
+            TaskThread(model: model, chat: chat) { roleOpen = $0 }
+          }
+          TaskComposer(model: model, showsStrip: role == nil) { roleOpen = $0 }
+        }
+        .environment(\.trunkColumn, TrunkColumn(proxy.size.width))
+      }
+      .frame(minWidth: 380).onPaper(clip: false)
+      if paneOpen && !chat {
+        TaskPanel(model: model, reading: $reading, close: { withAnimation(Motion.ease) { paneOpen = false } })
+          .frame(width: reading ? ReviewPane.readingWidth : ReviewPane.defaultWidth).onPaper()
       }
     }
   }
@@ -124,118 +113,332 @@ struct WorkspaceView: View {
 
 struct TaskThread: View {
   let model: AppModel
+  var chat = false
+  let openRole: (String) -> Void
   var body: some View {
     TrunkView(items: model.trunk, state: model.thread, inspect: model.inspect,
-      account: { model.taskAccountLabel(attempt: $0) }, effort: { model.taskEffort(role: $0, model: $1) },
       earlier: model.thread.hasEarlier ? { model.earlier(count: $0) } : nil,
       initialLoading: !model.thread.opened, historyLoading: model.historyLoading,
-      waiting: ResponseCard.shows(model) || model.control?.question != nil,
-      canAskRole: false).id(model.selected)
+      waiting: model.waitsForUser, result: AnyView(ResultChips(model: model)))
+      .environment(\.openRole, openRole).environment(\.threadChat, chat).id(model.selected)
   }
 }
+
 private struct TaskComposer: View {
   let model: AppModel
-  let id: Int64
+  let showsStrip: Bool
+  let openRole: (String) -> Void
   @Environment(\.trunkColumn) private var column
-  @State private var collapsed = false
-  private var question: String? { model.control?.question?.trimmingCharacters(in: .whitespacesAndNewlines) }
-  private var waiting: Bool { ResponseCard.shows(model) || !(question ?? "").isEmpty }
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
+    VStack(alignment: .leading, spacing: 6) {
       if let error = model.error { ErrorLine(text: error, opensSettings: model.errorOpensSettings) { model.error = nil } }
-      RoleProgressStrip(model: model)
-      if waiting {
-        VStack(alignment: .leading, spacing: 12) {
-          Button { collapsed.toggle() } label: {
-            HStack {
-              Text(model.control?.pending == nil ? "Question" : "Waiting for you").font(Typeface.text(12.5, .semibold))
-              Spacer()
-              Image(systemName: collapsed ? "chevron.down" : "chevron.up").font(.system(size: 10))
-            }
-          }.buttonStyle(.plain).foregroundStyle(Palette.ink)
-          if !collapsed {
-            if ResponseCard.shows(model) { ResponseCard(model: model) }
-            else if let question {
-              Text(question).font(Typeface.text(14, .medium)).foregroundStyle(Palette.black).textSelection(.enabled)
-              ForEach(model.control?.question_options ?? [], id: \.label) { option in
-                Button { model.answer(option) } label: {
-                  VStack(alignment: .leading, spacing: 3) {
-                    Text(option.label).font(Typeface.text(13, .medium))
-                    if !option.description.isEmpty { Text(option.description).font(Typeface.text(12)).foregroundStyle(Palette.fog) }
-                  }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.rule))
-                }.buttonStyle(.plain).disabled(!model.canAct)
-              }
-              Composer(model: model)
-            }
-          }
-        }.padding(14).inputCard(emphasis: true)
+      if showsStrip && !model.waitsForUser { RoleProgressStrip(model: model, open: openRole).padding(.bottom, 2) }
+      LeadStopRow(model: model)
+      if model.waitsForUser && model.control?.limit_question?.waiting != true {
+        WaitSheet(model: model).padding(.bottom, 14)
       } else {
-        if model.control?.can_run == true && model.control?.running != true {
-          HStack(spacing: 8) {
-            TurnDot()
-            Text("Lead is paused").font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
-            Spacer()
-            Button("Resume") { model.action(.run) }.buttonStyle(.tactile(.ghost)).font(Typeface.text(12.5, .medium))
-          }.padding(.horizontal, 8)
-        }
-        Composer(model: model)
+        Composer(model: model).padding(.bottom, 2)
+        UsageStrip(model: model).frame(height: 18).padding(.bottom, 8)
       }
-      UsageStrip(model: model)
-    }.frame(maxWidth: column.width)
-      .padding(EdgeInsets(top: 8, leading: column.margin, bottom: 14, trailing: column.margin))
-      .frame(maxWidth: .infinity)
-      .onChange(of: model.control?.pending?.id) { _, _ in collapsed = false }
+    }
+    .frame(maxWidth: column.width)
+    .padding(EdgeInsets(top: 6, leading: column.margin, bottom: 6, trailing: column.margin))
+    .frame(maxWidth: .infinity)
   }
 }
+
+// The island: one black shape at the window's top center. Quiet, it is the B on a
+// task's screen. It grows with another task that needs the user or just finished,
+// shrinks back after a finish, and a press goes to that task. Answers stay on the sheet.
+struct IslandView: View {
+  let model: AppModel
+  let quiet: Bool
+  @State private var seen: Set<Int64> = []
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  // Product decision: a finish stays six seconds.
+  private static let finishShown = Duration.seconds(6)
+
+  private var rows: [TaskNotificationState] {
+    (model.home?.notification_tasks ?? []).filter { row in
+      guard row.id != model.selected else { return false }
+      switch row.status?.kind {
+      case .responseNeeded, .stopped: return true
+      case .done: return !seen.contains(row.id)
+      default: return false
+      }
+    }
+  }
+  // What needs the user comes before a finish.
+  private var first: TaskNotificationState? { rows.first { $0.status?.kind != .done } ?? rows.first }
+
+  var body: some View {
+    Group {
+      if let first {
+        Button { open(first) } label: { pill(first) }.buttonStyle(.plain)
+          .task(id: first.id) {
+            guard first.status?.kind == .done else { return }
+            try? await Task.sleep(for: Self.finishShown)
+            if !Task.isCancelled { seen.insert(first.id) }
+          }
+      } else if quiet {
+        ProductMark().fill(Palette.brassFill).frame(width: 15, height: 15)
+          .frame(width: 52, height: 30).background(Capsule().fill(Palette.Island.fill)).accessibilityLabel("Bremen")
+      }
+    }
+    .animation(reduceMotion ? nil : Motion.spring, value: first?.id)
+  }
+  private func open(_ row: TaskNotificationState) {
+    seen.insert(row.id)
+    model.openNotificationTask(row.id)
+  }
+  private func note(_ status: TaskStatus?) -> String {
+    switch (status?.kind, status?.reason) {
+    case (.done, _): "Finished"
+    case (.stopped, .error): "Failed"
+    case (.stopped, _): "Stopped"
+    case (_, .approval): "Needs approval"
+    case (_, .limit): "At its limit"
+    default: "Asks"
+    }
+  }
+  private func pill(_ row: TaskNotificationState) -> some View {
+    let done = row.status?.kind == .done
+    return HStack(spacing: 8) {
+      if done {
+        Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.brassFill)
+      } else {
+        RoleTile(symbol: .compass, size: 20, solid: true)
+      }
+      Text(row.title ?? row.request.taskTitle).font(Typeface.text(12.5, .medium)).foregroundStyle(.white).lineLimit(1)
+      Text(note(row.status)).font(Typeface.text(12.5)).foregroundStyle(Palette.Island.note).fixedSize()
+      if rows.count > 1 { Text("+\(rows.count - 1)").font(Typeface.text(12.5)).foregroundStyle(Palette.Island.note).fixedSize() }
+      if !done { TurnDot(size: 6).padding(.leading, 2) }
+    }
+    .padding(.leading, done ? 12 : 5).padding(.trailing, 12).frame(height: 30)
+    .background(Capsule().fill(Palette.Island.fill)).contentShape(Capsule()).frame(maxWidth: 420)
+  }
+}
+
+// The panel: Plan and Changes on one sheet, with the panel button at the end.
+private struct TaskPanel: View {
+  enum Tab { case plan, changes }
+  let model: AppModel
+  @Binding var reading: Bool
+  let close: () -> Void
+  @State private var tab = Tab.changes
+  @State private var file: String?
+  private var files: [FileChange] { model.changes?.files ?? [] }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(alignment: .bottom, spacing: 20) {
+        tabButton("Plan", .plan)
+        tabButton("Changes", .changes, count: files.count)
+        Spacer()
+        PaneButton(open: true, toggle: close).padding(.bottom, 11)
+      }
+      .padding(.leading, 22).padding(.trailing, 14).frame(height: Toolbar.height, alignment: .bottom)
+      .background(TitlebarBackground())
+      .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
+      switch tab {
+      case .plan: PlanPanel(model: model)
+      case .changes:
+        if let open = files.first(where: { $0.display_path == file }) {
+          FileDiff(file: open) { select(nil) }
+        } else {
+          ChangesList(model: model) { select($0.display_path) }
+        }
+      }
+    }
+    .background(Palette.sheet)
+    .onChange(of: tab) { _, _ in select(nil) }
+  }
+  private func select(_ path: String?) {
+    file = path
+    withAnimation(Motion.ease) { reading = path != nil }
+  }
+  private func tabButton(_ title: String, _ value: Tab, count: Int = 0) -> some View {
+    let on = tab == value
+    return Button { tab = value } label: {
+      HStack(spacing: 6) {
+        Text(title).font(Typeface.text(13, on ? .semibold : .regular)).foregroundStyle(on ? Palette.ink : Palette.fog)
+        if count > 0 { Text("\(count)").font(Typeface.text(12)).foregroundStyle(Palette.fog) }
+      }
+      .padding(.bottom, 16)
+      .overlay(alignment: .bottom) { if on { Rectangle().fill(Palette.ink).frame(height: 1.5) } }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(on ? .isSelected : [])
+  }
+}
+
+private struct PanelLabel: View {
+  let text: String
+  var body: some View {
+    Text(text).font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.top, 12).padding(.bottom, 4)
+  }
+}
+
 struct PlanPanel: View {
   let model: AppModel
+  private var plan: TaskPlanData? { model.taskPlan }
+  private var goal: String {
+    if let goal = plan?.goal, !goal.isEmpty { return goal }
+    return model.taskRows.first { $0.id == model.selected }?.request ?? ""
+  }
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 18) {
-        Text("Goal").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog)
-        Text(model.taskPlan?.goal.isEmpty == false ? model.taskPlan!.goal : model.taskRows.first { $0.id == model.selected }?.request ?? "")
-          .font(Typeface.text(13)).foregroundStyle(Palette.black)
-        Text("To do").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog)
-        ForEach(model.taskPlan?.items ?? []) { item in
-          HStack(alignment: .top, spacing: 8) {
-            Image(systemName: item.done ? "checkmark.circle.fill" : "circle")
-            Text(item.text).strikethrough(item.done)
-          }.font(Typeface.text(12.5)).foregroundStyle(item.done ? Palette.fog : Palette.ink)
+      VStack(alignment: .leading, spacing: 0) {
+        PanelLabel(text: "Goal")
+        Text(goal).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.ink).lineSpacing(3)
+        if let items = plan?.items, !items.isEmpty {
+          PanelLabel(text: "To-do")
+          ForEach(items) { item in
+            HStack(spacing: 10) {
+              ZStack {
+                if item.done {
+                  Circle().fill(Palette.brand).frame(width: 14, height: 14)
+                  Image(systemName: "checkmark").font(.system(size: 7, weight: .bold)).foregroundStyle(Palette.onBrand)
+                } else {
+                  Circle().strokeBorder(Palette.ink.opacity(0.3), lineWidth: 1.2).frame(width: 14, height: 14)
+                }
+              }
+              .frame(width: 16)
+              Text(item.text).font(Typeface.text(13)).foregroundStyle(item.done ? Palette.fog : Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+              Spacer(minLength: 0)
+            }
+            .padding(.vertical, 3).frame(minHeight: 42)
+            .overlay(alignment: .bottom) { Rectangle().fill(Palette.hair).frame(height: 1) }
+          }
         }
-        Text("Decisions").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.fog)
-        ForEach(Array((model.taskPlan?.decisions ?? []).enumerated()), id: \.offset) { _, decision in
-          Text(decision).font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+        if let decisions = plan?.decisions, !decisions.isEmpty {
+          PanelLabel(text: "Decisions")
+          ForEach(Array(decisions.enumerated()), id: \.offset) { _, decision in
+            Text(decision).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.ink)
+              .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
+              .overlay(alignment: .bottom) { Rectangle().fill(Palette.hair).frame(height: 1) }
+          }
         }
-      }.frame(maxWidth: .infinity, alignment: .leading).padding(20).textSelection(.enabled)
-    }.onAppear { model.refreshPlan() }
-  }
-}
-private struct WorkspaceOpenMenu: View {
-  let path: String?
-  var body: some View {
-    Menu("Open") {
-      Button("Finder") { if let path { NSWorkspace.shared.open(URL(fileURLWithPath: path)) } }
-      Button("Editor") { if let path { NSWorkspace.shared.open(URL(string: "vscode://file" + path)!) } }
-      Button("Terminal") {
-        if let path { NSWorkspace.shared.open([URL(fileURLWithPath: path)], withApplicationAt: URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"), configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil) }
       }
-    }.menuStyle(.borderlessButton).fixedSize().font(Typeface.text(12)).disabled(path == nil)
+      .textSelection(.enabled).padding(.horizontal, 22).padding(.top, 4).padding(.bottom, 16)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .onAppear { model.refreshPlan() }
   }
 }
-private struct ResultChips: View {
+
+private struct ChangesList: View {
   let model: AppModel
+  let open: (FileChange) -> Void
   var body: some View {
-    if model.control?.running == false, model.taskRows.first(where: { $0.id == model.selected })?.status?.kind == .done {
+    VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 8) {
-        ForEach(model.taskRows.first { $0.id == model.selected }?.pull_requests ?? [], id: \.url) { pr in
-          if let url = URL(string: pr.url) { Link("PR #\(pr.number)", destination: url).font(Typeface.text(11.5)) }
+        Glyph(kind: .branch, size: 13).foregroundStyle(Palette.quiet)
+        Text(model.workspace?.branch ?? "").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet).lineLimit(1)
+        Spacer()
+        WorkspaceOpenMenu(path: model.workspace?.path)
+      }
+      .frame(height: 42)
+      .overlay(alignment: .bottom) { Rectangle().fill(Palette.hair).frame(height: 1) }
+      ChangesPane(changes: model.changes, error: model.changesError, open: open)
+    }
+    .padding(.horizontal, 22).padding(.top, 2)
+  }
+}
+
+private struct FileDiff: View {
+  let file: FileChange
+  let back: () -> Void
+  private var name: String { (file.display_path as NSString).lastPathComponent }
+  private var folder: String { (file.display_path as NSString).deletingLastPathComponent }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Button(action: back) {
+        HStack(spacing: 8) {
+          Image(systemName: "chevron.left").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.fog)
+          Text(name).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+          Text(folder).font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1)
+          Spacer()
+          FileCounts(file: file)
         }
-        if let branch = model.workspace?.branch { Label(branch, systemImage: "arrow.triangle.branch").font(Typeface.mono(11)) }
-      }.foregroundStyle(Palette.ink).padding(.horizontal, 24).padding(.vertical, 6)
+        .padding(.horizontal, 22).frame(height: 44).contentShape(Rectangle())
+      }
+      .buttonStyle(.plain).accessibilityLabel("Back to changes")
+      ScrollView {
+        if let patch = file.patch, !file.patch_omitted {
+          DiffView(patch: patch)
+        } else {
+          Text("No preview. The file is binary or too large.").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+            .padding(.horizontal, 22).frame(maxWidth: .infinity, alignment: .leading)
+        }
+      }
     }
   }
 }
+
+private struct WorkspaceOpenMenu: View {
+  let path: String?
+  var body: some View {
+    Menu {
+      Button("Finder") { open(nil) }
+      Button("Editor") { open(NSWorkspace.shared.urlForApplication(toOpen: .sourceCode)) }
+      Button("Terminal") { open(URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")) }
+    } label: {
+      HStack(spacing: 5) {
+        Text("Open").font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.ink)
+        Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).foregroundStyle(Palette.ink)
+      }
+    }
+    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().disabled(path == nil)
+  }
+  private func open(_ app: URL?) {
+    guard let path else { return }
+    let folder = URL(fileURLWithPath: path)
+    if let app {
+      NSWorkspace.shared.open([folder], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+    } else {
+      NSWorkspace.shared.open(folder)
+    }
+  }
+}
+
+// The work's pull requests and branch, under the Lead's last message.
+struct ResultChips: View {
+  let model: AppModel
+  private var task: TaskRow? { model.taskRows.first { $0.id == model.selected } }
+  var body: some View {
+    if model.control?.running == false, task?.status?.kind == .done {
+      HStack(spacing: 8) {
+        ForEach(task?.pull_requests ?? [], id: \.url) { pr in
+          if let url = URL(string: pr.url) {
+            Link(destination: url) {
+              chip {
+                PullRequestGlyph(state: pr.state, size: 12)
+                Text("#\(pr.number)").font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+                if let title = pr.title { Text(title).font(Typeface.text(13)).foregroundStyle(Palette.added).lineLimit(1) }
+              }
+            }
+            .buttonStyle(.tactile(.row, radius: 8))
+          }
+        }
+        if let branch = model.workspace?.branch {
+          chip {
+            Glyph(kind: .branch, size: 13).foregroundStyle(Palette.quiet)
+            Text(branch).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink).lineLimit(1).textSelection(.enabled)
+          }
+        }
+      }
+      .padding(.leading, 40)
+    }
+  }
+  private func chip<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    HStack(spacing: 8) { content() }.padding(.horizontal, 12).frame(height: 32)
+      .background(RoundedRectangle(cornerRadius: 8).fill(Palette.card))
+      .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.rule))
+  }
+}
+
 struct ErrorLine: View {
   let text: String
   var tone = Palette.red
@@ -249,53 +452,102 @@ struct ErrorLine: View {
     }.foregroundStyle(tone)
   }
 }
+
+// How long the task worked and how many tokens it used. Per task only; the
+// sidebar holds the plan's windows.
 struct UsageStrip: View {
   let model: AppModel
+  private var tokens: Int64? {
+    model.report?.tokens.reduce(Int64(0)) { $0 + ($1.tokens.input_tokens ?? 0) + ($1.tokens.output_tokens ?? 0) }
+  }
   var body: some View {
-    let tokens = model.report?.tokens.reduce(Int64(0)) { $0 + ($1.tokens.input_tokens ?? 0) + ($1.tokens.output_tokens ?? 0) }
-    HStack(spacing: 10) {
-      if let tokens { Text("\(tokens.formatted()) tokens") }
-    }.font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.fog).padding(.horizontal, 6)
+    HStack {
+      if let worked = model.workedMS {
+        HStack(spacing: 6) {
+          Glyph(kind: .clock, size: 12)
+          Text(Clock.format(worked))
+        }
+      }
+      Spacer()
+      if let tokens, tokens > 0 { Text(TokenCount.text(tokens) + " tokens") }
+    }
+    .font(Typeface.text(12)).monospacedDigit().foregroundStyle(Palette.fog).padding(.horizontal, 6)
   }
 }
-final class WorkspaceCommands {
-  let newTask = PassthroughSubject<Void, Never>()
-  let search = PassthroughSubject<Void, Never>()
-  let toggleSidebar = PassthroughSubject<Void, Never>()
-  let togglePane = PassthroughSubject<Void, Never>()
-  let openSettings = PassthroughSubject<Void, Never>()
+
+enum TokenCount {
+  static func text(_ count: Int64) -> String {
+    count >= 1_000_000 ? String(format: "%.1fM", Double(count) / 1_000_000)
+      : count >= 1000 ? "\(count / 1000)k" : "\(count)"
+  }
 }
 
+extension AppModel {
+  // The time spent working, from the attempts this thread has loaded: overlapping
+  // roles count once.
+  var workedMS: Int64? {
+    var spans: [(start: Int64, end: Int64)] = []
+    let now = Int64(Date().timeIntervalSince1970 * 1000)
+    for entry in trunk {
+      switch entry.value {
+      case .lead(let lead): if let start = lead.startedMs { spans.append((start, lead.endedMs ?? now)) }
+      case .branch(let branch): if let start = branch.startedMs { spans.append((start, branch.endedMs ?? now)) }
+      default: break
+      }
+    }
+    guard !spans.isEmpty else { return nil }
+    var total: Int64 = 0
+    var reach = Int64.min
+    for span in spans.sorted(by: { $0.start < $1.start }) {
+      total += max(0, span.end - max(span.start, reach))
+      reach = max(reach, span.end)
+    }
+    return total
+  }
+  // The model a chat runs on.
+  var chatModel: (provider: String, model: String)? {
+    for entry in trunk.reversed() {
+      if case .lead(let lead) = entry.value, !lead.model.isEmpty { return (lead.provider, lead.model) }
+    }
+    return nil
+  }
+}
+
+final class WorkspaceCommands {
+  let newTask = PassthroughSubject<Void, Never>()
+  let togglePane = PassthroughSubject<Void, Never>()
+  let openSettings = PassthroughSubject<Void, Never>()
+  let openTeams = PassthroughSubject<Void, Never>()
+}
+
+// The roles at work, above the message box; a press opens the role's conversation.
 private struct RoleProgressStrip: View {
   let model: AppModel
-  @State private var selected: TrunkEntry?
-  @State private var showing = false
+  let open: (String) -> Void
   private var working: [TrunkEntry] {
     model.trunk.filter { if case .branch(let branch) = $0.value { return branch.state == .now }; return false }
   }
   var body: some View {
-    VStack(spacing: 8) {
+    VStack(spacing: 0) {
       ForEach(working) { entry in
         if case .branch(let branch) = entry.value {
-          Button { selected = entry; showing = true } label: {
-            HStack(spacing: 12) {
-              RoleMark(symbol: branch.symbol, size: 16, color: Palette.ink)
-              Text(branch.role).font(Typeface.text(12.5, .medium)).frame(width: 90, alignment: .leading)
-              Text(branch.liveLabel ?? "Working").font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1)
+          Button { open(entry.id) } label: {
+            HStack(spacing: 10) {
+              RoleTile(symbol: branch.symbol, size: 22)
+              Text(branch.role).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink).frame(width: 92, alignment: .leading)
+              Text(branch.liveLabel ?? "Working").font(Typeface.text(13)).foregroundStyle(Palette.quiet).lineLimit(1)
               Spacer()
               if let started = branch.startedMs {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                   Text(Clock.format(Int64(context.date.timeIntervalSince1970 * 1000) - started))
-                    .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
+                    .font(Typeface.text(12)).monospacedDigit().foregroundStyle(Palette.fog)
                 }
               }
-            }.foregroundStyle(Palette.ink).padding(.horizontal, 6)
-          }.buttonStyle(.plain)
+            }
+            .frame(height: 30).contentShape(Rectangle())
+          }
+          .buttonStyle(.tactile(.row, radius: 6))
         }
-      }
-    }.sheet(isPresented: $showing) {
-      if let selected, case .branch(let branch) = selected.value {
-        RoleConversationView(branch: branch, render: selected.render, inspect: model.inspect)
       }
     }
   }

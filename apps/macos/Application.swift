@@ -3,7 +3,7 @@ import Observation
 import IOKit.pwr_mgt
 import SwiftUI
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   let model = AppModel()
   let modal = ModalCenter()
   let commands = WorkspaceCommands()
@@ -22,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    // Product decision: text is antialiased without the system's extra weight, as drawn on the canvas.
+    UserDefaults.standard.register(defaults: ["AppleFontSmoothing": 0])
     installMenus()
     KeyboardFocus.shared.start()
     showWindow()
@@ -118,21 +120,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
   @objc func newTask() {
     showWindow()
     commands.newTask.send()
-  }
-  @objc func searchTasks() {
-    showWindow()
-    commands.search.send()
-  }
-  // The sidebar item names what it will do; the workspace saves the choice.
-  func validateMenuItem(_ item: NSMenuItem) -> Bool {
-    if item.action == #selector(toggleSidebar) {
-      item.title = UserDefaults.standard.bool(forKey: "sidebarHidden") ? "Show Sidebar" : "Hide Sidebar"
-    }
-    return true
-  }
-  @objc func toggleSidebar() {
-    showWindow()
-    commands.toggleSidebar.send()
   }
   @objc func togglePane() {
     showWindow()

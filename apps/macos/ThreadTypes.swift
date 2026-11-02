@@ -186,8 +186,7 @@ enum TrunkItem: Codable, NativeValue, Equatable {
 enum Clock {
   static func format(_ ms: Int64) -> String {
     let seconds = max(0, ms / 1000)
-    if seconds < 60 { return "\(seconds)s" }
-    if seconds < 3600 { return "\(seconds / 60)m \(seconds % 60)s" }
+    if seconds < 3600 { return "\(seconds / 60):" + String(format: "%02d", seconds % 60) }
     return "\(seconds / 3600)h \(seconds % 3600 / 60)m"
   }
 }

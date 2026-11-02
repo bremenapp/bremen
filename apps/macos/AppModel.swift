@@ -11,7 +11,6 @@ final class AppModel {
   @ObservationIgnored private var homeRefresh = RefreshRead()
   @ObservationIgnored private var storageRefresh = RefreshRead()
   @ObservationIgnored private var changesRefresh = RefreshRead()
-  @ObservationIgnored private var filesRefresh = RefreshRead()
   @ObservationIgnored private var executionRefresh = RefreshRead()
   @ObservationIgnored private var refreshTimer: Task<Void, Never>?
   @ObservationIgnored private var cliCheckTimer: Task<Void, Never>?
@@ -29,18 +28,6 @@ final class AppModel {
     var loading = false
   }
   private(set) var older = OlderTasks()
-  // Sidebar search reads every task in the store, not only the loaded pages.
-  struct TaskSearch {
-    var query: String
-    var rows: [TaskRow] = []
-    var chats: Set<Int64> = []
-    var cursor: Int64?
-    var more = false
-    var loading = true
-    // False until the first reply; the loaded tasks stay on screen until then.
-    var answered = false
-  }
-  private(set) var search: TaskSearch?
   var home: HomeReply?
   var cliConnectionErrors: [String: String] = [:]
   var cliRecoveries: [String: CLIRecovery] = [:]
@@ -77,23 +64,6 @@ final class AppModel {
   // Why the latest read of the changes failed; the last list stays on screen.
   private(set) var changesError: String?
   @ObservationIgnored private var changesKey: String?
-  // The Files tab lists the workspace only while it shows, on the same
-  // revisions as the changes. A preview reads one file when it is opened.
-  private(set) var files: WorkspaceTree?
-  private(set) var filesError: String?
-  @ObservationIgnored private var filesKey: String?
-  @ObservationIgnored var filesShown = false {
-    didSet {
-      guard filesShown, !oldValue, let control else { return }
-      loadFiles(session: control.session)
-    }
-  }
-  // Each panel tile that shows a file has its own preview, by tile id.
-  private(set) var previews: [Int: FilePreview] = [:]
-  // Tiles whose file was just opened from the thread; its lines arrive one by one.
-  private(set) var arriving: Set<Int> = []
-  // Told when the user opens or closes a file, so the panel can remember it.
-  @ObservationIgnored var previewsChosen: ((Int64, [Int: FilePreview]) -> Void)?
   private var executionMembers: [String: (name: String, symbol: RoleSymbol)] = [:]
   // The open task's crew and Lead model, shown under the message box.
   private(set) var taskCrew: TaskCrew?
@@ -129,7 +99,6 @@ final class AppModel {
     didSet { if case .team(let id) = newChoice { UserDefaults.standard.set(id, forKey: "lastTeam") } else { UserDefaults.standard.set(0, forKey: "lastTeam") } }
   }
   // The draft that "새 작업" set aside, restorable once while the new one is empty.
-  private(set) var previousDraft: NewTaskDraft?
   var selectedTeam: Int64 = 0
   // Empty means the repository's default branch, resolved when the task is created.
   var base = ""
@@ -157,7 +126,6 @@ final class AppModel {
   @ObservationIgnored private var visible = false
   @ObservationIgnored private var reattachRequested = false
   @ObservationIgnored private var drafts: [Int64: String] = [:]
-  @ObservationIgnored private var roleQuestionDrafts: [Int64: [String: String]] = [:]
   // Set once the user picks a folder or No folder; until then the first project is used.
   private var projectChosen = false
   @ObservationIgnored private var creationDone: (request: String, done: @MainActor @Sendable () -> Void)?
@@ -180,43 +148,6 @@ final class AppModel {
   func isChat(_ id: Int64?) -> Bool {
     guard let id else { return false }
     return home?.chats.contains { $0.id == id } == true || older.chats.contains(id)
-      || search?.chats.contains(id) == true
-  }
-  // Matches keep their order; rows the Home pages also hold show their fresher status.
-  var searchRows: [TaskRow] {
-    let fresh = Dictionary(taskRows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    return (search?.rows ?? []).map { fresh[$0.id] ?? $0 }
-  }
-  func searchTasks(_ query: String) {
-    let query = query.trimmingCharacters(in: .whitespaces)
-    guard !query.isEmpty else {
-      search = nil
-      return
-    }
-    // The previous matches stay on screen until the new ones arrive.
-    if search == nil { search = TaskSearch(query: query) } else { search?.query = query; search?.loading = true }
-    readMatches(query, before: nil)
-  }
-  func loadMoreMatches() {
-    guard let search, search.more, !search.loading else { return }
-    self.search?.loading = true
-    readMatches(search.query, before: search.cursor)
-  }
-  private func readMatches(_ query: String, before: Int64?) {
-    native.call(NativeRequests.SearchTasks(query: query, before: before)) { [weak self] result in
-      // A reply for an earlier query or a closed search is dropped.
-      guard let self, self.search?.query == query else { return }
-      self.search?.loading = false
-      switch result {
-      case .success(let page):
-        if before == nil { self.search = TaskSearch(query: query, loading: false, answered: true) }
-        self.search?.rows += page.tasks + page.chats
-        self.search?.chats.formUnion(page.chats.map(\.id))
-        self.search?.cursor = page.next_before
-        self.search?.more = page.tasks.count + page.chats.count >= Self.homePage
-      case .failure(let failure): self.failed(failure)
-      }
-    }
   }
   // A full page may have more behind it; Home pages hold 50 tasks and chats together.
   var hasOlderTasks: Bool {
@@ -230,7 +161,6 @@ final class AppModel {
   }
   // Trash and restore change which tasks the loaded pages hold; read them again.
   private func reloadOlderTasks() {
-    if let query = search?.query { searchTasks(query) }
     let pages = older.pages
     guard pages > 0 else { return }
     older = OlderTasks()
@@ -424,7 +354,7 @@ final class AppModel {
     guard opened && !closing && !busy else { return }
     let reads = [homeRefresh, storageRefresh]
       + (visible && selected != nil ? [taskRefresh] : [])
-      + (visible && connected && control != nil ? [changesRefresh, executionRefresh, filesRefresh] : [])
+      + (visible && connected && control != nil ? [changesRefresh, executionRefresh] : [])
     let deadlines = reads.filter({ $0.needed && !$0.inFlight }).map(\.readyAt) + [nextUsageRead].compactMap { $0 }
     guard let due = deadlines.min() else { return }
     let deadline = max(due, .now + .milliseconds(100))
@@ -445,7 +375,6 @@ final class AppModel {
       if self.taskRefresh.ready && self.visible { self.poll() }
       if self.visible && self.connected, let selected = self.selected, let control = self.control {
         if self.changesRefresh.ready { self.loadChanges(session: control.session) }
-        if self.filesRefresh.ready { self.loadFiles(session: control.session) }
         if self.executionRefresh.ready { self.loadExecution(selected, session: control.session) }
       }
       self.scheduleRefresh()
@@ -510,12 +439,6 @@ final class AppModel {
   func setNotifications(_ preferences: NotificationPreferences) {
     submit(NativeRequests.SetNotifications(notifications: preferences)) { self.updateHome($0) }
   }
-  func renameProject(_ path: String, to name: String?) {
-    submit(NativeRequests.RenameProject(project: path, name: name)) { self.updateHome($0) }
-  }
-  func setProjectHidden(_ path: String, _ hidden: Bool) {
-    submit(NativeRequests.SetProjectHidden(project: path, hidden: hidden)) { self.updateHome($0) }
-  }
   func refreshHome(before: Int64? = nil) {
     guard opened && !closing else { return }
     homeBefore = before
@@ -556,8 +479,6 @@ final class AppModel {
   private func rememberDrafts() {
     guard let selected else { return }
     drafts[selected] = draft
-    let questions = thread.questionDrafts
-    roleQuestionDrafts[selected] = questions.isEmpty ? nil : questions
   }
   func openTask(_ id: Int64, prepare: Bool = false) {
     guard !busy && !closing else { return }
@@ -577,15 +498,11 @@ final class AppModel {
     control = nil
     report = nil
     reportRevision = nil
-    thread = ThreadStore(questionDrafts: roleQuestionDrafts[id] ?? [:])
+    thread = ThreadStore()
     workspace = nil
     changes = nil
     changesError = nil
     changesKey = nil
-    files = nil
-    filesError = nil
-    filesKey = nil
-    previews = [:]
     executionMembers = [:]
     taskCrew = nil
     executionLoaded = nil
@@ -662,86 +579,6 @@ final class AppModel {
       }
     }
   }
-  private func loadFiles(session: String) {
-    guard filesShown, let selected, let key = currentChangesKey, filesKey != key else {
-      filesRefresh.needed = false
-      return
-    }
-    filesRefresh.needed = true
-    guard filesRefresh.ready && !closing else { scheduleRefresh(); return }
-    filesRefresh.begin()
-    let epoch = generation
-    native.call(NativeRequests.Files(task_id: selected, session: session)) { [weak self] result in
-      guard let self else { return }
-      self.filesRefresh.inFlight = false
-      defer { self.scheduleRefresh() }
-      guard self.generation == epoch && !self.closing else {
-        self.filesRefresh.needed = true
-        return
-      }
-      self.filesRefresh.finish(success: result.isSuccess)
-      guard key == self.currentChangesKey else { self.filesRefresh.needed = true; return }
-      if case .failure(let failure) = result { self.filesError = failure.message }
-      if case .success(let value) = result {
-        self.filesKey = key
-        self.filesError = nil
-        if self.files != value { self.files = value }
-        // Open files are read again when the workspace moved on.
-        for (tile, preview) in self.previews {
-          if case .loaded(let content) = preview {
-            self.openFile(content.path, name: content.display_path, tile: tile, quietly: true)
-          }
-        }
-      }
-    }
-  }
-  func openFile(_ path: [UInt8], name: String, tile: Int, quietly: Bool = false) {
-    guard let selected, let control else { return }
-    if !quietly {
-      arriving.remove(tile)
-      previews[tile] = .loading(path: path, name: name)
-      previewsChosen?(selected, previews)
-    }
-    let epoch = generation
-    native.call(NativeRequests.ReadFile(task_id: selected, session: control.session, path: path)) {
-      [weak self] result in
-      guard let self, self.generation == epoch, self.previews[tile]?.path == path else { return }
-      switch result {
-      case .success(let content): if self.previews[tile] != .loaded(content) { self.previews[tile] = .loaded(content) }
-      case .failure(let failure): self.previews[tile] = .failed(path: path, name: name, message: failure.message)
-      }
-    }
-  }
-  func closeFile(tile: Int) {
-    previews[tile] = nil
-    if let selected { previewsChosen?(selected, previews) }
-  }
-  // A file dragged or split into a panel tile.
-  func open(_ item: PaneDrag, tile: Int) {
-    switch item {
-    case .file(let path, let name): openFile(path, name: name, tile: tile)
-    case .threadFile(let path): openFile(atPath: path, tile: tile)
-    case .tile: break
-    }
-  }
-  // A path from the thread, absolute or relative to the workspace.
-  func openFile(atPath path: String, tile: Int) {
-    guard let relative = Self.relative(path, in: workspace?.path) else {
-      previews[tile] = .failed(path: Array(path.utf8), name: path, message: "The file is outside the task's folder")
-      return
-    }
-    openFile(Array(relative.utf8), name: relative, tile: tile)
-    arriving.insert(tile)
-  }
-  nonisolated static func relative(_ path: String, in root: String?) -> String? {
-    var path = path
-    if path.hasPrefix("/") {
-      guard let root, path.hasPrefix(root + "/") else { return nil }
-      path = String(path.dropFirst(root.count + 1))
-    }
-    while path.hasPrefix("./") { path = String(path.dropFirst(2)) }
-    return path.isEmpty ? nil : path
-  }
   private func loadExecution(_ id: Int64, session: String) {
     guard executionLoaded != id else { executionRefresh.needed = false; return }
     executionRefresh.needed = true
@@ -792,7 +629,6 @@ final class AppModel {
     if let selected { loadExecution(selected, session: value.control.session) }
     if workspace != value.workspace { workspace = value.workspace }
     loadChanges(session: value.control.session)
-    loadFiles(session: value.control.session)
   }
   private func failed(
     _ failure: NativeFailure, formError: (@MainActor @Sendable (String) -> Void)? = nil
@@ -873,49 +709,12 @@ final class AppModel {
     case respondElicitation(ElicitationDecision, JSON?)
     case answerLimit(LimitChoice)
   }
-  // A task role's saved name and mark, from the attempts seen in this task.
-  // The task's pinned crew names every role, including ones that have not run yet.
-  // The effort the task's crew pins for a role, nil for the Lead, while it runs
-  // the model the crew gave it; a model switched at a limit has none to show.
-  func taskEffort(role: String?, model: String) -> Effort? {
-    let member = taskCrew?.members.first { role == nil ? $0.lead : $0.name == role }
-    guard let member, member.model?.model == model else { return nil }
-    return member.effort
-  }
   func roleLabel(_ id: String) -> (name: String, symbol: RoleSymbol?) {
     if let member = executionMembers[id] { return (member.name, member.symbol) }
     if let role = thread.entries.values.lazy.compactMap({ $0.render.role }).first(where: { $0.id == id }) {
       return (role.name ?? id, role.symbol)
     }
     return (id, nil)
-  }
-  func askRole(_ attempt: Int64, text: String) {
-    guard canAct, let selected, let control, control.can_ask_role == true else { return }
-    let action = TaskAction.askRole(session: control.session, revision: control.revision,
-      workflow: control.workflow_revision, attempt: attempt, text: text)
-    busy = true
-    error = nil
-    let epoch = generation
-    native.call(NativeRequests.Action(task_id: selected, action: action)) { [weak self] result in
-      guard let self else { return }
-      self.finishedRequest()
-      switch result {
-      case .success(let value):
-        let id = "branch-\(attempt)"
-        if self.roleQuestionDrafts[selected]?[id]?.trimmingCharacters(in: .whitespacesAndNewlines) == text {
-          self.roleQuestionDrafts[selected]?[id] = nil
-        }
-        if self.selected == selected {
-          let row = self.thread.row(id)
-          if row.questionDraft.trimmingCharacters(in: .whitespacesAndNewlines) == text { row.questionDraft = "" }
-        }
-        guard !self.closing && self.generation == epoch && self.visible else { return }
-        self.control = value.control
-        self.poll()
-      case .failure(let failure):
-        if !self.closing && self.generation == epoch && self.visible { self.failed(failure) }
-      }
-    }
   }
   func action(_ name: Action) {
     guard canAct, let selected, let control else { return }
@@ -980,6 +779,7 @@ final class AppModel {
   }
   func sendMessage() { send(draft + attachmentText(attachments), composedDraft: draft) }
   func answer(_ option: QuestionOption) { send(option.label) }
+  func answer(text: String) { send(text) }
   // A chosen option answers exactly like typing its label; the draft stays as it is.
   private func send(_ text: String, composedDraft: String? = nil) {
     guard canAct, let selected, let control,
@@ -1154,12 +954,6 @@ final class AppModel {
     submit(NativeRequests.PrepareCLIUpdate(provider: client.provider, account: client.account,
       profile: client.profile, executable: client.executable), success: ready)
   }
-  func confirmCLIUpdate(_ plan: CLIUpdatePlan) {
-    submit(NativeRequests.ConfirmCLIUpdate(confirmation: plan.confirmation)) { self.updateHome($0) }
-  }
-  func cancelCLIUpdate() {
-    submit(NativeRequests.CancelCLIUpdate()) { self.updateHome($0) }
-  }
   func cancelConnection() {
     submit(NativeRequests.CancelConnection()) { self.updateHome($0) }
   }
@@ -1185,38 +979,21 @@ final class AppModel {
       self.applyCreation($0)
     }
   }
-  // "새 작업" from anywhere, by button or ⌘N, starts a fresh draft: no request,
-  // the default crew and the default branch. A draft with content is kept so one
-  // undo brings it back; roles, crews and existing tasks are untouched.
+  // New task from anywhere, by button or ⌘N: no request and the default branch,
+  // with the last team and folder.
   func startNewDraft() {
-    let current = NewTaskDraft(request: newRequest, choice: newChoice, base: base)
-    if !current.isEmpty { previousDraft = current }
     newRequest = ""
     newAttachments = []
     attachmentDraftID = UUID()
     base = ""
   }
-  func restoreDraft() {
-    guard let draft = previousDraft else { return }
-    newRequest = draft.request
-    newChoice = draft.choice
-    base = draft.base
-    previousDraft = nil
+  func cancelCreation() {
+    guard let creation, creation.active, creation.state != "stopping" else { return }
+    submit(NativeRequests.CancelTaskCreation(operation_id: creation.operation_id)) { self.applyCreation($0) }
   }
-  func cancelCreation() { stopCreation(fallback: false) }
-  func continueWithoutWorktree() { stopCreation(fallback: true) }
   // A failed creation stays on screen until the user closes it.
   func dismissCreation() {
     if creation?.active == false { creation = nil }
-  }
-  private func stopCreation(fallback: Bool) {
-    guard let creation, creation.active, creation.state != "stopping" else { return }
-    let id = creation.operation_id
-    if fallback {
-      submit(NativeRequests.ContinueWithoutWorktree(operation_id: id)) { self.applyCreation($0) }
-    } else {
-      submit(NativeRequests.CancelTaskCreation(operation_id: id)) { self.applyCreation($0) }
-    }
   }
   private func pollCreation() {
     guard let creation, creation.active, !creationPolling, opened, !closing else { return }
@@ -1294,10 +1071,6 @@ final class AppModel {
     changes = nil
     changesError = nil
     changesKey = nil
-    files = nil
-    filesError = nil
-    filesKey = nil
-    previews = [:]
     executionMembers = [:]
     taskCrew = nil
     executionLoaded = nil
@@ -1308,7 +1081,6 @@ final class AppModel {
     }
     if newRequest + attachmentText(newAttachments) == request {
       newRequest = ""
-      previousDraft = nil
       newAttachments = []
       attachmentDraftID = UUID()
       done()
@@ -1366,12 +1138,6 @@ final class AppModel {
       done($0)
     }
   }
-  func copyCrew(_ team: ExecutionSnapshot, name: String) {
-    submit(NativeRequests.CopyTeam(source: team.reference, name: name)) {
-      self.updateHome($0)
-      self.loadCrews()
-    }
-  }
   // The host keeps one default: with several crews left, deleting the default
   // needs the user's replacement; with one left, the host picks it.
   func deleteCrew(_ team: ExecutionSnapshot, replacement: Int64?) {
@@ -1382,13 +1148,6 @@ final class AppModel {
       self.refreshHome()
     }
   }
-  func makeDefaultCrew(_ team: ExecutionSnapshot) {
-    submit(NativeRequests.DefaultTeam(id: team.reference.id)) {
-      self.selectedTeam = team.reference.id
-      self.updateHome($0)
-      self.loadCrews()
-    }
-  }
   // MARK: Recommendations
 
   // Missing with an older host; every recommendation surface hides then.
@@ -1396,12 +1155,6 @@ final class AppModel {
   // Matched by role name, as the core does; renamed roles and Computer Use get none.
   func recommendation(for name: String) -> RoleRecommendation? {
     recommendations?.roles.first { $0.name == name && !$0.candidates.isEmpty }
-  }
-  func recommendedPick(for name: String) -> RoleRecommendationCandidate? {
-    guard let role = recommendation(for: name), let index = role.selected, role.candidates.indices.contains(index)
-    else { return nil }
-    let pick = role.candidates[index]
-    return pick.model != nil && pick.effort != nil ? pick : nil
   }
 
   struct RecommendationUndo {
@@ -1438,9 +1191,6 @@ final class AppModel {
     return recommendationRoles.contains { $0.reference == entry.expected }
   }
 
-  func addRecommendedRole(_ key: String) {
-    submit(NativeRequests.AddRecommendedRole(role: key)) { _ in self.crewEdited() }
-  }
   func applyRecommendations(roles: [Int64]) {
     let before = recommendationRoles.filter { roles.contains($0.id) }
     guard before.count == roles.count else { return }
@@ -1523,18 +1273,6 @@ final class AppModel {
       self.showDetail = true
     }
   }
-  var storageLabel: String {
-    guard let bytes = storage?.bytes else { return "Checking storage…" }
-    return "Storage "
-      + ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
-  }
-  var storageHelp: String {
-    let date = Date(timeIntervalSince1970: Double(storage?.measured_ms ?? 0) / 1000)
-    let measured =
-      storage?.measured_ms == nil ? "Not measured yet." : "Last measured: " + date.formatted()
-    return "\(Product.name) data, including Trash. Checked every 5 minutes.\n" + measured
-      + (storage?.error.map { "\n" + $0 } ?? "")
-  }
   func refreshTrash(before: Int64? = nil) {
     guard opened && !closing else { return }
     native.call(NativeRequests.Trash(before: before)) {
@@ -1594,12 +1332,12 @@ final class AppModel {
           self.draft = ""
         }
         self.drafts.removeValue(forKey: id)
-        self.roleQuestionDrafts.removeValue(forKey: id)
         self.elicitationDrafts.removeValue(forKey: id)
         self.messageReceipts.removeValue(forKey: id)
         self.updateHome(value)
         self.reloadOlderTasks()
         self.refreshTrash()
+        self.refreshArchive()
       case .failure(let failure): self.failed(failure)
       }
       self.finishedRequest()
@@ -1693,7 +1431,6 @@ final class AppModel {
     homeRefresh.needed = false
     storageRefresh.needed = false
     changesRefresh.needed = false
-    filesRefresh.needed = false
     executionRefresh.needed = false
     native.call(NativeRequests.Shutdown()) { [weak self] result in
       switch result {
@@ -1715,14 +1452,6 @@ enum CrewChoice: Equatable {
 }
 
 // A new-task draft: the request, the crew choice and the starting branch.
-struct NewTaskDraft: Equatable {
-  let request: String
-  let choice: CrewChoice?
-  let base: String
-  var isEmpty: Bool {
-    request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && choice == nil && base.isEmpty
-  }
-}
 
 // Metadata from the latest host response, shared by model menus and usage marks.
 enum ProviderDirectory {
@@ -1793,21 +1522,3 @@ private extension Result {
   var isSuccess: Bool { if case .success = self { return true }; return false }
 }
 
-// What the Files tab shows for one file.
-enum FilePreview: Equatable {
-  case loading(path: [UInt8], name: String)
-  case loaded(WorkspaceFileContent)
-  case failed(path: [UInt8], name: String, message: String)
-  var path: [UInt8] {
-    switch self {
-    case .loading(let path, _), .failed(let path, _, _): return path
-    case .loaded(let content): return content.path
-    }
-  }
-  var name: String {
-    switch self {
-    case .loading(_, let name), .failed(_, let name, _): return name
-    case .loaded(let content): return content.display_path
-    }
-  }
-}

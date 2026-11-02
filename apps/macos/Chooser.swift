@@ -20,6 +20,10 @@ struct Choice: Identifiable {
   var recommended = false
   // A row shown but not pickable; the detail says why.
   var enabled = true
+  // A taller row in bold, for a short list of big choices such as teams.
+  var strong = false
+  // The Lead's tile before the title.
+  var lead = false
   let pick: @MainActor () -> Void
 }
 
@@ -105,7 +109,7 @@ struct ChoiceList: View {
     }
     .padding(6)
     .frame(width: width)
-    .background(Palette.sheet)
+    .background(Palette.card)
     // Without a filter the list itself takes the keys.
     .focusable(!filters)
     .focused($focused)
@@ -131,10 +135,11 @@ struct ChoiceList: View {
       close()
     } label: {
       HStack(spacing: 8) {
+        if choice.lead { RoleTile(symbol: .compass, size: 22) }
         if let provider = choice.provider { ProviderMark(provider: provider, size: 6) }
         Text(choice.title)
-          .font(choice.mono ? Typeface.mono(12) : Typeface.text(12.5))
-          .foregroundStyle(choice.recommended ? Palette.brass : Palette.black)
+          .font(choice.mono ? Typeface.mono(12) : Typeface.text(choice.strong ? 13 : 12.5, choice.strong ? .semibold : .regular))
+          .foregroundStyle(choice.recommended ? Palette.brass : Palette.ink)
           .lineLimit(1).truncationMode(.middle)
         if let tag = choice.tag {
           Text(tag).font(Typeface.text(10.5)).foregroundStyle(Palette.fog)
@@ -149,10 +154,8 @@ struct ChoiceList: View {
         Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.ink)
           .frame(width: 12).opacity(choice.selected ? 1 : 0).accessibilityHidden(true)
       }
-      .padding(.horizontal, 10).frame(height: 28)
-      .background(
-        RoundedRectangle(cornerRadius: 7).fill(choice.selected ? Palette.selection : on ? Palette.soft : .clear)
-      )
+      .padding(.horizontal, 10).frame(height: choice.strong || choice.lead ? 38 : 28)
+      .background(RoundedRectangle(cornerRadius: 7).fill(on ? Palette.soft : .clear))
       .contentShape(Rectangle())
     }
     .buttonStyle(.tactile)

@@ -41,7 +41,7 @@ struct ElicitationCard: View {
     VStack(alignment: .leading, spacing: 12) {
       HStack(alignment: .firstTextBaseline, spacing: 8) {
         Text(link == nil ? "Input requested" : "Link requested").font(Typeface.text(13.5, .semibold))
-          .foregroundStyle(Palette.black)
+          .foregroundStyle(Palette.ink)
         if !server.isEmpty { Text(verbatim: server).font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1) }
         Spacer(minLength: 8)
         Button { respond(.cancel, nil) } label: {
@@ -186,7 +186,7 @@ private struct ElicitationFieldView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 5) {
       HStack(spacing: 6) {
-        Text(verbatim: field.title).font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.black)
+        Text(verbatim: field.title).font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.ink)
         if !field.required { Text("Optional").font(Typeface.text(11.5)).foregroundStyle(Palette.fog) }
       }
       if !field.note.isEmpty {
@@ -242,7 +242,7 @@ private struct ElicitationFieldView: View {
         Text(verbatim: title)
       }
       .font(Typeface.text(12.5, on ? .medium : .regular))
-      .foregroundStyle(on && !check ? Palette.onBrand : Palette.black)
+      .foregroundStyle(on && !check ? Palette.onBrand : Palette.ink)
       .padding(.horizontal, 10).frame(height: 28)
       .background(RoundedRectangle(cornerRadius: 7).fill(on && !check ? Palette.brand : Palette.sheet))
       .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(on && !check ? .clear : Palette.rule))
@@ -250,5 +250,40 @@ private struct ElicitationFieldView: View {
     }
     .buttonStyle(.tactile)
     .accessibilityAddTraits(on ? .isSelected : [])
+  }
+}
+
+// Chips that wrap to the next line.
+struct Flow: Layout {
+  var spacing: CGFloat = 4
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let width = proposal.width ?? .infinity
+    var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, widest: CGFloat = 0
+    for view in subviews {
+      let size = view.sizeThatFits(.unspecified)
+      if x > 0 && x + size.width > width {
+        y += line + spacing
+        x = 0
+        line = 0
+      }
+      x += size.width + spacing
+      line = max(line, size.height)
+      widest = max(widest, x - spacing)
+    }
+    return CGSize(width: widest, height: y + line)
+  }
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    var x = bounds.minX, y = bounds.minY, line: CGFloat = 0
+    for view in subviews {
+      let size = view.sizeThatFits(.unspecified)
+      if x > bounds.minX && x + size.width > bounds.maxX {
+        y += line + spacing
+        x = bounds.minX
+        line = 0
+      }
+      view.place(at: CGPoint(x: x, y: y), proposal: .unspecified)
+      x += size.width + spacing
+      line = max(line, size.height)
+    }
   }
 }

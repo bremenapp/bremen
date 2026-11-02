@@ -94,9 +94,9 @@ struct LimitCard: View {
     return VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 8) {
         Image(systemName: "gauge.with.dots.needle.67percent").font(.system(size: 13))
-          .foregroundStyle(Palette.black)
+          .foregroundStyle(Palette.ink)
         if let symbol = role.symbol { RoleMark(symbol: symbol, size: 15) }
-        Text(role.name).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
+        Text(role.name).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.ink)
         ProviderMark(provider: question.model.provider, size: 6)
         Text(question.model.model).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
         Spacer()
@@ -158,7 +158,7 @@ struct LimitCard: View {
     } label: {
       HStack(spacing: 12) {
         Radio(on: on)
-        Text(title).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.black)
+        Text(title).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.ink)
         Spacer()
         trailing()
       }
@@ -181,7 +181,7 @@ struct LimitCard: View {
       HStack(spacing: 12) {
         Radio(on: on)
         Text(otherAccounts ? "Switch account or model" : "Switch model").font(Typeface.text(13, .semibold))
-          .foregroundStyle(Palette.black)
+          .foregroundStyle(Palette.ink)
       }
       ForEach(others, id: \.model) { capability in
         Button {
@@ -191,7 +191,7 @@ struct LimitCard: View {
           HStack(spacing: 8) {
             ProviderMark(provider: capability.model.provider, size: 7)
             Text(capability.model.model).font(Typeface.text(12)).monospacedDigit()
-              .foregroundStyle(pick == .other(capability.model) ? Palette.black : Palette.ink)
+              .foregroundStyle(pick == .other(capability.model) ? Palette.ink : Palette.ink)
             if let account = ModelChoices.accountLabel(capability.model, in: question.models) {
               Text("· \(account)").font(Typeface.text(12)).foregroundStyle(Palette.fog)
             }
@@ -217,7 +217,7 @@ struct LimitCard: View {
       .padding(.leading, 30)
       if let chosen = chosenOther, case .levels(let values) = chosen.effort {
         HStack(spacing: 8) {
-          Text("effort").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.black)
+          Text("effort").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.ink)
           Chooser(width: 180) {
             [ChoiceSection(choices: values.map { value in
               Choice(id: value, title: value, selected: effort == .level(value)) { effort = .level(value) }
@@ -225,7 +225,7 @@ struct LimitCard: View {
           } label: {
             HStack(spacing: 6) {
               Text(EffortText.text(effort) ?? "Choose").font(Typeface.text(12)).monospacedDigit()
-                .foregroundStyle(effort == nil ? Palette.fog : Palette.black)
+                .foregroundStyle(effort == nil ? Palette.fog : Palette.ink)
               Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(Palette.fog)
             }

@@ -18,17 +18,6 @@ struct TrunkEntry: Identifiable, Equatable {
 @Observable final class TrunkRowState {
   var expanded: Bool?
   var opened: Set<String> = []
-  var questionDraft = ""
-  var selectedChoice: Int?
-  @ObservationIgnored private var choiceOptions: [QuestionOption] = []
-  var arrivalConsumed = false
-
-  func receiveChoices(_ options: [QuestionOption]) {
-    // A role runs while the Lead's choices are temporarily absent.
-    guard !options.isEmpty else { return }
-    if !choiceOptions.isEmpty && choiceOptions != options { selectedChoice = nil }
-    choiceOptions = options
-  }
 }
 
 // One task's received display items and view choices. No event assembly, chapter
@@ -43,25 +32,16 @@ struct TrunkEntry: Identifiable, Equatable {
   private(set) var opened = false
   private(set) var changesRevision: UInt64 = 0
   @ObservationIgnored private var states: [String: TrunkRowState] = [:]
-  // Only the most recently hidden question can resume after a role answer.
-  @ObservationIgnored private var hiddenQuestion: (id: String, state: TrunkRowState)?
   @ObservationIgnored private var seen: Set<String> = []
   @ObservationIgnored private let parseMarkdown: (String, Bool) -> ParsedMarkdown
-  init(questionDrafts: [String: String] = [:],
-       parseMarkdown: @escaping (String, Bool) -> ParsedMarkdown = { ParsedMarkdown($0, keepLines: $1) }) {
+  init(parseMarkdown: @escaping (String, Bool) -> ParsedMarkdown = { ParsedMarkdown($0, keepLines: $1) }) {
     self.parseMarkdown = parseMarkdown
-    for (id, text) in questionDrafts { row(id).questionDraft = text }
   }
   @ObservationIgnored private var deleted: [String: UInt64] = [:]
   @ObservationIgnored private var metadataRevision: UInt64 = 0
 
   var items: [TrunkEntry] { order.compactMap { entries[$0] } }
   var firstOrdinal: Int64? { order.first.flatMap { entries[$0]?.ordinal } }
-  // Keep text from earlier pages too; changing tasks discards the received rows.
-  var questionDrafts: [String: String] {
-    states.compactMapValues { $0.questionDraft.isEmpty ? nil : $0.questionDraft }
-  }
-
   func row(_ id: String) -> TrunkRowState {
     if let value = states[id] { return value }
     let value = TrunkRowState()
@@ -80,22 +60,13 @@ struct TrunkEntry: Identifiable, Equatable {
     for id in batch.deleted {
       guard entries[id].map({ $0.revision <= batch.head_revision }) ?? true else { continue }
       deleted[id] = max(deleted[id, default: 0], batch.head_revision)
-      if let old = entries.removeValue(forKey: id) {
-        reordered = true
-        if case .question = old.value {
-          hiddenQuestion = states[id].flatMap { $0.selectedChoice == nil ? nil : (id, $0) }
-        }
-      }
+      if entries.removeValue(forKey: id) != nil { reordered = true }
       states[id] = nil
     }
     for item in batch.items {
       if deleted[item.id].map({ $0 >= item.revision }) == true { continue }
       let previous = entries[item.id]
       if let previous, previous.revision >= item.revision { continue }
-      if case .question = item.value {
-        if let hiddenQuestion, hiddenQuestion.id == item.id { states[item.id] = hiddenQuestion.state }
-        hiddenQuestion = nil
-      }
       let arrival = delivery == .changes && !seen.contains(item.id) ? item.revision : 0
       seen.insert(item.id)
       entries[item.id] = Self.entry(item, previous: previous, arrival: arrival, parse: parseMarkdown)

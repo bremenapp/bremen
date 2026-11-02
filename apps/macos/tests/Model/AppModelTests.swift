@@ -49,99 +49,14 @@ final class FakeNative: NativeCalling {
   func request(_ op: String) -> JSON { pending.first { $0.request["op"].text == op }!.request }
 }
 @main struct AppModelTests {
-  // Split view: splits on each edge, the sibling takes a closed tile's space,
-  // resizing keeps both sides at the minimum, and a split needs room.
-  static func checkPaneTiles() {
-    var layout = PaneLayout(tab: .files)
-    precondition(layout.single && layout.focused == 0 && layout.focusedTab == .files)
-    let right = layout.split(0, .right, tab: .changes)!
-    precondition(layout.root == .split(.horizontal, fraction: 0.5, .tile(PaneTile(id: 0, tab: .files)), .tile(PaneTile(id: right, tab: .changes))))
-    precondition(layout.focused == right && layout.focusedTab == .changes)
-    let above = layout.split(right, .top, tab: .changes)!
-    precondition(layout.tiles.map(\.id) == [0, above, right])
-    layout.focusedTab = .files
-    precondition(layout.tiles.first { $0.id == above }?.tab == .files)
-    layout.move(0, to: right, .bottom)
-    precondition(layout.tiles.map(\.id) == [above, right, 0] && layout.focused == 0)
-    layout.resize([], to: 0.3)
-    guard case .split(.vertical, let fraction, _, _) = layout.root else { preconditionFailure("root") }
-    precondition(fraction == 0.3)
-    layout.close(right)
-    layout.close(above)
-    precondition(layout.single && layout.tiles.map(\.id) == [0])
-    layout.close(0)
-    precondition(layout.single, "the last tile stays")
-    precondition(PaneLayout.clamp(0.05, length: 600, minimum: 140) > 0.23 && PaneLayout.clamp(0.95, length: 600, minimum: 140) < 0.77)
-    precondition(PaneLayout.clamp(0.9, length: 200, minimum: 140) == 0.5)
-    precondition(PaneLayout.edges(for: CGSize(width: 320, height: 700)) == [.top, .bottom])
-    precondition(PaneLayout.edges(for: CGSize(width: 560, height: 200)) == [.left, .right])
-    precondition(PaneLayout.edges(for: CGSize(width: 300, height: 200)).isEmpty)
-    // No room either way: the file opens in the tile itself.
-    var narrow = PaneLayout(tab: .changes)
-    precondition(narrow.place(at: 0, .right, size: CGSize(width: 300, height: 200)) == 0 && narrow.focusedTab == .files)
-    precondition(narrow.place(at: 0, .right, size: CGSize(width: 320, height: 700)) == 1, "falls back to below")
-    guard case .split(.vertical, _, _, _) = narrow.root else { preconditionFailure("split below") }
-    precondition(DropZone.at(CGPoint(x: 300, y: 350), in: CGSize(width: 320, height: 700), allowed: [.top, .bottom]) == .middle)
-    precondition(DropZone.at(CGPoint(x: 160, y: 680), in: CGSize(width: 320, height: 700), allowed: [.top, .bottom]) == .edge(.bottom))
-    // A task's panel comes back as it was saved, tiles, focus and open files.
-    var saved = PaneMemory(task: 7, stamp: PaneMemory.stamp(request: "Fix retry", workspace: "/w"), open: true, layout: narrow)
-    precondition(saved.stamp != PaneMemory.stamp(request: "Fix retry", workspace: "/v"))
-    saved.files = [1: PaneMemory.File(path: Array("src/a.ts".utf8), name: "src/a.ts")]
-    let restored = try! JSONDecoder().decode(PaneMemory.self, from: JSONEncoder().encode(saved))
-    precondition(restored == saved && restored.layout.tiles.map(\.id) == [0, 1] && restored.layout.focused == 1)
-    let payload = try! JSONDecoder().decode(PaneDrag.self, from: JSONEncoder().encode(PaneDrag.file(path: [97], name: "a")))
-    precondition(payload == .file(path: [97], name: "a"))
-  }
-  // The Files tab: folders before files, changed folders open, the green bar
-  // on the lines a patch adds, and highlighting that keeps every character.
-  static func checkFilesTab() {
-    let entries = ["README.md", "src", "src/b.ts", "src/a", "src/a/z.ts", "Docs"].map { name in
-      WorkspaceTree.Entry(
-        path: Array(name.utf8), display_path: name,
-        kind: ["src", "src/a", "Docs"].contains(name) ? .directory : .file)
-    }
-    let index = FileIndex(WorkspaceTree(entries: entries, truncated: false))
-    let names = { (rows: [Int]) in rows.map { index.nodes[$0].entry.display_path } }
-    precondition(names(index.visible(open: [])) == ["Docs", "src", "README.md"])
-    let open = Set(FileIndex.ancestors(Array("src/a/z.ts".utf8)))
-    precondition(open == [Array("src".utf8), Array("src/a".utf8)])
-    precondition(names(index.visible(open: open)) == ["Docs", "src", "src/a", "src/a/z.ts", "src/b.ts", "README.md"])
-    precondition(names(index.matching("Z.TS", limit: 10)) == ["src/a/z.ts"])
-    let patch = "--- a/x\n+++ b/x\n@@ -1,3 +1,4 @@\n a\n-b\n+c\n+d\n e\n@@ -10,1 +11,2 @@\n f\n+g\n"
-    precondition(addedLines(patch) == [2, 3, 12])
-    let code = "let a = \"x // y\" // note\n/* one\ntwo */ return 42"
-    let lines = Highlighter.lines(code, ext: "ts")
-    precondition(lines.map { String($0.characters) } == code.components(separatedBy: "\n"))
-    let colors = lines[0].runs.compactMap { run in run.foregroundColor.map { (String(lines[0][run.range].characters), $0) } }
-    precondition(colors.map(\.0) == ["let", "\"x // y\"", "// note"])
-    precondition(lines[1].runs.count == 1 && lines[2].runs.contains { String(lines[2][$0.range].characters) == "42" })
-    precondition(Highlighter.lines("plain", ext: "txt")[0].runs.allSatisfy { $0.foregroundColor == nil })
-    // Thread paths open relative to the workspace and never outside it.
-    precondition(AppModel.relative("/w/src/a.ts", in: "/w") == "src/a.ts")
-    precondition(AppModel.relative("./src/a.ts", in: "/w") == "src/a.ts")
-    precondition(AppModel.relative("/other/a.ts", in: "/w") == nil && AppModel.relative("/w", in: "/w") == nil)
-    precondition(AppModel.relative("/wx/a.ts", in: "/w") == nil)
-  }
   static func main() async throws {
     if CommandLine.arguments.contains("--scroll") { return }
     checkObservationAndRowState()
-    checkPaneDragStorage()
-    precondition(AccountRow.caveat(CLICompatibility(
-      status: .testedVersion, tested_versions: ["1.4.7"], unverified: ["Antigravity terminal sandbox"]))
-      == "Your Antigravity terminal sandbox is off in \(Product.name). \(Product.name)'s sandbox limits file writes, not network access or reads.")
-    precondition(AccountRow.caveat(CLICompatibility(
-      status: .testedVersion, tested_versions: ["2.1.305"], unverified: [])) == nil)
-    precondition(ApprovalCard.reason(fixtureJSON(
+    checkMessageParts()
+    precondition(ApprovalPrompt.reason(fixtureJSON(
       #"{"input":{"command":"git push","description":"Push the branch","dangerouslyDisableSandbox":true}}"#))
       == "Runs outside Claude Code's sandbox. Push the branch")
-    precondition(ApprovalCard.reason(fixtureJSON(#"{"input":{"description":"List files"}}"#)) == "List files")
-    let visibility = "\(Product.name) conversations may appear in the Codex app. Personal settings and conversation history are preserved."
-    for checks in [[], ["Codex desktop visibility"], ["Codex desktop visibility", "Codex source metadata"], ["durable hidden threads"]] {
-      let hint = checks.contains("Codex source metadata") || checks.contains("durable hidden threads")
-        ? "\nThis CLI hasn't confirmed support for \(Product.name)'s visibility hint." : ""
-      precondition(AccountRow.caveat(CLICompatibility(
-        status: .testedVersion, tested_versions: ["0.159.2"], unverified: checks), provider: "codex") == visibility + hint)
-    }
+    precondition(ApprovalPrompt.reason(fixtureJSON(#"{"input":{"description":"List files"}}"#)) == "List files")
 
     checkProviderMetadata()
     checkReportRevisions()
@@ -203,9 +118,7 @@ final class FakeNative: NativeCalling {
     checkTaskAccountLabels()
     checkSpeedLines()
     checkOlderTaskPages()
-    try checkTaskPullRequests()
     checkQuestionAnswer()
-    checkRoleQuestionChoice()
     checkTaskAlerts()
     checkNotificationPreferences()
     try await checkNotificationNavigation()
@@ -226,10 +139,7 @@ final class FakeNative: NativeCalling {
     checkUsageLimitOverlap()
     checkRecommendationUndo()
     checkElicitationAnswer()
-    checkRoleQuestionDrafts()
     checkTaskTitle()
-    checkFilesTab()
-    checkPaneTiles()
     checkUsageRefresh()
     try await checkShutdownPreflight()
     print("Native model lifecycle checks passed")
@@ -489,74 +399,6 @@ private func checkTaskTitle() {
   precondition("#123 회귀 확인".taskTitle == "#123 회귀 확인")
 }
 
-// Unsent role questions follow the task, without retaining its loaded history.
-private func checkRoleQuestionDrafts() {
-  let native = FakeNative()
-  let model = AppModel(native: native)
-  model.shown()
-  model.open()
-  native.reply("open", fixtureHome())
-  model.openTask(1)
-  native.reply("open_task", view("first"))
-  model.draft = "Main message draft"
-  model.thread.row("branch-2").questionDraft = "First task question"
-  model.thread.row("branch-3").questionDraft = "Earlier role question"
-  model.openTask(2)
-  native.reply("open_task", view("second"))
-  precondition(model.thread.row("branch-2").questionDraft.isEmpty,
-    "Matching row IDs in different tasks do not share question drafts")
-  model.thread.row("branch-2").questionDraft = "Second task question"
-  model.openTask(1)
-  native.reply("open_task", view("first-again"))
-  precondition(model.draft == "Main message draft")
-  precondition(model.thread.row("branch-2").questionDraft == "First task question",
-    "A role question draft survives navigating to another task and back")
-  // The earlier row need not be in the newly loaded page to keep its draft.
-  model.thread.row("branch-2").questionDraft = ""
-  model.openTask(2)
-  native.reply("open_task", view("second-again"))
-  precondition(model.thread.row("branch-2").questionDraft == "Second task question")
-  model.openTask(1)
-  native.reply("open_task", view("first-third"))
-  precondition(model.thread.row("branch-2").questionDraft.isEmpty,
-    "Clearing a draft does not restore an older cached value")
-  precondition(model.thread.row("branch-3").questionDraft == "Earlier role question")
-  model.openTask(1)
-  native.reply("open_task", view("reattached"))
-  precondition(model.thread.row("branch-3").questionDraft == "Earlier role question",
-    "Reattaching the same task preserves unsent role questions")
-  guard case .object(var control) = fixtureControl("reattached") else { preconditionFailure() }
-  control["can_ask_role"] = .bool(true)
-  model.control = try! JSONDecoder().decode(ControlSnapshot.self, from: JSONEncoder().encode(JSON.object(control)))
-  model.askRole(3, text: "Earlier role question")
-  native.reply("action", error: "Question was not accepted")
-  precondition(model.thread.row("branch-3").questionDraft == "Earlier role question",
-    "A failed question keeps its draft for retry")
-  model.askRole(3, text: "Earlier role question")
-  native.reply("action", .object(["control": .object(control)]))
-  model.openTask(2)
-  native.reply("open_task", view("after-send"))
-  model.openTask(1)
-  native.reply("open_task", view("sent"))
-  precondition(model.thread.row("branch-3").questionDraft.isEmpty,
-    "An accepted question does not reappear as an unsent draft")
-  model.control = try! JSONDecoder().decode(ControlSnapshot.self, from: JSONEncoder().encode(JSON.object(control)))
-  model.thread.row("branch-3").questionDraft = "Accepted while hidden"
-  model.askRole(3, text: "Accepted while hidden")
-  model.detached()
-  native.reply("action", .object(["control": .object(control)]))
-  model.shown()
-  native.reply("open_task", view("shown-after-send"))
-  precondition(model.thread.row("branch-3").questionDraft.isEmpty,
-    "A question accepted while the window is closed does not return as a draft")
-  model.thread.row("branch-3").questionDraft = "Discard on trash"
-  model.trashTask(1)
-  native.reply("trash_task", fixtureHome())
-  model.openTask(1)
-  native.reply("open_task", view("restored"))
-  precondition(model.thread.row("branch-3").questionDraft.isEmpty,
-    "Trashing a task clears its role questions together with its message draft")
-}
 
 // An MCP form answer goes to its prompt; declining never carries what was typed.
 private func checkElicitationAnswer() {
@@ -633,21 +475,25 @@ private func checkThreadDoesNotWaitForExecution() {
   precondition(!model.trunk.isEmpty)
 }
 
-// "새 작업" starts a fresh draft from anywhere and keeps the previous one for a
-// single restore. An empty draft never replaces a kept one.
+private func checkMessageParts() {
+  let sent = AttachedMessage("Fix this\n\nAttached files:\n- a b.png: /data/attachments/1/x.png\n- notes.txt: /data/2.txt")
+  precondition(sent.body == "Fix this" && sent.files.map(\.name) == ["a b.png", "notes.txt"])
+  precondition(sent.files[0].path == "/data/attachments/1/x.png")
+  precondition(AttachedMessage("Just words").body == "Just words" && AttachedMessage("Just words").files.isEmpty)
+  precondition(Clock.format(42_000) == "0:42" && Clock.format(72_000) == "1:12" && Clock.format(4_320_000) == "1h 12m")
+  precondition(TokenCount.text(246_000) == "246k" && TokenCount.text(900) == "900" && TokenCount.text(1_500_000) == "1.5M")
+  precondition(TrunkView.column(for: 1040) == 680 && TrunkView.margin(for: 1040) == 180)
+  precondition(TrunkView.column(for: 676) == 620 && TrunkView.margin(for: 676) == 28)
+}
+
+// New task starts a fresh draft from anywhere and keeps the last team.
 private func checkNewDraft() {
   let model = AppModel(native: FakeNative())
   model.newRequest = "결제 재시도 막기"
   model.newChoice = .roles([5])
   model.base = "refs/heads/dev"
   model.startNewDraft()
-  precondition(model.newRequest.isEmpty && model.newChoice == nil && model.base.isEmpty)
-  precondition(model.previousDraft?.request == "결제 재시도 막기")
-  model.startNewDraft()
-  precondition(model.previousDraft?.choice == .roles([5]))
-  model.restoreDraft()
-  precondition(model.newRequest == "결제 재시도 막기" && model.newChoice == .roles([5]))
-  precondition(model.base == "refs/heads/dev" && model.previousDraft == nil)
+  precondition(model.newRequest.isEmpty && model.newChoice == .roles([5]) && model.base.isEmpty, "A new task keeps the last team")
 }
 
 private func checkTaskAlerts() {
@@ -716,88 +562,6 @@ private func checkTaskAlerts() {
   precondition(restarted.update([row(1, error)], preferences: defaults, showing: nil, active: false).isEmpty)
 }
 
-private func checkRoleQuestionChoice() {
-  let native = FakeNative()
-  let model = AppModel(native: native)
-  let text = "Which approach?"
-  let choices = fixtureJSON(#"[{"label":"Keep","description":"Keep current files","recommended":true},{"label":"Review","description":"Review once more","recommended":false}]"#)
-  let changedChoices = fixtureJSON(#"[{"label":"Keep","description":"Keep current files","recommended":true},{"label":"Review","description":"Review the new evidence","recommended":false}]"#)
-  func snapshot(_ revision: Int64, id: String = "question-lead-1", waiting: Bool = true,
-    options: JSON? = nil, deleted: [String] = []) -> JSON {
-    guard case .object(var reply) = view("choices"),
-      case .object(var control) = fixtureControl("choices"),
-      case .object(var thread) = fixtureThread() else { preconditionFailure() }
-    control["question"] = waiting ? .string(text) : .null
-    control["question_options"] = waiting ? options ?? choices : .array([])
-    control["can_ask_role"] = .bool(waiting)
-    control["running"] = .bool(!waiting)
-    control["workflow_revision"] = .integer(revision)
-    thread["head_revision"] = .integer(revision)
-    thread["total"] = .integer(waiting ? 1 : 0)
-    thread["deleted"] = .array(deleted.map(JSON.string))
-    thread["items"] = waiting ? .array([.object([
-      "id": .string(id), "ordinal": .integer(Int64.max), "revision": .integer(revision),
-      "value": .object(["question": .object(["id": .string(id), "text": .string(text), "author": .null])]),
-      "summary_text": .null, "render": fixtureThreadItem(0)["render"],
-    ])]) : .array([])
-    reply["control"] = .object(control)
-    reply["thread"] = .object(thread)
-    return .object(reply)
-  }
-  model.shown()
-  model.open()
-  native.reply("open", fixtureHome())
-  model.openTask(1)
-  native.reply("open_task", snapshot(1))
-  _ = NSApplication.shared
-  let host = NSHostingView(rootView: TaskThread(model: model).transaction { $0.disablesAnimations = true })
-  host.frame = NSRect(x: 0, y: 0, width: 700, height: 600)
-  func render() {
-    host.layoutSubtreeIfNeeded()
-    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-    host.layoutSubtreeIfNeeded()
-  }
-  render()
-  model.thread.row("question-lead-1").selectedChoice = 1
-  render()
-  for round in 0..<2 {
-    let hidden = snapshot(Int64(2 + round * 2), waiting: false, deleted: ["question-lead-1"])
-    model.askRole(2, text: "Explain the evidence")
-    native.reply("action", .object(["control": hidden["control"]]))
-    render()
-    precondition(model.thread.row("question-lead-1").selectedChoice == 1,
-      "Temporarily absent options do not clear the Lead's unsubmitted choice")
-    if round == 0 {
-      native.reply("poll", hidden)
-      render()
-      precondition(model.thread.entries["question-lead-1"] == nil)
-      model.poll()
-    }
-    // The second answer finishes between polls, so deletion and restoration coalesce.
-    native.reply("poll", snapshot(Int64(3 + round * 2)))
-    render()
-    precondition(model.thread.row("question-lead-1").selectedChoice == 1,
-      "The same Lead question keeps its choice after each role answer")
-  }
-  precondition(native.sent.filter { $0["op"].text == "action" }.allSatisfy { $0["action"]["action"].text == "ask_role" },
-    "Restoring a choice never submits it")
-  model.poll()
-  native.reply("poll", snapshot(6, options: changedChoices))
-  render()
-  precondition(model.thread.row("question-lead-1").selectedChoice == nil,
-    "Changed choice evidence clears an unsubmitted selection")
-  model.thread.row("question-lead-1").selectedChoice = 1
-  model.answer(model.control!.question_options[1])
-  native.reply("action", .object(["control": snapshot(7, waiting: false)["control"]]))
-  native.reply("poll", snapshot(8, id: "question-lead-3", options: changedChoices, deleted: ["question-lead-1"]))
-  render()
-  precondition(model.thread.row("question-lead-3").selectedChoice == nil,
-    "A new Lead question starts unselected even when its text and options are identical")
-  precondition(native.sent.filter { $0["op"].text == "action" && $0["action"]["action"].text == "message" }.count == 1,
-    "Only the explicit answer submits the selected label")
-  withExtendedLifetime(host) {}
-}
-
 private func checkQuestionAnswer() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -826,22 +590,6 @@ private func checkQuestionAnswer() {
   precondition(model.draft == "Unsent thought")
 }
 
-// The row names one PR: open over merged over closed, the newest within a state.
-private func checkTaskPullRequests() throws {
-  let model = AppModel(native: FakeNative())
-  func row(_ prs: String) throws -> TaskRow {
-    try JSONDecoder().decode(TaskRow.self, from: Data(#"{"id":1,"request":"Split","state":"Completed","prepared":true,"workspace":"/tmp","project":"/tmp","status":null,"title":null,"last_activity_ms":null,"pull_requests":[\#(prs)]}"#.utf8))
-  }
-  func pr(_ number: Int, _ state: String) -> String {
-    #"{"number":\#(number),"url":"https://github.com/o/r/pull/\#(number)","state":"\#(state)","title":null,"additions":null,"deletions":null}"#
-  }
-  let none = try row("")
-  precondition(model.pullRequests(none) == nil)
-  let split = model.pullRequests(try row([pr(1, "merged"), pr(2, "open"), pr(3, "open")].joined(separator: ",")))
-  precondition(split?.lead?.number == 3 && split?.all.count == 3 && split?.hasCard == true)
-  let followUp = model.pullRequests(try row([pr(4, "closed"), pr(5, "merged")].joined(separator: ",")))
-  precondition(followUp?.lead?.number == 5)
-}
 
 private func checkOlderTaskPages() {
   let native = FakeNative()
@@ -1596,16 +1344,6 @@ private func checkCreateTaskDrafts() {
   native.reply("poll_task_creation", creation("c2", "cancelled", extra: ["retained_task_id": .integer(9)]))
   precondition(model.creation == nil && model.newRequest == "edited while creation was pending" && !dismissed)
 
-  // The current-folder fallback ends ready like a normal creation.
-  model.createTask { dismissed = true }
-  native.reply("create_crew_task", creation("c3", "creating"))
-  model.continueWithoutWorktree()
-  guard case .object(var fallback) = created else { preconditionFailure() }
-  fallback["git_start"] = .null
-  fallback["without_worktree"] = .bool(true)
-  native.reply("continue_without_worktree", creation("c3", "ready", extra: ["result": .object(fallback)]))
-  precondition(model.creation == nil && model.newRequest.isEmpty && dismissed)
-
   // A failure stays on screen with the saved task until closed.
   model.newRequest = "again"
   model.createTask {}
@@ -1998,7 +1736,7 @@ private func checkObservationAndRowState() {
 
   let model = AppModel(native: FakeNative())
   let thread = Invalidations()
-  withObservationTracking { _ = TaskThread(model: model).body } onChange: { thread.increment() }
+  withObservationTracking { _ = TaskThread(model: model) { _ in }.body } onChange: { thread.increment() }
   model.draft = "Typing"
   model.draft += " another character"
   precondition(thread.count == 0, "Draft must not invalidate the actual thread body")
@@ -2009,22 +1747,18 @@ private func checkObservationAndRowState() {
   state.expanded = true
   state.opened.insert("work-1")
   state.opened.insert("instructions")
-  state.arrivalConsumed = true
   let first = TrunkEntry(id: "branch-1", ordinal: 1, value: .notice(id: "branch-1", text: "Before"), revision: 1,
     firstRevision: 0, markdown: [:], summary: nil, summaryText: nil)
   let next = TrunkEntry(id: "branch-1", ordinal: 1, value: .notice(id: "branch-1", text: "After"), revision: 2,
     firstRevision: 0, markdown: [:], summary: nil, summaryText: nil)
-  func row(_ entry: TrunkEntry, asks: Bool = false) -> TrunkRow {
-    TrunkRow(entry: entry, state: model.thread.row(entry.id), inspect: { _ in },
-      account: nil, effort: nil, lastUser: false, asks: asks, from: nil, decision: nil)
+  func row(_ entry: TrunkEntry) -> TrunkRow {
+    TrunkRow(entry: entry, state: model.thread.row(entry.id), inspect: { _ in }, lastUser: false)
   }
   let before = row(first)
   let after = row(next)
   precondition(before != after && after == row(next))
-  // A request that starts waiting for the user redraws the role that asked.
-  precondition(row(next, asks: true) != after)
   precondition(before.state === after.state && after.state.expanded == true)
-  precondition(after.state.opened == ["work-1", "instructions"] && after.state.arrivalConsumed)
+  precondition(after.state.opened == ["work-1", "instructions"])
   let renderedRow = Invalidations()
   withObservationTracking { _ = after.body } onChange: { renderedRow.increment() }
   model.draft += "."
@@ -2033,7 +1767,7 @@ private func checkObservationAndRowState() {
   _ = NSApplication.shared
   let threadBodies = Invalidations(), rowBodies = Invalidations()
   let host = NSHostingView(rootView: VStack {
-    BodyProbe(count: threadBodies) { AnyView(TaskThread(model: model).body) }
+    BodyProbe(count: threadBodies) { AnyView(TaskThread(model: model) { _ in }.body) }
     BodyProbe(count: rowBodies) { AnyView(after.body) }
   })
   host.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
@@ -2049,22 +1783,6 @@ private func checkObservationAndRowState() {
     "SwiftUI must not re-evaluate thread or row bodies for draft edits")
   withExtendedLifetime(host) {}
 
-}
-
-private func checkPaneDragStorage() {
-  let name = "app-pane-drag-\(UUID())"
-  let defaults = UserDefaults(suiteName: name)!
-  defer { defaults.removePersistentDomain(forName: name) }
-  let stored = AppStorage(wrappedValue: 320.0, "paneWidth", store: defaults)
-  var drag = PaneWidthDrag()
-  var writes = 0
-  for pixel in 1...40 { drag.update(saved: stored.wrappedValue, translation: CGFloat(-pixel), room: 600) }
-  precondition(stored.wrappedValue == 320 && defaults.object(forKey: "paneWidth") == nil)
-  precondition(drag.width == 360)
-  drag.finish { writes += 1; stored.wrappedValue = $0 }
-  precondition(stored.wrappedValue == 360 && writes == 1 && drag.width == nil)
-  drag.finish { writes += 1; stored.wrappedValue = $0 }
-  precondition(writes == 1)
 }
 
 // Form completions dismiss only after the host accepts the write. Validation

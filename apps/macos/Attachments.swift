@@ -51,25 +51,67 @@ extension AppModel {
   }
 }
 
+// The message a user sent, split from the attachment list attachmentText added.
+struct AttachedMessage {
+  private static let marker = "\n\nAttached files:\n"
+  let body: String
+  let files: [(name: String, path: String)]
+  init(_ text: String) {
+    guard let range = text.range(of: Self.marker, options: .backwards) else {
+      body = text
+      files = []
+      return
+    }
+    body = String(text[..<range.lowerBound])
+    files = text[range.upperBound...].split(separator: "\n").compactMap { line in
+      guard line.hasPrefix("- "), let split = line.range(of: ": /") else { return nil }
+      return (String(line[line.index(line.startIndex, offsetBy: 2)..<split.lowerBound]), "/" + line[split.upperBound...])
+    }
+  }
+}
+
+struct AttachedPreview: View {
+  let file: (name: String, path: String)
+  var body: some View {
+    if let image = NSImage(contentsOfFile: file.path) {
+      Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 220, maxHeight: 140)
+        .clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityLabel(file.name)
+    } else {
+      Label(file.name, systemImage: "doc").font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+    }
+  }
+}
+
 struct AttachmentChips: View {
   let items: [TaskAttachment]
   let remove: (UUID) -> Void
   var body: some View {
     if !items.isEmpty {
       ScrollView(.horizontal) {
-        HStack(spacing: 8) {
-          ForEach(items) { item in
-            HStack(spacing: 6) {
-              Image(systemName: "paperclip")
-              Text(item.name).lineLimit(1)
-              Button { remove(item.id) } label: { Image(systemName: "xmark").font(.system(size: 9)) }
-                .buttonStyle(.plain).accessibilityLabel("Remove " + item.name)
-            }.font(Typeface.text(11.5)).foregroundStyle(Palette.ink).padding(8)
-              .background(RoundedRectangle(cornerRadius: 7).fill(Palette.soft))
-          }
-        }
-      }.scrollIndicators(.never)
+        HStack(spacing: 8) { ForEach(items) { chip($0) } }
+      }
+      .scrollIndicators(.never)
     }
+  }
+  private func chip(_ item: TaskAttachment) -> some View {
+    HStack(spacing: 9) {
+      Group {
+        if let image = NSImage(contentsOfFile: item.path) {
+          Image(nsImage: image).resizable().scaledToFill().frame(width: 34, height: 34).clipped()
+        } else {
+          Image(systemName: "doc").font(.system(size: 13)).foregroundStyle(Palette.fog)
+        }
+      }
+      .frame(width: 34, height: 34).background(Palette.soft).clipShape(RoundedRectangle(cornerRadius: 5))
+      Text(item.name).font(Typeface.text(12.5)).foregroundStyle(Palette.ink).lineLimit(1)
+      Button { remove(item.id) } label: {
+        Image(systemName: "xmark").font(.system(size: 9, weight: .medium)).foregroundStyle(Palette.fog)
+      }
+      .buttonStyle(.plain).accessibilityLabel("Remove " + item.name)
+    }
+    .padding(.leading, 5).padding(.trailing, 10).frame(height: 44)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Palette.sheet))
+    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.rule))
   }
 }
 

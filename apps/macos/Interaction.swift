@@ -271,64 +271,61 @@ private struct TipLabel: View {
   }
 }
 
-// A check that draws itself when it replaces another state on screen. The
-// first render, and Reduce Motion, show it already drawn.
-struct DrawnCheck: View {
-  var size: CGFloat = 11
-  var weight: CGFloat = 1.7
-  var color = Palette.ink
-  @State private var progress: CGFloat
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  init(size: CGFloat = 11, weight: CGFloat = 1.7, color: Color = Palette.ink, draws: Bool) {
-    self.size = size
-    self.weight = weight
-    self.color = color
-    _progress = State(initialValue: draws ? 0 : 1)
-  }
-
-  var body: some View {
-    Tick().trim(from: 0, to: progress)
-      .stroke(color, style: StrokeStyle(lineWidth: weight, lineCap: .round, lineJoin: .round))
-      .frame(width: size, height: size)
-      .onAppear {
-        guard progress < 1 else { return }
-        if reduceMotion { progress = 1 } else { withAnimation(Motion.ease.delay(0.06)) { progress = 1 } }
-      }
-  }
-
-  private struct Tick: Shape {
-    func path(in rect: CGRect) -> Path {
-      var p = Path()
-      p.move(to: CGPoint(x: rect.minX + rect.width * 0.1, y: rect.minY + rect.height * 0.53))
-      p.addLine(to: CGPoint(x: rect.minX + rect.width * 0.39, y: rect.minY + rect.height * 0.8))
-      p.addLine(to: CGPoint(x: rect.minX + rect.width * 0.92, y: rect.minY + rect.height * 0.2))
-      return p
+// The app's own line icons, on a 16 grid, so they keep one weight across screens.
+struct Glyph: View {
+  enum Kind { case plus, people, clock, folder, branch, panel }
+  let kind: Kind
+  var size: CGFloat = 14
+  private var weight: CGFloat {
+    switch kind {
+    case .plus: 1.6
+    case .clock: 1.5
+    case .panel: 1.3
+    case .people, .folder, .branch: 1.4
     }
   }
-}
-
-// A card that opens beside its content while the pointer rests there, and
-// stays while the pointer moves onto it. A click still toggles it.
-private struct HoverCard<Card: View>: ViewModifier {
-  @Binding var shown: Bool
-  @ViewBuilder let card: () -> Card
-  @State private var overAnchor = false
-  @State private var overCard = false
-  func body(content: Content) -> some View {
-    content
-      .onHover { overAnchor = $0 }
-      .task(id: overAnchor || overCard) {
-        let over = overAnchor || overCard
-        try? await Task.sleep(for: .milliseconds(over ? 350 : 250))
-        if !Task.isCancelled { shown = over }
-      }
-      .popover(isPresented: $shown, arrowEdge: .trailing) { card().onHover { overCard = $0 } }
+  var body: some View {
+    GlyphShape(kind: kind).stroke(style: StrokeStyle(lineWidth: weight * size / 16, lineCap: .round, lineJoin: .round))
+      .frame(width: size, height: size).accessibilityHidden(true)
   }
 }
 
-extension View {
-  func hoverCard<Card: View>(isPresented: Binding<Bool>, @ViewBuilder card: @escaping () -> Card) -> some View {
-    modifier(HoverCard(shown: isPresented, card: card))
+private struct GlyphShape: Shape {
+  let kind: Glyph.Kind
+  func path(in rect: CGRect) -> Path {
+    var p = Path()
+    func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+    func ring(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat) {
+      p.addEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+    }
+    switch kind {
+    case .plus:
+      p.move(to: pt(8, 3)); p.addLine(to: pt(8, 13))
+      p.move(to: pt(3, 8)); p.addLine(to: pt(13, 8))
+    case .people:
+      ring(6, 5.4, 2.4)
+      p.move(to: pt(1.8, 13))
+      p.addCurve(to: pt(6, 9.2), control1: pt(2.1, 10.5), control2: pt(3.8, 9.2))
+      p.addCurve(to: pt(10.2, 13), control1: pt(8.2, 9.2), control2: pt(9.9, 10.5))
+      p.move(to: pt(10.4, 3.2))
+      p.addArc(center: pt(9.44, 5.4), radius: 2.4, startAngle: .degrees(-66.4), endAngle: .degrees(66.4), clockwise: false)
+      p.move(to: pt(11.7, 9.5))
+      p.addCurve(to: pt(14.2, 13), control1: pt(13.2, 9.9), control2: pt(14, 11.1))
+    case .clock:
+      ring(8, 8, 6)
+      p.move(to: pt(8, 4.8)); p.addLine(to: pt(8, 8)); p.addLine(to: pt(10.2, 9.4))
+    case .folder:
+      p.addLines([pt(2, 4), pt(6.2, 4), pt(7.7, 5.6), pt(14, 5.6), pt(14, 13), pt(2, 13)])
+      p.closeSubpath()
+    case .branch:
+      ring(4.5, 3.5, 1.6); ring(4.5, 12.5, 1.6); ring(11.5, 5.5, 1.6)
+      p.move(to: pt(4.5, 5.1)); p.addLine(to: pt(4.5, 10.9))
+      p.move(to: pt(11.5, 7.1))
+      p.addCurve(to: pt(4.5, 10.9), control1: pt(11.5, 9.6), control2: pt(8.5, 9.7))
+    case .panel:
+      p.addRoundedRect(in: CGRect(x: 2, y: 3, width: 12, height: 10), cornerSize: CGSize(width: 2, height: 2))
+      p.move(to: pt(10, 3.4)); p.addLine(to: pt(10, 12.6))
+    }
+    return p.applying(CGAffineTransform(translationX: rect.minX, y: rect.minY).scaledBy(x: rect.width / 16, y: rect.height / 16))
   }
 }

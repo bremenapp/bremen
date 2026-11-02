@@ -17,5 +17,4 @@ nonisolated enum Product {
   }()
   static let name = metadata.display_name
   static let storageID = metadata.storage_id
-  static let paneItemType = metadata.storage_id + ".pane-item"
 }

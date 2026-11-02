@@ -45,17 +45,13 @@ struct TrashScreen: View {
         Text("Task").frame(maxWidth: .infinity, alignment: .leading)
         Text("Deleted").frame(width: 96, alignment: .leading)
         Text("Remaining").frame(width: 72, alignment: .trailing)
-        Color.clear.frame(width: 80)
-        Color.clear.frame(width: 72)
+        Color.clear.frame(width: 104)
       }
-      .font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
-      .padding(.horizontal, 8).frame(height: 30)
-      .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
-      .padding(.bottom, 4)
+      .font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(height: 24)
       ForEach(rows) { row in TrashRow(model: model, row: row, now: now) }
       if model.trash?.tasks.count == 50, let last = rows.last {
-        SoftButton(title: "Show older tasks") { model.refreshTrash(before: last.task.id) }
-          .padding(.top, 12)
+        Button("Show older tasks") { model.refreshTrash(before: last.task.id) }
+          .buttonStyle(.tactile(.ghost)).font(Typeface.text(12.5)).foregroundStyle(Palette.fog).padding(.top, 12)
       }
     }
   }
@@ -73,53 +69,35 @@ private struct TrashRow: View {
   }
   private var expired: Bool { Double(row.expires_ms) / 1000 <= now.timeIntervalSince1970 }
 
-  @State private var hover = false
-
   var body: some View {
     HStack(spacing: 12) {
-      Text(row.title ?? row.task.request.taskTitle)
-        .font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.black).lineLimit(1)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .tip(row.title ?? row.task.request)
+      Text(row.title ?? row.task.request.taskTitle).font(Typeface.text(13)).foregroundStyle(Palette.ink).lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading).tip(row.title ?? row.task.request)
       Text(Stamp.day.string(from: Date(timeIntervalSince1970: Double(row.deleted_ms) / 1000)))
-        .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
-        .frame(width: 96, alignment: .leading)
+        .font(Typeface.text(12.5)).foregroundStyle(Palette.quiet).frame(width: 96, alignment: .leading)
       Group {
         if row.purging {
           Text("Removing").foregroundStyle(Palette.fog)
         } else if expired {
           Text("Removing soon").foregroundStyle(Palette.red)
         } else {
-          Text("\(daysLeft)d").foregroundStyle(daysLeft <= 7 ? Palette.red : Palette.ink)
+          Text("\(daysLeft)d").foregroundStyle(daysLeft <= 7 ? Palette.red : Palette.quiet)
         }
       }
       .font(Typeface.text(12.5)).monospacedDigit().frame(width: 72, alignment: .trailing)
-      Button {
-        model.restoreTask(row.task.id)
-      } label: {
-        Text("Restore").font(Typeface.text(12.5, .medium)).foregroundStyle(hover ? Palette.black : Palette.fog)
-          .padding(.horizontal, 10).frame(height: 28).contentShape(Rectangle())
+      HStack(spacing: 16) {
+        Button("Restore") { model.restoreTask(row.task.id) }.font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+          .disabled(model.busy || model.closing || row.purging || expired)
+        Button("Delete") {
+          modal.confirm(title: "Delete the task permanently?", message: TrashScreen.removed + " " + TrashScreen.kept, action: "Delete") {
+            model.deleteTrashed(row.task.id)
+          }
+        }
+        .font(Typeface.text(13)).foregroundStyle(Palette.fog).disabled(model.busy || model.closing || row.removing)
       }
-      .buttonStyle(.tactile(.ghost, radius: 7)).frame(width: 80, alignment: .trailing)
-      .disabled(model.busy || model.closing || row.purging || expired)
-      .opacity(row.purging || expired ? 0.4 : 1)
-      Button {
-        modal.confirm(
-          title: "Delete the task permanently?",
-          message: TrashScreen.removed + " " + TrashScreen.kept,
-          action: "Delete"
-        ) { model.deleteTrashed(row.task.id) }
-      } label: {
-        Text("Delete").font(Typeface.text(12.5, .medium)).foregroundStyle(hover ? Palette.black : Palette.fog)
-          .padding(.horizontal, 10).frame(height: 28).contentShape(Rectangle())
-      }
-      .buttonStyle(.tactile(.ghost, radius: 7)).frame(width: 72, alignment: .trailing)
-      .disabled(model.busy || model.closing || row.removing)
-      .opacity(row.removing ? 0.4 : 1)
+      .buttonStyle(.tactile(.ghost)).frame(width: 104, alignment: .trailing)
     }
-    .padding(.horizontal, 8).frame(height: 40)
-    .background(RoundedRectangle(cornerRadius: 8).fill(hover ? Palette.soft : .clear))
-    .onHover { hover = $0 }
+    .frame(height: 40)
+    .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
   }
-
 }
