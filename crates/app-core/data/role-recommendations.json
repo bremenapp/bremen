@@ -1,42 +1,5 @@
 {
   "version": "bremen-0.1",
-  "as_of": "2026-10-18",
-  "sources": [
-    {
-      "kind": "official",
-      "url": "https://learn.chatgpt.com/docs/models"
-    },
-    {
-      "kind": "official",
-      "url": "https://platform.claude.com/docs/en/models/opus-5-5/whats-new-opus-5-5"
-    },
-    {
-      "kind": "official",
-      "url": "https://platform.claude.com/docs/en/models/fable-5-1/whats-new-fable-5-1"
-    },
-    {
-      "kind": "official",
-      "url": "https://deepmind.google/models/model-cards/gemini-3-8-flash/"
-    },
-    {
-      "kind": "official",
-      "url": "https://code.claude.com/docs/en/model-config"
-    },
-    {
-      "kind": "official",
-      "url": "https://antigravity.google/docs/models"
-    },
-    {
-      "kind": "public_review",
-      "published": "2026-10-12",
-      "url": "https://www.reddit.com/r/codex/comments/1x46r64/i_ran_gpt_61_sol_against_gpt_6_sol_on_24_tasks/"
-    },
-    {
-      "kind": "public_review",
-      "published": "2026-10-14",
-      "url": "https://www.reddit.com/r/GoogleGeminiAI/comments/1x5qfu7/gemini_4_argon_first_impressions/"
-    }
-  ],
   "models": {
     "opus": {
       "provider": "claude",

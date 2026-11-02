@@ -57,7 +57,10 @@ fn new_windows_from_background_reads_are_saved_and_keep_user_caps() -> Result<()
         p.mode(FixtureProvider::Codex, "")?;
         let home = refresh(&mut host)?;
         let policy: app_core::Policy = serde_json::from_value(home["policy"].clone())?;
-        assert_eq!(cap(&policy, "300m"), Some(override_percent.unwrap_or(90.0)));
+        assert_eq!(
+            cap(&policy, "300m"),
+            Some(override_percent.unwrap_or(100.0))
+        );
         assert_eq!(cap(&saved_policy(&p)?, "300m"), cap(&policy, "300m"));
         assert!(home["usage"]
             .as_array()
@@ -100,7 +103,7 @@ fn preflight_reads_add_windows_without_a_home_refresh_or_reconnection() -> Resul
         run_local_turn(&mut host)?;
         assert_eq!(
             cap(&saved_policy(&p)?, "300m"),
-            Some(override_percent.unwrap_or(90.0))
+            Some(override_percent.unwrap_or(100.0))
         );
         let home = host.home(None)?;
         let policy: app_core::Policy = serde_json::from_value(home["policy"].clone())?;
@@ -160,7 +163,7 @@ fn metadata_caps_survive_a_settings_edit_prepared_before_the_read() -> Result<()
     stale.runtime.policy.models[0].limits[0].max_percent = 71.0;
     host.save_settings(&stale)?;
     let saved = saved_policy(&p)?;
-    assert_eq!(cap(&saved, "300m"), Some(90.0));
+    assert_eq!(cap(&saved, "300m"), Some(100.0));
     assert_eq!(cap(&saved, "10080m"), Some(71.0));
     assert_eq!(saved, host.runtime.policy()?);
     Ok(())
@@ -188,7 +191,7 @@ fn unreadable_settings_do_not_publish_caps_or_admit_work() -> Result<()> {
     assert_eq!(fs::read(&path)?, b"invalid settings");
     fs::write(&path, saved)?;
     refresh(&mut host)?;
-    assert_eq!(cap(&saved_policy(&p)?, "300m"), Some(90.0));
+    assert_eq!(cap(&saved_policy(&p)?, "300m"), Some(100.0));
     Ok(())
 }
 
@@ -262,7 +265,7 @@ fn closing_does_not_wait_for_metadata_or_let_it_overwrite_the_next_host() -> Res
             assert_eq!(cap(&saved_policy(&p)?, "10080m"), Some(63.0));
             // A fresh host can still learn the delayed window on its next read.
             refresh(&mut next)?;
-            assert_eq!(cap(&saved_policy(&p)?, "300m"), Some(90.0));
+            assert_eq!(cap(&saved_policy(&p)?, "300m"), Some(100.0));
             assert_eq!(cap(&saved_policy(&p)?, "10080m"), Some(63.0));
         }
     }
@@ -446,7 +449,7 @@ fn lightweight_reads_add_claude_and_antigravity_caps() -> Result<()> {
         p.mode(fixture_provider, changed)?;
         let home = refresh(&mut host)?;
         assert!(home["usage_failures"].as_array().unwrap().is_empty());
-        assert_eq!(cap(&saved_policy(&p)?, window), Some(90.));
+        assert_eq!(cap(&saved_policy(&p)?, window), Some(100.));
         assert_eq!(host.settings.runtime.clients[0].provider, provider);
     }
     Ok(())

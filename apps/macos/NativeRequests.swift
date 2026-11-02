@@ -259,12 +259,12 @@ nonisolated enum NativeRequests {
     static let operation = "crews"
     typealias Reply = CrewsReply
   }
-  // No mode: Git projects always get a new worktree, prepared in the background.
-  // An empty base means the repository's default branch at creation time.
+  // Legacy composition API; 0.1 screens use NewTask below. An empty base means
+  // the repository's default branch at creation time.
   struct CreateCrewTask: NativeRequest {
     static let operation = "create_crew_task"
     typealias Reply = TaskCreation
-    // Omitted/null starts a chat in a new Bremen workspace. A project keeps Git isolation.
+    // No project uses a managed folder; only a single-role selection is a Chat.
     let project: String?
     let base: String
     let crew: CrewSelection
@@ -281,6 +281,7 @@ nonisolated enum NativeRequests {
     let operation_id: String
   }
   struct ContinueWithoutWorktree: NativeRequest {
+    // Legacy compatibility only; do not expose this fallback in 0.1.
     static let operation = "continue_without_worktree"
     typealias Reply = TaskCreation
     let operation_id: String
@@ -419,10 +420,14 @@ nonisolated enum NativeRequests {
 nonisolated enum TaskAction: Encodable, Sendable {
   case askRole(session: String, revision: UInt64, workflow: Int64, attempt: Int64, text: String)
   case run(session: String, revision: UInt64, workflow: Int64)
+  // Resume is an explicit cancellation reset; Run alone keeps a stopped task stopped.
+  case resume(session: String, revision: UInt64, workflow: Int64)
   case cancel(session: String, revision: UInt64, workflow: Int64? = nil, owner: ProcessOwner? = nil)
   case answerLimit(session: String, revision: UInt64, workflow: Int64, choice: LimitChoice)
   case recover(session: String, revision: UInt64, workflow: Int64, owner: ProcessOwner)
   case reconcileWorkspace(session: String, revision: UInt64, workflow: Int64, checkpoint: Int64)
+  // Echo a NativeApprovalChoice.response; this never accepts an inferred grant.
+  case respondNative(session: String, revision: UInt64, request: UInt64, response: JSON)
   case respondElicitation(session: String, revision: UInt64, request: UInt64, decision: ElicitationDecision, content: JSON?)
   case respond(session: String, revision: UInt64, request: UInt64, accept: Bool)
   case editPendingMessage(session: String, id: Int64, expectedText: String, text: String)
@@ -430,11 +435,16 @@ nonisolated enum TaskAction: Encodable, Sendable {
   case message(session: String, id: String, text: String, reply: Int64?)
   private enum Key: String, CodingKey {
     case action, session, revision, workflow_revision, owner, request_id, accept, message_id, text, checkpoint,
-      reply_to, choice, expected_text, decision, content, attempt_id
+      reply_to, choice, expected_text, decision, content, attempt_id, response
   }
   func encode(to encoder: Encoder) throws {
     var fields = encoder.container(keyedBy: Key.self)
     switch self {
+    case .resume(let session, let revision, let workflow):
+      try fields.encode("resume", forKey: .action)
+      try fields.encode(session, forKey: .session)
+      try fields.encode(revision, forKey: .revision)
+      try fields.encode(workflow, forKey: .workflow_revision)
     case .askRole(let session, let revision, let workflow, let attempt, let text):
       try fields.encode("ask_role", forKey: .action)
       try fields.encode(session, forKey: .session)
@@ -471,6 +481,12 @@ nonisolated enum TaskAction: Encodable, Sendable {
       try fields.encode(revision, forKey: .revision)
       try fields.encode(workflow, forKey: .workflow_revision)
       try fields.encode(owner, forKey: .owner)
+    case .respondNative(let session, let revision, let request, let response):
+      try fields.encode("respond_native", forKey: .action)
+      try fields.encode(session, forKey: .session)
+      try fields.encode(revision, forKey: .revision)
+      try fields.encode(request, forKey: .request_id)
+      try fields.encode(response, forKey: .response)
     case .respondElicitation(let session, let revision, let request, let decision, let content):
       try fields.encode("respond_elicitation", forKey: .action)
       try fields.encode(session, forKey: .session)
@@ -536,5 +552,79 @@ extension NativeRequests {
   struct Archive: NativeRequest {
     static let operation = "archive"
     typealias Reply = ArchiveReply
+  }
+}
+
+extension NativeRequests {
+  struct ImportAttachment: NativeRequest {
+    static let operation = "import_attachment"
+    typealias Reply = AttachmentRecord
+    let source: String
+    var task_id: Int64? = nil
+    var draft_id: String? = nil
+  }
+  struct Attachments: NativeRequest {
+    static let operation = "attachments"
+    typealias Reply = AttachmentsReply
+    let task_id: Int64
+  }
+  struct ClaimAttachments: NativeRequest {
+    static let operation = "claim_attachments"
+    typealias Reply = AttachmentsReply
+    let task_id: Int64
+    let ids: [String]
+  }
+  struct DiscardDraftAttachment: NativeRequest {
+    static let operation = "discard_draft_attachment"
+    typealias Reply = JSON
+    let id: String
+    let draft_id: String
+  }
+  // Append text to the user's message only after selecting the attachment IDs.
+  // Native sends stable saved paths; callers need not format or parse paths.
+  struct AttachmentInput: NativeRequest {
+    static let operation = "attachment_input"
+    typealias Reply = AttachmentInputReply
+    let task_id: Int64?
+    let ids: [String]
+  }
+}
+
+extension NativeRequests {
+  // team_id nil means Let Lead choose. With no project this creates a Chat;
+  // an explicit team without a project creates a folderless task. attachments
+  // are draft record IDs from ImportAttachment; the host claims them before run.
+  struct NewTask: NativeRequest {
+    static let operation = "new_task"
+    typealias Reply = TaskCreation
+    let project: String?
+    var base = ""
+    let team_id: Int64?
+    let request: String
+    var attachments: [String] = []
+  }
+  struct ChatSettings: NativeRequest {
+    static let operation = "chat_settings"
+    typealias Reply = ChatSettingsReply
+    let task_id: Int64
+  }
+  struct SetChatModel: NativeRequest {
+    static let operation = "set_chat_model"
+    typealias Reply = ChatSettingsReply
+    let task_id: Int64
+    let session: String
+    let revision: Int64
+    let model: ModelIdentity
+    // Omit for the verified CLI/documented default; no extra Chat effort setting is needed.
+    var effort: Effort? = nil
+  }
+  struct PromoteChat: NativeRequest {
+    static let operation = "promote_chat"
+    typealias Reply = CreatedTaskReply
+    let task_id: Int64
+    let session: String
+    let revision: Int64
+    let project: String
+    var base = ""
   }
 }

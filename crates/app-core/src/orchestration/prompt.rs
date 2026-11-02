@@ -38,6 +38,7 @@ pub(super) fn build(
             "task",
             format!("Task:\n{}", store.task(flow.task_id)?.request),
         );
+        push("attachments", store.initial_attachment_input(flow.task_id)?);
         if let Some(error) = store
             .git_workspace(flow.task_id)?
             .and_then(|git| git.fetch_error)

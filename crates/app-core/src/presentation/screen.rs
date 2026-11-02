@@ -189,6 +189,9 @@ pub enum WorkspaceKind {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorkspaceLocation {
+    /// A removed checkout can still show its branch diff from Git objects.
+    #[serde(default)]
+    pub retired: bool,
     pub mode: WorkspaceKind,
     pub project: PathBuf,
     pub path: PathBuf,
@@ -274,6 +277,7 @@ impl Store {
         let task = self.task(task_id)?;
         Ok(match self.git_workspace(task_id)? {
             Some(git) => WorkspaceLocation {
+                retired: git.retired,
                 mode: WorkspaceKind::GitWorktree,
                 project: git.source,
                 path: git.directory,
@@ -283,6 +287,7 @@ impl Store {
                 baseline_commit: Some(git.source_head),
             },
             None => WorkspaceLocation {
+                retired: false,
                 mode: WorkspaceKind::Current,
                 project: task.workspace.clone(),
                 path: task.workspace,
@@ -388,7 +393,9 @@ impl Store {
         };
         #[cfg(test)]
         file_authorship::before_authors();
-        self.attach_file_authors(task_id, &location.path, &mut files)?;
+        if !location.retired {
+            self.attach_file_authors(task_id, &location.path, &mut files)?;
+        }
         anyhow::ensure!(
             self.file_authorship_version(task_id)? == record_version,
             "workspace activity changed while reading file authors; retry"

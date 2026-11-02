@@ -57,7 +57,7 @@ pub(super) fn observe(
     );
     let mut settings: Settings = serde_json::from_slice(&fs::read(path)?)?;
     settings.runtime.policy = current.clone();
-    settings.add_quota_limits(observations, 90.0);
+    settings.add_quota_limits(observations, 100.0);
     settings.runtime.policy.revision = format!(
         "desktop-{}",
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()

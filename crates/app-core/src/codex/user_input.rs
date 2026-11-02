@@ -1,4 +1,4 @@
-//! Official request_user_input replies. Question text and options stay provider
+//! Official `request_user_input` replies. Question text and options stay provider
 //! data; the host never chooses an answer or resolves the request on a timer.
 use crate::providers::ApprovalDecision;
 use anyhow::{ensure, Context, Result};

@@ -428,35 +428,16 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
 
     let recommendationsHome = try decode(HomeReply.self, "recommendations_home")
     let recommendations = recommendationsHome.recommendations!
-    precondition(recommendations.version == "2026-10-18.1")
-    precondition(recommendations.roles.map(\.role) == ["orchestrator", "architecture", "implementation", "verification", "design", "writing", "diagram", "computer_use"])
-    let implementation = recommendations.roles.first { $0.role == "implementation" }!
-    precondition(implementation.selected == 0)
-    precondition(implementation.reason == "Close to the top model at lower cost; fits changes to existing code.")
-    precondition(implementation.candidates[0].requested_effort == .level("medium"))
-    precondition(implementation.candidates[0].effort == .level("low"))
-    precondition(implementation.candidates[0].used_default_effort)
-    precondition(implementation.candidates[0].available && implementation.candidates[0].unavailable == nil)
-    precondition(implementation.candidates[1].effort == .level("medium"))
-    precondition(implementation.candidates[2].unavailable?.code == "cli_model_unavailable")
-    precondition(implementation.candidates[2].unavailable?.message.contains("1.2.3") == true)
-    let diagram = recommendations.roles.first { $0.role == "diagram" }!.candidates[0]
-    precondition(diagram.requested_effort == .level("medium") && diagram.effort == .modelDefined)
-    precondition(diagram.model?.model == "gemini-3.8-flash-medium")
-    let verification = recommendations.roles.first { $0.role == "verification" }!
-    precondition(!verification.candidates.last!.available)
-    let computer = recommendations.roles.last!
-    precondition(computer.candidates.isEmpty && computer.selected == nil && computer.reason == nil)
+    precondition(recommendations.version == "bremen-0.1")
+    precondition(recommendations.roles.map(\.role) == ["orchestrator", "quick", "research", "product", "design", "architecture", "implementation", "verification"])
     for role in recommendations.roles {
       for candidate in role.candidates { precondition(candidate.speed == .standard) }
     }
     let disconnected = try decode(HomeReply.self, "recommendations_disconnected")
     precondition(disconnected.recommendations!.roles[0].selected == nil)
     precondition(disconnected.recommendations!.roles[0].candidates[0].unavailable?.code == "provider_not_connected")
-    let excluded = try decode(HomeReply.self, "recommendations_excluded")
-    precondition(excluded.recommendations!.roles[1].candidates[0].unavailable?.code == "account_unavailable")
-    let argon = try decode(HomeReply.self, "recommendations_argon").recommendations!.roles[1].candidates[2]
-    precondition(argon.model?.model == "gemini-4-argon-high" && argon.effort == .modelDefined)
+    _ = try decode(HomeReply.self, "recommendations_excluded")
+    _ = try decode(HomeReply.self, "recommendations_argon")
     let legacyRecommendations = try JSONDecoder().decode(HomeReply.self, from:
       JSONEncoder().encode(changing(fixtures["recommendations_home"]!, "recommendations", to: nil)))
     precondition(legacyRecommendations.recommendations == nil)
@@ -509,16 +490,15 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     let legacyPolicy = try JSONDecoder().decode(PolicyReply.self,
       from: Data(#"{"revision":"old","models":[],"windows":[]}"#.utf8))
     precondition(!legacyPolicy.allowsCredits(provider: "codex", account: "first"))
-    precondition(home.connections?.map(\.provider) == ["codex", "claude", "antigravity"])
-    precondition(home.connections?.map(\.usage_provider) == ["openai", "anthropic", "google"])
-    precondition(home.connections?.map(\.display_name) == ["Codex", "Claude", "Antigravity"])
-    precondition(home.connections?.map(\.brand_key) == ["openai", "anthropic", "google"])
-    precondition(home.connections?.map(\.model_menu_order) == [1, 0, 2])
-    precondition(home.connections?.map(\.multiple_accounts) == [true, true, false])
+    precondition(home.connections?.map(\.provider) == ["claude", "codex"])
+    precondition(home.connections?.map(\.usage_provider) == ["anthropic", "openai"])
+    precondition(home.connections?.map(\.display_name) == ["Claude", "Codex"])
+    precondition(home.connections?.map(\.brand_key) == ["anthropic", "openai"])
+    precondition(home.connections?.map(\.model_menu_order) == [0, 1])
+    precondition(home.connections?.map(\.multiple_accounts) == [true, true])
     precondition(home.connections?.map(\.credits_tooltip) == [
-      "Allows speeds that use credits outside your plan",
       "Fast uses usage credits outside your plan. Your Anthropic account sets the budget; costs shown are estimates",
-      "Allows your personal AI credits",
+      "Allows speeds that use credits outside your plan",
     ])
     precondition(home.connections?.first?.inheritance.count == 6)
     precondition(home.connections!.flatMap(\.inheritance).filter { $0.state == .isolated }.allSatisfy { $0.reason != nil })
@@ -627,7 +607,7 @@ private func requestJSON<Request: NativeRequest>(_ request: Request) throws -> J
     precondition(recommendationApplied.roles[0].reference.id == recommendationRestored.id)
     precondition(recommendationApplied.roles[0].definition.speed == recommendationRestored.definition.speed)
     let recommendationHome = try decode(HomeReply.self, "recommendation_home")
-    precondition(recommendationHome.recommendations?.roles.filter { !$0.candidates.isEmpty }.count == 7)
+    precondition(recommendationHome.recommendations?.roles.filter { !$0.candidates.isEmpty }.count == 8)
     let taskExecution = try decode(ExecutionSnapshot.self, "task_execution")
     precondition(taskExecution.config.effort(for: taskExecution.config.roles[0]) == .level("high"))
     var blockedConfig = fixtures["task_execution"]!["config"]

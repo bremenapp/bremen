@@ -82,6 +82,41 @@ pub(super) fn lead_request(
 }
 
 impl Store {
+    /// Explicitly resume a stopped task without manufacturing a user message.
+    /// The saved checkpoint still has to match at execution admission.
+    pub fn resume_workflow(&mut self, task_id: i64, expected: i64) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = store::task(&tx, task_id)?;
+        ensure!(
+            task.state == TaskState::Interrupted,
+            "This task is not stopped"
+        );
+        store::workspace_free(&tx, &task.workspace)?;
+        let mut flow = read(&tx, task_id)?.context("The task has no saved conversation")?;
+        ensure!(
+            flow.revision == expected,
+            "The task changed. Reload it before resuming"
+        );
+        let crew = crate::limits::effective_execution(&tx, task_id)?;
+        let request = lead_request(
+            &crew,
+            &flow,
+            "Resume the stopped task from the saved conversation and reports.",
+        )?;
+        flow.source = request.clone();
+        flow.orchestration_request = Some(request.clone());
+        flow.action = Action::Model { request };
+        flow.active = None;
+        flow.feedback = "The user resumed the stopped task.".into();
+        store::state(&tx, task_id, TaskState::Waiting)?;
+        update(&tx, &mut flow)?;
+        store::audit(&tx, task_id, None, "user_resumed", &())?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Persist user cancellation for the current owner, or invalidate an idle
     /// proposal atomically. It never supplies evidence that a writer stopped.
     pub fn cancel_task(&mut self, task_id: i64) -> Result<()> {
@@ -296,7 +331,6 @@ impl Store {
     }
 
     pub(super) fn finish_workflow(&mut self, flow: &mut Workflow) -> Result<()> {
-        super::finish_guard(self, flow)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

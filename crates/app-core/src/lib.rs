@@ -17,6 +17,10 @@ extern crate self as app_core;
 )]
 mod test_support;
 
+#[cfg(target_os = "macos")]
+mod attachment;
+#[cfg(target_os = "macos")]
+pub use attachment::Attachment;
 mod accounts;
 mod agent_tools;
 pub use accounts::*;
@@ -80,8 +84,12 @@ mod role_tools;
 mod roles;
 mod selection;
 mod store;
-mod task_details;
-pub use task_details::{TaskPlan, TaskPlanItem};
+#[cfg(target_os = "macos")]
+mod task_chat;
+#[cfg(target_os = "macos")]
+pub use task_chat::ChatSettings;
+mod task_plan;
+pub use task_plan::{TaskPlan, TaskPlanItem};
 #[cfg(target_os = "macos")]
 pub mod supervisor;
 pub mod thread;

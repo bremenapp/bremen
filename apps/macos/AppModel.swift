@@ -84,6 +84,7 @@ final class AppModel {
   }
   var newAttachments: [TaskAttachment] = []
   var attachmentDraftID = UUID()
+  var chatSettings: ChatSettingsReply?
   var draft = ""
   var detail = ""
   var detailTitle = ""
@@ -94,11 +95,8 @@ final class AppModel {
   var archive: ArchiveReply?
   var project = ""
   var newRequest = ""
-  // The new task's crew; nil means the user's default crew.
-  var newChoice: CrewChoice? {
-    didSet { if case .team(let id) = newChoice { UserDefaults.standard.set(id, forKey: "lastTeam") } else { UserDefaults.standard.set(0, forKey: "lastTeam") } }
-  }
-  // The draft that "새 작업" set aside, restorable once while the new one is empty.
+  // The new task's team; nil means Let Lead choose.
+  var newChoice: CrewChoice?
   var selectedTeam: Int64 = 0
   // Empty means the repository's default branch, resolved when the task is created.
   var base = ""
@@ -115,18 +113,15 @@ final class AppModel {
     // The core decides; a message about to be delivered can refuse changes.
     let editable: Bool
   }
-  private let native: any NativeCalling
+  let native: any NativeCalling
   init(native: any NativeCalling = NativeClient()) {
     self.native = native
-    let id = UserDefaults.standard.integer(forKey: "lastTeam")
-    if id > 0 { newChoice = .team(Int64(id)) }
-    project = UserDefaults.standard.string(forKey: "lastFolder") ?? ""
   }
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var visible = false
   @ObservationIgnored private var reattachRequested = false
   @ObservationIgnored private var drafts: [Int64: String] = [:]
-  // Set once the user picks a folder or No folder; until then the first project is used.
+  // Set once the user picks a folder or No folder; until then Home's last choice is used.
   private var projectChosen = false
   @ObservationIgnored private var creationDone: (request: String, done: @MainActor @Sendable () -> Void)?
   @ObservationIgnored private var creationPolling = false
@@ -399,14 +394,16 @@ final class AppModel {
     home = value
     storage = value.storage
     if selectedTeam == 0 { selectedTeam = value.default_team.id }
-    if !projectChosen { selectProject(project) }
+    if !projectChosen {
+      if let team = value.new_task_defaults?.team_id { newChoice = .team(team) }
+      selectProject(value.new_task_defaults?.project ?? project)
+    }
   }
   /// Read the project's branches; a new project starts from its default branch.
   func selectProject(_ path: String) {
     projectChosen = true
     if project != path { base = "" }
     project = path
-    UserDefaults.standard.set(path, forKey: "lastFolder")
     projectInfo = nil
     guard opened && !closing && !path.isEmpty else { return }
     native.call(NativeRequests.ProjectInfo(project: path)) { [weak self] result in
@@ -416,7 +413,6 @@ final class AppModel {
         if self.errorOpensSettings { self.error = nil }
         guard info.git != nil else {
           self.project = ""
-          UserDefaults.standard.set("", forKey: "lastFolder")
           self.error = "Choose a Git repository folder."
           return
         }
@@ -630,7 +626,7 @@ final class AppModel {
     if workspace != value.workspace { workspace = value.workspace }
     loadChanges(session: value.control.session)
   }
-  private func failed(
+  func failed(
     _ failure: NativeFailure, formError: (@MainActor @Sendable (String) -> Void)? = nil
   ) {
     if failure.invalidResponse {
@@ -704,8 +700,10 @@ final class AppModel {
     }
   }
   enum Action {
-    case run, cancel, recover, reconcileWorkspace
+    case run, resume, cancel, recover, reconcileWorkspace
     case respond(Bool)
+    // A platform choice, echoed as the host gave it.
+    case respondNative(JSON)
     case respondElicitation(ElicitationDecision, JSON?)
     case answerLimit(LimitChoice)
   }
@@ -723,6 +721,8 @@ final class AppModel {
     case .run:
       action = .run(
         session: control.session, revision: control.revision, workflow: control.workflow_revision)
+    case .resume:
+      action = .resume(session: control.session, revision: control.revision, workflow: control.workflow_revision)
     case .reconcileWorkspace:
       guard let checkpoint = control.workspace_conflict else { return }
       action = .reconcileWorkspace(session: control.session, revision: control.revision,
@@ -739,8 +739,13 @@ final class AppModel {
       guard let prompt = control.pending else { return }
       action = .respond(
         session: control.session, revision: control.revision, request: prompt.id, accept: accept)
+    case .respondNative(let response):
+      guard let prompt = control.pending else { return }
+      action = .respondNative(session: control.session, revision: control.revision, request: prompt.id, response: response)
     case .respondElicitation(let decision, let content):
-      guard let prompt = control.pending, ["mcp_elicitation", "codex_user_input"].contains(prompt.kind) else { return }
+      guard let prompt = control.pending,
+        ["mcp_elicitation", "codex_user_input", "claude_user_input"].contains(prompt.kind)
+      else { return }
       action = .respondElicitation(
         session: control.session, revision: control.revision, request: prompt.id, decision: decision,
         content: decision == .accept ? content : nil)
@@ -777,7 +782,17 @@ final class AppModel {
       self.poll()
     }
   }
-  func sendMessage() { send(draft + attachmentText(attachments), composedDraft: draft) }
+  func sendMessage() {
+    guard !attachments.isEmpty, let selected else { return send(draft, composedDraft: draft) }
+    let composed = draft
+    native.call(NativeRequests.AttachmentInput(task_id: selected, ids: attachments.map(\.id))) { [weak self] result in
+      guard let self, self.selected == selected else { return }
+      switch result {
+      case .success(let input): self.send(composed + input.text, composedDraft: composed)
+      case .failure(let failure): self.failed(failure)
+      }
+    }
+  }
   func answer(_ option: QuestionOption) { send(option.label) }
   func answer(text: String) { send(text) }
   // A chosen option answers exactly like typing its label; the draft stays as it is.
@@ -962,18 +977,14 @@ final class AppModel {
   }
   // A saved crew, the Lead alone, or the Lead with chosen roles; nil uses the
   // selected saved team. The host prepares the workspace in the background.
-  func createTask(
-    crew: CrewSelection? = nil, done: @escaping @MainActor @Sendable () -> Void
-  ) {
+  func createTask(done: @escaping @MainActor @Sendable () -> Void) {
     guard creation?.active != true else { return }
-    let request = newRequest + attachmentText(newAttachments)
-    guard
-      let crew = crew
-        ?? teams.first(where: { $0.reference.id == selectedTeam }).map({ .team($0.reference) })
-    else { return }
-    submit(NativeRequests.CreateCrewTask(
-        project: project.isEmpty ? nil : project, base: project.isEmpty ? "" : base, crew: crew,
-        request: request)) {
+    let request = newRequest
+    var team: Int64? = nil
+    if case .team(let id) = newChoice { team = id }
+    submit(NativeRequests.NewTask(
+        project: project.isEmpty ? nil : project, base: project.isEmpty ? "" : base, team_id: team,
+        request: request, attachments: newAttachments.map(\.id))) {
       self.creation = nil
       self.creationDone = (request, done)
       self.applyCreation($0)
@@ -983,7 +994,7 @@ final class AppModel {
   // with the last team and folder.
   func startNewDraft() {
     newRequest = ""
-    newAttachments = []
+    for item in newAttachments { removeAttachment(item.id, newTask: true) }
     attachmentDraftID = UUID()
     base = ""
   }
@@ -1059,7 +1070,7 @@ final class AppModel {
     }
   }
   private func adoptCreated(
-    _ value: CreatedTaskReply, request: String, done: @escaping @MainActor @Sendable () -> Void
+    _ value: CreatedTaskReply, request: String?, done: @escaping @MainActor @Sendable () -> Void
   ) {
     rememberDrafts()
     generation += 1
@@ -1079,11 +1090,35 @@ final class AppModel {
     if let failure = value.run_error {
       error = "Saved the task but couldn't run it: " + failure
     }
-    if newRequest + attachmentText(newAttachments) == request {
+    if newRequest == request {
       newRequest = ""
       newAttachments = []
       attachmentDraftID = UUID()
       done()
+    }
+  }
+  // A chat's model, and turning the chat into a task in a folder. Its history stays.
+  func loadChatSettings() {
+    guard let selected, isChat(selected) else { return chatSettings = nil }
+    native.call(NativeRequests.ChatSettings(task_id: selected)) { [weak self] result in
+      guard let self, self.selected == selected else { return }
+      switch result {
+      case .success(let value): self.chatSettings = value
+      case .failure(let failure): self.failed(failure)
+      }
+    }
+  }
+  func setChatModel(_ model: ModelIdentity) {
+    guard let selected, let control, let settings = chatSettings else { return }
+    submit(NativeRequests.SetChatModel(task_id: selected, session: control.session, revision: settings.revision, model: model)) {
+      self.chatSettings = $0
+    }
+  }
+  func promoteChat(project: String) {
+    guard let selected, let control, let settings = chatSettings else { return }
+    submit(NativeRequests.PromoteChat(task_id: selected, session: control.session, revision: settings.revision, project: project)) {
+      self.chatSettings = nil
+      self.adoptCreated($0, request: nil) {}
     }
   }
   // Crew screen edits. Each saved change rereads crews, roles and home rows.
@@ -1372,13 +1407,16 @@ final class AppModel {
       }
     }
   }
-  func pickFolder() {
+  func askForFolder() -> String? {
     let panel = NSOpenPanel()
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
     panel.canCreateDirectories = false
     panel.prompt = "Choose a project"
-    if panel.runModal() == .OK, let path = panel.url?.path { selectProject(path) }
+    return panel.runModal() == .OK ? panel.url?.path : nil
+  }
+  func pickFolder() {
+    if let path = askForFolder() { selectProject(path) }
   }
   func checkShutdown(completion: @escaping @MainActor @Sendable (Result<ShutdownStatus, NativeFailure>) -> Void) {
     // Let an admitted UI mutation finish its response and any chained saves

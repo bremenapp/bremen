@@ -81,7 +81,7 @@ struct NewTaskScreen: View {
   }
   private var card: some View {
     VStack(alignment: .leading, spacing: 12) {
-      AttachmentChips(items: model.newAttachments) { id in model.newAttachments.removeAll { $0.id == id } }
+      AttachmentChips(items: model.newAttachments) { model.removeAttachment($0, newTask: true) }
       ZStack(alignment: .topLeading) {
         if model.newRequest.isEmpty {
           Text("Describe the goal").foregroundStyle(Palette.fog).padding(.leading, EditorInset.leading).allowsHitTesting(false)
@@ -160,19 +160,13 @@ struct NewTaskScreen: View {
     let rows = model.projectInfo?.git?.branches ?? []
     return (model.base.isEmpty ? rows.first { $0.default } : rows.first { $0.reference == model.base })?.name ?? "Default branch"
   }
-  private var selection: CrewSelection? {
-    if case .team(let id) = model.newChoice { return model.crewReference(id).map { .team($0) } }
-    guard let lead = model.leadRoleReference else { return nil }
-    if model.project.isEmpty { return .role(lead) }
-    return .adHoc(roles: [lead] + model.roleList.filter { $0.id != lead.id }.map(\.reference))
-  }
   private var sendable: Bool {
-    model.opened && !model.busy && model.home?.clients.isEmpty == false && selection != nil
+    model.opened && !model.busy && model.home?.clients.isEmpty == false
       && (model.project.isEmpty || model.projectInfo?.git != nil)
       && !model.newRequest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
   private func send() {
-    guard let selection, sendable else { return }
-    model.createTask(crew: selection) { created() }
+    guard sendable else { return }
+    model.createTask { created() }
   }
 }

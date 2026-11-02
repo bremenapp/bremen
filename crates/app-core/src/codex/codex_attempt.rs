@@ -887,6 +887,7 @@ impl CodexAttempt {
             steer_deferred_turn: None,
             wire,
             state: CodexState {
+                workspace: Some(workspace.clone()),
                 hidden_thread: discovery.source_tag_supported
                     && previous_thread.as_ref().is_none_or(|s| s.hidden_thread),
                 attempt_id: id,

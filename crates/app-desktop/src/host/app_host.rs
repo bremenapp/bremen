@@ -17,6 +17,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+const DESKTOP_PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
@@ -52,6 +54,51 @@ pub(crate) enum Request {
     },
     Trash {
         before: Option<i64>,
+    },
+    ChatSettings {
+        task_id: i64,
+    },
+    SetChatModel {
+        task_id: i64,
+        session: String,
+        revision: i64,
+        model: app_core::ModelId,
+        effort: Option<app_core::Effort>,
+    },
+    PromoteChat {
+        task_id: i64,
+        session: String,
+        revision: i64,
+        project: PathBuf,
+        base: String,
+    },
+    NewTask {
+        project: Option<PathBuf>,
+        base: String,
+        team_id: Option<i64>,
+        request: String,
+        #[serde(default)]
+        attachments: Vec<String>,
+    },
+    ImportAttachment {
+        source: PathBuf,
+        task_id: Option<i64>,
+        draft_id: Option<String>,
+    },
+    ClaimAttachments {
+        task_id: i64,
+        ids: Vec<String>,
+    },
+    Attachments {
+        task_id: i64,
+    },
+    DiscardDraftAttachment {
+        id: String,
+        draft_id: String,
+    },
+    AttachmentInput {
+        task_id: Option<i64>,
+        ids: Vec<String>,
     },
     TaskPlan {
         task_id: i64,
@@ -305,6 +352,10 @@ pub(crate) enum WorkspaceMode {
 #[serde(deny_unknown_fields)]
 pub(super) struct Settings {
     pub(super) version: u32,
+    #[serde(default)]
+    pub(super) starter_version: u32,
+    #[serde(default)]
+    pub(super) new_task_defaults: NewTaskDefaults,
     pub(super) runtime: RuntimeConfig,
     /// Connection-time overrides, including windows not yet reported.
     #[serde(default)]
@@ -317,10 +368,17 @@ pub(super) struct Settings {
     #[serde(default)]
     pub(super) notifications: NotificationPreferences,
 }
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct NewTaskDefaults {
+    pub(super) team_id: Option<i64>,
+    pub(super) project: Option<PathBuf>,
+}
 impl Default for Settings {
     fn default() -> Self {
         Self {
             version: 1,
+            starter_version: 1,
+            new_task_defaults: NewTaskDefaults::default(),
             runtime: RuntimeConfig {
                 clients: vec![],
                 catalog: vec![],
@@ -542,6 +600,17 @@ impl AppHost {
         let mut store = Store::open(&database).with_context(|| {
             format!("Could not open the task database at {}", database.display())
         })?;
+        if settings.starter_version == 0 {
+            store.migrate_starter_presets()?;
+            settings.quota_overrides.clear();
+            for model in &mut settings.runtime.policy.models {
+                for limit in &mut model.limits {
+                    limit.max_percent = 100.0;
+                }
+            }
+            settings.starter_version = 1;
+            migrated = true;
+        }
         let reader = TimelineReader::open(&database)
             .with_context(|| format!("Could not read task history from {}", database.display()))?;
         let mut runtime = TaskRuntime::try_new(&database, settings.runtime.clone())?;
@@ -593,8 +662,8 @@ impl AppHost {
                 eprintln!("Could not clean up legacy CLI data: {error:#}");
             }
         }
+        host.fill_recommended_roles()?;
         if !host.settings.role_defaults_initialized {
-            host.fill_recommended_roles()?;
             host.settings.role_defaults_initialized = true;
             host.save_settings(&host.settings)?;
         }
@@ -651,13 +720,9 @@ impl AppHost {
         page: Vec<TaskListItem>,
     ) -> (Vec<TaskListItem>, Vec<TaskListItem>, Option<i64>) {
         let next_before = page.last().map(|task| task.id);
-        let (chats, tasks) = page.into_iter().partition(|task| {
-            self.internal_workspace(&task.project)
-                && self
-                    .store
-                    .task_crew_revision(task.id)
-                    .is_ok_and(|crew| crew.config.roles.len() == 1)
-        });
+        let (chats, tasks) = page
+            .into_iter()
+            .partition(|task| self.store.is_standalone_chat(task.id).unwrap_or(false));
         (tasks, chats, next_before)
     }
 
@@ -688,20 +753,26 @@ impl AppHost {
                 );
             }
         }
-        let usage = self.store.usage_windows()?;
+        let usage = self
+            .store
+            .usage_windows()?
+            .into_iter()
+            .filter(|u| u.provider != Provider::Antigravity.identity().0)
+            .collect::<Vec<_>>();
         let current_policy = self.runtime.policy()?;
         let mut policy = serde_json::to_value(&current_policy)?;
         policy["windows"] = serde_json::to_value(current_policy.windows())?;
         Ok(
-            json!({ "tasks": tasks, "chats": chats, "next_before": next_before, "response_needed": overview.response_needed, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.saved_crews()?.iter().map(CrewRevision::crew_display_value).collect::<Result<Vec<_>>>()?,
+            json!({ "tasks": tasks, "chats": chats, "next_before": next_before, "response_needed": overview.response_needed, "active_tasks": overview.active_tasks, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.saved_crews()?.iter().map(CrewRevision::crew_display_value).collect::<Result<Vec<_>>>()?,
             "default_team": self.store.default_crew()?.reference,
-            "clients": self.settings.runtime.clients, "catalog": self.catalog_value()?,
+            "clients": self.settings.runtime.clients.iter().filter(|c| DESKTOP_PROVIDERS.contains(&c.provider)).collect::<Vec<_>>(), "catalog": self.catalog_value()?,
+            "new_task_defaults": self.settings.new_task_defaults,
             "recommendations": app_core::recommendations::calculate(&self.settings.runtime.clients, &self.settings.runtime.catalog),
             "projects": projects,
             "project_preferences": project_preferences,
             "policy": policy,
             "directory": self.directory, "closing": self.closing,
-            "connections": (Provider::ALL.map(|provider| json!({
+            "connections": (DESKTOP_PROVIDERS.map(|provider| json!({
                 "provider": provider,
                 "usage_provider": provider.identity().0,
                 "display_name": provider.properties().display_name,
@@ -753,7 +824,14 @@ impl AppHost {
     }
 
     pub(super) fn catalog_value(&self) -> Result<Value> {
-        let mut catalog = serde_json::to_value(&self.settings.runtime.catalog)?;
+        let mut catalog = serde_json::to_value(
+            self.settings
+                .runtime
+                .catalog
+                .iter()
+                .filter(|c| c.model.provider != Provider::Antigravity.identity().0)
+                .collect::<Vec<_>>(),
+        )?;
         for entry in catalog
             .as_array_mut()
             .expect("The model catalog serializes as an array")
@@ -1300,7 +1378,7 @@ impl AppHost {
                 login: true,
                 executable: Some(client.executable),
                 workspace,
-                max_percent: 90.0,
+                max_percent: 100.0,
                 limits: BTreeMap::new(),
                 policy_revision: self.settings.runtime.policy.revision.clone(),
                 preserve_policy: client.account.is_some(),
@@ -1482,6 +1560,35 @@ impl AppHost {
         self.home(None)
     }
 
+    fn automatic_crew(&self, chat: bool) -> Result<CrewSelection> {
+        let roles = self.store.roles()?;
+        let team = self.store.default_crew()?;
+        let lead = team
+            .config
+            .roles
+            .iter()
+            .find(|role| Some(role.id.as_str()) == team.config.orchestrator.as_deref())
+            .context("The default team has no Lead")?
+            .definition
+            .context("The Lead role is missing")?;
+        if chat {
+            return Ok(CrewSelection::Role { role: lead });
+        }
+        let selected = roles
+            .into_iter()
+            .filter(|r| r.definition.model.is_some() && r.definition.effort.is_some())
+            .map(|r| r.reference)
+            .collect::<Vec<_>>();
+        ensure!(
+            selected.iter().any(|r| r.id == lead.id),
+            "Connect Claude or Codex to configure the Lead model"
+        );
+        Ok(CrewSelection::AdHoc {
+            roles: selected,
+            planner: Some(lead.id),
+        })
+    }
+
     pub(super) fn create_task(
         &mut self,
         project: Option<PathBuf>,
@@ -1573,12 +1680,14 @@ impl AppHost {
         if let Some(project) = project {
             self.update_project_preferences(project, |preferences| preferences.hidden = false)?;
         }
-        self.prepare(task.id).with_context(|| {
-            format!(
-                "Task {} was saved, but execution preparation failed",
-                task.id
-            )
-        })?;
+        if self.store.workflow(task.id)?.is_none() {
+            self.prepare(task.id).with_context(|| {
+                format!(
+                    "Task {} was saved, but execution preparation failed",
+                    task.id
+                )
+            })?;
+        }
         self.open_task(task.id)?;
         // Sending a new request runs it. A failed start keeps the saved task;
         // reopening a task never runs it.
@@ -1675,6 +1784,8 @@ impl AppHost {
                 }
             } else {
                 let (task, start) = outcome?;
+                self.store
+                    .claim_initial_attachments(task.id, &creation.attachments)?;
                 Ok(
                     json!({"operation_id": id, "state": "ready", "result": self.activate_created(task, start, creation.project.as_deref())?}),
                 )
@@ -1733,6 +1844,10 @@ impl AppHost {
 
     pub(super) fn open_task(&mut self, task_id: i64) -> Result<Value> {
         self.ensure_creation_released(task_id)?;
+        ensure!(
+            !self.store.task_archived(task_id)?,
+            "Restore the task from Archive before opening it"
+        );
         if let Some(question) = self.store.limit_question(task_id)? {
             let models = self
                 .settings
@@ -1979,6 +2094,147 @@ impl AppHost {
             Request::Trash { before } => {
                 Ok(json!({"tasks": self.store.trashed_tasks(before, 50)?}))
             }
+            Request::ChatSettings { task_id } => {
+                Ok(serde_json::to_value(self.store.chat_settings(task_id)?)?)
+            }
+            Request::SetChatModel {
+                task_id,
+                session,
+                revision,
+                model,
+                effort,
+            } => {
+                self.check_view(task_id, &session)?;
+                let snapshot = self
+                    .view
+                    .as_ref()
+                    .context("Reopen the chat")?
+                    .1
+                    .snapshot()?;
+                ensure!(
+                    !snapshot.running && snapshot.pending.is_none() && snapshot.recovery.is_none(),
+                    "Finish or stop the chat turn before changing its model"
+                );
+                let effort = effort
+                    .or_else(|| {
+                        self.settings
+                            .runtime
+                            .catalog
+                            .iter()
+                            .find(|c| c.model == model)
+                            .and_then(app_core::recommendations::default_effort)
+                    })
+                    .context("The CLI did not provide a supported default effort for this model")?;
+                Ok(serde_json::to_value(self.store.set_chat_model(
+                    task_id,
+                    revision,
+                    model,
+                    effort,
+                    &self.settings.runtime.catalog,
+                )?)?)
+            }
+            Request::PromoteChat {
+                task_id,
+                session,
+                revision,
+                project,
+                base,
+            } => {
+                self.check_view(task_id, &session)?;
+                let snapshot = self
+                    .view
+                    .as_ref()
+                    .context("Reopen the chat")?
+                    .1
+                    .snapshot()?;
+                ensure!(
+                    !snapshot.running
+                        && snapshot.pending.is_none()
+                        && snapshot.recovery.is_none()
+                        && snapshot.workflow_revision == revision,
+                    "Finish the chat turn and reload it before making it a task"
+                );
+                ensure!(
+                    self.store.is_standalone_chat(task_id)?,
+                    "This chat was already made a task"
+                );
+                let selection = self.automatic_crew(false)?;
+                let project = project.canonicalize()?;
+                let control = app_core::GitCreationControl::new(crate::bridge::changed);
+                let start = self
+                    .store
+                    .git_task_start(&project, &base, &control)?
+                    .context("Choose a Git repository folder")?;
+                self.runtime.close_task(task_id)?;
+                self.view = None;
+                let task = self
+                    .store
+                    .promote_chat_to_git_task(task_id, &project, &start, &selection, &control)?;
+                self.activate_created(task, Some(start), Some(&project))
+            }
+            Request::NewTask {
+                project,
+                base,
+                team_id,
+                request,
+                attachments,
+            } => {
+                if let Some(project) = &project {
+                    self.store
+                        .git_source_summary(project)?
+                        .context("Choose a Git repository folder")?;
+                }
+                let selection = if let Some(id) = team_id {
+                    CrewSelection::Saved {
+                        crew: self
+                            .store
+                            .saved_crews()?
+                            .into_iter()
+                            .find(|c| c.reference.id == id)
+                            .context("Select a saved team")?
+                            .reference,
+                    }
+                } else {
+                    self.automatic_crew(project.is_none())?
+                };
+                self.store.attachment_input(None, &attachments)?;
+                let mut next = self.settings.clone();
+                next.new_task_defaults = NewTaskDefaults {
+                    team_id,
+                    project: project.clone(),
+                };
+                self.save_settings(&next)?;
+                self.replace_settings(next)?;
+                let response =
+                    self.create_task(project, WorkspaceMode::Auto, base, request, selection)?;
+                if let Some(creation) = &mut self.creation {
+                    creation.attachments = attachments;
+                }
+                Ok(response)
+            }
+            Request::ImportAttachment {
+                source,
+                task_id,
+                draft_id,
+            } => Ok(serde_json::to_value(self.store.import_attachment(
+                &source,
+                task_id,
+                draft_id.as_deref(),
+            )?)?),
+            Request::ClaimAttachments { task_id, ids } => {
+                self.store.claim_attachments(task_id, &ids)?;
+                Ok(json!({"attachments":self.store.task_attachments(task_id)?}))
+            }
+            Request::Attachments { task_id } => {
+                Ok(json!({"attachments":self.store.task_attachments(task_id)?}))
+            }
+            Request::DiscardDraftAttachment { id, draft_id } => {
+                self.store.discard_draft_attachment(&id, &draft_id)?;
+                Ok(json!({}))
+            }
+            Request::AttachmentInput { task_id, ids } => {
+                Ok(json!({"text":self.store.attachment_input(task_id,&ids)?}))
+            }
             Request::TaskPlan { task_id } => {
                 Ok(serde_json::to_value(self.store.task_plan(task_id)?)?)
             }
@@ -1987,7 +2243,17 @@ impl AppHost {
                 self.home(None)
             }
             Request::ArchiveTask { task_id, archived } => {
+                self.ensure_creation_released(task_id)?;
+                if archived {
+                    self.runtime.close_task(task_id)?;
+                    if self.view.as_ref().is_some_and(|(id, _)| *id == task_id) {
+                        self.view = None;
+                    }
+                }
                 self.store.set_task_archived(task_id, archived)?;
+                if archived {
+                    self.store.retire_git_workspace(task_id)?;
+                }
                 self.home(None)
             }
             Request::Archive {} => Ok(json!({"tasks":self.store.archived_tasks()?})),
@@ -1998,6 +2264,7 @@ impl AppHost {
                     self.view = None;
                 }
                 self.store.trash_task(task_id)?;
+                self.store.retire_git_workspace(task_id)?;
                 self.home(None)
             }
             Request::RestoreTask { task_id } => {

@@ -476,7 +476,7 @@ private func checkThreadDoesNotWaitForExecution() {
 }
 
 private func checkMessageParts() {
-  let sent = AttachedMessage("Fix this\n\nAttached files:\n- a b.png: /data/attachments/1/x.png\n- notes.txt: /data/2.txt")
+  let sent = AttachedMessage(#"Fix this"# + "\n\nAttached files (saved local copies):\n" + #"[{"name":"a b.png","path":"/data/attachments/1/x.png","sha256":"a"},{"name":"notes.txt","path":"/data/2.txt","sha256":"b"}]"#)
   precondition(sent.body == "Fix this" && sent.files.map(\.name) == ["a b.png", "notes.txt"])
   precondition(sent.files[0].path == "/data/attachments/1/x.png")
   precondition(AttachedMessage("Just words").body == "Just words" && AttachedMessage("Just words").files.isEmpty)
@@ -1180,7 +1180,7 @@ private func checkCreationRefreshRecovery() async throws {
   native.reply("open", fixtureHome())
   model.newRequest = "Keep preparing this task"
   model.createTask {}
-  native.reply("create_crew_task", fixtureJSON(#"{"operation_id":"retry-creation","state":"creating"}"#))
+  native.reply("new_task", fixtureJSON(#"{"operation_id":"retry-creation","state":"creating"}"#))
   model.detached()
   native.reply("detach", .object(["detached": .bool(true)]))
   for _ in 0..<1000 { native.changeHandler?(.task) }
@@ -1196,7 +1196,7 @@ private func checkCreationRefreshRecovery() async throws {
   let reads = native.sentCount("poll_task_creation")
   try await Task.sleep(for: .milliseconds(1100))
   precondition(native.sentCount("poll_task_creation") == reads)
-  precondition(native.sentCount("create_crew_task") == 1 && native.sentCount("action") == 0)
+  precondition(native.sentCount("new_task") == 1 && native.sentCount("action") == 0)
   stopFixture(model, native)
 }
 
@@ -1208,7 +1208,7 @@ private func checkCreationRetryAfterQuitCancel() async throws {
   native.reply("open", fixtureHome())
   model.newRequest = "Keep preparing after cancelling Quit"
   model.createTask {}
-  native.reply("create_crew_task", fixtureJSON(#"{"operation_id":"quit-creation","state":"creating"}"#))
+  native.reply("new_task", fixtureJSON(#"{"operation_id":"quit-creation","state":"creating"}"#))
   native.changeHandler?(.task)
   precondition(native.count("poll_task_creation") == 1)
   model.checkShutdown { result in
@@ -1227,7 +1227,7 @@ private func checkCreationRetryAfterQuitCancel() async throws {
   try await waitForRequest(native, "poll_task_creation")
   precondition(native.request("poll_task_creation")["operation_id"].text == "quit-creation")
   native.reply("poll_task_creation", fixtureJSON(#"{"operation_id":"quit-creation","state":"cancelled"}"#))
-  precondition(model.creation == nil && native.sentCount("create_crew_task") == 1)
+  precondition(model.creation == nil && native.sentCount("new_task") == 1)
   precondition(native.sentCount("action") == 0 && native.sentCount("shutdown") == 0)
   stopFixture(model, native)
 }
@@ -1268,7 +1268,7 @@ private func checkShutdownPreflight() async throws {
   model.beginConnection("codex")
   model.createTask {}
   precondition(native.count("action") == 0 && native.count("begin_connection") == 0)
-  precondition(native.count("create_crew_task") == 0)
+  precondition(native.count("new_task") == 0)
   native.reply("shutdown_status", fixtureShutdownStatus(running: 51))
   precondition(model.closing && !model.canAct && native.count("shutdown") == 0)
   native.changeHandler?(.all)
@@ -1317,10 +1317,10 @@ private func checkCreateTaskDrafts() {
   model.newRequest = "submitted request"
   var dismissed = false
   model.createTask { dismissed = true }
-  let request = native.request("create_crew_task")
+  let request = native.request("new_task")
   precondition(request["request"].text == "submitted request" && request["base"].text.isEmpty)
   guard case .object(let fields) = request, fields["mode"] == nil else { preconditionFailure("mode sent") }
-  native.reply("create_crew_task", creation("c1", "preparing"))
+  native.reply("new_task", creation("c1", "preparing"))
   precondition(model.creation?.active == true && model.selected == nil)
   // The reserved task is hidden from the sidebar until it can be opened.
   precondition(!model.taskRows.contains { $0.id == 9 })
@@ -1336,7 +1336,7 @@ private func checkCreateTaskDrafts() {
 
   // Cancel keeps the draft for another try.
   model.createTask { dismissed = true }
-  native.reply("create_crew_task", creation("c2", "creating"))
+  native.reply("new_task", creation("c2", "creating"))
   model.cancelCreation()
   native.reply("cancel_task_creation", creation("c2", "stopping"))
   precondition(model.creation?.state == "stopping")
@@ -1347,7 +1347,7 @@ private func checkCreateTaskDrafts() {
   // A failure stays on screen with the saved task until closed.
   model.newRequest = "again"
   model.createTask {}
-  native.reply("create_crew_task", creation("c4", "creating"))
+  native.reply("new_task", creation("c4", "creating"))
   model.poll()
   native.reply("poll_task_creation", creation("c4", "failed", extra: [
     "error": .string("git failed"), "retained_task_id": .integer(9),
@@ -1368,10 +1368,10 @@ private func checkCreateTaskDrafts() {
   precondition(model.project.isEmpty && model.isChat(5) && !model.isChat(1))
   precondition(model.taskRows.contains { $0.id == 5 })
   model.createTask {}
-  let chat = native.request("create_crew_task")
+  let chat = native.request("new_task")
   guard case .object(let chatFields) = chat, chatFields["project"] == nil, chat["base"].text.isEmpty
   else { preconditionFailure("chat sent a project") }
-  native.reply("create_crew_task", creation("c5", "creating"))
+  native.reply("new_task", creation("c5", "creating"))
   model.cancelCreation()
   native.reply("cancel_task_creation", creation("c5", "cancelled"))
   model.detached()

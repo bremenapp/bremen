@@ -71,8 +71,6 @@ pub struct RoleCall {
     pub instructions: String,
     pub attempt_id: i64,
     pub report: Option<String>,
-    #[serde(default)]
-    pub review_revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -379,7 +377,7 @@ pub fn advance_at(
                 flow.last_response = Some(result.text.clone());
                 flow.consumed_user_message = flow.user_message;
                 flow.feedback.clear();
-                if result.finished {
+                if result.finished || store.is_standalone_chat(task_id)? {
                     match store.finish_workflow(&mut flow) {
                         Ok(()) => Status::Completed,
                         Err(error) => {
@@ -520,14 +518,6 @@ impl<H: Host> Runner<'_, H> {
                 instructions: request.instructions.clone(),
                 attempt_id: attempt.id,
                 report: None,
-                review_revision: if request.purpose == Purpose::Review {
-                    attempt
-                        .input_checkpoint
-                        .map(|id| store.checkpoint(id).map(|c| c.workspace_revision))
-                        .transpose()?
-                } else {
-                    None
-                },
             });
         }
         flow.active = Some(ActiveStep::Model(attempt.id));
@@ -600,11 +590,6 @@ impl<H: Host> Runner<'_, H> {
                         .find(|call| call.attempt_id == attempt.id)
                     {
                         call.report = Some(response.text.clone());
-                        if call.purpose == Purpose::Review {
-                            call.review_revision =
-                                store::latest_checkpoint(&store.db, flow.task_id)?
-                                    .map(|c| c.workspace_revision);
-                        }
                     }
                 }
                 Ok(response)
@@ -805,7 +790,6 @@ impl<H: Host> Runner<'_, H> {
                         let finish: crate::role_tools::Finish =
                             serde_json::from_value(call.arguments)?;
                         let suggestion = finish.suggestion()?;
-                        finish_guard(store, flow)?;
                         Ok::<_, anyhow::Error>(suggestion)
                     })();
                     finished = result.is_ok();
@@ -866,7 +850,7 @@ impl<H: Host> Runner<'_, H> {
 
 pub(super) fn role_request(
     crew: &CrewRevision,
-    flow: &Workflow,
+    _flow: &Workflow,
     call: &crate::role_tools::Call,
 ) -> Result<ModelRequest> {
     let role = crew
@@ -887,16 +871,6 @@ pub(super) fn role_request(
         ),
         "Unknown role purpose"
     );
-    if instructions.purpose == Purpose::Review {
-        ensure!(
-            flow.calls
-                .iter()
-                .rev()
-                .find(|c| c.purpose == Purpose::Work)
-                .is_none_or(|c| c.role != role.id),
-            "A role cannot review its own most recent work. Call another role for review."
-        );
-    }
     let mut request = ModelRequest::configured(
         crew,
         &role.id,
@@ -908,33 +882,14 @@ pub(super) fn role_request(
     Ok(request)
 }
 
-pub(super) fn finish_guard(store: &Store, flow: &Workflow) -> Result<()> {
-    let Some((index, review)) = flow
-        .calls
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, call)| call.purpose == Purpose::Review)
-    else {
-        return Ok(());
-    };
-    ensure!(
-        !flow.calls[index + 1..]
-            .iter()
-            .any(|call| call.purpose == Purpose::Work),
-        "Work was called after the last review. Review the updated work before finishing."
-    );
-    let current = store::task_workspace_revision(&store.db, &store.task(flow.task_id)?.workspace)?;
-    ensure!(review.review_revision.as_deref() == Some(current.as_str()),
-        "The workspace changed after the last review. Review the updated workspace before finishing.");
-    Ok(())
-}
-
 pub(crate) struct Prompt {
     pub text: String,
     pub input: PromptInput,
 }
 pub(crate) fn session_instructions(store: &Store, attempt: &Attempt) -> Result<String> {
+    if store.is_standalone_chat(attempt.task_id)? {
+        return Ok("Respond to the user's messages in their language. Use the available CLI tools when needed for their request.".into());
+    }
     if let Some(run) = store.conversation_run(attempt.id)? {
         return Ok(run.settings.instructions);
     }

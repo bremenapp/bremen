@@ -695,7 +695,7 @@ pub enum ApprovalDecision {
     Cancel,
 }
 
-/// A response to the exact pending request. Content is only for MCP elicitation;
+/// A response to the exact pending request. Content contains native question or approval data;
 /// it stays in memory and is never reused for another request.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ApprovalResponse {
@@ -991,6 +991,14 @@ impl NativeSession {
         response: &ApprovalResponse,
     ) -> Result<()> {
         if let (Self::Codex(s, _), NativeApproval::Codex(r)) = (&mut *self, request) {
+            return s.answer_approval_content(
+                store,
+                r,
+                response.decision,
+                response.content.as_ref(),
+            );
+        }
+        if let (Self::Claude(s, _), NativeApproval::Claude(r)) = (&mut *self, request) {
             return s.answer_approval_content(
                 store,
                 r,

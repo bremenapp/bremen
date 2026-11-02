@@ -182,7 +182,8 @@ fn dangling_configuration_is_rejected() {
         assert!(p.store.create_crew(invalid.clone()).is_err());
         assert!(p.store.update_crew(original.reference, invalid).is_err());
     }
-    assert_eq!(p.store.saved_crews().unwrap(), vec![original]);
+    assert_eq!(p.store.saved_crews().unwrap().len(), 4);
+    assert_eq!(p.store.default_crew().unwrap(), original);
 }
 
 #[test]
@@ -236,6 +237,12 @@ fn minimum_team_default_selection_and_optimistic_edits_survive_reopen() {
 #[test]
 fn deleting_the_default_automatically_selects_the_only_remaining_saved_team() {
     let mut p = Project::new();
+    let default = p.store.default_crew().unwrap().reference.id;
+    for crew in p.store.saved_crews().unwrap() {
+        if crew.reference.id != default {
+            p.store.delete_crew(crew.reference, None).unwrap();
+        }
+    }
     let first = p.store.default_crew().unwrap();
     let second = p.store.copy_crew(first.reference, "Second".into()).unwrap();
     let deleted = p
@@ -259,6 +266,12 @@ fn deleting_the_default_automatically_selects_the_only_remaining_saved_team() {
 #[test]
 fn concurrent_deletions_cannot_remove_the_last_team_or_its_default() {
     let mut p = Project::new();
+    let default = p.store.default_crew().unwrap().reference.id;
+    for crew in p.store.saved_crews().unwrap() {
+        if crew.reference.id != default {
+            p.store.delete_crew(crew.reference, None).unwrap();
+        }
+    }
     let first = p.store.default_crew().unwrap();
     let second = p.store.copy_crew(first.reference, "Second".into()).unwrap();
     let gate = Arc::new(Barrier::new(2));
@@ -697,7 +710,7 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
         p.store.role_revision(role.reference).unwrap().definition,
         role.definition
     );
-    assert_eq!(p.store.roles().unwrap().len(), 8);
+    assert_eq!(p.store.roles().unwrap().len(), 9);
     let new_task = p.task("role-new", Some(a.reference.id));
     assert_eq!(
         p.store
@@ -762,7 +775,7 @@ fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams()
             .0,
         model("b")
     );
-    assert_eq!(p.store.saved_crews().unwrap().len(), 1);
+    assert_eq!(p.store.saved_crews().unwrap().len(), 4);
     assert!(p.store.set_default_crew(snapshot.reference.id).is_err());
     let mut definition = lead.definition;
     definition.instructions = "New instructions".into();
@@ -771,8 +784,8 @@ fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams()
         .unwrap();
     p.reopen();
     assert_eq!(p.store.crew_revision(task.crew.unwrap()).unwrap(), snapshot);
-    assert_eq!(p.store.roles().unwrap().len(), 7);
-    assert_eq!(p.store.saved_crews().unwrap().len(), 1);
+    assert_eq!(p.store.roles().unwrap().len(), 8);
+    assert_eq!(p.store.saved_crews().unwrap().len(), 4);
     assert!(p
         .store
         .create_task_with_roles("empty", &workspace, &[], None)
@@ -807,7 +820,7 @@ fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams()
 #[test]
 fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definitions() {
     let mut p = Project::new();
-    assert_eq!(p.store.roles().unwrap().len(), 7);
+    assert_eq!(p.store.roles().unwrap().len(), 8);
     let role = p
         .store
         .create_role(
@@ -1202,12 +1215,12 @@ fn symbols_survive_role_edits_and_legacy_snapshots_without_rewriting_history() {
     let roles = p.store.roles().unwrap();
     for (name, expected) in [
         ("Lead", RoleSymbol::Compass),
-        ("Architecture", RoleSymbol::Layers),
+        ("Architecture", RoleSymbol::Nodes),
         ("Coding", RoleSymbol::Code),
-        ("Review", RoleSymbol::ShieldCheck),
-        ("Design", RoleSymbol::Brush),
-        ("Writing", RoleSymbol::Pen),
-        ("Diagrams", RoleSymbol::Nodes),
+        ("Review", RoleSymbol::MagnifyingGlass),
+        ("Design", RoleSymbol::Pen),
+        ("Product", RoleSymbol::Layers),
+        ("Research", RoleSymbol::Book),
     ] {
         assert_eq!(
             roles
@@ -1572,7 +1585,7 @@ fn historical_non_lead_orchestrator_stays_readable_but_cannot_start_new_tasks() 
 }
 
 #[test]
-fn fresh_install_has_seven_roles_and_four_default_crew_members() {
+fn fresh_install_has_eight_roles_and_four_default_teams() {
     let mut p = Project::new();
     let names = |roles: Vec<RoleRevision>| {
         roles
@@ -1584,12 +1597,13 @@ fn fresh_install_has_seven_roles_and_four_default_crew_members() {
         names(p.store.roles().unwrap()),
         [
             "Lead",
+            "Quick",
+            "Research",
+            "Product",
+            "Design",
             "Architecture",
             "Coding",
-            "Review",
-            "Design",
-            "Writing",
-            "Diagrams"
+            "Review"
         ]
     );
     let crew = p.store.default_crew().unwrap();
@@ -1599,10 +1613,28 @@ fn fresh_install_has_seven_roles_and_four_default_crew_members() {
             .iter()
             .map(|r| r.name.as_str())
             .collect::<Vec<_>>(),
-        ["Lead", "Architecture", "Coding", "Review"]
+        [
+            "Lead",
+            "Product",
+            "Design",
+            "Architecture",
+            "Coding",
+            "Review"
+        ]
+    );
+    assert_eq!(p.store.saved_crews().unwrap().len(), 4);
+    assert!(
+        p.store
+            .roles()
+            .unwrap()
+            .iter()
+            .find(|r| r.definition.name == "Review")
+            .unwrap()
+            .definition
+            .fresh_session
     );
     p.reopen();
-    assert_eq!(p.store.roles().unwrap().len(), 7);
+    assert_eq!(p.store.roles().unwrap().len(), 8);
     assert_eq!(p.store.default_crew().unwrap(), crew);
 }
 

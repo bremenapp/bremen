@@ -721,7 +721,7 @@ struct Composer: View {
 
   private var field: some View {
     VStack(alignment: .leading, spacing: 10) {
-      AttachmentChips(items: model.attachments) { id in model.attachments.removeAll { $0.id == id } }
+      AttachmentChips(items: model.attachments) { model.removeAttachment($0, newTask: false) }
       HStack(alignment: .bottom, spacing: 10) {
         ZStack(alignment: .topLeading) {
           // The Lead's suggested next message takes the placeholder's place; Tab fills it in.
@@ -781,7 +781,7 @@ struct Composer: View {
     return text
   }
   private var placeholder: String {
-    if model.isChat(model.selected), let name = model.chatModel?.model { return "Message " + name }
+    if model.isChat(model.selected), let name = model.chatSettings?.model.model ?? model.chatModel?.model { return "Message " + name }
     return "Message Lead"
   }
 }

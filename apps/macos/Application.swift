@@ -48,7 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       }
       for await (home, showing) in updates {
         guard let self else { return }
-        let working = home?.notification_tasks.contains { $0.status?.kind == .running || $0.status?.kind == .stopping } == true
+        let working = (home?.active_tasks ?? 0) > 0
         if working && self.activity == nil {
           self.activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled], reason: "Bremen tasks are running")
         } else if !working, let activity = self.activity {

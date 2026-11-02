@@ -678,6 +678,9 @@ pub(super) fn turn_status(value: &str) -> Result<TurnStatus> {
 /// Small durable provider state; credentials, raw prompts and output streams are excluded.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CodexState {
+    /// The verified thread working directory stays fixed when its task moves.
+    #[serde(default)]
+    pub(crate) workspace: Option<std::path::PathBuf>,
     pub attempt_id: i64,
     pub cli_version: String,
     pub account: String,

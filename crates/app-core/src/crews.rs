@@ -855,6 +855,10 @@ impl Store {
             "INSERT INTO chat_workspaces(task_id,data) VALUES(?1,?2)",
             params![task.id, serde_json::to_string(&ownership)?],
         )?;
+        tx.execute(
+            "INSERT INTO task_details(task_id,chat) VALUES(?1,?2)",
+            params![task.id, matches!(crew, CrewSelection::Role { .. })],
+        )?;
         created(Some(task.id));
         if let Err(error) = tx.commit() {
             created(None);

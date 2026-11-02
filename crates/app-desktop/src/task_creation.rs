@@ -13,6 +13,7 @@ pub(super) struct Creation {
     pub project: Option<PathBuf>,
     pub request: String,
     pub crew: CrewSelection,
+    pub attachments: Vec<String>,
     pub control: GitCreationControl,
     pub fallback: bool,
     pub cancelled: bool,
@@ -65,6 +66,8 @@ impl Creation {
                             &worker_crew,
                             &copy,
                         )?,
+                        // Retained for older headless requests. NewTask rejects
+                        // non-Git projects before starting this worker.
                         None => store.create_task_with_crew_notified(
                             &worker_request,
                             &worker_project,
@@ -83,6 +86,7 @@ impl Creation {
             project,
             request,
             crew,
+            attachments: Vec::new(),
             control,
             fallback: false,
             cancelled: false,

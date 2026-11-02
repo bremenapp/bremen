@@ -565,10 +565,12 @@ impl CodexAttempt {
             super::user_input::response(&request.params, decision, content)?;
         } else if request.method == "mcpServer/elicitation/request" {
             crate::providers::elicitation::validate(&request.params, decision, content)?;
-        } else {
+        } else if let Some(content) = content {
+            let choice =
+                super::approval_choice::response(&request.method, &request.params, content)?;
             ensure!(
-                content.is_none(),
-                "This approval does not accept form content"
+                choice.decision == decision,
+                "The platform response changed its approval decision"
             );
         }
         store.refresh_policy(
@@ -647,6 +649,11 @@ impl CodexAttempt {
         } else if request.method == "mcpServer/elicitation/request" {
             json!({"action":match decision { ApprovalDecision::Approve => "accept", ApprovalDecision::Decline => "decline", ApprovalDecision::Cancel => "cancel" },
                 "content":if decision == ApprovalDecision::Approve && request.params["mode"] != "url" { content.cloned().unwrap_or_else(|| json!({})) } else { Value::Null }})
+        } else if let Some(content) = content.filter(|selected| {
+            super::approval_choice::response(&request.method, &request.params, selected)
+                .is_ok_and(|choice| choice.decision == decision)
+        }) {
+            content.clone()
         } else if request.method == "item/permissions/requestApproval" {
             json!({"permissions":if decision == ApprovalDecision::Approve {
                 request.params.get("permissions").cloned().context("missing requested Codex permissions")?

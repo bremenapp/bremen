@@ -495,6 +495,12 @@ struct ApprovalPrompt: Codable, Equatable, NativeValue {
   let id: UInt64
   let kind: String
   let detail: JSON
+  // Platform choices are not preselected. Echo response through respondNative.
+  // Question kinds use respondElicitation instead: codex_user_input answers by
+  // question ID, claude_user_input by the exact question text. Both retain params.
+  var choices: [NativeApprovalChoice] {
+    detail["choices"].items.map { NativeApprovalChoice(label: $0["label"].text, response: $0["response"]) }
+  }
 
   // Observed command facts only. Missing facts are explicit; omitted or clipped
   // targets require consulting the saved tool history. None authorizes cleanup.
@@ -567,6 +573,8 @@ struct ControlSnapshot: Codable, Equatable, NativeValue {
   @RequiredNullable var pending: ApprovalPrompt?
   @RequiredNullable var status: String?
   let can_run: Bool
+  // Enable TaskAction.resume for a user-stopped task; Run does not reset cancellation.
+  var can_resume: Bool? = nil
   // Direct role questions require an idle user boundary without limits, cleanup
   // or pending acceptance of external file changes.
   // Questions are saved in the original branch's replies before execution starts;
@@ -932,7 +940,8 @@ struct ProjectPreferences: Decodable, NativeValue {
 }
 // All non-trashed tasks, independent of Home's 50-row page and project visibility.
 // Reuses the core's global status scan. request is at most 180 characters.
-// status is null for states that do not notify, including running and interrupted.
+// Global island/alert observations. Running is a null baseline; stopped tasks
+// remain actionable for Resume. Post a failure alert only for stopped + error.
 // Compare successive snapshots; first observation/restoration establishes a baseline.
 // Intermediate states between Home reads are not retained as events.
 struct TaskNotificationState: Decodable, NativeValue {
@@ -1004,6 +1013,12 @@ struct TaskSearchReply: Decodable, NativeValue {
 }
 
 struct HomeReply: Decodable, NativeValue {
+  struct NewTaskDefaults: Decodable, Sendable {
+    // nil selects Let Lead choose or no folder, respectively.
+    let team_id: Int64?
+    let project: String?
+  }
+  var new_task_defaults: NewTaskDefaults? = nil
   var cli_health: [CLIHealth]? = nil
   var cli_updates_blocked: [String: String]? = nil
   var cli_update: CLIUpdateProgress? = nil
@@ -1017,6 +1032,9 @@ struct HomeReply: Decodable, NativeValue {
   var model_catalog: CLIModelCatalog? = nil
   // Counts all non-trashed tasks across projects and pages, not just this tasks array.
   let response_needed: UInt64
+  // Live provider work across every task page. Use this for the sleep assertion
+  // and quit confirmation; notification_tasks contains only alert states.
+  var active_tasks: UInt64? = nil
   let notification_tasks: [TaskNotificationState]
   let notifications: NotificationPreferences
   let usage: [ProviderUsage]
@@ -1025,8 +1043,7 @@ struct HomeReply: Decodable, NativeValue {
   // Last background read failure; cleared by a successful read, without replacing usage values.
   var usage_failures: [UsageReadFailure]? = nil
   let tasks: [TaskRow]
-  // Folderless tasks and legacy internal tasks. Their workspaces are managed by
-  // Bremen and never appear in projects or project_preferences. Existing IDs stay intact.
+  // Standalone one-model chats. Explicit teams without a folder remain tasks.
   let chats: [TaskRow]
   // Cursor for the combined tasks + chats page; nil means the page is empty.
   @RequiredNullable var next_before: Int64?
@@ -1086,7 +1103,8 @@ struct GitBranchRow: Codable, Equatable, NativeValue, Identifiable {
 struct GitSourceSummary: Codable, Equatable, NativeValue {
   let branches: [GitBranchRow]
   let truncated: Bool
-  // Source paths with uncommitted changes. New worktrees do not copy them.
+  // Legacy source metadata. New worktrees do not copy dirty files; 0.1 screens
+  // do not display a warning or offer to import them.
   let uncommitted: Int
 }
 struct ProjectInfoReply: Decodable, NativeValue {
@@ -1142,7 +1160,7 @@ struct CreatedTaskReply: Decodable, NativeValue {
 // Where a new worktree started. source: refreshed (latest remote), local_only
 // (no remote), or local_fallback (the fetch failed; fetch_error says why, and
 // Lead is told the start may be behind the remote).
-// uncommitted counts source changes the new worktree does not include.
+// uncommitted is legacy source metadata, not a 0.1 warning or import choice.
 struct GitStart: Decodable, NativeValue, Equatable {
   let base_branch: String
   let base_reference: String
@@ -1389,6 +1407,9 @@ struct ProviderUsage: Codable, Equatable, NativeValue {
   var observedMS: Int64? { windows.map(\.observed_ms).max() }
 }
 struct WorkspaceLocation: Codable, Equatable, NativeValue {
+  // A removed checkout retains its branch and diff. Disable Open while retired;
+  // an explicit continuation recreates it, never a list or history read.
+  var retired: Bool? = nil
   enum Mode: String, Codable, Sendable { case current, gitWorktree = "git_worktree" }
   let mode: Mode
   let project: String
@@ -1478,9 +1499,22 @@ struct WorkspaceChanges: Codable, Equatable, NativeValue {
 }
 
 // Task usage is the store.report snapshot, independent of timeline pagination or
-// task outcome. Provider token units are never combined. Null means unreported;
+// task outcome. Detailed provider subtotals stay separate; totals combines their
+// reported input/output counts for the composer. Null means unreported;
 // a subtotal with incomplete=true contains only the values observed so far.
 struct TaskUsageReport: Codable, Equatable, NativeValue {
+  struct Summary: Codable, Equatable, Sendable {
+    // Union of CLI attempt intervals: idle gaps and overlapping roles are excluded.
+    let active_ms: UInt64
+    // While running, advance active_ms from measured_ms locally. A cached
+    // report is not resent on every clock tick and quota waits have no live attempt.
+    let measured_ms: Int64
+    let running: Bool
+    let total_tokens: UInt64?
+    let tokens_incomplete: Bool
+  }
+  // Composer footer; cache/reasoning token subsets are already included.
+  var totals: Summary? = nil
   // Names captured with the task's initial model selection. They survive rename
   // and removal. Older tasks have no saved names; never fill them from Home.
   var account_labels: [AccountLabel]? = nil
@@ -1823,4 +1857,37 @@ struct ArchiveReply: Decodable, NativeValue {
     let title: String?
   }
   let tasks: [Row]
+}
+
+struct NativeApprovalChoice: Codable, Equatable, NativeValue {
+  let label: String
+  let response: JSON
+}
+
+// Import files into app storage before sending these paths to the Lead. For a
+// pasted image, save a temporary local image and pass its path to ImportAttachment.
+// Draft IDs are caller-generated ASCII tokens; ClaimAttachments assigns them to
+// the created task. Existing task imports use task_id directly.
+struct AttachmentRecord: Decodable, NativeValue, Identifiable {
+  let id: String
+  let task_id: Int64?
+  let draft_id: String?
+  let name: String
+  let path: String
+  let bytes: UInt64
+  let sha256: String
+  let created_ms: Int64
+}
+struct AttachmentsReply: Decodable, NativeValue { let attachments: [AttachmentRecord] }
+struct AttachmentInputReply: Decodable, NativeValue { let text: String }
+
+// A Chat has one model and no team tools. Revision is the stored workflow
+// revision; model changes require an idle, cleaned-up chat. A promotion keeps
+// task_id and all message/timeline IDs, creates a Git worktree, and returns the
+// ordinary CreatedTaskReply. Continue with its new view.control.session.
+struct ChatSettingsReply: Decodable, NativeValue {
+  let task_id: Int64
+  let revision: Int64
+  let model: ModelIdentity
+  let effort: Effort
 }

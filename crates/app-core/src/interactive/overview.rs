@@ -73,6 +73,9 @@ pub struct TaskListItem {
 #[derive(Clone, Debug, Serialize)]
 pub struct TaskOverview {
     pub tasks: Vec<TaskListItem>,
+    /// Live task workers, including tasks outside the current sidebar page.
+    /// A quota wait has a worker but no active provider execution.
+    pub active_tasks: usize,
     /// All non-trashed projects and pages, including detached tasks.
     pub response_needed: usize,
     /// Compact global observation, independent of the sidebar cursor/limit.
@@ -287,11 +290,12 @@ impl TaskRuntime {
             let (id, state, mut saved, pull_requests, request, matches, title) = row?;
             saved.state = crate::store::decode(state)?;
             let status = status(&saved, live.get(&id));
-            response_needed += usize::from(
-                status
-                    .as_ref()
-                    .is_some_and(|s| s.kind == TaskStatusKind::ResponseNeeded),
-            );
+            response_needed += usize::from(status.as_ref().is_some_and(|s| {
+                matches!(
+                    s.kind,
+                    TaskStatusKind::ResponseNeeded | TaskStatusKind::Stopped
+                )
+            }));
             // Reuse the badge scan and status calculation. No task/controller,
             // history, workspace or file reads for entries outside the page.
             notification_tasks.push(TaskNotificationState {
@@ -303,9 +307,10 @@ impl TaskRuntime {
                     .filter(|status| {
                         matches!(
                             status.kind,
-                            TaskStatusKind::ResponseNeeded | TaskStatusKind::Done
-                        ) || (status.kind == TaskStatusKind::Stopped
-                            && status.reason == Some(TaskStatusReason::Error))
+                            TaskStatusKind::ResponseNeeded
+                                | TaskStatusKind::Done
+                                | TaskStatusKind::Stopped
+                        )
                     })
                     .cloned(),
             });
@@ -360,6 +365,10 @@ impl TaskRuntime {
         }
         Ok(TaskOverview {
             tasks,
+            active_tasks: live
+                .values()
+                .filter(|s| s.running && s.waiting_until.is_none())
+                .count(),
             response_needed,
             notification_tasks,
         })
@@ -369,6 +378,18 @@ impl TaskRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stopped_tasks_remain_in_the_global_response_list_without_a_view() -> Result<()> {
+        let (_root, mut original, _) = super::super::tests::fixture()?;
+        original.store.cancel_task(original.task_id)?;
+        let app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
+        let overview = app.overview(None, 1)?;
+        assert_eq!(overview.response_needed, 1);
+        let status = overview.notification_tasks[0].status.as_ref().unwrap();
+        assert_eq!(status.kind, TaskStatusKind::Stopped);
+        assert_eq!(status.reason, Some(TaskStatusReason::Interrupted));
+        Ok(())
+    }
     #[test]
     fn screen_global_badge_includes_other_projects_pages_and_detached_tasks() -> Result<()> {
         let (root, original, mut flow) = super::super::tests::fixture()?;

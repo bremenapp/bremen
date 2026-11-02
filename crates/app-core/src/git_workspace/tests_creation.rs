@@ -371,3 +371,151 @@ fn cancel_hanging_fetch_stops_the_transfer_and_does_not_start_locally() {
         1
     );
 }
+
+#[test]
+fn ignored_environment_files_are_copied_without_importing_dirty_source_files() {
+    let mut p = Project::new();
+    fs::write(p.source.join(".gitignore"), ".env\n.env.*\nignored-cache\n").unwrap();
+    fs::create_dir(p.source.join("nested")).unwrap();
+    fs::write(p.source.join("nested/keep"), "tracked").unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "-qm", "ignore environment files"]);
+    fs::write(p.source.join(".env"), "PRIVATE=local\n").unwrap();
+    fs::write(p.source.join("nested/.env.local"), "NESTED=yes\n").unwrap();
+    fs::write(p.source.join("ignored-cache"), "cache").unwrap();
+    fs::write(p.source.join("tracked.txt"), "uncommitted\n").unwrap();
+    fs::write(p.source.join("untracked"), "untracked").unwrap();
+    let selected = start(&p, "");
+    let task = create(&mut p, &selected, &control()).unwrap();
+    assert_eq!(
+        fs::read_to_string(task.workspace.join(".env")).unwrap(),
+        "PRIVATE=local\n"
+    );
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("nested/.env.local")).unwrap(),
+        "NESTED=yes\n"
+    );
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt")).unwrap(),
+        "base\n"
+    );
+    assert!(!task.workspace.join("ignored-cache").exists());
+    assert!(!task.workspace.join("untracked").exists());
+}
+
+#[test]
+fn clean_worktree_can_retire_and_restore_on_the_same_saved_branch() {
+    let mut p = Project::new();
+    let selected = start(&p, "");
+    let task = create(&mut p, &selected, &control()).unwrap();
+    let original = p.store.git_workspace(task.id).unwrap().unwrap();
+    let branch = original.worktree.unwrap().branch;
+    assert!(p.store.retire_git_workspace(task.id).unwrap());
+    assert!(!task.workspace.exists());
+    p.git(&["show-ref", "--verify", &format!("refs/heads/{branch}")]);
+    let restored = p.store.continue_git_workspace(task.id).unwrap().unwrap();
+    assert_eq!(restored.worktree.unwrap().branch, branch);
+    assert!(!restored.retired);
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt")).unwrap(),
+        "base\n"
+    );
+}
+
+#[test]
+fn cleanup_retains_uncommitted_worktrees_even_when_records_are_trashed() {
+    let mut p = Project::new();
+    let selected = start(&p, "");
+    let task = create(&mut p, &selected, &control()).unwrap();
+    fs::write(task.workspace.join("tracked.txt"), "keep this edit\n").unwrap();
+    assert!(!p.store.retire_git_workspace(task.id).unwrap());
+    p.store.trash_task(task.id).unwrap();
+    assert!(!p.store.retire_git_workspace(task.id).unwrap());
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt")).unwrap(),
+        "keep this edit\n"
+    );
+    p.store.restore_task(task.id).unwrap();
+    assert!(
+        !p.store
+            .continue_git_workspace(task.id)
+            .unwrap()
+            .unwrap()
+            .retired
+    );
+}
+
+#[test]
+fn retired_branch_diff_and_post_merge_continuation_keep_history_and_advance_the_base() -> Result<()>
+{
+    let mut p = Project::new();
+    let saved = p.store.default_crew()?;
+    let mut config = saved.config;
+    config.preferences = crate::ExecutionPreferences {
+        model: crate::Preference::Fixed(crate::ModelId {
+            provider: "openai".into(),
+            product: "codex".into(),
+            account: "fixture".into(),
+            model: "fixture".into(),
+        }),
+        effort: crate::Preference::Fixed(crate::Effort::ModelDefined),
+        speed: crate::Speed::Standard,
+    };
+    for role in &mut config.roles {
+        role.definition = None;
+        role.execution = crate::ExecutionOverrides::default();
+    }
+    p.store.update_crew(saved.reference, config)?;
+    let selected = start(&p, "main");
+    let task = create(&mut p, &selected, &control())?;
+    let crew = p.store.task_crew_revision(task.id)?;
+    let request = crate::orchestration::ModelRequest::configured(
+        &crew,
+        crew.config.orchestrator.as_deref().unwrap(),
+        None,
+        "Continue".into(),
+        "Fixture".into(),
+    )?;
+    let mut flow = p.store.start_workflow(task.id, request)?;
+    let old = p.store.git_workspace(task.id)?.unwrap();
+    let old_branch = old.worktree.as_ref().unwrap().branch.clone();
+    crate::git_protection::GitProtection::prepare(&p.store, task.id)?;
+    fs::write(task.workspace.join("tracked.txt"), "task change\n")?;
+    p.git(&[
+        "-C",
+        task.workspace.to_str().unwrap(),
+        "commit",
+        "-qam",
+        "task change",
+    ]);
+    flow.pull_requests.push(serde_json::from_value(serde_json::json!({"tool_id":7,"attempt_id":1,"observed_ms":1,"number":1,"url":"https://example.test/pr/1","state":"merged","head_commit":selected.commit,"base":"main"}))?);
+    p.store.save_workflow(&mut flow)?;
+    assert!(p.store.retire_git_workspace(task.id)?);
+    let diff = p.store.git_diff(task.id)?;
+    assert_eq!(diff.files.len(), 1);
+    assert!(diff.files[0]
+        .patch
+        .as_ref()
+        .unwrap()
+        .contains("task change"));
+    fs::write(p.source.join("tracked.txt"), "new base\n")?;
+    p.git(&["commit", "-qam", "new starting branch"]);
+    let current = String::from_utf8(p.git(&["rev-parse", "HEAD"]))?
+        .trim()
+        .to_owned();
+    let next = p.store.continue_git_workspace(task.id)?.unwrap();
+    assert_ne!(next.worktree.as_ref().unwrap().branch, old_branch);
+    assert_eq!(next.source_head, current);
+    assert_eq!(
+        fs::read_to_string(next.directory.join("tracked.txt"))?,
+        "new base\n"
+    );
+    p.git(&["show-ref", "--verify", &format!("refs/heads/{old_branch}")]);
+    crate::git_protection::GitProtection::prepare(&p.store, task.id)?;
+    assert_eq!(
+        p.store.continue_git_workspace(task.id)?.unwrap().directory,
+        next.directory
+    );
+    assert_eq!(p.store.workflow(task.id)?.unwrap().pull_requests.len(), 1);
+    Ok(())
+}

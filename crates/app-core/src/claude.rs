@@ -31,3 +31,8 @@ pub(crate) use claude_attempt::{login_command, CLI_VERSION};
 pub use claude_attempt::{ClaudeAttempt, ClaudeDiscovery};
 
 pub(crate) use claude_attempt::read_usage;
+
+mod approval_choice;
+pub(crate) use approval_choice::{
+    choices as approval_choices, question_input, response as approval_choice_response,
+};

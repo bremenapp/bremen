@@ -86,12 +86,7 @@ private struct TaskScreen: View {
       GeometryReader { proxy in
         VStack(spacing: 0) {
           TaskHeader(paneOpen: chat ? .constant(true) : $paneOpen, title: model.taskRows.first { $0.id == id }?.name ?? "") {
-            if chat, let lead = model.chatModel {
-              HStack(spacing: 6) {
-                ProviderMark(provider: lead.provider, size: 6)
-                Text(lead.model).font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
-              }
-            }
+            if chat { ChatActions(model: model) }
           }
           if let role, case .branch(let branch) = role.value {
             RoleConversationView(model: model, branch: branch, render: role.render) { roleOpen = nil }
@@ -107,6 +102,48 @@ private struct TaskScreen: View {
         TaskPanel(model: model, reading: $reading, close: { withAnimation(Motion.ease) { paneOpen = false } })
           .frame(width: reading ? ReviewPane.readingWidth : ReviewPane.defaultWidth).onPaper()
       }
+    }
+  }
+}
+
+// A chat's header: its model, and moving it into a folder as a task.
+private struct ChatActions: View {
+  let model: AppModel
+  private var capabilities: [ModelCapability] {
+    (model.crews?.models ?? []).filter { $0.model.provider != "antigravity" }
+  }
+  private var folders: [ChoiceSection] {
+    [
+      ChoiceSection(choices: (model.home?.projects ?? []).map { path in
+        Choice(id: path, title: model.projectName(path)) { model.promoteChat(project: path) }
+      }),
+      ChoiceSection(choices: [Choice(id: "pick", title: "Choose folder…") {
+        if let path = model.askForFolder() { model.promoteChat(project: path) }
+      }]),
+    ]
+  }
+  var body: some View {
+    HStack(spacing: 18) {
+      Chooser(width: 260, sections: { folders }) {
+        Text("Make a task").font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.ink)
+      }
+      Chooser(width: 260, filterPrompt: "Filter models", sections: {
+        ModelChoices.sections(capabilities, checked: model.chatSettings?.model) { model.setChatModel($0.model) }
+      }) {
+        HStack(spacing: 6) {
+          if let chosen = model.chatSettings?.model {
+            ProviderMark(provider: chosen.provider, size: 6)
+            Text(chosen.model).font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+          }
+          Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).foregroundStyle(Palette.ink)
+        }
+      }
+      .disabled(model.control?.running == true)
+    }
+    .padding(.trailing, 6)
+    .task(id: model.selected) {
+      model.loadCrews()
+      model.loadChatSettings()
     }
   }
 }
@@ -337,7 +374,7 @@ private struct ChangesList: View {
         Glyph(kind: .branch, size: 13).foregroundStyle(Palette.quiet)
         Text(model.workspace?.branch ?? "").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet).lineLimit(1)
         Spacer()
-        WorkspaceOpenMenu(path: model.workspace?.path)
+        WorkspaceOpenMenu(path: model.workspace?.retired == true ? nil : model.workspace?.path)
       }
       .frame(height: 42)
       .overlay(alignment: .bottom) { Rectangle().fill(Palette.hair).frame(height: 1) }
@@ -457,19 +494,25 @@ struct ErrorLine: View {
 // sidebar holds the plan's windows.
 struct UsageStrip: View {
   let model: AppModel
-  private var tokens: Int64? {
-    model.report?.tokens.reduce(Int64(0)) { $0 + ($1.tokens.input_tokens ?? 0) + ($1.tokens.output_tokens ?? 0) }
-  }
+  private var totals: TaskUsageReport.Summary? { model.report?.totals }
   var body: some View {
     HStack {
-      if let worked = model.workedMS {
+      if let totals {
         HStack(spacing: 6) {
           Glyph(kind: .clock, size: 12)
-          Text(Clock.format(worked))
+          if totals.running {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+              Text(Clock.format(Int64(totals.active_ms) + Int64(context.date.timeIntervalSince1970 * 1000) - totals.measured_ms))
+            }
+          } else {
+            Text(Clock.format(Int64(totals.active_ms)))
+          }
         }
       }
       Spacer()
-      if let tokens, tokens > 0 { Text(TokenCount.text(tokens) + " tokens") }
+      if let tokens = totals?.total_tokens, tokens > 0 {
+        Text(TokenCount.text(Int64(tokens)) + (totals?.tokens_incomplete == true ? "+" : "") + " tokens")
+      }
     }
     .font(Typeface.text(12)).monospacedDigit().foregroundStyle(Palette.fog).padding(.horizontal, 6)
   }
@@ -483,27 +526,6 @@ enum TokenCount {
 }
 
 extension AppModel {
-  // The time spent working, from the attempts this thread has loaded: overlapping
-  // roles count once.
-  var workedMS: Int64? {
-    var spans: [(start: Int64, end: Int64)] = []
-    let now = Int64(Date().timeIntervalSince1970 * 1000)
-    for entry in trunk {
-      switch entry.value {
-      case .lead(let lead): if let start = lead.startedMs { spans.append((start, lead.endedMs ?? now)) }
-      case .branch(let branch): if let start = branch.startedMs { spans.append((start, branch.endedMs ?? now)) }
-      default: break
-      }
-    }
-    guard !spans.isEmpty else { return nil }
-    var total: Int64 = 0
-    var reach = Int64.min
-    for span in spans.sorted(by: { $0.start < $1.start }) {
-      total += max(0, span.end - max(span.start, reach))
-      reach = max(reach, span.end)
-    }
-    return total
-  }
   // The model a chat runs on.
   var chatModel: (provider: String, model: String)? {
     for entry in trunk.reversed() {

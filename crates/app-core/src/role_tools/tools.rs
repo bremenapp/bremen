@@ -41,6 +41,9 @@ pub(crate) fn name(index: usize) -> String {
 
 impl Tools {
     pub fn for_attempt(store: &Store, attempt: &Attempt) -> Result<Self> {
+        if store.is_standalone_chat(attempt.task_id)? {
+            return Ok(Self::default());
+        }
         if store
             .conversation_run(attempt.id)?
             .is_some_and(|run| run.work.is_some())

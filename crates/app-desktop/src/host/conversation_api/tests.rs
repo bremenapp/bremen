@@ -20,7 +20,7 @@ fn fixture_with_steering(
     std::fs::write(
         project.root.path().join("codex/workflow.json"),
         serde_json::to_vec(
-            &json!({"text":"Conversation result", "write":{"path":"result.txt","content":"done"}}),
+            &json!({"text":"Conversation result", "approval":true, "write":{"path":"result.txt","content":"done"}}),
         )?,
     )?;
     let mut host = AppHost::open(project.root.path())?;
@@ -737,7 +737,7 @@ fn quota_pause_exposes_reason_and_resume_time_and_stop_cancels_the_timer() -> Re
 }
 
 #[test]
-fn clean_cancellation_retires_an_earlier_approval_answer_error() -> Result<()> {
+fn invalid_approval_content_keeps_the_request_available_for_cancellation() -> Result<()> {
     let (project, mut host, settings) = fixture()?;
     let id = create(&mut host, &settings, Some(project.workspace))?;
     send(&mut host, id, "one", "Perform the approved operation")?;
@@ -751,7 +751,7 @@ fn clean_cancellation_retires_an_earlier_approval_answer_error() -> Result<()> {
         v["execution"]["phase"] == "awaiting_approval"
     })?;
     let approval = &waiting["execution"]["approval"];
-    call(
+    assert!(call(
         &mut host,
         ConversationRequest::Answer {
             conversation_id: id,
@@ -760,8 +760,12 @@ fn clean_cancellation_retires_an_earlier_approval_answer_error() -> Result<()> {
             decision: ConversationDecision::Approve,
             content: Some(json!({})),
         },
-    )?;
-    wait_for(&mut host, id, |v| v["execution"]["error"].is_string())?;
+    )
+    .is_err());
+    assert_eq!(
+        read(&mut host, id)?["execution"]["approval"]["receipt"],
+        approval["receipt"]
+    );
     call(
         &mut host,
         ConversationRequest::Interrupt {

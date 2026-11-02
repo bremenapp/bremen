@@ -54,8 +54,8 @@ struct WaitSheet: View {
 
   @ViewBuilder private var content: some View {
     let control = model.control
-    if let prompt = control?.pending, prompt.kind == "codex_user_input", let task = model.selected {
-      UserInputCard(detail: prompt.detail, respond: { model.action(.respondElicitation($0, $1)) },
+    if let prompt = control?.pending, ["codex_user_input", "claude_user_input"].contains(prompt.kind), let task = model.selected {
+      UserInputCard(claude: prompt.kind == "claude_user_input", detail: prompt.detail, respond: { model.action(.respondElicitation($0, $1)) },
         enabled: model.canAct, draft: model.elicitationDraft(task: task, prompt: prompt))
     } else if let prompt = control?.pending, prompt.kind != "mcp_elicitation", !prompt.kind.contains("cleanup") {
       ApprovalChoices(model: model, prompt: prompt)
@@ -209,7 +209,9 @@ private struct QuestionChoices: View {
 private struct ApprovalChoices: View {
   let model: AppModel
   let prompt: ApprovalPrompt
-  @State private var chosen: Bool?
+  @State private var chosen: Int?
+  // The platform's own choices, or plain allow and deny when it gives none.
+  private var titles: [String] { prompt.choices.isEmpty ? ["Allow", "Deny"] : prompt.choices.map(\.label) }
   private var command: String? {
     [prompt.detail["params"]["command"].text, prompt.detail["input"]["command"].text].first { !$0.isEmpty }
   }
@@ -227,13 +229,20 @@ private struct ApprovalChoices: View {
           .fixedSize(horizontal: false, vertical: true).padding(EdgeInsets(top: 0, leading: 10, bottom: 10, trailing: 10))
       }
       block.padding(.horizontal, 10).padding(.bottom, 10)
-      ChoiceRow(index: 1, title: "Allow", selected: chosen == true) { chosen = true }
-      ChoiceRow(index: 2, title: "Deny", selected: chosen == false) { chosen = false }
-      SheetFooter(enabled: model.canAct && chosen != nil) {
-        if let chosen { model.action(.respond(chosen)) }
+      ForEach(Array(titles.enumerated()), id: \.offset) { index, title in
+        ChoiceRow(index: index + 1, title: title, selected: chosen == index) { chosen = index }
       }
+      SheetFooter(enabled: model.canAct && chosen != nil, answer: answer)
     }
-    .modifier(SheetKeys(count: 2) { chosen = $0 == 0 })
+    .modifier(SheetKeys(count: titles.count) { chosen = $0 })
+  }
+  private func answer() {
+    guard let chosen else { return }
+    if prompt.choices.isEmpty {
+      model.action(.respond(chosen == 0))
+    } else {
+      model.action(.respondNative(prompt.choices[chosen].response))
+    }
   }
   private var block: some View {
     let text = command ?? file ?? prompt.detail.pretty
@@ -284,7 +293,7 @@ struct LeadStopRow: View {
         ProblemMark(size: 11)
         Text(verbatim: task?.status?.detail ?? "Lead stopped on an error").lineLimit(2)
       } action: { button("Try again") }
-    } else if model.control?.can_run == true {
+    } else if model.control?.can_resume == true || model.control?.can_run == true {
       row {
         Image(systemName: "pause.fill").font(.system(size: 9))
         Text("Stopped")
@@ -293,7 +302,7 @@ struct LeadStopRow: View {
   }
   private var limitName: String { model.control?.limit_question.map { ProviderDirectory.name($0.model.provider) } ?? "Usage" }
   private func button(_ title: String) -> some View {
-    Button(title) { model.action(.run) }.buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium))
+    Button(title) { model.action(model.control?.can_resume == true ? .resume : .run) }.buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium))
       .foregroundStyle(Palette.ink).disabled(!model.canAct)
   }
   private func row<Line: View, Action: View>(@ViewBuilder _ line: () -> Line, @ViewBuilder action: () -> Action) -> some View {

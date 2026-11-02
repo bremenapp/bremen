@@ -311,6 +311,12 @@ pub(crate) fn workspace_free(db: &Connection, workspace: &Path) -> Result<()> {
         workspace.canonicalize()? == workspace,
         "workspace identity changed"
     );
+    workspace_writers_free(db, workspace)
+}
+
+/// Lease-only exclusion also works for retired or trashed workspaces. Their
+/// own cleanup paths separately validate the saved directory and Git identities.
+pub(crate) fn workspace_writers_free(db: &Connection, workspace: &Path) -> Result<()> {
     let mut query =
         db.prepare("SELECT t.workspace FROM leases l JOIN tasks t ON t.id=l.task_id UNION ALL SELECT workspace FROM command_leases")?;
     let paths = query.query_map([], |r| r.get::<_, String>(0))?;
@@ -649,7 +655,9 @@ impl Store {
                 "The task store uses schema v{version}, which this build does not open. Delete the pre-release store and start again."
             );
         }
-        crate::task_details::install(&db)?;
+        crate::task_plan::install(&db)?;
+        #[cfg(target_os = "macos")]
+        crate::attachment::install(&db)?;
         crate::thread::install(&db)?;
         #[cfg(target_os = "macos")]
         crate::conversations::conversation_store::install(&db)?;
