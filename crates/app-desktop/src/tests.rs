@@ -1,3 +1,5 @@
+#[path = "bremen01_tests.rs"]
+mod bremen01;
 use super::*;
 use crate::host::app_host::ProjectPreferences;
 use crate::host::app_host::WorkspaceMode;
@@ -1078,9 +1080,12 @@ fn native_contract_matches_swift() -> Result<()> {
             project: p.workspace.clone(),
         })?,
     );
+    let chat_lead = host.store.crew_revision(crew)?.config.roles[0]
+        .definition
+        .unwrap();
     let chat = host.store.create_chat_task_notified(
         "Contract chat",
-        &CrewSelection::Saved { crew },
+        &CrewSelection::Role { role: chat_lead },
         |_| {},
     )?;
     let chat_home = host.home(None)?;
@@ -2414,6 +2419,12 @@ fn saved_team_deletion_returns_current_crews_and_default_without_changing_histor
     let root = tempfile::tempdir()?;
     let workspace = tempfile::tempdir()?;
     let mut host = AppHost::open(root.path())?;
+    let default = host.store.default_crew()?.reference.id;
+    for crew in host.store.saved_crews()? {
+        if crew.reference.id != default {
+            host.store.delete_crew(crew.reference, None)?;
+        }
+    }
     let first = host.store.default_crew()?;
     let roles = host.store.roles()?;
     let task = host.store.create_task_with_saved_crew(
@@ -3926,6 +3937,14 @@ fn connection_evidence_is_saved_per_account_and_home_does_not_probe_cli() -> Res
             90.,
             &BTreeMap::new(),
         )?;
+        if provider == Provider::Antigravity {
+            assert!(connected["home"]["clients"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["provider"] != "antigravity"));
+            continue;
+        }
         let saved = connected["home"]["clients"]
             .as_array()
             .unwrap()
@@ -4635,7 +4654,7 @@ fn account_migration_and_failed_or_duplicate_login_preserve_existing_authority()
         assert!(host.settings.runtime.policy.models[1]
             .limits
             .iter()
-            .all(|limit| limit.max_percent == 90.));
+            .all(|limit| limit.max_percent == 100.));
         assert!(!root.join("account-turns").exists());
     }
     Ok(())
@@ -4731,17 +4750,17 @@ fn folderless_requests_return_chats_and_hide_internal_projects_without_rewriting
         s.waiting_until.is_some() && s.limit_question.is_some()
     })?;
     let home = host.home(None)?;
-    assert!(home["chats"]
+    assert!(home["tasks"]
         .as_array()
         .unwrap()
         .iter()
         .any(|t| t["id"] == id));
-    assert!(home["chats"]
+    assert!(home["tasks"]
         .as_array()
         .unwrap()
         .iter()
         .any(|t| t["id"] == legacy.id));
-    assert!(!home["tasks"]
+    assert!(!home["chats"]
         .as_array()
         .unwrap()
         .iter()
@@ -4772,7 +4791,7 @@ fn folderless_requests_return_chats_and_hide_internal_projects_without_rewriting
     host.dispatch(Request::Shutdown {})?;
     drop(host);
     let host = AppHost::open(p.root.path())?;
-    assert!(host.home(None)?["chats"]
+    assert!(host.home(None)?["tasks"]
         .as_array()
         .unwrap()
         .iter()
@@ -5008,17 +5027,16 @@ fn home_connections_supply_the_ordered_provider_presentation_contract() -> Resul
     let mut host = AppHost::open(p.root.path())?;
     let home = host.dispatch(Request::Home { before: None })?;
     let rows = home["connections"].as_array().unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 2);
     assert_eq!(
         rows.iter()
             .map(|r| r["model_menu_order"].clone())
             .collect::<Vec<_>>(),
-        vec![json!(1), json!(0), json!(2)]
+        vec![json!(0), json!(1)]
     );
     for (row, (id, usage, name, multiple, tip)) in rows.iter().zip([
-        ("codex", "openai", "Codex", true, "Allows speeds that use credits outside your plan"),
         ("claude", "anthropic", "Claude", true, "Fast uses usage credits outside your plan. Your Anthropic account sets the budget; costs shown are estimates"),
-        ("antigravity", "google", "Antigravity", false, "Allows your personal AI credits"),
+        ("codex", "openai", "Codex", true, "Allows speeds that use credits outside your plan"),
     ]) {
         assert_eq!(row["provider"], id);
         assert_eq!(row["usage_provider"], usage);

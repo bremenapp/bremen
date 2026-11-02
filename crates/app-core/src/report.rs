@@ -3,7 +3,7 @@
 use crate::store;
 use crate::{
     Attempt, AttemptReport, CallSubtotal, ProcessPhase, ProcessRecord, PromptInput,
-    ProviderTokenSubtotal, StopEvidence, Store, TaskReport, TokenSubtotal, Usage,
+    ProviderTokenSubtotal, StopEvidence, Store, TaskReport, TaskSummary, TokenSubtotal, Usage,
 };
 use anyhow::{Context, Result};
 use rusqlite::Connection;
@@ -190,7 +190,9 @@ fn read(tx: &Connection, id: i64) -> Result<TaskReport> {
             submitted_turns,
         });
     }
+    let summary = summary(&attempts, &providers, store::now()?)?;
     Ok(TaskReport {
+        totals: summary,
         external_service_costs_included: false,
         account_labels: crate::accounts::task_labels(tx, id)?,
         task: store::task(tx, id)?,
@@ -200,6 +202,59 @@ fn read(tx: &Connection, id: i64) -> Result<TaskReport> {
             .map(|(provider, tokens)| ProviderTokenSubtotal { provider, tokens })
             .collect(),
         calls,
+    })
+}
+
+fn summary(
+    attempts: &[AttemptReport],
+    tokens: &BTreeMap<String, TokenSubtotal>,
+    now: i64,
+) -> Result<TaskSummary> {
+    let mut intervals = attempts
+        .iter()
+        .map(|a| (a.attempt.started_ms, a.attempt.ended_ms.unwrap_or(now)))
+        .collect::<Vec<_>>();
+    intervals.sort_unstable();
+    let mut active_ms = 0_u64;
+    let mut end = i64::MIN;
+    for (start, stop) in intervals {
+        active_ms = active_ms
+            .checked_add(stop.saturating_sub(start.max(end)).max(0) as u64)
+            .context("Task duration overflow")?;
+        end = end.max(stop);
+    }
+    let mut total_tokens: Option<u64> = None;
+    let mut tokens_incomplete = false;
+    for subtotal in tokens.values() {
+        tokens_incomplete |= subtotal.incomplete;
+        for value in [subtotal.input_tokens, subtotal.output_tokens]
+            .into_iter()
+            .flatten()
+        {
+            let value = u64::try_from(value).context("Task token counts cannot be negative")?;
+            total_tokens = Some(
+                total_tokens
+                    .unwrap_or(0)
+                    .checked_add(value)
+                    .context("Task token total overflow")?,
+            );
+        }
+    }
+    let running = attempts.iter().any(|a| a.attempt.ended_ms.is_none());
+    Ok(TaskSummary {
+        active_ms,
+        measured_ms: if running {
+            now
+        } else {
+            attempts
+                .iter()
+                .filter_map(|a| a.attempt.ended_ms)
+                .max()
+                .unwrap_or(0)
+        },
+        running,
+        total_tokens,
+        tokens_incomplete,
     })
 }
 
@@ -291,6 +346,8 @@ mod tests {
         let report = updated.unwrap();
         assert_eq!(report.tokens[0].tokens.input_tokens, Some(10));
         assert!(report.tokens[0].tokens.incomplete);
+        assert_eq!(report.totals.total_tokens, Some(10));
+        assert!(report.totals.tokens_incomplete);
         revision = next;
         writer.execute("UPDATE usage SET data=json_set(data,'$.input_tokens',20,'$.output_tokens',2,'$.is_final',json('true'))", [])?;
         let (next, updated) = store.report_update(task.id, Some(revision))?;

@@ -300,6 +300,59 @@ impl Store {
         Ok(Some(start))
     }
 
+    pub fn promote_chat_to_git_task(
+        &mut self,
+        id: i64,
+        source: &Path,
+        start: &GitStart,
+        crew: &CrewSelection,
+        control: &GitCreationControl,
+    ) -> Result<Task> {
+        let original = self.task(id)?;
+        let task = self.create_git_task_with_configuration(
+            &original.request,
+            source,
+            &start.commit,
+            Some(control),
+            Some(id),
+            |db| crate::crews::select(db, crew),
+        )?;
+        let mut git = self
+            .git_workspace(id)?
+            .context("The promoted task has no worktree")?;
+        git.base_branch = Some(start.base_branch.clone());
+        git.base_reference = Some(start.base_reference.clone());
+        git.fetch_error = start.fetch_error.clone();
+        super::save(&self.db, &git)?;
+        let crew = self.task_crew_revision(id)?;
+        let lead = crew
+            .config
+            .orchestrator
+            .as_deref()
+            .context("The task has no Lead")?;
+        let mut flow = self.workflow(id)?.context("The chat history is missing")?;
+        flow.crew = task.crew.context("The task has no team")?;
+        flow.feedback="Continue the saved conversation as the Lead's task in this Git workspace. Choose the needed roles from the saved team.".into();
+        flow.source = crate::orchestration::ModelRequest::configured(
+            &crew,
+            lead,
+            None,
+            flow.feedback.clone(),
+            "The user made this chat a task".into(),
+        )?;
+        flow.orchestration_request = Some(flow.source.clone());
+        flow.action = crate::orchestration::Action::Model {
+            request: flow.source.clone(),
+        };
+        flow.active = None;
+        flow.workspace_conflict = None;
+        flow.question_options.clear();
+        flow.next_instruction = None;
+        self.save_workflow(&mut flow)?;
+        control.phase(GitCreationPhase::Ready)?;
+        Ok(task)
+    }
+
     pub fn create_git_task_controlled(
         &mut self,
         request: &str,
@@ -313,6 +366,7 @@ impl Store {
             source,
             &start.commit,
             Some(control),
+            None,
             |db| crate::crews::select(db, crew),
         )?;
         let mut workspace = self

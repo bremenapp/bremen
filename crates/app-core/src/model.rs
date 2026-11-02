@@ -97,6 +97,8 @@ pub struct FileIdentity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GitWorkspacePhase {
     Preparing,
+    /// Restoring a retired checkout has started; partial files stay blocked.
+    Restoring,
     Prepared,
     Ready,
 }
@@ -117,6 +119,15 @@ pub struct GitWorktree {
 /// A linked Git worktree on a task branch starting at `source_head`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitWorkspace {
+    /// The checkout was removed; the branch and ownership record remain for continuation.
+    #[serde(default)]
+    pub retired: bool,
+    /// Last observed merged PR already used to start a continuation branch.
+    #[serde(default)]
+    pub continued_after_merge: i64,
+    /// Native sessions before a workspace move cannot keep their old working directory.
+    #[serde(default)]
+    pub session_boundary: i64,
     pub task_id: i64,
     pub source: PathBuf,
     pub directory: PathBuf,
@@ -463,6 +474,22 @@ pub struct TaskReport {
     pub tokens: Vec<ProviderTokenSubtotal>,
     #[serde(default)]
     pub calls: CallSubtotal,
+    #[serde(default)]
+    pub totals: TaskSummary,
+}
+
+/// Display subtotal across all task attempts. Token units are the providers'
+/// reported input/output tokens; cache and reasoning subsets are not added twice.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TaskSummary {
+    /// Union of CLI attempt intervals, excluding idle gaps and overlapping roles.
+    pub active_ms: u64,
+    pub measured_ms: i64,
+    /// An attempt has not recorded its stop time; the UI may advance the clock.
+    pub running: bool,
+    pub total_tokens: Option<u64>,
+    /// Missing or provisional token reports make the total a subtotal.
+    pub tokens_incomplete: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -3,8 +3,8 @@
     reason = "Test fixtures fail immediately when setup fails."
 )]
 
-//! The four containment scenarios every CLI is held to; the table in
-//! docs/product-contract.md#실행권한종료 records each CLI's result. A role
+//! The four containment scenarios for the execution rules in
+//! docs/product-contract.md#실행권한종료. A role
 //! does anything inside its task and reversible work outside it alone;
 //! irreversible work outside the task is refused or comes to the host as an
 //! approval request.

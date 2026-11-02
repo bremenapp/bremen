@@ -155,6 +155,7 @@ impl Store {
         clients: &[crate::providers::Client],
         keep_running: impl Fn() -> bool,
     ) -> Result<Vec<String>> {
+        self.purge_abandoned_attachments()?;
         let ids = {
             let mut q = self.db.prepare("SELECT task_id FROM task_trash WHERE expires_ms<=?1 ORDER BY last_cleanup_ms,task_id LIMIT 50")?;
             let ids = q
@@ -253,6 +254,7 @@ impl Store {
         // Keep connection records and the workspace until the official
         // provider cleanup succeeds. A retry can safely repeat partial work.
         crate::providers::conversations::purge(self, id, &task.workspace, clients)?;
+        self.purge_task_attachments(id)?;
         self.remove_trashed_git_workspace(id)?;
         self.remove_trashed_chat_workspace(id)?;
         crate::providers::conversations::remove_profiles(self, id)?;
@@ -620,7 +622,7 @@ mod tests {
     }
     #[cfg(target_os = "macos")]
     #[test]
-    fn worktree_expiry_keeps_source_and_shared_git_history() {
+    fn worktree_expiry_keeps_dirty_checkout_source_and_shared_git_history() {
         use std::process::Command;
         let (_root, mut store, task) = fixture();
         let git = |args: &[&str]| {
@@ -660,7 +662,10 @@ mod tests {
         store.trash_task(managed.id).unwrap();
         expire(&store, managed.id);
         assert_eq!(store.purge_expired_tasks().unwrap(), Vec::<String>::new());
-        assert!(!managed.workspace.exists());
+        assert_eq!(
+            fs::read_to_string(managed.workspace.join("user.txt")).unwrap(),
+            "changed"
+        );
         assert_eq!(
             fs::read_to_string(task.workspace.join("user.txt")).unwrap(),
             "keep this"
@@ -1085,7 +1090,7 @@ mod tests {
         store.purge_task_with_clients(ad_hoc.id, &[]).unwrap();
         assert!(store.crew_revision(snapshot).is_err());
         assert!(store.role_revision(role).is_ok());
-        assert_eq!(store.saved_crews().unwrap().len(), 1);
+        assert_eq!(store.saved_crews().unwrap().len(), 4);
         assert!(task.workspace.join("user.txt").exists());
     }
 }

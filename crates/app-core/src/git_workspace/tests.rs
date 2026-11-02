@@ -1707,14 +1707,14 @@ fn trash_retains_nested_git_pointer_and_bare_repository() {
 }
 
 #[test]
-fn trash_scan_does_not_follow_links() {
+fn trash_keeps_an_uncommitted_link_without_following_it() {
     let mut p = Project::new();
     let task = p.create();
     std::os::unix::fs::symlink(&p.source, task.workspace.join("external")).unwrap();
     p.store.trash_task(task.id).unwrap();
     expire_trash(&p.store, task.id);
     assert!(p.store.purge_expired_tasks().unwrap().is_empty());
-    assert!(!task.workspace.exists());
+    assert!(task.workspace.join("external").is_symlink());
     p.git(&["rev-parse", "--verify", "HEAD"]);
 }
 
@@ -1748,8 +1748,8 @@ fn trash_resumes_partial_checkout_removal_only_for_original_directory() {
             assert!(admin.exists());
         } else {
             assert!(errors.is_empty(), "{errors:?}");
-            assert!(!task.workspace.exists());
-            assert!(!admin.exists());
+            assert!(task.workspace.join("tracked.txt").exists());
+            assert!(admin.exists());
             assert!(p.store.trashed_tasks(None, 50).unwrap().is_empty());
         }
         p.git(&["rev-parse", "--verify", "HEAD"]);
@@ -1845,7 +1845,7 @@ fn ad_hoc_roles_pin_a_managed_worktree_without_creating_a_saved_team() {
     let config = p.store.crew_revision(task.crew.unwrap()).unwrap();
     assert_eq!(config.config.composition, CompositionKind::AdHoc);
     assert_eq!(config.config.roles[0].definition, Some(role.reference));
-    assert_eq!(p.store.saved_crews().unwrap().len(), 1);
+    assert_eq!(p.store.saved_crews().unwrap().len(), 4);
     assert_eq!(
         fs::read_to_string(task.workspace.join("tracked.txt")).unwrap(),
         "base\n"

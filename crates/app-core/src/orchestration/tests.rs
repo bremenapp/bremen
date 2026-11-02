@@ -106,10 +106,6 @@ impl Fixture {
             instructions: "Inspect".into(),
             attempt_id: self.flow.calls.len() as i64 + 1,
             report: Some("Observed files".into()),
-            review_revision: Some(store::task_workspace_revision(
-                &self.store.db,
-                &self.store.task(self.flow.task_id)?.workspace,
-            )?),
         });
         Ok(())
     }
@@ -169,7 +165,7 @@ fn review_is_optional_and_required_is_only_a_tool_description() -> Result<()> {
     );
     assert_eq!(
         specs.len(),
-        roles.len() + 4,
+        roles.len() + 5,
         "The lead is not its own role tool"
     );
     let lead_tool =
@@ -194,14 +190,13 @@ fn review_is_optional_and_required_is_only_a_tool_description() -> Result<()> {
             json!(["instructions", "purpose"])
         );
     }
-    super::finish_guard(&f.store, &f.flow)?;
     f.store.finish_workflow(&mut f.flow)?;
     assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Completed);
     Ok(())
 }
 
 #[test]
-fn review_rejects_only_the_latest_work_role_even_across_read_only_calls() -> Result<()> {
+fn lead_can_choose_a_review_role_and_the_app_only_validates_its_settings() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let crew = f.store.task_crew_revision(f.flow.task_id)?;
     let call = |role: &str, purpose: &str| crate::role_tools::Call {
@@ -216,12 +211,11 @@ fn review_rejects_only_the_latest_work_role_even_across_read_only_calls() -> Res
     )?;
     f.record("implementation", Purpose::Work)?;
     f.record("verification", Purpose::ReadOnly)?;
-    assert!(crate::orchestration::workflow::role_request(
+    crate::orchestration::workflow::role_request(
         &crew,
         &f.flow,
-        &call("implementation", "review")
-    )
-    .is_err());
+        &call("implementation", "review"),
+    )?;
     let review = crate::orchestration::workflow::role_request(
         &crew,
         &f.flow,
@@ -242,32 +236,16 @@ fn review_rejects_only_the_latest_work_role_even_across_read_only_calls() -> Res
 }
 
 #[test]
-fn finish_uses_the_last_review_and_current_workspace_without_required_role_inference() -> Result<()>
-{
+fn finish_preserves_the_leads_judgment_after_more_work_or_changed_files() -> Result<()> {
     let mut f = Fixture::try_new()?;
-    f.record("implementation", Purpose::Work)?;
-    super::finish_guard(&f.store, &f.flow)?;
     f.record("verification", Purpose::Review)?;
-    super::finish_guard(&f.store, &f.flow)?;
-    f.record("implementation", Purpose::ReadOnly)?;
-    super::finish_guard(&f.store, &f.flow)?;
     f.record("implementation", Purpose::Work)?;
-    assert!(super::finish_guard(&f.store, &f.flow)
-        .unwrap_err()
-        .to_string()
-        .contains("Work was called"));
-    f.record("verification", Purpose::Review)?;
-    super::finish_guard(&f.store, &f.flow)?;
     std::fs::write(
         f.store.task(f.flow.task_id)?.workspace.join("changed"),
         "after review",
     )?;
-    assert!(super::finish_guard(&f.store, &f.flow)
-        .unwrap_err()
-        .to_string()
-        .contains("workspace changed"));
-    f.record("verification", Purpose::Review)?;
-    super::finish_guard(&f.store, &f.flow)?;
+    f.store.finish_workflow(&mut f.flow)?;
+    assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Completed);
     Ok(())
 }
 
@@ -373,6 +351,9 @@ fn fresh_lead_receives_saved_fetch_fallback_without_repeating_it() -> Result<()>
         .pieces
         .contains_key("starting_commit"));
     let mut git = GitWorkspace {
+        retired: false,
+        continued_after_merge: 0,
+        session_boundary: 0,
         task_id: task.id,
         source: task.workspace.clone(),
         directory: task.workspace,

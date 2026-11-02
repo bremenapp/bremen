@@ -518,6 +518,7 @@ impl ConversationRuntime {
             approval.kind != "execution_cleanup" || response.content.is_none(),
             "Cleanup confirmation does not accept form content"
         );
+        crate::providers::validate_approval_response(approval.kind, &approval.detail, &response)?;
         worker
             .answers
             .try_send(Answer {
@@ -687,11 +688,15 @@ fn permission(approval: &ConversationApproval) -> Result<ConversationPermission>
             } else {
                 "codex_approval"
             },
-            json!({"method":r.method,"params":r.params}),
+            json!({"method":r.method,"params":r.params,"choices":crate::providers::approval_choices(&r.method,&r.params)}),
         ),
         NativeApproval::Claude(r) => (
-            "claude_approval",
-            json!({"turn_id":r.turn_id,"params":r.params}),
+            if r.params["tool_name"] == "AskUserQuestion" {
+                "claude_user_input"
+            } else {
+                "claude_approval"
+            },
+            json!({"turn_id":r.turn_id,"params":r.params,"choices":crate::providers::claude_approval_choices(&r.params)}),
         ),
         NativeApproval::Antigravity(r) => (
             "gemini_approval",

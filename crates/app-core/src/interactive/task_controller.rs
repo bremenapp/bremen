@@ -89,6 +89,7 @@ pub struct Snapshot {
     pub pending: Option<Prompt>,
     pub status: Option<String>,
     pub can_run: bool,
+    pub can_resume: bool,
     pub can_ask_role: bool,
     pub can_cancel: bool,
     pub question: Option<String>,
@@ -137,6 +138,11 @@ pub enum Action {
         revision: u64,
         workflow_revision: i64,
     },
+    Resume {
+        session: String,
+        revision: u64,
+        workflow_revision: i64,
+    },
     Answer {
         session: String,
         revision: u64,
@@ -166,6 +172,12 @@ pub enum Action {
         revision: u64,
         workflow_revision: Option<i64>,
         owner: Option<ProcessOwner>,
+    },
+    RespondNative {
+        session: String,
+        revision: u64,
+        request_id: u64,
+        response: Value,
     },
     RespondElicitation {
         session: String,
@@ -206,11 +218,13 @@ impl Action {
             | Self::Message { session, .. }
             | Self::AskRole { session, .. }
             | Self::Run { session, .. }
+            | Self::Resume { session, .. }
             | Self::Answer { session, .. }
             | Self::AnswerLimit { session, .. }
             | Self::Recover { session, .. }
             | Self::ReconcileWorkspace { session, .. }
             | Self::Cancel { session, .. }
+            | Self::RespondNative { session, .. }
             | Self::RespondElicitation { session, .. }
             | Self::Respond { session, .. } => session,
         }
@@ -222,11 +236,13 @@ impl Action {
             | Self::DeletePendingMessage { .. } => None,
             Self::AskRole { revision, .. }
             | Self::Run { revision, .. }
+            | Self::Resume { revision, .. }
             | Self::Answer { revision, .. }
             | Self::AnswerLimit { revision, .. }
             | Self::Recover { revision, .. }
             | Self::ReconcileWorkspace { revision, .. }
             | Self::Cancel { revision, .. }
+            | Self::RespondNative { revision, .. }
             | Self::RespondElicitation { revision, .. }
             | Self::Respond { revision, .. } => Some(*revision),
         }
@@ -388,6 +404,11 @@ impl TaskController {
                 && limit.is_none()
                 && outstanding_messages == 0
                 && (question.is_some() || task.state == TaskState::Completed),
+            can_resume: !state.closed
+                && !state.running
+                && owner.is_none()
+                && task.state == TaskState::Interrupted
+                && flow.workspace_conflict.is_none(),
             can_run: !state.closed
                 && flow.workspace_conflict.is_none()
                 && !state.running
@@ -437,6 +458,7 @@ impl TaskController {
         if matches!(
             action,
             Action::Run { .. }
+                | Action::Resume { .. }
                 | Action::AskRole { .. }
                 | Action::Message { .. }
                 | Action::Answer { .. }
@@ -597,6 +619,43 @@ impl TaskController {
                 }
                 return Ok(());
             }
+            Action::RespondNative {
+                request_id,
+                response,
+                ..
+            } => {
+                let prompt = state
+                    .pending
+                    .as_ref()
+                    .context("This request has already been handled")?;
+                ensure!(
+                    prompt.id == request_id && state.answer.is_none(),
+                    "This request belongs to another execution"
+                );
+                ensure!(
+                    !state.cancelling,
+                    "A cancelled execution cannot be approved"
+                );
+                let response = match prompt.kind {
+                    "codex_approval" => crate::providers::approval_choice_response(
+                        prompt.detail["method"]
+                            .as_str()
+                            .context("The platform method is missing")?,
+                        &prompt.detail["params"],
+                        &response,
+                    )?,
+                    "claude_approval" => crate::providers::claude_approval_response(
+                        &prompt.detail["params"],
+                        &response,
+                    )?,
+                    _ => anyhow::bail!("Choose a native approval option for this request"),
+                };
+                state.pending = None;
+                state.answer = Some(response);
+                state.changed();
+                self.execution.shared.ready.notify_all();
+                return Ok(());
+            }
             Action::RespondElicitation {
                 request_id,
                 decision,
@@ -608,8 +667,10 @@ impl TaskController {
                     .as_ref()
                     .context("This request has already been handled")?;
                 ensure!(
-                    matches!(prompt.kind, "mcp_elicitation" | "codex_user_input")
-                        && prompt.id == request_id
+                    matches!(
+                        prompt.kind,
+                        "mcp_elicitation" | "codex_user_input" | "claude_user_input"
+                    ) && prompt.id == request_id
                         && state.answer.is_none(),
                     "This form response belongs to another request"
                 );
@@ -624,6 +685,12 @@ impl TaskController {
                 let decision = decision.into();
                 if prompt.kind == "codex_user_input" {
                     crate::providers::user_input_response(
+                        &prompt.detail["params"],
+                        decision,
+                        content.as_ref(),
+                    )?;
+                } else if prompt.kind == "claude_user_input" {
+                    crate::providers::claude_question_input(
                         &prompt.detail["params"],
                         decision,
                         content.as_ref(),
@@ -658,6 +725,17 @@ impl TaskController {
                 );
                 if prompt.kind == "codex_user_input" {
                     crate::providers::user_input_response(
+                        &prompt.detail["params"],
+                        if accept {
+                            ApprovalDecision::Approve
+                        } else {
+                            ApprovalDecision::Decline
+                        },
+                        None,
+                    )?;
+                }
+                if prompt.kind == "claude_user_input" {
+                    crate::providers::claude_question_input(
                         &prompt.detail["params"],
                         if accept {
                             ApprovalDecision::Approve
@@ -736,6 +814,14 @@ impl TaskController {
             return Ok(());
         }
         match action {
+            Action::Resume {
+                workflow_revision, ..
+            } => {
+                store.resume_workflow(self.task_id, workflow_revision)?;
+                saved = store
+                    .workflow(self.task_id)?
+                    .context("The task execution record was not found")?;
+            }
             Action::AskRole {
                 workflow_revision,
                 attempt_id,
@@ -898,6 +984,9 @@ impl TaskController {
                 if !state.closed {
                     let next = (|| -> Result<Option<i64>> {
                         let mut store = Store::open(&path)?;
+                        if store.pending_messages(task_id)? != 0 {
+                            store.continue_git_workspace(task_id)?;
+                        }
                         let mut saved = store.workflow(task_id)?.context("missing workflow")?;
                         Ok(store
                             .apply_pending_messages(&mut saved)?
@@ -1062,6 +1151,11 @@ pub(super) fn run(
         saved.revision == revision,
         "The task execution record changed"
     );
+    store.continue_git_workspace(task_id)?;
+    saved = store
+        .workflow(task_id)?
+        .context("The task execution record was not found")?;
+    revision = saved.revision;
     {
         let state = host.shared.lock();
         if state.closed {
@@ -1137,6 +1231,9 @@ pub(super) fn run(
             continue;
         }
         if status != flow::Status::Advanced {
+            if status == flow::Status::Completed && store.merged_workspace_can_retire(task_id)? {
+                store.retire_git_workspace(task_id)?;
+            }
             return Ok(status);
         }
         revision = store
@@ -1177,11 +1274,15 @@ impl InteractiveHost {
                 } else {
                     "codex_approval"
                 },
-                json!({"attempt_id":r.attempt_id,"method":r.method,"params":r.params}),
+                json!({"attempt_id":r.attempt_id,"method":r.method,"params":r.params,"choices":crate::providers::approval_choices(&r.method,&r.params)}),
             ),
             NativeApproval::Claude(r) => (
-                "claude_approval",
-                json!({"attempt_id":r.attempt_id,"turn_id":r.turn_id,"params":r.params}),
+                if r.params["tool_name"] == "AskUserQuestion" {
+                    "claude_user_input"
+                } else {
+                    "claude_approval"
+                },
+                json!({"attempt_id":r.attempt_id,"turn_id":r.turn_id,"params":r.params,"choices":crate::providers::claude_approval_choices(&r.params)}),
             ),
             NativeApproval::Antigravity(r) => (
                 "gemini_approval",

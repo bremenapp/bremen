@@ -41,3 +41,8 @@ pub use codex_attempt::{CodexAttempt, CodexDiscovery};
 pub(crate) use codex_attempt::read_usage;
 
 pub(crate) use user_input::response as user_input_response;
+
+mod approval_choice;
+pub(crate) use approval_choice::{
+    choices as approval_choices, response as approval_choice_response,
+};

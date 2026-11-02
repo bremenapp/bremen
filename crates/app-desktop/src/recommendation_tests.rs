@@ -80,7 +80,7 @@ fn catalog_contract_replies() -> Result<BTreeMap<String, Value>> {
 }
 
 fn catalog() -> Vec<ModelCapabilities> {
-    ["gpt-6.1-sol", "gpt-6-astra"]
+    ["gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-terra"]
         .into_iter()
         .map(|model| ModelCapabilities {
             model: ModelId {
@@ -89,7 +89,12 @@ fn catalog() -> Vec<ModelCapabilities> {
                 account: "fixture".into(),
                 model: model.into(),
             },
-            effort: EffortSupport::Levels(vec!["low".into(), "medium".into(), "high".into()]),
+            effort: EffortSupport::Levels(vec![
+                "low".into(),
+                "medium".into(),
+                "high".into(),
+                "max".into(),
+            ]),
             default_effort: Some("medium".into()),
             unavailable_efforts: vec![],
             speeds: vec![Speed::Standard, Speed::Fast],
@@ -116,7 +121,7 @@ pub(super) fn contract_replies() -> Result<BTreeMap<String, Value>> {
         .find(|r| r.definition.name == "Lead")
         .unwrap();
     let mut definition = lead.definition;
-    definition.model = Some(host.settings.runtime.catalog[1].model.clone());
+    definition.model = Some(host.settings.runtime.catalog[0].model.clone());
     definition.effort = Some("low".into());
     definition.speed = Speed::Fast;
     definition.instructions = "Keep these instructions".into();
@@ -254,7 +259,7 @@ fn recommendation_batch_rolls_back_invalid_ids_or_speed_and_restores_empty_roles
     let lead = host
         .store
         .update_role(lead.reference, def, &host.settings.runtime.catalog)?;
-    host.settings.runtime.catalog[0].speeds = vec![Speed::Standard];
+    host.settings.runtime.catalog[1].speeds = vec![Speed::Standard];
     let before = host.store.roles()?;
     let architecture = before
         .iter()
@@ -334,15 +339,28 @@ fn connection_and_first_open_fill_only_empty_roles_without_model_turns() -> Resu
         limits: BTreeMap::new(),
     })?;
     let filled = host.store.roles()?;
-    assert!(filled.iter().all(|r| r
-        .definition
-        .model
-        .as_ref()
-        .is_some_and(|m| m.model == "gpt-6.1-sol")));
-    assert!(filled
-        .iter()
-        .filter(|r| matches!(r.definition.name.as_str(), "Lead" | "Coding"))
-        .all(|r| r.definition.effort == Some(Effort::from("low"))));
+    assert!(filled.iter().all(|r| r.definition.model.is_some()));
+    assert_eq!(
+        filled
+            .iter()
+            .find(|r| r.definition.name == "Review")
+            .unwrap()
+            .definition
+            .effort,
+        Some("max".into())
+    );
+    assert_eq!(
+        filled
+            .iter()
+            .find(|r| r.definition.name == "Quick")
+            .unwrap()
+            .definition
+            .model
+            .as_ref()
+            .unwrap()
+            .model,
+        "gpt-6.1-terra"
+    );
     assert!(!fixture
         .executable
         .parent()
@@ -409,34 +427,34 @@ fn batch_recommendations_refresh_each_crew_once_and_skip_unchanged_roles() -> Re
 #[test]
 fn a_missing_default_role_is_added_with_its_recommendation_and_only_once() -> Result<()> {
     let (_root, mut host) = host()?;
-    let design = host
+    let quick = host
         .store
         .roles()?
         .into_iter()
-        .find(|r| r.definition.name == "Design")
+        .find(|r| r.definition.name == "Quick")
         .unwrap();
-    host.store.delete_role(design.reference)?;
+    host.store.delete_role(quick.reference)?;
     let crews = host.store.default_crew()?;
     let value = host.dispatch(Request::AddRecommendedRole {
-        role: "design".into(),
+        role: "quick".into(),
     })?;
     let added: RoleRevision = serde_json::from_value(value)?;
-    let starter = app_core::RoleDefinition::starter("design")?.unwrap();
-    assert_eq!(added.definition.name, "Design");
+    let starter = app_core::RoleDefinition::starter("quick")?.unwrap();
+    assert_eq!(added.definition.name, "Quick");
     assert_eq!(added.definition.instructions, starter.instructions);
     assert_eq!(added.definition.symbol, starter.symbol);
     let choice = app_core::recommendations::calculate(
         &host.settings.runtime.clients,
         &host.settings.runtime.catalog,
     );
-    let choice = choice.for_role("Design").unwrap();
+    let choice = choice.for_role("Quick").unwrap();
     assert_eq!(added.definition.model, choice.model);
     assert_eq!(added.definition.effort, choice.effort);
     // It joins the role list, not a crew.
     assert_eq!(host.store.default_crew()?.reference, crews.reference);
     assert!(host
         .dispatch(Request::AddRecommendedRole {
-            role: "design".into()
+            role: "quick".into()
         })
         .is_err());
     assert!(host

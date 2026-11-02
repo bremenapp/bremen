@@ -167,6 +167,7 @@ unsafe extern "C" fn updated(
             | b"task_teams"
             | b"git_workspaces"
             | b"orchestrations"
+            | b"task_details"
             | b"leases"
             | b"command_leases"
             | b"task_limits"

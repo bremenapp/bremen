@@ -773,6 +773,98 @@ impl Store {
         )?)
     }
 
+    /// One-time additive upgrade for pre-0.1 stores. Existing task snapshots
+    /// and user model choices are retained; missing starter presets are added.
+    pub fn migrate_starter_presets(&mut self) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut q=tx.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?;
+        let mut roles = q
+            .query_map([], |r| r.get::<_, String>(0))?
+            .map(|raw| store::decode::<RoleRevision>(raw?))
+            .collect::<Result<Vec<_>>>()?;
+        drop(q);
+        let mut changed = Vec::new();
+        for definition in RoleDefinition::defaults()? {
+            if let Some(role) = roles
+                .iter_mut()
+                .find(|r| r.definition.name == definition.name)
+            {
+                let mut next = role.definition.clone();
+                if definition.fresh_session {
+                    next.fresh_session = true;
+                }
+                if definition.name == "Design" && next.requires_computer_use {
+                    next.requires_computer_use = false;
+                    next.instructions = definition.instructions;
+                }
+                if next != role.definition {
+                    role.reference.revision += 1;
+                    role.definition = next;
+                    tx.execute(
+                        "INSERT INTO role_revisions VALUES(?1,?2,?3)",
+                        params![
+                            role.reference.id,
+                            role.reference.revision,
+                            store::encode(role)?
+                        ],
+                    )?;
+                    tx.execute(
+                        "UPDATE roles SET revision=?2 WHERE id=?1",
+                        params![role.reference.id, role.reference.revision],
+                    )?;
+                    changed.push(role.clone());
+                }
+            } else {
+                roles.push(insert(&tx, definition)?);
+            }
+        }
+        refresh_role_crews(&tx, &changed)?;
+        for (name, members) in [
+            (
+                "Product build",
+                vec![
+                    "Lead",
+                    "Product",
+                    "Design",
+                    "Architecture",
+                    "Coding",
+                    "Review",
+                ],
+            ),
+            ("Bug fix", vec!["Lead", "Coding", "Review"]),
+            ("Design pass", vec!["Lead", "Design", "Coding", "Review"]),
+            ("Research", vec!["Lead", "Research", "Review"]),
+        ] {
+            let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM teams t JOIN team_revisions r ON r.team_id=t.id AND r.revision=t.revision WHERE t.deleted=0 AND t.ad_hoc=0 AND json_extract(r.data,'$.name')=?1)",[name],|r|r.get(0))?;
+            if exists {
+                continue;
+            }
+            let selected = members
+                .iter()
+                .map(|name| {
+                    roles
+                        .iter()
+                        .find(|r| r.definition.name == *name)
+                        .map(|r| r.reference)
+                        .context("A starter role is missing")
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let bindings = selected
+                .iter()
+                .map(|role| RoleBinding {
+                    role: *role,
+                    required: false,
+                })
+                .collect::<Vec<_>>();
+            let config = compose(&tx, name.into(), &selected, None, Some(&bindings), &[])?;
+            crate::crews::insert(&tx, config)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Hide an unused role from future selections, keeping every saved revision.
     pub fn delete_role(&mut self, expected: RoleRef) -> Result<()> {
         let tx = self

@@ -460,6 +460,14 @@ fn unavailable_native_session_rebuilds_context_only_after_confirmed_pre_turn_fai
 fn an_old_approval_cannot_authorize_a_later_execution() -> Result<()> {
     let mut project = Project::try_new()?;
     let (client, settings, policy) = setup(&mut project, Provider::Codex)?;
+    project.mode(Provider::Codex, "workflow")?;
+    std::fs::write(
+        project.root.path().join("codex/workflow.json"),
+        serde_json::to_vec(
+            &serde_json::json!({"text":"Complete", "approval":true, "write":{"path":"result.txt","content":"done"}}),
+        )?,
+    )?;
+
     let conversation = project
         .store
         .create_conversation(&project.workspace, settings)?;

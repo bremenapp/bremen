@@ -58,3 +58,13 @@ mod rehearsal;
 pub use rehearsal::Rehearsal;
 
 pub(crate) use crate::codex::user_input_response;
+
+pub(crate) use crate::codex::{approval_choice_response, approval_choices};
+
+mod approval_choice;
+pub(crate) use crate::claude::{
+    approval_choice_response as claude_approval_response,
+    approval_choices as claude_approval_choices, question_input as claude_question_input,
+};
+pub(crate) use approval_choice::validate_response as validate_approval_response;
+pub use approval_choice::ApprovalChoice;
