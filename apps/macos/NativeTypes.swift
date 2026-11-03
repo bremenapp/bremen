@@ -496,6 +496,10 @@ struct ApprovalPrompt: Codable, Equatable, NativeValue {
   let kind: String
   let detail: JSON
   // Platform choices are not preselected. Echo response through respondNative.
+  // Codex item/permissions/requestApproval carries requested paths in
+  // detail.params.permissions and an optional reason; it needs no command
+  // preview. Choices carry turn/session grants or decline through this contract.
+  // A permission decline has empty permissions, without a decision string.
   // Question kinds use respondElicitation instead: codex_user_input answers by
   // question ID, claude_user_input by the exact question text. Both retain params.
   var choices: [NativeApprovalChoice] {

@@ -446,6 +446,60 @@ fn session_approval_echoes_the_platform_grant_without_expanding_it() -> Result<(
 }
 
 #[test]
+fn filesystem_permissions_use_native_choices_for_grants_and_declines() -> Result<()> {
+    for accept in [true, false] {
+        let (p, mut host) = fixture()?;
+        command(
+            &p,
+            &host,
+            "open('permission-approved','w').write('approved')",
+        )?;
+        let path = p.root.path().join("codex/workflow.json");
+        let mut payload: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let permissions = json!({"fileSystem":{"write":[p.workspace]}});
+        payload["approval"] = json!({"method":"item/permissions/requestApproval",
+            "params":{"permissions":permissions}});
+        fs::write(path, serde_json::to_vec(&payload)?)?;
+        run(&mut host)?;
+        let pending = wait(&host, |s| s.pending.is_some())?;
+        let prompt = pending.pending.as_ref().context("permission prompt")?;
+        assert_eq!(prompt.kind, "codex_approval");
+        assert_eq!(prompt.detail["method"], "item/permissions/requestApproval");
+        assert_eq!(prompt.detail["params"]["permissions"], permissions);
+        let response = prompt.detail["choices"]
+            .as_array()
+            .context("permission choices")?
+            .iter()
+            .find(|choice| {
+                if accept {
+                    choice["response"]["scope"] == "session"
+                } else {
+                    choice["response"]["permissions"] == json!({})
+                }
+            })
+            .context("permission response")?["response"]
+            .clone();
+        apply(
+            &mut host,
+            Action::RespondNative {
+                session: pending.session,
+                revision: pending.revision,
+                request_id: prompt.id,
+                response: response.clone(),
+                instructions: None,
+            },
+        )?;
+        wait(&host, |s| !s.running)?;
+        let answer: Value = serde_json::from_slice(&fs::read(
+            p.root.path().join("codex/native-approval-answer"),
+        )?)?;
+        assert_eq!(answer["result"], response);
+        assert_eq!(p.workspace.join("permission-approved").exists(), accept);
+    }
+    Ok(())
+}
+
+#[test]
 fn lead_stop_reason_distinguishes_expired_login_and_reconnecting_transport() -> Result<()> {
     for signed_out in [true, false] {
         let (p, mut host) = fixture()?;

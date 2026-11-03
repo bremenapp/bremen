@@ -29,6 +29,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - `crates/app-core/src/role_identity.rs`는 요청과 알림의 역할 이름·표식을 작업의 팀 사본에서 읽는다. 대기 수는 현재 요청 뒤에 도착한 플랫폼 요청만 센다.
 - Native 승인에는 실제 제공사 요청과 현재 실행에만 유효한 영수증을 붙인다. 제공사가 제안한 권한 응답만 전달하고, stale·중복·다른 실행의 응답을 거절한다.
 - `crates/app-core/src/codex/isolation.rs`는 모든 역할에서 Bremen 제어 DB의 접근 금지를 공식 파일 권한에 넣어 저장된 명령 허용 규칙의 샌드박스 우회를 막는다. 명령의 인라인 추가 권한은 끄고 공식 `request_permissions` 도구를 켜며, 적용된 프로필과 권한 기능을 모델 실행 전에 확인한다.
+- `crates/app-core/src/codex/codex_attempt.rs`는 제공사 설정의 지시·작업 지시와 DB 차단 프로필의 공식 권한 요청 지시를 합쳐 `developerInstructions`로 전달한다. 처음 실행과 재개 모두 `request_permissions`로 추가 파일 권한을 요청하도록 안내한다.
 - Codex 질문은 `crates/app-core/src/codex/user_input.rs`에서 질문 ID별 답변을 검증한다. Claude AskUserQuestion은 `crates/app-core/src/claude/approval_choice.rs`에서 원래 질문 입력을 보존한 채 답변을 추가한다.
 - `crates/app-core/src/providers/approval_choice.rs`는 호스트 접수 전에 응답 형식을 확인한다. 선택값이나 질문 답을 앱이 미리 정하지 않으며, 거절에 붙인 지시는 영수증 확인 후 저장하고 공식 거절 뒤 전달한다.
 

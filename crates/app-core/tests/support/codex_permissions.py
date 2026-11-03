@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 
-fixture = json.load(sys.stdin)
+fixture = json.loads(sys.stdin.readline())
 root = Path(fixture['root'])
 workspace = root / 'workspace'
 home = root / 'codex-home'
@@ -162,9 +162,13 @@ def run(guarded, actions, answers, code=False):
                 assert not real_home_target.exists(), 'home write preceded approval'
                 decision = answers[len(approvals)]
                 approvals.append(value['params'])
-                send({'id': value['id'], 'result': {
-                    'permissions': value['params']['permissions'] if decision else {},
-                    'scope': 'turn'}})
+                # Rust supplies an existing native choice after validating the
+                # real app-server request, rather than inventing an approval.
+                print(json.dumps({'method': value['method'], 'params': value['params'], 'accept': decision}), flush=True)
+                answer = json.loads(sys.stdin.readline())
+                assert answer['scope'] == 'turn'
+                assert answer['permissions'] == (value['params']['permissions'] if decision else {})
+                send({'id': value['id'], 'result': answer})
             return value
         def response(id):
             while True:
@@ -187,6 +191,7 @@ def run(guarded, actions, answers, code=False):
                 'model': 'gpt-6-luna', 'modelProvider': 'fixture',
                 'cwd': str(workspace),
                 'approvalPolicy': 'on-request', 'approvalsReviewer': 'user',
+                'developerInstructions': fixture['instructions'] if guarded else None,
                 'permissions': fixture['name']}})
             thread = response(2)
             assert thread['approvalPolicy'] == 'on-request'
@@ -203,10 +208,15 @@ def run(guarded, actions, answers, code=False):
                     assert value['params']['turn']['status'] == 'completed', value
                     break
             outputs = {}
+            if guarded:
+                developer = '\n'.join(part.get('text', '')
+                    for item in requests[0].get('input', []) if item.get('role') == 'developer'
+                    for part in item.get('content', []))
+                assert fixture['instructions'] in developer, 'permission route was not sent to the model'
             for request in requests:
                 for item in request.get('input', []):
                     if item.get('type') in ['function_call_output', 'custom_tool_call_output']:
-                        outputs[item['call_id']] = str(item['output'])
+                        outputs[item['call_id']] = item['output']
             assert len(approvals) == len(answers)
             return approvals, outputs
         finally:
@@ -233,6 +243,7 @@ try:
     approval, outputs = run(True, [
         write(workspace / 'work.txt'), write(root / 'allowed-temp.txt'),
         write(target),
+        write(target, sandbox_permissions='require_escalated', justification='May I write this file outside the workspace?'),
         write(target, sandbox_permissions='with_additional_permissions', additional_permissions=permissions),
         ask, write(target),
         ('request_permissions', {'permissions': {'file_system': {'write': [str(real_home_target)]}}, 'reason': 'Write outside the worktree in the home folder.'}),
@@ -242,14 +253,22 @@ try:
     assert (workspace / 'work.txt').read_text() == 'fixture\n'
     assert (root / 'allowed-temp.txt').read_text() == 'fixture\n'
     assert 'code 1' in outputs['c2']
-    assert 'disabled' in outputs['c3'], outputs['c3']
+    assert 'code 1' in outputs['c3'], outputs['c3']
+    assert 'disabled' in outputs['c4'], outputs['c4']
     assert str(real_home_target) in json.dumps(approval[1]['permissions'])
-    approval, _ = run(True, [ask, write(target), write(other / 'not-approved.txt'), shell('cat ' + str(control))], [True], code=True)
+    approval, outputs = run(True, [
+        write(target, sandbox_permissions='require_escalated', justification='May I write this file outside the workspace?'),
+        ask, write(target), write(other / 'not-approved.txt'), shell('cat ' + str(control)),
+    ], [True], code=True)
     assert target.read_text() == 'fixture\n'
     assert not (other / 'not-approved.txt').exists()
+    for call in ['c0', 'c4']:
+        command_results = [json.loads(part['text']) for part in outputs[call]
+            if part.get('text', '').lstrip().startswith('{')]
+        assert any(result.get('exit_code') == 1 for result in command_results), outputs[call]
     assert control.read_bytes() == secret
     assert (home / 'rules/default.rules').read_text() == rule
     assert not real_home_target.exists()
-    print('Official app-server: saved rules preserved; workspace/temp allowed; outside/home writes blocked before approval; decline and scoped grant verified.')
+    print(json.dumps({'status': 'Official app-server: require_escalated stays sandboxed without an approval; request_permissions reaches native choices; decline and scoped grant verified; saved rules and denied DB reads preserved.'}))
 finally:
     server.shutdown()

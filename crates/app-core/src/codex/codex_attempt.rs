@@ -876,7 +876,11 @@ impl CodexAttempt {
         )?);
         // the app's fixed task rules go to the thread's developer instructions,
         // which Codex renders ahead of the conversation as a developer message.
-        let rules = crate::orchestration::session_instructions(store, &attempt)?;
+        let rules = format!(
+            "{}\n\n{}",
+            crate::orchestration::session_instructions(store, &attempt)?,
+            isolation::PERMISSION_INSTRUCTIONS
+        );
         let mut running = RunningProcess::spawn(store, id, spec)?;
         let wire = Wire::try_new(
             running.take_stdin().context("missing Codex input")?,
