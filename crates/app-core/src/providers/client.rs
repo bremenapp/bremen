@@ -301,21 +301,22 @@ impl Client {
         )
     }
 
-    /// Reads only account usage metadata; saved connection compatibility is unchanged.
-    pub fn read_usage(&self, store: &mut Store, workspace: &Path) -> Result<()> {
+    /// Reads usage and the display email from the same verified account response.
+    /// A live session or a CLI that omits email returns None; no extra read is made.
+    pub fn read_usage(&self, store: &mut Store, workspace: &Path) -> Result<Option<String>> {
         self.read_usage_inner(store, workspace, false)
     }
     /// A cached/owned usage session is not evidence that a failed connection
     /// recovered. Reconnection requires a fresh official account/usage RPC.
     pub(crate) fn probe_connection(&self, store: &mut Store, workspace: &Path) -> Result<()> {
-        self.read_usage_inner(store, workspace, true)
+        self.read_usage_inner(store, workspace, true).map(|_| ())
     }
     fn read_usage_inner(
         &self,
         store: &mut Store,
         workspace: &Path,
         require_read: bool,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let probe = MetadataProbe::start(self.provider, "usage");
         let result = (|| {
             self.validate()?;
@@ -324,7 +325,7 @@ impl Client {
                 .as_deref()
                 .ok_or_else(|| anyhow::anyhow!("Connect an account before reading usage."))?;
             if !require_read && UsageSession::contains(store, self.provider, account) {
-                return Ok(());
+                return Ok(None);
             }
             match self.provider {
                 Provider::Codex => codex::read_usage(
@@ -342,7 +343,7 @@ impl Client {
                     account,
                 ),
                 Provider::Antigravity => {
-                    antigravity::read_account_usage(store, &self.executable, account)
+                    antigravity::read_account_usage(store, &self.executable, account).map(|_| None)
                 }
             }
         })();

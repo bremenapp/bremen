@@ -1927,6 +1927,7 @@ impl AppHost {
         }
         self.finish_connection();
         self.finish_cli_checks()?;
+        self.finish_usage_refresh()?;
 
         // A failed account cleanup must not prevent observing or stopping an
         // existing worker. These requests cannot start a new task execution;

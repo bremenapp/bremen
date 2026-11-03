@@ -55,7 +55,8 @@ fn lightweight_usage_uses_one_process_and_only_usage_protocol_requests() -> Resu
         let root = fixture.executable.parent().unwrap();
         fs::write(root.join("trace-metadata"), "")?;
         let probe = MetadataProbe::start(client.provider, "test");
-        client.read_usage(&mut project.store, &project.workspace)?;
+        let email = client.read_usage(&mut project.store, &project.workspace)?;
+        assert_eq!(email.as_deref(), discovery.account_email());
         assert_eq!(metadata_probe::process_count(), 1);
         drop(probe);
         assert_eq!(fs::read_to_string(root.join("processes"))?, "process\n");
@@ -67,7 +68,9 @@ fn lightweight_usage_uses_one_process_and_only_usage_protocol_requests() -> Resu
             client.provider,
             client.account.as_deref().unwrap(),
         );
-        client.read_usage(&mut project.store, &project.workspace)?;
+        assert!(client
+            .read_usage(&mut project.store, &project.workspace)?
+            .is_none());
         assert_eq!(fs::read_to_string(root.join("processes"))?, "process\n");
         // A live sibling session cannot stand in for reconnection evidence.
         client.probe_connection(&mut project.store, &project.workspace)?;

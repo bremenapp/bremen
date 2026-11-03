@@ -691,6 +691,7 @@ struct ClientConfiguration: Codable, Equatable, NativeValue {
   let executable: String
   var account: String? = nil
   // Display-only email from the last verified official CLI account handshake.
+  // Existing usage reads also refresh this value for saved connections.
   // nil means unreported or not refreshed; account remains the opaque execution
   // identity. Show label/email separately and never use email as an approval key.
   var account_email: String? = nil

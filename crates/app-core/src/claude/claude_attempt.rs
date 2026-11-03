@@ -30,7 +30,7 @@ pub(crate) fn read_usage(
     workspace: &Path,
     profile: Option<&Path>,
     expected_account: &str,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let mut spec = command(executable, None, None)?;
     apply_profile(&mut spec, profile);
     let (guard, mut wire) = metadata_wire(spec, workspace)?;
@@ -49,7 +49,7 @@ pub(crate) fn read_usage(
     protocol::quota(&account, &usage, now()?)?;
     guard.stop()?;
     observe_quota(store, &account, &usage, now()?)?;
-    Ok(())
+    Ok(crate::providers::account_email(&init))
 }
 
 pub(crate) const CLI_VERSION: &str = "2.1.286";

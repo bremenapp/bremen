@@ -2,6 +2,30 @@ use super::{AppHost, Result};
 use crate::cli_updates::{Health, Recovery};
 
 impl AppHost {
+    pub(super) fn finish_usage_refresh(&mut self) -> Result<()> {
+        let mut next = self.settings.clone();
+        let mut changed = false;
+        for (observed, email) in self.usage_refresh.take_accounts() {
+            if let Some(client) = next.runtime.clients.iter_mut().find(|client| {
+                client.provider == observed.provider
+                    && client.account == observed.account
+                    && client.profile == observed.profile
+                    && client.executable == observed.executable
+                    && client.connection_checked_at_ns <= observed.connection_checked_at_ns
+            }) {
+                if client.account_email.as_ref() != Some(&email) {
+                    client.account_email = Some(email);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.save_settings(&next)?;
+            self.replace_settings(next)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn finish_cli_checks(&mut self) -> Result<()> {
         self.cli_checks.finish();
         let mut next = self.settings.clone();
