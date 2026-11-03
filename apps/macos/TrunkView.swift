@@ -36,9 +36,14 @@ struct TrunkView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   // The received items that are laid out.
   private var shown: ArraySlice<TrunkEntry> { items.suffix(window.count) }
-  private func atWork(_ entry: TrunkEntry) -> Bool {
-    if case .branch(let branch) = entry.value { return branch.state == .now }
-    return false
+  // A role at work shows in the strip below; a Lead run that ended before it
+  // wrote anything has only its name to show.
+  private func unshown(_ entry: TrunkEntry) -> Bool {
+    switch entry.value {
+    case .branch(let branch): branch.state == .now
+    case .lead(let lead): !lead.live && lead.blocks.isEmpty
+    default: false
+    }
   }
 
   private var scrollStatus: String {
@@ -154,7 +159,7 @@ struct TrunkView: View {
       if historyLoading && !filling {
         ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 28)
       }
-      let visible = shown.filter { !atWork($0) }
+      let visible = shown.filter { !unshown($0) }
       // A Lead entry right after another keeps the one name above both.
       let continuing = Set(zip(visible, visible.dropFirst()).compactMap { $0.value.byLead && $1.value.byLead ? $1.id : nil })
       ForEach(visible) { item in
