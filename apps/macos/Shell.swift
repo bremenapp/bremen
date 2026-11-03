@@ -908,59 +908,6 @@ private struct QueueTray: View {
   }
 }
 
-// A request that needs the user's answer before work continues and has no
-// choices to number: an MCP form, files changed outside the task, or a limit.
-struct ResponseCard: View {
-  let model: AppModel
-  // True once this task's first snapshot has been drawn; a card that is already
-  // there when a task opens appears without motion.
-  @State private var settled = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  var body: some View {
-    ZStack(alignment: .bottom) {
-      card.id(cardKey).transition(.move(edge: .bottom).combined(with: .opacity))
-    }
-    .animation(settled && !reduceMotion ? Motion.spring : nil, value: cardKey)
-    .onChange(of: model.control?.session, initial: true) { _, session in settled = session != nil }
-  }
-
-  // Whether something waits for the user, so the thread draws its turn card.
-  static func shows(_ model: AppModel) -> Bool {
-    guard let control = model.control else { return false }
-    return control.pending != nil || (control.recovery != nil && control.running != true) || control.limit_question != nil || control.workspace_conflict != nil
-  }
-
-  private var cardKey: String {
-    if let prompt = model.control?.pending { return "pending-\(prompt.id)" }
-    if model.control?.recovery != nil && model.control?.running != true { return "recovery" }
-    if let checkpoint = model.control?.workspace_conflict { return "workspace-\(checkpoint)" }
-    if let question = model.control?.limit_question { return "limit-\(question.role)-\(question.resets_ms)" }
-    return "none"
-  }
-
-  @ViewBuilder private var card: some View {
-    if let prompt = model.control?.pending {
-      if prompt.kind == "mcp_elicitation", let task = model.selected {
-        ElicitationCard(detail: prompt.detail, respond: { model.action(.respondElicitation($0, $1)) },
-          enabled: model.canAct, draft: model.elicitationDraft(task: task, prompt: prompt))
-      }
-    } else if model.control?.workspace_conflict != nil {
-      VStack(alignment: .leading, spacing: 10) {
-        Text("Files changed outside this task").font(Typeface.text(15, .semibold)).foregroundStyle(Palette.ink)
-        Text("Review the current files before continuing. Accepting them keeps your queued messages; Run sends them when you are ready.")
-          .font(Typeface.text(13)).foregroundStyle(Palette.ink)
-          .fixedSize(horizontal: false, vertical: true)
-        Button("Use current files") { model.action(.reconcileWorkspace) }
-          .buttonStyle(CardButton(primary: true)).disabled(!model.canAct || model.control?.running == true)
-      }
-    } else if let question = model.control?.limit_question {
-      // Stop confirmation comes first; the limit question waits behind it.
-      LimitCard(model: model, question: question)
-    }
-  }
-}
-
 struct CardButton: ButtonStyle {
   @Environment(\.isEnabled) private var enabled
   let primary: Bool
