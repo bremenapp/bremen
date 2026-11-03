@@ -12,6 +12,8 @@ struct WorkspaceView: View {
   @State private var reading = false
   // The role conversation in the center column, by its thread entry.
   @State private var roleOpen: String?
+  @State private var windowWidth = CGFloat.infinity
+  @State private var islandWidth: CGFloat = 0
 
   var body: some View {
     HStack(spacing: 0) {
@@ -40,9 +42,13 @@ struct WorkspaceView: View {
     }
     .background(Palette.paper).ignoresSafeArea(.container, edges: .top)
     .overlay(alignment: .top) {
-      IslandView(model: model, quiet: taskShown).padding(.top, 11)
+      IslandView(model: model, quiet: taskShown)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { islandWidth = $0 }
+        .padding(.top, 11)
     }
     .ignoresSafeArea(.container, edges: .top)
+    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
+    .environment(\.islandEdge, (windowWidth - islandWidth) / 2 - IslandView.clearance)
     .modalHost(modal).focusEffectDisabled(!KeyboardFocus.shared.visible)
     .onReceive(commands.newTask) { startNewTask() }
     .onReceive(commands.openSettings) { screen = .settings }
@@ -193,7 +199,18 @@ private struct TaskComposer: View {
 // The island: one black shape at the window's top center. Quiet, it is the B on a
 // task's screen. It grows with another task that needs the user or just finished,
 // shrinks back after a finish, and a press goes to that task. Answers stay on the sheet.
+// Where the quiet island starts, from the window's left edge.
+private struct IslandEdgeKey: EnvironmentKey { static let defaultValue = CGFloat.infinity }
+extension EnvironmentValues {
+  var islandEdge: CGFloat {
+    get { self[IslandEdgeKey.self] }
+    set { self[IslandEdgeKey.self] = newValue }
+  }
+}
+
 struct IslandView: View {
+  // Product decision: the header title stops 14pt short of the island, at any width.
+  static let clearance: CGFloat = 14
   let model: AppModel
   let quiet: Bool
   @State private var seen: Set<Int64> = []

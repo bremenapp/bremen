@@ -98,7 +98,7 @@ struct LimitCard: View {
         if let symbol = role.symbol { RoleMark(symbol: symbol, size: 15) }
         Text(role.name).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.ink)
         ProviderMark(provider: question.model.provider, size: 6)
-        Text(question.model.model).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
+        Text(question.model.title).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
         Spacer()
         if let window = question.window, let cap = model.cap(provider: question.model.provider, account: question.model.account, window: window) {
           // Red only when this window passed the saved cap; a provider-side limit
@@ -190,7 +190,7 @@ struct LimitCard: View {
         } label: {
           HStack(spacing: 8) {
             ProviderMark(provider: capability.model.provider, size: 7)
-            Text(capability.model.model).font(Typeface.text(12)).monospacedDigit()
+            Text(capability.model.title).font(Typeface.text(12)).monospacedDigit()
               .foregroundStyle(pick == .other(capability.model) ? Palette.ink : Palette.ink)
             if let account = ModelChoices.accountLabel(capability.model, in: question.models) {
               Text("· \(account)").font(Typeface.text(12)).foregroundStyle(Palette.fog)
@@ -208,7 +208,7 @@ struct LimitCard: View {
         }
         .buttonStyle(.tactile)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([ProviderDirectory.name(capability.model.provider), capability.model.model, ModelChoices.accountLabel(capability.model, in: question.models), hottest(capability.model)]
+        .accessibilityLabel([ProviderDirectory.name(capability.model.provider), capability.model.title, ModelChoices.accountLabel(capability.model, in: question.models), hottest(capability.model)]
           .compactMap { $0 }.joined(separator: ", "))
         .accessibilityValue(pick == .other(capability.model) ? "Selected" : "Not selected")
         .accessibilityAddTraits(.isButton)

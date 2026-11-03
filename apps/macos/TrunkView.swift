@@ -342,10 +342,8 @@ struct TrunkRow: View, @MainActor Equatable {
     case .problem(_, let text):
       Text(text).font(Typeface.text(12.5)).foregroundStyle(Palette.red).textSelection(.enabled).padding(.leading, 40)
     case .question(_, let text, _):
-      if let from = entry.render.question_from {
-        AuthorRow(symbol: from.symbol, name: from.role) { Text(text).font(Typeface.text(13.5)).lineSpacing(4).foregroundStyle(Palette.ink) }
-      } else {
-        AuthorRow(symbol: .compass, name: "Lead") { Text(text).font(Typeface.text(13.5)).lineSpacing(4).foregroundStyle(Palette.ink) }
+      AuthorRow(symbol: .compass, name: "Lead") {
+        MarkdownText(text: text, size: 13.5, lineSpacing: 4, parsed: entry.markdown[text]).textSelection(.enabled)
       }
     case .lead(let lead):
       LeadView(lead: lead, inspect: inspect)

@@ -171,7 +171,7 @@ struct ModelName: View {
     HStack(spacing: 7) {
       if let model {
         ProviderMark(provider: model.provider, size: 6)
-        Text(model.model).font(Typeface.text(13)).foregroundStyle(Palette.ink).lineLimit(1)
+        Text(model.title).font(Typeface.text(13)).foregroundStyle(Palette.ink).lineLimit(1)
       } else {
         Text("Choose a model").font(Typeface.text(13)).foregroundStyle(Palette.red)
       }
@@ -185,6 +185,7 @@ private struct RoleDetail: View {
   let role: RoleRevision
   @Environment(ModalCenter.self) private var modal
   @State private var draft = RoleDefinition(name: "", instructions: "")
+  @State private var saveError: String?
   // Product decision: typing saves after a short pause.
   private static let saveDelay = Duration.milliseconds(700)
   private var capabilities: [ModelCapability] {
@@ -197,6 +198,10 @@ private struct RoleDetail: View {
     model.savedTeams.filter { team in team.config.roles.contains { $0.definition?.id == role.id } }.map(\.config.name)
   }
   private var levels: [String] { if case .levels(let levels) = capability?.effort { levels } else { [] } }
+  private var unsaved: Bool {
+    draft != role.definition && !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+  private func save() { model.updateRole(role, draft, formError: { saveError = $0 }) }
 
   var body: some View {
     ScrollView {
@@ -237,7 +242,8 @@ private struct RoleDetail: View {
           Chooser(width: 260, filterPrompt: "Filter models", sections: {
             ModelChoices.sections(capabilities, checked: draft.model) { chosen in
               draft.model = chosen.model
-              draft.effort = chosen.default_effort
+              // A CLI may omit its default; an effort the new model also supports carries over.
+              draft.effort = chosen.default_effort ?? draft.effort.flatMap { chosen.effort.supports($0) ? $0 : nil }
             }
           }) {
             HStack(spacing: 7) {
@@ -252,14 +258,17 @@ private struct RoleDetail: View {
               level: Binding(get: { EffortText.text(draft.effort) }, set: { draft.effort = $0.map(Effort.level) }))
           }
         }
+        if let saveError { ErrorLine(text: saveError) { self.saveError = nil }.padding(.top, 14) }
       }
       .padding(EdgeInsets(top: 34, leading: 48, bottom: 32, trailing: 48)).frame(maxWidth: 816, alignment: .leading)
     }
     .onAppear { draft = role.definition }
+    .onDisappear { if unsaved { save() } }
     .task(id: draft) {
-      guard draft != role.definition, !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+      guard unsaved else { return }
+      saveError = nil
       try? await Task.sleep(for: Self.saveDelay)
-      if !Task.isCancelled { model.updateRole(role, draft) }
+      if !Task.isCancelled { save() }
     }
   }
   private func field<Content: View>(_ title: String, top: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {

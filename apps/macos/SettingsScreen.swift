@@ -66,7 +66,6 @@ private struct AccountRow: View {
     HStack(spacing: 10) {
       ProviderMark(provider: ProviderDirectory.usage(provider), size: 7).padding(.trailing, 7)
       Text(ProviderDirectory.name(ProviderDirectory.usage(provider))).font(Typeface.text(13.5)).foregroundStyle(Palette.ink)
-      if let account = client?.account { Text(account).font(Typeface.text(12.5)).foregroundStyle(Palette.quiet).lineLimit(1) }
       if let plan = usage?.plan { Text(plan.capitalized).font(Typeface.text(12.5)).foregroundStyle(Palette.fog) }
       Spacer()
       if connecting {

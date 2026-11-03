@@ -693,9 +693,13 @@ struct TaskHeader<Actions: View>: View {
   @Binding var paneOpen: Bool
   let title: String
   @ViewBuilder let actions: Actions
+  @Environment(\.islandEdge) private var islandEdge
+  @State private var left: CGFloat = 0
   var body: some View {
     ScreenBar {
       Text(title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.tail)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { left = $0 }
+        .frame(maxWidth: max(0, islandEdge - left), alignment: .leading)
       Spacer(minLength: 8)
       actions
       // Open, the panel's header holds this button in the same window corner.
@@ -781,7 +785,7 @@ struct Composer: View {
     return text
   }
   private var placeholder: String {
-    if model.isChat(model.selected), let name = model.chatSettings?.model.model ?? model.chatModel?.model { return "Message " + name }
+    if model.isChat(model.selected), let name = model.chatSettings?.model.model ?? model.chatModel?.model { return "Message " + ModelIdentity.title(name) }
     return "Message Lead"
   }
 }

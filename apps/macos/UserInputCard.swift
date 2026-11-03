@@ -33,9 +33,7 @@ struct UserInputCard: View {
       ForEach(Array(questions.enumerated()), id: \.offset) { _, question in
         let id = key(question)
         let options = question["options"].items
-        Text(verbatim: question["question"].text).font(Typeface.text(15, .medium)).foregroundStyle(Palette.ink)
-          .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(minHeight: 22)
-          .padding(EdgeInsets(top: 10, leading: 10, bottom: 12, trailing: 10))
+        SheetQuestion(text: question["question"].text)
         ForEach(Array(options.enumerated()), id: \.offset) { index, option in
           let label = option["label"].text
           ChoiceRow(index: index + 1, title: label, note: option["description"].text,

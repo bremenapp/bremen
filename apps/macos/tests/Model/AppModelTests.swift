@@ -482,6 +482,9 @@ private func checkMessageParts() {
   precondition(AttachedMessage("Just words").body == "Just words" && AttachedMessage("Just words").files.isEmpty)
   precondition(Clock.format(42_000) == "0:42" && Clock.format(72_000) == "1:12" && Clock.format(4_320_000) == "1h 12m")
   precondition(TokenCount.text(246_000) == "246k" && TokenCount.text(900) == "900" && TokenCount.text(1_500_000) == "1.5M")
+  precondition(ModelIdentity.title("claude-opus-5-5") == "Opus 5.5" && ModelIdentity.title("claude-fable-5-1") == "Fable 5.1")
+  precondition(ModelIdentity.title("gpt-6.1-sol") == "GPT-6.1 Sol" && ModelIdentity.title("gpt-6-luna") == "GPT-6 Luna")
+  precondition(ModelIdentity.title("gemini-pro") == "gemini-pro")
   precondition(TrunkView.column(for: 1040) == 680 && TrunkView.margin(for: 1040) == 180)
   precondition(TrunkView.column(for: 676) == 620 && TrunkView.margin(for: 676) == 28)
 }

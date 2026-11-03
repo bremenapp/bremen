@@ -6,12 +6,11 @@ import SwiftUI
 
 extension AppModel {
   // The role a waiting request came from: the one at work, since the Lead waits on
-  // the role it called, or the role whose report raised the question.
+  // the role it called. A question in the thread is the Lead's.
   var askingRole: (name: String, symbol: RoleSymbol) {
     if let role = control?.requesting_role { return (role.name, role.symbol) }
     for entry in trunk.reversed() {
       if case .branch(let branch) = entry.value, branch.state == .now { return (branch.role, branch.symbol) }
-      if case .question = entry.value, let origin = entry.render.question_from { return (origin.role, origin.symbol) }
     }
     return ("Lead", .compass)
   }
@@ -68,6 +67,24 @@ struct WaitSheet: View {
     } else if let question = control?.question {
       QuestionChoices(model: model, question: question, options: control?.question_options ?? [])
     }
+  }
+}
+
+// Product decision: a question takes at most 180pt of the sheet and scrolls past
+// that, so its choices stay in view.
+struct SheetQuestion: View {
+  let text: String
+  private var words: some View {
+    Text(verbatim: text).font(Typeface.text(15, .medium)).foregroundStyle(Palette.ink)
+      .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+      .padding(EdgeInsets(top: 10, leading: 10, bottom: 12, trailing: 10))
+  }
+  var body: some View {
+    ViewThatFits(in: .vertical) {
+      words
+      ScrollView { words }
+    }
+    .frame(maxHeight: 180)
   }
 }
 
@@ -191,9 +208,8 @@ private struct QuestionChoices: View {
   private var ready: Bool { model.canAct && (chosen != nil || !own.isEmpty) }
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text(verbatim: question).font(Typeface.text(15, .medium)).foregroundStyle(Palette.ink)
-        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(minHeight: 22)
-        .padding(EdgeInsets(top: 10, leading: 10, bottom: 12, trailing: 10))
+      // Without choices this is the Lead's reply, already in the thread above.
+      if !options.isEmpty { SheetQuestion(text: question) } else { Spacer().frame(height: 10) }
       ForEach(Array(options.enumerated()), id: \.offset) { index, option in
         ChoiceRow(index: index + 1, title: option.label, note: option.description, recommended: option.recommended,
           selected: chosen == index) { chosen = index; typed = "" }

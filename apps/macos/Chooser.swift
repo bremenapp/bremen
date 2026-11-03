@@ -180,6 +180,19 @@ struct ChoiceList: View {
 }
 
 // Models grouped by provider and account, in the order every model list uses.
+extension ModelIdentity {
+  // The CLI's ID as people say it: claude-opus-5-5 is Opus 5.5, gpt-6.1-sol is GPT-6.1 Sol.
+  static func title(_ id: String) -> String {
+    let parts = id.split(separator: "-").map(String.init)
+    switch parts.first {
+    case "claude" where parts.count > 2: return "\(parts[1].capitalized) \(parts[2...].joined(separator: "."))"
+    case "gpt" where parts.count > 2: return "GPT-\(parts[1]) \(parts[2...].map(\.capitalized).joined(separator: " "))"
+    default: return id
+    }
+  }
+  var title: String { Self.title(model) }
+}
+
 enum ModelChoices {
   static func sections(
     _ capabilities: [ModelCapability], checked: ModelIdentity?, choose: @escaping @MainActor (ModelCapability) -> Void
@@ -199,7 +212,7 @@ enum ModelChoices {
         title: several ? "\(name) · \(label)" : name,
         choices: items.map { capability in
           Choice(
-            id: "\(provider)/\(account)/\(capability.model.model)", title: capability.model.model,
+            id: "\(provider)/\(account)/\(capability.model.model)", title: capability.model.title,
             provider: provider, selected: checked == capability.model
           ) { choose(capability) }
         })
