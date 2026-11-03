@@ -386,7 +386,7 @@ fn signal_group(record: &ProcessRecord, signal: i32, child: Option<&Child>) -> R
         .try_fold(false, |found, identity| -> Result<bool> {
             Ok(found
                 || observe(identity.pid)?
-                    .is_some_and(|p| p.identity == *identity && p.pgid == leader.pid))
+                    .is_some_and(|p| p.identity == *identity && p.pgid == leader.pid && !p.zombie))
         })?;
     if !anchored {
         return Ok(());
@@ -394,15 +394,7 @@ fn signal_group(record: &ProcessRecord, signal: i32, child: Option<&Child>) -> R
     // SAFETY: kill takes no pointers. The unreaped child or verified process
     // identity still anchors this owned process group; std only signals one child.
     if unsafe { libc::kill(-leader.pid, signal) } != 0 {
-        let error = io::Error::last_os_error();
-        crate::diagnostic!(
-            "process",
-            "{} {} not delivered to group {}: {error}",
-            owner_label(record.owner),
-            signal_name(signal),
-            leader.pid
-        );
-        signal_error(leader, child, error)?;
+        report_signal_error(record, signal, child, io::Error::last_os_error())?;
     } else {
         crate::diagnostic!(
             "process",
@@ -413,6 +405,33 @@ fn signal_group(record: &ProcessRecord, signal: i32, child: Option<&Child>) -> R
         );
     }
     Ok(())
+}
+
+fn report_signal_error(
+    record: &ProcessRecord,
+    signal: i32,
+    child: Option<&Child>,
+    error: io::Error,
+) -> Result<()> {
+    let leader = record.leader.as_ref().context("missing group identity")?;
+    let result = signal_error(leader, child, error);
+    match &result {
+        Ok(()) => crate::diagnostic!(
+            "process",
+            "{} group {} already stopped before {}",
+            owner_label(record.owner),
+            leader.pid,
+            signal_name(signal)
+        ),
+        Err(error) => crate::diagnostic!(
+            "process",
+            "{} {} not delivered to group {}: {error}",
+            owner_label(record.owner),
+            signal_name(signal),
+            leader.pid
+        ),
+    }
+    result
 }
 
 pub(crate) fn owned_members(store: &mut Store, attempt_id: i64) -> Result<Vec<ProcessIdentity>> {
