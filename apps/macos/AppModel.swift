@@ -430,9 +430,6 @@ final class AppModel {
   }
   // A new task without a folder starts as a chat.
   func selectNoFolder() { selectProject("") }
-  func setNotifications(_ preferences: NotificationPreferences) {
-    submit(NativeRequests.SetNotifications(notifications: preferences)) { self.updateHome($0) }
-  }
   func refreshHome(before: Int64? = nil) {
     guard opened && !closing else { return }
     homeBefore = before
@@ -892,31 +889,6 @@ final class AppModel {
       self.updateHome($0)
     }
   }
-  // Registers another account under its own CLI profile; retrying passes that profile.
-  func beginAccountLogin(
-    _ provider: String, label: String, profile: String? = nil,
-    formError: (@MainActor @Sendable (String) -> Void)? = nil,
-    done: @escaping @MainActor @Sendable () -> Void = {}
-  ) {
-    submit(NativeRequests.BeginAccountLogin(provider: provider, label: label, profile: profile), formError: formError) {
-      self.updateHome($0)
-      done()
-    }
-  }
-  // A connected login is named by its account, a registration awaiting login by its profile.
-  func renameAccount(
-    _ client: ClientConfiguration, to label: String,
-    formError: (@MainActor @Sendable (String) -> Void)? = nil,
-    done: @escaping @MainActor @Sendable () -> Void = {}
-  ) {
-    submit(NativeRequests.RenameAccount(
-      provider: client.provider, account: client.account,
-      profile: client.account == nil ? client.profile : nil, label: label),
-      formError: formError) {
-      self.updateHome($0)
-      done()
-    }
-  }
   // Without confirmed uses this only previews what removal would clear. The
   // confirmation echoes that preview; a changed setting is refused and previewed again.
   func removeAccount(
@@ -1181,28 +1153,6 @@ final class AppModel {
       self.refreshHome()
     }
   }
-  // MARK: Recommendations
-
-  // Missing with an older host; every recommendation surface hides then.
-  var recommendations: RoleRecommendations? { home?.recommendations }
-  // Matched by role name, as the core does; renamed roles and Computer Use get none.
-  func recommendation(for name: String) -> RoleRecommendation? {
-    recommendations?.roles.first { $0.name == name && !$0.candidates.isEmpty }
-  }
-
-  struct RecommendationUndo {
-    struct Entry {
-      let expected: RoleReference
-      let definition: RoleDefinition
-    }
-    let entries: [Entry]
-  }
-  private(set) var recommendationUndo: RecommendationUndo?
-
-  private var recommendationRoles: [RoleRevision] {
-    (crews?.crews ?? []).compactMap { if case .role(let role) = $0 { role } else { nil } }
-  }
-
   private func receiveRoles(_ roles: [RoleRevision]) {
     guard let current = crews else { return }
     crews = CrewsReply(
@@ -1212,64 +1162,8 @@ final class AppModel {
       }, models: current.models, default_team: current.default_team)
   }
 
-  var canUndoRecommendations: Bool {
-    guard let undo = recommendationUndo, !undo.entries.isEmpty else { return false }
-    return undo.entries.allSatisfy { entry in
-      recommendationRoles.contains { $0.reference == entry.expected }
-    }
-  }
-  // One role's apply can be undone while it keeps the revision apply returned.
-  func canUndoRecommendation(role: Int64) -> Bool {
-    guard let entry = recommendationUndo?.entries.first(where: { $0.expected.id == role }) else { return false }
-    return recommendationRoles.contains { $0.reference == entry.expected }
-  }
-
-  func applyRecommendations(roles: [Int64]) {
-    let before = recommendationRoles.filter { roles.contains($0.id) }
-    guard before.count == roles.count else { return }
-    submit(NativeRequests.ApplyRoleRecommendations(roles: roles)) { reply in
-      let entries = reply.roles.compactMap { role -> RecommendationUndo.Entry? in
-        guard let previous = before.first(where: { $0.id == role.id }),
-              previous.definition != role.definition else { return nil }
-        return RecommendationUndo.Entry(expected: role.reference, definition: previous.definition)
-      }
-      // Applying role by role adds up, so one undo still restores them all.
-      let kept = (self.recommendationUndo?.entries ?? []).filter { old in !entries.contains { $0.expected.id == old.expected.id } }
-      let all = kept + entries
-      self.recommendationUndo = all.isEmpty ? nil : RecommendationUndo(entries: all)
-      self.receiveRoles(reply.roles)
-      self.crewEdited()
-    }
-  }
-  // Keep un-restored entries if a request fails. Every role uses the revision
-  // returned by apply, so undo cannot overwrite a later role edit.
-  func undoRecommendations(roles: [Int64]? = nil) {
-    guard !busy && !closing,
-      let entry = recommendationUndo?.entries.first(where: { roles?.contains($0.expected.id) ?? true })
-    else { return }
-    submit(
-      NativeRequests.UpdateRole(expected: entry.expected, definition: entry.definition),
-      onFailure: { self.crewEdited() }
-    ) { saved in
-      self.receiveRoles([saved])
-      let remaining = (self.recommendationUndo?.entries ?? []).filter { $0.expected.id != entry.expected.id }
-      self.recommendationUndo = remaining.isEmpty ? nil : RecommendationUndo(entries: remaining)
-      if remaining.contains(where: { roles?.contains($0.expected.id) ?? true }) {
-        self.undoRecommendations(roles: roles)
-      } else {
-        self.crewEdited()
-      }
-    }
-  }
-
   // Saved crews and roles for the new-task picker; read when the picker opens.
   private(set) var crews: CrewsReply?
-  // A chosen crew's latest known revision: the crew list reloads after every edit.
-  func crewReference(_ id: Int64) -> ExecutionReference? {
-    crews?.crews.lazy.compactMap { if case .team(let team) = $0, team.reference.id == id { team.reference } else { nil } }.first
-      ?? teams.first { $0.reference.id == id }?.reference
-      ?? (home?.default_team.id == id ? home?.default_team : nil)
-  }
   func loadCrews() {
     guard opened && !closing else { return }
     native.call(NativeRequests.Crews()) { [weak self] result in
