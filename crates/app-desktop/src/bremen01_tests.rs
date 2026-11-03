@@ -274,6 +274,60 @@ fn default_role_reset_restores_renamed_preset_and_keeps_task_settings() -> Resul
 }
 
 #[test]
+fn native_catalog_and_home_omit_retired_display_data_without_rewriting_settings() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let cap = &mut host.settings.runtime.catalog[0];
+    cap.unavailable_efforts.push(app_core::UnavailableEffort {
+        value: "forbidden".into(),
+        reason: app_core::EffortUnavailableReason::UncontrolledDelegation,
+    });
+    cap.unavailable_speeds.push(UnavailableSpeed {
+        value: Speed::Fast,
+        reason: SpeedUnavailableReason::CreditsNotAllowed,
+        provider_reason: None,
+    });
+    host.save_settings(&host.settings)?;
+    let before = fs::read(p.root.path().join("settings.json"))?;
+    let home = host.home(None)?;
+    for key in [
+        "cli_update",
+        "cli_health",
+        "cli_updates_blocked",
+        "connection_results",
+    ] {
+        assert!(home.get(key).is_none(), "{key}");
+    }
+    for reply in [
+        home["catalog"].clone(),
+        host.dispatch(Request::Roles {})?["models"].clone(),
+        host.crews()?["models"].clone(),
+    ] {
+        let rows = reply.as_array().unwrap();
+        assert!(!rows.is_empty());
+        for row in rows {
+            assert!(row.get("unavailable_efforts").is_none());
+            assert!(row.get("unavailable_speeds").is_none());
+            assert!(row.get("speeds").is_some());
+        }
+    }
+    let saved: Value = serde_json::from_slice(&before)?;
+    assert_eq!(
+        saved["runtime"]["catalog"][0]["unavailable_efforts"][0]["value"],
+        "forbidden"
+    );
+    assert_eq!(
+        saved["runtime"]["catalog"][0]["unavailable_speeds"][0]["value"],
+        "fast"
+    );
+    assert_eq!(fs::read(p.root.path().join("settings.json"))?, before);
+    assert!(host.settings.runtime.catalog[0]
+        .unavailable_efforts
+        .iter()
+        .any(|entry| entry.value == "forbidden"));
+    Ok(())
+}
+
+#[test]
 fn removed_screen_requests_are_rejected_at_the_host_boundary() {
     for op in [
         "search_tasks",
@@ -291,6 +345,21 @@ fn removed_screen_requests_are_rejected_at_the_host_boundary() {
         assert!(
             serde_json::from_value::<Request>(json!({"op":op})).is_err(),
             "{op}"
+        );
+    }
+    for request in [
+        json!({"op":"attachments","task_id":1}),
+        json!({"op":"current_folder_changes","task_id":1,"session":"old"}),
+        json!({"op":"default_team","id":1}),
+        json!({"op":"thread_open","task_id":1,"count":40}),
+        json!({"op":"thread_changes","task_id":1,"since_revision":1}),
+        json!({"op":"create_crew_task","crew":{"kind":"team","team":{"id":1,"revision":1}},"request":"old"}),
+        json!({"op":"create_task","team":{"id":1,"revision":1},"request":"old"}),
+        json!({"op":"create_task_with_roles","roles":[],"request":"old"}),
+    ] {
+        assert!(
+            serde_json::from_value::<Request>(request.clone()).is_err(),
+            "{request}"
         );
     }
     assert!(serde_json::from_value::<Action>(json!({"action":"ask_role","session":"old","revision":1,"workflow_revision":1,"attempt_id":1,"text":"old"})).is_err());

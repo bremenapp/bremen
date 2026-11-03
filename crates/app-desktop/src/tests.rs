@@ -2,7 +2,6 @@
 mod bremen01;
 use super::*;
 use crate::host::app_host::ProjectPreferences;
-use crate::host::app_host::WorkspaceMode;
 use crate::test_support as support;
 use app_core::interactive::{Action, Snapshot};
 use app_core::orchestration as flow;
@@ -23,8 +22,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use support::{Project, Provider as FixtureProvider};
 
-#[path = "cli_health_tests.rs"]
-mod cli_health;
+#[path = "cli_checks_tests.rs"]
+mod cli_checks;
 
 #[path = "quota_tests.rs"]
 mod quotas;
@@ -35,6 +34,19 @@ mod accounts;
 mod notifications;
 #[path = "recommendation_tests.rs"]
 mod recommendations;
+
+fn create_selected_task(
+    host: &mut AppHost,
+    project: Option<PathBuf>,
+    base: String,
+    selection: CrewSelection,
+    request: String,
+) -> Result<Value> {
+    let pending = host.create_task(project, base, request, selection)?;
+    let completed = host.finish_creation(pending["operation_id"].as_str().unwrap(), true)?;
+    ensure!(completed["state"] == "ready", "{completed}");
+    Ok(completed["result"].clone())
+}
 
 fn fixture() -> Result<(Project, AppHost)> {
     quota_fixture("", BTreeMap::new())
@@ -203,13 +215,13 @@ fn settings_tasks_and_teams_survive_restart_without_execution() -> Result<()> {
         .as_ref()
         .is_some_and(|m| matches!(m, Preference::Fixed(_)))));
     let crew = host.store.default_crew()?.reference;
-    let view = host.dispatch(Request::CreateTask {
-        project: Some(p.workspace.clone()),
-        mode: WorkspaceMode::Current,
-        base: "HEAD".into(),
-        crew,
-        request: "A saved task".into(),
-    })?;
+    let view = create_selected_task(
+        &mut host,
+        Some(p.workspace.clone()),
+        "HEAD".into(),
+        CrewSelection::Saved { crew },
+        "A saved task".into(),
+    )?;
     let id = view["task_id"].as_i64().unwrap();
     // Sending a new request runs it; the offline peer has no reply prepared.
     assert!(view["run_error"].is_null());
@@ -227,9 +239,7 @@ fn settings_tasks_and_teams_survive_restart_without_execution() -> Result<()> {
         .into_iter()
         .find(|t| t.config.name == "Another crew")
         .unwrap();
-    host.dispatch(Request::SetDefaultCrew {
-        id: copied.reference.id,
-    })?;
+    host.store.set_default_crew(copied.reference.id)?;
     let lead = host
         .store
         .roles()?
@@ -647,13 +657,13 @@ fn worktree_creation_preserves_dirty_project() -> Result<()> {
     }
     fs::write(p.workspace.join("file"), "dirty")?;
     let crew = host.store.default_crew()?.reference;
-    let value = host.dispatch(Request::CreateTask {
-        project: Some(p.workspace.clone()),
-        mode: WorkspaceMode::GitWorktree,
-        base: "HEAD".into(),
-        crew,
-        request: "Work separately".into(),
-    })?;
+    let value = create_selected_task(
+        &mut host,
+        Some(p.workspace.clone()),
+        "HEAD".into(),
+        CrewSelection::Saved { crew },
+        "Work separately".into(),
+    )?;
     let task = host.store.task(value["task_id"].as_i64().unwrap())?;
     assert_ne!(task.workspace, p.workspace);
     assert_eq!(fs::read_to_string(task.workspace.join("file"))?, "original");
@@ -807,13 +817,13 @@ fn limits_and_source_summary_are_saved_without_reconnecting() -> Result<()> {
     })?;
     assert!(info["git"].is_null());
     let crew = host.store.default_crew()?.reference;
-    host.dispatch(Request::CreateTask {
-        project: Some(p.workspace.clone()),
-        mode: WorkspaceMode::Current,
-        base: "HEAD".into(),
-        crew,
-        request: "Remember the location".into(),
-    })?;
+    create_selected_task(
+        &mut host,
+        Some(p.workspace.clone()),
+        "HEAD".into(),
+        CrewSelection::Saved { crew },
+        "Remember the location".into(),
+    )?;
     approve_fixture_file(&mut host)?;
     wait(&host, |s| !s.running)?;
 
@@ -1362,17 +1372,15 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
 }
 
 #[test]
-fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() -> Result<()> {
-    let workspace_cases = [WorkspaceMode::Current, WorkspaceMode::GitWorktree]
-        .into_iter()
-        .flat_map(|mode| {
-            ["legacy", "role", "team", "ad_hoc"]
-                .into_iter()
-                .map(move |kind| (mode, kind))
-        });
-    for (mode, kind) in workspace_cases {
+fn selected_roles_and_teams_are_pinned_in_plain_and_git_workspaces() -> Result<()> {
+    let workspace_cases = [false, true].into_iter().flat_map(|git| {
+        ["role", "team", "ad_hoc"]
+            .into_iter()
+            .map(move |kind| (git, kind))
+    });
+    for (git, kind) in workspace_cases {
         let (p, mut host) = fixture()?;
-        if mode == WorkspaceMode::GitWorktree {
+        if git {
             fs::write(p.workspace.join("tracked.txt"), "initial\n")?;
             for args in [
                 vec!["init", "--quiet"],
@@ -1418,7 +1426,7 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
             configured_host_lead(&mut host)?
         };
         let mut roles = vec![first.reference];
-        if kind == "ad_hoc" || (kind == "legacy" && mode == WorkspaceMode::GitWorktree) {
+        if kind == "ad_hoc" {
             roles.push(create_host_role(&mut host, "Explore")?.reference);
         }
         let crew = match kind {
@@ -1446,25 +1454,13 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
         };
         let count = host.store.crews()?.len();
         p.mode(FixtureProvider::Codex, "quota-high")?;
-        let request = if kind == "legacy" {
-            Request::CreateTaskWithRoles {
-                project: Some(p.workspace.clone()),
-                mode,
-                base: "HEAD".into(),
-                roles: roles.clone(),
-                planner: Some(first.reference.id),
-                request: "Inspect this folder".into(),
-            }
-        } else {
-            Request::CreateCrewTask {
-                project: Some(p.workspace.clone()),
-                mode,
-                base: "HEAD".into(),
-                crew,
-                request: "Inspect this folder".into(),
-            }
-        };
-        let result = host.dispatch(request)?;
+        let result = create_selected_task(
+            &mut host,
+            Some(p.workspace.clone()),
+            "HEAD".into(),
+            crew,
+            "Inspect this folder".into(),
+        )?;
         assert!(result["run_error"].is_null());
         let id = result["task_id"].as_i64().unwrap();
         let question = wait(&host, |s| s.waiting_until.is_some())?;
@@ -1480,10 +1476,7 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
         assert_eq!(selected.config.roles.len(), roles.len());
         assert_eq!(selected.config.roles[0].definition, Some(first.reference));
         assert_eq!(host.store.crews()?.len(), count);
-        assert_eq!(
-            host.store.git_workspace(id)?.is_some(),
-            mode == WorkspaceMode::GitWorktree
-        );
+        assert_eq!(host.store.git_workspace(id)?.is_some(), git);
         assert!(host.store.report(id)?.attempts.is_empty());
         apply(
             &mut host,
@@ -1875,7 +1868,10 @@ fn platform_advertised_effort_can_be_saved_without_a_delegation_ban() -> Result<
         .find(|r| r.definition.name == "Lead")
         .unwrap();
     let home = host.dispatch(Request::Home { before: None })?;
-    assert_eq!(home["catalog"][0]["unavailable_efforts"], json!([]));
+    assert!(host.settings.runtime.catalog[0]
+        .unavailable_efforts
+        .is_empty());
+    assert!(home["catalog"][0].get("unavailable_efforts").is_none());
     let created: RoleRevision = serde_json::from_value(host.dispatch(Request::CreateRole {
         definition: RoleDefinition {
             name: "Platform effort".into(),
@@ -2084,7 +2080,7 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
             _ => &[],
         };
         for (turn, (lead, resumed, decision_repair)) in inputs.iter().enumerate() {
-            let input = json!({"turn":turn + 1,"shape":"full","total_bytes":10,"pieces":{},
+            let input = json!({"turn":turn + 1,"shape":"full","total_bytes":10,"session_bytes":123,"pieces":{"request":10},
                 "resumed":resumed,"lead":lead,"purpose":"read_only","decision_repair":decision_repair});
             db.execute(
                 "INSERT INTO prompt_inputs(attempt_id,turn,data) VALUES(?1,?2,?3)",
@@ -2194,6 +2190,28 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
     );
     let attempts = final_report["attempts"].as_array().unwrap();
     assert_eq!(attempts.len(), 5);
+    assert!(attempts
+        .iter()
+        .all(|attempt| attempt.get("inputs").is_none()));
+    assert!(final_report
+        .get("external_service_costs_included")
+        .is_none());
+    let preserved: Value = serde_json::to_value(host.store.report(p.task.id)?)?;
+    assert_eq!(preserved["attempts"][0]["inputs"][0]["session_bytes"], 123);
+    assert_eq!(
+        preserved["attempts"][0]["inputs"][0]["pieces"],
+        json!({"request":10})
+    );
+    let persisted: String = db.query_row(
+        "SELECT data FROM prompt_inputs WHERE attempt_id=1 AND turn=1",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&persisted)?["session_bytes"],
+        123
+    );
+
     assert_eq!(
         attempts
             .iter()
@@ -2610,11 +2628,15 @@ fn init_creation_project(p: &Project) -> Result<()> {
     Ok(())
 }
 fn begin_creation(host: &mut AppHost, project: &Path, base: Option<&str>) -> Result<String> {
-    let mut request = json!({"op": "create_task", "project": project, "team": host.store.default_crew()?.reference, "request": "Inspect independently"});
-    if let Some(base) = base {
-        request["base"] = json!(base);
-    }
-    let response = host.dispatch(serde_json::from_value(request)?)?;
+    // Worker fixtures cover historical plain folders too. The screen's NewTask
+    // still requires a Git project; these fixtures exercise the internal worker.
+    let crew = host.store.default_crew()?.reference;
+    let response = host.create_task(
+        Some(project.to_path_buf()),
+        base.unwrap_or_default().into(),
+        "Inspect independently".into(),
+        CrewSelection::Saved { crew },
+    )?;
     assert_eq!(response["state"], "preparing");
     assert_eq!(response["progress"]["phase"], "preparing");
     Ok(response["operation_id"].as_str().unwrap().to_owned())
@@ -2764,8 +2786,7 @@ fn automatic_creation_cancellation_are_scoped_to_one_request() -> Result<()> {
 }
 
 #[test]
-fn automatic_creation_plain_folder_and_legacy_current_git_requests_follow_project_kind(
-) -> Result<()> {
+fn automatic_creation_plain_and_git_folders_follow_project_kind() -> Result<()> {
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     let project = p.workspace.canonicalize()?;
@@ -2789,13 +2810,14 @@ fn automatic_creation_plain_folder_and_legacy_current_git_requests_follow_projec
     );
     wait(&host, settled)?;
     init_creation_project(&p)?;
-    let response = host.dispatch(Request::CreateTask {
-        project: Some(p.workspace.clone()),
-        mode: WorkspaceMode::Current,
-        base: "".into(),
-        crew: host.store.default_crew()?.reference,
-        request: "legacy new request".into(),
-    })?;
+    let crew = host.store.default_crew()?.reference;
+    let response = create_selected_task(
+        &mut host,
+        Some(p.workspace.clone()),
+        "".into(),
+        CrewSelection::Saved { crew },
+        "New Git task".into(),
+    )?;
     assert!(host
         .store
         .git_workspace(response["task_id"].as_i64().unwrap())?
@@ -3189,8 +3211,18 @@ fn connection_evidence_is_saved_per_account_and_home_does_not_probe_cli() -> Res
             .unwrap()
             .last()
             .unwrap();
-        assert_eq!(saved["cli_version"], connected["cli_version"]);
-        assert_eq!(saved["compatibility"], connected["compatibility"]);
+        assert!(saved["cli_version"]
+            .as_str()
+            .is_some_and(|version| !version.is_empty()));
+        assert_eq!(saved["compatibility"]["status"], "tested_version");
+        for key in [
+            "cli_version",
+            "compatibility",
+            "model_catalog",
+            "observations",
+        ] {
+            assert!(connected.get(key).is_none(), "{key}");
+        }
     }
     let before = host.home(None)?;
     let other_accounts: Vec<_> = before["clients"].as_array().unwrap()[1..].to_vec();
@@ -3974,8 +4006,13 @@ fn folderless_requests_return_chats_and_hide_internal_projects_without_rewriting
         },
     );
     let saved = host.store.task(legacy.id)?;
-    let request = serde_json::from_value(json!({"op":"create_crew_task",
-        "crew":{"kind":"team","team":host.store.default_crew()?.reference}, "request":"Start a chat"}))?;
+    let request = Request::NewTask {
+        project: None,
+        base: String::new(),
+        team_id: Some(host.store.default_crew()?.reference.id),
+        request: "Start a chat".into(),
+        attachments: vec![],
+    };
     let pending = host.dispatch(request)?;
     let operation_id = pending["operation_id"].as_str().unwrap();
     let finished = host.finish_creation(operation_id, true)?;
@@ -4105,7 +4142,8 @@ fn reconnection_reports_new_models_without_granting_permissions() -> Result<()> 
     let done = connection_result(&mut host)?;
     assert_eq!(done["connection"]["stage"], "connected");
     assert_eq!(
-        done["connection"]["model_catalog"]["excluded"],
+        serde_json::to_value(host.connection.snapshot().unwrap().model_catalog.unwrap())?
+            ["excluded"],
         json!([
             {"model":"new-model", "reason":"not_enabled_by_policy"}
         ])
@@ -4127,8 +4165,8 @@ fn reconnection_reports_new_models_without_granting_permissions() -> Result<()> 
     let failed = connection_result(&mut host)?;
     assert_eq!(failed["connection"]["stage"], "failed");
     assert_eq!(
-        failed["connection"]["model_catalog"],
-        done["connection"]["model_catalog"]
+        serde_json::to_value(host.connection.snapshot().unwrap().model_catalog)?,
+        host.home(None)?["clients"][0]["model_catalog"]
     );
     assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
     assert_eq!(
@@ -4154,13 +4192,15 @@ fn synchronous_catalog_replies() -> Result<BTreeMap<String, Value>> {
         account: None,
     })?;
     assert!(verified["connection"].is_null());
-    assert_eq!(verified["model_catalog"]["observed"], true);
+    let verified_catalog = serde_json::to_value(&host.settings.runtime.clients[0].model_catalog)?;
+    assert_eq!(verified_catalog["observed"], true);
+    assert!(verified.get("model_catalog").is_none());
     assert_eq!(
-        verified["model_catalog"]["excluded"],
+        verified_catalog["excluded"],
         json!([{"model":"new-model", "reason":"not_enabled_by_policy"}])
     );
     let mut previous: Value = serde_json::from_slice(&saved)?;
-    previous["runtime"]["clients"][0]["model_catalog"] = verified["model_catalog"].clone();
+    previous["runtime"]["clients"][0]["model_catalog"] = verified_catalog;
     let saved = fs::read(p.root.path().join("settings.json"))?;
     assert_connection_update_preserves_settings(&serde_json::to_vec(&previous)?, &saved, 0)?;
     assert!(host.settings.runtime.clients[0].has_current_evidence());
@@ -4174,7 +4214,7 @@ fn synchronous_catalog_replies() -> Result<BTreeMap<String, Value>> {
         .unwrap_err();
     let rejected = crate::bridge::failure_response(&error);
     assert_eq!(rejected["ok"], false);
-    assert_eq!(rejected["model_catalog"], verified["model_catalog"]);
+    assert!(rejected.get("model_catalog").is_none());
     assert_eq!(
         rejected["error"],
         "No models support the saved usage limits. The existing connection is preserved."
@@ -4194,9 +4234,17 @@ fn synchronous_catalog_replies() -> Result<BTreeMap<String, Value>> {
         .unwrap_err();
     let rejected = crate::bridge::failure_response(&error);
     assert_eq!(rejected["ok"], false);
-    assert_eq!(rejected["model_catalog"]["observed"], true);
+    assert!(rejected.get("model_catalog").is_none());
+    let cause = &error
+        .downcast_ref::<crate::cli_checks::Failure>()
+        .unwrap()
+        .error;
+    let catalog_error = cause
+        .downcast_ref::<app_core::providers::CompatibilityError>()
+        .unwrap();
+    assert!(catalog_error.model_catalog.observed);
     assert_eq!(
-        rejected["model_catalog"]["excluded"],
+        serde_json::to_value(&catalog_error.model_catalog.excluded)?,
         json!([{"model":"bad-model", "reason":"invalid_metadata"}])
     );
     assert_eq!(rejected["error"], format!("{error:#}"));
@@ -4460,66 +4508,6 @@ fn home_connections_supply_the_ordered_provider_presentation_contract() -> Resul
         .begin_account_login(Provider::Antigravity, "Another account".into(), None, None)
         .is_err());
     assert!(host.settings.runtime.clients.is_empty());
-    Ok(())
-}
-
-#[test]
-fn thread_contract_pages_updates_deletions_and_monotonic_revisions() -> Result<()> {
-    let (p, mut host) = fixture()?;
-    // Keep this task unselected so the test can supply its runtime facts directly.
-    let task = host.store.create_task("Thread contract", &p.workspace)?.id;
-    let first = host.dispatch(Request::ThreadOpen {
-        task_id: task,
-        count: 1,
-    })?;
-    let revision = first["head_revision"].as_i64().unwrap();
-    assert_eq!(first["total"], 1);
-    assert_eq!(first["items"].as_array().unwrap().len(), 1);
-    host.store
-        .thread_runtime(task, false, Some("First question"))?;
-    let added = host.dispatch(Request::ThreadChanges {
-        task_id: task,
-        since_revision: revision,
-    })?;
-    let question_id = added["items"][0]["id"].clone();
-    let added_revision = added["head_revision"].as_i64().unwrap();
-    assert!(added_revision > revision);
-    assert_eq!(added["total"], 2);
-    let last = host.dispatch(Request::ThreadOpen {
-        task_id: task,
-        count: 1,
-    })?;
-    assert_eq!(last["items"][0]["id"], question_id);
-    assert_eq!(last["has_earlier"], true);
-    let earlier = host.dispatch(Request::ThreadEarlier {
-        task_id: task,
-        before_ordinal: last["items"][0]["ordinal"].as_i64().unwrap(),
-        count: 1,
-    })?;
-    assert_eq!(earlier["items"], first["items"]);
-    assert_eq!(earlier["has_earlier"], false);
-    host.store
-        .thread_runtime(task, false, Some("Revised question"))?;
-    let updated = host.dispatch(Request::ThreadChanges {
-        task_id: task,
-        since_revision: added_revision,
-    })?;
-    let updated_revision = updated["head_revision"].as_i64().unwrap();
-    assert_eq!(updated["items"][0]["id"], question_id);
-    assert!(updated_revision > added_revision);
-    host.store.thread_runtime(task, false, None)?;
-    let removed = host.dispatch(Request::ThreadChanges {
-        task_id: task,
-        since_revision: updated_revision,
-    })?;
-    assert_eq!(removed["deleted"], json!([question_id]));
-    assert!(removed["head_revision"].as_i64().unwrap() > updated_revision);
-    assert_eq!(removed["total"], 1);
-    assert!(
-        serde_json::from_value::<Request>(json!({"op":"history","task_id":task,"count":40}))
-            .is_err()
-    );
-    host.dispatch(Request::Shutdown {})?;
     Ok(())
 }
 

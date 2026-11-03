@@ -4,8 +4,6 @@ nonisolated struct NativeFailure: LocalizedError, Sendable {
   let message: String
   var invalidResponse = false
   var staleQuestion = false
-  // Connection evidence can survive a rejected synchronous request.
-  var modelCatalog: CLIModelCatalog? = nil
   // "pending" while macOS asks the user about a folder, "denied" once refused.
   var folderAccess: String? = nil
   var cliRecovery: CLIRecovery? = nil
@@ -14,7 +12,7 @@ nonisolated struct NativeFailure: LocalizedError, Sendable {
 
 nonisolated struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
   let value: Reply
-  private enum Key: String, CodingKey { case ok, data, error, stale_question, model_catalog, folder_access, cli_recovery }
+  private enum Key: String, CodingKey { case ok, data, error, stale_question, folder_access, cli_recovery }
   init(from decoder: Decoder) throws {
     let fields = try decoder.container(keyedBy: Key.self)
     if try fields.decode(Bool.self, forKey: .ok) {
@@ -28,7 +26,6 @@ nonisolated struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
       throw NativeFailure(
         message: message,
         staleQuestion: try fields.decodeIfPresent(Bool.self, forKey: .stale_question) ?? false,
-        modelCatalog: try fields.decodeIfPresent(CLIModelCatalog.self, forKey: .model_catalog),
         folderAccess: try fields.decodeIfPresent(String.self, forKey: .folder_access),
         cliRecovery: try fields.decodeIfPresent(CLIRecovery.self, forKey: .cli_recovery))
     }
@@ -105,18 +102,6 @@ nonisolated enum NativeRequests {
     let session: String
     let state_only = true
     var report_revision: Int64? = nil
-  }
-  struct ThreadOpen: NativeRequest {
-    static let operation = "thread_open"
-    typealias Reply = ThreadBatch
-    let task_id: Int64
-    var count = 40
-  }
-  struct ThreadChanges: NativeRequest {
-    static let operation = "thread_changes"
-    typealias Reply = ThreadBatch
-    let task_id: Int64
-    let since_revision: UInt64
   }
   struct ThreadEarlier: NativeRequest {
     static let operation = "thread_earlier"
@@ -220,17 +205,6 @@ nonisolated enum NativeRequests {
     static let operation = "crews"
     typealias Reply = CrewsReply
   }
-  // Legacy composition API; 0.1 screens use NewTask below. An empty base means
-  // the repository's default branch at creation time.
-  struct CreateCrewTask: NativeRequest {
-    static let operation = "create_crew_task"
-    typealias Reply = TaskCreation
-    // No project uses a managed folder; only a single-role selection is a Chat.
-    let project: String?
-    let base: String
-    let crew: CrewSelection
-    let request: String
-  }
   struct PollTaskCreation: NativeRequest {
     static let operation = "poll_task_creation"
     typealias Reply = TaskCreation
@@ -302,11 +276,6 @@ nonisolated enum NativeRequests {
     typealias Reply = HomeReply
     let source: ExecutionReference
     let name: String
-  }
-  struct DefaultTeam: NativeRequest {
-    static let operation = "default_team"
-    typealias Reply = HomeReply
-    let id: Int64
   }
   struct Trash: NativeRequest {
     static let operation = "trash"
@@ -459,16 +428,6 @@ nonisolated enum TaskAction: Encodable, Sendable {
   }
 }
 
-
-extension NativeRequests {
-  struct CurrentFolderChanges: NativeRequest {
-    static let operation = "current_folder_changes"
-    typealias Reply = CurrentFolderChangesReply
-    let task_id: Int64
-    let session: String
-  }
-}
-
 extension NativeRequests {
   struct TaskPlan: NativeRequest {
     static let operation = "task_plan"
@@ -500,11 +459,6 @@ extension NativeRequests {
     let source: String
     var task_id: Int64? = nil
     var draft_id: String? = nil
-  }
-  struct Attachments: NativeRequest {
-    static let operation = "attachments"
-    typealias Reply = AttachmentsReply
-    let task_id: Int64
   }
   struct ClaimAttachments: NativeRequest {
     static let operation = "claim_attachments"

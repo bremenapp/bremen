@@ -18,9 +18,6 @@ pub(super) struct Recovery {
     pub account: Option<String>,
     pub profile: Option<PathBuf>,
     pub executable: Option<PathBuf>,
-    pub command: String,
-    pub installation_url: &'static str,
-    pub manual_install_command: &'static str,
 }
 impl Recovery {
     pub fn new(
@@ -29,15 +26,11 @@ impl Recovery {
         profile: Option<PathBuf>,
         executable: Option<PathBuf>,
     ) -> Self {
-        let properties = provider.properties();
         Self {
             provider,
             account,
             profile,
             executable,
-            command: provider.update_command_text(),
-            installation_url: properties.installation_url,
-            manual_install_command: properties.manual_install_command,
         }
     }
     pub fn client(client: &Client) -> Self {
@@ -62,28 +55,14 @@ impl std::fmt::Display for Failure {
 }
 impl std::error::Error for Failure {}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum HealthStatus {
-    Tested,
-    UpdateAvailable,
-    RequiredCheckFailed,
-    UnverifiedVersion,
-    Missing,
-    VersionUnavailable,
-}
-
-#[derive(Clone, Serialize)]
-pub(super) struct Health {
+// Retained only for connection evidence, retry eligibility and result ordering.
+// No update-availability classification or installation guidance is published.
+#[derive(Clone, Debug)]
+pub(super) struct Observation {
     pub recovery: Recovery,
-    pub cli_version: Option<String>,
-    pub tested_versions: Vec<String>,
-    pub status: HealthStatus,
     pub required_error: Option<String>,
     pub checked_at: u64,
-    #[serde(skip)]
-    pub connection: Option<app_core::providers::Client>,
-    #[serde(skip)]
+    pub connection: Option<Client>,
     pub catalog: Vec<app_core::ModelCapabilities>,
 }
 fn now() -> u64 {
@@ -92,55 +71,10 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
-fn release(version: &str) -> Option<(u64, u64, u64)> {
-    // Pre-releases and unknown formats are unverified, never guessed as old.
-    let parts: Vec<_> = version.split('.').collect();
-    if parts.len() != 3 {
-        return None;
-    }
-    Some((
-        parts[0].parse().ok()?,
-        parts[1].parse().ok()?,
-        parts[2].parse().ok()?,
-    ))
-}
-impl Health {
-    pub fn new(
-        recovery: Recovery,
-        version: Option<String>,
-        required_error: Option<String>,
-    ) -> Self {
-        let tested_versions: Vec<String> = recovery
-            .provider
-            .tested_versions()
-            .iter()
-            .map(|v| (*v).into())
-            .collect();
-        let status = if recovery.executable.as_ref().is_none_or(|p| !p.is_file()) {
-            HealthStatus::Missing
-        } else if required_error.is_some() {
-            HealthStatus::RequiredCheckFailed
-        } else if let Some(version) = &version {
-            if release(version).is_some_and(|current| {
-                tested_versions
-                    .iter()
-                    .filter_map(|v| release(v))
-                    .any(|v| current < v)
-            }) {
-                HealthStatus::UpdateAvailable
-            } else if tested_versions.contains(version) {
-                HealthStatus::Tested
-            } else {
-                HealthStatus::UnverifiedVersion
-            }
-        } else {
-            HealthStatus::VersionUnavailable
-        };
+impl Observation {
+    pub fn new(recovery: Recovery, required_error: Option<String>) -> Self {
         Self {
             recovery,
-            cli_version: version,
-            tested_versions,
-            status,
             required_error,
             checked_at: now(),
             connection: None,
@@ -157,9 +91,9 @@ impl Health {
 
 #[derive(Default)]
 pub(super) struct Checks {
-    pub rows: Vec<Health>,
+    pub rows: Vec<Observation>,
     last_started: Option<Instant>,
-    result: Option<mpsc::Receiver<Vec<Health>>>,
+    result: Option<mpsc::Receiver<Vec<Observation>>>,
     worker: Option<JoinHandle<()>>,
     cancelled: Arc<AtomicBool>,
 }
@@ -176,7 +110,7 @@ impl Checks {
     pub fn busy(&self) -> bool {
         self.worker.is_some()
     }
-    pub fn record(&mut self, row: Health) {
+    pub fn record(&mut self, row: Observation) {
         if let Some(old) = self
             .rows
             .iter_mut()
@@ -288,7 +222,7 @@ impl Checks {
                     } else {
                         None
                     };
-                    let mut row = Health::new(recovery, version, required_error);
+                    let mut row = Observation::new(recovery, required_error);
                     row.checked_at = checked_at;
                     row.connection = connection;
                     row.catalog = catalog;

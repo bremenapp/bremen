@@ -57,15 +57,11 @@ pub struct RoleRecommendation {
 #[derive(Clone, Debug, Serialize)]
 pub struct RecommendationCandidate {
     pub provider: Provider,
-    pub model_id: String,
     pub name: String,
     pub account: Option<String>,
-    pub cli_version: Option<String>,
-    pub requested_effort: Effort,
     /// Concrete identity/effort to save. Antigravity's effort is encoded in model.model.
     pub model: Option<ModelId>,
     pub effort: Option<Effort>,
-    pub used_default_effort: bool,
     pub speed: Speed,
     pub available: bool,
     pub unavailable: Option<RecommendationUnavailable>,
@@ -175,14 +171,10 @@ fn candidate(
     };
     let mut result = RecommendationCandidate {
         provider: data.provider,
-        model_id: data.model.clone(),
         name: data.name.clone(),
         account: client.and_then(|c| c.account.clone()),
-        cli_version: client.and_then(|c| c.cli_version.clone()),
-        requested_effort: requested.clone(),
         model: None,
         effort: None,
-        used_default_effort: false,
         speed: Speed::Standard,
         available: false,
         unavailable: None,
@@ -242,13 +234,11 @@ fn candidate(
         );
     };
     result.model = Some(cap.model.clone());
-    let mut used_default_effort = false;
     let effort = if data.provider.properties().effort_in_model_id {
         Some(Effort::ModelDefined)
     } else if supported(cap, &requested) {
         Some(requested)
     } else if spec.effort == "default" {
-        used_default_effort = true;
         default_effort(cap)
     } else {
         None
@@ -269,7 +259,6 @@ fn candidate(
         return result;
     }
     result.effort = Some(effort);
-    result.used_default_effort = used_default_effort;
     result.available = true;
     result
 }
