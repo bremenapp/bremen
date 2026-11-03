@@ -908,8 +908,8 @@ private struct QueueTray: View {
   }
 }
 
-// A request that needs the user's answer before work continues: a stop
-// confirmation the host could not verify, or a historical approval.
+// A request that needs the user's answer before work continues and has no
+// choices to number: an MCP form, files changed outside the task, or a limit.
 struct ResponseCard: View {
   let model: AppModel
   // True once this task's first snapshot has been drawn; a card that is already
@@ -944,16 +944,7 @@ struct ResponseCard: View {
       if prompt.kind == "mcp_elicitation", let task = model.selected {
         ElicitationCard(detail: prompt.detail, respond: { model.action(.respondElicitation($0, $1)) },
           enabled: model.canAct, draft: model.elicitationDraft(task: task, prompt: prompt))
-      } else if prompt.kind.contains("cleanup") {
-        StopCard(
-          detail: prompt.cleanupDescription, references: ApprovalPrompt.cleanupReferences(prompt.detail),
-          inspect: model.inspect, confirm: { model.action(.respond(true)) },
-          unknown: { model.action(.respond(false)) }, enabled: model.canAct)
       }
-    } else if model.control?.recovery != nil && model.control?.running != true {
-      StopCard(detail: ApprovalPrompt.cleanupDescription(model.control?.recovery_detail ?? .null),
-        references: ApprovalPrompt.cleanupReferences(model.control?.recovery_detail ?? .null),
-        inspect: model.inspect, confirm: { model.action(.recover) }, unknown: nil, enabled: model.canAct, confirmTitle: "Stop and check")
     } else if model.control?.workspace_conflict != nil {
       VStack(alignment: .leading, spacing: 10) {
         Text("Files changed outside this task").font(Typeface.text(15, .semibold)).foregroundStyle(Palette.ink)
@@ -966,63 +957,6 @@ struct ResponseCard: View {
     } else if let question = model.control?.limit_question {
       // Stop confirmation comes first; the limit question waits behind it.
       LimitCard(model: model, question: question)
-    }
-  }
-}
-
-private struct StopCard: View {
-  @Environment(\.threadScroll) private var scroll
-  let detail: String?
-  let references: [TimelineReference]
-  let inspect: (TimelineReference) -> Void
-  let confirm: () -> Void
-  let unknown: (() -> Void)?
-  let enabled: Bool
-  var confirmTitle = "It stopped"
-  @State private var showDetail = true
-  var body: some View {
-    VStack(alignment: .leading, spacing: 9) {
-      Text("Check that the previous run stopped").font(Typeface.text(15, .semibold)).foregroundStyle(Palette.ink)
-        .tip("Files a run still writes could mix with the next one.")
-      if detail != nil {
-        Button {
-          scroll?.hold()
-          showDetail.toggle()
-        } label: {
-          Text(showDetail ? "Hide record" : "Show command record")
-            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-        }
-        .buttonStyle(.tactile).font(Typeface.text(12)).foregroundStyle(Palette.fog)
-        .disabled(!enabled)
-      }
-      if showDetail, let detail {
-        // Short details take their own height; long ones scroll.
-        Group {
-          if detail.split(separator: "\n").count + references.count > 8 {
-            ScrollView { commands(detail) }.frame(height: 140)
-          } else {
-            commands(detail)
-          }
-        }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.paper))
-      }
-      HStack(spacing: 6) {
-        Button(confirmTitle, action: confirm).buttonStyle(CardButton(primary: true))
-        if let unknown { Button("Not sure", action: unknown).buttonStyle(CardButton(primary: false)) }
-        Spacer()
-      }
-      .disabled(!enabled)
-    }
-  }
-  private func commands(_ detail: String) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text(detail).font(Typeface.mono(11)).foregroundStyle(Palette.ink)
-        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-      ForEach(Array(references.enumerated()), id: \.offset) { index, reference in
-        Button("Open command \(index + 1)") { inspect(reference) }
-          .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).disabled(!enabled)
-      }
     }
   }
 }

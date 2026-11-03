@@ -60,7 +60,11 @@ struct WaitSheet: View {
     if let prompt = control?.pending, ["codex_user_input", "claude_user_input"].contains(prompt.kind), let task = model.selected {
       UserInputCard(claude: prompt.kind == "claude_user_input", detail: prompt.detail, respond: { model.action(.respondElicitation($0, $1)) },
         enabled: model.canAct, draft: model.elicitationDraft(task: task, prompt: prompt))
-    } else if let prompt = control?.pending, prompt.kind != "mcp_elicitation", !prompt.kind.contains("cleanup") {
+    } else if let prompt = control?.pending, prompt.kind.contains("cleanup") {
+      StopChoices(model: model, detail: prompt.detail, recovery: false)
+    } else if control?.pending == nil, control?.recovery != nil, control?.running != true {
+      StopChoices(model: model, detail: control?.recovery_detail ?? .null, recovery: true)
+    } else if let prompt = control?.pending, prompt.kind != "mcp_elicitation" {
       ApprovalChoices(model: model, prompt: prompt)
     } else if ResponseCard.shows(model) {
       ResponseCard(model: model).padding(10)
@@ -287,6 +291,80 @@ private struct ApprovalChoices: View {
     .font(Typeface.mono(12.5)).padding(.horizontal, 12).padding(.vertical, 11)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(RoundedRectangle(cornerRadius: 8).fill(Palette.soft))
+  }
+}
+
+// A run that may still be writing: what was seen running and whether it stopped.
+// A blocked recovery has one way on, stopping what is left and checking again.
+private struct StopChoices: View {
+  let model: AppModel
+  let detail: JSON
+  let recovery: Bool
+  @State private var chosen: Int?
+  private var targets: [JSON] { detail["targets"].items }
+  private var titles: [String] { recovery ? ["Stop and check"] : ["It stopped", "Not sure"] }
+  private var title: String {
+    if recovery { return "The last run may still be running" }
+    return targets.count > 1 ? "Did these commands stop?" : "Did this command stop?"
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Text(title).font(Typeface.text(15, .medium)).foregroundStyle(Palette.ink).frame(height: 22)
+        .padding(EdgeInsets(top: 10, leading: 10, bottom: 12, trailing: 10))
+        .tip("Files a run still writes could mix with the next one.")
+      // Product decision: up to two records show whole; more scroll within 150pt,
+      // so the choices stay in view.
+      Group {
+        if targets.count > 2 {
+          ScrollView { records }.frame(height: 150)
+        } else {
+          records
+        }
+      }
+      .padding(.horizontal, 10).padding(.bottom, 10)
+      ForEach(Array(titles.enumerated()), id: \.offset) { index, title in
+        ChoiceRow(index: index + 1, title: title, selected: chosen == index) { chosen = index }
+      }
+      SheetFooter(enabled: model.canAct && chosen != nil, answer: answer)
+    }
+    .modifier(SheetKeys(count: titles.count) { chosen = $0 })
+  }
+  private func answer() {
+    guard let chosen else { return }
+    model.action(recovery ? .recover : .respond(chosen == 0))
+  }
+  private var records: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      if targets.isEmpty { record(command: "", directory: "", truncated: false, reference: nil) }
+      ForEach(Array(targets.enumerated()), id: \.offset) { _, target in
+        record(command: target["command"].text, directory: target["working_directory"].text, truncated: target["truncated"].flag,
+          reference: ApprovalPrompt.cleanupReferences(.array([target])).first)
+      }
+      if detail["targets_omitted"].flag {
+        Text("More commands aren't shown. See the task history.").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet)
+      }
+    }
+  }
+  // A recorded command opens its record; the folder alone stands for where it ran.
+  private func record(command: String, directory: String, truncated: Bool, reference: TimelineReference?) -> some View {
+    let folder = (directory as NSString).lastPathComponent
+    let block = HStack(alignment: .firstTextBaseline, spacing: 7) {
+      if !folder.isEmpty { Text(verbatim: folder + " $").foregroundStyle(Palette.fog) }
+      Text(verbatim: command.isEmpty ? "Not recorded" : truncated ? command + " …" : command)
+        .foregroundStyle(command.isEmpty ? Palette.fog : Palette.ink).lineLimit(3).textSelection(.enabled)
+    }
+    .font(Typeface.mono(12.5)).padding(.horizontal, 12).padding(.vertical, 11)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Palette.soft))
+    .help(directory)
+    return Group {
+      if let reference {
+        Button { model.inspect(reference) } label: { block }
+          .buttonStyle(.tactile(.row, radius: 8)).accessibilityHint("Opens the record")
+      } else {
+        block
+      }
+    }
   }
 }
 
