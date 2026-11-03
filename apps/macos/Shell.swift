@@ -437,8 +437,11 @@ extension AppModel {
 }
 
 // Each provider's shared windows as strands of one gauge, 5h over 7d, and a
-// model's own window, such as Fable's weekly allowance, on a line below.
+// model's own window, such as Fable's weekly allowance, on a line below. The
+// gauges carry the reading; the popover names each window.
 private struct UsageMeters: View {
+  // Product decision: a figure appears only from 80% of a window, or over its cap.
+  static let figureFrom = 80.0
   let model: AppModel
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -451,7 +454,7 @@ private struct UsageMeters: View {
             ProviderMark(provider: usage.provider, size: 7)
             Text(model.usageName(usage)).font(Typeface.text(13)).foregroundStyle(Palette.ink).lineLimit(1)
             Spacer(minLength: 4)
-            ForEach(shared, id: \.window) { window in figure(window, over: model.over(usage, window)) }
+            figure(usage, shared)
           }
           .frame(height: 22)
           if !shared.isEmpty { strands(usage, shared) }
@@ -459,7 +462,7 @@ private struct UsageMeters: View {
             HStack(spacing: 7) {
               Text(window.scope ?? "").font(Typeface.text(13)).foregroundStyle(Palette.quiet).lineLimit(1)
               Spacer(minLength: 4)
-              figure(window, over: model.over(usage, window))
+              figure(usage, [window])
             }
             .frame(height: 20).padding(.leading, 14).padding(.top, 3)
             strands(usage, [window])
@@ -467,18 +470,23 @@ private struct UsageMeters: View {
         }
         // An old read fades instead of passing for the current value.
         .opacity(UsageAge.stale(usage.observedMS) ? 0.45 : 1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(model.usageName(usage))
+        .accessibilityValue((shared + own).map { "\(UsageWindowLabel.text($0)) \($0.used_percent.map { "\(Int($0.rounded()))%" } ?? "unknown")" }.joined(separator: ", "))
       }
     }
     .padding(EdgeInsets(top: 16, leading: 10, bottom: 20, trailing: 10))
   }
-  // "5h 32%": the window in fog, the percentage in ink, red over the cap.
-  private func figure(_ window: ProviderUsage.Window, over: Bool) -> some View {
-    HStack(spacing: 4) {
-      Text(UsageWindowLabel.text(minutes: window.duration_minutes, fallback: window.window)).foregroundStyle(Palette.fog)
-      Text(window.used_percent.map { "\(Int($0.rounded()))%" } ?? "–").rolling(window.used_percent)
-        .font(Typeface.text(12, .medium)).foregroundStyle(over ? Palette.red : Palette.ink)
+  // The fullest window that is near its end, as "86%"; red over the cap. Below
+  // that, nothing: the gauges already say how much is left.
+  @ViewBuilder private func figure(_ usage: ProviderUsage, _ windows: [ProviderUsage.Window]) -> some View {
+    let near = windows.filter { ($0.used_percent ?? 0) >= Self.figureFrom || model.over(usage, $0) }
+    if let window = near.max(by: { ($0.used_percent ?? 0) < ($1.used_percent ?? 0) }), let used = window.used_percent {
+      Text("\(Int(used.rounded()))%").rolling(used)
+        .font(Typeface.text(12, .medium)).monospacedDigit()
+        .foregroundStyle(model.over(usage, window) ? Palette.red : Palette.ink)
+        .transition(.opacity)
     }
-    .font(Typeface.text(12)).monospacedDigit()
   }
   private func strands(_ usage: ProviderUsage, _ windows: [ProviderUsage.Window]) -> some View {
     UsageGauge(
