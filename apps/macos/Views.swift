@@ -85,7 +85,16 @@ private struct TaskScreen: View {
   @Binding var paneOpen: Bool
   @Binding var reading: Bool
   @Binding var roleOpen: String?
+  // The changed file whose diff the panel shows.
+  @State private var file: String?
   private var role: TrunkEntry? { model.trunk.first { $0.id == roleOpen } }
+  private func open(_ path: String?) {
+    withAnimation(Motion.ease) {
+      file = path
+      reading = path != nil
+      paneOpen = true
+    }
+  }
   var body: some View {
     let chat = model.isChat(id)
     HStack(spacing: Elevation.margin) {
@@ -97,7 +106,7 @@ private struct TaskScreen: View {
           if let role, case .branch(let branch) = role.value {
             RoleConversationView(model: model, branch: branch, render: role.render) { roleOpen = nil }
           } else {
-            TaskThread(model: model, chat: chat) { roleOpen = $0 }
+            TaskThread(model: model, chat: chat, openFile: open) { roleOpen = $0 }
           }
           TaskComposer(model: model, showsStrip: role == nil) { roleOpen = $0 }
         }
@@ -105,7 +114,7 @@ private struct TaskScreen: View {
       }
       .frame(minWidth: 380).onPaper(clip: false)
       if paneOpen && !chat {
-        TaskPanel(model: model, reading: $reading, close: { withAnimation(Motion.ease) { paneOpen = false } })
+        TaskPanel(model: model, reading: $reading, file: $file, close: { withAnimation(Motion.ease) { paneOpen = false } })
           .frame(width: reading ? ReviewPane.readingWidth : ReviewPane.defaultWidth).onPaper()
       }
     }
@@ -157,12 +166,13 @@ private struct ChatActions: View {
 struct TaskThread: View {
   let model: AppModel
   var chat = false
+  var openFile: (String?) -> Void = { _ in }
   let openRole: (String) -> Void
   var body: some View {
     TrunkView(items: model.trunk, state: model.thread, inspect: model.inspect,
       earlier: model.thread.hasEarlier ? { model.earlier(count: $0) } : nil,
       initialLoading: !model.thread.opened, historyLoading: model.historyLoading,
-      waiting: model.waitsForUser, result: AnyView(ResultChips(model: model)))
+      waiting: model.waitsForUser, result: AnyView(ResultChips(model: model, openFile: openFile)))
       .environment(\.openRole, openRole).environment(\.threadChat, chat).id(model.selected)
   }
 }
@@ -221,8 +231,10 @@ struct IslandView: View {
   private var rows: [TaskNotificationState] {
     (model.home?.notification_tasks ?? []).filter { row in
       guard row.id != model.selected else { return false }
+      // A failure calls; a task the user stopped keeps only its dot in the sidebar.
       switch row.status?.kind {
-      case .responseNeeded, .stopped: return true
+      case .responseNeeded: return true
+      case .stopped: return row.status?.reason == .error
       case .done: return !seen.contains(row.id)
       default: return false
       }
@@ -254,8 +266,7 @@ struct IslandView: View {
   private func note(_ row: TaskNotificationState) -> String {
     switch (row.status?.kind, row.status?.reason) {
     case (.done, _): "Finished"
-    case (.stopped, .error): "Failed"
-    case (.stopped, _): "Stopped"
+    case (.stopped, _): "Failed"
     case (_, .limit): "At its limit"
     default: (row.requesting_role?.name ?? "Lead") + " asks"
     }
@@ -283,9 +294,9 @@ private struct TaskPanel: View {
   enum Tab { case plan, changes }
   let model: AppModel
   @Binding var reading: Bool
+  @Binding var file: String?
   let close: () -> Void
   @State private var tab = Tab.changes
-  @State private var file: String?
   private var files: [FileChange] { model.changes?.files ?? [] }
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -309,7 +320,8 @@ private struct TaskPanel: View {
       }
     }
     .background(Palette.sheet)
-    .onChange(of: tab) { _, _ in select(nil) }
+    .onChange(of: tab) { _, tab in if tab == .plan { select(nil) } }
+    .onChange(of: file, initial: true) { _, file in if file != nil { tab = .changes } }
   }
   private func select(_ path: String?) {
     file = path
@@ -469,39 +481,99 @@ private struct WorkspaceOpenMenu: View {
   }
 }
 
-// The work's pull requests and branch, under the Lead's last message.
+// What the work produced, under the Lead's last message: its pull requests and
+// the changed files with their branch. A file opens its diff; the header opens
+// Changes, where Finder and Terminal are.
 struct ResultChips: View {
   let model: AppModel
+  var openFile: (String?) -> Void = { _ in }
   private var task: TaskRow? { model.taskRows.first { $0.id == model.selected } }
   var body: some View {
     if model.control?.running == false, task?.status?.kind == .done {
-      HStack(spacing: 8) {
-        ForEach(task?.pull_requests ?? [], id: \.url) { pr in
-          if let url = URL(string: pr.url) {
-            Link(destination: url) {
-              chip {
-                PullRequestGlyph(state: pr.state, size: 12)
-                Text("#\(pr.number)").font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
-                if let title = pr.title { Text(title).font(Typeface.text(13)).foregroundStyle(Palette.added).lineLimit(1) }
+      VStack(alignment: .leading, spacing: 8) {
+        if let prs = task?.pull_requests, !prs.isEmpty {
+          HStack(spacing: 8) {
+            ForEach(prs, id: \.url) { pr in
+              if let url = URL(string: pr.url) {
+                Link(destination: url) {
+                  HStack(spacing: 8) {
+                    PullRequestGlyph(state: pr.state, size: 12)
+                    Text("#\(pr.number)").font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+                    if let title = pr.title { Text(title).font(Typeface.text(13)).foregroundStyle(Palette.added).lineLimit(1) }
+                  }
+                  .padding(.horizontal, 12).frame(height: 32).background(card(8))
+                }
+                .buttonStyle(.tactile(.row, radius: 8))
               }
             }
-            .buttonStyle(.tactile(.row, radius: 8))
           }
         }
-        if let branch = model.workspace?.branch {
-          chip {
-            Glyph(kind: .branch, size: 13).foregroundStyle(Palette.quiet)
-            Text(branch).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink).lineLimit(1).textSelection(.enabled)
-          }
+        if let files = model.changes?.files, !files.isEmpty {
+          ChangedFiles(files: files, branch: model.workspace?.branch, open: openFile)
         }
       }
       .padding(.leading, 40)
     }
   }
-  private func chip<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-    HStack(spacing: 8) { content() }.padding(.horizontal, 12).frame(height: 32)
-      .background(RoundedRectangle(cornerRadius: 8).fill(Palette.card))
-      .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.rule))
+  private func card(_ radius: CGFloat) -> some View {
+    RoundedRectangle(cornerRadius: radius).fill(Palette.card).overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(Palette.rule))
+  }
+}
+
+// Product decision: up to five files show; the rest wait in Changes.
+private struct ChangedFiles: View {
+  let files: [FileChange]
+  let branch: String?
+  let open: (String?) -> Void
+  private static let shown = 5
+  private var added: UInt64 { files.reduce(0) { $0 + ($1.additions ?? 0) } }
+  private var removed: UInt64 { files.reduce(0) { $0 + ($1.deletions ?? 0) } }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Button { open(nil) } label: {
+        HStack(spacing: 8) {
+          Text(files.count == 1 ? "1 file changed" : "\(files.count) files changed").font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+          HStack(spacing: 6) {
+            if added > 0 { Text("+\(added)").foregroundStyle(Palette.quiet) }
+            if removed > 0 { Text("−\(removed)").foregroundStyle(Palette.fog) }
+          }
+          .font(Typeface.text(12.5)).monospacedDigit()
+          Spacer(minLength: 12)
+          if let branch {
+            Glyph(kind: .branch, size: 12).foregroundStyle(Palette.fog)
+            Text(branch).font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1).truncationMode(.middle)
+          }
+        }
+        .padding(.horizontal, 12).frame(height: 36).contentShape(Rectangle())
+      }
+      .buttonStyle(.tactile(.row, radius: 10)).accessibilityHint("Opens Changes")
+      ForEach(files.prefix(Self.shown), id: \.display_path) { file in
+        Rectangle().fill(Palette.hair).frame(height: 1)
+        Button { open(file.display_path) } label: {
+          HStack(spacing: 8) {
+            Text((file.display_path as NSString).lastPathComponent).font(Typeface.text(13)).foregroundStyle(Palette.ink).lineLimit(1)
+            let folder = (file.display_path as NSString).deletingLastPathComponent
+            if !folder.isEmpty { Text(folder).font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1).truncationMode(.head) }
+            Spacer(minLength: 12)
+            FileCounts(file: file)
+          }
+          .padding(.horizontal, 12).frame(height: 32).contentShape(Rectangle())
+        }
+        .buttonStyle(.tactile(.row, radius: 0)).accessibilityHint("Opens the diff")
+      }
+      if files.count > Self.shown {
+        Rectangle().fill(Palette.hair).frame(height: 1)
+        Button { open(nil) } label: {
+          Text("\(files.count - Self.shown) more").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet)
+            .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.tactile(.row, radius: 0))
+      }
+    }
+    .frame(maxWidth: 560)
+    .background(RoundedRectangle(cornerRadius: 10).fill(Palette.card))
+    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.rule))
+    .clipShape(RoundedRectangle(cornerRadius: 10))
   }
 }
 
