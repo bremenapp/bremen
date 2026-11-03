@@ -345,16 +345,10 @@ impl ConversationRuntime {
 
     pub fn execution(&mut self, store: &Store, id: i64) -> Result<ConversationExecution> {
         self.reap(id);
-        store.conversation(id)?;
-        let attempt = store.conversation_attempt(id)?;
-        let run = attempt
-            .as_ref()
-            .map(|a| store.conversation_run(a.id))
-            .transpose()?
-            .flatten();
+        // Cleanup commits before its worker publishes finished. Hold that
+        // publication first, then read one database snapshot, so finished
+        // memory cannot be paired with an older, unconfirmed cleanup receipt.
         let worker = self.workers.get(&id);
-        let active = worker.is_some_and(Worker::active);
-        let stopping = worker.is_some_and(|w| w.stop.load(Ordering::Acquire));
         let state = worker
             .map(|w| {
                 w.state.lock().map_err(|_| {
@@ -362,6 +356,23 @@ impl ConversationRuntime {
                 })
             })
             .transpose()?;
+        let active = worker.is_some_and(|w| {
+            w.retained.is_some()
+                || state
+                    .as_ref()
+                    .is_some_and(|s| !s.finished || s.cleanup_required)
+        });
+        let stopping = worker.is_some_and(|w| w.stop.load(Ordering::Acquire));
+        let _read = store.db.unchecked_transaction()?;
+        store.conversation(id)?;
+        let attempt = store.conversation_attempt(id)?;
+        #[cfg(test)]
+        tests::after_attempt_read();
+        let run = attempt
+            .as_ref()
+            .map(|a| store.conversation_run(a.id))
+            .transpose()?
+            .flatten();
         let approval = state
             .as_ref()
             .and_then(|s| s.approval.clone())

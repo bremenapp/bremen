@@ -143,7 +143,9 @@ import os, socket, time
 for name in ['one','two']:
     if os.fork() == 0:
         s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen()
-        open(name,'w').write(str(s.getsockname()[1]))
+        with open(name+'.ready','w') as ready:
+            ready.write(str(s.getsockname()[1]))
+        os.rename(name+'.ready', name)
         while True: time.sleep(.02)
 while True: time.sleep(.02)
 "#,

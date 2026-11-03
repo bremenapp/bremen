@@ -571,7 +571,8 @@ struct ControlSnapshot: Codable, Equatable, NativeValue {
   let cancelling: Bool
   let recovering: Bool
   @RequiredNullable var recovery: ProcessOwner?
-  // Saved command facts for the blocked owner; never cleanup evidence.
+  // Saved commands or observed surviving processes and paths for the blocked
+  // owner. Display facts never count as cleanup evidence.
   @RequiredNullable var recovery_detail: JSON?
   // Saved checkpoint that needs explicit acceptance of external file changes.
   @RequiredNullable var workspace_conflict: Int64? = nil

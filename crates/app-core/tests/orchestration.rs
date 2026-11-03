@@ -1233,6 +1233,82 @@ fn cancellation_during_role_execution_stops_both_sessions() -> Result<()> {
 }
 
 #[test]
+fn stopping_claude_before_input_needs_no_recovery_or_error() -> Result<()> {
+    use app_core::interactive::{Action, RuntimeConfig, TaskRuntime};
+    use std::time::{Duration, Instant};
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[Provider::Claude])?;
+    let first = request(
+        &models.catalog,
+        Provider::Claude,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first, &[])?;
+    p.mode(Provider::Claude, "cancel-before-input")?;
+    let peer = p.root.path().join("claude");
+    let state = models.clients[0]
+        .profile
+        .clone()
+        .unwrap_or_else(|| peer.clone());
+    let mut runtime = TaskRuntime::try_new(
+        &p.db,
+        RuntimeConfig {
+            clients: models.clients,
+            catalog: models.catalog,
+            policy: models.policy,
+        },
+    )?;
+    let mut controller = runtime.open_task(p.task.id)?;
+    let snapshot = controller.snapshot()?;
+    controller.apply(Action::Run {
+        session: snapshot.session,
+        revision: snapshot.revision,
+        workflow_revision: snapshot.workflow_revision,
+    })?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !state.join("quota-ready").exists() {
+        ensure!(
+            Instant::now() < deadline,
+            "The fixture did not reach its input boundary"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let snapshot = controller.snapshot()?;
+    controller.apply(Action::Cancel {
+        session: snapshot.session,
+        revision: snapshot.revision,
+        workflow_revision: None,
+        owner: None,
+    })?;
+    fs::write(peer.join("quota-release"), "")?;
+    loop {
+        let snapshot = controller.snapshot()?;
+        if !snapshot.running {
+            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
+            assert!(snapshot.recovery.is_none() && snapshot.pending.is_none());
+            assert!(snapshot.recovery_detail.is_none());
+            assert!(snapshot.can_resume);
+            assert!(!snapshot.status.unwrap().contains("Execution stopped:"));
+            break;
+        }
+        ensure!(Instant::now() < deadline, "Stop did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let report = p.store.report(p.task.id)?;
+    assert_eq!(report.attempts.len(), 1);
+    assert!(report.attempts[0]
+        .attempt
+        .stop
+        .as_ref()
+        .unwrap()
+        .confirmed());
+    assert!(!state.join("submitted").exists());
+    runtime.shutdown()?;
+    Ok(())
+}
+
+#[test]
 fn the_leads_finish_judgment_survives_later_files_in_the_same_turn() -> Result<()> {
     let which = Provider::Antigravity;
     let mut p = Project::try_new()?;

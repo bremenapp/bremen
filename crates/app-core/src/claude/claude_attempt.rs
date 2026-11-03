@@ -1197,16 +1197,17 @@ impl ClaudeAttempt {
             tools,
         };
         store.save_provider_state(id, &this.state)?;
-        if let Err(error) = this.refresh(store) {
-            // --resume can exit before initialization when the CLI lost its
-            // transcript. No user turn or native tool was sent on this process.
-            if (attempt.question_for.is_some() || store.conversation_run(attempt.id)?.is_some())
-                && this.state.resumed
-                && this.state.turns_started == 0
-                && !this.state.external_writers_possible
-                && this.wire.output_closed()
-            {
-                let proof = this
+        let startup = (|| -> Result<()> {
+            if let Err(error) = this.refresh(store) {
+                // --resume can exit before initialization when the CLI lost its
+                // transcript. No user turn or native tool was sent on this process.
+                if (attempt.question_for.is_some() || store.conversation_run(attempt.id)?.is_some())
+                    && this.state.resumed
+                    && this.state.turns_started == 0
+                    && !this.state.external_writers_possible
+                    && this.wire.output_closed()
+                {
+                    let proof = this
                     .running
                     .as_mut()
                     .context("The Claude process is missing")?
@@ -1224,30 +1225,38 @@ impl ClaudeAttempt {
                             confirmed_by: None,
                         },
                     )?;
-                ensure!(
-                    proof.confirmed(),
-                    "The unavailable session still requires cleanup"
-                );
-                return Err(crate::providers::ResumeUnavailable.into());
+                    ensure!(
+                        proof.confirmed(),
+                        "The unavailable session still requires cleanup"
+                    );
+                    return Err(crate::providers::ResumeUnavailable.into());
+                }
+                return Err(error);
+            }
+            let m = this.rpc(store, "mcp_status", json!({}))?;
+            native::validate_mcp(&m)?;
+            let dialog = this.rpc(store, "get_sandbox_dialog", json!({}))?;
+            let rules = this.rpc(store, "list_permission_rules", json!({}))?;
+            sandbox::verify(
+                &dialog,
+                &rules,
+                &forced,
+                &workspace,
+                this.assignment.writes_workspace,
+            )?;
+            if this.tools.enabled() {
+                wire::wait_tools(&m, || this.rpc(store, "mcp_status", json!({})))?;
+            }
+            this.state.isolation_verified = true;
+            store.save_provider_state(id, &this.state)?;
+            Ok(())
+        })();
+        if let Err(error) = startup {
+            if store.attempt(id)?.stop_requested == Some(Outcome::Cancelled) {
+                this.abort(store, Outcome::Cancelled)?;
             }
             return Err(error);
         }
-        let m = this.rpc(store, "mcp_status", json!({}))?;
-        native::validate_mcp(&m)?;
-        let dialog = this.rpc(store, "get_sandbox_dialog", json!({}))?;
-        let rules = this.rpc(store, "list_permission_rules", json!({}))?;
-        sandbox::verify(
-            &dialog,
-            &rules,
-            &forced,
-            &workspace,
-            this.assignment.writes_workspace,
-        )?;
-        if this.tools.enabled() {
-            wire::wait_tools(&m, || this.rpc(store, "mcp_status", json!({})))?;
-        }
-        this.state.isolation_verified = true;
-        store.save_provider_state(id, &this.state)?;
         Ok(this)
     }
     pub(super) fn rpc(&mut self, store: &mut Store, name: &str, data: Value) -> Result<Value> {
@@ -2122,11 +2131,32 @@ impl ClaudeAttempt {
         Ok(evidence)
     }
     pub fn abort(&mut self, store: &mut Store, outcome: Outcome) -> Result<StopEvidence> {
+        // No input was submitted, so this execution cannot have queued a turn
+        // or launched a provider task. Killing its local startup is sufficient.
+        let before_input = self.state.turns_started == 0
+            && !self.state.external_writers_possible
+            && self.state.deferred_turns.is_empty()
+            && self.native.tools.is_empty()
+            && self.native.children.is_empty()
+            && self.native.unlinked_tasks.is_empty()
+            && self.native.background.is_empty();
+        let provider = if before_input {
+            ProviderStop {
+                scope: StopScope::OwnedProcesses,
+                attempt_id: Some(self.state.attempt_id),
+                provider_finished: true,
+                external_writers_stopped: false,
+                detail: "No user input was submitted in this execution; no provider turn or task was started.".into(),
+                confirmed_by: None,
+            }
+        } else {
+            ProviderStop::default()
+        };
         self.state.protocol_failed = true;
         store.save_provider_state(self.state.attempt_id, &self.state)?;
         self.running
             .as_mut()
             .context("The Claude process is missing")?
-            .stop(store, outcome, ProviderStop::default())
+            .stop(store, outcome, provider)
     }
 }

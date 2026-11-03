@@ -52,7 +52,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - `crates/app-core/src/role_stop.rs`는 위임된 역할의 현재 lease를 중단한다. 정리 뒤 Lead에게 lease를 돌려주며 전체 취소가 들어오면 Lead 중단을 우선한다.
 - `crates/app-core/src/running_command.rs`는 종료하지 않은 도구의 첫 관측 시각을 제공한다. 시각은 이후 상태 갱신에도 유지한다.
 - `crates/app-core/src/role_server.rs`와 `crates/app-core/src/server_socket.c`는 Darwin libproc으로 소유한 실행 그룹의 TCP 수신 소켓을 읽는다. 서버 중단은 프로세스 시작 식별자와 현재 소유권을 다시 확인하고 종료를 관측한다.
-- 실행 종료는 공식 종료 상태와 소유 프로세스 정리를 모두 확인한다. 정리 실패 중에는 lease와 종료 증거를 유지하며 취소나 호스트 종료가 정리를 건너뛰지 않는다.
+- 실행 종료는 공식 종료 상태와 소유 프로세스 정리를 모두 확인한다. 입력을 제출하지 않은 Claude 실행은 시작한 턴·도구·제공사 작업이 없다는 어댑터 상태와 소유 프로세스 종료로 확인한다. 정리 실패 중에는 lease와 종료 증거를 유지하며 취소나 호스트 종료가 정리를 건너뛰지 않는다.
 
 ## 데스크톱 연결
 
