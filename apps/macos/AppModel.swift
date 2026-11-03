@@ -948,9 +948,6 @@ final class AppModel {
       if reply.removed { self.loadCrews() } else { preview(reply.uses) }
     }
   }
-  func setAccountCredits(_ provider: String, account: String, _ allowed: Bool) {
-    submit(NativeRequests.SetAccountCredits(provider: provider, account: account, allowed: allowed)) { self.updateHome($0) }
-  }
   // A saved crew, the Lead alone, or the Lead with chosen roles; nil uses the
   // selected saved team. The host prepares the workspace in the background.
   func createTask(done: @escaping @MainActor @Sendable () -> Void) {
