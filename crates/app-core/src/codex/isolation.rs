@@ -3,6 +3,11 @@ use super::{ensure, json, Context, Path, PathBuf, ProcessCommand, Result, Store,
 use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
 
+// Codex 0.164.0 still advertises require_escalated, but normalizes it to
+// default permissions when denied reads are active. Keep the model's route to
+// the official approval request consistent with the enforced profile.
+pub(super) const PERMISSION_INSTRUCTIONS: &str = "Filesystem approvals in Bremen use request_permissions. Before a role-permitted write outside writable roots, call request_permissions with only the needed absolute paths in permissions.file_system.write and a reason. Wait for the grant, then run the command with default sandbox permissions. If denied, do not attempt the write. exec_command with sandbox_permissions=require_escalated stays sandboxed in this profile and does not request approval. Denied reads and role restrictions remain in force.";
+
 pub(super) struct NativePolicy {
     pub name: String,
     profile: Value,
@@ -66,9 +71,6 @@ impl NativePolicy {
                 filesystem.insert(path.to_string_lossy().into_owned(), json!(access));
             }
         }
-        // A denied read is preserved by Codex even after an approved command
-        // fails in its sandbox. Without it, untrusted may retry unsandboxed.
-        // Network is reversible work outside the task, so it never asks.
         let mut profile = json!({"extends":parent, "network":{"enabled":true}});
         if !filesystem.is_empty() {
             profile["filesystem"] = json!(filesystem);
@@ -177,8 +179,9 @@ impl NativePolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::ApprovalDecision;
     use std::fs;
-    use std::io::Write;
+    use std::io::{BufRead, BufReader, Write};
     use std::process::Command;
     use std::process::Stdio;
 
@@ -212,13 +215,50 @@ mod tests {
             .iter()
             .map(|arg| arg.to_str().context("fixture arguments must be UTF-8"))
             .collect::<Result<_>>()?;
-        let input = json!({"root":root,"database":store.path,"args":arguments,"name":policy.name});
-        child
-            .stdin
-            .take()
-            .context("missing fixture input")?
-            .write_all(&serde_json::to_vec(&input)?)?;
+        let input = json!({"root":root,"database":store.path,"args":arguments,"name":policy.name,"instructions":PERMISSION_INSTRUCTIONS});
+        let mut stdin = child.stdin.take().context("missing fixture input")?;
+        let stdout = child.stdout.take().context("missing fixture output")?;
+        let replies = (|| -> Result<()> {
+            writeln!(stdin, "{input}")?;
+            for line in BufReader::new(stdout).lines() {
+                let request: Value = serde_json::from_str(&line?)?;
+                if request["method"] == "item/permissions/requestApproval" {
+                    let decision = if request["accept"] == true {
+                        ApprovalDecision::Approve
+                    } else {
+                        ApprovalDecision::Decline
+                    };
+                    // Use the same choices and validation as respond_native,
+                    // preserving the installed CLI's proposed permission data.
+                    let response = super::super::approval_choice::choices(
+                        "item/permissions/requestApproval",
+                        &request["params"],
+                    )
+                    .iter()
+                    .find_map(|choice| {
+                        super::super::approval_choice::response(
+                            "item/permissions/requestApproval",
+                            &request["params"],
+                            &choice.response,
+                        )
+                        .ok()
+                        .filter(|response| response.decision == decision)
+                    })
+                    .context("missing native permission choice")?;
+                    let content = response.content.context("missing native response")?;
+                    writeln!(stdin, "{content}")?;
+                } else {
+                    ensure!(request["status"].is_string(), "invalid fixture output");
+                }
+            }
+            Ok(())
+        })();
+        drop(stdin);
+        if replies.is_err() {
+            let _ = child.kill();
+        }
         let output = child.wait_with_output()?;
+        replies?;
         ensure!(
             output.status.success(),
             "{}",

@@ -213,8 +213,11 @@ fn native_resume_preserves_history_when_source_metadata_is_missing() -> Result<(
         let mut session = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
         // The thread's developer instructions keep the configured text in
         // front of the app's task rules.
-        let rules =
-            crate::orchestration::session_instructions(&p.store, &p.store.attempt(p.attempt.id)?)?;
+        let rules = format!(
+            "{}\n\n{}",
+            crate::orchestration::session_instructions(&p.store, &p.store.attempt(p.attempt.id)?)?,
+            isolation::PERMISSION_INSTRUCTIONS
+        );
         assert!(rules.contains(
             &p.store
                 .task_crew_revision(p.attempt.task_id)?
