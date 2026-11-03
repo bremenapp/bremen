@@ -1,4 +1,4 @@
-//! Apply the role's read-only boundary without hiding platform permission rules.
+//! Enforce the role's filesystem boundary while retaining platform rules.
 use super::{ensure, json, Context, Path, PathBuf, ProcessCommand, Result, Store, Value};
 use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
@@ -55,10 +55,11 @@ impl NativePolicy {
         let parent = if writes { ":workspace" } else { ":read-only" };
         let database = store.path.canonicalize()?;
         let mut filesystem = serde_json::Map::new();
-        if !writes {
-            for suffix in ["", "-wal", "-shm"] {
-                filesystem.insert(format!("{}{suffix}", database.display()), json!("deny"));
-            }
+        // A saved execpolicy allow can otherwise bypass workspace-write.
+        // Official denied-read restrictions retain the filesystem sandbox even
+        // for those rules. Role tools access this control DB through the host.
+        for suffix in ["", "-wal", "-shm"] {
+            filesystem.insert(format!("{}{suffix}", database.display()), json!("deny"));
         }
         if let Some(git) = git.filter(|_| writes) {
             for (path, access) in git.filesystem() {
@@ -75,6 +76,14 @@ impl NativePolicy {
         spec.args.extend([
             "-c".into(),
             format!("default_permissions={}", serde_json::to_string(&name)?).into(),
+        ]);
+        // Inline extra permissions can inherit a saved command allow. Separate
+        // permission requests have their own official user approval boundary.
+        spec.args.extend([
+            "--disable".into(),
+            "exec_permission_approvals".into(),
+            "--enable".into(),
+            "request_permissions_tool".into(),
         ]);
         spec.args.extend([
             "-c".into(),
@@ -129,6 +138,17 @@ impl NativePolicy {
 
     pub fn verify(&self, config: &Value) -> Result<()> {
         self.verify_bindings()?;
+        ensure!(
+            config
+                .pointer("/features/exec_permission_approvals")
+                .and_then(Value::as_bool)
+                == Some(false)
+                && config
+                    .pointer("/features/request_permissions_tool")
+                    .and_then(Value::as_bool)
+                    == Some(true),
+            "Codex filesystem permission approvals were not applied"
+        );
         fn without_null_fields(value: &Value) -> Value {
             match value {
                 Value::Object(fields) => Value::Object(
@@ -158,7 +178,54 @@ impl NativePolicy {
 mod tests {
     use super::*;
     use std::fs;
+    use std::io::Write;
     use std::process::Command;
+    use std::process::Stdio;
+
+    #[test]
+    fn saved_command_allows_cannot_bypass_outside_write_permission_requests() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().canonicalize()?;
+        let workspace = root.join("workspace");
+        let home = root.join("codex-home");
+        fs::create_dir(&workspace)?;
+        fs::create_dir(&home)?;
+        let store = Store::open(&root.join("control.db"))?;
+        let mut spec = ProcessCommand::new("codex".into());
+        let policy = NativePolicy::apply(&mut spec, &store, &workspace, &home, true, None)?;
+        let mut config = json!({"permissions":{&policy.name:policy.profile},"features":{"exec_permission_approvals":false,"request_permissions_tool":true}});
+        policy.verify(&config)?;
+        config["features"]["exec_permission_approvals"] = json!(true);
+        assert!(policy.verify(&config).is_err());
+        let mut child = Command::new("/usr/bin/python3")
+            .args([
+                "-B",
+                "-c",
+                include_str!("../../tests/support/codex_permissions.py"),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let arguments: Vec<_> = spec
+            .args
+            .iter()
+            .map(|arg| arg.to_str().context("fixture arguments must be UTF-8"))
+            .collect::<Result<_>>()?;
+        let input = json!({"root":root,"database":store.path,"args":arguments,"name":policy.name});
+        child
+            .stdin
+            .take()
+            .context("missing fixture input")?
+            .write_all(&serde_json::to_vec(&input)?)?;
+        let output = child.wait_with_output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
 
     #[test]
     fn changing_configuration_alias_rejects_startup_before_model_activity() -> Result<()> {
@@ -200,7 +267,7 @@ mod tests {
         let store = Store::open(&root.join("control.db"))?;
         let mut spec = ProcessCommand::new("/usr/bin/python3".into());
         let policy = NativePolicy::apply(&mut spec, &store, &workspace, &root, false, None)?;
-        policy.verify(&json!({"permissions":{&policy.name:policy.profile}}))?;
+        policy.verify(&json!({"permissions":{&policy.name:policy.profile},"features":{"exec_permission_approvals":false,"request_permissions_tool":true}}))?;
         let output = Command::new(&spec.program)
             .args(["-c", r#"
 import pathlib, subprocess, sys
