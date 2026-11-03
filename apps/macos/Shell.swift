@@ -44,9 +44,14 @@ struct Sidebar: View {
               add: { newTaskIn(project) }, rows: model.taskRows.filter { !model.isChat($0.id) && $0.project == project })
           }
           group("Chats", id: "chats", new: "New chat", add: newChat, rows: model.taskRows.filter { model.isChat($0.id) })
-          if model.home?.next_before != nil || model.older.more {
-            Button("Show older tasks") { model.loadOlderTasks() }
-              .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(10)
+          // Older tasks load once the end of the list comes into view.
+          if (model.older.pages == 0 && model.home?.next_before != nil) || model.older.more {
+            Group {
+              if model.older.loading { Spinner(size: 10, color: Palette.fog) } else { Color.clear }
+            }
+            .frame(maxWidth: .infinity, minHeight: 24)
+            // Still in view after a page arrives, it asks for the next one.
+            .task(id: model.older.pages) { model.loadOlderTasks() }
           }
         }
         .padding(.bottom, 12)
