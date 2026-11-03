@@ -118,6 +118,9 @@ private struct TaskScreen: View {
           .frame(width: reading ? ReviewPane.readingWidth : ReviewPane.defaultWidth).onPaper()
       }
     }
+    // A diff belongs to its task and closes with the panel, however it closes.
+    .onChange(of: id) { _, _ in file = nil }
+    .onChange(of: paneOpen) { _, open in if !open { file = nil } }
   }
 }
 
