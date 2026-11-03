@@ -265,10 +265,10 @@ private struct ApprovalChoices: View {
   }
   private var own: String { typed.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var command: String? {
-    [prompt.detail["params"]["command"].text, prompt.detail["input"]["command"].text].first { !$0.isEmpty }
+    [prompt.detail["params"]["command"].text, ApprovalPrompt.input(prompt.detail)["command"].text].first { !$0.isEmpty }
   }
   private var file: String? {
-    [prompt.detail["input"]["file_path"].text, prompt.detail["params"]["path"].text].first { !$0.isEmpty }
+    [ApprovalPrompt.input(prompt.detail)["file_path"].text, prompt.detail["params"]["path"].text].first { !$0.isEmpty }
   }
   private var folder: String { (prompt.detail["params"]["cwd"].text as NSString).lastPathComponent }
   private var title: String {
@@ -418,10 +418,14 @@ private struct OutsideChangesChoices: View {
 }
 
 extension ApprovalPrompt {
+  // A Claude tool's input: under params in can_use_tool requests, at the top in older records.
+  static func input(_ detail: JSON) -> JSON {
+    detail["params"]["input"] == .null ? detail["input"] : detail["params"]["input"]
+  }
   static func reason(_ detail: JSON) -> String? {
-    let reason = [detail["params"]["reason"].text, detail["input"]["description"].text].first { !$0.isEmpty }
+    let reason = [detail["params"]["reason"].text, input(detail)["description"].text].first { !$0.isEmpty }
     // Claude runs sandboxed Bash without asking, so its Bash approvals are retries outside the sandbox.
-    guard detail["input"]["dangerouslyDisableSandbox"].flag else { return reason }
+    guard input(detail)["dangerouslyDisableSandbox"].flag else { return reason }
     return ["Runs outside Claude Code's sandbox.", reason].compactMap { $0 }.joined(separator: " ")
   }
 }
