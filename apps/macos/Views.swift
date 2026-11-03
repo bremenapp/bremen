@@ -151,7 +151,7 @@ private struct ChatActions: View {
         HStack(spacing: 6) {
           if let chosen = model.chatSettings?.model {
             ProviderMark(provider: chosen.provider, size: 6)
-            Text(chosen.model).font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+            Text(chosen.title).font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
           }
           Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).foregroundStyle(Palette.ink)
         }

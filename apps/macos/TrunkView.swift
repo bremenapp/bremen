@@ -404,7 +404,7 @@ private struct LeadView: View {
     if continues {
       blocks.continuing()
     } else if chat {
-      AuthorRow(tile: { ProviderMark(provider: lead.provider, size: 7) }, name: lead.model) { blocks }
+      AuthorRow(tile: { ProviderMark(provider: lead.provider, size: 7) }, name: ModelIdentity.title(lead.model)) { blocks }
     } else {
       AuthorRow(symbol: .compass, name: "Lead") { blocks }
     }
