@@ -20,24 +20,6 @@ use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// Discovery succeeded, but accepting the connection failed. Keep its display
-/// evidence alongside the original error without changing the rejection.
-#[derive(Debug)]
-pub(crate) struct CatalogFailure {
-    pub error: anyhow::Error,
-    pub model_catalog: ModelCatalogDiagnostics,
-}
-impl std::fmt::Display for CatalogFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.error, f)
-    }
-}
-impl std::error::Error for CatalogFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(self.error.as_ref())
-    }
-}
-
 #[derive(Clone, Serialize)]
 pub(super) struct Snapshot {
     pub provider: Provider,
@@ -50,10 +32,11 @@ pub(super) struct Snapshot {
     pub executable: Option<PathBuf>,
     pub cli_version: Option<String>,
     pub compatibility: Option<CliCompatibility>,
+    #[serde(skip)]
     pub model_catalog: Option<ModelCatalogDiagnostics>,
     pub error: Option<String>,
     pub inheritance: Vec<InheritanceItem>,
-    pub cli_recovery: Option<crate::cli_updates::Recovery>,
+    pub cli_recovery: Option<crate::cli_checks::Recovery>,
 }
 impl Snapshot {
     fn new(provider: Provider) -> Self {
@@ -103,7 +86,6 @@ struct QueuedConnection {
 #[derive(Default)]
 pub(super) struct Connection {
     queued: VecDeque<QueuedConnection>,
-    completed: Vec<Snapshot>,
     state: Arc<Mutex<Option<Snapshot>>>,
     worker: Option<JoinHandle<()>>,
     result: Option<mpsc::Receiver<Result<Connected>>>,
@@ -112,9 +94,6 @@ pub(super) struct Connection {
     cleanup_pending: Arc<Mutex<Option<Child>>>,
 }
 impl Connection {
-    pub fn completed(&self) -> &[Snapshot] {
-        &self.completed
-    }
     pub fn connected_account(&mut self, account: &str) {
         if let Some(snapshot) = self
             .state
@@ -133,13 +112,6 @@ impl Connection {
     }
     /// Completed connection progress must not advertise a removed registration.
     pub fn account_changed(&mut self, client: &Client, removed: bool) {
-        self.completed.retain_mut(|snapshot| {
-            if snapshot.provider != client.provider || snapshot.profile != client.profile {
-                return true;
-            }
-            snapshot.label = client.label.clone();
-            !removed
-        });
         let mut state = self
             .state
             .lock()
@@ -394,7 +366,7 @@ impl Connection {
                     snapshot.failed_stage = Some(snapshot.stage);
                     snapshot.stage = ConnectionStage::Failed;
                     snapshot.error = Some(format!("{error:#}"));
-                    snapshot.cli_recovery = Some(crate::cli_updates::Recovery::new(
+                    snapshot.cli_recovery = Some(crate::cli_checks::Recovery::new(
                         snapshot.provider,
                         snapshot.account.clone(),
                         snapshot.profile.clone(),
@@ -403,9 +375,6 @@ impl Connection {
                 }
             }
             snapshot.stages.push(snapshot.stage);
-            self.completed
-                .retain(|previous| previous.provider != snapshot.provider);
-            self.completed.push(snapshot.clone());
         }
         drop(guard);
         crate::bridge::changed();

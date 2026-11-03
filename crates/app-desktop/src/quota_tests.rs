@@ -380,36 +380,31 @@ fn connection_requests_wait_for_the_previous_provider() -> Result<()> {
             std::thread::sleep(Duration::from_millis(10));
         }
         let home = host.dispatch(Request::Home { before: None })?;
-        let results = home["connection_results"].as_array().unwrap();
-        assert_eq!(results.len(), 2);
-        let codex_result = results
-            .iter()
-            .find(|row| row["provider"] == "codex")
-            .unwrap();
-        let claude_result = results
-            .iter()
-            .find(|row| row["provider"] == "claude")
-            .unwrap();
+        let last = &home["connection"];
+        assert_eq!(last["provider"], "claude");
         if change_policy {
             assert_eq!(host.settings.runtime.clients.len(), 1);
-            for result in results {
-                assert_eq!(result["stage"], "failed");
-                assert!(result["error"]
-                    .as_str()
-                    .unwrap()
-                    .contains("settings changed"));
-            }
+            assert_eq!(last["stage"], "failed");
+            assert!(last["error"].as_str().unwrap().contains("settings changed"));
             assert_eq!(cap(&host.settings.runtime.policy, "300m"), Some(70.));
         } else {
-            assert_eq!(claude_result["stage"], "connected");
+            assert_eq!(last["stage"], "connected");
             if mode.is_empty() {
                 assert_eq!(host.settings.runtime.clients.len(), 2);
-                assert_eq!(codex_result["stage"], "connected");
+                assert!(host
+                    .settings
+                    .runtime
+                    .clients
+                    .iter()
+                    .any(|client| client.provider == Provider::Codex));
             } else {
                 assert_eq!(host.settings.runtime.clients.len(), 1);
-                assert_eq!(codex_result["stage"], "failed");
-                assert!(codex_result["error"].as_str().unwrap().contains("account"));
-                assert!(codex_result["cli_recovery"].is_object());
+                assert!(host
+                    .settings
+                    .runtime
+                    .clients
+                    .iter()
+                    .all(|client| client.provider == Provider::Claude));
             }
         }
         assert!(claude_root.join("processes").exists());

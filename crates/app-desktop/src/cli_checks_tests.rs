@@ -1,11 +1,11 @@
 use super::*;
-use crate::cli_updates::{Health, HealthStatus, Recovery};
+use crate::cli_checks::{Observation, Recovery};
 
-fn until(host: &mut AppHost, ready: impl Fn(&Value) -> bool) -> Result<Value> {
+fn until(host: &mut AppHost, ready: impl Fn(&AppHost, &Value) -> bool) -> Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let home = host.dispatch(Request::Home { before: None })?;
-        if ready(&home) {
+        if ready(host, &home) {
             return Ok(home);
         }
         ensure!(
@@ -45,11 +45,7 @@ fn late_failed_connection_updates_preserve_a_verified_email() -> Result<()> {
     stale.account_email = None;
     let reason = "Delayed metadata check failed";
     stale.reject_connection(reason.into())?;
-    let mut row = Health::new(
-        Recovery::client(&stale),
-        stale.cli_version.clone(),
-        Some(reason.into()),
-    );
+    let mut row = Observation::new(Recovery::client(&stale), Some(reason.into()));
     row.connection = Some(stale.clone());
     host.cli_checks.rows.push(row);
     host.finish_cli_checks()?;
@@ -71,14 +67,14 @@ fn late_failed_connection_updates_preserve_a_verified_email() -> Result<()> {
 }
 
 #[test]
-fn cli_health_checks_run_at_start_and_after_a_day_not_on_home_reads() -> Result<()> {
+fn cli_checks_run_at_start_and_after_a_day_not_on_home_reads() -> Result<()> {
     let (p, host, executable) = provider_fixture(FixtureProvider::Codex)?;
     drop(host);
     let reads = executable.parent().unwrap().join("version-reads");
     let before = fs::read_to_string(&reads)?.lines().count();
     let mut host = AppHost::open(p.root.path())?;
-    until(&mut host, |h| {
-        !h["cli_health"].as_array().unwrap().is_empty()
+    until(&mut host, |host, _| {
+        !host.cli_checks.busy() && !host.cli_checks.rows.is_empty()
     })?;
     let after = fs::read_to_string(&reads)?.lines().count();
     assert_eq!(after, before + 1);
@@ -90,26 +86,33 @@ fn cli_health_checks_run_at_start_and_after_a_day_not_on_home_reads() -> Result<
     checked(&mut host)?;
     assert_eq!(fs::read_to_string(&reads)?.lines().count(), after + 1);
     p.mode(FixtureProvider::Codex, "version-99.0.0")?;
-    let unknown = checked(&mut host)?;
-    assert_eq!(unknown["cli_health"][0]["status"], "unverified_version");
+    checked(&mut host)?;
+    assert_eq!(
+        host.settings.runtime.clients[0].cli_version.as_deref(),
+        Some("99.0.0")
+    );
     p.mode(FixtureProvider::Codex, "missing-resume-model")?;
     // Clearing accepted evidence makes the check run instead of using a saved
     // successful check of the same version.
     host.settings.runtime.clients[0].compatibility = None;
-    let failed = checked(&mut host)?;
-    assert_eq!(failed["cli_health"][0]["status"], "required_check_failed");
-    assert!(failed["cli_health"][0]["required_error"]
-        .as_str()
+    checked(&mut host)?;
+    assert!(host.cli_checks.rows[0]
+        .required_error
+        .as_deref()
         .unwrap()
         .contains("explicit model selection on thread resume"));
     fs::remove_file(&executable)?;
-    let missing = checked(&mut host)?;
-    assert_eq!(missing["cli_health"][0]["status"], "missing");
+    let before_missing = host.settings.runtime.clients[0].clone();
+    checked(&mut host)?;
+    assert_eq!(
+        serde_json::to_value(&host.settings.runtime.clients[0])?,
+        serde_json::to_value(before_missing)?
+    );
     Ok(())
 }
 
 #[test]
-fn cli_health_preserves_account_mismatch_from_checks_and_reconnection() -> Result<()> {
+fn cli_checks_preserves_account_mismatch_from_checks_and_reconnection() -> Result<()> {
     let (p, mut host, executable) = provider_fixture(FixtureProvider::Codex)?;
     let client = host.settings.runtime.clients[0].clone();
     p.mode(FixtureProvider::Codex, "version-0.159.0")?;
@@ -117,16 +120,13 @@ fn cli_health_preserves_account_mismatch_from_checks_and_reconnection() -> Resul
         executable.parent().unwrap().join("fixture-account"),
         "different-account",
     )?;
-    let failed = checked(&mut host)?;
-    let health = &failed["cli_health"][0];
-    assert_eq!(health["cli_version"], "0.159.0");
-    assert_eq!(health["status"], "required_check_failed");
-    assert!(health["required_error"]
-        .as_str()
+    checked(&mut host)?;
+    assert!(host.cli_checks.rows[0]
+        .required_error
+        .as_deref()
         .unwrap()
         .contains("signed-in account differs"));
-    assert_eq!(health["recovery"]["account"], json!(client.account));
-    assert_eq!(health["recovery"]["command"], "codex update");
+    assert_eq!(host.cli_checks.rows[0].recovery.account, client.account);
 
     // The explicit connection path records the same plain account-check error.
     host.cli_checks.rows.clear();
@@ -138,19 +138,12 @@ fn cli_health_preserves_account_mismatch_from_checks_and_reconnection() -> Resul
         max_percent: 73.,
         limits: BTreeMap::new(),
     })?;
-    let rechecked = until(&mut host, |home| home["connection"]["stage"] == "failed")?;
+    let rechecked = until(&mut host, |_, home| home["connection"]["stage"] == "failed")?;
     assert_eq!(
-        rechecked["cli_health"][0]["status"],
-        "required_check_failed"
+        host.cli_checks.rows[0].required_error.as_deref(),
+        rechecked["connection"]["error"].as_str()
     );
-    assert_eq!(
-        rechecked["cli_health"][0]["required_error"],
-        rechecked["connection"]["error"]
-    );
-    assert_eq!(
-        rechecked["cli_health"][0]["recovery"]["account"],
-        json!(client.account)
-    );
+    assert_eq!(host.cli_checks.rows[0].recovery.account, client.account);
     assert_eq!(host.settings.runtime.clients[0].account, client.account);
     assert_eq!(
         host.settings.runtime.clients[0].cli_version,
@@ -161,26 +154,25 @@ fn cli_health_preserves_account_mismatch_from_checks_and_reconnection() -> Resul
 }
 
 #[test]
-fn cli_health_preserves_missing_profile_failure() -> Result<()> {
+fn cli_checks_preserves_missing_profile_failure() -> Result<()> {
     let (p, mut host, _executable) = provider_fixture(FixtureProvider::Codex)?;
     let profile = p.root.path().join("missing-profile");
     host.settings.runtime.clients[0].profile = Some(profile.clone());
     host.settings.runtime.clients[0].compatibility = None;
-    let failed = checked(&mut host)?;
-    assert_eq!(failed["cli_health"][0]["status"], "required_check_failed");
+    checked(&mut host)?;
     assert_eq!(
-        failed["cli_health"][0]["required_error"],
-        "The account profile folder was not found"
+        host.cli_checks.rows[0].required_error.as_deref(),
+        Some("The account profile folder was not found")
     );
     assert_eq!(
-        failed["cli_health"][0]["recovery"]["profile"],
-        profile.to_str().unwrap()
+        host.cli_checks.rows[0].recovery.profile.as_ref(),
+        Some(&profile)
     );
     Ok(())
 }
 
 #[test]
-fn cli_health_keeps_previous_observation_when_local_data_cannot_open() -> Result<()> {
+fn cli_checks_keeps_previous_observation_when_local_data_cannot_open() -> Result<()> {
     let (p, mut host, _executable) = provider_fixture(FixtureProvider::Codex)?;
     checked(&mut host)?;
     let previous = host.cli_checks.rows[0].clone();
@@ -188,7 +180,7 @@ fn cli_health_keeps_previous_observation_when_local_data_cannot_open() -> Result
     p.mode(FixtureProvider::Codex, "version-0.159.0")?;
     let unavailable = tempfile::tempdir()?;
     fs::create_dir(unavailable.path().join("tasks.sqlite"))?;
-    let mut checks = crate::cli_updates::Checks::default();
+    let mut checks = crate::cli_checks::Checks::default();
     checks.record(previous.clone());
     checks.start(
         vec![(client, false)],
@@ -202,37 +194,24 @@ fn cli_health_keeps_previous_observation_when_local_data_cannot_open() -> Result
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(checks.rows.len(), 1);
+    assert_eq!(checks.rows[0].checked_at, previous.checked_at);
+    assert_eq!(checks.rows[0].required_error, previous.required_error);
     assert_eq!(
-        serde_json::to_value(&checks.rows[0])?,
-        serde_json::to_value(previous)?
+        serde_json::to_value(&checks.rows[0].connection)?,
+        serde_json::to_value(previous.connection)?
     );
+    assert_eq!(checks.rows[0].catalog, previous.catalog);
     Ok(())
 }
 
-#[test]
-fn cli_health_does_not_order_prereleases_or_lexical_versions() {
-    let target = std::env::current_exe().unwrap();
-    let recovery = Recovery::new(Provider::Codex, None, None, Some(target));
-    for (version, status) in [
-        ("0.9.0", HealthStatus::UpdateAvailable),
-        ("0.159.2-beta.1", HealthStatus::UnverifiedVersion),
-        ("0.200.0", HealthStatus::UnverifiedVersion),
-        ("0.159.2", HealthStatus::Tested),
-    ] {
-        assert_eq!(
-            crate::cli_updates::Health::new(recovery.clone(), Some(version.into()), None).status,
-            status
-        );
-    }
-}
-fn checked(host: &mut AppHost) -> Result<Value> {
+fn checked(host: &mut AppHost) -> Result<()> {
     host.cli_checks.expire();
     host.check_cli_versions();
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        let home = host.dispatch(Request::Home { before: None })?;
+        host.dispatch(Request::Home { before: None })?;
         if !host.cli_checks.busy() {
-            return Ok(home);
+            return Ok(());
         }
         ensure!(Instant::now() < deadline, "CLI check did not finish");
         std::thread::sleep(Duration::from_millis(10));

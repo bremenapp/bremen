@@ -8,7 +8,8 @@ set -eu
 # unstaged and untracked files): Rust edits run fmt, Clippy and the unit tests
 # of the changed modules plus changed integration test files; Swift or bridge
 # edits run the native checks. --all runs every check, letting Cargo run test
-# binaries in sequence while each binary keeps its normal test parallelism.
+# binaries in sequence with at most four cases at once. Short process-readiness
+# cases run separately; concurrent CLI and Git checks inside each case stay enabled.
 # It waits while another checkout on this Mac runs --all so the full runs do
 # not compete for resources used by timing-sensitive process tests.
 #
@@ -47,9 +48,14 @@ step() {
   fi
 }
 
-# The runtime handshake asserts a real deadline with host cleanup. Run it
-# after the parallel tests to keep host startup from competing with them.
-serial='codex::runtime::tests::handshake_is_bounded_and_reaps_the_host_on_success_and_failure'
+# Keep short fixture startup/cleanup checks in a separate serial pass.
+serial='codex::runtime::tests::handshake_is_bounded_and_reaps_the_host_on_success_and_failure
+conversations::tests::quota_before_a_queued_turn_does_not_continue_the_completed_work
+git_workspace::tests::creation::cancel_hanging_fetch_stops_the_transfer_and_does_not_start_locally
+git_workspace::tests::killed_checkout_host_never_replays_or_exposes_partial_files
+interactive::tests::blocked_tasks::application_recovery_survives_view_detach_and_shutdown_keeps_unconfirmed_input
+interactive::tests::blocked_tasks::killed_runtime_restores_the_task_without_replaying_its_command
+interactive::tests::blocked_tasks::recovery_rejects_a_live_supervisor_and_stale_owner_or_workflow'
 skip=
 for name in $serial; do skip="$skip --skip $name"; done
 serial_tests() {
@@ -61,6 +67,9 @@ serial_tests() {
 
 # Keep a single Cargo runner. Launching every binary at once multiplies their
 # test thread pools and CLI children, delaying connection and cleanup checks.
+# Cap the full-suite pool because fixtures launch their own CLI/Git processes
+# and may re-exec this large test binary. Keep readiness deadlines and each
+# case's own concurrency checks intact.
 pids=
 # Background jobs ignore SIGINT, so an interrupted run stops them itself.
 stop_tests() {
@@ -71,7 +80,7 @@ stop_tests() {
 }
 rust_tests() {
   # Still run the remaining binaries after a failure, and return Cargo's status.
-  cargo test --workspace --all-targets --locked --no-fail-fast -- --exact $skip &
+  cargo test --workspace --all-targets --locked --no-fail-fast -- --exact --test-threads=4 $skip &
   pids=$!
   test_status=0
   wait "$pids" || test_status=$?

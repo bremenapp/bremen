@@ -74,9 +74,6 @@ pub(crate) enum Request {
         task_id: i64,
         ids: Vec<String>,
     },
-    Attachments {
-        task_id: i64,
-    },
     DiscardDraftAttachment {
         id: String,
         draft_id: String,
@@ -124,14 +121,7 @@ pub(crate) enum Request {
         task_id: Option<i64>,
     },
     Storage {},
-    ThreadOpen {
-        task_id: i64,
-        count: usize,
-    },
-    ThreadChanges {
-        task_id: i64,
-        since_revision: i64,
-    },
+
     ThreadEarlier {
         task_id: i64,
         before_ordinal: i64,
@@ -246,39 +236,6 @@ pub(crate) enum Request {
         source: CrewRef,
         name: String,
     },
-    #[serde(rename = "default_team")]
-    SetDefaultCrew {
-        id: i64,
-    },
-    CreateTask {
-        project: Option<PathBuf>,
-        #[serde(default)]
-        mode: WorkspaceMode,
-        #[serde(default)]
-        base: String,
-        #[serde(rename = "team")]
-        crew: CrewRef,
-        request: String,
-    },
-    CreateCrewTask {
-        project: Option<PathBuf>,
-        #[serde(default)]
-        mode: WorkspaceMode,
-        #[serde(default)]
-        base: String,
-        crew: CrewSelection,
-        request: String,
-    },
-    CreateTaskWithRoles {
-        project: Option<PathBuf>,
-        #[serde(default)]
-        mode: WorkspaceMode,
-        #[serde(default)]
-        base: String,
-        roles: Vec<RoleRef>,
-        planner: Option<i64>,
-        request: String,
-    },
     PollTaskCreation {
         operation_id: String,
     },
@@ -308,25 +265,12 @@ pub(crate) enum Request {
         session: String,
         reference: TimelineReference,
     },
-    CurrentFolderChanges {
-        task_id: i64,
-        session: String,
-    },
     Diff {
         task_id: i64,
         session: String,
     },
     ShutdownStatus {},
     Shutdown {},
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum WorkspaceMode {
-    #[default]
-    Auto,
-    Current,
-    GitWorktree,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -398,7 +342,7 @@ pub(crate) struct AppHost {
     pub(super) closing: bool,
     pub(super) creation: Option<crate::task_creation::Creation>,
     pub(super) connection: crate::connections::Connection,
-    pub(super) cli_checks: crate::cli_updates::Checks,
+    pub(super) cli_checks: crate::cli_checks::Checks,
     pub(super) usage_refresh: crate::usage_refresh::UsageRefresh,
     pub(super) maintenance: Option<crate::storage::Maintenance>,
     pub(super) _changes: app_core::changes::ChangeSubscription,
@@ -749,8 +693,7 @@ impl AppHost {
                 "executable": self.settings.runtime.clients.iter().find(|c| c.provider == provider).map(|c| &c.executable),
                 "inheritance": provider.inheritance(),
             }))),
-            "connection": self.connection.snapshot(), "connection_results": self.connection.completed(), "storage": self.maintenance.as_ref().map(|m|m.status()),
-            "cli_updates_blocked": {}, "cli_health": self.cli_health(), "cli_update": null,
+            "connection": self.connection.snapshot(), "storage": self.maintenance.as_ref().map(|m|m.status()),
             "usage_failures": self.usage_refresh.failures(),
             "usage_refreshing": self.usage_refresh.running().into_iter().map(|(provider, account)| json!({"provider": provider, "account": account})).collect::<Vec<_>>() }),
         )
@@ -802,6 +745,11 @@ impl AppHost {
             .as_array_mut()
             .expect("The model catalog serializes as an array")
         {
+            let fields = entry
+                .as_object_mut()
+                .expect("A model capability is an object");
+            fields.remove("unavailable_efforts");
+            fields.remove("unavailable_speeds");
             entry["account_label"] = self
                 .settings
                 .runtime
@@ -883,13 +831,6 @@ impl AppHost {
                 .allows_credits(client.provider, client.account.as_deref().unwrap_or("")),
         )?;
         self.accept_connection(client, &discovery, max_percent, overrides)
-            .map_err(|error| {
-                crate::connections::CatalogFailure {
-                    error,
-                    model_catalog: discovery.model_catalog().clone(),
-                }
-                .into()
-            })
     }
 
     pub(super) fn accept_connection(
@@ -964,11 +905,7 @@ impl AppHost {
         self.view = None;
         self.replace_settings(next)?;
         self.fill_recommended_roles()?;
-        Ok(
-            json!({ "home": self.home(None)?, "observations": observations,
-            "cli_version": discovery.cli_version(), "compatibility": discovery.compatibility(),
-            "model_catalog": discovery.model_catalog() }),
-        )
+        Ok(json!({ "home": self.home(None)? }))
     }
 
     pub(super) fn bind_client(
@@ -1014,10 +951,7 @@ impl AppHost {
         Ok(client)
     }
 
-    pub(super) fn switch_cli(
-        &mut self,
-        client: Client,
-    ) -> Result<app_core::providers::ModelCatalogDiagnostics> {
+    pub(super) fn switch_cli(&mut self, client: Client) -> Result<()> {
         ensure!(
             !self.connection.busy(),
             "Wait for CLI connection verification to finish, then check again"
@@ -1041,11 +975,6 @@ impl AppHost {
         )?;
         let mut model_catalog = discovery.model_catalog().clone();
         self.accept_reconnection(client, &discovery, &mut model_catalog)
-            .map_err(|error| crate::connections::CatalogFailure {
-                error,
-                model_catalog: model_catalog.clone(),
-            })?;
-        Ok(model_catalog)
     }
 
     pub(super) fn accept_reconnection(
@@ -1554,7 +1483,6 @@ impl AppHost {
     pub(super) fn create_task(
         &mut self,
         project: Option<PathBuf>,
-        mode: WorkspaceMode,
         base: String,
         request: String,
         selection: CrewSelection,
@@ -1612,25 +1540,9 @@ impl AppHost {
             request,
             selection,
         )?);
-        if mode == WorkspaceMode::Auto {
-            return Ok(
-                json!({"operation_id": creation.id, "state": "preparing", "progress": creation.control.snapshot()}),
-            );
-        }
-        // Legacy callers wait for the same worker and keep their response shape.
-        // Their saved Current choice never bypasses Git isolation.
-        let id = creation.id.clone();
-        let response = self.finish_creation(&id, true)?;
-        if response["state"] == "ready" {
-            Ok(response["result"].clone())
-        } else {
-            bail!(
-                "{}",
-                response["error"]
-                    .as_str()
-                    .unwrap_or("Could not create the workspace")
-            )
-        }
+        Ok(
+            json!({"operation_id": creation.id, "state": "preparing", "progress": creation.control.snapshot()}),
+        )
     }
 
     pub(super) fn activate_created(
@@ -1817,17 +1729,6 @@ impl AppHost {
         })
     }
 
-    pub(super) fn sync_thread(&self, task_id: i64) -> Result<()> {
-        if let Some((selected, controller)) = &self.view {
-            if *selected == task_id {
-                let control = controller.snapshot()?;
-                self.store
-                    .thread_runtime(task_id, control.running, control.question.as_deref())?;
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn current(
         &self,
         since_revision: Option<i64>,
@@ -1838,6 +1739,10 @@ impl AppHost {
         self.store
             .thread_runtime(*task_id, control.running, control.question.as_deref())?;
         let (report_revision, report) = self.store.report_update(*task_id, known_report)?;
+        let report = report
+            .as_ref()
+            .map(app_core::TaskReport::display_value)
+            .transpose()?;
         let thread = match since_revision {
             Some(revision) => serde_json::to_value(self.store.thread_changes(*task_id, revision)?)?,
             None => serde_json::to_value(self.store.thread_open(*task_id, 40)?)?,
@@ -1939,8 +1844,6 @@ impl AppHost {
                 request,
                 Request::OpenTask { .. }
                     | Request::Poll { .. }
-                    | Request::ThreadOpen { .. }
-                    | Request::ThreadChanges { .. }
                     | Request::ThreadEarlier { .. }
                     | Request::Detach {}
                     | Request::Action {
@@ -1953,13 +1856,7 @@ impl AppHost {
         {
             self.finish_account_removal()?;
         }
-        if matches!(
-            request,
-            Request::CreateTask { .. }
-                | Request::CreateCrewTask { .. }
-                | Request::CreateTaskWithRoles { .. }
-                | Request::Action { .. }
-        ) {
+        if matches!(request, Request::Action { .. }) {
             ensure!(
                 !self.connection.login_active(),
                 "Finish or cancel account sign-in before running a task"
@@ -2099,8 +1996,7 @@ impl AppHost {
                 };
                 self.save_settings(&next)?;
                 self.replace_settings(next)?;
-                let response =
-                    self.create_task(project, WorkspaceMode::Auto, base, request, selection)?;
+                let response = self.create_task(project, base, request, selection)?;
                 if let Some(creation) = &mut self.creation {
                     creation.attachments = attachments;
                 }
@@ -2119,9 +2015,7 @@ impl AppHost {
                 self.store.claim_attachments(task_id, &ids)?;
                 Ok(json!({"attachments":self.store.task_attachments(task_id)?}))
             }
-            Request::Attachments { task_id } => {
-                Ok(json!({"attachments":self.store.task_attachments(task_id)?}))
-            }
+
             Request::DiscardDraftAttachment { id, draft_id } => {
                 self.store.discard_draft_attachment(&id, &draft_id)?;
                 Ok(json!({}))
@@ -2222,21 +2116,6 @@ impl AppHost {
                 }
                 Ok(json!({"tasks": self.store.trashed_tasks(None, 50)?}))
             }
-            Request::ThreadOpen { task_id, count } => {
-                self.sync_thread(task_id)?;
-                Ok(serde_json::to_value(
-                    self.store.thread_open(task_id, count)?,
-                )?)
-            }
-            Request::ThreadChanges {
-                task_id,
-                since_revision,
-            } => {
-                self.sync_thread(task_id)?;
-                Ok(serde_json::to_value(
-                    self.store.thread_changes(task_id, since_revision)?,
-                )?)
-            }
             Request::ThreadEarlier {
                 task_id,
                 before_ordinal,
@@ -2253,9 +2132,9 @@ impl AppHost {
                 max_percent,
                 limits,
             } => {
-                let recovery = crate::cli_updates::Recovery::client(&client);
+                let recovery = crate::cli_checks::Recovery::client(&client);
                 self.connect(client, workspace.as_deref(), max_percent, &limits)
-                    .map_err(|error| crate::cli_updates::Failure { error, recovery }.into())
+                    .map_err(|error| crate::cli_checks::Failure { error, recovery }.into())
             }
             Request::BeginConnection {
                 provider,
@@ -2312,13 +2191,10 @@ impl AppHost {
                     })
                     .cloned()
                     .context("Connect a provider first")?;
-                let recovery = crate::cli_updates::Recovery::client(&client);
-                let model_catalog = self
-                    .switch_cli(client)
-                    .map_err(|error| crate::cli_updates::Failure { error, recovery })?;
-                let mut home = self.home(None)?;
-                home["model_catalog"] = serde_json::to_value(model_catalog)?;
-                Ok(home)
+                let recovery = crate::cli_checks::Recovery::client(&client);
+                self.switch_cli(client)
+                    .map_err(|error| crate::cli_checks::Failure { error, recovery })?;
+                self.home(None)
             }
             Request::RefreshUsage { provider, account } => {
                 let client = self
@@ -2460,38 +2336,6 @@ impl AppHost {
                 self.store.copy_crew(source, name)?;
                 self.home(None)
             }
-            Request::SetDefaultCrew { id } => {
-                self.store.set_default_crew(id)?;
-                self.home(None)
-            }
-            Request::CreateTask {
-                project,
-                mode,
-                base,
-                crew,
-                request,
-            } => self.create_task(project, mode, base, request, CrewSelection::Saved { crew }),
-            Request::CreateCrewTask {
-                project,
-                mode,
-                base,
-                crew,
-                request,
-            } => self.create_task(project, mode, base, request, crew),
-            Request::CreateTaskWithRoles {
-                project,
-                mode,
-                base,
-                roles,
-                planner,
-                request,
-            } => self.create_task(
-                project,
-                mode,
-                base,
-                request,
-                CrewSelection::AdHoc { roles, planner },
-            ),
             Request::PollTaskCreation { operation_id } => self.poll_creation(&operation_id),
             Request::CancelTaskCreation { operation_id } => self.stop_creation(&operation_id),
             Request::PrepareTask { task_id } => {
@@ -2514,6 +2358,10 @@ impl AppHost {
                 if state_only == Some(true) {
                     let (report_revision, report) =
                         self.store.report_update(task_id, report_revision)?;
+                    let report = report
+                        .as_ref()
+                        .map(app_core::TaskReport::display_value)
+                        .transpose()?;
                     Ok(
                         json!({"control": self.view.as_ref().context("Select a task")?.1.snapshot()?, "report": report, "report_revision": report_revision, "storage": self.maintenance.as_ref().map(|m|m.status())}),
                     )
@@ -2535,12 +2383,6 @@ impl AppHost {
                 self.check_view(task_id, &session)?;
                 Ok(serde_json::to_value(
                     self.reader.reference(task_id, &reference)?,
-                )?)
-            }
-            Request::CurrentFolderChanges { task_id, session } => {
-                self.check_view(task_id, &session)?;
-                Ok(serde_json::to_value(
-                    self.store.current_folder_changes(task_id)?,
                 )?)
             }
             Request::Diff { task_id, session } => {

@@ -37,8 +37,6 @@ pub struct ProviderProperties {
     pub model_menu_order: u8,
     pub brand_key: &'static str,
     pub executable: &'static str,
-    pub installation_url: &'static str,
-    pub manual_install_command: &'static str,
     pub multiple_accounts: bool,
     pub credits: CreditRoute,
     pub effort_in_model_id: bool,
@@ -49,20 +47,6 @@ pub struct ProviderProperties {
 }
 
 impl Provider {
-    #[must_use]
-    pub fn update_arguments(self) -> &'static [&'static str] {
-        &["update"]
-    }
-
-    #[must_use]
-    pub fn update_command_text(self) -> String {
-        format!(
-            "{} {}",
-            self.properties().executable,
-            self.update_arguments().join(" ")
-        )
-    }
-
     #[must_use]
     pub fn tested_versions(self) -> &'static [&'static str] {
         match self {
@@ -81,8 +65,6 @@ impl Provider {
                 brand_key: "openai",
                 model_menu_order: 1,
                 executable: "codex",
-                installation_url: "https://developers.openai.com/codex/cli",
-                manual_install_command: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
                 multiple_accounts: true,
                 credits: CreditRoute::ObservedSpeeds,
                 effort_in_model_id: false,
@@ -97,8 +79,6 @@ impl Provider {
                 brand_key: "anthropic",
                 model_menu_order: 0,
                 executable: "claude",
-                installation_url: "https://code.claude.com/docs/en/setup",
-                manual_install_command: "curl -fsSL https://claude.ai/install.sh | bash",
                 multiple_accounts: true,
                 credits: CreditRoute::Fast,
                 effort_in_model_id: false,
@@ -113,9 +93,6 @@ impl Provider {
                 brand_key: "google",
                 model_menu_order: 2,
                 executable: "agy",
-                installation_url: "https://antigravity.google/docs/getting-started?tab=cli",
-                manual_install_command:
-                    "curl -fsSL https://antigravity.google/cli/install.sh | bash",
                 multiple_accounts: false,
                 credits: CreditRoute::Personal,
                 effort_in_model_id: true,
@@ -271,11 +248,6 @@ mod tests {
         {
             let p = provider.properties();
             assert_eq!(p.executable, executable);
-            assert_eq!(provider.update_arguments(), ["update"]);
-            assert_eq!(
-                provider.update_command_text(),
-                format!("{executable} update")
-            );
             assert_eq!(p.display_name, name);
             assert_eq!(p.cli_name, cli_name);
             assert_eq!(p.brand_key, brand);
@@ -310,33 +282,5 @@ mod tests {
             assert_eq!(client.validate().is_ok(), multiple);
         }
         assert_eq!(Provider::for_usage_provider("unknown"), None);
-    }
-
-    #[test]
-    fn installation_and_compatibility_metadata_preserve_existing_commands() {
-        for (provider, url, install, versions) in [
-            (
-                Provider::Codex,
-                "https://developers.openai.com/codex/cli",
-                "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
-                crate::codex::CLI_VERSIONS,
-            ),
-            (
-                Provider::Claude,
-                "https://code.claude.com/docs/en/setup",
-                "curl -fsSL https://claude.ai/install.sh | bash",
-                &[crate::claude::CLI_VERSION][..],
-            ),
-            (
-                Provider::Antigravity,
-                "https://antigravity.google/docs/getting-started?tab=cli",
-                "curl -fsSL https://antigravity.google/cli/install.sh | bash",
-                crate::antigravity::CLI_VERSIONS,
-            ),
-        ] {
-            assert_eq!(provider.properties().installation_url, url);
-            assert_eq!(provider.properties().manual_install_command, install);
-            assert_eq!(provider.tested_versions(), versions);
-        }
     }
 }

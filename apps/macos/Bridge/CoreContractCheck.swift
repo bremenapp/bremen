@@ -17,6 +17,14 @@ import Foundation
     precondition(prompt.choices.contains { $0.response["decision"].text == "acceptForSession" })
     let decline = prompt.choices.first { $0.response["decision"].text == "decline" }!
     let home = try decode(HomeReply.self, "home")
+    for key in ["cli_update", "cli_health", "cli_updates_blocked", "connection_results"] {
+      if case .object(let fields) = fixtures["home"]! { precondition(fields[key] == nil) }
+    }
+    for row in fixtures["home"]!["catalog"].items {
+      if case .object(let fields) = row {
+        precondition(fields["unavailable_efforts"] == nil && fields["unavailable_speeds"] == nil)
+      }
+    }
     let changes = try decode(WorkspaceChanges.self, "changes")
     precondition(changes.updating == true && changes.files.isEmpty)
     precondition(home.chats.contains { $0.id == chatID })
@@ -42,6 +50,10 @@ import Foundation
     precondition(servers.servers[0].endpoints[0].port > 0)
     let settings = try decode(ChatSettingsReply.self, "chat")
     let role = try decode(RoleRevision.self, "role")
+    let encodedRole = try JSONDecoder().decode(JSON.self, from: JSONEncoder().encode(role.definition))
+    for key in ["requires_computer_use", "fresh_session", "functions"] {
+      precondition(encodedRole[key] == fixtures["role"]!["definition"][key])
+    }
     let report = try decode(TaskUsageReport.self, "report")
     precondition(report.totals?.running == true)
     var requests: [JSON] = []

@@ -50,7 +50,7 @@ fn rename(host: &mut AppHost, client: &Client, label: &str) -> Result<Value> {
 
 #[test]
 fn completed_cli_checks_preserve_account_renames() -> Result<()> {
-    use crate::cli_updates::{Health, Recovery};
+    use crate::cli_checks::{Observation, Recovery};
 
     for required_error in [None, Some("Required settings check failed".to_owned())] {
         let (p, mut host) = fixture()?;
@@ -62,11 +62,7 @@ fn completed_cli_checks_preserve_account_renames() -> Result<()> {
             Some(reason) => checked.reject_connection(reason.clone())?,
             None => checked.accept_discovery(&discovery)?,
         }
-        let mut row = Health::new(
-            Recovery::client(&checked),
-            checked.cli_version.clone(),
-            required_error.clone(),
-        );
+        let mut row = Observation::new(Recovery::client(&checked), required_error.clone());
         row.connection = Some(checked);
         row.catalog = discovery.capabilities();
         host.cli_checks.record(row);
@@ -90,7 +86,7 @@ fn completed_cli_checks_preserve_account_renames() -> Result<()> {
         stale.connection_checked_at_ns -= 1;
         stale.cli_version = Some("0.0.0".into());
         stale.label = Some("Original name".into());
-        let mut row = Health::new(Recovery::client(&stale), stale.cli_version.clone(), None);
+        let mut row = Observation::new(Recovery::client(&stale), None);
         row.connection = Some(stale);
         host.cli_checks.record(row);
         host.dispatch(Request::Home { before: None })?;

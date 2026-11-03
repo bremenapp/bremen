@@ -200,20 +200,6 @@ impl Client {
         }
     }
 
-    /// Installation maintenance uses the selected launcher and its companion
-    /// runtime, without opening a model session or changing an account profile.
-    pub fn update_command(&self) -> Result<crate::supervisor::ProcessCommand> {
-        self.validate()?;
-        let mut command = launcher::command(&self.executable)?;
-        command.args = self
-            .provider
-            .update_arguments()
-            .iter()
-            .map(|s| (*s).into())
-            .collect();
-        Ok(command)
-    }
-
     pub fn installed_version(&self, workspace: &Path) -> Result<String> {
         Ok(compatibility::Check::version(
             self.provider,

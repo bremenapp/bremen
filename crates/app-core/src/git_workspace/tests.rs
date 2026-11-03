@@ -2010,10 +2010,6 @@ fn screen_truncated_patch_never_attaches_partial_or_binary_contents_to_another_f
             deletions: Some(1),
             patch: None,
             patch_omitted: true,
-            last_attempt_id: None,
-            last_role: None,
-            modifying_attempt_ids: Vec::new(),
-            current_state: None,
         };
         3
     ];

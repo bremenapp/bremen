@@ -1465,7 +1465,14 @@ fn lead_reads_saved_role_evidence_without_another_execution() -> Result<()> {
 fn direct_role_answers_keep_the_pending_lead_question_identity() -> Result<()> {
     for which in PROVIDERS {
         let mut p = Project::try_new()?;
-        let models = setup(&mut p, &[which])?;
+        let mut models = setup(&mut p, &[which])?;
+        // Repeated replies restart native CLIs; this case tests question identity,
+        // not elapsed quota freshness. Dedicated expiry cases keep their short age.
+        for policy in &mut models.policy.models {
+            for limit in &mut policy.limits {
+                limit.max_age_ms = 5 * 60_000;
+            }
+        }
         start(
             &mut p,
             request(&models.catalog, which, "orchestrator", flow::Purpose::Work),

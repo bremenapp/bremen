@@ -1,7 +1,6 @@
 //! Read-only screen data. None of these projections grants execution authority.
-use crate::Store;
 #[cfg(target_os = "macos")]
-mod file_authorship;
+mod workspace_read;
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
@@ -10,6 +9,7 @@ mod tests {
     use crate::ModelPolicy;
     use crate::Policy;
     use crate::QuotaLimit;
+    use crate::Store;
     #[test]
     fn policy_windows_include_known_durations_and_preserve_unknowns() {
         let mut policy = Policy {
@@ -104,6 +104,6 @@ mod tests {
 mod screen;
 pub(crate) use screen::merge_display_windows;
 pub use screen::{
-    FileChange, FileChangeRole, FileChangeStatus, PolicyWindow, ProviderUsage, UsageWindow,
-    WorkspaceChanges, WorkspaceKind, WorkspaceLocation,
+    FileChange, FileChangeStatus, PolicyWindow, ProviderUsage, UsageWindow, WorkspaceChanges,
+    WorkspaceKind, WorkspaceLocation,
 };

@@ -1,5 +1,5 @@
 use super::{AppHost, Result};
-use crate::cli_updates::{Health, Recovery};
+use crate::cli_checks::{Observation, Recovery};
 
 impl AppHost {
     pub(super) fn finish_usage_refresh(&mut self) -> Result<()> {
@@ -96,22 +96,6 @@ impl AppHost {
         );
     }
 
-    pub(super) fn cli_health(&self) -> Vec<Health> {
-        self.cli_checks
-            .rows
-            .iter()
-            .filter(|row| {
-                self.settings.runtime.clients.iter().any(|client| {
-                    client.provider == row.recovery.provider
-                        && client.account == row.recovery.account
-                        && client.profile == row.recovery.profile
-                        && Some(&client.executable) == row.recovery.executable.as_ref()
-                })
-            })
-            .cloned()
-            .collect()
-    }
-
     pub(super) fn record_cli_connection(&mut self, required_error: Option<String>) {
         let Some(snapshot) = self.connection.snapshot() else {
             return;
@@ -125,7 +109,7 @@ impl AppHost {
             snapshot.profile,
             snapshot.executable,
         );
-        let mut row = Health::new(recovery, snapshot.cli_version, required_error);
+        let mut row = Observation::new(recovery, required_error);
         if let Some(reason) = &row.required_error {
             if let Some(client) = self.settings.runtime.clients.iter().find(|client| {
                 client.provider == row.recovery.provider
