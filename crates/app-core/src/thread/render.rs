@@ -12,21 +12,12 @@ pub struct RenderFacts {
     pub work: BTreeMap<String, WorkSummary>,
     pub files: Vec<ToolTarget>,
     pub streaming: bool,
-    pub question_from: Option<QuestionOrigin>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ThreadRole {
     pub id: String,
     pub name: Option<String>,
     pub symbol: Option<crate::RoleSymbol>,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct QuestionOrigin {
-    pub role: String,
-    pub symbol: crate::RoleSymbol,
-    /// Whether that role's run ended in an error, so the origin keeps its state color.
-    #[serde(default)]
-    pub failed: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ActivityLine {

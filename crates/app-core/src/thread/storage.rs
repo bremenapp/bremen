@@ -1,8 +1,8 @@
 use super::projection::{ChapterSummary, Input, Row, PROGRESS_ROWS};
 use super::{
-    AttemptChapter, AttemptEndReason, BTreeMap, BTreeSet, Content, Deserialize, Item,
-    MessageDelivery, MessageDeliveryState, QuestionOrigin, Serialize, ThreadItem, ThreadRole,
-    TimelineCheck, TimelineEntry, TimelinePayload, TimelineReference, TimelineTask,
+    AttemptChapter, BTreeMap, BTreeSet, Content, Deserialize, Item, MessageDelivery,
+    MessageDeliveryState, Serialize, ThreadItem, ThreadRole, TimelineCheck, TimelineEntry,
+    TimelinePayload, TimelineReference, TimelineTask,
 };
 use crate::store::{self};
 #[cfg(test)]
@@ -323,20 +323,6 @@ impl<'a> Update<'a> {
             keep.insert(id.clone());
             let mut content = Content::new(value);
             content.render.role = role.clone();
-            if matches!(content.value, Item::Question { .. }) {
-                let prior: Option<String> = self.db.query_row("SELECT data FROM thread_items WHERE task_id=?1 AND data IS NOT NULL AND json_type(data,'$.value.branch')='object' ORDER BY ordinal DESC LIMIT 1", [self.task], |r| r.get(0)).optional()?;
-                if let Some(Content {
-                    value: Item::Branch { branch },
-                    ..
-                }) = prior.map(store::decode).transpose()?
-                {
-                    content.render.question_from = Some(QuestionOrigin {
-                        failed: branch.end_reason == Some(AttemptEndReason::Error),
-                        role: branch.role,
-                        symbol: branch.symbol,
-                    });
-                }
-            }
             let data = store::encode(&content)?;
             if old
                 .get(&id)

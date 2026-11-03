@@ -91,6 +91,26 @@ fn project() -> (tempfile::TempDir, Store, i64) {
 }
 
 #[test]
+fn lead_questions_discard_legacy_branch_origin() {
+    let (_root, store, task) = project();
+    store
+        .thread_runtime(task, false, Some("Lead question"))
+        .unwrap();
+    // Older caches guessed the question's author from the preceding branch.
+    store.db.execute("UPDATE thread_items SET data=json_set(data,'$.render.question_from',json('{\"role\":\"Coding\",\"symbol\":\"code\",\"failed\":false}')) WHERE task_id=?1 AND json_type(data,'$.value.text')='text'", [task]).unwrap();
+    let page = store.thread_open(task, 40).unwrap();
+    assert!(page
+        .items
+        .iter()
+        .any(|item| matches!(item.value, Item::Question { .. })));
+    for item in page.items {
+        assert!(serde_json::to_value(item).unwrap()["render"]
+            .get("question_from")
+            .is_none());
+    }
+}
+
+#[test]
 fn pages_count_display_items_and_deltas_keep_updates_deletions_and_revisions() {
     let (_root, mut store, task) = project();
     let opening = store.thread_open(task, 40).unwrap();
