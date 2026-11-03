@@ -184,6 +184,35 @@ fn a_resumed_lead_does_not_resend_its_previous_report_as_instructions() -> Resul
 }
 
 #[test]
+fn completion_protocol_is_attached_to_the_lead_not_delegated_roles() -> Result<()> {
+    let f = Fixture::try_new()?;
+    let crew = f.store.task_crew_revision(f.flow.task_id)?;
+    let mut assignment = f.flow.source.assignment(f.flow.crew);
+    let rules = prompt::session_rules(&assignment, &crew.config)?;
+    assert!(rules.contains("call team_finish before your final report"));
+    assignment.role = crew
+        .config
+        .roles
+        .iter()
+        .find(|role| Some(role.id.as_str()) != crew.config.orchestrator.as_deref())
+        .unwrap()
+        .id
+        .clone();
+    assert!(
+        !prompt::session_rules(&assignment, &crew.config)?.contains("Task completion protocol:")
+    );
+    let finish = crate::role_tools::specs(&crew.config)
+        .into_iter()
+        .find(|spec| spec["name"] == crate::role_tools::FINISH)
+        .unwrap();
+    assert!(finish["description"]
+        .as_str()
+        .unwrap()
+        .contains("Required before the final report"));
+    Ok(())
+}
+
+#[test]
 fn review_is_optional_and_required_is_only_a_tool_description() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let crew = f.store.task_crew_revision(f.flow.task_id)?;
