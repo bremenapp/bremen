@@ -524,6 +524,12 @@ final class AppModel {
   }
   private func applyState(_ value: ControlSnapshot, storage: StorageStatus) {
     if self.storage != storage { self.storage = storage }
+    // The Lead's own last edits may not open a new chapter, so a run that ends
+    // reads its changes once more for the finished-task card.
+    if control?.running == true && !value.running {
+      changesKey = nil
+      changesRefresh.needed = true
+    }
     if control != value { control = value }
     connected = true
   }
