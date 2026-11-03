@@ -1549,6 +1549,8 @@ fn lightweight_usage_preserves_snapshot_when_metadata_writes_fail_or_close() {
             &p.task.workspace,
             Some(p.root.path()),
             &p.discovery.account,
+            true,
+            |_| {},
         )
         .unwrap_err();
         assert!(error.to_string().contains(if closed {

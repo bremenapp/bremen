@@ -306,6 +306,14 @@ for line in sys.stdin:
  elif name=='get_usage':
   usage_reads+=1
   count=state/'usage-reads';count.write_text(str(int(count.read_text())+1 if count.exists() else 1))
+  if mode() in ['usage-error','usage-timeout','usage-slow']:
+   (state/'usage-ready').write_text(str(os.getpid()))
+   if mode()=='usage-error':
+    send({'type':'control_response','response':{'subtype':'error','request_id':i,'error':'Fixture usage failed'}});continue
+   if mode()=='usage-timeout':
+    while not (root/'usage-release').exists():time.sleep(.01)
+    send({'type':'control_response','response':{'subtype':'error','request_id':i,'error':'Fixture usage released'}});continue
+   time.sleep(22)
   if active and mode()=='native-refresh-cancel':
    send({'type':'control_cancel_request','request_id':'native-request-'+str(turn)});native_result(False)
   if active and mode()=='native-refresh-rate':

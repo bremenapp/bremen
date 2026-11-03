@@ -23,6 +23,11 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+// Reported Claude 2.1.305 get_usage timings were 12–16.9s; one hung beyond 60s.
+// Give working screen reads headroom, but bound hangs at 45s. Recovery and
+// execution RPCs keep their existing budget; shutdown never joins screen reads.
+const SCREEN_USAGE_WAIT: Duration = Duration::from_secs(45);
+
 /// The initial control handshake identifies the account without a model turn.
 pub(crate) fn read_usage(
     store: &mut Store,
@@ -30,7 +35,9 @@ pub(crate) fn read_usage(
     workspace: &Path,
     profile: Option<&Path>,
     expected_account: &str,
-) -> Result<Option<String>> {
+    for_screen: bool,
+    mut on_account: impl FnMut(String),
+) -> Result<()> {
     let mut spec = command(executable, None, None)?;
     apply_profile(&mut spec, profile);
     let (guard, mut wire) = metadata_wire(spec, workspace)?;
@@ -44,12 +51,24 @@ pub(crate) fn read_usage(
         account == expected_account,
         "The Claude account changed while reading usage."
     );
-    let usage = wire.call("get_usage", json!({}), wire::metadata)?;
+    if let Some(email) = crate::providers::account_email(&init) {
+        on_account(email);
+    }
+    let usage = wire.call_with_timeout(
+        "get_usage",
+        json!({}),
+        if for_screen {
+            SCREEN_USAGE_WAIT
+        } else {
+            RPC_WAIT
+        },
+        wire::metadata,
+    )?;
     // Screen read failures preserve the entire last snapshot, including display-only windows.
     protocol::quota(&account, &usage, now()?)?;
     guard.stop()?;
     observe_quota(store, &account, &usage, now()?)?;
-    Ok(crate::providers::account_email(&init))
+    Ok(())
 }
 
 pub(crate) const CLI_VERSION: &str = "2.1.286";

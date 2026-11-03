@@ -55,7 +55,10 @@ fn lightweight_usage_uses_one_process_and_only_usage_protocol_requests() -> Resu
         let root = fixture.executable.parent().unwrap();
         fs::write(root.join("trace-metadata"), "")?;
         let probe = MetadataProbe::start(client.provider, "test");
-        let email = client.read_usage(&mut project.store, &project.workspace)?;
+        let mut email = None;
+        client.read_usage(&mut project.store, &project.workspace, |value| {
+            email = Some(value)
+        })?;
         assert_eq!(email.as_deref(), discovery.account_email());
         assert_eq!(metadata_probe::process_count(), 1);
         drop(probe);
@@ -68,9 +71,11 @@ fn lightweight_usage_uses_one_process_and_only_usage_protocol_requests() -> Resu
             client.provider,
             client.account.as_deref().unwrap(),
         );
-        assert!(client
-            .read_usage(&mut project.store, &project.workspace)?
-            .is_none());
+        email = None;
+        client.read_usage(&mut project.store, &project.workspace, |value| {
+            email = Some(value)
+        })?;
+        assert!(email.is_none());
         assert_eq!(fs::read_to_string(root.join("processes"))?, "process\n");
         // A live sibling session cannot stand in for reconnection evidence.
         client.probe_connection(&mut project.store, &project.workspace)?;
@@ -79,7 +84,7 @@ fn lightweight_usage_uses_one_process_and_only_usage_protocol_requests() -> Resu
             "process\nprocess\n"
         );
         project.mode(provider, "signed-out")?;
-        client.read_usage(&mut project.store, &project.workspace)?;
+        client.read_usage(&mut project.store, &project.workspace, |_| {})?;
         let error = client
             .probe_connection(&mut project.store, &project.workspace)
             .unwrap_err();
@@ -90,12 +95,63 @@ fn lightweight_usage_uses_one_process_and_only_usage_protocol_requests() -> Resu
         project.mode(provider, "version-99.0.0")?;
         drop(session);
         client.account = Some("different-account".into());
+        email = None;
         assert!(client
-            .read_usage(&mut project.store, &project.workspace)
+            .read_usage(&mut project.store, &project.workspace, |value| email =
+                Some(value))
             .unwrap_err()
             .to_string()
             .contains("account changed"));
+        assert!(email.is_none());
     }
+    Ok(())
+}
+
+#[test]
+fn claude_screen_usage_has_its_own_budget_and_recovery_keeps_the_normal_deadline() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let fixture = project.fixture(Provider::Claude)?;
+    let mut client = fixture.configured();
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    client.accept_discovery(&discovery)?;
+    let root = fixture.executable.parent().unwrap();
+    project.mode(Provider::Claude, "usage-slow")?;
+    fs::write(root.join("trace-metadata"), "")?;
+    let mut email = None;
+    // The peer waits 22s, deliberately beyond the ordinary 20s RPC budget.
+    client.read_usage(&mut project.store, &project.workspace, |value| {
+        email = Some(value)
+    })?;
+    assert_eq!(email.as_deref(), discovery.account_email());
+    assert_eq!(fs::read_to_string(root.join("processes"))?, "process\n");
+    assert_eq!(
+        fs::read_to_string(root.join("requests"))?,
+        "initialize\nget_usage\n"
+    );
+    let before = project
+        .store
+        .provider_snapshot::<serde_json::Value>("anthropic", discovery.account())?;
+    let error = client
+        .probe_connection(&mut project.store, &project.workspace)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Timed out waiting for Claude"),
+        "{error:#}"
+    );
+    assert_eq!(
+        project
+            .store
+            .provider_snapshot::<serde_json::Value>("anthropic", discovery.account())?,
+        before
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("processes"))?,
+        "process\nprocess\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("requests"))?,
+        "initialize\nget_usage\ninitialize\nget_usage\n"
+    );
     Ok(())
 }
 
@@ -235,12 +291,12 @@ fn live_sessions_reuse_recent_usage_until_the_session_closes() -> Result<()> {
         let mut session = discovery.connect(&mut project.store, attempt.id)?;
         let mut reader = crate::Store::open(&project.db)?;
         let probe = MetadataProbe::start(client.provider, "test");
-        client.read_usage(&mut reader, &project.workspace)?;
+        client.read_usage(&mut reader, &project.workspace, |_| {})?;
         assert_eq!(metadata_probe::process_count(), 0);
         drop(probe);
         session.abort(&mut project.store)?;
         let probe = MetadataProbe::start(client.provider, "test");
-        client.read_usage(&mut reader, &project.workspace)?;
+        client.read_usage(&mut reader, &project.workspace, |_| {})?;
         assert_eq!(metadata_probe::process_count(), 1);
         drop(probe);
     }

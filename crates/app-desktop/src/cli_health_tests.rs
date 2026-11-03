@@ -1,5 +1,5 @@
 use super::*;
-use crate::cli_updates::{HealthStatus, Recovery};
+use crate::cli_updates::{Health, HealthStatus, Recovery};
 
 fn until(host: &mut AppHost, ready: impl Fn(&Value) -> bool) -> Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -32,6 +32,42 @@ fn provider_fixture(provider: FixtureProvider) -> Result<(Project, AppHost, Path
         limits: BTreeMap::new(),
     })?;
     Ok((p, host, peer.executable))
+}
+
+#[test]
+fn late_failed_connection_updates_preserve_a_verified_email() -> Result<()> {
+    let (p, mut host, _) = provider_fixture(FixtureProvider::Claude)?;
+    let current = host.settings.runtime.clients[0].clone();
+    let expected = current.account_email.clone().context("verified email")?;
+    // The check captured a legacy connection before the usage handshake
+    // published its email, then failed after that email was saved.
+    let mut stale = current;
+    stale.account_email = None;
+    let reason = "Delayed metadata check failed";
+    stale.reject_connection(reason.into())?;
+    let mut row = Health::new(
+        Recovery::client(&stale),
+        stale.cli_version.clone(),
+        Some(reason.into()),
+    );
+    row.connection = Some(stale.clone());
+    host.cli_checks.rows.push(row);
+    host.finish_cli_checks()?;
+    assert_eq!(
+        host.settings.runtime.clients[0].account_email.as_deref(),
+        Some(expected.as_str())
+    );
+    assert_eq!(
+        host.settings.runtime.clients[0].connection_error.as_deref(),
+        Some(reason)
+    );
+    assert!(host.settings.runtime.clients[0].compatibility.is_none());
+    // Execution metadata writes use the same merge on the persisted file.
+    let mut policy = host.runtime.policy()?;
+    super::super::quota_settings::save_connection(p.root.path(), &mut policy, &stale, None)?;
+    let saved: Value = serde_json::from_slice(&fs::read(p.root.path().join("settings.json"))?)?;
+    assert_eq!(saved["runtime"]["clients"][0]["account_email"], expected);
+    Ok(())
 }
 
 #[test]

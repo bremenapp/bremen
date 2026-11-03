@@ -189,6 +189,17 @@ impl Client {
             && self.executable == other.executable
     }
 
+    /// Retain the current display name and any previously verified email that
+    /// this metadata result omits. Other connection evidence stays unchanged.
+    pub fn retain_display_metadata(&mut self, current: &Self) {
+        if self.same_connection(current) {
+            self.label = current.label.clone();
+            if self.account_email.is_none() {
+                self.account_email = current.account_email.clone();
+            }
+        }
+    }
+
     /// Installation maintenance uses the selected launcher and its companion
     /// runtime, without opening a model session or changing an account profile.
     pub fn update_command(&self) -> Result<crate::supervisor::ProcessCommand> {
@@ -301,22 +312,29 @@ impl Client {
         )
     }
 
-    /// Reads usage and the display email from the same verified account response.
-    /// A live session or a CLI that omits email returns None; no extra read is made.
-    pub fn read_usage(&self, store: &mut Store, workspace: &Path) -> Result<Option<String>> {
-        self.read_usage_inner(store, workspace, false)
+    /// Reports the display email from the same verified account response.
+    /// Claude reports it before usage, including when the usage read later fails.
+    /// A cached session or omitted email emits nothing; no extra read is made.
+    pub fn read_usage(
+        &self,
+        store: &mut Store,
+        workspace: &Path,
+        on_account: impl FnMut(String),
+    ) -> Result<()> {
+        self.read_usage_inner(store, workspace, false, on_account)
     }
     /// A cached/owned usage session is not evidence that a failed connection
     /// recovered. Reconnection requires a fresh official account/usage RPC.
     pub(crate) fn probe_connection(&self, store: &mut Store, workspace: &Path) -> Result<()> {
-        self.read_usage_inner(store, workspace, true).map(|_| ())
+        self.read_usage_inner(store, workspace, true, |_| {})
     }
     fn read_usage_inner(
         &self,
         store: &mut Store,
         workspace: &Path,
         require_read: bool,
-    ) -> Result<Option<String>> {
+        mut on_account: impl FnMut(String),
+    ) -> Result<()> {
         let probe = MetadataProbe::start(self.provider, "usage");
         let result = (|| {
             self.validate()?;
@@ -325,7 +343,7 @@ impl Client {
                 .as_deref()
                 .ok_or_else(|| anyhow::anyhow!("Connect an account before reading usage."))?;
             if !require_read && UsageSession::contains(store, self.provider, account) {
-                return Ok(None);
+                return Ok(());
             }
             match self.provider {
                 Provider::Codex => codex::read_usage(
@@ -334,16 +352,23 @@ impl Client {
                     workspace,
                     self.profile.as_deref(),
                     account,
-                ),
+                )
+                .map(|email| {
+                    if let Some(email) = email {
+                        on_account(email);
+                    }
+                }),
                 Provider::Claude => claude::read_usage(
                     store,
                     &self.executable,
                     workspace,
                     self.profile.as_deref(),
                     account,
+                    !require_read,
+                    on_account,
                 ),
                 Provider::Antigravity => {
-                    antigravity::read_account_usage(store, &self.executable, account).map(|_| None)
+                    antigravity::read_account_usage(store, &self.executable, account)
                 }
             }
         })();
@@ -505,7 +530,7 @@ impl Client {
                     "Check the connection again because a newer check finished before this result could be saved."
                 );
                 // Metadata cannot replace a name edited while the CLI was being read.
-                updated.label = saved.label.clone();
+                updated.retain_display_metadata(saved);
             }
             if let Some(policy) = &store.metadata_policy {
                 policy.save_connection(&updated, catalog.as_deref())?;

@@ -93,9 +93,9 @@ pub(super) fn save_connection(
         .ok_or_else(|| {
             anyhow::anyhow!("The account connection changed before its evidence could be saved")
         })?;
-    let label = saved.label.clone();
-    *saved = client.clone();
-    saved.label = label;
+    let mut updated = client.clone();
+    updated.retain_display_metadata(saved);
+    *saved = updated;
     if let Some(catalog) = catalog {
         settings.runtime.catalog.retain(|entry| {
             !(entry.model.provider == client.provider.identity().0

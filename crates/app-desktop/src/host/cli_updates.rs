@@ -11,7 +11,10 @@ impl AppHost {
                     && client.account == observed.account
                     && client.profile == observed.profile
                     && client.executable == observed.executable
-                    && client.connection_checked_at_ns <= observed.connection_checked_at_ns
+                    // A failed check can finish before this email is drained.
+                    // Fill a missing display value without replacing newer evidence.
+                    && (client.account_email.is_none()
+                        || client.connection_checked_at_ns <= observed.connection_checked_at_ns)
             }) {
                 if client.account_email.as_ref() != Some(&email) {
                     client.account_email = Some(email);
@@ -40,10 +43,10 @@ impl AppHost {
                     && client.profile == update.profile
                     && client.executable == update.executable
             }) {
-                // The check captured metadata before the user may have renamed this account.
-                let label = client.label.clone();
-                *client = update.clone();
-                client.label = label;
+                // The usage handshake or a rename may finish during this check.
+                let mut refreshed = update.clone();
+                refreshed.retain_display_metadata(client);
+                *client = refreshed;
                 if client.compatibility.is_some() {
                     next.runtime.catalog.retain(|entry| {
                         !(entry.model.provider == client.provider.identity().0

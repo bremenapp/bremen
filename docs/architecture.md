@@ -58,6 +58,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 
 ## 데스크톱 연결
 
+- `crates/app-desktop/src/usage_refresh.rs`는 같은 CLI 조회에서 받은 검증된 이메일과 사용량 결과를 따로 호스트에 알린다. Claude 초기화 직후 이메일을 반영하고 조회 실패는 기존 사용량 사본을 보존하며, 종료는 이 화면용 조회 작업자를 기다리지 않는다.
 - `crates/app-desktop/src/host/app_host.rs`는 0.1의 `new_task`, `chat_settings`, `set_chat_model`, `promote_chat`, 첨부·Plan·Rename·Archive 요청을 받는다. 생성은 `crates/app-desktop/src/task_creation.rs`에서 준비하고 호스트가 선택된 첨부를 연결한 뒤 실행한다.
 - 체크아웃 재시도는 같은 생성 작업자를 사용한다. 재시도 중에는 기존 작업의 실행을 막으며, 취소와 호스트 종료는 기존 작업을 Trash로 옮기지 않는다. 성공 뒤 실행을 시작하는 권한은 호스트에 둔다.
 - Native 요청·응답의 필드와 화면 사용법은 Native 파일의 주석을 기준으로 한다. 새 화면은 NewTask를 사용하며 워크트리 생략 요청은 받지 않는다.
