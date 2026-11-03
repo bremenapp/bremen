@@ -10,6 +10,11 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
+pub(crate) fn install_recommendations(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS automatic_role_models(role_id INTEGER PRIMARY KEY REFERENCES roles(id),revision INTEGER NOT NULL);")?;
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoleRef {
     pub id: i64,
@@ -928,6 +933,24 @@ impl Store {
         Ok(role)
     }
 
+    /// Record the exact revision automatically assigned by a connection or
+    /// Restore defaults. Any later user edit invalidates this ownership.
+    pub fn update_role_recommendation(
+        &mut self,
+        expected: RoleRef,
+        definition: RoleDefinition,
+        catalog: &[ModelCapabilities],
+    ) -> Result<RoleRevision> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let role = update_role_in(&tx, expected, definition, catalog)?;
+        tx.execute("INSERT INTO automatic_role_models(role_id,revision) VALUES(?1,?2) ON CONFLICT(role_id) DO UPDATE SET revision=excluded.revision", params![role.reference.id,role.reference.revision])?;
+        refresh_role_crews(&tx, std::slice::from_ref(&role))?;
+        tx.commit()?;
+        Ok(role)
+    }
+
     /// Save role membership; execution settings belong to the selected roles.
     pub fn create_crew_from_roles(
         &mut self,
@@ -1045,7 +1068,8 @@ impl Store {
         Ok(result)
     }
 
-    /// Initialization/connection only. Existing model and effort choices survive.
+    /// Refresh untouched automatic choices. Older assignments without recorded
+    /// provenance are preserved; equality to a recommendation proves no intent.
     #[cfg(target_os = "macos")]
     pub fn fill_recommended_roles(
         &mut self,
@@ -1053,16 +1077,22 @@ impl Store {
         catalog: &[ModelCapabilities],
     ) -> Result<()> {
         for role in self.roles()? {
-            if role.definition.model.is_some() || role.definition.requires_computer_use {
+            let automatic: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM automatic_role_models WHERE role_id=?1 AND revision=?2)",params![role.reference.id,role.reference.revision],|r|r.get(0))?;
+            if (role.definition.model.is_some() && !automatic)
+                || role.definition.requires_computer_use
+            {
                 continue;
             }
             let Some(choice) = recommendations.for_role(&role.definition.name) else {
                 continue;
             };
-            let mut definition = role.definition;
+            let mut definition = role.definition.clone();
             definition.model = choice.model.clone();
-            if definition.effort.is_none() {
+            if automatic || definition.effort.is_none() {
                 definition.effort = choice.effort.clone();
+            }
+            if definition == role.definition {
+                continue;
             }
             // A saved effort or speed is never overwritten to make a default fit.
             let Some(model) = definition.model.as_ref() else {
@@ -1084,7 +1114,13 @@ impl Store {
             )
             .is_ok()
             {
-                self.update_role(role.reference, definition, catalog)?;
+                if automatic || role.reference.revision == 1 {
+                    self.update_role_recommendation(role.reference, definition, catalog)?;
+                } else {
+                    // Filling an empty model does not take ownership of effort
+                    // or instructions the user already edited.
+                    self.update_role(role.reference, definition, catalog)?;
+                }
             }
         }
         Ok(())

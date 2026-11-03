@@ -401,6 +401,89 @@ fn connection_and_first_open_fill_only_empty_roles_without_model_turns() -> Resu
 }
 
 #[test]
+fn a_second_provider_refreshes_only_untouched_automatic_roles() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut host = AppHost::open(root.path())?;
+    host.settings.runtime.clients = vec![client(Provider::Claude)];
+    host.settings.runtime.catalog = [
+        "claude-opus-5-5",
+        "claude-fable-5-1",
+        "claude-haiku-5-5",
+        "claude-sonnet-5-5",
+    ]
+    .map(|model| {
+        cap(
+            Provider::Claude,
+            model,
+            &["low", "medium", "high", "xhigh", "max"],
+            None,
+        )
+    })
+    .to_vec();
+    host.fill_recommended_roles()?;
+    let roles = host.store.roles()?;
+    let coding = roles
+        .iter()
+        .find(|r| r.definition.name == "Coding")
+        .unwrap();
+    assert_eq!(
+        coding.definition.model.as_ref().unwrap().provider,
+        "anthropic"
+    );
+    let review = roles
+        .iter()
+        .find(|r| r.definition.name == "Review")
+        .unwrap();
+    // Even choosing the same displayed model is an explicit user edit.
+    let chosen = host.store.update_role(
+        review.reference,
+        review.definition.clone(),
+        &host.settings.runtime.catalog,
+    )?;
+    host.settings.runtime.clients.push(client(Provider::Codex));
+    host.settings
+        .runtime
+        .catalog
+        .extend(
+            ["gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-terra"].map(|model| {
+                cap(
+                    Provider::Codex,
+                    model,
+                    &["low", "medium", "high", "xhigh", "max"],
+                    Some("medium"),
+                )
+            }),
+        );
+    host.fill_recommended_roles()?;
+    let after = host.store.roles()?;
+    assert_eq!(
+        after
+            .iter()
+            .find(|r| r.definition.name == "Coding")
+            .unwrap()
+            .definition
+            .model
+            .as_ref()
+            .unwrap()
+            .model,
+        "gpt-6.1-sol"
+    );
+    assert_eq!(
+        serde_json::to_value(
+            after
+                .iter()
+                .find(|r| r.reference.id == chosen.reference.id)
+                .unwrap()
+        )?,
+        serde_json::to_value(chosen)?
+    );
+    let before = serde_json::to_value(&after)?;
+    host.fill_recommended_roles()?;
+    assert_eq!(serde_json::to_value(host.store.roles()?)?, before);
+    Ok(())
+}
+
+#[test]
 fn batch_recommendations_refresh_each_crew_once_and_skip_unchanged_roles() -> Result<()> {
     let (_root, mut host) = host()?;
     let before = host.store.default_crew()?;

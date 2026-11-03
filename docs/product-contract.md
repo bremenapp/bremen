@@ -14,6 +14,7 @@
 - 기본 역할은 Lead·Quick·Research·Product·Design·Architecture·Coding·Review다. Lead·Product·Design은 Opus 5.5, Architecture는 Fable 5.1, Quick은 GPT-6.1 Terra, Research·Review는 GPT-6 Astra, Coding은 GPT-6.1 Sol을 사용한다.
 - Review의 effort는 Max이며 매번 새 세션으로 시작한다. 나머지는 CLI가 보고한 기본 effort를 사용하고, Claude의 기본값을 보고하지 않는 CLI에서는 해당 모델의 문서화된 기본값을 지원 목록과 대조한다.
 - 한 제공사만 연결되면 연결된 카탈로그에서 같은 급의 후보를 사용한다. 지원하지 않는 설정을 임의의 낮은 값으로 바꾸지 않는다.
+- 나중에 제공사를 연결하면 자동 배정 뒤 수정하지 않은 역할만 새 추천으로 갱신한다. 사용자가 역할을 수정했거나 배정 출처를 확인할 수 없는 기존 값은 보존하며, 기본 역할 복원은 자동 추천으로 돌린다.
 - 기본 역할 복원은 기본 지침·이름·표식과 연결된 카탈로그의 추천 모델을 되돌린다. 연결된 후보가 없으면 모델을 비워 두고, 기존 작업의 설정 사본은 바꾸지 않는다.
 - 기본 팀은 Product build, Bug fix, Design pass, Research다. 각각 Lead에 Product·Design·Architecture·Coding·Review, Coding·Review, Design·Coding·Review, Research·Review를 더한다.
 - Let Lead choose는 저장된 역할로 바로 시작한다. 역할 배정이나 Review 호출 순서를 앱이 고정하지 않는다.
