@@ -484,7 +484,7 @@ private func checkTaskAlerts() {
   let error = #"{"kind":"stopped","reason":"error","detail":null,"resets_ms":null}"#
   for (reason, message) in [
     ("workspace_changed", "Review the changed files and choose Use current files"),
-    ("queued", "Queued messages are ready. Choose Run.")
+    ("queued", "Queued messages are ready. Choose Resume.")
   ] {
     let status = row(1, #"{"kind":"response_needed","reason":"\#(reason)","detail":null,"resets_ms":null}"#).status!
     precondition(TaskAlerts.body(status) == message)

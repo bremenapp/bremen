@@ -409,7 +409,7 @@ private struct OutsideChangesChoices: View {
     VStack(alignment: .leading, spacing: 0) {
       Text("Files changed outside this task").font(Typeface.text(15, .medium)).foregroundStyle(Palette.ink).frame(height: 22)
         .padding(EdgeInsets(top: 10, leading: 10, bottom: 12, trailing: 10))
-        .tip("Queued messages stay; Run sends them when you're ready.")
+        .tip("Queued messages stay; Resume sends them when you're ready.")
       ChoiceRow(index: 1, title: "Use current files", selected: chosen == 0) { chosen = 0 }
       SheetFooter(enabled: model.canAct && model.control?.running != true && chosen != nil) { model.action(.reconcileWorkspace) }
     }
