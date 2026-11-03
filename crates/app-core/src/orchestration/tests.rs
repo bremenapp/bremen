@@ -171,8 +171,9 @@ fn a_resumed_lead_does_not_resend_its_previous_report_as_instructions() -> Resul
     old.feedback = response.into();
     let request = storage::lead_request(&crew, &old, &old.feedback)?;
     let (before, _) = prompt::build(&f.store, &old, &request, true, true)?;
-    assert_eq!(before.input.total_bytes, 1180);
-    assert_eq!(after.input.total_bytes, 136);
+    let completion = after.input.pieces["completion"] + 2;
+    assert_eq!(before.input.total_bytes, 1180 + completion);
+    assert_eq!(after.input.total_bytes, 136 + completion);
     assert_eq!(ids.len(), 1);
     assert_eq!(after.text.matches(answer).count(), 1);
     assert!(!after.text.contains(response));
@@ -209,6 +210,19 @@ fn completion_protocol_is_attached_to_the_lead_not_delegated_roles() -> Result<(
         .as_str()
         .unwrap()
         .contains("Required before the final report"));
+    for resumed in [false, true] {
+        let (lead, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, resumed)?;
+        assert_eq!(
+            lead.text
+                .matches("call team_finish before the final report")
+                .count(),
+            1
+        );
+        assert!(lead.input.pieces.contains_key("completion"));
+        let (worker, _) = prompt::build(&f.store, &f.flow, &f.flow.source, false, resumed)?;
+        assert!(!worker.input.pieces.contains_key("completion"));
+        assert!(!worker.text.contains("team_finish"));
+    }
     Ok(())
 }
 

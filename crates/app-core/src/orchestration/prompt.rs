@@ -119,6 +119,11 @@ pub(super) fn build(
                     .join("\n\n"),
             );
         }
+        // Resumed CLIs retain the original system prompt. Put the completion
+        // boundary in every Lead input as well, including a follow-up answer.
+        if !store.is_standalone_chat(flow.task_id)? {
+            push("completion", "Complete this turn's requested work, then call team_finish before the final report. Use team_ask only if a user decision blocks the work.".into());
+        }
     }
     if parts.is_empty() {
         parts.push("Continue from the saved conversation and current task.".into());
