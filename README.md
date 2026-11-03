@@ -34,4 +34,4 @@ open target/macos/release/Bremen.app
 
 The build reads the display name and fixed installation IDs from [product.json](product.json). To run with separate test data, set `DESKTOP_APP_DATA` to an absolute directory path.
 
-Run `./scripts/check.sh` during development. `./scripts/check-native-core.sh` checks the core and Native data contract offline; subscription trials wait for a separate instruction after screen integration.
+Run `./scripts/check.sh` during development. `./scripts/check-native-core.sh` checks the core and Native data contract offline.
