@@ -79,6 +79,8 @@ pub struct Snapshot {
     pub revision: u64,
     pub workflow_revision: i64,
     pub running: bool,
+    pub retrying_connection: bool,
+    pub connection_retry_at_ms: Option<i64>,
     pub cancelling: bool,
     pub recovering: bool,
     pub recovery: Option<ProcessOwner>,
@@ -268,6 +270,8 @@ pub(super) struct State {
     pub(super) answer: Option<ApprovalResponse>,
     pub(super) status: Option<String>,
     pub(super) waiting_until: Option<i64>,
+    pub(super) retrying_connection: bool,
+    pub(super) connection_retry_at_ms: Option<i64>,
     pub(super) reset_ms: Option<i64>,
 }
 impl State {
@@ -363,12 +367,14 @@ impl TaskController {
             revision: state.revision,
             workflow_revision: flow.revision,
             running: state.running,
+            retrying_connection: state.retrying_connection,
+            connection_retry_at_ms: state.connection_retry_at_ms,
             running_role: if state.running && !state.cancelling {
                 store.running_role(self.task_id)?
             } else {
                 None
             },
-            lead_stop_reason: if state.running
+            lead_stop_reason: if (state.running && !state.retrying_connection)
                 || limit.is_some()
                 || matches!(task.state, TaskState::Interrupted | TaskState::Completed)
             {
@@ -899,114 +905,143 @@ impl TaskController {
         );
         let worker = thread::Builder::new()
             .name("app-task".into())
-            .spawn(move || loop {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "The task worker must finalize its state after a panic."
-                )]
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let waiting_policy = config
-                        .policy
-                        .read()
-                        .expect("Runtime settings must not be used after a panicking update")
-                        .clone();
-                    let status = run(&path, task_id, &config, shared.clone(), revision)?;
-                    if let flow::Status::QuotaWait { resets_ms, reason } = &status {
-                        if wait_for_reset(&shared, *resets_ms, reason, || {
-                            *config.policy.read().expect(
-                                "Runtime settings must not be used after a panicking update",
-                            ) != waiting_policy
-                                || Store::open(&path)
-                                    .and_then(|store| store.limit_question(task_id))
-                                    .map_or(true, |question| {
-                                        question
-                                            .is_none_or(|q| !q.waiting || q.resets_ms != *resets_ms)
-                                    })
-                        }) {
-                            // Cancellation or new input may have changed the workflow.
-                            let current = Store::open(&path)
-                                .and_then(|store| store.workflow(task_id))
-                                .ok()
-                                .flatten();
-                            if let Some(saved) = current {
-                                revision = saved.revision;
-                                return Ok::<_, anyhow::Error>(flow::Status::Advanced);
+            .spawn(move || {
+                let mut retry_delay = std::time::Duration::from_secs(1);
+                loop {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "The task worker must finalize its state after a panic."
+                    )]
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let waiting_policy = config
+                            .policy
+                            .read()
+                            .expect("Runtime settings must not be used after a panicking update")
+                            .clone();
+                        let status = run(&path, task_id, &config, shared.clone(), revision)?;
+                        if let flow::Status::QuotaWait { resets_ms, reason } = &status {
+                            if wait_for_reset(&shared, *resets_ms, reason, || {
+                                *config.policy.read().expect(
+                                    "Runtime settings must not be used after a panicking update",
+                                ) != waiting_policy
+                                    || Store::open(&path)
+                                        .and_then(|store| store.limit_question(task_id))
+                                        .map_or(true, |question| {
+                                            question.is_none_or(|q| {
+                                                !q.waiting || q.resets_ms != *resets_ms
+                                            })
+                                        })
+                            }) {
+                                // Cancellation or new input may have changed the workflow.
+                                let current = Store::open(&path)
+                                    .and_then(|store| store.workflow(task_id))
+                                    .ok()
+                                    .flatten();
+                                if let Some(saved) = current {
+                                    revision = saved.revision;
+                                    return Ok::<_, anyhow::Error>(flow::Status::Advanced);
+                                }
+                            }
+                        }
+                        Ok(status)
+                    }));
+                    if matches!(result, Ok(Ok(flow::Status::Advanced))) {
+                        continue;
+                    }
+                    let mut result_reason = match &result {
+                        Ok(Ok(flow::Status::Paused(_))) | Ok(Err(_)) | Err(_) => {
+                            Some(TaskStatusReason::Error)
+                        }
+                        Ok(Ok(flow::Status::Interrupted)) => Some(TaskStatusReason::Interrupted),
+                        _ => None,
+                    };
+                    let mut status = match result {
+                        Ok(Ok(status)) => match status {
+                            flow::Status::Completed => "Task completed".into(),
+                            flow::Status::Interrupted => "Task interrupted".into(),
+                            flow::Status::AwaitingInput(_) => "Awaiting a response".into(),
+                            flow::Status::Paused(error) => format!("Execution stopped: {error}"),
+                            flow::Status::QuotaWait { reason, .. } => {
+                                format!("Usage limit wait stopped: {reason}")
+                            }
+                            flow::Status::Advanced => unreachable!(),
+                        },
+                        Ok(Err(error)) => format!("Execution stopped: {error:#}"),
+                        Err(_) => {
+                            "The worker exited. Confirm termination before resuming the task."
+                                .into()
+                        }
+                    };
+                    match recovery::after_run(&path, task_id, shared.clone()) {
+                        Ok(true) => {
+                            match super::connection_retry::wait(
+                                &path,
+                                task_id,
+                                &config,
+                                shared.clone(),
+                                &mut retry_delay,
+                            ) {
+                                Ok(Some(next)) => {
+                                    revision = next;
+                                    continue;
+                                }
+                                Ok(None) => {}
+                                Err(error) => {
+                                    status = format!("{status}. Reconnection stopped: {error:#}");
+                                }
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            status = format!(
+                                "{status}. Checking that the run stopped failed: {error:#}"
+                            );
+                        }
+                    }
+                    let mut state = shared.lock();
+                    // Serialize the final inbox check with receipt, so a message
+                    // racing worker shutdown either joins this worker or starts the next.
+                    if !state.closed {
+                        let next = (|| -> Result<Option<i64>> {
+                            let mut store = Store::open(&path)?;
+                            if store.pending_messages(task_id)? != 0 {
+                                store.continue_git_workspace(task_id)?;
+                            }
+                            let mut saved = store.workflow(task_id)?.context("missing workflow")?;
+                            Ok(store
+                                .apply_pending_messages(&mut saved)?
+                                .then_some(saved.revision))
+                        })();
+                        match next {
+                            Ok(Some(next)) => {
+                                revision = next;
+                                state.pending = None;
+                                state.answer = None;
+                                state.cancelling = false;
+                                drop(state);
+                                continue;
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                result_reason = Some(TaskStatusReason::Error);
+                                status = format!(
+                                    "Message saved. Execution needs checking first: {error:#}"
+                                )
                             }
                         }
                     }
-                    Ok(status)
-                }));
-                if matches!(result, Ok(Ok(flow::Status::Advanced))) {
-                    continue;
+                    state.running = false;
+                    state.waiting_until = None;
+                    state.reset_ms = None;
+                    state.pending = None;
+                    state.queued_requests = 0;
+                    state.answer = None;
+                    state.status = Some(status);
+                    state.result_reason = result_reason;
+                    state.changed();
+                    shared.ready.notify_all();
+                    break;
                 }
-                let mut result_reason = match &result {
-                    Ok(Ok(flow::Status::Paused(_))) | Ok(Err(_)) | Err(_) => {
-                        Some(TaskStatusReason::Error)
-                    }
-                    Ok(Ok(flow::Status::Interrupted)) => Some(TaskStatusReason::Interrupted),
-                    _ => None,
-                };
-                let mut status = match result {
-                    Ok(Ok(status)) => match status {
-                        flow::Status::Completed => "Task completed".into(),
-                        flow::Status::Interrupted => "Task interrupted".into(),
-                        flow::Status::AwaitingInput(_) => "Awaiting a response".into(),
-                        flow::Status::Paused(error) => format!("Execution stopped: {error}"),
-                        flow::Status::QuotaWait { reason, .. } => {
-                            format!("Usage limit wait stopped: {reason}")
-                        }
-                        flow::Status::Advanced => unreachable!(),
-                    },
-                    Ok(Err(error)) => format!("Execution stopped: {error:#}"),
-                    Err(_) => {
-                        "The worker exited. Confirm termination before resuming the task.".into()
-                    }
-                };
-                if let Err(error) = recovery::after_run(&path, task_id, shared.clone()) {
-                    status = format!("{status}. Checking that the run stopped failed: {error:#}");
-                }
-                let mut state = shared.lock();
-                // Serialize the final inbox check with receipt, so a message
-                // racing worker shutdown either joins this worker or starts the next.
-                if !state.closed {
-                    let next = (|| -> Result<Option<i64>> {
-                        let mut store = Store::open(&path)?;
-                        if store.pending_messages(task_id)? != 0 {
-                            store.continue_git_workspace(task_id)?;
-                        }
-                        let mut saved = store.workflow(task_id)?.context("missing workflow")?;
-                        Ok(store
-                            .apply_pending_messages(&mut saved)?
-                            .then_some(saved.revision))
-                    })();
-                    match next {
-                        Ok(Some(next)) => {
-                            revision = next;
-                            state.pending = None;
-                            state.answer = None;
-                            state.cancelling = false;
-                            drop(state);
-                            continue;
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            result_reason = Some(TaskStatusReason::Error);
-                            status =
-                                format!("Message saved. Execution needs checking first: {error:#}")
-                        }
-                    }
-                }
-                state.running = false;
-                state.waiting_until = None;
-                state.reset_ms = None;
-                state.pending = None;
-                state.queued_requests = 0;
-                state.answer = None;
-                state.status = Some(status);
-                state.result_reason = result_reason;
-                state.changed();
-                shared.ready.notify_all();
-                break;
             });
         match worker {
             #[expect(

@@ -338,6 +338,19 @@ fn current_folder_keeps_local_git_writable_and_remote_hook() -> Result<()> {
 
 #[test]
 fn hook_bypass_and_packed_task_ref_have_explicit_limits() -> Result<()> {
+    // The supported Claude/Codex command sandboxes do not bind remote Git
+    // updates to a commit receipt. Exercise real Git against disposable remotes.
+    for provider in ["claude", "codex"] {
+        if provider == "codex" && Command::new("codex").arg("--version").output().is_err() {
+            continue;
+        }
+        let remote = Fixture::try_new(true, true)?;
+        remote.succeeds(
+            provider,
+            &["push", "--no-verify", "--delete", "origin", "other"],
+        )?;
+    }
+
     let f = Fixture::try_new(true, true)?;
     let branch = f
         .store

@@ -590,3 +590,23 @@ extension NativeRequests {
     let reference: ServerReference
   }
 }
+
+extension NativeRequests {
+  // Available without an open task view, including creation failures that have
+  // retained_task_id but no workflow. Show preserved_path and checkout_commit
+  // before RetryWorkspace; token is bound to the current preparation record.
+  struct WorkspaceRetryInfo: NativeRequest {
+    static let operation = "workspace_retry_info"
+    typealias Reply = WorkspaceRetryInfoData
+    let task_id: Int64
+  }
+  // Explicit retry allocates a new directory and branch, preserving every old
+  // partial file. PollTaskCreation/CancelTaskCreation use the returned operation_id.
+  // Cancelling a retry preserves the existing task and its conversation.
+  struct RetryWorkspace: NativeRequest {
+    static let operation = "retry_workspace"
+    typealias Reply = TaskCreation
+    let task_id: Int64
+    let token: String
+  }
+}

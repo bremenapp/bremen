@@ -52,7 +52,10 @@ mod git_workspace;
 #[cfg(target_os = "macos")]
 pub mod work;
 #[cfg(target_os = "macos")]
-pub use git_workspace::{GitCreationControl, GitCreationPhase, GitCreationSnapshot, GitStart};
+pub use git_workspace::{
+    GitCreationControl, GitCreationPhase, GitCreationSnapshot, GitStart, WorkspaceRetry,
+    WorkspaceRetryInfo,
+};
 #[cfg(target_os = "macos")]
 mod identity;
 #[cfg(target_os = "macos")]

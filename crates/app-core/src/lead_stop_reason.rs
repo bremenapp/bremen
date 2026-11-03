@@ -22,6 +22,13 @@ impl std::fmt::Display for LeadStopReason {
 }
 impl std::error::Error for LeadStopReason {}
 impl LeadStopReason {
+    pub(crate) fn retryable_error(error: &anyhow::Error) -> bool {
+        error.is::<crate::providers::ConnectionLost>()
+            || error.downcast_ref::<Self>() == Some(&Self::Disconnected)
+            || error
+                .downcast_ref::<crate::providers::CompatibilityError>()
+                .is_some_and(|e| e.retryable)
+    }
     pub(crate) fn from_error(error: &anyhow::Error) -> Self {
         if let Some(reason) = error.downcast_ref::<Self>() {
             return *reason;
@@ -59,6 +66,12 @@ impl LeadStopReason {
 }
 pub(crate) fn install(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS task_stop_reasons(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,data TEXT NOT NULL);")?;
+    let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_stop_reasons') WHERE name='retryable')",[],|r|r.get(0))?;
+    if !exists {
+        db.execute_batch(
+            "ALTER TABLE task_stop_reasons ADD COLUMN retryable INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
     Ok(())
 }
 impl Store {
@@ -74,8 +87,20 @@ impl Store {
         data.map(crate::store::decode).transpose()
     }
     pub(crate) fn record_lead_error(&self, id: i64, error: &anyhow::Error) -> Result<()> {
-        self.db.execute("INSERT INTO task_stop_reasons(task_id,data) VALUES(?1,?2) ON CONFLICT(task_id) DO UPDATE SET data=excluded.data",rusqlite::params![id,crate::store::encode(&LeadStopReason::from_error(error))?])?;
+        self.db.execute("INSERT INTO task_stop_reasons(task_id,data,retryable) VALUES(?1,?2,?3) ON CONFLICT(task_id) DO UPDATE SET data=excluded.data,retryable=excluded.retryable",rusqlite::params![id,crate::store::encode(&LeadStopReason::from_error(error))?, LeadStopReason::retryable_error(error)])?;
         Ok(())
+    }
+    pub(crate) fn can_retry_connection(&self, id: i64) -> Result<bool> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT retryable FROM task_stop_reasons WHERE task_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false)
+            && self.lead_stop_reason(id)? == Some(LeadStopReason::Disconnected))
     }
     pub(crate) fn clear_lead_error(&self, id: i64) -> Result<()> {
         self.db

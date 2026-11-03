@@ -1,6 +1,7 @@
 //! Application-owned execution with detachable task views. Only an explicit
 //! client action starts a worker; pending permissions are never replayed.
 mod cleanup;
+mod connection_retry;
 mod overview;
 mod recovery;
 mod runtime;

@@ -119,6 +119,9 @@ pub struct GitWorktree {
 /// A linked Git worktree on a task branch starting at `source_head`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitWorkspace {
+    /// Retry/restore checkout input; `source_head` remains the task's diff baseline.
+    #[serde(default)]
+    pub checkout_commit: Option<String>,
     /// The checkout was removed; the branch and ownership record remain for continuation.
     #[serde(default)]
     pub retired: bool,

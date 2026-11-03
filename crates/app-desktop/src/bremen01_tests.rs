@@ -348,11 +348,26 @@ fn native_contract_matches_swift() -> Result<()> {
         .find(|r| r.definition.name == "Coding")
         .unwrap();
     let path = p.root.path().join("core-contract.json");
+    // Use a real interrupted checkout quote. The transport wait fixture reuses
+    // the real snapshot shape without starting another model or network call.
+    init_creation_project(&p)?;
+    let retry_task = host.store.create_git_task("Interrupted", &p.workspace)?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute(
+        "UPDATE git_workspaces SET data=json_set(data,'$.phase','Preparing') WHERE task_id=?1",
+        [retry_task.id],
+    )?;
+    let workspace_retry = host.store.workspace_retry_info(retry_task.id)?;
+    let mut reconnecting = serde_json::to_value(&running)?;
+    reconnecting["retrying_connection"] = json!(true);
+    reconnecting["connection_retry_at_ms"] = json!(1_900_000_000_000_i64);
+    reconnecting["lead_stop_reason"] = json!("disconnected");
     fs::write(
         &path,
         serde_json::to_vec(&json!({
             "task_id":p.task.id,"chat_id":chat.id,"pending":pending,"home":home,
             "plan":host.store.task_plan(p.task.id)?,"running":running,"servers":servers,
+            "reconnecting":reconnecting,"workspace_retry":workspace_retry,
             "role":role,"chat":host.store.chat_settings(chat.id)?,"report":host.store.report(p.task.id)?,
             "reasons":[app_core::LeadStopReason::SignedOut,app_core::LeadStopReason::Disconnected,app_core::LeadStopReason::Other]
         }))?,
@@ -364,7 +379,7 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 7);
+    assert_eq!(requests.len(), 9);
     assert!(
         matches!(&requests[0],Request::Action{action:Action::RespondNative{instructions:Some(text),..},..} if text=="Explain instead")
     );
@@ -375,6 +390,12 @@ fn native_contract_matches_swift() -> Result<()> {
             ..
         }
     ));
+    assert!(
+        matches!(&requests[7], Request::WorkspaceRetryInfo { task_id } if *task_id == p.task.id)
+    );
+    assert!(
+        matches!(&requests[8], Request::RetryWorkspace { task_id, token } if *task_id == p.task.id && token == &workspace_retry.retry.unwrap().token)
+    );
     for request in requests {
         if matches!(request, Request::StopServer { .. }) {
             host.dispatch(request)?;
@@ -422,13 +443,17 @@ fn session_approval_echoes_the_platform_grant_without_expanding_it() -> Result<(
 }
 
 #[test]
-fn lead_stop_reason_distinguishes_expired_login_and_closed_transport() -> Result<()> {
+fn lead_stop_reason_distinguishes_expired_login_and_reconnecting_transport() -> Result<()> {
     for signed_out in [true, false] {
         let (p, mut host) = fixture()?;
         if signed_out {
             p.mode(FixtureProvider::Codex, "signed-out")?;
         } else {
-            command(&p, &host, "print('never approved')")?;
+            command(
+                &p,
+                &host,
+                "open('unapproved-transport','w').write('forbidden')",
+            )?;
             let path = p.root.path().join("codex/workflow.json");
             let mut plan: Value = serde_json::from_slice(&fs::read(&path)?)?;
             plan["during_approval"] = json!("disconnect");
@@ -442,7 +467,8 @@ fn lead_stop_reason_distinguishes_expired_login_and_closed_transport() -> Result
                 b"release",
             )?;
         }
-        let stopped = wait(&host, |s| !s.running)?;
+        let stopped = wait(&host, |s| !s.running || s.retrying_connection)?;
+        assert_eq!(stopped.retrying_connection, !signed_out);
         assert_eq!(
             stopped.lead_stop_reason,
             Some(if signed_out {
@@ -452,6 +478,187 @@ fn lead_stop_reason_distinguishes_expired_login_and_closed_transport() -> Result
             })
         );
         host.dispatch(Request::Shutdown {})?;
+        assert!(!p.workspace.join("unapproved-transport").exists());
     }
+    Ok(())
+}
+
+#[test]
+fn lost_connection_retries_the_same_account_after_official_metadata_recovers() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    // This legacy fixture otherwise has no initial-delivery receipt. NewTask
+    // always saves this pending receipt before starting its worker.
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute(
+        "UPDATE tasks SET initial_delivery='{\"state\":\"pending\"}' WHERE id=?1",
+        [p.task.id],
+    )?;
+    p.mode(FixtureProvider::Codex, "offline-transport")?;
+    run(&mut host)?;
+    let waiting = wait(&host, |s| s.retrying_connection)?;
+    assert_eq!(
+        waiting.lead_stop_reason,
+        Some(app_core::LeadStopReason::Disconnected)
+    );
+    assert!(waiting.running && waiting.connection_retry_at_ms.is_some());
+    assert!(!p.root.path().join("codex/account-turns").exists());
+    p.mode(FixtureProvider::Codex, "")?;
+    wait(&host, |s| !s.running)?;
+    assert_eq!(
+        fs::read_to_string(p.root.path().join("codex/account-turns"))?
+            .lines()
+            .count(),
+        1
+    );
+    assert_eq!(host.store.report(p.task.id)?.attempts.len(), 1);
+    assert!(!snapshot(&host)?.retrying_connection);
+    Ok(())
+}
+
+#[test]
+fn connection_wait_is_cancelled_without_a_model_call_or_an_automatic_restart() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute(
+        "UPDATE tasks SET initial_delivery='{\"state\":\"pending\"}' WHERE id=?1",
+        [p.task.id],
+    )?;
+    p.mode(FixtureProvider::Codex, "offline-transport")?;
+    run(&mut host)?;
+    let waiting = wait(&host, |s| s.retrying_connection)?;
+    apply(
+        &mut host,
+        Action::Cancel {
+            session: waiting.session,
+            revision: waiting.revision,
+            workflow_revision: Some(waiting.workflow_revision),
+            owner: None,
+        },
+    )?;
+    wait(&host, |s| !s.running)?;
+    assert!(!p.root.path().join("codex/account-turns").exists());
+    assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
+    Ok(())
+}
+
+#[test]
+fn losing_login_while_reconnecting_stops_automatic_retries() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute(
+        "UPDATE tasks SET initial_delivery='{\"state\":\"pending\"}' WHERE id=?1",
+        [p.task.id],
+    )?;
+    p.mode(FixtureProvider::Codex, "offline-transport")?;
+    run(&mut host)?;
+    wait(&host, |s| s.retrying_connection)?;
+    p.mode(FixtureProvider::Codex, "signed-out")?;
+    let stopped = wait(&host, |s| !s.running)?;
+    assert_eq!(
+        stopped.lead_stop_reason,
+        Some(app_core::LeadStopReason::SignedOut)
+    );
+    assert!(!stopped.retrying_connection);
+    assert!(!p.root.path().join("codex/account-turns").exists());
+    Ok(())
+}
+
+#[test]
+fn worktree_retry_api_preserves_partial_files_and_keeps_the_task_id() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    init_creation_project(&p)?;
+    let team = host.store.default_crew()?.reference;
+    let task = host.store.create_git_task_with_saved_crew(
+        "Retry checkout",
+        &p.workspace,
+        "main",
+        Some(team.id),
+    )?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute(
+        "UPDATE git_workspaces SET data=json_set(data,'$.phase','Preparing') WHERE task_id=?1",
+        [task.id],
+    )?;
+    db.execute(
+        "UPDATE tasks SET state='\"Blocked\"' WHERE id=?1",
+        [task.id],
+    )?;
+    fs::write(task.workspace.join("tracked.txt"), "partial user edit")?;
+    let info = host.dispatch(Request::WorkspaceRetryInfo { task_id: task.id })?;
+    let token = info["retry"]["token"].as_str().unwrap().to_owned();
+    let operation = host.dispatch(Request::RetryWorkspace {
+        task_id: task.id,
+        token: token.clone(),
+    })?;
+    let done = finish_creation(&mut host, operation["operation_id"].as_str().unwrap())?;
+    assert_eq!(done["state"], "ready", "{done}");
+    assert_eq!(done["result"]["task_id"], task.id);
+    assert_ne!(host.store.task(task.id)?.workspace, task.workspace);
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt"))?,
+        "partial user edit"
+    );
+    wait(&host, |s| !s.running)?;
+    assert_eq!(host.store.report(task.id)?.attempts.len(), 1);
+    let now = host.dispatch(Request::WorkspaceRetryInfo { task_id: task.id })?;
+    assert!(now["retry"].is_null());
+    assert_eq!(now["preserved_paths"][0], task.workspace.to_str().unwrap());
+    assert!(host
+        .dispatch(Request::RetryWorkspace {
+            task_id: task.id,
+            token
+        })
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn cancelling_worktree_retry_keeps_existing_history_and_never_runs_it() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    init_creation_project(&p)?;
+    let team = host.store.default_crew()?.reference;
+    let task = host.store.create_git_task_with_saved_crew(
+        "Cancel checkout retry",
+        &p.workspace,
+        "main",
+        Some(team.id),
+    )?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute(
+        "UPDATE git_workspaces SET data=json_set(data,'$.phase','Preparing') WHERE task_id=?1",
+        [task.id],
+    )?;
+    db.execute(
+        "UPDATE tasks SET state='\"Blocked\"' WHERE id=?1",
+        [task.id],
+    )?;
+    fs::write(task.workspace.join("keep-me"), "partial")?;
+    let info = host.dispatch(Request::WorkspaceRetryInfo { task_id: task.id })?;
+    let operation = host.dispatch(Request::RetryWorkspace {
+        task_id: task.id,
+        token: info["retry"]["token"].as_str().unwrap().to_owned(),
+    })?;
+    let id = operation["operation_id"].as_str().unwrap().to_owned();
+    host.dispatch(Request::CancelTaskCreation {
+        operation_id: id.clone(),
+    })?;
+    let done = finish_creation(&mut host, &id)?;
+    assert_eq!(done["state"], "cancelled", "{done}");
+    assert!(!db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_trash WHERE task_id=?1)",
+        [task.id],
+        |r| r.get::<_, bool>(0)
+    )?);
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("keep-me"))?,
+        "partial"
+    );
+    assert!(host.store.report(task.id)?.attempts.is_empty());
+    host.dispatch(Request::Shutdown {})?;
+    assert!(!db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_trash WHERE task_id=?1)",
+        [task.id],
+        |r| r.get::<_, bool>(0)
+    )?);
     Ok(())
 }

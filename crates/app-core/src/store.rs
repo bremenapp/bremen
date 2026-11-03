@@ -663,6 +663,8 @@ impl Store {
         crate::role_stop::install(&db)?;
         crate::lead_stop_reason::install(&db)?;
         #[cfg(target_os = "macos")]
+        crate::git_workspace::install_retries(&db)?;
+        #[cfg(target_os = "macos")]
         crate::attachment::install(&db)?;
         crate::thread::install(&db)?;
         #[cfg(target_os = "macos")]

@@ -34,6 +34,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 
 - `crates/app-core/src/git_workspace`는 선택 브랜치의 커밋에서 Git의 공식 worktree 명령으로 브랜치와 폴더를 만든다. 원본 index·dirty 파일은 입력으로 사용하지 않는다.
 - 소유 경로·디렉터리 정체성·Git 관리 경로·실행 lease를 확인한 뒤 생성·복원·제거한다. 중단된 체크아웃은 자동 재실행으로 부분 파일을 덮어쓰지 않는다.
+- `crates/app-core/src/git_workspace/workspace_retry.rs`는 중단된 체크아웃의 명시적 재시도를 맡는다. 경로·소유권·시작 커밋을 확인한 사본에 토큰을 붙이고, 같은 작업에 새 경로와 브랜치를 배정한다. 이전 경로와 Git 등록은 별도 기록으로 보존하고, 복원할 커밋과 전체 변경의 기준 커밋을 구분한다.
 - `.env` 복사는 Git의 ignored 목록에서 일반 파일만 고르며 링크를 따라 읽거나 목적지 파일을 덮어쓰지 않는다. 환경 파일 내용은 모델 입력이나 데이터베이스에 복제하지 않는다.
 - 깨끗한 워크트리를 제거해도 Git 브랜치와 작업 이력을 보존한다. 새 입력이 오면 병합 전에는 같은 브랜치를 복원하고, 새 병합 관측 뒤에는 저장된 시작 브랜치에서 새 브랜치로 이어 간다.
 - `crates/app-core/src/git_protection.rs`는 작업별 Git 메타데이터 쓰기 범위와 hook을 관리한다. hook은 원격 승인 경계를 대신하지 않는다.
@@ -45,6 +46,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - `crates/app-core/src/interactive/overview.rs`는 페이지와 독립적인 응답 필요 수·실행 수·알림 상태를 만든다. 절전과 종료 확인은 알림 목록이 아닌 전역 실행 수를 사용한다.
 - 공식 한도 대기는 Native 질문을 숨기고 해제 시각과 같은 모델을 유지하며, 살아 있는 앱 작업자만 해제 시각 뒤 다시 admission을 확인한다. 앱 재시작은 저장된 입력이나 승인을 자동 실행하지 않는다.
 - `crates/app-core/src/lead_stop_reason.rs`는 구조화된 계정·통신 오류를 로그인 종료와 연결 단절로 구분해 저장한다. CLI 응답 문구를 해석해 분류하지 않는다.
+- `crates/app-core/src/interactive/connection_retry.rs`는 확인된 연결 단절 뒤 같은 작업자에서 재시도를 기다린다. 공식 메타데이터를 새로 읽은 뒤 기존 admission을 다시 거치며 계정·모델을 바꾸지 않는다. 입력 전달과 소유권이 확인된 경우에만 이어 가고, Stop·종료·로그인 해제는 대기를 끝낸다. 앱 재시작으로 이 작업자를 복원하지 않는다.
 - `crates/app-core/src/role_stop.rs`는 위임된 역할의 현재 lease를 중단한다. 정리 뒤 Lead에게 lease를 돌려주며 전체 취소가 들어오면 Lead 중단을 우선한다.
 - `crates/app-core/src/running_command.rs`는 종료하지 않은 도구의 첫 관측 시각을 제공한다. 시각은 이후 상태 갱신에도 유지한다.
 - `crates/app-core/src/role_server.rs`와 `crates/app-core/src/server_socket.c`는 Darwin libproc으로 소유한 실행 그룹의 TCP 수신 소켓을 읽는다. 서버 중단은 프로세스 시작 식별자와 현재 소유권을 다시 확인하고 종료를 관측한다.
@@ -53,6 +55,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 ## 데스크톱 연결
 
 - `crates/app-desktop/src/host/app_host.rs`는 0.1의 `new_task`, `chat_settings`, `set_chat_model`, `promote_chat`, 첨부·Plan·Rename·Archive 요청을 받는다. 생성은 `crates/app-desktop/src/task_creation.rs`에서 준비하고 호스트가 선택된 첨부를 연결한 뒤 실행한다.
+- 체크아웃 재시도는 같은 생성 작업자를 사용한다. 재시도 중에는 기존 작업의 실행을 막으며, 취소와 호스트 종료는 기존 작업을 Trash로 옮기지 않는다. 성공 뒤 실행을 시작하는 권한은 호스트에 둔다.
 - Native 요청·응답의 필드와 화면 사용법은 Native 파일의 주석을 기준으로 한다. 새 화면은 NewTask를 사용하며 워크트리 생략 요청은 받지 않는다.
 - 검색·파일 트리·파일 미리보기·프로젝트 이름 변경과 숨기기·역할 직접 질문·추천 역할 추가·CLI 자체 업데이트 요청은 제거한다. 저장된 프로젝트 설정과 과거 역할 질문의 재개 경로, 계정 연결 검사는 이력 호환과 복구에 남긴다.
 - Native의 일부 옛 요청 선언은 화면 인계 중 기존 호출부의 빌드를 유지하기 위해 남아 있지만 호스트가 받지 않는다. 화면 담당자는 사용하지 않는 호출부와 함께 제거한다.

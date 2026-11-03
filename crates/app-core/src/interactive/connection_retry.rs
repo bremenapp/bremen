@@ -1,0 +1,176 @@
+use super::{flow, Arc, Context, Path, Result, RuntimeSettings, Shared, Store, TaskState};
+use crate::LeadStopReason;
+use std::time::Duration;
+
+struct RetryState(Arc<Shared>);
+impl Drop for RetryState {
+    fn drop(&mut self) {
+        let mut state = self.0.lock();
+        state.retrying_connection = false;
+        state.connection_retry_at_ms = None;
+        state.changed();
+        self.0.ready.notify_all();
+    }
+}
+fn cancelled(shared: &Shared) -> bool {
+    let state = shared.lock();
+    state.closed || state.cancelling
+}
+/// A sending receipt is uncertain delivery. A lease or workspace conflict
+/// requires explicit recovery rather than automatic work.
+fn eligible(store: &Store, task_id: i64) -> Result<bool> {
+    if !store.can_retry_connection(task_id)? || store.task_archived(task_id)? {
+        return Ok(false);
+    }
+    crate::trash::ensure_active(&store.db, task_id)?;
+    let task = store.task(task_id)?;
+    if !matches!(task.state, TaskState::Ready | TaskState::Waiting) {
+        return Ok(false);
+    }
+    if super::recovery::owner(store, task_id)?.is_some() || store.limit_question(task_id)?.is_some()
+    {
+        return Ok(false);
+    }
+    let flow = store
+        .workflow(task_id)?
+        .context("The execution record is missing")?;
+    if flow.active.is_some()
+        || flow.workspace_conflict.is_some()
+        || !matches!(flow.action, flow::Action::Model { .. })
+    {
+        return Ok(false);
+    }
+    let uncertain:bool=store.db.query_row("SELECT json_extract(initial_delivery,'$.state') IS NULL OR EXISTS(SELECT 1 FROM user_messages WHERE task_id=?1 AND delivery='sending') FROM tasks WHERE id=?1",[task_id],|r|r.get(0))?;
+    Ok(!uncertain)
+}
+
+pub(super) fn wait(
+    path: &Path,
+    task_id: i64,
+    config: &Arc<RuntimeSettings>,
+    shared: Arc<Shared>,
+    retry_delay: &mut Duration,
+) -> Result<Option<i64>> {
+    let mut store = Store::open(path)?;
+    if !eligible(&store, task_id)? {
+        *retry_delay = Duration::from_secs(1);
+        return Ok(None);
+    }
+    store.connections = config.connections.clone();
+    store.metadata_policy = config.metadata_policy.clone();
+    store.live_policy = Some(config.policy.clone());
+    let retry_state = RetryState(shared.clone());
+    let mut delay = *retry_delay;
+    *retry_delay = (*retry_delay * 2).min(Duration::from_secs(30));
+    loop {
+        {
+            let mut state = shared.lock();
+            if state.closed || state.cancelling {
+                return Ok(None);
+            }
+            state.retrying_connection = true;
+            state.connection_retry_at_ms =
+                Some(crate::store::now()?.saturating_add(delay.as_millis() as i64));
+            state.status =
+                Some("Connection lost. Waiting for the same account to reconnect.".into());
+            state.changed();
+            let _state = shared
+                .ready
+                .wait_timeout_while(state, delay, |state| !state.closed && !state.cancelling)
+                .expect("Runtime state must not be poisoned")
+                .0;
+        }
+        if cancelled(&shared) || !eligible(&store, task_id)? {
+            return Ok(None);
+        }
+        let saved = store
+            .workflow(task_id)?
+            .context("The execution record is missing")?;
+        let model = match &saved.action {
+            flow::Action::Model { request } => &request.model,
+            _ => return Ok(None),
+        };
+        let client = config
+            .connections
+            .read()
+            .expect("Connection settings must not be poisoned")
+            .clients
+            .iter()
+            .find(|client| client.matches(model))
+            .cloned()
+            .context("The selected account is no longer connected")?;
+        let workspace = path
+            .parent()
+            .context("Missing app data folder")?
+            .join("discovery");
+        std::fs::create_dir_all(&workspace)?;
+        // Official account/usage metadata, without starting a model turn. The
+        // following execution still performs its normal model/account admission.
+        match client.probe_connection(&mut store, &workspace) {
+            Ok(()) => {
+                if cancelled(&shared) || !eligible(&store, task_id)? {
+                    return Ok(None);
+                }
+                let revision = store
+                    .workflow(task_id)?
+                    .context("The execution record is missing")?
+                    .revision;
+                drop(retry_state);
+                return Ok(Some(revision));
+            }
+            Err(error) => {
+                store.record_lead_error(task_id, &error)?;
+                if !LeadStopReason::retryable_error(&error)
+                    || LeadStopReason::from_error(&error) != LeadStopReason::Disconnected
+                {
+                    return Ok(None);
+                }
+            }
+        }
+        delay = (delay * 2).min(Duration::from_secs(30));
+        *retry_delay = delay;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn automatic_retry_requires_transport_evidence_and_known_input_delivery() -> Result<()> {
+        let (_root, mut view, _) = super::super::tests::fixture()?;
+        let id = view.task_id;
+        view.store
+            .record_lead_error(id, &crate::provider_io::timeout("provider RPC timed out"))?;
+        assert!(!eligible(&view.store, id)?); // No receipt in the historical fixture.
+        view.store.db.execute(
+            "UPDATE tasks SET initial_delivery='{\"state\":\"pending\"}' WHERE id=?1",
+            [id],
+        )?;
+        let mut flow = view.store.workflow(id)?.unwrap();
+        flow.action = flow::Action::Model {
+            request: flow.source.clone(),
+        };
+        view.store.save_workflow(&mut flow)?;
+        assert!(eligible(&view.store, id)?);
+        view.store
+            .send_message(id, "followup", "Additional instructions")?;
+        view.store.db.execute(
+            "UPDATE user_messages SET delivery='sending' WHERE task_id=?1",
+            [id],
+        )?;
+        assert!(!eligible(&view.store, id)?);
+        view.store.db.execute(
+            "UPDATE user_messages SET delivery='pending' WHERE task_id=?1",
+            [id],
+        )?;
+        for error in [
+            anyhow::anyhow!("connection reset"),
+            anyhow::Error::new(LeadStopReason::SignedOut),
+            std::io::Error::from(std::io::ErrorKind::TimedOut).into(),
+        ] {
+            view.store.record_lead_error(id, &error)?;
+            assert!(!eligible(&view.store, id)?);
+        }
+        Ok(())
+    }
+}

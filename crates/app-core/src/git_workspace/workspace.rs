@@ -1290,6 +1290,7 @@ impl Store {
         crate::crews::attach(&tx, id, reference)?;
         crate::accounts::capture_labels(&tx, id, &crate::crews::revision(&tx, reference)?.config)?;
         let mut value = GitWorkspace {
+            checkout_commit: None,
             retired: false,
             continued_after_merge: 0,
             session_boundary: if existing_task.is_some() {
@@ -1343,6 +1344,10 @@ impl Store {
         value: &mut GitWorkspace,
         selected: &[PathBuf],
     ) -> Result<()> {
+        let commit = value
+            .checkout_commit
+            .clone()
+            .unwrap_or_else(|| value.source_head.clone());
         let prefix = format!("task/{}", value.owner_token);
         let mut branch = prefix.clone();
         let mut suffix = 2;
@@ -1373,7 +1378,7 @@ impl Store {
             "App task",
         ]);
         add.push(value.directory.as_os_str().to_owned());
-        add.push(value.source_head.clone().into());
+        add.push(commit.clone().into());
         git(lock, &value.source, false, &add, None, None, 1024)?;
         let git_directory = output_path(
             &value.directory,
@@ -1407,7 +1412,7 @@ impl Store {
             control.phase(GitCreationPhase::CheckingOut)?;
         }
         let mut checkout = without_filters(lock, &value.directory, true)?;
-        checkout.extend(args(&["read-tree", "--reset", "-u", &value.source_head]));
+        checkout.extend(args(&["read-tree", "--reset", "-u", &commit]));
         git(lock, &value.directory, true, &checkout, None, None, 1024)?;
         if let Some(control) = &lock.creation {
             control.check()?;
@@ -1553,6 +1558,7 @@ impl Store {
                 |r| r.get(0),
             )?;
             value.source_head = commit;
+            value.checkout_commit = None;
             value.initial_revision = None;
             value.phase = GitWorkspacePhase::Preparing;
             let tx = self
@@ -1649,6 +1655,7 @@ impl Store {
         });
         fs::write(git_directory.join("app-owner"), &value.owner_token)?;
         // Seal ownership before checkout so recovery can always find this worktree.
+        value.checkout_commit = Some(commit.clone());
         value.retired = false;
         save(&self.db, &value)?;
         let mut checkout = without_filters(&lock, &value.directory, true)?;

@@ -8,7 +8,10 @@ use crate::{CrewSelection, Task};
 use anyhow::{ensure, Context, Result};
 use std::path::Path;
 mod creation;
+mod workspace_retry;
 pub use creation::*;
+pub(crate) use workspace_retry::install as install_retries;
+pub use workspace_retry::{WorkspaceRetry, WorkspaceRetryInfo};
 #[cfg(test)]
 mod tests;
 mod workspace;

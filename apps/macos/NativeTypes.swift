@@ -563,6 +563,11 @@ struct ControlSnapshot: Codable, Equatable, NativeValue {
   let revision: UInt64
   let workflow_revision: Int64
   let running: Bool
+  // A live worker is waiting on official account/usage metadata, without model
+  // calls. Stop/quit interrupts the wait. No automatic retry after app restart,
+  // uncertain input delivery, sign-out or unconfirmed cleanup.
+  var retrying_connection: Bool? = nil
+  var connection_retry_at_ms: Int64? = nil
   let cancelling: Bool
   let recovering: Bool
   @RequiredNullable var recovery: ProcessOwner?
@@ -1967,4 +1972,17 @@ struct ChatSettingsReply: Decodable, NativeValue {
   let revision: Int64
   let model: ModelIdentity
   let effort: Effort
+}
+
+struct WorkspaceRetryInfoData: Decodable, NativeValue {
+  struct Retry: Decodable, Sendable {
+    let token: String
+    let preserved_path: String?
+    let checkout_commit: String
+    let previous_branch: String?
+  }
+  // nil means the checkout is already usable or needs a different recovery.
+  let retry: Retry?
+  // Recorded paths preserved by earlier retries, including Git registrations.
+  let preserved_paths: [String]
 }

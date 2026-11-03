@@ -288,6 +288,19 @@ impl Client {
 
     /// Reads only account usage metadata; saved connection compatibility is unchanged.
     pub fn read_usage(&self, store: &mut Store, workspace: &Path) -> Result<()> {
+        self.read_usage_inner(store, workspace, false)
+    }
+    /// A cached/owned usage session is not evidence that a failed connection
+    /// recovered. Reconnection requires a fresh official account/usage RPC.
+    pub(crate) fn probe_connection(&self, store: &mut Store, workspace: &Path) -> Result<()> {
+        self.read_usage_inner(store, workspace, true)
+    }
+    fn read_usage_inner(
+        &self,
+        store: &mut Store,
+        workspace: &Path,
+        require_read: bool,
+    ) -> Result<()> {
         let probe = MetadataProbe::start(self.provider, "usage");
         let result = (|| {
             self.validate()?;
@@ -295,7 +308,7 @@ impl Client {
                 .account
                 .as_deref()
                 .ok_or_else(|| anyhow::anyhow!("Connect an account before reading usage."))?;
-            if UsageSession::contains(store, self.provider, account) {
+            if !require_read && UsageSession::contains(store, self.provider, account) {
                 return Ok(());
             }
             match self.provider {

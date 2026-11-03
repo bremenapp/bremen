@@ -351,6 +351,7 @@ fn fresh_lead_receives_saved_fetch_fallback_without_repeating_it() -> Result<()>
         .pieces
         .contains_key("starting_commit"));
     let mut git = GitWorkspace {
+        checkout_commit: None,
         retired: false,
         continued_after_merge: 0,
         session_boundary: 0,

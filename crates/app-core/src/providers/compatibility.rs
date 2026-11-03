@@ -55,6 +55,7 @@ pub struct CompatibilityError {
     // Preserve classification without exposing the unsanitized source chain.
     pub(crate) io_kind: Option<std::io::ErrorKind>,
     pub(crate) stop_reason: Option<crate::LeadStopReason>,
+    pub(crate) retryable: bool,
 }
 impl std::fmt::Display for CompatibilityError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -91,6 +92,7 @@ impl Check {
     /// the model catalog. Failure refuses the connection with this feature name.
     pub fn require<T>(&self, feature: &'static str, result: Result<T>) -> Result<T> {
         result.map_err(|error| {
+            let retryable = crate::LeadStopReason::retryable_error(&error);
             let stop_reason = match crate::LeadStopReason::from_error(&error) {
                 crate::LeadStopReason::Other => None,
                 reason => Some(reason),
@@ -110,6 +112,7 @@ impl Check {
                 feature,
                 io_kind,
                 stop_reason,
+                retryable,
             }
             .into()
         })

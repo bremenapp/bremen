@@ -14,6 +14,7 @@ pub(super) struct Creation {
     pub attachments: Vec<String>,
     pub control: GitCreationControl,
     pub cancelled: bool,
+    pub retains_task: bool,
     worker: Option<JoinHandle<CreatedTask>>,
     pub response: Option<serde_json::Value>,
     done: Arc<AtomicBool>,
@@ -84,6 +85,7 @@ impl Creation {
             attachments: Vec::new(),
             control,
             cancelled: false,
+            retains_task: false,
             worker: Some(worker),
             response: None,
             done,
@@ -91,6 +93,41 @@ impl Creation {
     }
     pub fn finished(&self) -> bool {
         self.done.load(Ordering::Acquire) || self.worker.as_ref().is_none_or(|w| w.is_finished())
+    }
+    pub fn retry(database: PathBuf, task_id: i64, token: String, project: PathBuf) -> Result<Self> {
+        let control = GitCreationControl::new(crate::bridge::changed);
+        control.record_task(Some(task_id));
+        let copy = control.clone();
+        let done = Arc::new(AtomicBool::new(false));
+        let completed = done.clone();
+        let id = format!(
+            "retry-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        );
+        let worker = thread::Builder::new()
+            .name("worktree-retry".into())
+            .spawn(move || {
+                let result = (|| {
+                    let mut store = Store::open(&database)?;
+                    Ok((store.retry_git_workspace(task_id, &token, &copy)?, None))
+                })();
+                completed.store(true, Ordering::Release);
+                crate::bridge::changed();
+                result
+            })?;
+        Ok(Self {
+            id,
+            project: Some(project),
+            attachments: Vec::new(),
+            control,
+            cancelled: false,
+            retains_task: true,
+            worker: Some(worker),
+            response: None,
+            done,
+        })
     }
     pub fn stop(&mut self) -> Result<Option<i64>> {
         if self.response.is_some() {
@@ -103,7 +140,7 @@ impl Creation {
             None
         }
         .or(self.control.snapshot().task_id);
-        Ok(task_id)
+        Ok(if self.retains_task { None } else { task_id })
     }
     pub fn join(&mut self) -> CreatedTask {
         match self

@@ -41,6 +41,22 @@ fn lightweight_usage_uses_one_process_and_only_usage_protocol_requests() -> Resu
         );
         client.read_usage(&mut project.store, &project.workspace)?;
         assert_eq!(fs::read_to_string(root.join("processes"))?, "process\n");
+        // A live sibling session cannot stand in for reconnection evidence.
+        client.probe_connection(&mut project.store, &project.workspace)?;
+        assert_eq!(
+            fs::read_to_string(root.join("processes"))?,
+            "process\nprocess\n"
+        );
+        project.mode(provider, "signed-out")?;
+        client.read_usage(&mut project.store, &project.workspace)?;
+        let error = client
+            .probe_connection(&mut project.store, &project.workspace)
+            .unwrap_err();
+        assert_eq!(
+            crate::LeadStopReason::from_error(&error),
+            crate::LeadStopReason::SignedOut
+        );
+        project.mode(provider, "version-99.0.0")?;
         drop(session);
         client.account = Some("different-account".into());
         assert!(client

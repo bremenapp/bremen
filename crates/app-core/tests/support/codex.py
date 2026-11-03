@@ -155,6 +155,7 @@ def complete(state):
     if (root/'pause-steer-refresh').exists(): (root/'steer-turn-completed').touch()
 def metadata(method, i):
     if method == 'account/read':
+        if mode() == 'offline-transport': sys.exit(0)
         if count > 0 and (root/'pause-steer-refresh').exists():
             (root/'steer-refresh-ready').touch()
             while not (root/'steer-refresh-release').exists(): time.sleep(.002)

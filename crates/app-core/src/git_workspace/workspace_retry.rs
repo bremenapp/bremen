@@ -1,0 +1,228 @@
+use super::workspace::{identity, load, metadata, oid, relative, save, validate};
+use super::{GitCreationControl, Lock};
+use crate::{store, GitWorkspacePhase, Store, Task};
+use anyhow::{ensure, Context, Result};
+use rusqlite::{params, Connection, TransactionBehavior};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct WorkspaceRetry {
+    pub token: String,
+    pub preserved_path: Option<PathBuf>,
+    pub checkout_commit: String,
+    pub previous_branch: Option<String>,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct WorkspaceRetryInfo {
+    pub retry: Option<WorkspaceRetry>,
+    pub preserved_paths: Vec<PathBuf>,
+}
+pub(crate) fn install(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS git_workspace_retries(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,previous TEXT NOT NULL);")?;
+    Ok(())
+}
+impl Store {
+    pub fn workspace_retry_info(&self, task_id: i64) -> Result<WorkspaceRetryInfo> {
+        self.task(task_id)?;
+        crate::trash::ensure_active(&self.db, task_id)?;
+        let lock = Lock::acquire(self)?;
+        let mut q = self
+            .db
+            .prepare("SELECT previous FROM git_workspace_retries WHERE task_id=?1 ORDER BY id")?;
+        let previous = q
+            .query_map([task_id], |r| r.get::<_, String>(0))?
+            .map(|data| Ok(store::decode::<crate::GitWorkspace>(data?)?.directory))
+            .collect::<Result<Vec<_>>>()?;
+        let Some(value) = load(&self.db, task_id)? else {
+            return Ok(WorkspaceRetryInfo {
+                retry: None,
+                preserved_paths: previous,
+            });
+        };
+        let retry = if matches!(
+            value.phase,
+            GitWorkspacePhase::Preparing | GitWorkspacePhase::Restoring
+        ) {
+            store::workspace_writers_free(&self.db, &value.directory)?;
+            let exists = value.directory.try_exists()?;
+            if exists {
+                ensure!(
+                    identity(&value.directory)? == value.directory_identity,
+                    "The partial worktree directory changed. Inspect it before retrying."
+                );
+                if value.worktree.is_some() && !value.retired {
+                    validate(&value)?;
+                }
+            } else {
+                ensure!(
+                    value.retired && value.phase == GitWorkspacePhase::Restoring,
+                    "The partial worktree directory is missing"
+                );
+            }
+            if let Some(worktree) = &value.worktree {
+                ensure!(
+                    identity(&worktree.common_directory)? == worktree.common_identity,
+                    "The source Git repository changed"
+                );
+            }
+            let commit = if let Some(commit) = &value.checkout_commit {
+                commit.clone()
+            } else if value.phase == GitWorkspacePhase::Restoring {
+                let branch = &value
+                    .worktree
+                    .as_ref()
+                    .context("The saved task branch is missing")?
+                    .branch;
+                oid(&metadata(
+                    &lock,
+                    &value.source,
+                    false,
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        "--end-of-options",
+                        &format!("refs/heads/{branch}^{{commit}}"),
+                    ],
+                )?)?
+            } else {
+                value.source_head.clone()
+            };
+            metadata(
+                &lock,
+                &value.source,
+                false,
+                &["cat-file", "-e", &format!("{commit}^{{commit}}")],
+            )?;
+            let token = format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&(&value, &commit))?)
+            );
+            Some(WorkspaceRetry {
+                token,
+                preserved_path: exists.then_some(value.directory),
+                checkout_commit: commit,
+                previous_branch: value.worktree.map(|w| w.branch),
+            })
+        } else {
+            None
+        };
+        Ok(WorkspaceRetryInfo {
+            retry,
+            preserved_paths: previous,
+        })
+    }
+    /// Explicit retry always allocates a new checkout. No old path, branch,
+    /// index, registration or partial file is removed or overwritten.
+    pub fn retry_git_workspace(
+        &mut self,
+        task_id: i64,
+        expected: &str,
+        control: &GitCreationControl,
+    ) -> Result<Task> {
+        let preview = self
+            .workspace_retry_info(task_id)?
+            .retry
+            .context("This worktree no longer needs a retry")?;
+        ensure!(
+            preview.token == expected,
+            "The worktree retry changed. Review it again."
+        );
+        let mut lock = Lock::acquire(self)?;
+        lock.creation = Some(control.clone());
+        control.check()?;
+        let old = load(&self.db, task_id)?.context("The worktree record is missing")?;
+        ensure!(
+            format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&(&old, &preview.checkout_commit))?)
+            ) == expected,
+            "The worktree retry changed. Review it again."
+        );
+        let entries = metadata(
+            &lock,
+            &old.source,
+            false,
+            &["ls-tree", "-r", "-z", &preview.checkout_commit],
+        )?;
+        let selected = entries
+            .split(|b| *b == 0)
+            .filter(|e| !e.is_empty())
+            .map(|e| {
+                ensure!(
+                    !e.starts_with(b"160000 "),
+                    "Submodule workspaces are not supported yet"
+                );
+                let split = e
+                    .iter()
+                    .position(|b| *b == b'\t')
+                    .context("Invalid Git tree entry")?;
+                relative(&e[split + 1..])
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let manager = self.path.with_extension("workspaces").canonicalize()?;
+        let directory = tempfile::Builder::new()
+            .prefix("task-")
+            .tempdir_in(manager)?;
+        let mut next = old.clone();
+        next.directory = directory.path().to_owned();
+        next.directory_identity = identity(&next.directory)?;
+        next.owner_token = next
+            .directory
+            .file_name()
+            .context("Missing workspace name")?
+            .to_str()
+            .context("Invalid workspace name")?
+            .to_owned();
+        next.checkout_commit = Some(preview.checkout_commit.clone());
+        next.git_identity = None;
+        next.worktree = None;
+        next.retired = false;
+        next.initial_revision = None;
+        next.phase = GitWorkspacePhase::Preparing;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::trash::ensure_active(&tx, task_id)?;
+        store::workspace_writers_free(&tx, &old.directory)?;
+        ensure!(
+            load(&tx, task_id)? == Some(old.clone()),
+            "The worktree changed before retrying"
+        );
+        if let Some(flow) = crate::orchestration::storage::read(&tx, task_id)? {
+            ensure!(
+                flow.active.is_none(),
+                "Confirm the previous execution stopped before retrying"
+            );
+        }
+        next.session_boundary = tx.query_row(
+            "SELECT coalesce(max(id),0) FROM attempts WHERE task_id=?1",
+            [task_id],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO git_workspace_retries(task_id,previous) VALUES(?1,?2)",
+            params![task_id, store::encode(&old)?],
+        )?;
+        tx.execute(
+            "UPDATE tasks SET workspace=?2,state=?3 WHERE id=?1",
+            params![
+                task_id,
+                next.directory.to_str(),
+                store::encode(&crate::TaskState::Blocked)?
+            ],
+        )?;
+        save(&tx, &next)?;
+        store::audit(&tx, task_id, None, "git_workspace_retry", &preview)?;
+        control.record_task(Some(task_id));
+        tx.commit()?;
+        let _ = directory.keep();
+        self.prepare_git(&lock, &mut next, &selected)?;
+        if let Some(mut flow) = self.workflow(task_id)? {
+            flow.checkpoint = store::latest_checkpoint(&self.db, task_id)?.map(|c| c.id);
+            self.save_workflow(&mut flow)?;
+        }
+        self.task(task_id)
+    }
+}

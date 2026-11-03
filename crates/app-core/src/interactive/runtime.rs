@@ -162,6 +162,15 @@ impl TaskRuntime {
     pub fn has_active_work(&self) -> bool {
         self.active_task_count() != 0
     }
+    pub fn ensure_task_idle(&self, task_id: i64) -> Result<()> {
+        ensure!(
+            self.tasks
+                .get(&task_id)
+                .is_none_or(|task| !task.cancel_pending && !task.execution.shared.lock().running),
+            "Wait for this task to stop before retrying its worktree"
+        );
+        Ok(())
+    }
 
     /// Execution ownership, independent of presentation pages and statuses.
     /// Approval waits and cancellation writes awaiting retry remain active.

@@ -49,7 +49,9 @@ pub(crate) use event_view::EventView;
 pub(crate) mod usage_session;
 
 mod connection_cache;
+mod connection_lost;
 pub(crate) use connection_cache::ConnectionCache;
+pub(crate) use connection_lost::ConnectionLost;
 mod connection_evidence;
 pub(crate) use connection_evidence::ChangedConnection;
 pub use connection_evidence::ConnectionEvidence;

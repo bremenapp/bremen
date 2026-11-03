@@ -88,6 +88,13 @@ pub(crate) enum Request {
     TaskPlan {
         task_id: i64,
     },
+    WorkspaceRetryInfo {
+        task_id: i64,
+    },
+    RetryWorkspace {
+        task_id: i64,
+        token: String,
+    },
     TaskServers {
         task_id: i64,
         session: String,
@@ -1704,7 +1711,7 @@ impl AppHost {
                     .ok()
                     .map(|(t, _)| t.id)
                     .or(snapshot.task_id);
-                if let Some(task_id) = task_id {
+                if let Some(task_id) = task_id.filter(|_| !creation.retains_task) {
                     self.store.trash_task(task_id)?;
                 }
                 Ok(json!({"operation_id": id, "state": "cancelled", "retained_task_id": task_id}))
@@ -2122,6 +2129,43 @@ impl AppHost {
             }
             Request::TaskPlan { task_id } => {
                 Ok(serde_json::to_value(self.store.task_plan(task_id)?)?)
+            }
+            Request::WorkspaceRetryInfo { task_id } => Ok(serde_json::to_value(
+                self.store.workspace_retry_info(task_id)?,
+            )?),
+            Request::RetryWorkspace { task_id, token } => {
+                self.runtime.ensure_task_idle(task_id)?;
+                ensure!(
+                    self.creation.as_ref().is_none_or(|c| c.response.is_some()),
+                    "Wait for workspace creation to finish"
+                );
+                let preview = self
+                    .store
+                    .workspace_retry_info(task_id)?
+                    .retry
+                    .context("This worktree no longer needs a retry")?;
+                ensure!(
+                    preview.token == token,
+                    "The worktree retry changed. Review it again."
+                );
+                self.runtime.close_task(task_id)?;
+                if self.view.as_ref().is_some_and(|(id, _)| *id == task_id) {
+                    self.view = None;
+                }
+                let source = self
+                    .store
+                    .git_workspace(task_id)?
+                    .context("The worktree record is missing")?
+                    .source;
+                let creation = crate::task_creation::Creation::retry(
+                    self.directory.join("tasks.sqlite"),
+                    task_id,
+                    token,
+                    source,
+                )?;
+                let reply = json!({"operation_id":creation.id,"state":"preparing","progress":creation.control.snapshot()});
+                self.creation = Some(creation);
+                Ok(reply)
             }
             Request::TaskServers { task_id, session } => {
                 self.check_view(task_id, &session)?;
