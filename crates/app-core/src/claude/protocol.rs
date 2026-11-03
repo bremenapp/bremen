@@ -39,7 +39,8 @@ pub(super) fn account(v: &Value) -> Result<(String, String)> {
         "Unverified Claude subscription type"
     );
     // The SDK exposes email and organization, not a stable opaque user ID.
-    // Keep only a namespaced digest; never persist the identifying fields.
+    // Use a namespaced digest as execution identity. A verified display email
+    // is exposed separately on Client and never used to authorize execution.
     let identity = serde_json::to_vec(&(
         "claude-account-v1",
         text(a, "email")?,

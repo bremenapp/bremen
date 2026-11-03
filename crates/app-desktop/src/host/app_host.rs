@@ -1311,6 +1311,7 @@ impl AppHost {
                 executable,
                 profile: Some(path),
                 account: None,
+                account_email: None,
                 label: Some(label),
                 cli_version: None,
                 compatibility: None,

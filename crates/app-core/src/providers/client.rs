@@ -15,8 +15,17 @@ use crate::{
 };
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+pub(crate) fn account_email(value: &Value) -> Option<String> {
+    value
+        .pointer("/account/email")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty() && s.len() <= 320 && !s.chars().any(char::is_control))
+        .map(str::to_owned)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -57,6 +66,10 @@ pub struct Client {
     /// Bound by metadata discovery, never inferred from a display name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// Display-only email from the verified CLI account handshake. Never an
+    /// execution identity or a credential; absent when the CLI does not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_email: Option<String>,
     /// None retains the existing CLI login. Managed accounts use separate homes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<PathBuf>,
@@ -139,6 +152,7 @@ impl Client {
             .as_nanos();
         self.connection_error = None;
         self.account = Some(discovery.account().to_owned());
+        self.account_email = discovery.account_email().map(str::to_owned);
         self.cli_version = Some(discovery.cli_version().to_owned());
         self.compatibility = Some(discovery.compatibility());
         self.rehearsal = discovery.rehearsal().cloned();
@@ -204,6 +218,7 @@ impl Client {
             provider,
             executable,
             account: None,
+            account_email: None,
             profile: None,
             label: None,
             cli_version: None,
@@ -605,6 +620,15 @@ impl Discovery {
             Self::Codex(d) => &d.account,
             Self::Claude(d) => &d.account,
             Self::Antigravity(d) => &d.account,
+        }
+    }
+
+    #[must_use]
+    pub fn account_email(&self) -> Option<&str> {
+        match self {
+            Self::Codex(d) => d.account_email.as_deref(),
+            Self::Claude(d) => d.account_email.as_deref(),
+            Self::Antigravity(_) => None,
         }
     }
 

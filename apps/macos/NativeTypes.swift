@@ -690,6 +690,10 @@ struct ClientConfiguration: Codable, Equatable, NativeValue {
   let provider: String
   let executable: String
   var account: String? = nil
+  // Display-only email from the last verified official CLI account handshake.
+  // nil means unreported or not refreshed; account remains the opaque execution
+  // identity. Show label/email separately and never use email as an approval key.
+  var account_email: String? = nil
   var profile: String? = nil
   // Rename changes this display name and catalog.account_label. Execution
   // identity, model choices, permissions, limits and saved history stay intact.
