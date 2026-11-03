@@ -160,7 +160,6 @@ impl Discovery {
         let assignment = self.assignment(client);
         // Explicit test policy, not a product default or an exact spending cap.
         Policy {
-            account_credits: Default::default(),
             revision: "provider-handoff-fixture".into(),
             models: vec![ModelPolicy {
                 model: assignment.model.clone(),

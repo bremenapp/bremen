@@ -497,15 +497,8 @@ impl AntigravityAttempt {
             &assignment.model.account,
             profile_id,
         )?;
-        let mut profile = Profile::persistent(
-            &discovery.executable,
-            policy.allows_credits(
-                crate::providers::Provider::Antigravity,
-                &assignment.model.account,
-            ),
-            root,
-            previous.is_some(),
-        )?;
+        let mut profile =
+            Profile::persistent(&discovery.executable, false, root, previous.is_some())?;
         ensure!(
             profile.version()? == discovery.cli_version,
             "Antigravity changed after capability verification; reconnect the CLI"

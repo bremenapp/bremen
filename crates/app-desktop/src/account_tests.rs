@@ -1,29 +1,48 @@
 use super::*;
-use app_core::ModelPolicy;
 use app_core::RoleBinding;
 use app_core::{Preference, RoleFunction};
 
 fn register_second(host: &mut AppHost, executable: &Path, provider: Provider) -> Result<Client> {
-    fs::write(
-        executable.parent().unwrap().join("login-account"),
-        "second@example.test",
-    )?;
-    host.dispatch(Request::BeginAccountLogin {
-        provider,
-        label: "Work".into(),
-        executable: Some(executable.into()),
-        profile: None,
-    })?;
-    let done = connection_result(host)?;
-    assert_eq!(done["connection"]["stage"], "connected", "{done}");
+    let accounts = host.directory.join("accounts");
+    fs::create_dir_all(&accounts)?;
+    let profile = tempfile::Builder::new()
+        .prefix("saved-account-")
+        .tempdir_in(&accounts)?
+        .keep();
+    fs::write(profile.join("fixture-account"), "second@example.test")?;
+    let mut client = Client::new(provider, executable.into());
+    client.profile = Some(profile);
+    client.label = Some("Work".into());
+    host.connect(client.clone(), None, 90., &BTreeMap::new())?;
     Ok(host
         .settings
         .runtime
         .clients
         .iter()
-        .find(|c| c.provider == provider && c.profile.is_some())
+        .find(|saved| saved.profile == client.profile)
         .unwrap()
         .clone())
+}
+
+// Simulate a label saved by an older app while metadata is in flight. No label
+// mutation is exposed through the Native request enum.
+fn rename(host: &mut AppHost, client: &Client, label: &str) -> Result<Value> {
+    let mut next = host.settings.clone();
+    let saved = next
+        .runtime
+        .clients
+        .iter_mut()
+        .find(|saved| {
+            saved.provider == client.provider
+                && saved.account == client.account
+                && saved.profile == client.profile
+        })
+        .unwrap();
+    saved.label = Some(label.trim().into());
+    host.save_settings(&next)?;
+    host.sync_account_labels(&next)?;
+    host.replace_settings(next)?;
+    host.home(None)
 }
 
 fn remove(
@@ -36,15 +55,6 @@ fn remove(
         account: client.account.clone(),
         profile: client.profile.clone(),
         confirmed_uses,
-    })
-}
-
-fn rename(host: &mut AppHost, client: &Client, label: &str) -> Result<Value> {
-    host.dispatch(Request::RenameAccount {
-        provider: client.provider,
-        account: client.account.clone(),
-        profile: client.profile.clone(),
-        label: label.into(),
     })
 }
 
@@ -109,9 +119,7 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
     let first = host.settings.runtime.clients[0].clone();
     rename(&mut host, &first, "Personal")?;
     let second = register_second(&mut host, &first.executable, first.provider)?;
-    host.set_account_credits(first.provider, first.account.as_deref().unwrap(), true)?;
-    let credit_home =
-        host.set_account_credits(second.provider, second.account.as_deref().unwrap(), false)?;
+
     let first_model = host
         .settings
         .runtime
@@ -190,11 +198,6 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
     let before_settings = serde_json::to_value(&host.settings)?;
     let before_roles = serde_json::to_value(host.store.roles()?)?;
     let before_teams = serde_json::to_value(host.store.saved_crews()?)?;
-    let duplicate_error = rename(&mut host, &first, " Work ").unwrap_err().to_string();
-    for label in ["", "\n", "Bad\nName", &"a".repeat(41)] {
-        assert!(rename(&mut host, &first, label).is_err());
-    }
-    assert_eq!(serde_json::to_value(&host.settings)?, before_settings);
     let renamed = rename(&mut host, &first, " Renamed ")?;
     let mut expected_settings = before_settings;
     expected_settings["runtime"]["clients"][0]["label"] = json!("Renamed");
@@ -255,11 +258,7 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
     assert_eq!(fs::read_to_string(&login_sentinel)?, "existing CLI login");
     assert_eq!(fs::read_to_string(&project_sentinel)?, "keep project");
     assert!(second.profile.as_ref().unwrap().is_dir());
-    assert!(!host
-        .settings
-        .runtime
-        .policy
-        .allows_credits(Provider::Codex, &first_model.account));
+
     assert!(host
         .settings
         .runtime
@@ -336,7 +335,6 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
     assert!(!p.root.path().join("account-removal.json").exists());
     Ok(BTreeMap::from([
         ("account_renamed".into(), renamed),
-        ("account_credits".into(), credit_home),
         ("account_remove_preview".into(), preview),
         ("account_removed".into(), removed),
         ("account_history".into(), history),
@@ -344,10 +342,6 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
         (
             "account_running_error".into(),
             json!({"ok": false, "error": running_error}),
-        ),
-        (
-            "account_duplicate_error".into(),
-            json!({"ok": false, "error": duplicate_error}),
         ),
     ]))
 }
@@ -379,11 +373,7 @@ fn account_removal_deletes_only_managed_profiles_for_both_providers() -> Result<
         fs::write(&sentinel, "project")?;
         std::os::unix::fs::symlink(&p.workspace, profile.join("outside-link"))?;
         let original_policy = host.settings.runtime.policy.models[0].clone();
-        assert_eq!(
-            rename(&mut host, &second, "Renamed")?["connection"]["label"],
-            "Renamed"
-        );
-        assert!(rename(&mut host, &first, "Renamed").is_err());
+        rename(&mut host, &second, "Renamed")?;
         assert_eq!(remove(&mut host, &second, None)?["uses"], json!([]));
         assert!(remove(&mut host, &second, Some(vec![]))?["home"]["connection"].is_null());
         assert!(!profile.exists());
@@ -481,11 +471,7 @@ fn account_removal_unlinks_default_logins_for_all_providers() -> Result<()> {
         let client = host.settings.runtime.clients[0].clone();
         assert!(client.profile.is_none());
         assert!(!host.store.usage_windows()?.is_empty());
-        host.settings.runtime.policy.set_credits(
-            provider,
-            client.account.as_deref().unwrap(),
-            true,
-        );
+
         host.save_settings(&host.settings)?;
         let login = fixture.executable.parent().unwrap().join("existing-login");
         let settings = fixture
@@ -500,11 +486,7 @@ fn account_removal_unlinks_default_logins_for_all_providers() -> Result<()> {
         assert!(host.settings.runtime.catalog.is_empty());
         assert!(host.settings.runtime.policy.models.is_empty());
         assert!(host.store.usage_windows()?.is_empty());
-        assert!(!host
-            .settings
-            .runtime
-            .policy
-            .allows_credits(provider, client.account.as_deref().unwrap()));
+
         assert_eq!(fs::read_to_string(login)?, "user login");
         assert_eq!(fs::read_to_string(settings)?, "user settings");
         assert!(fixture.executable.is_file());
@@ -692,8 +674,7 @@ fn account_removal_recovers_a_committed_intent_after_restart() -> Result<()> {
     let first = host.settings.runtime.clients[0].clone();
     let second = register_second(&mut host, &first.executable, Provider::Codex)?;
     let profile = second.profile.clone().unwrap();
-    host.set_account_credits(Provider::Codex, first.account.as_deref().unwrap(), true)?;
-    host.set_account_credits(Provider::Codex, second.account.as_deref().unwrap(), true)?;
+
     // Force failure after the database commit, before settings/profile removal.
     let settings = p.root.path().join("settings.json");
     let backup = p.root.path().join("settings.saved");
@@ -709,15 +690,7 @@ fn account_removal_recovers_a_committed_intent_after_restart() -> Result<()> {
     drop(host);
     let host = AppHost::open(p.root.path())?;
     assert_eq!(host.settings.runtime.clients.len(), 1);
-    assert!(host
-        .settings
-        .runtime
-        .policy
-        .allows_credits(Provider::Codex, first.account.as_deref().unwrap()));
-    assert!(
-        !host.settings.runtime.policy.account_credits[&Provider::Codex]
-            .contains_key(second.account.as_deref().unwrap())
-    );
+
     assert!(!profile.exists());
     assert!(!p.root.path().join("account-removal.json").exists());
     Ok(())
@@ -771,38 +744,6 @@ fn account_removal_keeps_unconfirmed_owners_after_restart() -> Result<()> {
 }
 
 #[test]
-fn account_removal_cleans_a_failed_registration_without_discovery() -> Result<()> {
-    let p = Project::try_new()?;
-    let fixture = p.fixture(FixtureProvider::Codex)?;
-    fs::write(fixture.executable.parent().unwrap().join("login-fails"), "")?;
-    let mut host = AppHost::open(p.root.path())?;
-    host.dispatch(Request::BeginAccountLogin {
-        provider: Provider::Codex,
-        label: "Pending".into(),
-        executable: Some(fixture.executable.clone()),
-        profile: None,
-    })?;
-    assert_eq!(
-        connection_result(&mut host)?["connection"]["stage"],
-        "failed"
-    );
-    let pending = host.settings.runtime.clients[0].clone();
-    assert!(pending.account.is_none());
-    rename(&mut host, &pending, "Retry later")?;
-    assert_eq!(remove(&mut host, &pending, None)?["uses"], json!([]));
-    remove(&mut host, &pending, Some(vec![]))?;
-    assert!(host.settings.runtime.clients.is_empty());
-    assert!(!pending.profile.unwrap().exists());
-    assert!(!fixture
-        .executable
-        .parent()
-        .unwrap()
-        .join("account-turns")
-        .exists());
-    Ok(())
-}
-
-#[test]
 fn account_removal_rejects_external_and_replaced_profile_roots() -> Result<()> {
     let (p, mut host) = fixture()?;
     let first = host.settings.runtime.clients[0].clone();
@@ -822,343 +763,25 @@ fn account_removal_rejects_external_and_replaced_profile_roots() -> Result<()> {
 }
 
 #[test]
-fn account_credits_isolate_settings_catalog_and_new_registrations() -> Result<()> {
-    for (provider, fixture_provider) in [
-        (Provider::Codex, FixtureProvider::Codex),
-        (Provider::Claude, FixtureProvider::Claude),
-    ] {
-        let p = Project::try_new()?;
-        let fixture = p.fixture(fixture_provider)?;
-        if provider == Provider::Claude {
-            fs::write(
-                fixture.executable.parent().unwrap().join("mode"),
-                "fast-enabled",
-            )?;
-        }
-        let mut host = AppHost::open(p.root.path())?;
-        host.connect(
-            Client::new(provider, fixture.executable.clone()),
-            Some(&p.workspace),
-            73.,
-            &BTreeMap::new(),
-        )?;
-        let first = host.settings.runtime.clients[0].clone();
-        let first_id = first.account.as_deref().unwrap();
-        host.set_account_credits(provider, first_id, true)?;
-        let granted_catalog = host.settings.runtime.catalog.clone();
-        host.connect(
-            Client::new(provider, fixture.executable.clone()),
-            Some(&p.workspace),
-            73.,
-            &BTreeMap::new(),
-        )?;
-        assert_eq!(host.settings.runtime.catalog, granted_catalog);
-        let second = register_second(&mut host, &fixture.executable, provider)?;
-        let second_id = second.account.as_deref().unwrap();
-        assert!(host
-            .settings
-            .runtime
-            .policy
-            .allows_credits(provider, first_id));
-        assert!(!host
-            .settings
-            .runtime
-            .policy
-            .allows_credits(provider, second_id));
-        let first_catalog: Vec<_> = host
-            .settings
-            .runtime
-            .catalog
-            .iter()
-            .filter(|c| c.model.account == first_id)
-            .cloned()
-            .collect();
-        let models = host.settings.runtime.policy.models.clone();
-        host.set_account_credits(provider, second_id, true)?;
-        assert_eq!(
-            host.settings
-                .runtime
-                .catalog
-                .iter()
-                .filter(|c| c.model.account == first_id)
-                .cloned()
-                .collect::<Vec<_>>(),
-            first_catalog
-        );
-        let second_catalog: Vec<_> = host
-            .settings
-            .runtime
-            .catalog
-            .iter()
-            .filter(|c| c.model.account == second_id)
-            .cloned()
-            .collect();
-        host.settings.runtime.clients[0].executable = p.root.path().join("offline-cli");
-        host.set_account_credits(provider, first_id, false)?;
-        assert!(!host
-            .settings
-            .runtime
-            .policy
-            .allows_credits(provider, first_id));
-        assert!(host
-            .settings
-            .runtime
-            .policy
-            .allows_credits(provider, second_id));
-        assert_eq!(
-            host.settings
-                .runtime
-                .catalog
-                .iter()
-                .filter(|c| c.model.account == second_id)
-                .cloned()
-                .collect::<Vec<_>>(),
-            second_catalog
-        );
-        assert_eq!(host.settings.runtime.policy.models, models);
-        let saved = fs::read(p.root.path().join("settings.json"))?;
-        for account in ["", "unknown", first_id] {
-            assert!(host.set_account_credits(provider, account, true).is_err());
-        }
-        assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
-        host.dispatch(Request::Shutdown {})?;
-        drop(host);
-        let mut host = AppHost::open(p.root.path())?;
-        assert!(!host
-            .settings
-            .runtime
-            .policy
-            .allows_credits(provider, first_id));
-        assert!(host
-            .settings
-            .runtime
-            .policy
-            .allows_credits(provider, second_id));
-        remove(&mut host, &second, Some(vec![]))?;
-        assert!(!host.settings.runtime.policy.account_credits[&provider].contains_key(second_id));
-        let second = register_second(&mut host, &fixture.executable, provider)?;
-        assert_eq!(second.account.as_deref(), Some(second_id));
-        assert!(!host
-            .settings
-            .runtime
-            .policy
-            .allows_credits(provider, second_id));
-        assert!(!fixture
-            .executable
-            .parent()
-            .unwrap()
-            .join("account-turns")
-            .exists());
-    }
-    Ok(())
-}
-
-#[test]
-fn credit_refresh_saves_connection_evidence_only_for_the_verified_account() -> Result<()> {
-    let (p, mut host) = fixture()?;
-    let first = host.settings.runtime.clients[0].clone();
-    let account = first.account.as_deref().unwrap();
-    let second = register_second(&mut host, &first.executable, first.provider)?;
-    let second_before = serde_json::to_value(&second)?;
-    p.mode(FixtureProvider::Codex, "version-0.153.4")?;
-    let refreshed = host.set_account_credits(first.provider, account, true)?;
-    let clients = refreshed["clients"].as_array().unwrap();
-    let verified = clients.iter().find(|c| c["account"] == account).unwrap();
-    assert_eq!(verified["cli_version"], "0.153.4");
-    assert_eq!(verified["compatibility"]["status"], "capabilities_verified");
-    assert_eq!(
-        clients.iter().find(|c| c["account"] != account).unwrap(),
-        &second_before
-    );
-    let path = p.root.path().join("settings.json");
-    let saved = fs::read(&path)?;
-    let settings: Value = serde_json::from_slice(&saved)?;
-    assert_eq!(settings["runtime"]["clients"], refreshed["clients"]);
-
-    p.mode(FixtureProvider::Codex, "missing-resume-model")?;
-    assert!(host
-        .set_account_credits(first.provider, account, true)
-        .is_err());
-    assert_eq!(fs::read(&path)?, saved);
-    assert_eq!(host.home(None)?["clients"], refreshed["clients"]);
-    // Revocation works without discovery and retains the last successful result.
-    let revoked = host.set_account_credits(first.provider, account, false)?;
-    assert_eq!(revoked["clients"], refreshed["clients"]);
-    Ok(())
-}
-
-#[test]
-fn legacy_provider_credits_migrate_once_to_existing_accounts() -> Result<()> {
-    for (provider, fixture_provider, field) in [
-        (
-            Provider::Codex,
-            FixtureProvider::Codex,
-            "allow_codex_credits",
-        ),
-        (
-            Provider::Claude,
-            FixtureProvider::Claude,
-            "allow_claude_credits",
-        ),
-        (
-            Provider::Antigravity,
-            FixtureProvider::Antigravity,
-            "allow_antigravity_credits",
-        ),
-    ] {
-        for allowed in [false, true] {
-            let p = Project::try_new()?;
-            let fixture = p.fixture(fixture_provider)?;
-            let mut host = AppHost::open(p.root.path())?;
-            host.connect(
-                Client::new(provider, fixture.executable.clone()),
-                Some(&p.workspace),
-                73.,
-                &BTreeMap::new(),
-            )?;
-            if provider != Provider::Antigravity {
-                register_second(&mut host, &fixture.executable, provider)?;
-            }
-            let accounts: Vec<_> = host
-                .settings
-                .runtime
-                .clients
-                .iter()
-                .map(|c| c.account.clone().unwrap())
-                .collect();
-            host.dispatch(Request::Shutdown {})?;
-            drop(host);
-            let path = p.root.path().join("settings.json");
-            let mut saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
-            saved["runtime"]["policy"]
-                .as_object_mut()
-                .unwrap()
-                .remove("account_credits");
-            saved["runtime"]["policy"][field] = json!(allowed);
-            // Historical unbound connections recover identity from the catalog.
-            if provider == Provider::Antigravity {
-                saved["runtime"]["clients"][0]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("account");
-            }
-            // Catalog/model leftovers alone do not register an account or grant spending.
-            let mut orphan = saved["runtime"]["policy"]["models"][0].clone();
-            orphan["model"]["account"] = json!("future-account");
-            saved["runtime"]["policy"]["models"]
-                .as_array_mut()
-                .unwrap()
-                .push(orphan);
-            let models: Vec<ModelPolicy> =
-                serde_json::from_value(saved["runtime"]["policy"]["models"].clone())?;
-            fs::write(&path, serde_json::to_vec(&saved)?)?;
-            let mut host = AppHost::open(p.root.path())?;
-            for account in &accounts {
-                assert_eq!(
-                    host.settings
-                        .runtime
-                        .policy
-                        .allows_credits(provider, account),
-                    allowed
-                );
-            }
-            assert_eq!(host.settings.runtime.policy.models, models);
-            assert!(!host
-                .settings
-                .runtime
-                .policy
-                .allows_credits(provider, "future-account"));
-            let migrated: Value = serde_json::from_slice(&fs::read(&path)?)?;
-            assert!(migrated["runtime"]["policy"].get(field).is_none());
-            assert!(migrated["runtime"]["policy"]["account_credits"].is_object());
-            host.dispatch(Request::Shutdown {})?;
-            drop(host);
-            // If old fields coexist with the new format, explicit account values win.
-            let mut mixed = migrated;
-            mixed["runtime"]["policy"][field] = json!(!allowed);
-            fs::write(&path, serde_json::to_vec(&mixed)?)?;
-            let host = AppHost::open(p.root.path())?;
-            for account in &accounts {
-                assert_eq!(
-                    host.settings
-                        .runtime
-                        .policy
-                        .allows_credits(provider, account),
-                    allowed
-                );
-            }
-            assert_eq!(host.settings.runtime.policy.models, models);
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn credit_requests_require_an_explicit_account() {
-    for value in [
-        json!({"op":"set_account_credits", "provider":"codex", "allowed":true}),
-        json!({"op":"set_account_credits", "provider":"codex", "account":null, "allowed":true}),
-        json!({"op":"set_provider_credits", "provider":"codex", "allowed":true}),
-        json!({"op":"set_claude_credits", "allowed":true}),
-    ] {
-        assert!(serde_json::from_value::<Request>(value).is_err());
-    }
-}
-
-#[test]
-fn retired_gemini_keys_are_not_migrated_or_granted_credit_permission() -> Result<()> {
+fn account_removal_cleans_a_saved_pending_registration_without_discovery() -> Result<()> {
     let p = Project::try_new()?;
-    let fixture = p.fixture(FixtureProvider::Antigravity)?;
     let mut host = AppHost::open(p.root.path())?;
-    host.connect(
-        Client::new(Provider::Antigravity, fixture.executable),
-        Some(&p.workspace),
-        90.,
-        &BTreeMap::new(),
-    )?;
-    let account = host.settings.runtime.clients[0].account.clone().unwrap();
-    let path = p.root.path().join("settings.json");
-    host.dispatch(Request::Shutdown {})?;
-    drop(host);
-    let saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
-    assert_eq!(saved["runtime"]["clients"][0]["provider"], "antigravity");
-    let mut legacy = saved.clone();
-    legacy["runtime"]["policy"]
-        .as_object_mut()
-        .unwrap()
-        .remove("account_credits");
-    legacy["runtime"]["policy"]["allow_gemini_credits"] = json!(true);
-    fs::write(&path, serde_json::to_vec(&legacy)?)?;
-    let mut host = AppHost::open(p.root.path())?;
-    // Unknown Policy fields are ignored; missing account opt-ins default to false.
-    assert!(!host
-        .settings
-        .runtime
-        .policy
-        .allows_credits(Provider::Antigravity, &account));
-    host.dispatch(Request::Shutdown {})?;
-    drop(host);
-    for old_client in [true, false] {
-        let mut legacy = saved.clone();
-        if old_client {
-            legacy["runtime"]["clients"][0]["provider"] = json!("gemini");
-        } else {
-            legacy["runtime"]["policy"]["account_credits"] =
-                json!({"gemini": {account.clone(): true}});
-        }
-        let bytes = serde_json::to_vec(&legacy)?;
-        fs::write(&path, &bytes)?;
-        let error = AppHost::open(p.root.path())
-            .err()
-            .expect("retired enum key must be rejected");
-        let response = crate::bridge::failure_response(&error);
-        let message = response["error"].as_str().unwrap();
-        assert!(message.contains("unknown variant `gemini`"), "{message}");
-        assert!(
-            message.contains(&path.canonicalize()?.display().to_string()),
-            "{message}"
-        );
-        assert_eq!(fs::read(&path)?, bytes);
-    }
+    let accounts = host.directory.join("accounts");
+    fs::create_dir_all(&accounts)?;
+    let profile = tempfile::Builder::new()
+        .prefix("pending-")
+        .tempdir_in(accounts)?
+        .keep();
+    let mut pending = Client::new(Provider::Codex, p.root.path().join("must-not-launch"));
+    pending.profile = Some(profile.clone());
+    pending.label = Some("Pending".into());
+    let mut next = host.settings.clone();
+    next.runtime.clients.push(pending.clone());
+    host.save_settings(&next)?;
+    host.replace_settings(next)?;
+    assert_eq!(remove(&mut host, &pending, None)?["uses"], json!([]));
+    remove(&mut host, &pending, Some(vec![]))?;
+    assert!(host.settings.runtime.clients.is_empty());
+    assert!(!profile.exists());
     Ok(())
 }

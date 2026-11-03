@@ -407,11 +407,11 @@ enum ProcessOwner: Codable, Equatable, NativeValue {
 // URL mode carries url/elicitationId. Render provider text as untrusted content.
 // Submit respondElicitation with the current session, revision and prompt id.
 // Accept sends only entered fields; do not fill defaults as implicit consent.
-// Decline/cancel omit content. Cancel dismisses the request, not the task.
+// Decline omits content. Task cancellation is handled by core termination.
 // Invalid fields keep the prompt pending; stale/replayed responses are rejected.
 // Form answers stay in memory and are not persisted in task history.
 enum ElicitationDecision: String, Codable, NativeValue {
-  case accept, decline, cancel
+  case accept, decline
 }
 
 struct ApprovalPrompt: Codable, Equatable, NativeValue {
@@ -431,7 +431,6 @@ struct ApprovalPrompt: Codable, Equatable, NativeValue {
 
   // Observed command facts only. Missing facts are explicit; omitted or clipped
   // targets require consulting the saved tool history. None authorizes cleanup.
-  var cleanupDescription: String { Self.cleanupDescription(detail) }
   static func cleanupReferences(_ detail: JSON) -> [TimelineReference] {
     detail["targets"].items.compactMap { target in
       if target["tool_id"].int > 0 { return TimelineReference(kind: .tool, id: target["tool_id"].int) }
@@ -439,22 +438,7 @@ struct ApprovalPrompt: Codable, Equatable, NativeValue {
       return nil
     }
   }
-  static func cleanupDescription(_ detail: JSON) -> String {
-    let targets = detail["targets"].items
-    guard !targets.isEmpty else { return "Command: unknown\nDirectory: unknown" }
-    var lines = targets.map { target in
-      let command = target["command"].text
-      let directory = target["working_directory"].text
-      var text = "Command: \(command.isEmpty ? "unknown" : command)\nDirectory: \(directory.isEmpty ? "unknown" : directory)"
-      if target["tool_id"].int > 0 { text += "\nTool record #\(target["tool_id"].int)" }
-      if target["truncated"].flag { text += "\nTruncated. Open the raw record for the full command." }
-      return text
-    }
-    if detail["targets_omitted"].flag {
-      lines.append("More commands aren't shown. See the task history.")
-    }
-    return lines.joined(separator: "\n\n")
-  }
+
 }
 
 struct QuestionOption: Codable, Equatable, NativeValue {
@@ -682,9 +666,9 @@ struct CLIInheritance: Decodable, NativeValue {
 // Home's connections is the ordered provider list used by Home and Settings.
 // provider is the CLI/request/settings key; usage_provider joins model and quota IDs.
 // model_menu_order preserves the model picker order, separately from Settings.
-// display_name and credits_tooltip are host-owned English labels. brand_key selects
-// a Theme palette; unknown brands use a neutral color. multiple_accounts controls
-// Add account only; the host still validates registration. None of these fields
+// display_name is the host-owned English label. brand_key selects
+// a Theme palette; unknown brands use a neutral color. multiple_accounts describes
+// the provider; sign-in stays with the official CLI. None of these fields
 // grants execution, credits or quota permission.
 struct ProviderConnectionInfo: Decodable, NativeValue, Identifiable {
   var id: String { provider }
@@ -694,28 +678,17 @@ struct ProviderConnectionInfo: Decodable, NativeValue, Identifiable {
   let brand_key: String
   let model_menu_order: Int
   let multiple_accounts: Bool
-  let credits_tooltip: String
+  // Retained for the screen-owned provider fixture; Home no longer sends it.
+  let credits_tooltip: String?
   let executable: String?
   let inheritance: [CLIInheritance]
 }
-// BeginConnection returns Home immediately. Read ConnectionStatus or Home on
-// native change notifications until connected/failed/cancelled. No stage calls a model.
-// stages retains transitions that a fast CLI completed between refreshes.
+// BeginConnection checks the existing official CLI login and returns Home.
+// Read ConnectionStatus or Home on native change notifications until terminal.
+// stages retains transitions between refreshes; no stage calls a model.
 // error explains a failed connection; existing account bindings stay intact.
-// cancelled records the user's cancellation, independently of cleanup evidence.
-// The host blocks new sign-ins/execution while login cleanup is unconfirmed and
-// retries it on shutdown. Reconnection preserves account caps/model permissions.
-// signing_in uses official CLI login; cancellation preserves its registration.
-// Compatibility validation and retry metadata remain internal to the core.
-// Identifies the launcher/account whose connection check failed. Core owns
-// installation and compatibility checks; this does not authorize maintenance.
-struct CLIRecovery: Decodable, NativeValue {
-  let provider: String
-  let account: String?
-  let profile: String?
-  let executable: String?
-}
-
+// cancelled records interrupted connection metadata. Reconnection preserves
+// saved account caps, labels and model permissions. Validation stays in core.
 struct CLIConnectionProgress: Decodable, NativeValue {
   // Only terminal connection states are idle; shared by status displays.
   var running: Bool { ![.connected, .failed, .cancelled].contains(stage) }
@@ -733,7 +706,6 @@ struct CLIConnectionProgress: Decodable, NativeValue {
   let stage: Stage
   let stages: [Stage]
   let executable: String?
-  var cli_recovery: CLIRecovery? = nil
   let error: String?
   let inheritance: [CLIInheritance]
 }
@@ -762,7 +734,7 @@ struct TaskNotificationState: Decodable, NativeValue {
 
 // Local app preferences, separate from macOS authorization and Focus settings.
 // off skips delivery; silent posts without sound; sound requests the default OS sound.
-// SetNotifications replaces all three values atomically, returning a fresh Home.
+// Defaults and saved preferences are read by the screen; no Native mutation is exposed.
 // Defaults: response-needed has sound; completion/error are silent.
 // Disabling alerts does not change task state, permissions or the Dock badge.
 // Re-enabling a category uses that Home as its baseline; no catch-up alerts.
@@ -836,6 +808,7 @@ struct HomeReply: Decodable, NativeValue {
   // Standalone one-model chats. Explicit teams without a folder remain tasks.
   let chats: [TaskRow]
   // Cursor for the combined tasks + chats page; nil means the page is empty.
+  // The combined task/chat page has older visible entries only when this is set.
   @RequiredNullable var next_before: Int64?
   let teams: [TeamRow]
   let default_team: ExecutionReference
@@ -852,10 +825,6 @@ struct PolicyReply: Decodable, NativeValue {
   // Keys are CLI provider IDs from connections, then verified account IDs.
   // Missing providers/accounts mean false. An opt-in never permits API-key
   // billing or bypasses quota/spending checks, including Continue to 100%.
-  let account_credits: [String: [String: Bool]]?
-  func allowsCredits(provider: String, account: String) -> Bool {
-    !account.isEmpty && account_credits?[provider]?[account] == true
-  }
   struct Limit: Decodable, Sendable {
     let window: String
     // 100 means no earlier Bremen cap; subscription exhaustion and API blocks still apply.

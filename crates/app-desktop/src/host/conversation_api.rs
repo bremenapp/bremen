@@ -126,10 +126,6 @@ impl AppHost {
         self.finish_connection();
         self.finish_cli_checks()?;
         self.finish_account_removal()?;
-        ensure!(
-            !self.connection.login_active(),
-            "Finish or cancel account sign-in before starting a conversation"
-        );
         let conversation = self.store.conversation(conversation_id)?;
         let config = self.runtime.configuration()?;
         let client = config

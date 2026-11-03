@@ -114,7 +114,6 @@ fn admit(store: &mut Store, task: i64) -> Attempt {
                 writes_workspace: true,
             },
             &Policy {
-                account_credits: Default::default(),
                 revision: "test".into(),
                 models: vec![ModelPolicy {
                     model: model(),

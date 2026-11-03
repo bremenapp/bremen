@@ -1016,58 +1016,6 @@ impl Store {
         Ok(crew)
     }
 
-    /// Apply model/effort to role definitions as one transaction. Return updated
-    /// revisions so a caller can restore its captured definitions with `update_role`.
-    #[cfg(target_os = "macos")]
-    pub fn apply_role_recommendations(
-        &mut self,
-        ids: &[i64],
-        recommendations: &crate::recommendations::Recommendations,
-        catalog: &[ModelCapabilities],
-    ) -> Result<Vec<RoleRevision>> {
-        ensure!(
-            !ids.is_empty(),
-            "Select at least one role for recommendations."
-        );
-        let unique: std::collections::BTreeSet<_> = ids.iter().copied().collect();
-        ensure!(unique.len() == ids.len(), "Select each role only once.");
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut result = Vec::new();
-        let mut changed = Vec::new();
-        for id in ids {
-            let role = current(&tx, *id)?;
-            let mut definition = role.definition.clone();
-            if !definition.requires_computer_use {
-                if let Some(choice) = recommendations.for_role(&definition.name) {
-                    definition.model = Some(
-                        choice
-                            .model
-                            .clone()
-                            .context("Recommendation has no model")?,
-                    );
-                    definition.effort = Some(
-                        choice
-                            .effort
-                            .clone()
-                            .context("Recommendation has no effort")?,
-                    );
-                }
-            }
-            result.push(if definition == role.definition {
-                role
-            } else {
-                let role = update_role_in(&tx, role.reference, definition, catalog)?;
-                changed.push(role.clone());
-                role
-            });
-        }
-        refresh_role_crews(&tx, &changed)?;
-        tx.commit()?;
-        Ok(result)
-    }
-
     /// Refresh untouched automatic choices. Older assignments without recorded
     /// provenance are preserved; equality to a recommendation proves no intent.
     #[cfg(target_os = "macos")]

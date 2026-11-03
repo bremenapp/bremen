@@ -200,11 +200,7 @@ impl AntigravityQuota {
             "The Antigravity usage response contains an unknown model group"
         );
         ensure!(
-            !self.credits_enabled
-                || policy.allows_credits(
-                    crate::providers::Provider::Antigravity,
-                    &assignment.model.account
-                ),
+            !self.credits_enabled,
             "Additional Antigravity credit use is not authorized"
         );
         policy::authorize(policy, assignment, &self.observations, at)?;

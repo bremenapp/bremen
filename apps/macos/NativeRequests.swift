@@ -6,13 +6,12 @@ nonisolated struct NativeFailure: LocalizedError, Sendable {
   var staleQuestion = false
   // "pending" while macOS asks the user about a folder, "denied" once refused.
   var folderAccess: String? = nil
-  var cliRecovery: CLIRecovery? = nil
   var errorDescription: String? { message }
 }
 
 nonisolated struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
   let value: Reply
-  private enum Key: String, CodingKey { case ok, data, error, stale_question, folder_access, cli_recovery }
+  private enum Key: String, CodingKey { case ok, data, error, stale_question, folder_access }
   init(from decoder: Decoder) throws {
     let fields = try decoder.container(keyedBy: Key.self)
     if try fields.decode(Bool.self, forKey: .ok) {
@@ -26,8 +25,7 @@ nonisolated struct NativeResponse<Reply: Decodable & Sendable>: Decodable {
       throw NativeFailure(
         message: message,
         staleQuestion: try fields.decodeIfPresent(Bool.self, forKey: .stale_question) ?? false,
-        folderAccess: try fields.decodeIfPresent(String.self, forKey: .folder_access),
-        cliRecovery: try fields.decodeIfPresent(CLIRecovery.self, forKey: .cli_recovery))
+        folderAccess: try fields.decodeIfPresent(String.self, forKey: .folder_access))
     }
   }
   static func decode(_ data: Data) throws -> Reply {
@@ -67,11 +65,6 @@ nonisolated enum NativeRequests {
     static let operation = "home"
     typealias Reply = HomeReply
     var before: Int64? = nil
-  }
-  struct SetNotifications: NativeRequest {
-    static let operation = "set_notifications"
-    typealias Reply = HomeReply
-    let notifications: NotificationPreferences
   }
   struct Storage: NativeRequest {
     static let operation = "storage"
@@ -133,23 +126,6 @@ nonisolated enum NativeRequests {
     let max_percent: Double
     var limits: [String: Double] = [:]
   }
-  struct BeginAccountLogin: NativeRequest {
-    static let operation = "begin_account_login"
-    typealias Reply = HomeReply
-    let provider: String
-    let label: String
-    var executable: String? = nil
-    var profile: String? = nil
-  }
-  struct RenameAccount: NativeRequest {
-    static let operation = "rename_account"
-    typealias Reply = HomeReply
-    let provider: String
-    // Use account for a connected login, or profile for a pending registration.
-    var account: String? = nil
-    var profile: String? = nil
-    let label: String
-  }
   struct RemoveAccount: NativeRequest {
     static let operation = "remove_account"
     typealias Reply = AccountRemovalReply
@@ -159,19 +135,9 @@ nonisolated enum NativeRequests {
     // nil only previews. After confirmation, echo uses unchanged, including [].
     var confirmed_uses: [AccountUse]? = nil
   }
-  struct CancelConnection: NativeRequest {
-    static let operation = "cancel_connection"
-    typealias Reply = HomeReply
-  }
   struct ConnectionStatus: NativeRequest {
     static let operation = "connection_status"
     typealias Reply = HomeReply
-  }
-  struct VerifyCLIConnection: NativeRequest {
-    static let operation = "verify_cli_connection"
-    typealias Reply = HomeReply
-    let provider: String
-    var account: String? = nil
   }
   // Reads one account's usage again in the background; Home lists it as
   // refreshing until the read ends. Provider is the usage provider (openai, anthropic, google).
@@ -180,14 +146,6 @@ nonisolated enum NativeRequests {
     typealias Reply = HomeReply
     let provider: String
     let account: String
-  }
-  // Account is ClientConfiguration.account, the verified identity, never its label.
-  struct SetAccountCredits: NativeRequest {
-    static let operation = "set_account_credits"
-    typealias Reply = HomeReply
-    let provider: String
-    let account: String
-    let allowed: Bool
   }
   struct SetLimits: NativeRequest {
     static let operation = "set_limits"
@@ -256,14 +214,6 @@ nonisolated enum NativeRequests {
     typealias Reply = ExecutionSnapshot
     let name: String
     let bindings: [RoleBinding]
-  }
-  // Applies model and effort to the named role definitions. No crew reference.
-  // Capture role definitions before applying; restore with UpdateRole using the
-  // returned role revisions. Speed and instructions stay unchanged.
-  struct ApplyRoleRecommendations: NativeRequest {
-    static let operation = "apply_role_recommendations"
-    typealias Reply = RolesReply
-    let roles: [Int64]
   }
   struct TaskExecution: NativeRequest {
     static let operation = "task_execution"

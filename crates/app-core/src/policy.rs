@@ -2,7 +2,7 @@ use crate::providers::Provider;
 use crate::{Assignment, Billing, ModelId};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bucket {
@@ -56,10 +56,6 @@ pub struct ModelPolicy {
 /// Trusted settings for one assignment; model output must not construct this policy.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Policy {
-    /// Opt-ins keyed by CLI provider and account identity; absent means false.
-    /// They never authorize API-key billing or bypass quota/spending checks.
-    #[serde(default)]
-    pub account_credits: BTreeMap<Provider, BTreeMap<String, bool>>,
     pub revision: String,
     pub models: Vec<ModelPolicy>,
 }
@@ -102,31 +98,6 @@ impl Policy {
             })
         })
     }
-
-    #[must_use]
-    pub fn allows_credits(&self, provider: Provider, account: &str) -> bool {
-        !account.is_empty()
-            && self
-                .account_credits
-                .get(&provider)
-                .and_then(|accounts| accounts.get(account))
-                .copied()
-                .unwrap_or(false)
-    }
-    pub fn set_credits(&mut self, provider: Provider, account: &str, allowed: bool) {
-        self.account_credits
-            .entry(provider)
-            .or_default()
-            .insert(account.into(), allowed);
-    }
-    pub fn remove_credits(&mut self, provider: Provider, account: &str) {
-        if let Some(accounts) = self.account_credits.get_mut(&provider) {
-            accounts.remove(account);
-            if accounts.is_empty() {
-                self.account_credits.remove(&provider);
-            }
-        }
-    }
 }
 
 /// Admission stopped because a window reached its configured ceiling. The reset
@@ -160,16 +131,14 @@ pub fn authorize(
         "API budget reservation is not implemented; paid execution is blocked"
     );
     if let Some(provider) = Provider::for_model(&assignment.model) {
-        if provider.properties().credits == crate::providers::CreditRoute::Fast
+        if provider == Provider::Claude
             && assignment
                 .selection
                 .as_ref()
                 .is_some_and(|s| s.preferences.speed == crate::Speed::Fast)
         {
-            ensure!(
-                policy.allows_credits(provider, &assignment.model.account),
-                "{} Fast requires permission to use additional credits",
-                provider.properties().display_name
+            anyhow::bail!(
+                "Claude Fast uses credits outside the plan, which Bremen 0.1 does not support"
             );
         }
     }
@@ -295,7 +264,7 @@ mod tests {
     use crate::{ExecutionPreferences, ExecutionSelection, Preference};
 
     #[test]
-    fn fast_credit_admission_preserves_each_provider_and_account_boundary() {
+    fn fast_admission_rejects_credit_only_speeds() {
         for (provider, requires_credits) in [
             (Provider::Codex, false),
             (Provider::Claude, true),
@@ -308,9 +277,9 @@ mod tests {
                 account: "a".into(),
                 model: "m".into(),
             };
-            let mut policy = Policy {
+            let policy = Policy {
                 revision: "r".into(),
-                account_credits: Default::default(),
+
                 models: vec![ModelPolicy {
                     model: model.clone(),
                     allow_workspace_write: false,
@@ -351,7 +320,6 @@ mod tests {
                 resets_ms: 9000,
                 window_not_started: false,
             };
-            policy.set_credits(provider, "other", true);
             let result = super::authorize(
                 &policy,
                 &assignment,
@@ -360,20 +328,11 @@ mod tests {
             );
             assert_eq!(result.is_err(), requires_credits);
             if requires_credits {
-                assert_eq!(
-                    result.unwrap_err().to_string(),
-                    "Claude Fast requires permission to use additional credits"
-                );
+                assert!(result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Bremen 0.1 does not support"));
             }
-            policy.set_credits(provider, "a", true);
-            assert!(super::authorize(
-                &policy,
-                &assignment,
-                std::slice::from_ref(&observation),
-                2000
-            )
-            .is_ok());
-            policy.set_credits(provider, "a", false);
             assignment.selection.as_mut().unwrap().preferences.speed = crate::Speed::Standard;
             assert!(super::authorize(&policy, &assignment, &[observation], 2000).is_ok());
         }
@@ -388,7 +347,6 @@ mod tests {
             model: "m".into(),
         };
         let policy = Policy {
-            account_credits: Default::default(),
             revision: "r".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),

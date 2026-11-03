@@ -54,7 +54,7 @@ fn subscription_approval_and_work_tools() -> Result<()> {
     };
     let policy = Policy {
         revision: "antigravity-approval-probe".into(),
-        account_credits: Default::default(),
+
         models: vec![ModelPolicy {
             model: settings.model.clone(),
             allow_workspace_write: true,

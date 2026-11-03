@@ -46,7 +46,6 @@ fn assignment(name: &str) -> Assignment {
 }
 fn policy() -> Policy {
     Policy {
-        account_credits: Default::default(),
         revision: "settings-1".into(),
         models: ["primary", "fallback"]
             .into_iter()

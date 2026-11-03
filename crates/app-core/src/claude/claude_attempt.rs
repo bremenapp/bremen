@@ -181,13 +181,6 @@ pub(super) fn apply_profile(spec: &mut ProcessCommand, profile: Option<&Path>) {
     }
 }
 
-pub(crate) fn login_command(executable: &Path, profile: Option<&Path>) -> Result<ProcessCommand> {
-    let mut spec = command(executable, None, None)?;
-    spec.args = ["auth", "login", "--claudeai"].map(Into::into).to_vec();
-    apply_profile(&mut spec, profile);
-    Ok(spec)
-}
-
 pub(super) fn configure_speed(spec: &mut ProcessCommand, fast: bool) -> Result<()> {
     let i = spec
         .args
@@ -399,7 +392,7 @@ pub(super) fn merge_quota(
                 reported.contains(&o.bucket)
                     || (merged.blocked && merged.exhaustion_only && o.used_percent == 100.0)
             });
-            // A fresh unknown setting revokes previous opt-in evidence.
+            // A fresh unknown billing setting replaces the previous CLI observation.
             // Only sparse rate events may retain the previous setting.
             merged.credits_enabled = credits_enabled;
         }
@@ -1353,15 +1346,8 @@ impl ClaudeAttempt {
             .as_ref()
             .is_some_and(|s| s.preferences.speed == Speed::Fast)
         {
-            ensure!(
-                self.policy.allows_credits(
-                    crate::providers::Provider::Claude,
-                    &self.assignment.model.account
-                ) && fast_ready(&init)
-                    && protocol::models(&init)?
-                        .iter()
-                        .any(|m| m.model == self.assignment.model.model && m.supports_fast),
-                "Could not verify Claude Fast availability"
+            anyhow::bail!(
+                "Claude Fast uses credits outside the plan, which Bremen 0.1 does not support"
             );
         }
         let settings = self.rpc(store, "get_settings", json!({}))?;
@@ -1596,11 +1582,7 @@ impl ClaudeAttempt {
                     if observed.applied != Some(requested) {
                         observed.reason = Some("The applied speed differs from the requested speed. This usage report provides no reason for the change.".into());
                     }
-                    let unauthorized = observed.applied == Some(Speed::Fast)
-                        && !self.policy.allows_credits(
-                            crate::providers::Provider::Claude,
-                            &self.assignment.model.account,
-                        );
+                    let unauthorized = observed.applied == Some(Speed::Fast);
                     store.record_speed_observation(self.state.attempt_id, observed)?;
                     if unauthorized {
                         self.interrupt(store, Outcome::Fallback)?;

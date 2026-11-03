@@ -39,7 +39,7 @@ pub(super) fn setup(
     };
     let policy = Policy {
         revision: "conversation-fixture".into(),
-        account_credits: Default::default(),
+
         models: vec![ModelPolicy {
             model: settings.model.clone(),
             allow_workspace_write: true,

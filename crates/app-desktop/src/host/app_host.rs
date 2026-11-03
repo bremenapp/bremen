@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -33,9 +33,6 @@ pub(crate) enum Request {
     },
     Home {
         before: Option<i64>,
-    },
-    SetNotifications {
-        notifications: NotificationPreferences,
     },
     Trash {
         before: Option<i64>,
@@ -145,19 +142,6 @@ pub(crate) enum Request {
         #[serde(default)]
         limits: BTreeMap<String, f64>,
     },
-    BeginAccountLogin {
-        provider: Provider,
-        label: String,
-        executable: Option<PathBuf>,
-        /// Only a previously registered profile may be used for another login.
-        profile: Option<PathBuf>,
-    },
-    RenameAccount {
-        provider: Provider,
-        account: Option<String>,
-        profile: Option<PathBuf>,
-        label: String,
-    },
     RemoveAccount {
         provider: Provider,
         account: Option<String>,
@@ -165,22 +149,12 @@ pub(crate) enum Request {
         /// Omitted for preview; echo the complete preview list to confirm.
         confirmed_uses: Option<Vec<AccountUse>>,
     },
-    CancelConnection {},
     ConnectionStatus {},
-    VerifyCliConnection {
-        provider: Provider,
-        account: Option<String>,
-    },
     /// Read an account's usage again in the background; Home reports it while running.
     RefreshUsage {
         /// The usage provider, as Home reports it (openai, anthropic, google).
         provider: String,
         account: String,
-    },
-    SetAccountCredits {
-        provider: Provider,
-        account: String,
-        allowed: bool,
     },
     SetLimits {
         provider: Provider,
@@ -223,9 +197,6 @@ pub(crate) enum Request {
         name: String,
         bindings: Vec<RoleBinding>,
         planner: Option<i64>,
-    },
-    ApplyRoleRecommendations {
-        roles: Vec<i64>,
     },
     TaskExecution {
         task_id: i64,
@@ -308,7 +279,6 @@ impl Default for Settings {
                 clients: vec![],
                 catalog: vec![],
                 policy: Policy {
-                    account_credits: Default::default(),
                     revision: "desktop-unconfigured".into(),
                     models: vec![],
                 },
@@ -410,7 +380,6 @@ impl AppHost {
         app_core::diagnostics::install(&directory);
         app_core::diagnostic!("host", "opened");
         let config_path = directory.join("settings.json");
-        let mut legacy_credits = Vec::new();
         let (mut settings, mut migrated) = (|| -> Result<(Settings, bool)> {
             let result = if config_path.try_exists()? {
                 ensure!(
@@ -436,25 +405,9 @@ impl AppHost {
                     .context("Invalid app settings format")?
                     .remove("previous_clients")
                     .is_some();
-                let policy = value
-                    .pointer_mut("/runtime/policy")
-                    .and_then(Value::as_object_mut)
-                    .context("Invalid credit settings")?;
-                let has_account_credits = policy.contains_key("account_credits");
-                let mut removed_legacy = false;
-                for provider in Provider::ALL {
-                    let field = provider.credit_setting_key();
-                    if let Some(value) = policy.remove(field) {
-                        removed_legacy = true;
-                        let allowed: bool = serde_json::from_value(value)?;
-                        if !has_account_credits {
-                            legacy_credits.push((provider, allowed));
-                        }
-                    }
-                }
                 (
                     serde_json::from_value::<Settings>(value)?,
-                    migrated_catalog || legacy_clients || removed_legacy || !has_account_credits,
+                    migrated_catalog || legacy_clients,
                 )
             } else {
                 (Settings::default(), false)
@@ -486,22 +439,6 @@ impl AppHost {
                     client.label = Some("Existing account".into());
                     migrated = true;
                 }
-            }
-        }
-        // Only verified, registered accounts inherit the old provider choice.
-        // Pending logins and accounts connected later remain disabled.
-        for (provider, allowed) in legacy_credits {
-            let connected_accounts = settings
-                .runtime
-                .clients
-                .iter()
-                .filter(|c| c.provider == provider)
-                .filter_map(|c| c.account.as_deref());
-            for account in connected_accounts {
-                settings
-                    .runtime
-                    .policy
-                    .set_credits(provider, account, allowed);
             }
         }
         let database = directory.join("tasks.sqlite");
@@ -639,9 +576,11 @@ impl AppHost {
     // Splits a task page into project tasks and chats; the cursor covers both.
     pub(super) fn page(
         &self,
-        page: Vec<TaskListItem>,
+        mut page: Vec<TaskListItem>,
     ) -> (Vec<TaskListItem>, Vec<TaskListItem>, Option<i64>) {
-        let next_before = page.last().map(|task| task.id);
+        let has_more = page.len() > 50;
+        page.truncate(50);
+        let next_before = page.last().filter(|_| has_more).map(|task| task.id);
         let (chats, tasks) = page
             .into_iter()
             .partition(|task| self.store.is_standalone_chat(task.id).unwrap_or(false));
@@ -649,7 +588,7 @@ impl AppHost {
     }
 
     pub(super) fn home(&self, before: Option<i64>) -> Result<Value> {
-        let mut overview = self.runtime.overview(before, 50)?;
+        let mut overview = self.runtime.overview(before, 51)?;
         let (tasks, chats, next_before) = self.page(std::mem::take(&mut overview.tasks));
         let projects: Vec<_> = self
             .settings
@@ -689,7 +628,6 @@ impl AppHost {
                 "brand_key": provider.properties().brand_key,
                 "model_menu_order": provider.properties().model_menu_order,
                 "multiple_accounts": provider.properties().multiple_accounts,
-                "credits_tooltip": provider.properties().credits.tooltip(),
                 "executable": self.settings.runtime.clients.iter().find(|c| c.provider == provider).map(|c| &c.executable),
                 "inheritance": provider.inheritance(),
             }))),
@@ -822,14 +760,7 @@ impl AppHost {
                 .find(|saved| saved.provider == client.provider && saved.profile == client.profile)
                 .and_then(|saved| saved.account.clone());
         }
-        let discovery = client.discover_with_credits(
-            &mut self.store,
-            &workspace,
-            self.settings
-                .runtime
-                .policy
-                .allows_credits(client.provider, client.account.as_deref().unwrap_or("")),
-        )?;
+        let discovery = client.discover(&mut self.store, &workspace)?;
         self.accept_connection(client, &discovery, max_percent, overrides)
     }
 
@@ -949,32 +880,6 @@ impl AppHost {
             client.label = Some("Existing account".into());
         }
         Ok(client)
-    }
-
-    pub(super) fn switch_cli(&mut self, client: Client) -> Result<()> {
-        ensure!(
-            !self.connection.busy(),
-            "Wait for CLI connection verification to finish, then check again"
-        );
-        self.conversations
-            .ensure_account_idle(client.provider.identity().0, None)?;
-        self.runtime.end_limit_waits()?;
-        ensure!(
-            !self.runtime.has_active_work(),
-            "Finish running tasks before applying the CLI"
-        );
-        let workspace = self.directory.join("discovery");
-        fs::create_dir_all(&workspace)?;
-        let discovery = client.discover_with_credits(
-            &mut self.store,
-            &workspace,
-            self.settings
-                .runtime
-                .policy
-                .allows_credits(client.provider, client.account.as_deref().unwrap_or("")),
-        )?;
-        let mut model_catalog = discovery.model_catalog().clone();
-        self.accept_reconnection(client, &discovery, &mut model_catalog)
     }
 
     pub(super) fn accept_reconnection(
@@ -1123,7 +1028,6 @@ impl AppHost {
                 account: saved.and_then(|c| c.account.clone()),
                 profile: saved.and_then(|c| c.profile.clone()),
                 label: saved.and_then(|c| c.label.clone()),
-                login: false,
                 executable: executable.or_else(|| saved.map(|c| c.executable.clone())),
                 workspace,
                 max_percent,
@@ -1133,158 +1037,6 @@ impl AppHost {
                 rehearsal: saved.and_then(|client| client.rehearsal.clone()),
             },
             self.directory.join("tasks.sqlite"),
-            self.settings.runtime.policy.allows_credits(
-                provider,
-                saved.and_then(|c| c.account.as_deref()).unwrap_or(""),
-            ),
-        )?;
-        self.home(None)
-    }
-
-    pub(super) fn begin_account_login(
-        &mut self,
-        provider: Provider,
-        label: String,
-        executable: Option<PathBuf>,
-        profile: Option<PathBuf>,
-    ) -> Result<Value> {
-        ensure!(
-            provider.properties().multiple_accounts,
-            "GPT and Claude support adding accounts"
-        );
-        self.conversations
-            .ensure_account_idle(provider.identity().0, None)?;
-        self.runtime.end_limit_waits()?;
-        ensure!(
-            !self.runtime.has_active_work(),
-            "Finish running tasks before registering an account"
-        );
-        ensure!(
-            self.creation.as_ref().is_none_or(|c| c.response.is_some()),
-            "Wait for workspace creation to finish before registering an account"
-        );
-        let label = label.trim().to_owned();
-        ensure!(
-            !label.is_empty()
-                && label.chars().count() <= 40
-                && !label.chars().any(char::is_control),
-            "Enter an account name of 1–40 characters"
-        );
-        let saved = if let Some(profile) = &profile {
-            Some(
-                self.settings
-                    .runtime
-                    .clients
-                    .iter()
-                    .find(|c| c.provider == provider && c.profile.as_ref() == Some(profile))
-                    .cloned()
-                    .context("The registered account profile was not found")?,
-            )
-        } else {
-            None
-        };
-        ensure!(
-            !self
-                .settings
-                .runtime
-                .clients
-                .iter()
-                .any(|c| c.provider == provider
-                    && (saved.is_none() || c.profile != profile)
-                    && c.label.as_deref() == Some(&label)),
-            "This account name is already in use"
-        );
-        if saved.is_none() {
-            ensure!(
-                !self
-                    .settings
-                    .runtime
-                    .clients
-                    .iter()
-                    .any(|c| c.provider == provider && c.profile.is_some() && c.account.is_none()),
-                "Finish signing in to the pending account first"
-            );
-        }
-        let executable = crate::connections::find_executable(
-            provider,
-            executable
-                .as_deref()
-                .or_else(|| saved.as_ref().map(|c| c.executable.as_path())),
-        )?;
-        let workspace = self.directory.join("discovery");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&workspace)?;
-        let mut next = self.settings.clone();
-        let new_registration = saved.is_none();
-        let mut new_profile = None;
-        let client = if let Some(mut saved) = saved {
-            saved.executable = executable;
-            saved.label = Some(label);
-            saved
-        } else {
-            let root = self.directory.join("accounts");
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&root)?;
-            let profile = tempfile::Builder::new()
-                .prefix(provider.identity().0)
-                .permissions(fs::Permissions::from_mode(0o700))
-                .tempdir_in(root)?;
-            let path = profile.path().to_path_buf();
-            new_profile = Some(profile);
-            Client {
-                provider,
-                executable,
-                profile: Some(path),
-                account: None,
-                account_email: None,
-                label: Some(label),
-                cli_version: None,
-                compatibility: None,
-                rehearsal: None,
-                connection_evidence: None,
-                connection_error: None,
-                connection_checked_at_ns: 0,
-                model_catalog: None,
-            }
-        };
-        if new_registration {
-            next.runtime.clients.push(client.clone());
-            self.runtime.edit_accounts(&next.runtime, None, |runtime| {
-                let mut saved = next.clone();
-                saved.runtime = runtime.clone();
-                Self::write_settings(&self.directory, &saved)
-            })?;
-            self.sync_account_labels(&next)?;
-            if let Some(profile) = new_profile {
-                let _ = profile.keep();
-            }
-            self.view = None;
-            self.replace_settings(next)?;
-        }
-        self.connection.start(
-            crate::connections::Pending {
-                provider,
-                account: client.account.clone(),
-                profile: client.profile,
-                label: client.label,
-                login: true,
-                executable: Some(client.executable),
-                workspace,
-                max_percent: 100.0,
-                limits: BTreeMap::new(),
-                policy_revision: self.settings.runtime.policy.revision.clone(),
-                preserve_policy: client.account.is_some(),
-                rehearsal: client.rehearsal.clone(),
-            },
-            self.directory.join("tasks.sqlite"),
-            self.settings
-                .runtime
-                .policy
-                .allows_credits(provider, client.account.as_deref().unwrap_or("")),
         )?;
         self.home(None)
     }
@@ -1338,67 +1090,6 @@ impl AppHost {
         if let Err(error) = self.connection.start_next() {
             self.connection.finish(&Err(error), None, None, None);
         }
-    }
-
-    pub(super) fn set_account_credits(
-        &mut self,
-        provider: Provider,
-        account: &str,
-        allowed: bool,
-    ) -> Result<Value> {
-        self.conversations
-            .ensure_account_idle(provider.identity().0, Some(account))?;
-        self.runtime.end_limit_waits()?;
-        ensure!(
-            !self.runtime.has_active_work(),
-            "Finish or cancel running tasks before changing additional-credit settings"
-        );
-        let mut clients = self
-            .settings
-            .runtime
-            .clients
-            .iter()
-            .filter(|c| c.provider == provider && c.account.as_deref() == Some(account));
-        let client = clients
-            .next()
-            .filter(|_| !account.is_empty())
-            .context("The registered account was not found")?
-            .clone();
-        ensure!(
-            clients.next().is_none(),
-            "The account has duplicate connections"
-        );
-        let mut next = self.settings.clone();
-        if !allowed {
-            provider.revoke_credit_speeds(&self.store, &mut next.runtime.catalog, account)?;
-        } else {
-            ensure!(
-                !self.connection.login_active(),
-                "Finish signing in before changing credit settings"
-            );
-            let workspace = self.directory.join("discovery");
-            fs::create_dir_all(&workspace)?;
-            let discovery = client.discover_with_credits(&mut self.store, &workspace, allowed)?;
-            next.runtime.catalog.retain(|c| {
-                c.model.provider != provider.identity().0 || c.model.account != account
-            });
-            next.runtime.catalog.extend(discovery.capabilities());
-            let saved = next
-                .runtime
-                .clients
-                .iter_mut()
-                .find(|c| c.provider == provider && c.account.as_deref() == Some(account))
-                .context("The registered account was not found")?;
-            saved.accept_discovery(&discovery)?;
-        }
-        next.runtime.policy.set_credits(provider, account, allowed);
-        next.runtime.policy.revision = format!(
-            "desktop-{}",
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-        );
-        self.save_settings(&next)?;
-        self.replace_settings(next)?;
-        self.home(None)
     }
 
     /// Change saved ceilings without rediscovery. Running tasks keep working
@@ -1827,9 +1518,6 @@ impl AppHost {
         // policy. Ordinary requests still reject that state.
         self.runtime
             .refresh_configuration(&mut self.settings.runtime)?;
-        if matches!(request, Request::CancelConnection {}) {
-            self.connection.cancel();
-        }
         self.finish_connection();
         self.finish_cli_checks()?;
         self.finish_usage_refresh()?;
@@ -1856,12 +1544,6 @@ impl AppHost {
         {
             self.finish_account_removal()?;
         }
-        if matches!(request, Request::Action { .. }) {
-            ensure!(
-                !self.connection.login_active(),
-                "Finish or cancel account sign-in before running a task"
-            );
-        }
         match request {
             Request::Work { .. } => unreachable!("Data requests return before runtime maintenance"),
             Request::Conversation { request } => self.conversation_request(request),
@@ -1869,16 +1551,6 @@ impl AppHost {
                 bail!("The app is already open")
             }
             Request::Home { before } => self.home(before),
-            Request::SetNotifications { notifications } => {
-                if notifications != self.settings.notifications {
-                    let mut next = self.settings.clone();
-                    next.notifications = notifications;
-                    // Notification preferences have no effect on accounts or execution.
-                    self.save_settings(&next)?;
-                    self.replace_settings(next)?;
-                }
-                self.home(None)
-            }
             Request::Storage {} => Ok(serde_json::to_value(
                 self.maintenance.as_ref().map(|m| m.status()),
             )?),
@@ -2131,11 +1803,7 @@ impl AppHost {
                 workspace,
                 max_percent,
                 limits,
-            } => {
-                let recovery = crate::cli_checks::Recovery::client(&client);
-                self.connect(client, workspace.as_deref(), max_percent, &limits)
-                    .map_err(|error| crate::cli_checks::Failure { error, recovery }.into())
-            }
+            } => self.connect(client, workspace.as_deref(), max_percent, &limits),
             Request::BeginConnection {
                 provider,
                 account,
@@ -2151,18 +1819,6 @@ impl AppHost {
                 max_percent,
                 limits,
             ),
-            Request::BeginAccountLogin {
-                provider,
-                label,
-                executable,
-                profile,
-            } => self.begin_account_login(provider, label, executable, profile),
-            Request::RenameAccount {
-                provider,
-                account,
-                profile,
-                label,
-            } => self.rename_account(provider, account.as_deref(), profile.as_deref(), &label),
             Request::RemoveAccount {
                 provider,
                 account,
@@ -2174,28 +1830,7 @@ impl AppHost {
                 profile.as_deref(),
                 confirmed_uses.as_deref(),
             ),
-            Request::CancelConnection {} => self.home(None),
             Request::ConnectionStatus {} => self.home(None),
-            Request::VerifyCliConnection { provider, account } => {
-                let client = self
-                    .settings
-                    .runtime
-                    .clients
-                    .iter()
-                    .find(|c| {
-                        c.provider == provider
-                            && match account.as_deref() {
-                                Some(id) => c.account.as_deref() == Some(id),
-                                None => c.profile.is_none(),
-                            }
-                    })
-                    .cloned()
-                    .context("Connect a provider first")?;
-                let recovery = crate::cli_checks::Recovery::client(&client);
-                self.switch_cli(client)
-                    .map_err(|error| crate::cli_checks::Failure { error, recovery })?;
-                self.home(None)
-            }
             Request::RefreshUsage { provider, account } => {
                 let client = self
                     .settings
@@ -2219,11 +1854,6 @@ impl AppHost {
                 );
                 self.home(None)
             }
-            Request::SetAccountCredits {
-                provider,
-                account,
-                allowed,
-            } => self.set_account_credits(provider, &account, allowed),
             Request::SetLimits {
                 provider,
                 account,
@@ -2314,18 +1944,6 @@ impl AppHost {
                         &self.settings.runtime.catalog,
                     )?
                     .crew_display_value()
-            }
-            Request::ApplyRoleRecommendations { roles } => {
-                let recommendations = app_core::recommendations::calculate(
-                    &self.settings.runtime.clients,
-                    &self.settings.runtime.catalog,
-                );
-                let roles = self.store.apply_role_recommendations(
-                    &roles,
-                    &recommendations,
-                    &self.settings.runtime.catalog,
-                )?;
-                Ok(json!({ "roles": roles, "models": self.catalog_value()? }))
             }
             Request::TaskExecution { task_id, session } => {
                 self.check_view(task_id, &session)?;

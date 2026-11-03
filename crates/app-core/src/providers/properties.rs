@@ -3,27 +3,7 @@
 //! separate harness and supplier properties without changing the callers.
 //! Protocol dispatch stays in providers.rs.
 use super::catalog::ModelCatalogSource;
-use super::{
-    MissingModelReason, ModelCapabilities, ModelCatalogDiagnostics, Provider, Result, Speed,
-    SpeedUnavailableReason, Store, UnavailableSpeed,
-};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CreditRoute {
-    ObservedSpeeds,
-    Fast,
-    Personal,
-}
-impl CreditRoute {
-    #[must_use]
-    pub fn tooltip(self) -> &'static str {
-        match self {
-            Self::ObservedSpeeds => "Allows speeds that use credits outside your plan",
-            Self::Fast => "Fast uses usage credits outside your plan. Your Anthropic account sets the budget; costs shown are estimates",
-            Self::Personal => "Allows your personal AI credits",
-        }
-    }
-}
+use super::{MissingModelReason, ModelCatalogDiagnostics, Provider};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecisionChannel {
@@ -38,7 +18,6 @@ pub struct ProviderProperties {
     pub brand_key: &'static str,
     pub executable: &'static str,
     pub multiple_accounts: bool,
-    pub credits: CreditRoute,
     pub effort_in_model_id: bool,
     pub decision_channel: DecisionChannel,
     pub(crate) duration_slot_windows: bool,
@@ -66,7 +45,6 @@ impl Provider {
                 model_menu_order: 1,
                 executable: "codex",
                 multiple_accounts: true,
-                credits: CreditRoute::ObservedSpeeds,
                 effort_in_model_id: false,
                 decision_channel: DecisionChannel::Response,
                 duration_slot_windows: true,
@@ -80,7 +58,6 @@ impl Provider {
                 model_menu_order: 0,
                 executable: "claude",
                 multiple_accounts: true,
-                credits: CreditRoute::Fast,
                 effort_in_model_id: false,
                 decision_channel: DecisionChannel::Response,
                 duration_slot_windows: false,
@@ -94,7 +71,6 @@ impl Provider {
                 model_menu_order: 2,
                 executable: "agy",
                 multiple_accounts: false,
-                credits: CreditRoute::Personal,
                 effort_in_model_id: true,
                 decision_channel: DecisionChannel::StructuredSummary,
                 duration_slot_windows: false,
@@ -105,59 +81,12 @@ impl Provider {
     }
 
     #[must_use]
-    pub fn credit_setting_key(self) -> &'static str {
-        match self {
-            Self::Codex => "allow_codex_credits",
-            Self::Claude => "allow_claude_credits",
-            Self::Antigravity => "allow_antigravity_credits",
-        }
-    }
-
     pub(crate) fn usage_snapshot_key(self) -> String {
         let (provider, product) = self.identity();
         match self {
             Self::Antigravity => format!("{provider}:{product}"),
             _ => provider.into(),
         }
-    }
-
-    /// Revocation works offline and retains advertised support for reconnecting.
-    pub fn revoke_credit_speeds(
-        self,
-        store: &Store,
-        catalog: &mut [ModelCapabilities],
-        account: &str,
-    ) -> Result<()> {
-        match self.properties().credits {
-            CreditRoute::ObservedSpeeds => store.revoke_codex_credit_speeds(catalog, account)?,
-            CreditRoute::Fast => {
-                // Revoking spending permission must work while the CLI is offline.
-                // Retain advertised support, but make every Fast choice unavailable.
-                let account_models = catalog.iter_mut().filter(|c| {
-                    c.model.provider == self.identity().0 && c.model.account == account
-                });
-                for capability in account_models {
-                    let advertised = capability.speeds.contains(&Speed::Fast)
-                        || capability
-                            .unavailable_speeds
-                            .iter()
-                            .any(|s| s.value == Speed::Fast);
-                    capability.speeds.retain(|s| *s != Speed::Fast);
-                    capability
-                        .unavailable_speeds
-                        .retain(|s| s.value != Speed::Fast);
-                    if advertised {
-                        capability.unavailable_speeds.push(UnavailableSpeed {
-                            value: Speed::Fast,
-                            reason: SpeedUnavailableReason::CreditsNotAllowed,
-                            provider_reason: None,
-                        });
-                    }
-                }
-            }
-            CreditRoute::Personal => {}
-        }
-        Ok(())
     }
 
     pub(crate) fn model_catalog(self) -> ModelCatalogDiagnostics {
@@ -190,11 +119,9 @@ mod tests {
                 "Codex",
                 "openai",
                 true,
-                CreditRoute::ObservedSpeeds,
                 false,
                 DecisionChannel::Response,
                 true,
-                "allow_codex_credits",
                 "openai",
                 ModelCatalogSource::CodexModelList,
             ),
@@ -205,11 +132,9 @@ mod tests {
                 "Claude Code",
                 "anthropic",
                 true,
-                CreditRoute::Fast,
                 false,
                 DecisionChannel::Response,
                 false,
-                "allow_claude_credits",
                 "anthropic",
                 ModelCatalogSource::ClaudeInitialize,
             ),
@@ -220,11 +145,9 @@ mod tests {
                 "Antigravity CLI",
                 "google",
                 false,
-                CreditRoute::Personal,
                 true,
                 DecisionChannel::StructuredSummary,
                 false,
-                "allow_antigravity_credits",
                 "google:antigravity-cli",
                 ModelCatalogSource::AntigravityModels,
             ),
@@ -237,11 +160,9 @@ mod tests {
             cli_name,
             brand,
             multiple,
-            credits,
             encoded_effort,
             channel,
             slots,
-            credit_key,
             snapshot_key,
             catalog_source,
         ) in cases
@@ -260,11 +181,9 @@ mod tests {
                 }
             );
             assert_eq!(p.multiple_accounts, multiple);
-            assert_eq!(p.credits, credits);
             assert_eq!(p.effort_in_model_id, encoded_effort);
             assert_eq!(p.decision_channel, channel);
             assert_eq!(p.duration_slot_windows, slots);
-            assert_eq!(provider.credit_setting_key(), credit_key);
             assert_eq!(provider.usage_snapshot_key(), snapshot_key);
             assert_eq!(provider.model_catalog().source, catalog_source);
             assert_eq!(p.hooks_note.is_some(), provider == Provider::Antigravity);

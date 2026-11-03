@@ -30,7 +30,6 @@ fn connect(p: &mut Project, mode: &str) -> Result<AntigravityAttempt> {
         "native-readonly" | "native-read-path" | "native-child-readonly"
     );
     let policy = Policy {
-        account_credits: Default::default(),
         revision: "native-boundary-fixture".into(),
         models: vec![ModelPolicy {
             model: assignment.model.clone(),

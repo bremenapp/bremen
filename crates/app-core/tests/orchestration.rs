@@ -208,7 +208,6 @@ fn setup(p: &mut Project, providers: &[Provider]) -> Result<Models> {
         clients,
         catalog,
         policy: Policy {
-            account_credits: Default::default(),
             revision: "fixture".into(),
             models: policies,
         },
@@ -368,7 +367,6 @@ fn live_claude_orchestration_measures_input_and_cache() -> Result<()> {
             anyhow::anyhow!("explicit live model is not discovered; available: {available:?}")
         })?;
     let policy = Policy {
-        account_credits: Default::default(),
         revision: "orchestration-live-claude-fixture".into(),
         models: vec![ModelPolicy {
             model: selected.model.clone(),

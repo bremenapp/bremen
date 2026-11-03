@@ -35,7 +35,7 @@ use codex_attempt::{
     command, credit_plan, included_speed, metadata_event, now, MetadataProcess, DISABLED,
     HIDDEN_THREAD_SOURCE,
 };
-pub(crate) use codex_attempt::{login_command, saved_native_plan, CLI_VERSIONS};
+pub(crate) use codex_attempt::{saved_native_plan, CLI_VERSIONS};
 pub use codex_attempt::{CodexAttempt, CodexDiscovery};
 
 pub(crate) use codex_attempt::read_usage;

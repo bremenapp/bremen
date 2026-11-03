@@ -21,13 +21,10 @@ mod state;
 use crate::antigravity::AntigravityState;
 use crate::claude::ClaudeState;
 use crate::codex::CodexState;
-use crate::{
-    ModelCapabilities, ProviderUsage, QuotaObservation, Speed, SpeedUnavailableReason, Store,
-    UnavailableSpeed, UsageWindow,
-};
+use crate::{ProviderUsage, QuotaObservation, UsageWindow};
 use anyhow::Result;
 pub use inheritance::{InheritanceItem, InheritanceState};
-pub use properties::{CreditRoute, DecisionChannel, ProviderProperties};
+pub use properties::{DecisionChannel, ProviderProperties};
 use serde::{Deserialize, Serialize};
 pub(crate) use state::{
     conversation_matches, conversation_target, saved_turn_status, saved_usage, State,

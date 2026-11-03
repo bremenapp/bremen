@@ -308,7 +308,6 @@ fn policy_changes_reach_views_opened_before_the_change() -> Result<()> {
     app.shutdown()?;
     assert!(app
         .set_policy(Policy {
-            account_credits: Default::default(),
             revision: "late".into(),
             models: vec![]
         })

@@ -338,7 +338,7 @@ impl Store {
         let task = writable(&tx, flow.task_id)?;
         ensure!(
             crate::messages::pending(&tx, task.id)? == 0,
-            "New user input is waiting"
+            super::workflow::QUEUED_INPUT
         );
         let mut finished = flow.clone();
         finished.action = Action::Complete;
