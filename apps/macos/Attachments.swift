@@ -115,30 +115,35 @@ struct AttachmentChips: View {
   }
 }
 
+// The message box on screen, which the Paste menu item asks first. The text view
+// would otherwise take the paste as text before SwiftUI sees it.
+@MainActor enum PasteAttachments {
+  private static var receiver: (id: UUID, take: () -> Bool)?
+  // Only the message box being edited takes it; a composing input method keeps its text.
+  static func take(_ responder: NSResponder?) -> Bool {
+    guard let editor = responder as? NSTextView, !editor.isFieldEditor, !editor.hasMarkedText() else { return false }
+    return receiver?.take() ?? false
+  }
+  static func listen(_ id: UUID, _ take: @escaping () -> Bool) { receiver = (id, take) }
+  static func stop(_ id: UUID) { if receiver?.id == id { receiver = nil } }
+}
+
 private struct AttachmentInput: ViewModifier {
   let model: AppModel
   let newTask: Bool
-  @State private var monitor: Any?
+  @State private var id = UUID()
   func body(content: Content) -> some View {
     content
       .onDrop(of: [UTType.fileURL.identifier, UTType.image.identifier], isTargeted: nil) { providers in
         receive(providers)
         return !providers.isEmpty
       }
-      .onAppear { monitor = monitor ?? NSEvent.addLocalMonitorForEvents(matching: .keyDown) { paste($0) ? nil : $0 } }
-      .onDisappear {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
-      }
+      .onAppear { PasteAttachments.listen(id, paste) }
+      .onDisappear { PasteAttachments.stop(id) }
   }
-  // The message box's text view takes ⌘V before SwiftUI sees it, so copied files
-  // and images are caught here. Files attach; an image attaches only when nothing
-  // was copied as text, so text with a picture beside it pastes as text.
-  private func paste(_ event: NSEvent) -> Bool {
-    guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-      event.charactersIgnoringModifiers == "v",
-      let editor = event.window?.firstResponder as? NSTextView, !editor.isFieldEditor, !editor.hasMarkedText()
-    else { return false }
+  // Files attach; an image attaches only when nothing was copied as text, so
+  // text with a picture beside it pastes as text.
+  private func paste() -> Bool {
     let board = NSPasteboard.general
     let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
     if !files.isEmpty {

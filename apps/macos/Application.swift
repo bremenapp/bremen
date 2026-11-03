@@ -117,6 +117,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     model.shown()
     NSApp.activate(ignoringOtherApps: true)
   }
+  // Edit > Paste and ⌘V: the message box takes copied files and pictures as
+  // attachments, and everything else pastes where the cursor is.
+  @objc func pasteOrAttach(_ sender: Any?) {
+    if PasteAttachments.take(NSApp.keyWindow?.firstResponder) { return }
+    NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: sender)
+  }
+
   @objc func newTask() {
     showWindow()
     commands.newTask.send()
@@ -304,7 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     redo.keyEquivalentModifierMask = [.command, .shift]
     edit.addItem(.separator())
     for (title, selector, key) in [
-      ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a"),
+      ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "pasteOrAttach:", "v"), ("Select All", "selectAll:", "a"),
     ] {
       edit.addItem(withTitle: title, action: Selector(selector), keyEquivalent: key)
     }
