@@ -251,6 +251,7 @@ impl Connection {
                     provider: pending.provider,
                     executable: find_executable(pending.provider, pending.executable.as_deref())?,
                     account: pending.account.clone(),
+                    account_email: None,
                     profile: pending.profile.clone(),
                     label: pending.label.clone(),
                     cli_version: None,

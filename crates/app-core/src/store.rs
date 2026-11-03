@@ -324,11 +324,29 @@ pub(crate) fn workspace_writers_free(db: &Connection, workspace: &Path) -> Resul
         let path = PathBuf::from(path?);
         ensure!(
             !path.starts_with(workspace) && !workspace.starts_with(&path),
-            "workspace overlaps an active or unconfirmed writer"
+            WorkspaceBusy
         );
     }
     Ok(())
 }
+
+#[derive(Debug)]
+pub(crate) struct WorkspaceBusy;
+impl std::fmt::Display for WorkspaceBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("workspace overlaps an active or unconfirmed writer")
+    }
+}
+impl std::error::Error for WorkspaceBusy {}
+
+#[derive(Debug)]
+pub(crate) struct WorkspaceReadChanged;
+impl std::fmt::Display for WorkspaceReadChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("workspace context changed while reading its changes; retry")
+    }
+}
+impl std::error::Error for WorkspaceReadChanged {}
 
 /// Display scans use a read transaction, then recheck this context in a short
 /// write transaction. An overlapping execution invalidates the read even if it
@@ -384,10 +402,12 @@ impl WorkspaceRead {
     }
 
     pub(crate) fn validate(&self, db: &Connection) -> Result<()> {
+        let current = Self::observe(db, self.task_id)?;
         ensure!(
-            *self == Self::observe(db, self.task_id)?,
-            "workspace context changed while reading its changes; retry"
+            self.identity == current.identity && self.workspace == current.workspace,
+            "workspace identity changed while reading its changes"
         );
+        ensure!(*self == current, WorkspaceReadChanged);
         Ok(())
     }
 }
@@ -660,6 +680,7 @@ impl Store {
             );
         }
         crate::task_plan::install(&db)?;
+        crate::roles::install_recommendations(&db)?;
         crate::role_stop::install(&db)?;
         crate::lead_stop_reason::install(&db)?;
         #[cfg(target_os = "macos")]

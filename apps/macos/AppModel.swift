@@ -563,8 +563,10 @@ final class AppModel {
         self.changesRefresh.needed = true
         return
       }
-      self.changesRefresh.finish(success: result.isSuccess)
-      guard key == self.currentChangesKey else { self.changesRefresh.needed = true; return }
+      // While a role writes, the comparison is not ready: keep the last files and ask again.
+      let updating = (try? result.get())?.updating == true
+      self.changesRefresh.finish(success: result.isSuccess && !updating)
+      guard key == self.currentChangesKey, !updating else { self.changesRefresh.needed = true; return }
       switch result {
       case .success(let value):
         self.changesKey = key
@@ -1323,7 +1325,7 @@ final class AppModel {
     submit(NativeRequests.Diff(task_id: selected, session: control.session), taskScoped: true) {
       self.detailTitle = "Task changes"
       self.detail = ""
-      self.detailChanges = $0
+      self.detailChanges = $0.updating == true ? self.changes ?? $0 : $0
       self.showDetail = true
     }
   }

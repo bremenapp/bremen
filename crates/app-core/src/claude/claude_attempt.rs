@@ -535,6 +535,7 @@ pub struct ClaudeDiscovery {
     pub(super) executable: PathBuf,
     pub(super) profile: Option<PathBuf>,
     pub account: String,
+    pub account_email: Option<String>,
     pub plan: String,
     pub models: Vec<ClaudeModel>,
     pub model_catalog: crate::providers::ModelCatalogDiagnostics,
@@ -671,6 +672,7 @@ impl ClaudeDiscovery {
             executable: client.executable.clone(),
             profile: client.profile.clone(),
             account,
+            account_email: crate::providers::account_email(&init),
             plan,
             models: serde_json::from_value(evidence.models.clone())?,
             model_catalog: client
@@ -979,6 +981,7 @@ impl ClaudeDiscovery {
             executable: executable.into(),
             profile: profile.map(Path::to_path_buf),
             account,
+            account_email: crate::providers::account_email(&init),
             plan,
             models,
             model_catalog,

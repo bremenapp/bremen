@@ -1311,6 +1311,7 @@ impl AppHost {
                 executable,
                 profile: Some(path),
                 account: None,
+                account_email: None,
                 label: Some(label),
                 cli_version: None,
                 compatibility: None,
@@ -2395,11 +2396,13 @@ impl AppHost {
                     definition.model = choice.model.clone();
                     definition.effort = choice.effort.clone();
                 }
-                Ok(serde_json::to_value(self.store.update_role(
-                    expected,
-                    definition,
-                    &self.settings.runtime.catalog,
-                )?)?)
+                Ok(serde_json::to_value(
+                    self.store.update_role_recommendation(
+                        expected,
+                        definition,
+                        &self.settings.runtime.catalog,
+                    )?,
+                )?)
             }
             Request::DeleteRole { expected } => {
                 self.store.delete_role(expected)?;

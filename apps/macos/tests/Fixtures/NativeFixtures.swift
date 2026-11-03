@@ -53,7 +53,7 @@ func fixtureThreadItem(_ ordinal: Int, text: String = "saved", revision: Int64? 
     "revision": .integer(revision ?? Int64(ordinal)),
     "value": .object(["notice": .object(["id": .string("event-\(ordinal)"), "text": .string(text)])]),
     "summary_text": .null,
-    "render": fixtureJSON(#"{"activity":[],"work":{},"files":[],"streaming":false,"question_from":null}"#),
+    "render": fixtureJSON(#"{"activity":[],"work":{},"files":[],"streaming":false}"#),
   ])
 }
 func fixtureThread(_ items: [JSON] = [], seq: Int64 = 0, hasEarlier: Bool = false, total: Int? = nil) -> JSON {

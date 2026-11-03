@@ -243,6 +243,10 @@ pub struct FileChange {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorkspaceChanges {
+    /// Transient display state, not an empty diff. Retain the last snapshot
+    /// until a later request returns a stable comparison.
+    #[serde(default)]
+    pub updating: bool,
     pub location: WorkspaceLocation,
     pub baseline_available: bool,
     pub files: Vec<FileChange>,
@@ -301,6 +305,30 @@ impl Store {
 
     /// Reuse both comparison engines and their writer/cleanup exclusion checks.
     pub fn workspace_changes(&mut self, task_id: i64) -> anyhow::Result<WorkspaceChanges> {
+        match self.workspace_changes_ready(task_id) {
+            Err(error)
+                if error.is::<crate::store::WorkspaceBusy>()
+                    || error.is::<crate::store::WorkspaceReadChanged>() =>
+            {
+                let location = self.workspace_location(task_id)?;
+                let baseline_available = location.mode == WorkspaceKind::GitWorktree
+                    || self.db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM workspace_baselines WHERE task_id=?1)",
+                        [task_id],
+                        |r| r.get(0),
+                    )?;
+                Ok(WorkspaceChanges {
+                    location,
+                    baseline_available,
+                    files: Vec::new(),
+                    updating: true,
+                })
+            }
+            result => result,
+        }
+    }
+
+    fn workspace_changes_ready(&mut self, task_id: i64) -> anyhow::Result<WorkspaceChanges> {
         let location = self.workspace_location(task_id)?;
         let record_version = self.file_authorship_version(task_id)?;
         let (baseline_available, mut files) = match location.mode {
@@ -398,9 +426,11 @@ impl Store {
         }
         anyhow::ensure!(
             self.file_authorship_version(task_id)? == record_version,
-            "workspace activity changed while reading file authors; retry"
+            anyhow::Error::new(crate::store::WorkspaceReadChanged)
+                .context("workspace activity changed while reading file authors; retry")
         );
         Ok(WorkspaceChanges {
+            updating: false,
             location,
             baseline_available,
             files,

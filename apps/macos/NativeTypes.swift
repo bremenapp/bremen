@@ -690,6 +690,10 @@ struct ClientConfiguration: Codable, Equatable, NativeValue {
   let provider: String
   let executable: String
   var account: String? = nil
+  // Display-only email from the last verified official CLI account handshake.
+  // nil means unreported or not refreshed; account remains the opaque execution
+  // identity. Show label/email separately and never use email as an approval key.
+  var account_email: String? = nil
   var profile: String? = nil
   // Rename changes this display name and catalog.account_label. Execution
   // identity, model choices, permissions, limits and saved history stay intact.
@@ -1499,6 +1503,10 @@ struct WorkspaceFileContent: Decodable, Equatable, NativeValue {
   let binary: Bool
 }
 struct WorkspaceChanges: Codable, Equatable, NativeValue {
+  // true is an expected writer/read race, not an empty comparison or failure.
+  // Keep the last files and retry Diff after activity changes; older replies
+  // omit this field. A false value carries a stable display comparison.
+  var updating: Bool? = nil
   let location: WorkspaceLocation
   let baseline_available: Bool
   let files: [FileChange]

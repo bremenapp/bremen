@@ -153,6 +153,66 @@ fn stopped() -> StopEvidence {
 }
 
 #[test]
+fn a_resumed_lead_does_not_resend_its_previous_report_as_instructions() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let data: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/smoke_context.json"))?;
+    let response = data["previous_response"].as_str().unwrap();
+    let answer = data["answer"].as_str().unwrap();
+    f.flow.last_response = Some(response.into());
+    f.store.save_workflow(&mut f.flow)?;
+    f.store
+        .send_message(f.flow.task_id, "smoke-answer", answer)?;
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    let crew = f.store.task_crew_revision(f.flow.task_id)?;
+    let request = storage::lead_request(&crew, &f.flow, &f.flow.feedback)?;
+    let (after, ids) = prompt::build(&f.store, &f.flow, &request, true, true)?;
+    let mut old = f.flow.clone();
+    old.feedback = response.into();
+    let request = storage::lead_request(&crew, &old, &old.feedback)?;
+    let (before, _) = prompt::build(&f.store, &old, &request, true, true)?;
+    assert_eq!(before.input.total_bytes, 1180);
+    assert_eq!(after.input.total_bytes, 136);
+    assert_eq!(ids.len(), 1);
+    assert_eq!(after.text.matches(answer).count(), 1);
+    assert!(!after.text.contains(response));
+    let request = storage::lead_request(&crew, &f.flow, &f.flow.feedback)?;
+    let (fresh, _) = prompt::build(&f.store, &f.flow, &request, true, false)?;
+    assert!(fresh.text.contains(response));
+    assert!(fresh.text.contains(answer));
+    Ok(())
+}
+
+#[test]
+fn completion_protocol_is_attached_to_the_lead_not_delegated_roles() -> Result<()> {
+    let f = Fixture::try_new()?;
+    let crew = f.store.task_crew_revision(f.flow.task_id)?;
+    let mut assignment = f.flow.source.assignment(f.flow.crew);
+    let rules = prompt::session_rules(&assignment, &crew.config)?;
+    assert!(rules.contains("call team_finish before your final report"));
+    assignment.role = crew
+        .config
+        .roles
+        .iter()
+        .find(|role| Some(role.id.as_str()) != crew.config.orchestrator.as_deref())
+        .unwrap()
+        .id
+        .clone();
+    assert!(
+        !prompt::session_rules(&assignment, &crew.config)?.contains("Task completion protocol:")
+    );
+    let finish = crate::role_tools::specs(&crew.config)
+        .into_iter()
+        .find(|spec| spec["name"] == crate::role_tools::FINISH)
+        .unwrap();
+    assert!(finish["description"]
+        .as_str()
+        .unwrap()
+        .contains("Required before the final report"));
+    Ok(())
+}
+
+#[test]
 fn review_is_optional_and_required_is_only_a_tool_description() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let crew = f.store.task_crew_revision(f.flow.task_id)?;

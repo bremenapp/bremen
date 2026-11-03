@@ -2169,3 +2169,30 @@ fn checkout_retry_rejects_a_replaced_directory() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn changes_during_an_owned_writer_are_pending_not_a_failed_diff() -> Result<()> {
+    let mut p = Project::new();
+    let task = p.create();
+    let mut running = RunningCommand::start(
+        &mut p.store,
+        task.id,
+        request("open('tracked.txt','w').write('writer edit\\n'); import time; time.sleep(60)"),
+        &permission(),
+    )?;
+    let id = running.id();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fs::read_to_string(task.workspace.join("tracked.txt"))? != "writer edit\n" {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let busy = p.store.workspace_changes(task.id)?;
+    assert!(busy.updating && busy.files.is_empty() && busy.baseline_available);
+    // Display reads do not grant execution or clear the writer's lease.
+    assert!(p.store.git_diff(task.id).is_err());
+    running.cancel(&mut p.store, proof(id))?;
+    let ready = p.store.workspace_changes(task.id)?;
+    assert!(!ready.updating);
+    assert!(ready.files.iter().any(|file| file.path == b"tracked.txt"));
+    Ok(())
+}

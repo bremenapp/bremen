@@ -113,7 +113,7 @@ pub(crate) fn specs(crew: &CrewConfig) -> Vec<Value> {
             "items":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"text":{"type":"string"},"done":{"type":"boolean"},"running":{"type":"boolean","description":"True while this item is in progress; false when done"},"role_id":{"type":["string","null"],"description":"Assigned role ID from this task team"}},"required":["id","text","done"],"additionalProperties":false}},
             "decisions":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"source_role_id":{"type":["string","null"]}},"required":["text"],"additionalProperties":false}}},
             "required":["goal","items","decisions"],"additionalProperties":false}}));
-    specs.push(json!({"name":FINISH,"description":"Finish the task with an optional one-line suggestion for the user's next instruction, then give your final response.",
+    specs.push(json!({"name":FINISH,"description":"Required before the final report when the requested task is complete. Call this after checking the work, then give your final response. Prose alone leaves the task open and waiting for the user. Optionally suggest one line for the user's next instruction.",
         "inputSchema":{"type":"object","properties":{"suggestion":{"type":"string","pattern":"^[^\\r\\n\\u2028\\u2029]*$"}},"additionalProperties":false}}));
     specs
 }

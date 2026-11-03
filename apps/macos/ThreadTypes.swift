@@ -38,18 +38,11 @@ struct ThreadRender: Codable, NativeValue, Equatable {
   var work: [String: ThreadWorkSummary] = [:]
   var files: [FileTouch] = []
   var streaming = false
-  var question_from: ThreadQuestionOrigin?
 }
 struct ThreadRole: Codable, NativeValue, Equatable {
   let id: String
   let name: String?
   let symbol: RoleSymbol?
-}
-struct ThreadQuestionOrigin: Codable, NativeValue, Equatable {
-  let role: String
-  let symbol: RoleSymbol
-  // Whether that role's run ended in an error; nil in items stored before it was recorded.
-  var failed: Bool?
 }
 struct ThreadActivityLine: Codable, NativeValue, Equatable, Identifiable {
   let id: String

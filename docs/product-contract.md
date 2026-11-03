@@ -12,8 +12,9 @@
 
 - 역할은 이름·지침·모델·effort를 공유하는 프리셋이고, 팀은 역할 목록이다. Lead는 삭제하거나 팀에서 뺄 수 없으며 작업은 시작할 때의 설정을 고정한다.
 - 기본 역할은 Lead·Quick·Research·Product·Design·Architecture·Coding·Review다. Lead·Product·Design은 Opus 5.5, Architecture는 Fable 5.1, Quick은 GPT-6.1 Terra, Research·Review는 GPT-6 Astra, Coding은 GPT-6.1 Sol을 사용한다.
-- Review의 effort는 Max이며 매번 새 세션으로 시작한다. 나머지는 CLI가 보고한 기본 effort를 사용하고, Claude의 기본값을 보고하지 않는 CLI에서는 해당 모델의 문서화된 기본값을 지원 목록과 대조한다.
+- Review의 effort는 Max이며 매번 새 세션으로 시작한다. 카탈로그의 기본 effort는 CLI가 보고한 값만 담고, Claude의 미보고 기본값은 비워 두되 역할 추천은 해당 모델의 문서화된 기본값을 지원 목록과 대조한다.
 - 한 제공사만 연결되면 연결된 카탈로그에서 같은 급의 후보를 사용한다. 지원하지 않는 설정을 임의의 낮은 값으로 바꾸지 않는다.
+- 나중에 제공사를 연결하면 자동 배정 뒤 수정하지 않은 역할만 새 추천으로 갱신한다. 사용자가 역할을 수정했거나 배정 출처를 확인할 수 없는 기존 값은 보존하며, 기본 역할 복원은 자동 추천으로 돌린다.
 - 기본 역할 복원은 기본 지침·이름·표식과 연결된 카탈로그의 추천 모델을 되돌린다. 연결된 후보가 없으면 모델을 비워 두고, 기존 작업의 설정 사본은 바꾸지 않는다.
 - 기본 팀은 Product build, Bug fix, Design pass, Research다. 각각 Lead에 Product·Design·Architecture·Coding·Review, Coding·Review, Design·Coding·Review, Research·Review를 더한다.
 - Let Lead choose는 저장된 역할로 바로 시작한다. 역할 배정이나 Review 호출 순서를 앱이 고정하지 않는다.
@@ -42,7 +43,7 @@
 
 ## 실행·권한·종료
 
-- Claude는 auto 모드, Codex는 워크트리 쓰기·on-request 승인·네트워크 허용을 사용한다. 제공사의 도구·스킬·플러그인·MCP·사용자 설정과 공식 승인 경로를 재사용한다.
+- Claude는 auto 모드, Codex는 워크트리 쓰기·on-request 승인·네트워크 허용을 사용한다. 제공사의 도구·스킬·플러그인·MCP·사용자 설정과 공식 승인 경로를 재사용하며, 플러그인의 출력 지시도 세션 문맥에 들어간다.
 - 질문과 승인은 하나의 접힌 시트에서 처리하며 선택값을 미리 고르지 않는다. 제공사가 제안한 권한 선택지·세션 허용·응답을 보존하며, 거절과 함께 쓴 지시는 거절을 전달한 뒤 사용자 입력으로 이어 간다.
 - 대기 요청과 전역 알림에는 요청 역할의 이름·표식을, 현재 요청에는 뒤에 기다리는 요청 수를 제공한다. 이전 요청의 응답을 다른 실행에 적용하지 않는다.
 - Codex의 `item/tool/requestUserInput`은 질문 ID별 답변을 전달하고 Claude의 AskUserQuestion은 원래 질문별 답변을 전달한다. 답변 없는 승인이나 시간 경과를 답변으로 처리하지 않는다.
@@ -77,7 +78,7 @@
 
 ## 보관과 설정
 
-- Settings는 기존 CLI 계정의 상태·플랜과 Archive·Trash 표를 제공한다. Bremen이 자격 증명을 받거나 저장하지 않는다.
+- Settings는 공식 CLI가 보고한 계정 이메일·상태·플랜과 Archive·Trash 표를 제공하며 미보고 이메일은 비워 둔다. 표시용 이메일은 실행 식별자와 구분하고 Bremen이 자격 증명을 받거나 저장하지 않는다.
 - Archive는 목록에서 숨기고 기록과 브랜치를 계속 보존한다. Trash는 작업을 멈추고 30일 동안 복구할 수 있게 한다.
 - Delete와 Empty Trash는 기록을 영구 삭제하되 원본 프로젝트와 브랜치는 남긴다. 앱이 관리하는 워크트리는 깨끗할 때만 정리한다.
 - Search·사이드바 접기·온보딩·지원 범위 안내·Files 탭·작업별 사용량 카드·Trust·행동마다 승인 설정·복사 파일 설정·비Git 폴더·dirty 변경 가져오기는 0.1 범위에 넣지 않는다. 프로젝트 이름 변경·숨기기·역할 직접 질문·워크트리 생략·CLI 자체 업데이트·추천 역할 추가도 제공하지 않는다.

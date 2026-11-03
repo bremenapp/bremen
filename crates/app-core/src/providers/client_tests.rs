@@ -7,6 +7,34 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 #[test]
+fn verified_account_email_is_display_metadata_and_survives_serialization() -> Result<()> {
+    for provider in [Provider::Codex, Provider::Claude] {
+        let mut project = Project::try_new()?;
+        let fixture = project.fixture(provider)?;
+        let mut client = fixture.configured();
+        let discovery = client.discover(&mut project.store, &project.workspace)?;
+        client.accept_discovery(&discovery)?;
+        assert!(client
+            .account_email
+            .as_deref()
+            .is_some_and(|s| s.contains('@')));
+        assert_ne!(client.account_email, client.account);
+        let saved = serde_json::to_value(&client)?;
+        let restored: Client = serde_json::from_value(saved)?;
+        assert_eq!(restored.account_email, client.account_email);
+        let mut old = serde_json::to_value(&client)?;
+        old.as_object_mut().unwrap().remove("account_email");
+        assert!(serde_json::from_value::<Client>(old)?
+            .account_email
+            .is_none());
+    }
+    for email in ["", "bad\nvalue"] {
+        assert!(super::account_email(&serde_json::json!({"account":{"email":email}})).is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn lightweight_usage_uses_one_process_and_only_usage_protocol_requests() -> Result<()> {
     for (provider, expected) in [
         (
