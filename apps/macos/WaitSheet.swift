@@ -292,7 +292,39 @@ struct LeadStopRow: View {
   private var provider: String? { model.control?.limit_question?.model.provider ?? model.chatModel?.provider }
   private var providerName: String { provider.map(ProviderDirectory.name) ?? "Lead" }
   var body: some View {
-    if let until = waitingUntil {
+    content.task(id: "\(String(describing: model.selected))-\(String(describing: task?.status?.kind))-\(String(describing: model.creation?.state))") {
+      if let selected = model.selected, task?.prepared == false || task?.status?.kind == .stopped { model.loadWorkspaceRetry(selected) }
+    }
+  }
+  @ViewBuilder private var content: some View {
+    if model.creation?.active == true, model.retryingTask == model.selected {
+      row {
+        Spinner(size: 10.5, color: Palette.quiet)
+        Text("Creating a worktree")
+      } action: {
+        Button("Stop", action: model.cancelCreation).buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+      }
+    } else if let retry = model.workspaceRetry, retry.task == model.selected {
+      row {
+        ProblemMark(size: 11)
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Couldn't create a worktree")
+          WorkspaceRetryNote(retry: retry.info)
+        }
+      } action: {
+        Button("Try again", action: model.retryWorkspace).buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+          .disabled(model.busy)
+      }
+    } else if model.control?.retrying_connection == true {
+      row {
+        Image(systemName: "wifi.slash").font(.system(size: 11))
+        Text("Connection lost")
+      } action: {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+          Text(retryText(context.date)).font(Typeface.text(13)).monospacedDigit().foregroundStyle(Palette.quiet)
+        }
+      }
+    } else if let until = waitingUntil {
       row {
         if let provider { ProviderMark(provider: provider, size: 7) }
         Text(providerName + " limit")
@@ -333,6 +365,10 @@ struct LeadStopRow: View {
       } action: { button("Resume") }
     }
   }
+  private func retryText(_ now: Date) -> String {
+    guard let at = model.control?.connection_retry_at_ms, Double(at) / 1000 > now.timeIntervalSince1970 else { return "Trying again" }
+    return "Trying again in " + Clock.format(at - Int64(now.timeIntervalSince1970 * 1000))
+  }
   private func button(_ title: String) -> some View {
     Button(title) { model.action(model.control?.can_resume == true ? .resume : .run) }.buttonStyle(.tactile(.ghost))
       .font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink).disabled(!model.canAct)
@@ -345,6 +381,15 @@ struct LeadStopRow: View {
       action()
     }
     .frame(minHeight: 36)
+  }
+}
+
+// What a checkout retry keeps and where it starts, shown before the user agrees.
+struct WorkspaceRetryNote: View {
+  let retry: WorkspaceRetryInfoData.Retry
+  var body: some View {
+    Text((retry.preserved_path.map { "Keeps \($0). " } ?? "") + "Starts from \(retry.checkout_commit.prefix(7)).")
+      .font(Typeface.text(12)).foregroundStyle(Palette.quiet).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
   }
 }
 

@@ -52,14 +52,26 @@ struct NewTaskScreen: View {
         if let creation = model.creation {
           HStack(spacing: 8) {
             if creation.active { Spinner(size: 12) }
-            Text(creation.state == "failed" ? "Couldn't create a worktree" : "Creating a worktree")
+            VStack(alignment: .leading, spacing: 2) {
+              Text(creation.state == "failed" ? "Couldn't create a worktree" : "Creating a worktree")
+              if let retry = retryOffer(creation) { WorkspaceRetryNote(retry: retry) }
+            }
             Spacer()
             Button(creation.active ? "Stop" : "Try again") {
-              if creation.active { model.cancelCreation() } else { model.dismissCreation(); send() }
+              if creation.active {
+                model.cancelCreation()
+              } else if retryOffer(creation) != nil {
+                model.dismissCreation()
+                model.retryWorkspace()
+              } else {
+                model.dismissCreation()
+                send()
+              }
             }
             .buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium))
           }
-          .font(Typeface.text(13)).foregroundStyle(Palette.ink).padding(.horizontal, 14).frame(height: 44).inputCard()
+          .font(Typeface.text(13)).foregroundStyle(Palette.ink).padding(.horizontal, 14).frame(minHeight: 44).inputCard()
+          .task(id: creation.retained_task_id) { if let id = creation.retained_task_id { model.loadWorkspaceRetry(id) } }
         } else {
           card
         }
@@ -78,6 +90,10 @@ struct NewTaskScreen: View {
     .background(Palette.sheet)
     .onAppear { model.loadCrews(); focused = true }
     .onChange(of: model.opened) { _, opened in if opened { model.loadCrews() } }
+  }
+  private func retryOffer(_ creation: TaskCreation) -> WorkspaceRetryInfoData.Retry? {
+    guard let id = creation.retained_task_id, model.workspaceRetry?.task == id else { return nil }
+    return model.workspaceRetry?.info
   }
   private var card: some View {
     VStack(alignment: .leading, spacing: 12) {

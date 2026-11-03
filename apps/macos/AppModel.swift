@@ -85,6 +85,8 @@ final class AppModel {
   var attachmentDraftID = UUID()
   var chatSettings: ChatSettingsReply?
   var servers: [RoleServerData] = []
+  var workspaceRetry: (task: Int64, info: WorkspaceRetryInfoData.Retry)?
+  var retryingTask: Int64?
   var draft = ""
   var detail = ""
   var detailTitle = ""
@@ -123,7 +125,7 @@ final class AppModel {
   @ObservationIgnored private var drafts: [Int64: String] = [:]
   // Set once the user picks a folder or No folder; until then Home's last choice is used.
   private var projectChosen = false
-  @ObservationIgnored private var creationDone: (request: String, done: @MainActor @Sendable () -> Void)?
+  @ObservationIgnored private var creationDone: (request: String?, done: @MainActor @Sendable () -> Void)?
   @ObservationIgnored private var creationPolling = false
   @ObservationIgnored private var creationRetry: Task<Void, Never>?
   @ObservationIgnored private var creationRetryDelay: Double = 1
@@ -1095,6 +1097,27 @@ final class AppModel {
     guard let selected, let control else { return }
     submit(NativeRequests.StopServer(task_id: selected, session: control.session, reference: server.reference)) {
       self.servers = $0.servers
+    }
+  }
+  // A checkout that stopped partway can start over in a new folder; the old files stay.
+  func loadWorkspaceRetry(_ id: Int64) {
+    native.call(NativeRequests.WorkspaceRetryInfo(task_id: id)) { [weak self] result in
+      guard let self, case .success(let value) = result else { return }
+      if let retry = value.retry {
+        self.workspaceRetry = (id, retry)
+      } else if self.workspaceRetry?.task == id {
+        self.workspaceRetry = nil
+      }
+    }
+  }
+  func retryWorkspace() {
+    guard let retry = workspaceRetry else { return }
+    submit(NativeRequests.RetryWorkspace(task_id: retry.task, token: retry.info.token)) {
+      self.workspaceRetry = nil
+      self.retryingTask = retry.task
+      self.creation = nil
+      self.creationDone = (nil, {})
+      self.applyCreation($0)
     }
   }
   func setChatModel(_ model: ModelIdentity) {
