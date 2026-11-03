@@ -23,14 +23,6 @@ final class ModalCenter {
     self.inset = inset
     self.card = AnyView(card())
   }
-  // Async saves may finish after their card was closed or replaced.
-  func dismissAction() -> @MainActor @Sendable () -> Void {
-    let expected = presentation
-    return { [weak self] in
-      guard let self, self.presentation == expected else { return }
-      self.dismiss()
-    }
-  }
   func dismiss() {
     presentation = UUID()
     card = nil

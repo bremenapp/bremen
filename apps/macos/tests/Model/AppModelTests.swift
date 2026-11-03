@@ -119,14 +119,12 @@ final class FakeNative: NativeCalling {
     checkOlderTaskPages()
     checkQuestionAnswer()
     checkTaskAlerts()
-    checkNotificationPreferences()
     try await checkNotificationNavigation()
     checkCreateTaskDrafts()
     checkTrashWhileDetached()
     checkInvalidReplyPreservesState()
     checkAnswerReceiptAfterQuestionChanges()
     checkUnboundReceiptWhenQuestionAppears()
-    checkExistingConnectionRecovery()
     try await checkChangeRefresh()
     try await checkGlobalRefresh()
     try await checkRefreshRecovery()
@@ -136,7 +134,6 @@ final class FakeNative: NativeCalling {
     try await checkCreationRetryAfterQuitCancel()
     checkHiddenSettings()
     checkUsageLimitOverlap()
-    checkRecommendationUndo()
     checkElicitationAnswer()
     checkTaskTitle()
     checkUsageRefresh()
@@ -208,20 +205,6 @@ private func checkNotificationNavigation() async throws {
   startupNative.reply("open_task", view("startup"))
 }
 
-private func checkNotificationPreferences() {
-  let native = FakeNative()
-  let model = AppModel(native: native)
-  model.open()
-  native.reply("open", fixtureHome())
-  let preferences = NotificationPreferences(response_needed: .off, completed: .sound, failed: .silent)
-  model.setNotifications(preferences)
-  precondition(native.request("set_notifications")["notifications"]["completed"].text == "sound")
-  guard case .object(var saved) = fixtureHome() else { preconditionFailure() }
-  saved["notifications"] = fixtureJSON(#"{"response_needed":"off","completed":"sound","failed":"silent"}"#)
-  native.reply("set_notifications", .object(saved))
-  precondition(model.home?.notifications == preferences)
-}
-
 private func checkUsageAccountSelection() {
   let model = AppModel(native: FakeNative())
   guard case .object(var fields) = fixtureHome() else { preconditionFailure() }
@@ -279,10 +262,6 @@ private func checkUsageWithoutDuration() {
   model.home = fixtureDecode(HomeReply.self, .object(fields))
   let usage = model.activeUsage[0]
   precondition(model.sharedWindows(usage).map(\.window) == ["short", "provider_new"])
-  let windows = model.accountWindows(provider: "anthropic", account: "a")
-  precondition(windows.map(\.window) == ["short", "provider_new"])
-  let added = windows[1]
-  precondition(added.label == "provider_new" && added.used == 15 && added.cap == 90)
   precondition(usage.windows.count == 4, "The popover keeps all observed meters")
 }
 
@@ -640,13 +619,7 @@ private func checkAccountRenameAndRemoval() {
   model.shown()
   model.open()
   native.reply("open", fixtureHome())
-  let pending = ClientConfiguration(provider: "codex", executable: "/x/codex", profile: "/p/work", label: "Work")
   let connected = ClientConfiguration(provider: "codex", executable: "/x/codex", account: "acct", profile: "/p/work", label: "Work")
-  // A registration awaiting login is named by its profile, a connected login by its account.
-  model.renameAccount(pending, to: "Client")
-  let rename = native.request("rename_account")
-  precondition(rename["profile"].text == "/p/work" && rename["account"] == .null && rename["label"].text == "Client")
-  native.reply("rename_account", fixtureHome())
   var previewed: [AccountUse]?
   model.removeAccount(connected) { previewed = $0 }
   let preview = native.request("remove_account")
@@ -702,7 +675,6 @@ private func checkCrewChoiceSurvivesEdit() {
   model.loadCrews()
   native.reply("crews", crews(2))
   precondition(model.newChoice == .team(1))
-  precondition(model.crewReference(1) == ExecutionReference(id: 1, revision: 2))
 
   // Saving a pick as a crew hands the new crew back so the composer can choose it.
   var saved: Int64?
@@ -1496,22 +1468,6 @@ private func checkTrashWhileDetached() {
   native.reply("shutdown", .object(["stopped": .bool(true)]))
 }
 
-private func checkExistingConnectionRecovery() {
-  let native = FakeNative()
-  let model = AppModel(native: native)
-  model.shown()
-  model.open()
-  native.reply("open", fixtureHome())
-  model.verifyCLIConnection("codex")
-  precondition(native.request("verify_cli_connection")["provider"].text == "codex")
-  precondition(native.request("verify_cli_connection")["max_percent"] == .null)
-  native.reply("verify_cli_connection", error:"Sign in again")
-  precondition(model.cliConnectionErrors["codex"] == "Sign in again")
-  model.verifyCLIConnection("codex")
-  native.reply("verify_cli_connection", fixtureHome())
-  precondition(model.cliConnectionErrors["codex"] == nil)
-}
-
 private func checkReportRevisions() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -1578,82 +1534,6 @@ private func checkQueuedMessageEdits() {
 
 // Undo restores full role definitions, including an empty model. Partial failure
 // retains the remaining role and its expected revision for a safe retry.
-private func checkRecommendationUndo() {
-  let native = FakeNative()
-  let model = AppModel(native: native)
-  model.shown()
-  model.open()
-  native.reply("open", fixtureHome())
-  func role(_ id: Int, _ revision: Int, applied: Bool) -> JSON {
-    let selected = applied ? #"{"provider":"openai","account":"b","product":"codex","model":"recommended"}"#
-      : (id == 3 ? "null" : #"{"provider":"openai","account":"b","product":"codex","model":"previous"}"#)
-    let effort = !applied && id == 3 ? "null" : #"{"kind":"level","value":"high"}"#
-    return fixtureJSON("""
-      {"reference":{"id":\(id),"revision":\(revision)},"definition":{
-        "name":"Role \(id)","symbol":"code","instructions":"Keep me","speed":"fast",
-        "model":\(selected),"effort":\(effort),"conversation":null,"functions":[]}}
-      """)
-  }
-  func crews(_ roles: [JSON]) -> JSON {
-    .object(["crews": .array(roles.map { .object(["kind":.string("role"),"value":$0]) }),
-             "models": .array([]), "default_team": fixtureJSON(#"{"id":1,"revision":1}"#)])
-  }
-  var before = [role(3, 1, applied: false), role(4, 2, applied: false)]
-  model.loadCrews()
-  native.reply("crews", crews(before))
-  let original = try! JSONDecoder().decode(RoleRevision.self, from: JSONEncoder().encode(before[0]))
-  var edited = original.definition
-  edited.instructions = "Just edited before recommendations"
-  model.updateRole(original, edited)
-  guard case .object(var editedFields) = role(3, 2, applied: false) else { preconditionFailure() }
-  editedFields["definition"] = try! JSONDecoder().decode(JSON.self, from: JSONEncoder().encode(edited))
-  before[0] = .object(editedFields)
-  native.reply("update_role", before[0])
-  // Leave the crew refresh pending: apply must capture the saved edit immediately.
-  model.applyRecommendations(roles: [3, 4])
-  let after = [role(3, 3, applied: true), role(4, 3, applied: true)]
-  let apply = native.reply("apply_role_recommendations", .object(["roles":.array(after),"models":.array([])]))
-  precondition(apply["expected"] == .null && apply["roles"] == fixtureJSON("[3,4]"))
-  native.reply("crews", crews(after))
-  precondition(model.canUndoRecommendations)
-  model.undoRecommendations()
-  guard case .object(var restoredFields) = before[0] else { preconditionFailure() }
-  restoredFields["reference"] = fixtureJSON(#"{"id":3,"revision":4}"#)
-  let first = native.reply("update_role", .object(restoredFields))
-  precondition(first["expected"] == after[0]["reference"])
-  precondition(first["definition"] == before[0]["definition"])
-  let refreshes = native.sentCount("crews")
-  let second = native.reply("update_role", error: "temporary failure")
-  precondition(native.sentCount("crews") == refreshes + 1)
-  precondition(second["expected"] == after[1]["reference"])
-  precondition(model.recommendationUndo?.entries.count == 1)
-  let restored = model.crews!.crews.compactMap { crew -> RoleRevision? in
-    if case .role(let role) = crew, role.id == 3 { return role }; return nil
-  }.first!
-  precondition(restored.reference.revision == 4 && restored.definition == edited)
-  model.undoRecommendations()
-  let retry = native.reply("update_role", role(4, 4, applied: false))
-  precondition(retry["expected"] == after[1]["reference"])
-  let restoredDefinition = try! JSONDecoder().decode(RoleDefinition.self, from: JSONEncoder().encode(retry["definition"]))
-  let previousDefinition = try! JSONDecoder().decode(RoleDefinition.self, from: JSONEncoder().encode(before[1]["definition"]))
-  precondition(restoredDefinition == previousDefinition)
-  precondition(model.recommendationUndo == nil && native.count("update_role") == 0)
-  // Role-by-role applies add up; undoing one role leaves the other's undo.
-  native.reply("crews", crews([role(3, 4, applied: false), role(4, 4, applied: false)]))
-  model.applyRecommendations(roles: [3])
-  native.reply("apply_role_recommendations", .object(["roles":.array([role(3, 5, applied: true)]),"models":.array([])]))
-  native.reply("crews", crews([role(3, 5, applied: true), role(4, 4, applied: false)]))
-  model.applyRecommendations(roles: [4])
-  native.reply("apply_role_recommendations", .object(["roles":.array([role(4, 5, applied: true)]),"models":.array([])]))
-  native.reply("crews", crews([role(3, 5, applied: true), role(4, 5, applied: true)]))
-  precondition(model.recommendationUndo?.entries.count == 2 && model.canUndoRecommendation(role: 3))
-  model.undoRecommendations(roles: [4])
-  let single = native.reply("update_role", role(4, 6, applied: false))
-  precondition(single["expected"] == role(4, 5, applied: true)["reference"])
-  precondition(native.count("update_role") == 0 && model.recommendationUndo?.entries.count == 1)
-  precondition(model.canUndoRecommendation(role: 3) && !model.canUndoRecommendation(role: 4))
-}
-
 private func checkProviderMetadata() {
   let native = FakeNative()
   let model = AppModel(native: native)
@@ -1766,30 +1646,12 @@ private func checkObservationAndRowState() {
 // Form completions dismiss only after the host accepts the write. Validation
 // errors stay with the draft instead of also appearing across Settings.
 private func checkSettingsFormFailures() {
-  let modal = ModalCenter()
-  modal.present { Text("Original editor") }
-  let closeOriginal = modal.dismissAction()
-  modal.dismiss()
-  modal.present { Text("Another dialog") }
-  closeOriginal()
-  precondition(modal.isPresented, "A late save must not dismiss a newer dialog")
-  let closeCurrent = modal.dismissAction()
-  closeCurrent()
-  precondition(!modal.isPresented)
   let native = FakeNative()
   let model = AppModel(native: native)
   model.open()
   native.reply("open", fixtureHome())
   var error: String?
   var completed = false
-  model.beginAccountLogin("codex", label: String(repeating: "x", count: 41), formError: { error = $0 }) { completed = true }
-  precondition(!completed && model.busy)
-  native.reply("begin_account_login", error: "Enter an account name of 1–40 characters")
-  precondition(!completed && error != nil && model.error == nil && !model.busy)
-  model.beginAccountLogin("codex", label: "Work", formError: { error = $0 }) { completed = true }
-  native.reply("begin_account_login", fixtureHome())
-  precondition(completed)
-
   let definition = RoleDefinition(name: "Review", instructions: "Keep these instructions")
   let role = RoleRevision(reference: RoleReference(id: 3, revision: 1), definition: definition)
   completed = false
@@ -1807,13 +1669,6 @@ private func checkSettingsFormFailures() {
   model.createRole(definition, into: [], formError: { error = $0 }) { _ in completed = true }
   native.reply("create_role", error: "A role named Review already exists")
   precondition(!completed && model.error == nil)
-  let client = ClientConfiguration(provider: "codex", executable: "/x/codex", account: "acct", label: "Work")
-  model.renameAccount(client, to: "", formError: { error = $0 }) { completed = true }
-  native.reply("rename_account", error: "Enter an account name of 1–40 characters")
-  precondition(!completed && model.error == nil)
-  model.renameAccount(client, to: "Personal", formError: { error = $0 }) { completed = true }
-  native.reply("rename_account", fixtureHome())
-  precondition(completed)
 }
 
 

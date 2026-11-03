@@ -391,13 +391,6 @@ extension AppModel {
   }
 }
 
-struct AccountWindow {
-  let window: String
-  let label: String
-  let used: Double?
-  // The saved cap; a model's own window has none.
-  let cap: Double?
-}
 
 extension AppModel {
   // Known spans come first; a reported cap remains visible without a duration.
@@ -408,26 +401,6 @@ extension AppModel {
         || cap(provider: usage.provider, account: usage.account, window: $0.window) != nil)
     }
     .sorted { ($0.duration_minutes ?? Int64.max) < ($1.duration_minutes ?? Int64.max) }
-  }
-  // Every window of one account, for every screen that lists them: the shared
-  // windows shortest first, then a model's own (Fable 7d), then any saved cap
-  // whose window has no reading yet.
-  func accountWindows(provider: String, account: String) -> [AccountWindow] {
-    let usage = activeUsage.first { $0.provider == provider && $0.account == account }
-    let caps = (home?.policy.windows ?? []).filter {
-      $0.provider == provider && ($0.account == nil || $0.account == account)
-    }
-    let read = usage.map { sharedWindows($0) + $0.windows.filter { $0.scope != nil && $0.used_percent != nil } } ?? []
-    return read.map { window in
-      AccountWindow(
-        window: window.window, label: UsageWindowLabel.text(window), used: window.used_percent,
-        cap: caps.first { $0.window == window.window }?.percent)
-    }
-      + caps.filter { cap in !read.contains { $0.window == cap.window } }.map { cap in
-        AccountWindow(
-          window: cap.window, label: UsageWindowLabel.text(minutes: cap.duration_minutes, fallback: cap.window),
-          used: nil, cap: cap.percent)
-      }
   }
   // At its saved cap, or used up.
   func over(_ usage: ProviderUsage, _ window: ProviderUsage.Window) -> Bool {
