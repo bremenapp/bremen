@@ -44,9 +44,14 @@ struct Sidebar: View {
               add: { newTaskIn(project) }, rows: model.taskRows.filter { !model.isChat($0.id) && $0.project == project })
           }
           group("Chats", id: "chats", new: "New chat", add: newChat, rows: model.taskRows.filter { model.isChat($0.id) })
-          if model.home?.next_before != nil || model.older.more {
-            Button("Show older tasks") { model.loadOlderTasks() }
-              .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(10)
+          // Older tasks load once the end of the list comes into view.
+          if (model.older.pages == 0 && model.home?.next_before != nil) || model.older.more {
+            Group {
+              if model.older.loading { Spinner(size: 10, color: Palette.fog) } else { Color.clear }
+            }
+            .frame(maxWidth: .infinity, minHeight: 24)
+            // Still in view after a page arrives, it asks for the next one.
+            .task(id: model.older.pages) { model.loadOlderTasks() }
           }
         }
         .padding(.bottom, 12)
@@ -432,8 +437,11 @@ extension AppModel {
 }
 
 // Each provider's shared windows as strands of one gauge, 5h over 7d, and a
-// model's own window, such as Fable's weekly allowance, on a line below.
+// model's own window, such as Fable's weekly allowance, on a line below. The
+// gauges carry the reading; the popover names each window.
 private struct UsageMeters: View {
+  // Product decision: a figure appears only from 80% of a window, or over its cap.
+  static let figureFrom = 80.0
   let model: AppModel
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -446,7 +454,7 @@ private struct UsageMeters: View {
             ProviderMark(provider: usage.provider, size: 7)
             Text(model.usageName(usage)).font(Typeface.text(13)).foregroundStyle(Palette.ink).lineLimit(1)
             Spacer(minLength: 4)
-            ForEach(shared, id: \.window) { window in figure(window, over: model.over(usage, window)) }
+            figure(usage, shared)
           }
           .frame(height: 22)
           if !shared.isEmpty { strands(usage, shared) }
@@ -454,7 +462,7 @@ private struct UsageMeters: View {
             HStack(spacing: 7) {
               Text(window.scope ?? "").font(Typeface.text(13)).foregroundStyle(Palette.quiet).lineLimit(1)
               Spacer(minLength: 4)
-              figure(window, over: model.over(usage, window))
+              figure(usage, [window])
             }
             .frame(height: 20).padding(.leading, 14).padding(.top, 3)
             strands(usage, [window])
@@ -462,18 +470,23 @@ private struct UsageMeters: View {
         }
         // An old read fades instead of passing for the current value.
         .opacity(UsageAge.stale(usage.observedMS) ? 0.45 : 1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(model.usageName(usage))
+        .accessibilityValue((shared + own).map { "\(UsageWindowLabel.text($0)) \($0.used_percent.map { "\(Int($0.rounded()))%" } ?? "unknown")" }.joined(separator: ", "))
       }
     }
     .padding(EdgeInsets(top: 16, leading: 10, bottom: 20, trailing: 10))
   }
-  // "5h 32%": the window in fog, the percentage in ink, red over the cap.
-  private func figure(_ window: ProviderUsage.Window, over: Bool) -> some View {
-    HStack(spacing: 4) {
-      Text(UsageWindowLabel.text(minutes: window.duration_minutes, fallback: window.window)).foregroundStyle(Palette.fog)
-      Text(window.used_percent.map { "\(Int($0.rounded()))%" } ?? "–").rolling(window.used_percent)
-        .font(Typeface.text(12, .medium)).foregroundStyle(over ? Palette.red : Palette.ink)
+  // The fullest window that is near its end, as "86%"; red over the cap. Below
+  // that, nothing: the gauges already say how much is left.
+  @ViewBuilder private func figure(_ usage: ProviderUsage, _ windows: [ProviderUsage.Window]) -> some View {
+    let near = windows.filter { ($0.used_percent ?? 0) >= Self.figureFrom || model.over(usage, $0) }
+    if let window = near.max(by: { ($0.used_percent ?? 0) < ($1.used_percent ?? 0) }), let used = window.used_percent {
+      Text("\(Int(used.rounded()))%").rolling(used)
+        .font(Typeface.text(12, .medium)).monospacedDigit()
+        .foregroundStyle(model.over(usage, window) ? Palette.red : Palette.ink)
+        .transition(.opacity)
     }
-    .font(Typeface.text(12)).monospacedDigit()
   }
   private func strands(_ usage: ProviderUsage, _ windows: [ProviderUsage.Window]) -> some View {
     UsageGauge(
@@ -905,125 +918,6 @@ private struct QueueTray: View {
   private func save(_ item: AppModel.QueuedMessage) {
     editing = nil
     model.editQueued(item, to: text)
-  }
-}
-
-// A request that needs the user's answer before work continues: a stop
-// confirmation the host could not verify, or a historical approval.
-struct ResponseCard: View {
-  let model: AppModel
-  // True once this task's first snapshot has been drawn; a card that is already
-  // there when a task opens appears without motion.
-  @State private var settled = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  var body: some View {
-    ZStack(alignment: .bottom) {
-      card.id(cardKey).transition(.move(edge: .bottom).combined(with: .opacity))
-    }
-    .animation(settled && !reduceMotion ? Motion.spring : nil, value: cardKey)
-    .onChange(of: model.control?.session, initial: true) { _, session in settled = session != nil }
-  }
-
-  // Whether something waits for the user, so the thread draws its turn card.
-  static func shows(_ model: AppModel) -> Bool {
-    guard let control = model.control else { return false }
-    return control.pending != nil || (control.recovery != nil && control.running != true) || control.limit_question != nil || control.workspace_conflict != nil
-  }
-
-  private var cardKey: String {
-    if let prompt = model.control?.pending { return "pending-\(prompt.id)" }
-    if model.control?.recovery != nil && model.control?.running != true { return "recovery" }
-    if let checkpoint = model.control?.workspace_conflict { return "workspace-\(checkpoint)" }
-    if let question = model.control?.limit_question { return "limit-\(question.role)-\(question.resets_ms)" }
-    return "none"
-  }
-
-  @ViewBuilder private var card: some View {
-    if let prompt = model.control?.pending {
-      if prompt.kind == "mcp_elicitation", let task = model.selected {
-        ElicitationCard(detail: prompt.detail, respond: { model.action(.respondElicitation($0, $1)) },
-          enabled: model.canAct, draft: model.elicitationDraft(task: task, prompt: prompt))
-      } else if prompt.kind.contains("cleanup") {
-        StopCard(
-          detail: prompt.cleanupDescription, references: ApprovalPrompt.cleanupReferences(prompt.detail),
-          inspect: model.inspect, confirm: { model.action(.respond(true)) },
-          unknown: { model.action(.respond(false)) }, enabled: model.canAct)
-      }
-    } else if model.control?.recovery != nil && model.control?.running != true {
-      StopCard(detail: ApprovalPrompt.cleanupDescription(model.control?.recovery_detail ?? .null),
-        references: ApprovalPrompt.cleanupReferences(model.control?.recovery_detail ?? .null),
-        inspect: model.inspect, confirm: { model.action(.recover) }, unknown: nil, enabled: model.canAct, confirmTitle: "Stop and check")
-    } else if model.control?.workspace_conflict != nil {
-      VStack(alignment: .leading, spacing: 10) {
-        Text("Files changed outside this task").font(Typeface.text(15, .semibold)).foregroundStyle(Palette.ink)
-        Text("Review the current files before continuing. Accepting them keeps your queued messages; Run sends them when you are ready.")
-          .font(Typeface.text(13)).foregroundStyle(Palette.ink)
-          .fixedSize(horizontal: false, vertical: true)
-        Button("Use current files") { model.action(.reconcileWorkspace) }
-          .buttonStyle(CardButton(primary: true)).disabled(!model.canAct || model.control?.running == true)
-      }
-    } else if let question = model.control?.limit_question {
-      // Stop confirmation comes first; the limit question waits behind it.
-      LimitCard(model: model, question: question)
-    }
-  }
-}
-
-private struct StopCard: View {
-  @Environment(\.threadScroll) private var scroll
-  let detail: String?
-  let references: [TimelineReference]
-  let inspect: (TimelineReference) -> Void
-  let confirm: () -> Void
-  let unknown: (() -> Void)?
-  let enabled: Bool
-  var confirmTitle = "It stopped"
-  @State private var showDetail = true
-  var body: some View {
-    VStack(alignment: .leading, spacing: 9) {
-      Text("Check that the previous run stopped").font(Typeface.text(15, .semibold)).foregroundStyle(Palette.ink)
-        .tip("Files a run still writes could mix with the next one.")
-      if detail != nil {
-        Button {
-          scroll?.hold()
-          showDetail.toggle()
-        } label: {
-          Text(showDetail ? "Hide record" : "Show command record")
-            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-        }
-        .buttonStyle(.tactile).font(Typeface.text(12)).foregroundStyle(Palette.fog)
-        .disabled(!enabled)
-      }
-      if showDetail, let detail {
-        // Short details take their own height; long ones scroll.
-        Group {
-          if detail.split(separator: "\n").count + references.count > 8 {
-            ScrollView { commands(detail) }.frame(height: 140)
-          } else {
-            commands(detail)
-          }
-        }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.paper))
-      }
-      HStack(spacing: 6) {
-        Button(confirmTitle, action: confirm).buttonStyle(CardButton(primary: true))
-        if let unknown { Button("Not sure", action: unknown).buttonStyle(CardButton(primary: false)) }
-        Spacer()
-      }
-      .disabled(!enabled)
-    }
-  }
-  private func commands(_ detail: String) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text(detail).font(Typeface.mono(11)).foregroundStyle(Palette.ink)
-        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-      ForEach(Array(references.enumerated()), id: \.offset) { index, reference in
-        Button("Open command \(index + 1)") { inspect(reference) }
-          .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).disabled(!enabled)
-      }
-    }
   }
 }
 

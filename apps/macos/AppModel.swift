@@ -524,6 +524,12 @@ final class AppModel {
   }
   private func applyState(_ value: ControlSnapshot, storage: StorageStatus) {
     if self.storage != storage { self.storage = storage }
+    // The Lead's own last edits may not open a new chapter, so a run that ends
+    // reads its changes once more for the finished-task card.
+    if control?.running == true && !value.running {
+      changesKey = nil
+      changesRefresh.needed = true
+    }
     if control != value { control = value }
     connected = true
   }
@@ -947,12 +953,6 @@ final class AppModel {
       self.updateHome(reply.home)
       if reply.removed { self.loadCrews() } else { preview(reply.uses) }
     }
-  }
-  func cancelConnection() {
-    submit(NativeRequests.CancelConnection()) { self.updateHome($0) }
-  }
-  func setAccountCredits(_ provider: String, account: String, _ allowed: Bool) {
-    submit(NativeRequests.SetAccountCredits(provider: provider, account: account, allowed: allowed)) { self.updateHome($0) }
   }
   // A saved crew, the Lead alone, or the Lead with chosen roles; nil uses the
   // selected saved team. The host prepares the workspace in the background.

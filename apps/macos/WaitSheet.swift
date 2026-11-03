@@ -15,7 +15,9 @@ extension AppModel {
     return ("Lead", .compass)
   }
   var waitsForUser: Bool {
-    ResponseCard.shows(self) || !(control?.question?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+    guard let control else { return false }
+    return control.pending != nil || (control.recovery != nil && control.running != true) || control.limit_question != nil
+      || control.workspace_conflict != nil || !(control.question?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
   }
 }
 
@@ -57,13 +59,22 @@ struct WaitSheet: View {
 
   @ViewBuilder private var content: some View {
     let control = model.control
-    if let prompt = control?.pending, ["codex_user_input", "claude_user_input"].contains(prompt.kind), let task = model.selected {
+    if let prompt = control?.pending, prompt.kind == "mcp_elicitation", let task = model.selected {
+      ElicitationCard(detail: prompt.detail, respond: { model.action(.respondElicitation($0, $1)) },
+        enabled: model.canAct, draft: model.elicitationDraft(task: task, prompt: prompt))
+    } else if let prompt = control?.pending, ["codex_user_input", "claude_user_input"].contains(prompt.kind), let task = model.selected {
       UserInputCard(claude: prompt.kind == "claude_user_input", detail: prompt.detail, respond: { model.action(.respondElicitation($0, $1)) },
         enabled: model.canAct, draft: model.elicitationDraft(task: task, prompt: prompt))
-    } else if let prompt = control?.pending, prompt.kind != "mcp_elicitation", !prompt.kind.contains("cleanup") {
+    } else if let prompt = control?.pending, prompt.kind.contains("cleanup") {
+      StopChoices(model: model, detail: prompt.detail, recovery: false)
+    } else if control?.pending == nil, control?.recovery != nil, control?.running != true {
+      StopChoices(model: model, detail: control?.recovery_detail ?? .null, recovery: true)
+    } else if let prompt = control?.pending, prompt.kind != "mcp_elicitation" {
       ApprovalChoices(model: model, prompt: prompt)
-    } else if ResponseCard.shows(model) {
-      ResponseCard(model: model).padding(10)
+    } else if control?.workspace_conflict != nil {
+      OutsideChangesChoices(model: model)
+    } else if let question = control?.limit_question {
+      LimitCard(model: model, question: question).padding(10)
     } else if let question = control?.question {
       QuestionChoices(model: model, question: question, options: control?.question_options ?? [])
     }
@@ -158,17 +169,19 @@ struct OwnAnswerRow: View {
 // Skip, if there is one, and Answer.
 struct SheetFooter: View {
   var skip: (() -> Void)? = nil
+  var skipTitle = "Skip"
+  var title = "Answer"
   let enabled: Bool
   let answer: () -> Void
   var body: some View {
     HStack(spacing: 14) {
       if let skip {
-        Button("Skip", action: skip).buttonStyle(.tactile(.ghost)).font(Typeface.text(13)).foregroundStyle(Palette.quiet)
+        Button(skipTitle, action: skip).buttonStyle(.tactile(.ghost)).font(Typeface.text(13)).foregroundStyle(Palette.quiet)
       }
       Spacer()
       Button(action: answer) {
         HStack(spacing: 8) {
-          Text("Answer").font(Typeface.text(13, .medium))
+          Text(title).font(Typeface.text(13, .medium))
           Image(systemName: "return").font(.system(size: 10)).opacity(0.6)
         }
         .foregroundStyle(enabled ? Palette.onBrand : Palette.ink.opacity(0.4))
@@ -234,21 +247,33 @@ private struct ApprovalChoices: View {
   @State private var typed = ""
   // The platform's own choices, or plain allow and deny when it gives none.
   private var titles: [String] { prompt.choices.isEmpty ? ["Allow", "Deny"] : prompt.choices.map(\.label) }
-  // Words for the role go with the platform's plain decline, never a stop.
+  // Words for the role go with the platform's plain decline, never a stop. A
+  // permission request declines by granting nothing.
   private var decline: NativeApprovalChoice? {
     prompt.choices.first {
       $0.response["decision"].text == "decline" || ($0.response["behavior"].text == "deny" && !$0.response["interrupt"].flag)
+        || $0.response["permissions"] == .object([:])
     }
+  }
+  // What a permission request would open up: each path with its kind of access.
+  private var access: [(kind: String, target: String)] {
+    let permissions = prompt.detail["params"]["permissions"]
+    let files = permissions["fileSystem"] == .null ? permissions["file_system"] : permissions["fileSystem"]
+    var lines = ["write", "read"].flatMap { kind in files[kind].items.map { (kind, $0.text) } }
+    if permissions["network"] != .null { lines.append(("network", "")) }
+    return lines
   }
   private var own: String { typed.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var command: String? {
-    [prompt.detail["params"]["command"].text, prompt.detail["input"]["command"].text].first { !$0.isEmpty }
+    [prompt.detail["params"]["command"].text, ApprovalPrompt.input(prompt.detail)["command"].text].first { !$0.isEmpty }
   }
   private var file: String? {
-    [prompt.detail["input"]["file_path"].text, prompt.detail["params"]["path"].text].first { !$0.isEmpty }
+    [ApprovalPrompt.input(prompt.detail)["file_path"].text, prompt.detail["params"]["path"].text].first { !$0.isEmpty }
   }
   private var folder: String { (prompt.detail["params"]["cwd"].text as NSString).lastPathComponent }
-  private var title: String { command != nil ? "Run a command" : file != nil ? "Change a file" : "Allow this action?" }
+  private var title: String {
+    command != nil ? "Run a command" : file != nil ? "Change a file" : !access.isEmpty ? "Allow access" : "Allow this action?"
+  }
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       Text(title).font(Typeface.text(15, .medium)).foregroundStyle(Palette.ink).frame(height: 22)
@@ -280,9 +305,20 @@ private struct ApprovalChoices: View {
   }
   private var block: some View {
     let text = command ?? file ?? prompt.detail.pretty
-    return HStack(alignment: .firstTextBaseline, spacing: 7) {
-      if command != nil, !folder.isEmpty { Text(verbatim: folder + " $").foregroundStyle(Palette.fog) }
-      Text(verbatim: text).foregroundStyle(Palette.ink).lineLimit(6).textSelection(.enabled)
+    return VStack(alignment: .leading, spacing: 4) {
+      if command == nil, file == nil, !access.isEmpty {
+        ForEach(Array(access.enumerated()), id: \.offset) { _, line in
+          HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Text(verbatim: line.kind).foregroundStyle(Palette.fog)
+            Text(verbatim: line.target).foregroundStyle(Palette.ink).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+          }
+        }
+      } else {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+          if command != nil, !folder.isEmpty { Text(verbatim: folder + " $").foregroundStyle(Palette.fog) }
+          Text(verbatim: text).foregroundStyle(Palette.ink).lineLimit(6).textSelection(.enabled)
+        }
+      }
     }
     .font(Typeface.mono(12.5)).padding(.horizontal, 12).padding(.vertical, 11)
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -290,11 +326,106 @@ private struct ApprovalChoices: View {
   }
 }
 
+// A run that may still be writing: what was seen running and whether it stopped.
+// A blocked recovery has one way on, stopping what is left and checking again.
+private struct StopChoices: View {
+  let model: AppModel
+  let detail: JSON
+  let recovery: Bool
+  @State private var chosen: Int?
+  private var targets: [JSON] { detail["targets"].items }
+  private var titles: [String] { recovery ? ["Stop and check"] : ["It stopped", "Not sure"] }
+  private var title: String {
+    if recovery { return "The last run may still be running" }
+    return targets.count > 1 ? "Did these commands stop?" : "Did this command stop?"
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Text(title).font(Typeface.text(15, .medium)).foregroundStyle(Palette.ink).frame(height: 22)
+        .padding(EdgeInsets(top: 10, leading: 10, bottom: 12, trailing: 10))
+        .tip("Files a run still writes could mix with the next one.")
+      // Product decision: up to two records show whole; more scroll within 150pt,
+      // so the choices stay in view.
+      Group {
+        if targets.count > 2 {
+          ScrollView { records }.frame(height: 150)
+        } else {
+          records
+        }
+      }
+      .padding(.horizontal, 10).padding(.bottom, 10)
+      ForEach(Array(titles.enumerated()), id: \.offset) { index, title in
+        ChoiceRow(index: index + 1, title: title, selected: chosen == index) { chosen = index }
+      }
+      SheetFooter(enabled: model.canAct && chosen != nil, answer: answer)
+    }
+    .modifier(SheetKeys(count: titles.count) { chosen = $0 })
+  }
+  private func answer() {
+    guard let chosen else { return }
+    model.action(recovery ? .recover : .respond(chosen == 0))
+  }
+  private var records: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      if targets.isEmpty { record(command: "", directory: "", truncated: false, reference: nil) }
+      ForEach(Array(targets.enumerated()), id: \.offset) { _, target in
+        record(command: target["command"].text, directory: target["working_directory"].text, truncated: target["truncated"].flag,
+          reference: ApprovalPrompt.cleanupReferences(.array([target])).first)
+      }
+      if detail["targets_omitted"].flag {
+        Text("More commands aren't shown. See the task history.").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet)
+      }
+    }
+  }
+  // A recorded command opens its record; the folder alone stands for where it ran.
+  private func record(command: String, directory: String, truncated: Bool, reference: TimelineReference?) -> some View {
+    let folder = (directory as NSString).lastPathComponent
+    let block = HStack(alignment: .firstTextBaseline, spacing: 7) {
+      if !folder.isEmpty { Text(verbatim: folder + " $").foregroundStyle(Palette.fog) }
+      Text(verbatim: command.isEmpty ? "Not recorded" : truncated ? command + " …" : command)
+        .foregroundStyle(command.isEmpty ? Palette.fog : Palette.ink).lineLimit(3).textSelection(.enabled)
+    }
+    .font(Typeface.mono(12.5)).padding(.horizontal, 12).padding(.vertical, 11)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(RoundedRectangle(cornerRadius: 8).fill(Palette.soft))
+    .help(directory)
+    return Group {
+      if let reference {
+        Button { model.inspect(reference) } label: { block }
+          .buttonStyle(.tactile(.row, radius: 8)).accessibilityHint("Opens the record")
+      } else {
+        block
+      }
+    }
+  }
+}
+
+// Files changed outside the task since its last checkpoint. The Changes panel
+// shows them; using them keeps queued messages for the next run.
+private struct OutsideChangesChoices: View {
+  let model: AppModel
+  @State private var chosen: Int?
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Text("Files changed outside this task").font(Typeface.text(15, .medium)).foregroundStyle(Palette.ink).frame(height: 22)
+        .padding(EdgeInsets(top: 10, leading: 10, bottom: 12, trailing: 10))
+        .tip("Queued messages stay; Resume sends them when you're ready.")
+      ChoiceRow(index: 1, title: "Use current files", selected: chosen == 0) { chosen = 0 }
+      SheetFooter(enabled: model.canAct && model.control?.running != true && chosen != nil) { model.action(.reconcileWorkspace) }
+    }
+    .modifier(SheetKeys(count: 1) { chosen = $0 })
+  }
+}
+
 extension ApprovalPrompt {
+  // A Claude tool's input: under params in can_use_tool requests, at the top in older records.
+  static func input(_ detail: JSON) -> JSON {
+    detail["params"]["input"] == .null ? detail["input"] : detail["params"]["input"]
+  }
   static func reason(_ detail: JSON) -> String? {
-    let reason = [detail["params"]["reason"].text, detail["input"]["description"].text].first { !$0.isEmpty }
+    let reason = [detail["params"]["reason"].text, input(detail)["description"].text].first { !$0.isEmpty }
     // Claude runs sandboxed Bash without asking, so its Bash approvals are retries outside the sandbox.
-    guard detail["input"]["dangerouslyDisableSandbox"].flag else { return reason }
+    guard input(detail)["dangerouslyDisableSandbox"].flag else { return reason }
     return ["Runs outside Claude Code's sandbox.", reason].compactMap { $0 }.joined(separator: " ")
   }
 }

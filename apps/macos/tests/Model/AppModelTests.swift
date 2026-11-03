@@ -114,7 +114,6 @@ final class FakeNative: NativeCalling {
     checkStartupRecovery()
     checkSettingsFormFailures()
     checkAccountRenameAndRemoval()
-    checkAccountCredits()
     checkTaskAccountLabels()
     checkSpeedLines()
     checkOlderTaskPages()
@@ -221,30 +220,6 @@ private func checkNotificationPreferences() {
   saved["notifications"] = fixtureJSON(#"{"response_needed":"off","completed":"sound","failed":"silent"}"#)
   native.reply("set_notifications", .object(saved))
   precondition(model.home?.notifications == preferences)
-}
-
-private func checkAccountCredits() {
-  let native = FakeNative()
-  let model = AppModel(native: native)
-  guard case .object(var fields) = fixtureHome() else { preconditionFailure() }
-  fields["policy"] = fixtureJSON(#"{"revision":"credits","models":[],"windows":[],"account_credits":{"codex":{"work":true,"personal":false},"claude":{"work":false}}}"#)
-  model.home = fixtureDecode(HomeReply.self, .object(fields))
-  model.setAccountCredits("codex", account: "personal", true)
-  let request = native.request("set_account_credits")
-  precondition(request["provider"].text == "codex" && request["account"].text == "personal")
-  precondition(request["allowed"] == .bool(true))
-  // A pending or rejected change must not optimistically enable spending.
-  precondition(model.home?.policy.allowsCredits(provider: "codex", account: "personal") == false)
-  native.reply("set_account_credits", error: "Account unavailable")
-  precondition(model.home?.policy.allowsCredits(provider: "codex", account: "personal") == false)
-  precondition(model.home?.policy.allowsCredits(provider: "codex", account: "work") == true)
-  model.setAccountCredits("codex", account: "personal", true)
-  fields["policy"] = fixtureJSON(#"{"revision":"updated","models":[],"windows":[],"account_credits":{"codex":{"work":true,"personal":true},"claude":{"work":false}}}"#)
-  native.reply("set_account_credits", .object(fields))
-  precondition(model.home?.policy.allowsCredits(provider: "codex", account: "personal") == true)
-  precondition(model.home?.policy.allowsCredits(provider: "codex", account: "work") == true)
-  precondition(model.home?.policy.allowsCredits(provider: "claude", account: "work") == false)
-  precondition(model.home?.policy.allowsCredits(provider: "codex", account: "new") == false)
 }
 
 private func checkUsageAccountSelection() {
@@ -509,7 +484,7 @@ private func checkTaskAlerts() {
   let error = #"{"kind":"stopped","reason":"error","detail":null,"resets_ms":null}"#
   for (reason, message) in [
     ("workspace_changed", "Review the changed files and choose Use current files"),
-    ("queued", "Queued messages are ready. Choose Run.")
+    ("queued", "Queued messages are ready. Choose Resume.")
   ] {
     let status = row(1, #"{"kind":"response_needed","reason":"\#(reason)","detail":null,"resets_ms":null}"#).status!
     precondition(TaskAlerts.body(status) == message)

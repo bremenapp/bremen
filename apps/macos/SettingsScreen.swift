@@ -57,6 +57,7 @@ struct SettingsScreen: View {
 }
 
 private struct AccountRow: View {
+  @Environment(ModalCenter.self) private var modal
   let model: AppModel
   let provider: String
   private var client: ClientConfiguration? { model.home?.clients.first { $0.provider == provider } }
@@ -72,9 +73,12 @@ private struct AccountRow: View {
       if connecting {
         Spinner(size: 11)
         Text("Connecting").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet)
-      } else if client?.account != nil {
+      } else if let client, client.account != nil {
         Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.brass)
         Text("Connected").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet)
+        Button("Disconnect") { disconnect(client) }
+          .buttonStyle(.tactile(.ghost)).font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+          .padding(.leading, 6).disabled(model.busy)
       } else {
         Button(client == nil ? "Connect" : "Reconnect") { model.beginConnection(provider) }
           .buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
@@ -83,5 +87,20 @@ private struct AccountRow: View {
     }
     .frame(height: 42)
     .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
+  }
+  // The core first lists the roles that would lose their model; removal echoes
+  // that list. The CLI itself stays signed in.
+  private func disconnect(_ client: ClientConfiguration) {
+    let name = ProviderDirectory.name(ProviderDirectory.usage(provider))
+    model.removeAccount(client) { uses in
+      let roles = uses.map { use in switch use { case .roleModel(_, let name, _): name } }
+      modal.confirm(
+        title: "Disconnect \(name)?",
+        message: roles.isEmpty
+          ? "\(Product.name) forgets this account. You stay signed in to the \(name) CLI."
+          : "Roles that use it lose their model: \(roles.joined(separator: ", ")). You stay signed in to the \(name) CLI.",
+        action: "Disconnect"
+      ) { model.removeAccount(client, confirmed: uses) }
+    }
   }
 }

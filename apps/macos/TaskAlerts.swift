@@ -55,7 +55,7 @@ struct TaskAlerts {
     case (.responseNeeded, .approval): "Waiting for your approval"
     case (.responseNeeded, .limit): "Reached a usage cap. Choose how to continue"
     case (.responseNeeded, .workspaceChanged): "Review the changed files and choose Use current files"
-    case (.responseNeeded, .queued): "Queued messages are ready. Choose Run."
+    case (.responseNeeded, .queued): "Queued messages are ready. Choose Resume."
     case (.responseNeeded, _): "Confirm the previous run stopped"
     case (.done, .pullRequestOpen): "Finished with a pull request"
     case (.done, _): "Finished"
