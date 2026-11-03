@@ -154,8 +154,11 @@ struct TrunkView: View {
       if historyLoading && !filling {
         ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 28)
       }
-      ForEach(shown.filter { !atWork($0) }) { item in
-        row(item, lastUser: lastUser)
+      let visible = shown.filter { !atWork($0) }
+      // A Lead entry right after another keeps the one name above both.
+      let continuing = Set(zip(visible, visible.dropFirst()).compactMap { $0.value.byLead && $1.value.byLead ? $1.id : nil })
+      ForEach(visible) { item in
+        row(item, lastUser: lastUser, continues: continuing.contains(item.id))
           .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(coordinateSpace)).minY } action: { y in
             if item.id == shown.first?.id { memory.firstRow = (item.id, y) }
             guard var anchor = memory.prepend, anchor.id == item.id else { return }
@@ -235,8 +238,8 @@ struct TrunkView: View {
     .background(Palette.sheet)
   }
 
-  private func row(_ entry: TrunkEntry, lastUser: String?) -> some View {
-    TrunkRow(entry: entry, state: state.row(entry.id), inspect: inspect, lastUser: lastUser == entry.id)
+  private func row(_ entry: TrunkEntry, lastUser: String?, continues: Bool) -> some View {
+    TrunkRow(entry: entry, state: state.row(entry.id), inspect: inspect, lastUser: lastUser == entry.id, continues: continues)
       .equatable()
   }
 }
@@ -321,8 +324,9 @@ struct TrunkRow: View, @MainActor Equatable {
   let state: TrunkRowState
   let inspect: (TimelineReference) -> Void
   let lastUser: Bool
+  let continues: Bool
   static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.entry == rhs.entry && lhs.state === rhs.state && lhs.lastUser == rhs.lastUser
+    lhs.entry == rhs.entry && lhs.state === rhs.state && lhs.lastUser == rhs.lastUser && lhs.continues == rhs.continues
   }
   var body: some View {
     row.environment(\.trunkRowState, state).environment(\.trunkMarkdown, entry.markdown).environment(\.threadRender, entry.render)
@@ -342,11 +346,10 @@ struct TrunkRow: View, @MainActor Equatable {
     case .problem(_, let text):
       Text(text).font(Typeface.text(12.5)).foregroundStyle(Palette.red).textSelection(.enabled).padding(.leading, 40)
     case .question(_, let text, _):
-      AuthorRow(symbol: .compass, name: "Lead") {
-        MarkdownText(text: text, size: 13.5, lineSpacing: 4, parsed: entry.markdown[text]).textSelection(.enabled)
-      }
+      let words = MarkdownText(text: text, size: 13.5, lineSpacing: 4, parsed: entry.markdown[text]).textSelection(.enabled)
+      if continues { words.continuing() } else { AuthorRow(symbol: .compass, name: "Lead") { words } }
     case .lead(let lead):
-      LeadView(lead: lead, inspect: inspect)
+      LeadView(lead: lead, inspect: inspect, continues: continues)
     case .branch(let branch):
       BranchView(id: entry.id, branch: branch, summary: entry.summary)
     }
@@ -369,6 +372,18 @@ struct AuthorRow<Name: View, Content: View>: View {
     .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
+extension View {
+  // The words of a message that continues the one above, under its name.
+  func continuing() -> some View { padding(.leading, 40).padding(.top, -8).frame(maxWidth: .infinity, alignment: .leading) }
+}
+extension TrunkItem {
+  var byLead: Bool {
+    switch self {
+    case .lead, .question: true
+    default: false
+    }
+  }
+}
 extension AuthorRow where Name == RoleTile {
   init(symbol: RoleSymbol, name: String, @ViewBuilder content: () -> Content) {
     self.init(tile: { RoleTile(symbol: symbol, size: 28) }, name: name, content: content)
@@ -378,9 +393,12 @@ extension AuthorRow where Name == RoleTile {
 private struct LeadView: View {
   let lead: TrunkLead
   let inspect: (TimelineReference) -> Void
+  let continues: Bool
   @Environment(\.threadChat) private var chat
   var body: some View {
-    if chat {
+    if continues {
+      blocks.continuing()
+    } else if chat {
       AuthorRow(tile: { ProviderMark(provider: lead.provider, size: 7) }, name: lead.model) { blocks }
     } else {
       AuthorRow(symbol: .compass, name: "Lead") { blocks }
@@ -418,7 +436,7 @@ struct BranchView: View {
 private struct MarkdownLine: View {
   let plain: AttributedString
   var body: some View {
-    Text(plain).font(Typeface.text(13.5)).lineSpacing(3).foregroundStyle(Palette.ink)
+    Text(plain.weighted(13.5)).font(Typeface.text(13.5)).lineSpacing(3).foregroundStyle(Palette.ink)
       .lineLimit(2).textSelection(.enabled).frame(maxWidth: 640, alignment: .leading)
   }
 }

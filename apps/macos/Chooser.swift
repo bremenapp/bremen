@@ -90,10 +90,13 @@ struct ChoiceList: View {
       }
       ScrollView {
         VStack(alignment: .leading, spacing: 1) {
-          ForEach(shown) { section in
+          ForEach(Array(shown.enumerated()), id: \.element.id) { index, section in
             if let title = section.title {
               Text(title).font(Typeface.text(11, .medium)).foregroundStyle(Palette.fog)
                 .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 3)
+            } else if index > 0 {
+              // Untitled groups, such as Let Lead choose and the teams, part with a rule.
+              Rectangle().fill(Palette.rule).frame(height: 1).padding(.horizontal, 4).padding(.top, 7).padding(.bottom, 6)
             }
             ForEach(section.choices) { choice in row(choice) }
           }

@@ -1755,7 +1755,7 @@ private func checkObservationAndRowState() {
   let next = TrunkEntry(id: "branch-1", ordinal: 1, value: .notice(id: "branch-1", text: "After"), revision: 2,
     firstRevision: 0, markdown: [:], summary: nil, summaryText: nil)
   func row(_ entry: TrunkEntry) -> TrunkRow {
-    TrunkRow(entry: entry, state: model.thread.row(entry.id), inspect: { _ in }, lastUser: false)
+    TrunkRow(entry: entry, state: model.thread.row(entry.id), inspect: { _ in }, lastUser: false, continues: false)
   }
   let before = row(first)
   let after = row(next)

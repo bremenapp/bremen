@@ -70,8 +70,10 @@ struct AttachedMessage {
 struct AttachedPreview: View {
   let file: (name: String, path: String)
   var body: some View {
-    if let image = NSImage(contentsOfFile: file.path) {
-      Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 220, maxHeight: 140)
+    if let image = NSImage(contentsOfFile: file.path), image.size.width > 0, image.size.height > 0 {
+      // Product decision: a preview fits in 220 by 140pt, never larger than the image.
+      let scale = min(220 / image.size.width, 140 / image.size.height, 1)
+      Image(nsImage: image).resizable().frame(width: image.size.width * scale, height: image.size.height * scale)
         .clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityLabel(file.name)
     } else {
       Label(file.name, systemImage: "doc").font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
@@ -85,7 +87,8 @@ struct AttachmentChips: View {
   var body: some View {
     if !items.isEmpty {
       ScrollView(.horizontal) {
-        HStack(spacing: 8) { ForEach(items) { chip($0) } }
+        // Chips line up with the typed text, not the editor's edge.
+        HStack(spacing: 8) { ForEach(items) { chip($0) } }.padding(.leading, EditorInset.leading)
       }
       .scrollIndicators(.never)
     }
@@ -115,12 +118,36 @@ struct AttachmentChips: View {
 private struct AttachmentInput: ViewModifier {
   let model: AppModel
   let newTask: Bool
+  @State private var monitor: Any?
   func body(content: Content) -> some View {
-    content.onPasteCommand(of: [.fileURL, .image]) { receive($0) }
+    content
       .onDrop(of: [UTType.fileURL.identifier, UTType.image.identifier], isTargeted: nil) { providers in
         receive(providers)
         return !providers.isEmpty
       }
+      .onAppear { monitor = monitor ?? NSEvent.addLocalMonitorForEvents(matching: .keyDown) { paste($0) ? nil : $0 } }
+      .onDisappear {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+      }
+  }
+  // The message box's text view takes ⌘V before SwiftUI sees it, so copied files
+  // and images are caught here. Files attach; an image attaches only when nothing
+  // was copied as text, so text with a picture beside it pastes as text.
+  private func paste(_ event: NSEvent) -> Bool {
+    guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+      event.charactersIgnoringModifiers == "v",
+      let editor = event.window?.firstResponder as? NSTextView, !editor.isFieldEditor, !editor.hasMarkedText()
+    else { return false }
+    let board = NSPasteboard.general
+    let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    if !files.isEmpty {
+      files.forEach { model.attach($0, newTask: newTask) }
+      return true
+    }
+    guard board.string(forType: .string) == nil, let image = board.data(forType: .png) ?? board.data(forType: .tiff) else { return false }
+    model.attachImage(image, newTask: newTask)
+    return true
   }
   private func receive(_ providers: [NSItemProvider]) {
     for provider in providers {

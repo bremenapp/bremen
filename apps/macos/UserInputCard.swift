@@ -40,7 +40,7 @@ struct UserInputCard: View {
             selected: draft.values[id] == .choice(label)) { draft.values[id] = .choice(label) }
         }
         if claude || question["isOther"].flag || options.isEmpty {
-          OwnAnswerRow(index: options.count + 1, prompt: "Type your own answer", text: Binding<String>(get: {
+          OwnAnswerRow(index: options.isEmpty ? nil : options.count + 1, prompt: "Type your own answer", text: Binding<String>(get: {
             if case .text(let value) = draft.values[id] { return value }
             return ""
           }, set: { draft.values[id] = .text($0) }), secret: question["isSecret"].flag) {

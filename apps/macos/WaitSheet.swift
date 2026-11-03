@@ -129,7 +129,8 @@ private struct ChoiceKey: View {
 
 // The last row: the user's own words.
 struct OwnAnswerRow: View {
-  let index: Int
+  // Without choices to tell apart, the row has no number.
+  let index: Int?
   let prompt: String
   @Binding var text: String
   var secret = false
@@ -138,7 +139,7 @@ struct OwnAnswerRow: View {
   private var placeholder: Text { Text(prompt).foregroundStyle(Palette.fog) }
   var body: some View {
     HStack(spacing: 12) {
-      ChoiceKey(index: index, selected: false)
+      if let index { ChoiceKey(index: index, selected: false) }
       Group {
         if secret {
           SecureField("", text: $text, prompt: placeholder)
@@ -214,7 +215,7 @@ private struct QuestionChoices: View {
         ChoiceRow(index: index + 1, title: option.label, note: option.description, recommended: option.recommended,
           selected: chosen == index) { chosen = index; typed = "" }
       }
-      OwnAnswerRow(index: options.count + 1, prompt: "Type your own answer", text: $typed, submit: answer)
+      OwnAnswerRow(index: options.isEmpty ? nil : options.count + 1, prompt: "Type your own answer", text: $typed, submit: answer)
         .onChange(of: typed) { _, text in if !text.isEmpty { chosen = nil } }
       SheetFooter(skip: { model.answer(text: "Skip") }, enabled: ready, answer: answer)
     }
@@ -318,7 +319,7 @@ struct LeadStopRow: View {
         Spinner(size: 10.5, color: Palette.quiet)
         Text("Creating a worktree")
       } action: {
-        Button("Stop", action: model.cancelCreation).buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+        Button("Stop", action: model.cancelCreation).buttonStyle(.tactile(.ghost)).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.ink)
       }
     } else if let retry = model.workspaceRetry, retry.task == model.selected {
       row {
@@ -328,7 +329,7 @@ struct LeadStopRow: View {
           WorkspaceRetryNote(retry: retry.info)
         }
       } action: {
-        Button("Try again", action: model.retryWorkspace).buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+        Button("Try again", action: model.retryWorkspace).buttonStyle(.tactile(.ghost)).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.ink)
           .disabled(model.busy)
       }
     } else if model.control?.retrying_connection == true {
@@ -337,12 +338,12 @@ struct LeadStopRow: View {
         Text("Connection lost")
       } action: {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-          Text(retryText(context.date)).font(Typeface.text(13)).monospacedDigit().foregroundStyle(Palette.quiet)
+          Text(retryText(context.date)).font(Typeface.text(13.5)).monospacedDigit().foregroundStyle(Palette.quiet)
         }
       }
     } else if let until = waitingUntil {
       row {
-        if let provider { ProviderMark(provider: provider, size: 7) }
+        if let provider { ProviderMark(provider: provider, size: 6) }
         Text(providerName + " limit")
       } action: {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -350,7 +351,7 @@ struct LeadStopRow: View {
             Glyph(kind: .clock, size: 12)
             Text(Countdown.text(until, now: context.date))
           }
-          .font(Typeface.text(13)).monospacedDigit().foregroundStyle(Palette.ink)
+          .font(Typeface.text(13.5)).monospacedDigit().foregroundStyle(Palette.quiet)
         }
       }
     } else if model.control?.running == true || model.waitsForUser {
@@ -358,11 +359,11 @@ struct LeadStopRow: View {
     } else if model.control?.lead_stop_reason == .signedOut {
       row {
         ProblemMark(size: 11)
-        if let provider { ProviderMark(provider: provider, size: 7) }
+        if let provider { ProviderMark(provider: provider, size: 6) }
         Text(providerName + " signed out")
       } action: {
         Button("Reconnect") { if let provider { model.beginConnection(ProviderDirectory.info(provider)?.provider ?? provider) } }
-          .buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+          .buttonStyle(.tactile(.ghost)).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.ink)
       }
     } else if model.control?.lead_stop_reason == .disconnected {
       row {
@@ -387,12 +388,12 @@ struct LeadStopRow: View {
   }
   private func button(_ title: String) -> some View {
     Button(title) { model.action(model.control?.can_resume == true ? .resume : .run) }.buttonStyle(.tactile(.ghost))
-      .font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink).disabled(!model.canAct)
+      .font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.ink).disabled(!model.canAct)
   }
   private func row<Line: View, Action: View>(@ViewBuilder _ line: () -> Line, @ViewBuilder action: () -> Action) -> some View {
-    HStack(spacing: 10) {
+    HStack(spacing: 14) {
       RoleTile(symbol: .compass, size: 28)
-      HStack(spacing: 8) { line() }.font(Typeface.text(13)).foregroundStyle(Palette.ink)
+      HStack(spacing: 8) { line() }.font(Typeface.text(13.5)).foregroundStyle(Palette.ink)
       Spacer(minLength: 8)
       action()
     }

@@ -626,6 +626,21 @@ struct UsageRefreshButton: View {
 
 // Headings, lists, quotes, code fences, tables and paragraphs with inline styling.
 // Model replies keep their line breaks; documents join wrapped lines.
+extension AttributedString {
+  // Markdown bold asks the font for a bold trait, which drops the Hangul cascade;
+  // an explicit weight keeps Korean bold too.
+  func weighted(_ size: CGFloat) -> AttributedString {
+    var out = self
+    for run in out.runs {
+      guard var intent = run.inlinePresentationIntent, intent.contains(.stronglyEmphasized) else { continue }
+      intent.remove(.stronglyEmphasized)
+      out[run.range].inlinePresentationIntent = intent
+      out[run.range].font = Typeface.text(size, .semibold)
+    }
+    return out
+  }
+}
+
 struct ParsedMarkdown: Equatable {
   enum ColumnAlignment: Hashable { case leading, center, trailing }
   enum Block: Hashable {
@@ -776,7 +791,7 @@ struct MarkdownText: View {
   }
 
   @ViewBuilder private func view(_ block: ParsedMarkdown.Block, document: ParsedMarkdown) -> some View {
-    let inline: (String) -> Text = { Text(document.inline[$0] ?? AttributedString($0)) }
+    let inline: (String) -> Text = { Text((document.inline[$0] ?? AttributedString($0)).weighted(size)) }
     switch block {
     case .heading(let level, let text):
       inline(text).font(Typeface.text(size + (level == 1 ? 5 : level == 2 ? 2 : 0.5), .semibold))

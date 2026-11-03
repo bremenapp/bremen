@@ -162,6 +162,9 @@ private struct TeamRole: View {
     .frame(height: 58).contentShape(Rectangle())
     .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
     .onHover { hovering = $0 }
+    // Remove shows on hover; VoiceOver and Full Keyboard Access reach it as an action.
+    .accessibilityElement(children: .combine)
+    .accessibilityActions { if removable { Button("Remove", action: remove) } }
   }
 }
 
