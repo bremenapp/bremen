@@ -280,18 +280,6 @@ class MotionView: NSView {
   }
 }
 
-// A repeating keyframe animation sampled from a function of time, so a layer
-// follows the same formula the SwiftUI drawing used.
-func sampled(_ keyPath: String, period: Double, samples: Int, at value: (Double) -> Any) -> CAKeyframeAnimation {
-  let animation = CAKeyframeAnimation(keyPath: keyPath)
-  animation.values = (0...samples).map { value(period * Double($0) / Double(samples)) }
-  animation.duration = period
-  animation.repeatCount = .infinity
-  return animation
-}
-// The burning knob was drawn at 30 frames per second; its layers keep that rate.
-let burnRate = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
-
 // A stroked arc of a circle that turns clockwise once per period. Core
 // Animation runs the turn outside the app, so a repeating SwiftUI animation
 // does not redraw the window every frame (docs/product-contract.md#화면).

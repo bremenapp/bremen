@@ -8,11 +8,6 @@ struct ProductMark: Shape {
   // One part in reading order, or the whole B.
   var part: Int?
 
-  // The point each part turns about, in the 64-point box.
-  static let centers = [
-    CGPoint(x: 18, y: 18.5), CGPoint(x: 36.25, y: 18.5), CGPoint(x: 18, y: 45), CGPoint(x: 39.5, y: 45),
-  ]
-
   // Polished brass, the Bremen statue's donkey legs rubbed gold by visitors.
   static let brass = LinearGradient(
     colors: [rgb(0xF3D99A), rgb(0xD4A65A), rgb(0xA9783A)], startPoint: .topLeading, endPoint: .bottomTrailing)

@@ -948,9 +948,6 @@ final class AppModel {
       if reply.removed { self.loadCrews() } else { preview(reply.uses) }
     }
   }
-  func cancelConnection() {
-    submit(NativeRequests.CancelConnection()) { self.updateHome($0) }
-  }
   func setAccountCredits(_ provider: String, account: String, _ allowed: Bool) {
     submit(NativeRequests.SetAccountCredits(provider: provider, account: account, allowed: allowed)) { self.updateHome($0) }
   }

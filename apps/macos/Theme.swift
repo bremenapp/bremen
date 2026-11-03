@@ -46,7 +46,6 @@ nonisolated enum Palette {
   // the mark and what Bremen recommends use it, so it stays an accent.
   static let brass = dynamic(light: 0xA2742A, dark: 0xC79A4E)
   static let brassFill = rgb(0xD9B26B)
-  static let onBrass = rgb(0x18191C)
 
   static let markTile = dynamic(light: 0x18191C, dark: 0x2A2B2F)
 
