@@ -447,7 +447,10 @@ impl Store {
         let mut next = flow.clone();
         next.crew = crew.reference;
         next.checkpoint = Some(saved.id);
-        next.feedback = flow.last_response.clone().unwrap_or_default();
+        // A resumed CLI already holds the Lead response. A new CLI receives it
+        // through prompt::build's lead_response piece. New user messages have
+        // their own delivery receipts; do not copy either back into instructions.
+        next.feedback.clear();
         next.source = request.clone();
         next.orchestration_request = Some(request.clone());
         next.role_question = None;

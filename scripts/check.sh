@@ -93,6 +93,7 @@ if [ -n "$all" ]; then
   trap 'exit 130' INT TERM
 
   step docs ./scripts/check-docs.sh
+  step context-report python3 scripts/analyze-claude-context.py --self-test
   step fmt cargo fmt --all --check
   step rust-style cargo run -p rust-style --locked --quiet
   step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -137,6 +138,7 @@ for path in $changed; do
 done
 
 step docs ./scripts/check-docs.sh
+step context-report python3 scripts/analyze-claude-context.py --self-test
 if [ -z "$rust$swift" ]; then
   printf '%s\n' 'Nothing to check: no code changed from origin/main. Run with --all for every check.'
   exit 0
