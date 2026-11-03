@@ -18,5 +18,5 @@ mod workspace;
 use workspace::{args, git_in, metadata, oid, save, GitContext};
 pub(crate) use workspace::{
     current_paths, current_status, ensure_no_nested_git, for_workspace, revision, validate_managed,
-    Lock,
+    GitWorkspaceBusy, Lock,
 };

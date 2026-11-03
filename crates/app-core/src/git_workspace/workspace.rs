@@ -144,6 +144,16 @@ pub(crate) struct Lock {
     pub(super) child_running: Cell<bool>,
     pub(super) creation: Option<GitCreationControl>,
 }
+
+#[derive(Debug)]
+pub(crate) struct GitWorkspaceBusy;
+
+impl std::fmt::Display for GitWorkspaceBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Git workspace operation is still owned by another process")
+    }
+}
+impl std::error::Error for GitWorkspaceBusy {}
 impl Drop for Lock {
     fn drop(&mut self) {
         // Unrelated children can inherit this descriptor before their exec.
@@ -169,12 +179,15 @@ impl Lock {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)?;
-        ensure!(
-            // SAFETY: the File owns a live descriptor for this call. flock has no
-            // pointer arguments; std does not expose the required nonblocking advisory lock.
-            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
-            "Git workspace operation is still owned by another process"
-        );
+        // SAFETY: the File owns a live descriptor for this call. flock has no
+        // pointer arguments; std does not expose the required nonblocking advisory lock.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                return Err(GitWorkspaceBusy.into());
+            }
+            return Err(error.into());
+        }
         Ok(Self {
             file,
             child_running: Cell::new(false),
