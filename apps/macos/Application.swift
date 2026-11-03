@@ -3,7 +3,7 @@ import Observation
 import IOKit.pwr_mgt
 import SwiftUI
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
   let model = AppModel()
   let modal = ModalCenter()
   let commands = WorkspaceCommands()
@@ -122,6 +122,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   @objc func pasteOrAttach(_ sender: Any?) {
     if PasteAttachments.take(NSApp.keyWindow?.firstResponder) { return }
     NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: sender)
+  }
+  // Paste is on only where something can take it.
+  func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    guard item.action == #selector(pasteOrAttach(_:)) else { return true }
+    return NSApp.target(forAction: #selector(NSText.paste(_:))) != nil
   }
 
   @objc func newTask() {
