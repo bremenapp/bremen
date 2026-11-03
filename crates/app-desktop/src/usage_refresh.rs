@@ -88,19 +88,17 @@ impl UsageRefresh {
                     if let Some(policy) = policy {
                         store.set_metadata_policy(policy);
                     }
-                    client.read_usage(&mut store, &workspace)
-                })
-            }));
-            let reason = match read {
-                Ok(Ok(email)) => {
-                    if let Some(email) = email {
+                    client.read_usage(&mut store, &workspace, |email| {
                         accounts
                             .lock()
                             .expect("Account metadata must not be poisoned")
-                            .push((client, email));
-                    }
-                    None
-                }
+                            .push((client.clone(), email));
+                        crate::bridge::changed();
+                    })
+                })
+            }));
+            let reason = match read {
+                Ok(Ok(())) => None,
                 Ok(Err(error)) => {
                     app_core::diagnostic!("usage", "{} usage read failed: {error:#}", key.0);
                     Some(failure_reason(&error))

@@ -42,10 +42,19 @@ impl Wire {
         &mut self,
         subtype: &str,
         data: Value,
+        event: impl FnMut(&mut Self, Value) -> Result<()>,
+    ) -> Result<Value> {
+        self.call_with_timeout(subtype, data, RPC_WAIT, event)
+    }
+    pub fn call_with_timeout(
+        &mut self,
+        subtype: &str,
+        data: Value,
+        wait: Duration,
         mut event: impl FnMut(&mut Self, Value) -> Result<()>,
     ) -> Result<Value> {
         let id = self.request(subtype, data)?;
-        let deadline = Instant::now() + RPC_WAIT;
+        let deadline = Instant::now() + wait;
         loop {
             let value = self
                 .next(deadline.saturating_duration_since(Instant::now()))?

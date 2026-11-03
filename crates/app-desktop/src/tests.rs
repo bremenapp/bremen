@@ -4309,6 +4309,126 @@ fn existing_accounts_get_email_from_their_existing_usage_read() -> Result<()> {
 }
 
 #[test]
+fn claude_email_survives_usage_failure_and_timeout_without_delaying_shutdown() -> Result<()> {
+    for timeout in [false, true] {
+        let (p, mut host) = fixture()?;
+        let fixture = p.fixture(FixtureProvider::Claude)?;
+        host.connect(
+            Client::new(Provider::Claude, fixture.executable),
+            Some(&p.workspace),
+            90.,
+            &BTreeMap::new(),
+        )?;
+        let mut next = host.settings.clone();
+        let client = next.runtime.clients.last_mut().unwrap();
+        let expected = client.account_email.take().context("fixture email")?;
+        let account = client.account.clone().unwrap();
+        client.label = Some("My Claude account".into());
+        host.save_settings(&next)?;
+        host.replace_settings(next)?;
+        let peer = p.root.path().join("claude");
+        fs::write(peer.join("trace-metadata"), "")?;
+        p.mode(
+            FixtureProvider::Claude,
+            if timeout {
+                "usage-timeout"
+            } else {
+                "usage-error"
+            },
+        )?;
+        let before = serde_json::to_value(host.store.usage_windows()?)?;
+        host.dispatch(Request::RefreshUsage {
+            provider: "anthropic".into(),
+            account: account.clone(),
+        })?;
+        if !timeout {
+            // A newer failed check arrives before the queued email is drained.
+            let mut newer = host.settings.clone();
+            newer
+                .runtime
+                .clients
+                .last_mut()
+                .unwrap()
+                .reject_connection("Delayed metadata check failed".into())?;
+            host.save_settings(&newer)?;
+            host.replace_settings(newer)?;
+        }
+        let reader = host.usage_refresh.clone();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let home = host.dispatch(Request::Home { before: None })?;
+            if home["clients"].as_array().unwrap().last().unwrap()["account_email"] == expected {
+                break;
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "Verified Claude email was not published"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let settings = p.root.path().join("settings.json");
+        let saved = fs::read(&settings)?;
+        let values: Value = serde_json::from_slice(&saved)?;
+        let updated = values["runtime"]["clients"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(updated["account_email"], expected);
+        assert_eq!(updated["label"], "My Claude account");
+        if !timeout {
+            assert_eq!(updated["connection_error"], "Delayed metadata check failed");
+            assert!(updated["compatibility"].is_null());
+        }
+        if timeout {
+            assert!(
+                !reader.running().is_empty(),
+                "Email must arrive before usage completes"
+            );
+            let (closed, completion) = std::sync::mpsc::channel();
+            let closer = std::thread::spawn(move || {
+                let result = host.dispatch(Request::Shutdown {}).map(|_| ());
+                drop(host);
+                closed.send(result).unwrap();
+            });
+            let result = completion.recv_timeout(Duration::from_secs(5));
+            if result.is_err() {
+                fs::write(peer.join("usage-release"), "")?;
+            }
+            closer.join().unwrap();
+            result.context("Shutdown waited for the Claude usage response")??;
+            assert!(!reader.running().is_empty());
+        }
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while !reader.running().is_empty() {
+            ensure!(Instant::now() < deadline, "Claude usage did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let failures = serde_json::to_value(reader.failures())?;
+        assert_eq!(failures.as_array().unwrap().len(), 1);
+        if timeout {
+            assert!(failures[0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("timed out"));
+        }
+        assert_eq!(
+            fs::read(&settings)?,
+            saved,
+            "A failed usage read must not overwrite settings"
+        );
+        let store = app_core::Store::open(&p.db)?;
+        assert_eq!(serde_json::to_value(store.usage_windows()?)?, before);
+        assert_eq!(fs::read_to_string(peer.join("processes"))?, "process\n");
+        assert_eq!(
+            fs::read_to_string(peer.join("requests"))?,
+            "initialize\nget_usage\n"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn home_connections_supply_the_ordered_provider_presentation_contract() -> Result<()> {
     let p = Project::try_new()?;
     let mut host = AppHost::open(p.root.path())?;

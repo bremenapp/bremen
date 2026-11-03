@@ -1523,7 +1523,7 @@ fn lightweight_usage_reads_only_the_prepared_profile_and_preserves_billing_evide
         .unwrap();
     p.mode(provider_fixture::Provider::Antigravity, "version-99.0.0")?;
     let probe = crate::providers::metadata_probe::MetadataProbe::start(client.provider, "test");
-    client.read_usage(&mut store, &p.workspace)?;
+    client.read_usage(&mut store, &p.workspace, |_| {})?;
     assert_eq!(crate::providers::metadata_probe::process_count(), 1);
     drop(probe);
     let root = super::session::account_directory(&store, discovery.account())?.join("usage");
