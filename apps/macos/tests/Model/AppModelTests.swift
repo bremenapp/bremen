@@ -126,7 +126,6 @@ final class FakeNative: NativeCalling {
     checkInvalidReplyPreservesState()
     checkAnswerReceiptAfterQuestionChanges()
     checkUnboundReceiptWhenQuestionAppears()
-    checkExistingConnectionRecovery()
     try await checkChangeRefresh()
     try await checkGlobalRefresh()
     try await checkRefreshRecovery()
@@ -1494,22 +1493,6 @@ private func checkTrashWhileDetached() {
     model.selected == nil && !native.pending.contains { $0.request["op"].text == "action" })
   model.shutdown { _ in }
   native.reply("shutdown", .object(["stopped": .bool(true)]))
-}
-
-private func checkExistingConnectionRecovery() {
-  let native = FakeNative()
-  let model = AppModel(native: native)
-  model.shown()
-  model.open()
-  native.reply("open", fixtureHome())
-  model.verifyCLIConnection("codex")
-  precondition(native.request("verify_cli_connection")["provider"].text == "codex")
-  precondition(native.request("verify_cli_connection")["max_percent"] == .null)
-  native.reply("verify_cli_connection", error:"Sign in again")
-  precondition(model.cliConnectionErrors["codex"] == "Sign in again")
-  model.verifyCLIConnection("codex")
-  native.reply("verify_cli_connection", fixtureHome())
-  precondition(model.cliConnectionErrors["codex"] == nil)
 }
 
 private func checkReportRevisions() {

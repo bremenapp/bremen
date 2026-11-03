@@ -28,8 +28,6 @@ final class AppModel {
   }
   private(set) var older = OlderTasks()
   var home: HomeReply?
-  var cliConnectionErrors: [String: String] = [:]
-  var cliRecoveries: [String: CLIRecovery] = [:]
   var control: ControlSnapshot? {
     didSet {
       guard let control, let selected, let draft = elicitationDrafts[selected] else { return }
@@ -867,27 +865,6 @@ final class AppModel {
       case .failure(let failure):
         self.failed(failure, formError: formError)
         onFailure?()
-      }
-    }
-  }
-  func verifyCLIConnection(_ provider: String) {
-    guard !busy && !closing else { return }
-    busy = true
-    error = nil
-    native.call(NativeRequests.VerifyCLIConnection(provider: provider)) { [weak self] result in
-      guard let self else { return }
-      self.finishedRequest()
-      switch result {
-      case .success(let value):
-        self.cliConnectionErrors.removeValue(forKey: provider)
-        self.cliRecoveries.removeValue(forKey: provider)
-        self.updateHome(value)
-        self.connected = false
-        if let selected = self.selected, self.visible { self.openTask(selected) }
-      case .failure(let failure):
-        self.cliConnectionErrors[provider] = failure.message
-        self.cliRecoveries[provider] = failure.cliRecovery
-        self.failed(failure)
       }
     }
   }
