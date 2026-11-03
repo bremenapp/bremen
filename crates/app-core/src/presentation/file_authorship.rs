@@ -384,11 +384,7 @@ mod tests {
                 );
             }))
         });
-        assert!(store
-            .workspace_changes(task.id)
-            .unwrap_err()
-            .to_string()
-            .contains("workspace activity changed"));
+        assert!(store.workspace_changes(task.id)?.updating);
         Ok(())
     }
 

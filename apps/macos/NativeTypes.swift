@@ -1503,6 +1503,10 @@ struct WorkspaceFileContent: Decodable, Equatable, NativeValue {
   let binary: Bool
 }
 struct WorkspaceChanges: Codable, Equatable, NativeValue {
+  // true is an expected writer/read race, not an empty comparison or failure.
+  // Keep the last files and retry Diff after activity changes; older replies
+  // omit this field. A false value carries a stable display comparison.
+  var updating: Bool? = nil
   let location: WorkspaceLocation
   let baseline_available: Bool
   let files: [FileChange]

@@ -348,6 +348,8 @@ fn native_contract_matches_swift() -> Result<()> {
         .find(|r| r.definition.name == "Coding")
         .unwrap();
     let path = p.root.path().join("core-contract.json");
+    let changes = host.store.workspace_changes(p.task.id)?;
+    assert!(changes.updating);
     // Use a real interrupted checkout quote. The transport wait fixture reuses
     // the real snapshot shape without starting another model or network call.
     init_creation_project(&p)?;
@@ -366,6 +368,7 @@ fn native_contract_matches_swift() -> Result<()> {
         &path,
         serde_json::to_vec(&json!({
             "task_id":p.task.id,"chat_id":chat.id,"pending":pending,"home":home,
+            "changes":changes,
             "plan":host.store.task_plan(p.task.id)?,"running":running,"servers":servers,
             "reconnecting":reconnecting,"workspace_retry":workspace_retry,
             "role":role,"chat":host.store.chat_settings(chat.id)?,"report":host.store.report(p.task.id)?,

@@ -17,6 +17,8 @@ import Foundation
     precondition(prompt.choices.contains { $0.response["decision"].text == "acceptForSession" })
     let decline = prompt.choices.first { $0.response["decision"].text == "decline" }!
     let home = try decode(HomeReply.self, "home")
+    let changes = try decode(WorkspaceChanges.self, "changes")
+    precondition(changes.updating == true && changes.files.isEmpty)
     precondition(home.chats.contains { $0.id == chatID })
     precondition(home.notification_tasks.contains { $0.requesting_role?.name == pending.requesting_role?.name })
     let plan = try decode(TaskPlanData.self, "plan")

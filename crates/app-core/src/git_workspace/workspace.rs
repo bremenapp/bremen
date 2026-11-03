@@ -1880,7 +1880,8 @@ impl Store {
                 Some(&value.source_head),
                 &mut states
             )? == revision,
-            "workspace changed while reading its diff"
+            anyhow::Error::new(store::WorkspaceReadChanged)
+                .context("workspace changed while reading its diff")
         );
         for file in &mut files {
             file.current_state = states.remove(&file.path).flatten();
