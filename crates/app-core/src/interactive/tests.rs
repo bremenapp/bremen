@@ -631,6 +631,7 @@ fn stopped_without_report(script: &str) -> Result<crate::supervisor::tests::Proj
 fn a_stopped_run_with_nothing_left_in_the_workspace_releases_it_without_asking() -> Result<()> {
     let p = stopped_without_report("pass")?;
     let shared: Arc<Shared> = Arc::default();
+    shared.lock().cancelling = true;
     assert!(recovery::after_run(
         &p.store.path,
         p.task.id,
@@ -689,6 +690,20 @@ fn a_process_the_run_left_in_the_workspace_is_named_and_keeps_the_workspace() ->
         .and_then(|s| s.strip_suffix(')'))
         .context("the PID is shown")?
         .parse()?;
+    let recovered = cleanup::recovered(
+        &p.store,
+        ProcessOwner::Attempt {
+            attempt_id: p.attempt.id,
+        },
+    )?;
+    assert_eq!(
+        recovered["targets"][0]["command"],
+        prompt.1["targets"][0]["command"]
+    );
+    assert_eq!(
+        recovered["targets"][0]["working_directory"],
+        prompt.1["targets"][0]["working_directory"]
+    );
     {
         let mut state = shared.lock();
         state.answer = Some(ApprovalResponse::from(ApprovalDecision::Decline));

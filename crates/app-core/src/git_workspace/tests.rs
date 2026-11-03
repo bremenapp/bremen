@@ -2196,3 +2196,29 @@ fn changes_during_an_owned_writer_are_pending_not_a_failed_diff() -> Result<()> 
     assert!(ready.files.iter().any(|file| file.path == b"tracked.txt"));
     Ok(())
 }
+
+#[test]
+fn changes_during_a_git_operation_are_pending_and_real_lock_errors_are_preserved() -> Result<()> {
+    let mut p = Project::new();
+    let task = p.create();
+    fs::write(task.workspace.join("tracked.txt"), "pending edit\n")?;
+    let lock_path = p.store.path.with_extension("git-lock");
+    let lock = super::workspace::Lock::at(&lock_path)?;
+    let busy = p.store.workspace_changes(task.id)?;
+    assert!(busy.updating && busy.files.is_empty() && busy.baseline_available);
+    assert!(p
+        .store
+        .git_diff(task.id)
+        .unwrap_err()
+        .is::<GitWorkspaceBusy>());
+    drop(lock);
+    let ready = p.store.workspace_changes(task.id)?;
+    assert!(!ready.updating);
+    assert!(ready.files.iter().any(|file| file.path == b"tracked.txt"));
+
+    fs::remove_file(&lock_path)?;
+    std::os::unix::fs::symlink(p.root.path(), &lock_path)?;
+    let error = p.store.workspace_changes(task.id).unwrap_err();
+    assert!(!error.is::<GitWorkspaceBusy>());
+    Ok(())
+}

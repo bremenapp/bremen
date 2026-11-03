@@ -571,7 +571,8 @@ struct ControlSnapshot: Codable, Equatable, NativeValue {
   let cancelling: Bool
   let recovering: Bool
   @RequiredNullable var recovery: ProcessOwner?
-  // Saved command facts for the blocked owner; never cleanup evidence.
+  // Saved commands or observed surviving processes and paths for the blocked
+  // owner. Display facts never count as cleanup evidence.
   @RequiredNullable var recovery_detail: JSON?
   // Saved checkpoint that needs explicit acceptance of external file changes.
   @RequiredNullable var workspace_conflict: Int64? = nil
@@ -691,6 +692,7 @@ struct ClientConfiguration: Codable, Equatable, NativeValue {
   let executable: String
   var account: String? = nil
   // Display-only email from the last verified official CLI account handshake.
+  // Existing usage reads also refresh this value for saved connections.
   // nil means unreported or not refreshed; account remains the opaque execution
   // identity. Show label/email separately and never use email as an approval key.
   var account_email: String? = nil
@@ -1503,7 +1505,8 @@ struct WorkspaceFileContent: Decodable, Equatable, NativeValue {
   let binary: Bool
 }
 struct WorkspaceChanges: Codable, Equatable, NativeValue {
-  // true is an expected writer/read race, not an empty comparison or failure.
+  // true is an expected writer/read race or held Git operation lock.
+  // It is not an empty comparison or a failure.
   // Keep the last files and retry Diff after activity changes; older replies
   // omit this field. A false value carries a stable display comparison.
   var updating: Bool? = nil

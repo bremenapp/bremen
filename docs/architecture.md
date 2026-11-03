@@ -28,6 +28,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - `crates/app-core/src/interactive`는 화면과 분리된 작업자·입력 대기·취소·종료 복구를 관리한다. 조회나 화면 전환은 작업을 시작하지 않는다.
 - `crates/app-core/src/role_identity.rs`는 요청과 알림의 역할 이름·표식을 작업의 팀 사본에서 읽는다. 대기 수는 현재 요청 뒤에 도착한 플랫폼 요청만 센다.
 - Native 승인에는 실제 제공사 요청과 현재 실행에만 유효한 영수증을 붙인다. 제공사가 제안한 권한 응답만 전달하고, stale·중복·다른 실행의 응답을 거절한다.
+- `crates/app-core/src/codex/isolation.rs`는 모든 역할에서 Bremen 제어 DB의 접근 금지를 공식 파일 권한에 넣어 저장된 명령 허용 규칙의 샌드박스 우회를 막는다. 명령의 인라인 추가 권한은 끄고 공식 `request_permissions` 도구를 켜며, 적용된 프로필과 권한 기능을 모델 실행 전에 확인한다.
 - Codex 질문은 `crates/app-core/src/codex/user_input.rs`에서 질문 ID별 답변을 검증한다. Claude AskUserQuestion은 `crates/app-core/src/claude/approval_choice.rs`에서 원래 질문 입력을 보존한 채 답변을 추가한다.
 - `crates/app-core/src/providers/approval_choice.rs`는 호스트 접수 전에 응답 형식을 확인한다. 선택값이나 질문 답을 앱이 미리 정하지 않으며, 거절에 붙인 지시는 영수증 확인 후 저장하고 공식 거절 뒤 전달한다.
 
@@ -52,7 +53,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - `crates/app-core/src/role_stop.rs`는 위임된 역할의 현재 lease를 중단한다. 정리 뒤 Lead에게 lease를 돌려주며 전체 취소가 들어오면 Lead 중단을 우선한다.
 - `crates/app-core/src/running_command.rs`는 종료하지 않은 도구의 첫 관측 시각을 제공한다. 시각은 이후 상태 갱신에도 유지한다.
 - `crates/app-core/src/role_server.rs`와 `crates/app-core/src/server_socket.c`는 Darwin libproc으로 소유한 실행 그룹의 TCP 수신 소켓을 읽는다. 서버 중단은 프로세스 시작 식별자와 현재 소유권을 다시 확인하고 종료를 관측한다.
-- 실행 종료는 공식 종료 상태와 소유 프로세스 정리를 모두 확인한다. 정리 실패 중에는 lease와 종료 증거를 유지하며 취소나 호스트 종료가 정리를 건너뛰지 않는다.
+- 실행 종료는 공식 종료 상태와 소유 프로세스 정리를 모두 확인한다. 입력을 제출하지 않은 Claude 실행은 시작한 턴·도구·제공사 작업이 없다는 어댑터 상태와 소유 프로세스 종료로 확인한다. 정리 실패 중에는 lease와 종료 증거를 유지하며 취소나 호스트 종료가 정리를 건너뛰지 않는다.
 
 ## 데스크톱 연결
 

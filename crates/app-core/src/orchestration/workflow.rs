@@ -404,6 +404,14 @@ pub fn advance_at(
                 }
             }
         }
+        Err(_) if store.task(task_id)?.state == TaskState::Interrupted => {
+            // A cancelled startup can fail its next admission check after the
+            // process stop has already released the workspace.
+            flow.active = None;
+            store.clear_lead_error(task_id)?;
+            store.save_workflow(&mut flow)?;
+            Status::Interrupted
+        }
         Err(error) => {
             store.record_lead_error(task_id, &error)?;
             if store::workspace_free(&store.db, &store.task(task_id)?.workspace).is_ok() {

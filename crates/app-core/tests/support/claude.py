@@ -310,7 +310,7 @@ for line in sys.stdin:
    send({'type':'control_cancel_request','request_id':'native-request-'+str(turn)});native_result(False)
   if active and mode()=='native-refresh-rate':
    send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.1,'resetsAt':quota_epoch+3600},'seven_day':{'utilization':.2,'resetsAt':quota_epoch+604800}}}})
-  if mode()=='cancel-race':
+  if mode()=='cancel-race' or (mode()=='cancel-before-input' and native and session!='metadata'):
    (state/'quota-ready').touch()
    while not (root/'quota-release').exists():time.sleep(.002)
   reply(i,quota())

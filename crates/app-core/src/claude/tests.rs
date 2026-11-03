@@ -550,7 +550,15 @@ fn cancellation_during_refresh_prevents_submission() {
     assert!(s.start_turn(&mut p.store, "must not submit").is_err());
     thread.join().unwrap();
     assert!(!p.root.path().join("submitted").exists());
-    s.abort(&mut p.store, Outcome::Cancelled).unwrap();
+    let stop = s.abort(&mut p.store, Outcome::Cancelled).unwrap();
+    assert!(stop.confirmed());
+    assert_eq!(stop.scope, StopScope::OwnedProcesses);
+    assert!(!stop.external_writers_stopped);
+    assert!(stop.detail.contains("No user input was submitted"));
+    assert_eq!(
+        p.store.task(p.task.id).unwrap().state,
+        TaskState::Interrupted
+    );
     assert_eq!(
         p.store.attempt(id).unwrap().stop_requested,
         Some(Outcome::Cancelled)

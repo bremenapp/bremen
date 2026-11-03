@@ -308,7 +308,8 @@ impl Store {
         match self.workspace_changes_ready(task_id) {
             Err(error)
                 if error.is::<crate::store::WorkspaceBusy>()
-                    || error.is::<crate::store::WorkspaceReadChanged>() =>
+                    || error.is::<crate::store::WorkspaceReadChanged>()
+                    || error.is::<crate::git_workspace::GitWorkspaceBusy>() =>
             {
                 let location = self.workspace_location(task_id)?;
                 let baseline_available = location.mode == WorkspaceKind::GitWorktree

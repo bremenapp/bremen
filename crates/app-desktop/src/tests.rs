@@ -4259,6 +4259,56 @@ fn usage_refresh_reads_in_the_background_without_changing_settings() -> Result<(
 }
 
 #[test]
+fn existing_accounts_get_email_from_their_existing_usage_read() -> Result<()> {
+    for provider in [FixtureProvider::Codex, FixtureProvider::Claude] {
+        let (p, mut host) = fixture()?;
+        if provider == FixtureProvider::Claude {
+            let fixture = p.fixture(provider)?;
+            host.connect(
+                Client::new(Provider::Claude, fixture.executable),
+                Some(&p.workspace),
+                90.,
+                &BTreeMap::new(),
+            )?;
+        }
+        let mut next = host.settings.clone();
+        let client = next.runtime.clients.last_mut().unwrap();
+        let expected = client
+            .account_email
+            .take()
+            .context("fixture reports its email")?;
+        let account = client.account.clone().unwrap();
+        let usage_provider = client.provider.identity().0.to_owned();
+        client.label = Some("My account".into());
+        host.save_settings(&next)?;
+        host.replace_settings(next)?;
+        host.dispatch(Request::RefreshUsage {
+            provider: usage_provider,
+            account,
+        })?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !host.usage_refresh.running().is_empty() {
+            ensure!(Instant::now() < deadline, "The usage read did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let home = host.dispatch(Request::Home { before: None })?;
+        let updated = home["clients"].as_array().unwrap().last().unwrap();
+        assert_eq!(updated["account_email"], expected);
+        assert_eq!(updated["label"], "My account");
+        let saved: Value = serde_json::from_slice(&fs::read(p.root.path().join("settings.json"))?)?;
+        assert_eq!(
+            saved["runtime"]["clients"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["account_email"],
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn home_connections_supply_the_ordered_provider_presentation_contract() -> Result<()> {
     let p = Project::try_new()?;
     let mut host = AppHost::open(p.root.path())?;
