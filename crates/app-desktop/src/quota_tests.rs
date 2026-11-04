@@ -57,7 +57,10 @@ fn new_windows_from_background_reads_are_saved_and_keep_user_caps() -> Result<()
         p.mode(FixtureProvider::Codex, "")?;
         let home = refresh(&mut host)?;
         let policy: app_core::Policy = serde_json::from_value(home["policy"].clone())?;
-        assert_eq!(cap(&policy, "300m"), Some(override_percent.unwrap_or(90.0)));
+        assert_eq!(
+            cap(&policy, "300m"),
+            Some(override_percent.unwrap_or(100.0))
+        );
         assert_eq!(cap(&saved_policy(&p)?, "300m"), cap(&policy, "300m"));
         assert!(home["usage"]
             .as_array()
@@ -100,7 +103,7 @@ fn preflight_reads_add_windows_without_a_home_refresh_or_reconnection() -> Resul
         run_local_turn(&mut host)?;
         assert_eq!(
             cap(&saved_policy(&p)?, "300m"),
-            Some(override_percent.unwrap_or(90.0))
+            Some(override_percent.unwrap_or(100.0))
         );
         let home = host.home(None)?;
         let policy: app_core::Policy = serde_json::from_value(home["policy"].clone())?;
@@ -160,7 +163,7 @@ fn metadata_caps_survive_a_settings_edit_prepared_before_the_read() -> Result<()
     stale.runtime.policy.models[0].limits[0].max_percent = 71.0;
     host.save_settings(&stale)?;
     let saved = saved_policy(&p)?;
-    assert_eq!(cap(&saved, "300m"), Some(90.0));
+    assert_eq!(cap(&saved, "300m"), Some(100.0));
     assert_eq!(cap(&saved, "10080m"), Some(71.0));
     assert_eq!(saved, host.runtime.policy()?);
     Ok(())
@@ -188,7 +191,7 @@ fn unreadable_settings_do_not_publish_caps_or_admit_work() -> Result<()> {
     assert_eq!(fs::read(&path)?, b"invalid settings");
     fs::write(&path, saved)?;
     refresh(&mut host)?;
-    assert_eq!(cap(&saved_policy(&p)?, "300m"), Some(90.0));
+    assert_eq!(cap(&saved_policy(&p)?, "300m"), Some(100.0));
     Ok(())
 }
 
@@ -203,7 +206,7 @@ fn closing_does_not_wait_for_metadata_or_let_it_overwrite_the_next_host() -> Res
             let check_reader = if check_cli {
                 host.settings.runtime.clients[0].compatibility = None;
                 host.cli_checks.expire();
-                host.dispatch(Request::CheckCliVersions {})?;
+                host.check_cli_versions();
                 Some(host.cli_checks.worker_lifetime())
             } else {
                 host.dispatch(Request::RefreshUsage {
@@ -262,7 +265,7 @@ fn closing_does_not_wait_for_metadata_or_let_it_overwrite_the_next_host() -> Res
             assert_eq!(cap(&saved_policy(&p)?, "10080m"), Some(63.0));
             // A fresh host can still learn the delayed window on its next read.
             refresh(&mut next)?;
-            assert_eq!(cap(&saved_policy(&p)?, "300m"), Some(90.0));
+            assert_eq!(cap(&saved_policy(&p)?, "300m"), Some(100.0));
             assert_eq!(cap(&saved_policy(&p)?, "10080m"), Some(63.0));
         }
     }
@@ -377,36 +380,31 @@ fn connection_requests_wait_for_the_previous_provider() -> Result<()> {
             std::thread::sleep(Duration::from_millis(10));
         }
         let home = host.dispatch(Request::Home { before: None })?;
-        let results = home["connection_results"].as_array().unwrap();
-        assert_eq!(results.len(), 2);
-        let codex_result = results
-            .iter()
-            .find(|row| row["provider"] == "codex")
-            .unwrap();
-        let claude_result = results
-            .iter()
-            .find(|row| row["provider"] == "claude")
-            .unwrap();
+        let last = &home["connection"];
+        assert_eq!(last["provider"], "claude");
         if change_policy {
             assert_eq!(host.settings.runtime.clients.len(), 1);
-            for result in results {
-                assert_eq!(result["stage"], "failed");
-                assert!(result["error"]
-                    .as_str()
-                    .unwrap()
-                    .contains("settings changed"));
-            }
+            assert_eq!(last["stage"], "failed");
+            assert!(last["error"].as_str().unwrap().contains("settings changed"));
             assert_eq!(cap(&host.settings.runtime.policy, "300m"), Some(70.));
         } else {
-            assert_eq!(claude_result["stage"], "connected");
+            assert_eq!(last["stage"], "connected");
             if mode.is_empty() {
                 assert_eq!(host.settings.runtime.clients.len(), 2);
-                assert_eq!(codex_result["stage"], "connected");
+                assert!(host
+                    .settings
+                    .runtime
+                    .clients
+                    .iter()
+                    .any(|client| client.provider == Provider::Codex));
             } else {
                 assert_eq!(host.settings.runtime.clients.len(), 1);
-                assert_eq!(codex_result["stage"], "failed");
-                assert!(codex_result["error"].as_str().unwrap().contains("account"));
-                assert!(codex_result["cli_recovery"].is_object());
+                assert!(host
+                    .settings
+                    .runtime
+                    .clients
+                    .iter()
+                    .all(|client| client.provider == Provider::Claude));
             }
         }
         assert!(claude_root.join("processes").exists());
@@ -446,7 +444,7 @@ fn lightweight_reads_add_claude_and_antigravity_caps() -> Result<()> {
         p.mode(fixture_provider, changed)?;
         let home = refresh(&mut host)?;
         assert!(home["usage_failures"].as_array().unwrap().is_empty());
-        assert_eq!(cap(&saved_policy(&p)?, window), Some(90.));
+        assert_eq!(cap(&saved_policy(&p)?, window), Some(100.));
         assert_eq!(host.settings.runtime.clients[0].provider, provider);
     }
     Ok(())
@@ -483,7 +481,7 @@ fn daily_timeout_is_rechecked_at_execution_and_the_saved_error_is_cleared() -> R
     host.replace_settings(next)?;
     p.mode(FixtureProvider::Codex, "pause-model-list")?;
     host.cli_checks.expire();
-    host.dispatch(Request::CheckCliVersions {})?;
+    host.check_cli_versions();
     let deadline = Instant::now() + Duration::from_secs(60);
     while host.cli_checks.busy() {
         ensure!(
@@ -527,7 +525,7 @@ fn daily_timeout_is_rechecked_at_execution_and_the_saved_error_is_cleared() -> R
     let assignment = selected_assignment(&host);
     fs::write(root.join("requests"), "")?;
     fs::write(root.join("processes"), "")?;
-    failed.discover_for_execution(&mut host.store, &p.workspace, false, &assignment)?;
+    failed.discover_for_execution(&mut host.store, &p.workspace, &assignment)?;
     assert_eq!(fs::read_to_string(root.join("processes"))?, "process\n");
     assert!(!fs::read_to_string(root.join("requests"))?.contains("model/list"));
     Ok(())
@@ -548,7 +546,7 @@ fn failed_execution_recheck_saves_its_reason_without_discarding_the_catalog() ->
     for mode in ["wrong-account", "agents-enabled"] {
         p.mode(FixtureProvider::Codex, mode)?;
         let error = client
-            .discover_for_execution(&mut host.store, &p.workspace, false, &assignment)
+            .discover_for_execution(&mut host.store, &p.workspace, &assignment)
             .err()
             .expect("An invalid account or configuration must deny execution");
         let saved: Value = serde_json::from_slice(&fs::read(p.root.path().join("settings.json"))?)?;
@@ -568,7 +566,7 @@ fn failed_execution_recheck_saves_its_reason_without_discarding_the_catalog() ->
     }
     // A retry is still possible after more than one recorded failure.
     p.mode(FixtureProvider::Codex, "")?;
-    client.discover_for_execution(&mut host.store, &p.workspace, false, &assignment)?;
+    client.discover_for_execution(&mut host.store, &p.workspace, &assignment)?;
     assert!(host.runtime.configuration()?.clients[0]
         .connection_error
         .is_none());
@@ -583,8 +581,7 @@ fn execution_fallback_persists_and_a_stale_settings_edit_keeps_new_evidence() ->
     let client = host.settings.runtime.clients[0].clone();
     let mut old = host.settings.clone();
     p.mode(FixtureProvider::Codex, "version-99.0.0")?;
-    let discovery =
-        client.discover_for_execution(&mut host.store, &p.workspace, false, &assignment)?;
+    let discovery = client.discover_for_execution(&mut host.store, &p.workspace, &assignment)?;
     assert_eq!(discovery.cli_version(), "99.0.0");
     let path = p.root.path().join("settings.json");
     let saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
@@ -600,7 +597,7 @@ fn execution_fallback_persists_and_a_stale_settings_edit_keeps_new_evidence() ->
     );
     let root = client.executable.parent().unwrap();
     fs::write(root.join("trace-metadata"), "")?;
-    let again = client.discover_for_execution(&mut host.store, &p.workspace, false, &assignment)?;
+    let again = client.discover_for_execution(&mut host.store, &p.workspace, &assignment)?;
     assert_eq!(again.cli_version(), "99.0.0");
     assert_eq!(fs::read_to_string(root.join("processes"))?, "process\n");
     assert!(!fs::read_to_string(root.join("requests"))?.contains("model/list"));
@@ -626,7 +623,7 @@ fn failed_connection_evidence_save_cannot_publish_a_successful_fallback() -> Res
         }))?;
     p.mode(FixtureProvider::Codex, "version-99.0.0")?;
     let error = client
-        .discover_for_execution(&mut host.store, &p.workspace, false, &assignment)
+        .discover_for_execution(&mut host.store, &p.workspace, &assignment)
         .err()
         .unwrap();
     assert!(error

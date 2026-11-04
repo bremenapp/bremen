@@ -389,7 +389,7 @@ impl Store {
             |r| r.get(0),
         )?;
         let mut question = question;
-        question.waiting = !waited && question.resets_ms > store::now()?;
+        question.waiting = !limit.can_continue || (!waited && question.resets_ms > store::now()?);
         flow.active = None;
         crate::orchestration::storage::update(&tx, flow)?;
         tx.execute("INSERT INTO task_limits VALUES(?1,?2) ON CONFLICT(task_id) DO UPDATE SET data=excluded.data", params![task.id,store::encode(&question)?])?;
@@ -469,7 +469,6 @@ mod tests {
             model: "m".into(),
         };
         let policy = Policy {
-            account_credits: Default::default(),
             revision: "initial".into(),
             models: ["m", "other"]
                 .into_iter()

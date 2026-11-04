@@ -49,6 +49,9 @@ pub struct CrewRole {
     /// Requires a provider screen tool with host approval and cleanup support.
     #[serde(default)]
     pub requires_computer_use: bool,
+    /// Built-in Review policy; preserved through edits and task snapshots.
+    #[serde(default)]
+    pub fresh_session: bool,
     pub symbol: RoleSymbol,
     #[serde(default)]
     pub effort_requires_selection: bool,
@@ -70,6 +73,8 @@ pub struct CrewRole {
 struct SavedCrewRole {
     #[serde(default)]
     requires_computer_use: bool,
+    #[serde(default)]
+    fresh_session: bool,
     symbol: Option<RoleSymbol>,
     #[serde(default)]
     effort_requires_selection: bool,
@@ -87,6 +92,7 @@ impl From<SavedCrewRole> for CrewRole {
     fn from(saved: SavedCrewRole) -> Self {
         Self {
             requires_computer_use: saved.requires_computer_use,
+            fresh_session: saved.fresh_session,
 
             symbol: saved
                 .symbol
@@ -215,36 +221,32 @@ impl CrewConfig {
             orchestrator: Some("orchestrator".into()),
             preferences: ExecutionPreferences::default(),
             roles: [
-                ("orchestrator", "Lead", "Plan the next action from the request, saved progress and evidence. Answer simple questions yourself; give reading, commands and edits to the team's roles and decide from their results."),
-                ("architecture", "Architecture", "Investigate the relevant code, documents and history, then choose the structure and approach from the request and evidence. Use read-only subagents within this role when they help the investigation."),
-                ("implementation", "Coding", "Implement the requested change and respond to verification failures."),
-                ("verification", "Review", "Independently inspect the changes and propose checks grounded in the requested outcome."),
-                ("computer_use", "Computer Use", "Operate the real app, browser or desktop when the work needs the screen: check a running UI, reproduce a reported problem, or complete a step no API covers. Use only computer use tools supplied by the provider CLI. Report what you observed with screenshots. Request approval through the app before signing in, buying, sending messages, deleting data or changing settings. If the tools are unavailable, report the limitation instead of claiming screen verification."),
-                ("design", "Design", "Design screen flows, UI and visual details around the user's goal and the product's established design. Check the result in its intended context."),
-                ("writing", "Writing", "Write and edit documents, pull requests and interface text. Preserve facts, decisions and the intended voice; make the meaning clear to the reader."),
-                ("diagram", "Diagrams", "Create architecture diagrams, flow diagrams and data charts that explain the relevant relationships. Ground labels and values in evidence and choose a form suited to the audience."),
+                ("orchestrator", "Lead", "Coordinate the user's goal in the user's language. Choose the needed roles from the saved team without asking permission to assign them. Give clear instructions, pass results between roles, keep the plan and user decisions, and verify evidence before reporting completion. Do not ask the user to carry messages between models."),
+                ("quick", "Quick", "Handle small, well-defined requests promptly and report the result."),
+                ("research", "Research", "Research the question using primary sources and the available project evidence. Report useful findings, source addresses and uncertainty."),
+                ("product", "Product", "Clarify the user's goal, product behavior and acceptance criteria. Ask only for decisions that materially affect the result. Preserve confirmed decisions for the team."),
+                ("design", "Design", "Design the screens and implement the frontend. Follow the project's visual references and use real data. Ask the user first when a necessary design decision depends on their intent or preferences. Verify the result in context and report what the next role needs."),
+                ("architecture", "Architecture", "Investigate the relevant code, documents and history, then choose the structure and approach from the user's goal and evidence."),
+                ("implementation", "Coding", "Implement, test and deploy the requested work, including changes handed over by Design. When deploying with Sites, verify and report the published URL and version from the Sites result. A successful command alone does not establish a successful deployment. State what could not be verified."),
+                ("verification", "Review", "Independently review the requested outcome and changed code in a fresh session. Verify the relevant behavior, report supported findings, and explain any remaining uncertainty."),
             ].into_iter()
-            // Retain the definition until a screen path supports approval and cleanup.
-            .filter(|(id, _, _)| *id != "computer_use")
-            .take(if all_roles { 7 } else { 4 }).map(|(id, name, instructions)| CrewRole {
-                requires_computer_use: id == "computer_use",
-
+            .filter(|(id, _, _)| all_roles || ["orchestrator", "architecture", "implementation", "verification"].contains(id))
+            .map(|(id, name, instructions)| CrewRole {
+                requires_computer_use: false,
+                fresh_session: id == "verification",
                 symbol: match name {
-                    "Architecture" => RoleSymbol::Layers,
+                    "Product" => RoleSymbol::Layers,
+                    "Architecture" => RoleSymbol::Nodes,
                     "Coding" => RoleSymbol::Code,
-                    "Review" => RoleSymbol::ShieldCheck,
-                    "Computer Use" => RoleSymbol::Cursor,
-                    "Design" => RoleSymbol::Brush,
-                    "Writing" => RoleSymbol::Pen,
-                    "Diagrams" => RoleSymbol::Nodes,
+                    "Review" => RoleSymbol::MagnifyingGlass,
+                    "Design" => RoleSymbol::Pen,
+                    "Research" => RoleSymbol::Book,
                     _ => RoleSymbol::for_name(name),
                 },
                 definition: None,
                 effort_requires_selection: false,
                 id: id.into(), name: name.into(), instructions: instructions.into(),
-                required: false,
-                execution: ExecutionOverrides::default(),
-                functions: vec![],
+                required: false, execution: ExecutionOverrides::default(), functions: vec![],
             }).collect(),
             functions: vec![],
         };
@@ -852,6 +854,10 @@ impl Store {
         tx.execute(
             "INSERT INTO chat_workspaces(task_id,data) VALUES(?1,?2)",
             params![task.id, serde_json::to_string(&ownership)?],
+        )?;
+        tx.execute(
+            "INSERT INTO task_details(task_id,chat) VALUES(?1,?2)",
+            params![task.id, matches!(crew, CrewSelection::Role { .. })],
         )?;
         created(Some(task.id));
         if let Err(error) = tx.commit() {

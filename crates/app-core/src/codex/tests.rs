@@ -88,8 +88,8 @@ fn source_metadata_is_optional_but_native_threads_must_remain_durable() -> Resul
             serde_json::from_slice(&fs::read(p.root.path().join("thread-params"))?)?;
         assert_eq!(params["ephemeral"], false);
         assert_eq!(params["threadSource"], HIDDEN_THREAD_SOURCE);
-        assert!(params.get("approvalPolicy").is_none());
-        assert!(params.get("approvalsReviewer").is_none());
+        assert_eq!(params["approvalPolicy"], "on-request");
+        assert_eq!(params["approvalsReviewer"], "user");
         assert!(!p.root.path().join("turn-requests").exists());
         if matches!(mode, "normal" | "missing-thread-source") {
             let mut session = connected?;
@@ -213,8 +213,11 @@ fn native_resume_preserves_history_when_source_metadata_is_missing() -> Result<(
         let mut session = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
         // The thread's developer instructions keep the configured text in
         // front of the app's task rules.
-        let rules =
-            crate::orchestration::session_instructions(&p.store, &p.store.attempt(p.attempt.id)?)?;
+        let rules = format!(
+            "{}\n\n{}",
+            crate::orchestration::session_instructions(&p.store, &p.store.attempt(p.attempt.id)?)?,
+            isolation::PERMISSION_INSTRUCTIONS
+        );
         assert!(rules.contains(
             &p.store
                 .task_crew_revision(p.attempt.task_id)?
@@ -396,7 +399,6 @@ impl Project {
             model: "fixture-model".into(),
         };
         let policy = Policy {
-            account_credits: Default::default(),
             revision: "fixture".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
@@ -856,7 +858,6 @@ fn live_edit_reuse_and_cancel() {
             })
             .collect();
         let policy = Policy {
-            account_credits: Default::default(),
             revision: "explicit-live-test".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
@@ -2010,7 +2011,7 @@ fn screen_partial_codex_reads_are_saved_without_changing_authorization() {
                 assert!(primary.observed_ms > 0);
                 let saved = saved_screen_quota(&store);
                 assert_eq!(authorization_fields(&saved), authorization_fields(&before));
-                assert!(saved.check_usage(false).is_err());
+                assert!(saved.check_usage().is_err());
             }
         }
     }
@@ -2038,7 +2039,7 @@ fn partial_quota_read_uses_fresh_account_plan_without_authorizing_execution() {
         )
         .is_err());
         assert_eq!(store.usage_windows().unwrap()[0].plan.as_deref(), expected);
-        assert!(saved_screen_quota(&store).check_usage(false).is_err());
+        assert!(saved_screen_quota(&store).check_usage().is_err());
     }
 }
 
@@ -2074,7 +2075,7 @@ fn screen_partial_codex_bucket_events_keep_sparse_history_and_strict_errors() {
     assert_eq!(usage[0].windows[1], old_secondary);
     let saved = saved_screen_quota(&store);
     assert_eq!(authorization_fields(&saved), authorization_fields(&before));
-    assert!(saved.check_usage(false).is_err());
+    assert!(saved.check_usage().is_err());
 }
 
 #[test]
@@ -2127,7 +2128,7 @@ fn screen_legacy_codex_rows_require_duration_evidence_before_slot_migration() {
     assert_eq!(usage[0].windows[0].duration_minutes, Some(300));
     assert_eq!(usage[0].windows[1].window, "10080m");
     assert_eq!(usage[0].windows[1].observed_ms, 100);
-    assert!(saved_screen_quota(&store).check_usage(false).is_err());
+    assert!(saved_screen_quota(&store).check_usage().is_err());
 }
 
 #[test]
@@ -2523,157 +2524,6 @@ fn fresh_account_plan_replaces_old_display_and_rechecks_speed_before_each_turn()
 }
 
 #[test]
-fn codex_credits_require_own_permission_fresh_cli_evidence_and_existing_limits() {
-    let p = Project::new("");
-    let at = super::now().unwrap();
-    let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":false,
-        "rateLimits":{"limitId":"codex", "planType":"enterprise", "spendControlReached":false,
-        "credits":{"hasCredits":true,"unlimited":false,"balance":"10"},
-        "primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":at/1000+3600},
-        "secondary":{"usedPercent":20,"windowDurationMins":10080,"resetsAt":at/1000+604800}}});
-    let quota = protocol::quota(&p.discovery.account, &raw, at).unwrap();
-    let mut policy = p.policy.clone();
-    policy.set_credits(
-        crate::providers::Provider::Claude,
-        &p.attempt.assignment.model.account,
-        true,
-    );
-    policy.set_credits(
-        crate::providers::Provider::Antigravity,
-        &p.attempt.assignment.model.account,
-        true,
-    );
-    assert!(quota.authorize(&p.attempt.assignment, &policy, at).is_err());
-    policy.set_credits(crate::providers::Provider::Codex, "other-account", true);
-    assert!(quota.authorize(&p.attempt.assignment, &policy, at).is_err());
-    policy.set_credits(
-        crate::providers::Provider::Codex,
-        &p.attempt.assignment.model.account,
-        true,
-    );
-    quota.authorize(&p.attempt.assignment, &policy, at).unwrap();
-    let mut api = p.attempt.assignment.clone();
-    api.billing = Billing::Api;
-    assert!(quota.authorize(&api, &policy, at).is_err());
-    for (field, value) in [
-        ("/rateLimits/credits", Value::Null),
-        ("/rateLimits/credits/hasCredits", json!(false)),
-        ("/rateLimits/credits/unlimited", json!(true)),
-        ("/rateLimits/planType", json!("enterprise_cbp_usage_based")),
-        ("/rateLimits/spendControlReached", Value::Null),
-        ("/rateLimits/spendControlReached", json!(true)),
-        ("/rateLimits/primary/usedPercent", json!(100)),
-    ] {
-        let mut changed = raw.clone();
-        *changed.pointer_mut(field).unwrap() = value;
-        let changed = protocol::quota(&p.discovery.account, &changed, at).unwrap();
-        assert!(
-            changed
-                .authorize(&p.attempt.assignment, &policy, at)
-                .is_err(),
-            "{field}"
-        );
-    }
-    let mut stale = quota.clone();
-    stale.credits_observed_ms = Some(at - 60_001);
-    assert!(stale.authorize(&p.attempt.assignment, &policy, at).is_err());
-    // A bucket notification cannot extend the lifetime of account credit proof.
-    stale
-        .update_bucket(&p.discovery.account, &raw["rateLimits"], at)
-        .unwrap();
-    assert!(stale.authorize(&p.attempt.assignment, &policy, at).is_err());
-    let mut unrelated = quota.clone();
-    let mut other = raw["rateLimits"].clone();
-    other["limitId"] = "codex-spark".into();
-    other["credits"] = Value::Null;
-    unrelated
-        .update_bucket(&p.discovery.account, &other, at)
-        .unwrap();
-    assert_eq!(unrelated.credits_available, quota.credits_available);
-    assert_eq!(unrelated.credits_observed_ms, quota.credits_observed_ms);
-    let mut revoked = quota.clone();
-    let mut event = raw["rateLimits"].clone();
-    event["credits"] = Value::Null;
-    revoked
-        .update_bucket(&p.discovery.account, &event, at)
-        .unwrap();
-    assert!(revoked
-        .authorize(&p.attempt.assignment, &policy, at)
-        .is_err());
-    let mut discovery = p.discovery.clone();
-    discovery.plan = "enterprise".into();
-    discovery.quota = quota;
-    discovery.models[0].service_tiers = vec!["ultrafast".into()];
-    assert!(!discovery.capabilities()[0]
-        .speeds
-        .contains(&Speed::Ultrafast));
-    discovery.allow_credits = true;
-    assert!(discovery.capabilities()[0]
-        .speeds
-        .contains(&Speed::Ultrafast));
-    discovery.quota.credits_available = None;
-    assert!(!discovery.capabilities()[0]
-        .speeds
-        .contains(&Speed::Ultrafast));
-}
-
-#[test]
-fn credit_gated_limit_questions_use_the_executing_accounts_permission() {
-    let p = Project::new("");
-    let at = super::now().unwrap();
-    let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":false,
-        "rateLimits":{"limitId":"codex", "planType":"enterprise", "spendControlReached":false,
-        "credits":{"hasCredits":true,"unlimited":false,"balance":"10"},
-        "primary":{"usedPercent":90,"windowDurationMins":300,"resetsAt":at/1000+3600},
-        "secondary":{"usedPercent":20,"windowDurationMins":10080,"resetsAt":at/1000+604800}}});
-    let quota = protocol::quota(&p.discovery.account, &raw, at).unwrap();
-    let mut policy = p.policy.clone();
-    let mut sibling = p.attempt.assignment.clone();
-    sibling.model.account = "other-account".into();
-    let mut sibling_rule = policy.models[0].clone();
-    sibling_rule.model = sibling.model.clone();
-    policy.models.push(sibling_rule);
-    policy.set_credits(
-        crate::providers::Provider::Codex,
-        &sibling.model.account,
-        true,
-    );
-    // Another account's opt-in cannot turn a billing denial into a continue card.
-    assert!(!quota
-        .authorize(&p.attempt.assignment, &policy, at)
-        .unwrap_err()
-        .is::<QuotaLimitReached>());
-    policy.set_credits(
-        crate::providers::Provider::Codex,
-        &p.discovery.account,
-        true,
-    );
-    let error = quota
-        .authorize(&p.attempt.assignment, &policy, at)
-        .unwrap_err();
-    assert!(
-        error
-            .downcast_ref::<QuotaLimitReached>()
-            .unwrap()
-            .can_continue
-    );
-    // Even with both opt-ins, usage/credit evidence from one account is not reusable.
-    assert!(!quota
-        .authorize(&sibling, &policy, at)
-        .unwrap_err()
-        .is::<QuotaLimitReached>());
-    policy.set_credits(
-        crate::providers::Provider::Codex,
-        &p.discovery.account,
-        false,
-    );
-    assert!(!quota
-        .authorize(&p.attempt.assignment, &policy, at)
-        .unwrap_err()
-        .is::<QuotaLimitReached>());
-}
-
-#[test]
 fn model_catalog_isolates_malformed_hidden_and_unsupported_rows() {
     use crate::providers::ModelExclusionReason as Reason;
     let good = json!({"model":"gpt-6.1-sol", "defaultReasoningEffort":"high",
@@ -2923,4 +2773,105 @@ fn provider_resolution_retires_only_the_matching_form_receipt() -> Result<()> {
         .any(|event| matches!(event, CodexEvent::ApprovalRevoked(r) if r == &request)));
     s.abort(&mut p.store, Outcome::Cancelled)?;
     Ok(())
+}
+
+#[test]
+fn user_input_questions_use_native_receipts_and_question_ids() -> Result<()> {
+    for accept in [true, false] {
+        let mut p = Project::new("workflow");
+        fs::write(p.root.path().join("workflow.json"),json!({"text":"done","native_commands":[["/usr/bin/true"]],
+            "approval":{"method":"item/tool/requestUserInput","params":{"isBlocking":true,
+                "questions":[{"id":"placement","header":"Placement","question":"Where?","isOther":true,
+                    "options":[{"label":"Top","description":"First screen"}]}]}}
+        }).to_string())?;
+        let mut s = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)?;
+        s.start_turn(&mut p.store, "Ask where to place the video")?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while s.pending_approval().is_none() {
+            assert!(Instant::now() < deadline);
+            s.next_event(&mut p.store, Duration::from_millis(10))?;
+        }
+        let request = s.pending_approval().unwrap().clone();
+        assert_eq!(request.method, "item/tool/requestUserInput");
+        assert!(s
+            .answer_approval_content(
+                &mut p.store,
+                &request,
+                ApprovalDecision::Approve,
+                Some(&json!({"answers":{"stale-id":{"answers":["Top"]}}}))
+            )
+            .is_err());
+        assert!(s.pending_approval().is_some());
+        let content =
+            accept.then(|| json!({"answers":{"placement":{"answers":["Below the schedule"]}}}));
+        let decision = if accept {
+            ApprovalDecision::Approve
+        } else {
+            ApprovalDecision::Decline
+        };
+        loop {
+            match s.answer_approval_content(&mut p.store, &request, decision, content.as_ref()) {
+                Ok(()) => break,
+                Err(e) if e.is::<crate::providers::ApprovalPendingInput>() => {
+                    s.next_event(&mut p.store, Duration::from_millis(10))?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        assert!(s
+            .answer_approval_content(&mut p.store, &request, decision, content.as_ref())
+            .is_err());
+        completed(&mut s, &mut p.store);
+        let answer: Value =
+            serde_json::from_slice(&fs::read(p.root.path().join("native-approval-answer"))?)?;
+        assert_eq!(
+            answer["result"],
+            content.unwrap_or_else(|| json!({"answers":{}}))
+        );
+        s.settle_native(&mut p.store)?;
+        s.confirm_native_stop(
+            &mut p.store,
+            &AgentStop {
+                scope: StopScope::OwnedProcesses,
+                attempt_id: p.attempt.id,
+                turn_id: s.state.turn_id.clone().unwrap(),
+                external_writers_stopped: false,
+                detail: "Fixture execution settled".into(),
+            },
+        )?;
+        assert!(s.close(&mut p.store)?.confirmed());
+    }
+    Ok(())
+}
+
+#[test]
+fn codex_credit_balance_cannot_replace_included_usage() {
+    let p = Project::new("");
+    let at = super::now().unwrap();
+    let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":false,
+        "rateLimits":{"limitId":"codex", "planType":"enterprise", "spendControlReached":false,
+        "credits":{"hasCredits":true,"unlimited":false,"balance":"10"},
+        "primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":at/1000+3600},
+        "secondary":{"usedPercent":20,"windowDurationMins":10080,"resetsAt":at/1000+604800}}});
+    let quota = protocol::quota(&p.discovery.account, &raw, at).unwrap();
+    assert!(quota
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .is_err());
+    assert_eq!(quota.credits_available, Some(true));
+}
+
+#[test]
+fn credit_only_codex_denials_do_not_offer_continue_to_100() {
+    let p = Project::new("");
+    let at = super::now().unwrap();
+    let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":false,
+        "rateLimits":{"limitId":"codex", "planType":"enterprise", "spendControlReached":false,
+        "credits":{"hasCredits":true,"unlimited":false,"balance":"10"},
+        "primary":{"usedPercent":90,"windowDurationMins":300,"resetsAt":at/1000+3600},
+        "secondary":{"usedPercent":20,"windowDurationMins":10080,"resetsAt":at/1000+604800}}});
+    let quota = protocol::quota(&p.discovery.account, &raw, at).unwrap();
+    assert!(!quota
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .unwrap_err()
+        .is::<QuotaLimitReached>());
 }

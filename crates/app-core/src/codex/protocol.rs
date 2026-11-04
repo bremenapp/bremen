@@ -51,21 +51,13 @@ pub struct CodexQuota {
 impl CodexQuota {
     /// Refresh expired observations even above a cap, unless the provider reports a denial.
     pub(super) fn refresh_required(&self, a: &Assignment, p: &Policy, now: i64) -> bool {
-        if (self.ordinary_usage_allowed != Some(true)
-            && !(p.allows_credits(crate::providers::Provider::Codex, &a.model.account)
-                && self.credits_ready()))
-            || !self.blocked_products.is_empty()
-        {
+        if self.ordinary_usage_allowed != Some(true) || !self.blocked_products.is_empty() {
             return false;
         }
         let Some(rule) = p.models.iter().find(|m| m.model == a.model) else {
             return false;
         };
-        let mut stale = p.allows_credits(crate::providers::Provider::Codex, &a.model.account)
-            && self.credits_ready()
-            && self.credits_observed_ms.is_some_and(|at| {
-                at >= 0 && at <= now && rule.limits.iter().any(|limit| now - at > limit.max_age_ms)
-            });
+        let mut stale = false;
         for observation in &self.observations {
             let bucket = &observation.bucket;
             if bucket.provider != a.model.provider
@@ -91,9 +83,7 @@ impl CodexQuota {
 
     /// Check billing and mapping evidence, then every reported quota window.
     pub fn authorize(&self, assignment: &Assignment, policy: &Policy, now: i64) -> Result<()> {
-        self.check_usage(
-            policy.allows_credits(crate::providers::Provider::Codex, &assignment.model.account),
-        )?;
+        self.check_usage()?;
         ensure!(
             assignment.model.product == "codex"
                 && self
@@ -103,11 +93,6 @@ impl CodexQuota {
                 && self.blocked_products.iter().all(|p| p == "codex"),
             "unsupported Codex product buckets; model quota mapping is required"
         );
-        let rule = policy
-            .models
-            .iter()
-            .find(|p| p.model == assignment.model)
-            .context("missing model policy")?;
         if self.ordinary_usage_allowed != Some(true)
             || assignment.selection.as_ref().is_some_and(|selection| {
                 !super::included_speed(
@@ -117,14 +102,7 @@ impl CodexQuota {
                 )
             })
         {
-            ensure!(
-                policy.allows_credits(crate::providers::Provider::Codex, &assignment.model.account)
-                    && self.credits_ready()
-                    && self.credits_observed_ms.is_some_and(|at| at >= 0
-                        && at <= now
-                        && rule.limits.iter().all(|limit| now - at <= limit.max_age_ms)),
-                "Check permission to use additional Codex credits or the CLI billing status"
-            );
+            anyhow::bail!("The selected Codex speed is not included in this plan; Bremen 0.1 does not use additional credits");
         }
         let blocked = self.blocked_products.contains(&assignment.model.product);
         ensure!(
@@ -156,10 +134,10 @@ impl CodexQuota {
         self.credits_available == Some(true) && self.plan.as_deref().is_some_and(super::credit_plan)
     }
 
-    pub(super) fn check_usage(&self, allow_credits: bool) -> Result<()> {
+    pub(super) fn check_usage(&self) -> Result<()> {
         ensure!(
-            self.ordinary_usage_allowed == Some(true) || (allow_credits && self.credits_ready()),
-            "Could not verify included Codex usage or an authorized additional-credit path"
+            self.ordinary_usage_allowed == Some(true),
+            "Could not verify included Codex usage; Bremen 0.1 does not use additional credits"
         );
         Ok(())
     }
@@ -349,7 +327,7 @@ fn credits(bucket: &Value) -> Option<bool> {
     let unlimited = credit.get("unlimited")?.as_bool()?;
     let spending_blocked = bucket.get("spendControlReached")?.as_bool()?;
     // An unlimited/usage-based billing path is not evidence of purchased
-    // subscription credits. Keep it blocked even when this opt-in is enabled.
+    // subscription credits. This observation never authorizes spending outside the plan.
     Some(available && !unlimited && !spending_blocked)
 }
 
@@ -429,7 +407,8 @@ fn bucket(
 pub(super) fn account(value: &Value) -> Result<(String, String)> {
     let account = value
         .get("account")
-        .context("Codex account is unavailable")?;
+        .filter(|value| !value.is_null())
+        .ok_or(crate::LeadStopReason::SignedOut)?;
     ensure!(
         text(account, "type")? == "chatgpt",
         "The app requires ChatGPT sign-in for Codex"
@@ -441,6 +420,28 @@ pub(super) fn account(value: &Value) -> Result<(String, String)> {
         "chatgptAccountId",
     )?;
     Ok((id.into(), text(account, "planType")?.into()))
+}
+
+pub(super) fn stop_reason(error: &Value) -> crate::LeadStopReason {
+    use crate::LeadStopReason;
+    let info = &error["codexErrorInfo"];
+    if info.as_str() == Some("unauthorized") {
+        return LeadStopReason::SignedOut;
+    }
+    for key in [
+        "httpConnectionFailed",
+        "responseStreamConnectionFailed",
+        "responseStreamDisconnected",
+    ] {
+        if let Some(info) = info.get(key) {
+            return match info["httpStatusCode"].as_u64() {
+                Some(401) => LeadStopReason::SignedOut,
+                Some(400..=499) => LeadStopReason::Other,
+                _ => LeadStopReason::Disconnected,
+            };
+        }
+    }
+    LeadStopReason::Other
 }
 
 pub(super) fn quota(account: &str, value: &Value, now: i64) -> Result<CodexQuota> {
@@ -678,6 +679,9 @@ pub(super) fn turn_status(value: &str) -> Result<TurnStatus> {
 /// Small durable provider state; credentials, raw prompts and output streams are excluded.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CodexState {
+    /// The verified thread working directory stays fixed when its task moves.
+    #[serde(default)]
+    pub(crate) workspace: Option<std::path::PathBuf>,
     pub attempt_id: i64,
     pub cli_version: String,
     pub account: String,

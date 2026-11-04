@@ -311,6 +311,12 @@ pub(crate) fn workspace_free(db: &Connection, workspace: &Path) -> Result<()> {
         workspace.canonicalize()? == workspace,
         "workspace identity changed"
     );
+    workspace_writers_free(db, workspace)
+}
+
+/// Lease-only exclusion also works for retired or trashed workspaces. Their
+/// own cleanup paths separately validate the saved directory and Git identities.
+pub(crate) fn workspace_writers_free(db: &Connection, workspace: &Path) -> Result<()> {
     let mut query =
         db.prepare("SELECT t.workspace FROM leases l JOIN tasks t ON t.id=l.task_id UNION ALL SELECT workspace FROM command_leases")?;
     let paths = query.query_map([], |r| r.get::<_, String>(0))?;
@@ -318,11 +324,29 @@ pub(crate) fn workspace_free(db: &Connection, workspace: &Path) -> Result<()> {
         let path = PathBuf::from(path?);
         ensure!(
             !path.starts_with(workspace) && !workspace.starts_with(&path),
-            "workspace overlaps an active or unconfirmed writer"
+            WorkspaceBusy
         );
     }
     Ok(())
 }
+
+#[derive(Debug)]
+pub(crate) struct WorkspaceBusy;
+impl std::fmt::Display for WorkspaceBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("workspace overlaps an active or unconfirmed writer")
+    }
+}
+impl std::error::Error for WorkspaceBusy {}
+
+#[derive(Debug)]
+pub(crate) struct WorkspaceReadChanged;
+impl std::fmt::Display for WorkspaceReadChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("workspace context changed while reading its changes; retry")
+    }
+}
+impl std::error::Error for WorkspaceReadChanged {}
 
 /// Display scans use a read transaction, then recheck this context in a short
 /// write transaction. An overlapping execution invalidates the read even if it
@@ -378,10 +402,12 @@ impl WorkspaceRead {
     }
 
     pub(crate) fn validate(&self, db: &Connection) -> Result<()> {
+        let current = Self::observe(db, self.task_id)?;
         ensure!(
-            *self == Self::observe(db, self.task_id)?,
-            "workspace context changed while reading its changes; retry"
+            self.identity == current.identity && self.workspace == current.workspace,
+            "workspace identity changed while reading its changes"
         );
+        ensure!(*self == current, WorkspaceReadChanged);
         Ok(())
     }
 }
@@ -460,7 +486,11 @@ fn release(db: &Connection, value: &Attempt, task: &Task, revision: Option<Strin
             "UPDATE leases SET attempt_id=?2 WHERE attempt_id=?1",
             params![value.id, parent],
         )?;
-        if value.outcome == Some(Outcome::Cancelled) {
+        let role_only = db.execute(
+            "DELETE FROM role_stop_requests WHERE attempt_id=?1",
+            [value.id],
+        )? != 0;
+        if value.outcome == Some(Outcome::Cancelled) && !role_only {
             return stop_attempt(db, parent, Outcome::Cancelled);
         }
         return state(db, task.id, TaskState::Running);
@@ -649,6 +679,14 @@ impl Store {
                 "The task store uses schema v{version}, which this build does not open. Delete the pre-release store and start again."
             );
         }
+        crate::task_plan::install(&db)?;
+        crate::roles::install_recommendations(&db)?;
+        crate::role_stop::install(&db)?;
+        crate::lead_stop_reason::install(&db)?;
+        #[cfg(target_os = "macos")]
+        crate::git_workspace::install_retries(&db)?;
+        #[cfg(target_os = "macos")]
+        crate::attachment::install(&db)?;
         crate::thread::install(&db)?;
         #[cfg(target_os = "macos")]
         crate::conversations::conversation_store::install(&db)?;
@@ -707,9 +745,9 @@ impl Store {
         );
         let tx = self.db.unchecked_transaction()?;
         #[cfg(target_os = "macos")]
-        let sql = "SELECT id FROM tasks WHERE id < ?1 AND id NOT IN (SELECT task_id FROM task_trash) AND id NOT IN (SELECT execution_task FROM conversations) ORDER BY id DESC LIMIT ?2";
+        let sql = "SELECT id FROM tasks WHERE id < ?1 AND id NOT IN (SELECT task_id FROM task_trash) AND id NOT IN (SELECT task_id FROM task_details WHERE archived=1) AND id NOT IN (SELECT execution_task FROM conversations) ORDER BY id DESC LIMIT ?2";
         #[cfg(not(target_os = "macos"))]
-        let sql = "SELECT id FROM tasks WHERE id < ?1 AND id NOT IN (SELECT task_id FROM task_trash) ORDER BY id DESC LIMIT ?2";
+        let sql = "SELECT id FROM tasks WHERE id < ?1 AND id NOT IN (SELECT task_id FROM task_trash) AND id NOT IN (SELECT task_id FROM task_details WHERE archived=1) ORDER BY id DESC LIMIT ?2";
         let mut query = tx.prepare(sql)?;
         let ids = query.query_map(params![before.unwrap_or(i64::MAX), limit as i64], |r| {
             r.get(0)

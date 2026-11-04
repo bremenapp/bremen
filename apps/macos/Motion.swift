@@ -3,7 +3,6 @@ import SwiftUI
 enum Motion {
   static let quick = 0.12
   static let standard = 0.2
-  static let slow = 0.32
   static let ease = Animation.timingCurve(0.2, 0.8, 0.2, 1, duration: standard)
   static let spring = Animation.spring(response: 0.32, dampingFraction: 0.72)
 }

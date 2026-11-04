@@ -91,13 +91,28 @@ impl Session {
             }
         }
         if self.run.running() {
+            host.approval_queue(self.run.pending_approval_count().saturating_sub(1));
             if let Some(request) = self.run.pending_approval() {
+                // Read durable input before taking the host's accepted response.
+                // A decline-with-instructions commits input while holding the
+                // response lock. Taking that lock afterwards sees its decline;
+                // otherwise its new input could cancel its own native response.
+                let has_input =
+                    self.message_handoff_requested || store.pending_messages(attempt.task_id)? != 0;
+                if self.answer.is_none() {
+                    self.answer = host
+                        .accepted_approval(&request)?
+                        .map(|r| (request.clone(), r));
+                }
                 if host.cancelled(Active::Model(attempt.id))?
                     || store.attempt(attempt.id)?.stop_requested.is_some()
                 {
                     self.answer = Some((request.clone(), ApprovalDecision::Cancel.into()));
-                } else if self.message_handoff_requested
-                    || store.pending_messages(attempt.task_id)? != 0
+                } else if has_input
+                    && self
+                        .answer
+                        .as_ref()
+                        .is_none_or(|(_, r)| r.decision == ApprovalDecision::Approve)
                 {
                     // Decline stale calls while admitted commands finish. Holding
                     // an approval can deadlock a batch whose earlier command failed

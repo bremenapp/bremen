@@ -1,0 +1,790 @@
+use super::*;
+
+#[test]
+fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let source = p.root.path().join("reference.png");
+    fs::write(&source, b"offline reference")?;
+    let attachment = host.dispatch(Request::ImportAttachment {
+        source,
+        task_id: None,
+        draft_id: Some("new-chat".into()),
+    })?;
+    let creation = host.dispatch(Request::NewTask {
+        project: None,
+        base: String::new(),
+        team_id: None,
+        request: "Discuss this image".into(),
+        attachments: vec![attachment["id"].as_str().unwrap().into()],
+    })?;
+    let created = finish_creation(&mut host, creation["operation_id"].as_str().unwrap())?;
+    assert_eq!(created["state"], "ready", "{created}");
+    let id = created["result"]["task_id"].as_i64().unwrap();
+    approve_fixture_file(&mut host)?;
+    assert!(host.store.is_standalone_chat(id)?);
+    assert_eq!(host.store.task(id)?.request, "Discuss this image");
+    assert_eq!(host.store.task_attachments(id)?.len(), 1);
+    let saved_path = host.store.task_attachments(id)?[0].path.clone();
+    assert!(
+        fs::read_to_string(p.root.path().join("codex/native-turns"))?
+            .contains(saved_path.to_str().unwrap())
+    );
+    let old_work_ms = host.store.report(id)?.totals.active_ms;
+    let old_attempts = host.store.report(id)?.attempts.len();
+    assert_eq!(old_attempts, 1);
+    assert_eq!(host.store.task_crew_revision(id)?.config.roles.len(), 1);
+    let settings = host.store.chat_settings(id)?;
+    let control = snapshot(&host)?;
+    let changed = host.dispatch(Request::SetChatModel {
+        task_id: id,
+        session: control.session,
+        revision: settings.revision,
+        model: settings.model.clone(),
+        effort: None,
+    })?;
+    assert_eq!(
+        changed["effort"],
+        serde_json::to_value(Effort::from("low"))?
+    );
+    assert!(host
+        .store
+        .set_chat_model(
+            id,
+            settings.revision,
+            settings.model,
+            "high".into(),
+            &host.settings.runtime.catalog
+        )
+        .is_err());
+    let chat_directory = host.store.task(id)?.workspace;
+    init_creation_project(&p)?;
+    let before = snapshot(&host)?;
+    let promoted = host.dispatch(Request::PromoteChat {
+        task_id: id,
+        session: before.session,
+        revision: before.workflow_revision,
+        project: p.workspace.clone(),
+        base: "main".into(),
+    })?;
+    assert_eq!(promoted["task_id"], id);
+    approve_fixture_file(&mut host)?;
+    assert!(!host.store.is_standalone_chat(id)?);
+    assert_eq!(host.store.task_attachments(id)?.len(), 1);
+    assert!(host.store.report(id)?.attempts.len() > old_attempts);
+    assert!(host.store.report(id)?.totals.active_ms >= old_work_ms);
+    assert!(host.store.task_crew_revision(id)?.config.roles.len() > 1);
+    assert_eq!(
+        host.store
+            .git_workspace(id)?
+            .unwrap()
+            .base_branch
+            .as_deref(),
+        Some("main")
+    );
+    assert_eq!(host.home(None)?["connections"].as_array().unwrap().len(), 2);
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let mut reopened = AppHost::open(p.root.path())?;
+    assert_eq!(reopened.store.task(id)?.request, "Discuss this image");
+    assert!(!reopened.store.is_standalone_chat(id)?);
+    reopened.dispatch(Request::Shutdown {})?;
+    let managed = reopened.store.git_workspace(id)?.unwrap();
+    let branch = managed.worktree.as_ref().unwrap().branch.clone();
+    let clients = reopened.settings.runtime.clients.clone();
+    reopened.store.trash_task(id)?;
+    reopened.store.expire_trashed(Some(id))?;
+    assert!(reopened
+        .store
+        .purge_expired_tasks_while(&clients, || true)?
+        .is_empty());
+    assert!(reopened.store.task(id).is_err());
+    assert!(!chat_directory.exists());
+    assert!(!saved_path.exists());
+    assert!(managed.directory.join("result.txt").exists());
+    assert!(std::process::Command::new("/usr/bin/git")
+        .current_dir(&p.workspace)
+        .args(["rev-parse", "--verify", &branch])
+        .output()?
+        .status
+        .success());
+    Ok(())
+}
+
+#[test]
+fn explicit_team_without_a_folder_remains_a_task_and_defaults_survive_reopen() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let team = host.store.default_crew()?.reference.id;
+    let creation = host.dispatch(Request::NewTask {
+        project: None,
+        base: String::new(),
+        team_id: Some(team),
+        request: "A folderless team task".into(),
+        attachments: vec![],
+    })?;
+    let created = finish_creation(&mut host, creation["operation_id"].as_str().unwrap())?;
+    assert_eq!(created["state"], "ready", "{created}");
+    let id = created["result"]["task_id"].as_i64().unwrap();
+    approve_fixture_file(&mut host)?;
+    assert!(!host.store.is_standalone_chat(id)?);
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let mut reopened = AppHost::open(p.root.path())?;
+    assert_eq!(reopened.home(None)?["new_task_defaults"]["team_id"], team);
+    reopened.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn stopped_task_resumes_without_adding_or_replaying_a_user_message() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    p.mode(FixtureProvider::Codex, "hold")?;
+    run(&mut host)?;
+    wait(&host, |_| {
+        p.root.path().join("codex/turn-requests").exists()
+    })?;
+    let running = snapshot(&host)?;
+    apply(
+        &mut host,
+        Action::Cancel {
+            session: running.session,
+            revision: running.revision,
+            workflow_revision: Some(running.workflow_revision),
+            owner: None,
+        },
+    )?;
+    let stopped = wait(&host, |s| !s.running && s.can_resume)?;
+    let messages = host.store.pending_messages(p.task.id)?;
+    p.mode(FixtureProvider::Codex, "")?;
+    apply(
+        &mut host,
+        Action::Resume {
+            session: stopped.session.clone(),
+            revision: stopped.revision,
+            workflow_revision: stopped.workflow_revision,
+        },
+    )?;
+    approve_fixture_file(&mut host)?;
+    assert!(!snapshot(&host)?.can_resume);
+    assert_eq!(host.store.pending_messages(p.task.id)?, messages);
+    assert_eq!(host.store.report(p.task.id)?.attempts.len(), 2);
+    assert!(apply(
+        &mut host,
+        Action::Resume {
+            session: stopped.session,
+            revision: stopped.revision,
+            workflow_revision: stopped.workflow_revision
+        }
+    )
+    .is_err());
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn native_approval_decline_with_instructions_preserves_choice_and_requester() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    command(&p, &host, "print('never approved')")?;
+    run(&mut host)?;
+    let pending = wait(&host, |s| s.pending.is_some())?;
+    let prompt = pending.pending.as_ref().unwrap();
+    let role = pending
+        .requesting_role
+        .as_ref()
+        .context("requesting role")?;
+    assert!(!role.name.is_empty());
+    let home = host.home(None)?;
+    let notification = home["notification_tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == p.task.id)
+        .unwrap();
+    assert_eq!(notification["requesting_role"]["name"], role.name);
+    let choices = prompt.detail["choices"]
+        .as_array()
+        .context("platform choices")?;
+    assert!(choices
+        .iter()
+        .any(|c| c["response"]["decision"] == "acceptForSession"));
+    let decline = choices
+        .iter()
+        .find(|c| c["response"]["decision"] == "decline")
+        .unwrap()["response"]
+        .clone();
+    let text = "Do not change files; explain the existing result";
+    let action = json!({"action":"respond_native","session":pending.session,"revision":pending.revision,
+        "request_id":prompt.id,"response":decline,"instructions":text});
+    apply(&mut host, serde_json::from_value(action.clone())?)?;
+    assert!(apply(&mut host, serde_json::from_value(action)?).is_err());
+    wait(&host, |_| {
+        p.root.path().join("codex/native-approval-answer").exists()
+    })?;
+    let answer: Value = serde_json::from_slice(&fs::read(
+        p.root.path().join("codex/native-approval-answer"),
+    )?)?;
+    assert_eq!(answer["result"]["decision"], "decline");
+    assert!(host
+        .store
+        .user_messages(p.task.id, 0, 100)?
+        .iter()
+        .any(|m| m.text == text));
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn default_role_reset_restores_renamed_preset_and_keeps_task_settings() -> Result<()> {
+    let (_p, mut host) = fixture()?;
+    let task_id = host.view.as_ref().unwrap().0;
+    let pinned = host.store.task_crew_revision(task_id)?;
+    let role = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Coding")
+        .unwrap();
+    let mut edited = role.definition.clone();
+    edited.name = "My coder".into();
+    edited.instructions = "Custom directions".into();
+    edited.symbol = RoleSymbol::Bug;
+    let edited: RoleRevision = serde_json::from_value(host.dispatch(Request::UpdateRole {
+        expected: role.reference,
+        definition: edited,
+    })?)?;
+    let restored: RoleRevision = serde_json::from_value(host.dispatch(Request::ResetRole {
+        expected: edited.reference,
+    })?)?;
+    assert_eq!(restored.definition.name, "Coding");
+    assert_eq!(
+        restored.definition.instructions,
+        RoleDefinition::defaults()?
+            .into_iter()
+            .find(|r| r.name == "Coding")
+            .unwrap()
+            .instructions
+    );
+    assert_ne!(restored.definition.symbol, RoleSymbol::Bug);
+    assert_eq!(host.store.task_crew_revision(task_id)?, pinned);
+    assert!(host
+        .dispatch(Request::ResetRole {
+            expected: edited.reference
+        })
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn native_catalog_and_home_omit_retired_display_data_without_rewriting_settings() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let cap = &mut host.settings.runtime.catalog[0];
+    cap.unavailable_efforts.push(app_core::UnavailableEffort {
+        value: "forbidden".into(),
+        reason: app_core::EffortUnavailableReason::UncontrolledDelegation,
+    });
+    cap.unavailable_speeds.push(UnavailableSpeed {
+        value: Speed::Fast,
+        reason: SpeedUnavailableReason::CreditsNotAllowed,
+        provider_reason: None,
+    });
+    host.save_settings(&host.settings)?;
+    let before = fs::read(p.root.path().join("settings.json"))?;
+    let home = host.home(None)?;
+    for key in [
+        "cli_update",
+        "cli_health",
+        "cli_updates_blocked",
+        "connection_results",
+    ] {
+        assert!(home.get(key).is_none(), "{key}");
+    }
+    for reply in [
+        home["catalog"].clone(),
+        host.dispatch(Request::Roles {})?["models"].clone(),
+        host.crews()?["models"].clone(),
+    ] {
+        let rows = reply.as_array().unwrap();
+        assert!(!rows.is_empty());
+        for row in rows {
+            assert!(row.get("unavailable_efforts").is_none());
+            assert!(row.get("unavailable_speeds").is_none());
+            assert!(row.get("speeds").is_some());
+        }
+    }
+    let saved: Value = serde_json::from_slice(&before)?;
+    assert_eq!(
+        saved["runtime"]["catalog"][0]["unavailable_efforts"][0]["value"],
+        "forbidden"
+    );
+    assert_eq!(
+        saved["runtime"]["catalog"][0]["unavailable_speeds"][0]["value"],
+        "fast"
+    );
+    assert_eq!(fs::read(p.root.path().join("settings.json"))?, before);
+    assert!(host.settings.runtime.catalog[0]
+        .unavailable_efforts
+        .iter()
+        .any(|entry| entry.value == "forbidden"));
+    Ok(())
+}
+
+#[test]
+fn removed_screen_requests_are_rejected_at_the_host_boundary() {
+    for op in [
+        "search_tasks",
+        "continue_without_worktree",
+        "workspace_tree",
+        "workspace_file",
+        "rename_project",
+        "set_project_hidden",
+        "check_cli_versions",
+        "prepare_cli_update",
+        "confirm_cli_update",
+        "cancel_cli_update",
+        "add_recommended_role",
+    ] {
+        assert!(
+            serde_json::from_value::<Request>(json!({"op":op})).is_err(),
+            "{op}"
+        );
+    }
+    for request in [
+        json!({"op":"attachments","task_id":1}),
+        json!({"op":"current_folder_changes","task_id":1,"session":"old"}),
+        json!({"op":"default_team","id":1}),
+        json!({"op":"thread_open","task_id":1,"count":40}),
+        json!({"op":"thread_changes","task_id":1,"since_revision":1}),
+        json!({"op":"create_crew_task","crew":{"kind":"team","team":{"id":1,"revision":1}},"request":"old"}),
+        json!({"op":"create_task","team":{"id":1,"revision":1},"request":"old"}),
+        json!({"op":"create_task_with_roles","roles":[],"request":"old"}),
+    ] {
+        assert!(
+            serde_json::from_value::<Request>(request.clone()).is_err(),
+            "{request}"
+        );
+    }
+    assert!(serde_json::from_value::<Action>(json!({"action":"ask_role","session":"old","revision":1,"workflow_revision":1,"attempt_id":1,"text":"old"})).is_err());
+}
+
+#[test]
+#[ignore = "requires APP_NATIVE_CONTRACT_CHECK; offline Native DTO contract only"]
+fn native_contract_matches_swift() -> Result<()> {
+    let checker =
+        std::env::var_os("APP_NATIVE_CONTRACT_CHECK").context("missing Native contract checker")?;
+    let (p, mut host) = fixture()?;
+    command(&p,&host,"import socket,time\ns=socket.socket();s.bind(('127.0.0.1',0));s.listen()\nwhile True: time.sleep(.02)")?;
+    run(&mut host)?;
+    let pending = wait(&host, |s| s.pending.is_some())?;
+    let crew = host.store.task_crew_revision(p.task.id)?;
+    let role_id = &crew.config.roles[0].id;
+    let plan: app_core::TaskPlan = serde_json::from_value(
+        json!({"goal":"Ship","items":[{"id":"one","text":"Implement","done":false,"running":true,"role_id":role_id}],"decisions":[{"text":"Preserve the conversation","source_role_id":role_id}]}),
+    )?;
+    host.store.save_task_plan(p.task.id, &plan)?;
+    // A chat pins one Lead role. Saved teams without a folder remain Tasks.
+    let lead = crew.config.roles[0].definition.unwrap();
+    let chat = host.store.create_chat_task_notified(
+        "Native chat",
+        &CrewSelection::Role { role: lead },
+        |_| {},
+    )?;
+    host.prepare(chat.id)?;
+    let home = host.home(None)?;
+    assert!(home["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == chat.id));
+    respond(&mut host, &pending)?;
+    let running = wait(&host, |s| {
+        !s.running_commands.is_empty() && host.store.task(p.task.id).is_ok()
+    })?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let servers = loop {
+        let value = host.dispatch(Request::TaskServers {
+            task_id: p.task.id,
+            session: running.session.clone(),
+        })?;
+        if !value["servers"].as_array().unwrap().is_empty() {
+            break value;
+        }
+        ensure!(Instant::now() < deadline, "fixture server did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let role = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Coding")
+        .unwrap();
+    let path = p.root.path().join("core-contract.json");
+    let changes = host.store.workspace_changes(p.task.id)?;
+    assert!(changes.updating);
+    // Use a real interrupted checkout quote. The transport wait fixture reuses
+    // the real snapshot shape without starting another model or network call.
+    init_creation_project(&p)?;
+    let retry_task = host.store.create_git_task("Interrupted", &p.workspace)?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute(
+        "UPDATE git_workspaces SET data=json_set(data,'$.phase','Preparing') WHERE task_id=?1",
+        [retry_task.id],
+    )?;
+    let workspace_retry = host.store.workspace_retry_info(retry_task.id)?;
+    let mut reconnecting = serde_json::to_value(&running)?;
+    reconnecting["retrying_connection"] = json!(true);
+    reconnecting["connection_retry_at_ms"] = json!(1_900_000_000_000_i64);
+    reconnecting["lead_stop_reason"] = json!("disconnected");
+    fs::write(
+        &path,
+        serde_json::to_vec(&json!({
+            "task_id":p.task.id,"chat_id":chat.id,"pending":pending,"home":home,
+            "changes":changes,
+            "plan":host.store.task_plan(p.task.id)?,"running":running,"servers":servers,
+            "reconnecting":reconnecting,"workspace_retry":workspace_retry,
+            "role":role,"chat":host.store.chat_settings(chat.id)?,"report":host.store.report(p.task.id)?,
+            "reasons":[app_core::LeadStopReason::SignedOut,app_core::LeadStopReason::Disconnected,app_core::LeadStopReason::Other]
+        }))?,
+    )?;
+    let output = std::process::Command::new(checker).arg(path).output()?;
+    ensure!(
+        output.status.success(),
+        "Native core checker failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(requests.len(), 9);
+    assert!(
+        matches!(&requests[0],Request::Action{action:Action::RespondNative{instructions:Some(text),..},..} if text=="Explain instead")
+    );
+    assert!(matches!(
+        &requests[1],
+        Request::Action {
+            action: Action::StopRole { .. },
+            ..
+        }
+    ));
+    assert!(
+        matches!(&requests[7], Request::WorkspaceRetryInfo { task_id } if *task_id == p.task.id)
+    );
+    assert!(
+        matches!(&requests[8], Request::RetryWorkspace { task_id, token } if *task_id == p.task.id && token == &workspace_retry.retry.unwrap().token)
+    );
+    for request in requests {
+        if matches!(request, Request::StopServer { .. }) {
+            host.dispatch(request)?;
+        }
+    }
+    assert!(host.store.role_servers(p.task.id)?.is_empty());
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn session_approval_echoes_the_platform_grant_without_expanding_it() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    command(&p, &host, "open('session-approved','w').write('approved')")?;
+    run(&mut host)?;
+    let pending = wait(&host, |s| s.pending.is_some())?;
+    let prompt = pending.pending.as_ref().unwrap();
+    let response = prompt.detail["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["response"]["decision"] == "acceptForSession")
+        .unwrap()["response"]
+        .clone();
+    apply(
+        &mut host,
+        Action::RespondNative {
+            session: pending.session,
+            revision: pending.revision,
+            request_id: prompt.id,
+            response: response.clone(),
+            instructions: None,
+        },
+    )?;
+    wait(&host, |s| !s.running)?;
+    let answer: Value = serde_json::from_slice(&fs::read(
+        p.root.path().join("codex/native-approval-answer"),
+    )?)?;
+    assert_eq!(answer["result"], response);
+    assert_eq!(
+        fs::read_to_string(p.workspace.join("session-approved"))?,
+        "approved"
+    );
+    Ok(())
+}
+
+#[test]
+fn filesystem_permissions_use_native_choices_for_grants_and_declines() -> Result<()> {
+    for accept in [true, false] {
+        let (p, mut host) = fixture()?;
+        command(
+            &p,
+            &host,
+            "open('permission-approved','w').write('approved')",
+        )?;
+        let path = p.root.path().join("codex/workflow.json");
+        let mut payload: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let permissions = json!({"fileSystem":{"write":[p.workspace]}});
+        payload["approval"] = json!({"method":"item/permissions/requestApproval",
+            "params":{"permissions":permissions}});
+        fs::write(path, serde_json::to_vec(&payload)?)?;
+        run(&mut host)?;
+        let pending = wait(&host, |s| s.pending.is_some())?;
+        let prompt = pending.pending.as_ref().context("permission prompt")?;
+        assert_eq!(prompt.kind, "codex_approval");
+        assert_eq!(prompt.detail["method"], "item/permissions/requestApproval");
+        assert_eq!(prompt.detail["params"]["permissions"], permissions);
+        let response = prompt.detail["choices"]
+            .as_array()
+            .context("permission choices")?
+            .iter()
+            .find(|choice| {
+                if accept {
+                    choice["response"]["scope"] == "session"
+                } else {
+                    choice["response"]["permissions"] == json!({})
+                }
+            })
+            .context("permission response")?["response"]
+            .clone();
+        apply(
+            &mut host,
+            Action::RespondNative {
+                session: pending.session,
+                revision: pending.revision,
+                request_id: prompt.id,
+                response: response.clone(),
+                instructions: None,
+            },
+        )?;
+        wait(&host, |s| !s.running)?;
+        let answer: Value = serde_json::from_slice(&fs::read(
+            p.root.path().join("codex/native-approval-answer"),
+        )?)?;
+        assert_eq!(answer["result"], response);
+        assert_eq!(p.workspace.join("permission-approved").exists(), accept);
+    }
+    Ok(())
+}
+
+#[test]
+fn lead_stop_reason_distinguishes_expired_login_and_reconnecting_transport() -> Result<()> {
+    for signed_out in [true, false] {
+        let (p, mut host) = fixture()?;
+        if signed_out {
+            p.mode(FixtureProvider::Codex, "signed-out")?;
+        } else {
+            command(
+                &p,
+                &host,
+                "open('unapproved-transport','w').write('forbidden')",
+            )?;
+            let path = p.root.path().join("codex/workflow.json");
+            let mut plan: Value = serde_json::from_slice(&fs::read(&path)?)?;
+            plan["during_approval"] = json!("disconnect");
+            fs::write(path, serde_json::to_vec(&plan)?)?;
+        }
+        run(&mut host)?;
+        if !signed_out {
+            wait(&host, |s| s.pending.is_some())?;
+            fs::write(
+                p.root.path().join("codex/release-approval-event"),
+                b"release",
+            )?;
+        }
+        let stopped = wait(&host, |s| !s.running || s.retrying_connection)?;
+        assert_eq!(stopped.retrying_connection, !signed_out);
+        assert_eq!(
+            stopped.lead_stop_reason,
+            Some(if signed_out {
+                app_core::LeadStopReason::SignedOut
+            } else {
+                app_core::LeadStopReason::Disconnected
+            })
+        );
+        host.dispatch(Request::Shutdown {})?;
+        assert!(!p.workspace.join("unapproved-transport").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn lost_connection_retries_the_same_account_after_official_metadata_recovers() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    // This legacy fixture otherwise has no initial-delivery receipt. NewTask
+    // always saves this pending receipt before starting its worker.
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute(
+        "UPDATE tasks SET initial_delivery='{\"state\":\"pending\"}' WHERE id=?1",
+        [p.task.id],
+    )?;
+    p.mode(FixtureProvider::Codex, "offline-transport")?;
+    run(&mut host)?;
+    let waiting = wait(&host, |s| s.retrying_connection)?;
+    assert_eq!(
+        waiting.lead_stop_reason,
+        Some(app_core::LeadStopReason::Disconnected)
+    );
+    assert!(waiting.running && waiting.connection_retry_at_ms.is_some());
+    assert!(!p.root.path().join("codex/account-turns").exists());
+    p.mode(FixtureProvider::Codex, "")?;
+    wait(&host, |s| !s.running)?;
+    assert_eq!(
+        fs::read_to_string(p.root.path().join("codex/account-turns"))?
+            .lines()
+            .count(),
+        1
+    );
+    assert_eq!(host.store.report(p.task.id)?.attempts.len(), 1);
+    assert!(!snapshot(&host)?.retrying_connection);
+    Ok(())
+}
+
+#[test]
+fn connection_wait_is_cancelled_without_a_model_call_or_an_automatic_restart() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute(
+        "UPDATE tasks SET initial_delivery='{\"state\":\"pending\"}' WHERE id=?1",
+        [p.task.id],
+    )?;
+    p.mode(FixtureProvider::Codex, "offline-transport")?;
+    run(&mut host)?;
+    let waiting = wait(&host, |s| s.retrying_connection)?;
+    apply(
+        &mut host,
+        Action::Cancel {
+            session: waiting.session,
+            revision: waiting.revision,
+            workflow_revision: Some(waiting.workflow_revision),
+            owner: None,
+        },
+    )?;
+    wait(&host, |s| !s.running)?;
+    assert!(!p.root.path().join("codex/account-turns").exists());
+    assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
+    Ok(())
+}
+
+#[test]
+fn losing_login_while_reconnecting_stops_automatic_retries() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute(
+        "UPDATE tasks SET initial_delivery='{\"state\":\"pending\"}' WHERE id=?1",
+        [p.task.id],
+    )?;
+    p.mode(FixtureProvider::Codex, "offline-transport")?;
+    run(&mut host)?;
+    wait(&host, |s| s.retrying_connection)?;
+    p.mode(FixtureProvider::Codex, "signed-out")?;
+    let stopped = wait(&host, |s| !s.running)?;
+    assert_eq!(
+        stopped.lead_stop_reason,
+        Some(app_core::LeadStopReason::SignedOut)
+    );
+    assert!(!stopped.retrying_connection);
+    assert!(!p.root.path().join("codex/account-turns").exists());
+    Ok(())
+}
+
+#[test]
+fn worktree_retry_api_preserves_partial_files_and_keeps_the_task_id() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    init_creation_project(&p)?;
+    let team = host.store.default_crew()?.reference;
+    let task = host.store.create_git_task_with_saved_crew(
+        "Retry checkout",
+        &p.workspace,
+        "main",
+        Some(team.id),
+    )?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute(
+        "UPDATE git_workspaces SET data=json_set(data,'$.phase','Preparing') WHERE task_id=?1",
+        [task.id],
+    )?;
+    db.execute(
+        "UPDATE tasks SET state='\"Blocked\"' WHERE id=?1",
+        [task.id],
+    )?;
+    fs::write(task.workspace.join("tracked.txt"), "partial user edit")?;
+    let info = host.dispatch(Request::WorkspaceRetryInfo { task_id: task.id })?;
+    let token = info["retry"]["token"].as_str().unwrap().to_owned();
+    let operation = host.dispatch(Request::RetryWorkspace {
+        task_id: task.id,
+        token: token.clone(),
+    })?;
+    let done = finish_creation(&mut host, operation["operation_id"].as_str().unwrap())?;
+    assert_eq!(done["state"], "ready", "{done}");
+    assert_eq!(done["result"]["task_id"], task.id);
+    assert_ne!(host.store.task(task.id)?.workspace, task.workspace);
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt"))?,
+        "partial user edit"
+    );
+    wait(&host, |s| !s.running)?;
+    assert_eq!(host.store.report(task.id)?.attempts.len(), 1);
+    let now = host.dispatch(Request::WorkspaceRetryInfo { task_id: task.id })?;
+    assert!(now["retry"].is_null());
+    assert_eq!(now["preserved_paths"][0], task.workspace.to_str().unwrap());
+    assert!(host
+        .dispatch(Request::RetryWorkspace {
+            task_id: task.id,
+            token
+        })
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn cancelling_worktree_retry_keeps_existing_history_and_never_runs_it() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    init_creation_project(&p)?;
+    let team = host.store.default_crew()?.reference;
+    let task = host.store.create_git_task_with_saved_crew(
+        "Cancel checkout retry",
+        &p.workspace,
+        "main",
+        Some(team.id),
+    )?;
+    let db = rusqlite::Connection::open(&p.db)?;
+    db.execute(
+        "UPDATE git_workspaces SET data=json_set(data,'$.phase','Preparing') WHERE task_id=?1",
+        [task.id],
+    )?;
+    db.execute(
+        "UPDATE tasks SET state='\"Blocked\"' WHERE id=?1",
+        [task.id],
+    )?;
+    fs::write(task.workspace.join("keep-me"), "partial")?;
+    let info = host.dispatch(Request::WorkspaceRetryInfo { task_id: task.id })?;
+    let operation = host.dispatch(Request::RetryWorkspace {
+        task_id: task.id,
+        token: info["retry"]["token"].as_str().unwrap().to_owned(),
+    })?;
+    let id = operation["operation_id"].as_str().unwrap().to_owned();
+    host.dispatch(Request::CancelTaskCreation {
+        operation_id: id.clone(),
+    })?;
+    let done = finish_creation(&mut host, &id)?;
+    assert_eq!(done["state"], "cancelled", "{done}");
+    assert!(!db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_trash WHERE task_id=?1)",
+        [task.id],
+        |r| r.get::<_, bool>(0)
+    )?);
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("keep-me"))?,
+        "partial"
+    );
+    assert!(host.store.report(task.id)?.attempts.is_empty());
+    host.dispatch(Request::Shutdown {})?;
+    assert!(!db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_trash WHERE task_id=?1)",
+        [task.id],
+        |r| r.get::<_, bool>(0)
+    )?);
+    Ok(())
+}

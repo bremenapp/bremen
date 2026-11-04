@@ -15,7 +15,6 @@ private func batch(_ items: [ThreadItem], head: UInt64, deleted: [String] = [], 
 @main struct ThreadTests {
   static func main() throws {
     checkMarkdownTables()
-    try RoleQuestionTests.run()
     let store = ThreadStore()
     store.apply(batch([item(9, revision: 9), item(10, revision: 10)], head: 10, earlier: true), as: .open)
     precondition(store.order == ["item-9", "item-10"] && store.headRevision == 10)
@@ -41,15 +40,11 @@ private func batch(_ items: [ThreadItem], head: UInt64, deleted: [String] = [], 
     precondition(expanding.hasEarlier && expanding.total == 6, "A delta older than the page cannot shrink its known total")
 
     let state = store.row("item-10")
-    state.questionDraft = "Which files?"
     state.expanded = true; state.opened = ["work", "instructions"]
-    state.selectedChoice = 2; state.arrivalConsumed = true
     store.apply(batch([item(10, revision: 14, text: "More")], head: 14), as: .changes)
     precondition(store.row("item-10") === state && state.expanded == true && state.opened == ["work", "instructions"])
-    precondition(state.questionDraft == "Which files?")
-    precondition(state.selectedChoice == 2 && state.arrivalConsumed)
     store.apply(batch([], head: 15, deleted: ["item-10"]), as: .changes)
-    precondition(store.row("item-10") !== state, "Deletion clears question selection and row choices")
+    precondition(store.row("item-10") !== state, "Deletion clears row choices")
 
     var parses = 0
     let markdown = ThreadStore(parseMarkdown: { text, keepLines in

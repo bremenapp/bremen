@@ -72,7 +72,7 @@ impl GitProtection {
         fs::create_dir_all(&hooks)?;
         let hooks = hooks.canonicalize()?;
         let state_path = hooks.join("state.json");
-        let state: HookState = if state_path.exists() {
+        let mut state: HookState = if state_path.exists() {
             serde_json::from_slice(&fs::read(&state_path)?)?
         } else {
             let branch = match &managed {
@@ -96,10 +96,13 @@ impl GitProtection {
             state
         };
         if let Some(managed) = &managed {
-            ensure!(
-                state.branch == format!("refs/heads/{}", managed.branch),
-                "Git hook task branch changed"
-            );
+            // The validated workspace record is authoritative after a merged
+            // task continues on a new branch; preserve the user's original hooks.
+            let branch = format!("refs/heads/{}", managed.branch);
+            if state.branch != branch {
+                state.branch = branch;
+                fs::write(&state_path, serde_json::to_vec(&state)?)?;
+            }
         }
         // Preserve the user's other hooks. The pre-push hook receives the same
         // arguments and input only after the task's remote guard succeeds.
@@ -270,10 +273,6 @@ fi
             other_workspaces,
             workspace,
         }))
-    }
-
-    pub fn managed(&self) -> bool {
-        self.managed
     }
 
     pub fn environment(&self, spec: &mut ProcessCommand) -> Result<()> {

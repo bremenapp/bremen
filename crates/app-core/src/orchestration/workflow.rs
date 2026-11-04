@@ -5,6 +5,7 @@ use super::session::Session;
 use super::storage;
 use crate::providers::Client;
 use crate::providers::Terminal;
+use crate::providers::{ApprovalResponse, NativeApproval};
 use crate::store;
 use crate::store::{Store, WorkflowBoundary};
 use crate::Purpose;
@@ -71,8 +72,6 @@ pub struct RoleCall {
     pub instructions: String,
     pub attempt_id: i64,
     pub report: Option<String>,
-    #[serde(default)]
-    pub review_revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -151,10 +150,16 @@ pub enum Active {
     Command(i64),
 }
 
+pub(super) const QUEUED_INPUT: &str = "New user input is queued and will be delivered automatically when this turn ends. End this turn without retrying this call, then address the new input before finishing.";
+
 /// Implemented by the trusted application, never deserialized from model output.
 /// Command authorization must cover the exact invocation; cleanup evidence must
 /// cover detached/remote work too. There is deliberately no permissive default.
 pub trait Host {
+    fn approval_queue(&mut self, _queued: usize) {}
+    fn accepted_approval(&mut self, _request: &NativeApproval) -> Result<Option<ApprovalResponse>> {
+        Ok(None)
+    }
     /// Observe progress without changing the execution result. Return promptly;
     /// enqueue bounded UI work rather than rendering or doing blocking I/O here.
     /// This callback has no permission or cancellation semantics.
@@ -350,6 +355,7 @@ pub fn advance_at(
     flow.question_options.clear();
     flow.next_instruction = None;
     store.claim_workflow(&mut flow)?;
+    store.clear_lead_error(task_id)?;
     let result = Runner {
         clients,
         policy,
@@ -379,7 +385,7 @@ pub fn advance_at(
                 flow.last_response = Some(result.text.clone());
                 flow.consumed_user_message = flow.user_message;
                 flow.feedback.clear();
-                if result.finished {
+                if result.finished || store.is_standalone_chat(task_id)? {
                     match store.finish_workflow(&mut flow) {
                         Ok(()) => Status::Completed,
                         Err(error) => {
@@ -400,7 +406,16 @@ pub fn advance_at(
                 }
             }
         }
+        Err(_) if store.task(task_id)?.state == TaskState::Interrupted => {
+            // A cancelled startup can fail its next admission check after the
+            // process stop has already released the workspace.
+            flow.active = None;
+            store.clear_lead_error(task_id)?;
+            store.save_workflow(&mut flow)?;
+            Status::Interrupted
+        }
         Err(error) => {
+            store.record_lead_error(task_id, &error)?;
             if store::workspace_free(&store.db, &store.task(task_id)?.workspace).is_ok() {
                 flow.active = None;
                 if let Some(changed) = error.downcast_ref::<store::WorkspaceChanged>() {
@@ -480,7 +495,6 @@ impl<H: Host> Runner<'_, H> {
         let discovery = client.discover_for_execution(
             store,
             &store.task(flow.task_id)?.workspace,
-            policy.allows_credits(client.provider, &request.model.account),
             &request.assignment(flow.crew),
         )?;
         let assignment = store.resolve_crew_assignment(
@@ -520,14 +534,6 @@ impl<H: Host> Runner<'_, H> {
                 instructions: request.instructions.clone(),
                 attempt_id: attempt.id,
                 report: None,
-                review_revision: if request.purpose == Purpose::Review {
-                    attempt
-                        .input_checkpoint
-                        .map(|id| store.checkpoint(id).map(|c| c.workspace_revision))
-                        .transpose()?
-                } else {
-                    None
-                },
             });
         }
         flow.active = Some(ActiveStep::Model(attempt.id));
@@ -600,11 +606,6 @@ impl<H: Host> Runner<'_, H> {
                         .find(|call| call.attempt_id == attempt.id)
                     {
                         call.report = Some(response.text.clone());
-                        if call.purpose == Purpose::Review {
-                            call.review_revision =
-                                store::latest_checkpoint(&store.db, flow.task_id)?
-                                    .map(|c| c.workspace_revision);
-                        }
                     }
                 }
                 Ok(response)
@@ -715,14 +716,15 @@ impl<H: Host> Runner<'_, H> {
                 });
             }
             if let Some(call) = session.take_role_call(store)? {
-                if store.attempt(id)?.stop_requested.is_some()
-                    || store.pending_messages(attempt.task_id)? != 0
-                {
-                    session.role_result(
-                        &call.receipt,
-                        "New user input or cancellation superseded this call",
-                        false,
-                    )?;
+                let superseded = if store.attempt(id)?.stop_requested.is_some() {
+                    Some("The user stopped this run. Do not continue or finish it.")
+                } else if store.pending_messages(attempt.task_id)? != 0 {
+                    Some(QUEUED_INPUT)
+                } else {
+                    None
+                };
+                if let Some(message) = superseded {
+                    session.role_result(&call.receipt, message, false)?;
                     continue;
                 }
                 if call.name == crate::role_tools::TITLE {
@@ -749,6 +751,18 @@ impl<H: Host> Runner<'_, H> {
                         Ok(message) => message.to_owned(),
                         Err(error) => error.to_string(),
                     };
+                    session.role_result(&call.receipt, &message, success)?;
+                    continue;
+                }
+                if call.name == crate::role_tools::PLAN {
+                    let result = serde_json::from_value::<crate::TaskPlan>(call.arguments)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|plan| store.save_task_plan(flow.task_id, &plan));
+                    let success = result.is_ok();
+                    let message = result
+                        .err()
+                        .map(|e| e.to_string())
+                        .unwrap_or_else(|| "Plan saved.".into());
                     session.role_result(&call.receipt, &message, success)?;
                     continue;
                 }
@@ -793,7 +807,6 @@ impl<H: Host> Runner<'_, H> {
                         let finish: crate::role_tools::Finish =
                             serde_json::from_value(call.arguments)?;
                         let suggestion = finish.suggestion()?;
-                        finish_guard(store, flow)?;
                         Ok::<_, anyhow::Error>(suggestion)
                     })();
                     finished = result.is_ok();
@@ -854,7 +867,7 @@ impl<H: Host> Runner<'_, H> {
 
 pub(super) fn role_request(
     crew: &CrewRevision,
-    flow: &Workflow,
+    _flow: &Workflow,
     call: &crate::role_tools::Call,
 ) -> Result<ModelRequest> {
     let role = crew
@@ -875,16 +888,6 @@ pub(super) fn role_request(
         ),
         "Unknown role purpose"
     );
-    if instructions.purpose == Purpose::Review {
-        ensure!(
-            flow.calls
-                .iter()
-                .rev()
-                .find(|c| c.purpose == Purpose::Work)
-                .is_none_or(|c| c.role != role.id),
-            "A role cannot review its own most recent work. Call another role for review."
-        );
-    }
     let mut request = ModelRequest::configured(
         crew,
         &role.id,
@@ -896,33 +899,14 @@ pub(super) fn role_request(
     Ok(request)
 }
 
-pub(super) fn finish_guard(store: &Store, flow: &Workflow) -> Result<()> {
-    let Some((index, review)) = flow
-        .calls
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, call)| call.purpose == Purpose::Review)
-    else {
-        return Ok(());
-    };
-    ensure!(
-        !flow.calls[index + 1..]
-            .iter()
-            .any(|call| call.purpose == Purpose::Work),
-        "Work was called after the last review. Review the updated work before finishing."
-    );
-    let current = store::task_workspace_revision(&store.db, &store.task(flow.task_id)?.workspace)?;
-    ensure!(review.review_revision.as_deref() == Some(current.as_str()),
-        "The workspace changed after the last review. Review the updated workspace before finishing.");
-    Ok(())
-}
-
 pub(crate) struct Prompt {
     pub text: String,
     pub input: PromptInput,
 }
 pub(crate) fn session_instructions(store: &Store, attempt: &Attempt) -> Result<String> {
+    if store.is_standalone_chat(attempt.task_id)? {
+        return Ok("Respond to the user's messages in their language. Use the available CLI tools when needed for their request.".into());
+    }
     if let Some(run) = store.conversation_run(attempt.id)? {
         return Ok(run.settings.instructions);
     }

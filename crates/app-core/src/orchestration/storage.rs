@@ -82,6 +82,41 @@ pub(super) fn lead_request(
 }
 
 impl Store {
+    /// Explicitly resume a stopped task without manufacturing a user message.
+    /// The saved checkpoint still has to match at execution admission.
+    pub fn resume_workflow(&mut self, task_id: i64, expected: i64) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = store::task(&tx, task_id)?;
+        ensure!(
+            task.state == TaskState::Interrupted,
+            "This task is not stopped"
+        );
+        store::workspace_free(&tx, &task.workspace)?;
+        let mut flow = read(&tx, task_id)?.context("The task has no saved conversation")?;
+        ensure!(
+            flow.revision == expected,
+            "The task changed. Reload it before resuming"
+        );
+        let crew = crate::limits::effective_execution(&tx, task_id)?;
+        let request = lead_request(
+            &crew,
+            &flow,
+            "Resume the stopped task from the saved conversation and reports.",
+        )?;
+        flow.source = request.clone();
+        flow.orchestration_request = Some(request.clone());
+        flow.action = Action::Model { request };
+        flow.active = None;
+        flow.feedback = "The user resumed the stopped task.".into();
+        store::state(&tx, task_id, TaskState::Waiting)?;
+        update(&tx, &mut flow)?;
+        store::audit(&tx, task_id, None, "user_resumed", &())?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Persist user cancellation for the current owner, or invalidate an idle
     /// proposal atomically. It never supplies evidence that a writer stopped.
     pub fn cancel_task(&mut self, task_id: i64) -> Result<()> {
@@ -172,6 +207,7 @@ impl Store {
             ensure!(matches, "The termination confirmation target changed");
         }
         if let Some(id) = attempt {
+            tx.execute("DELETE FROM role_stop_requests WHERE task_id=?1", [task_id])?;
             store::stop_attempt(&tx, id, Outcome::Cancelled)?;
         } else if let Some(id) = command {
             crate::command_store::stop_command(&tx, id, Outcome::Cancelled)?;
@@ -296,14 +332,13 @@ impl Store {
     }
 
     pub(super) fn finish_workflow(&mut self, flow: &mut Workflow) -> Result<()> {
-        super::finish_guard(self, flow)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = writable(&tx, flow.task_id)?;
         ensure!(
             crate::messages::pending(&tx, task.id)? == 0,
-            "New user input is waiting"
+            super::workflow::QUEUED_INPUT
         );
         let mut finished = flow.clone();
         finished.action = Action::Complete;
@@ -412,7 +447,10 @@ impl Store {
         let mut next = flow.clone();
         next.crew = crew.reference;
         next.checkpoint = Some(saved.id);
-        next.feedback = flow.last_response.clone().unwrap_or_default();
+        // A resumed CLI already holds the Lead response. A new CLI receives it
+        // through prompt::build's lead_response piece. New user messages have
+        // their own delivery receipts; do not copy either back into instructions.
+        next.feedback.clear();
         next.source = request.clone();
         next.orchestration_request = Some(request.clone());
         next.role_question = None;

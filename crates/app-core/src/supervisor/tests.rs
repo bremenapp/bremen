@@ -114,7 +114,6 @@ fn admit(store: &mut Store, task: i64) -> Attempt {
                 writes_workspace: true,
             },
             &Policy {
-                account_credits: Default::default(),
                 revision: "test".into(),
                 models: vec![ModelPolicy {
                     model: model(),
@@ -384,6 +383,30 @@ fn signal_permission_error_requires_fresh_group_termination() {
         io::Error::from_raw_os_error(libc::EINVAL)
     )
     .is_err());
+    assert!(running
+        .finish(&mut p.store, local_only(p.attempt.id))
+        .unwrap()
+        .confirmed());
+}
+
+#[test]
+fn a_signal_racing_normal_exit_is_logged_as_stopped() {
+    let log = crate::diagnostics::install_for_tests();
+    let mut p = Project::new();
+    let mut running = RunningProcess::spawn(&mut p.store, p.attempt.id, command("pass")).unwrap();
+    until(|| running.poll(&mut p.store).unwrap().is_some());
+    let pid = running.record.leader.as_ref().unwrap().pid;
+    report_signal_error(
+        &running.record,
+        libc::SIGTERM,
+        running.child.as_ref(),
+        io::Error::from_raw_os_error(libc::EPERM),
+    )
+    .unwrap();
+    crate::diagnostics::flush(Duration::from_secs(2));
+    let lines = std::fs::read_to_string(log).unwrap();
+    assert!(lines.contains(&format!("group {pid} already stopped before SIGTERM")));
+    assert!(!lines.contains(&format!("not delivered to group {pid}:")));
     assert!(running
         .finish(&mut p.store, local_only(p.attempt.id))
         .unwrap()

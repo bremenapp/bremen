@@ -23,9 +23,18 @@ pub(crate) struct UsageReadFailure {
 pub(crate) struct UsageRefresh {
     running: Arc<Mutex<BTreeSet<(String, String)>>>,
     failures: Arc<Mutex<BTreeMap<(String, String), UsageReadFailure>>>,
+    accounts: Arc<Mutex<Vec<(Client, String)>>>,
 }
 
 impl UsageRefresh {
+    pub(crate) fn take_accounts(&self) -> Vec<(Client, String)> {
+        std::mem::take(
+            &mut *self
+                .accounts
+                .lock()
+                .expect("Account metadata must not be poisoned"),
+        )
+    }
     pub(crate) fn failures(&self) -> Vec<UsageReadFailure> {
         self.failures
             .lock()
@@ -64,6 +73,7 @@ impl UsageRefresh {
         crate::bridge::changed();
         let running = self.running.clone();
         let failures = self.failures.clone();
+        let accounts = self.accounts.clone();
         // The host revokes metadata settings writes before closing; a slow
         // CLI read need not delay shutdown or retain the instance lock.
         thread::spawn(move || {
@@ -78,11 +88,17 @@ impl UsageRefresh {
                     if let Some(policy) = policy {
                         store.set_metadata_policy(policy);
                     }
-                    client.read_usage(&mut store, &workspace)
+                    client.read_usage(&mut store, &workspace, |email| {
+                        accounts
+                            .lock()
+                            .expect("Account metadata must not be poisoned")
+                            .push((client.clone(), email));
+                        crate::bridge::changed();
+                    })
                 })
             }));
             let reason = match read {
-                Ok(Ok(_)) => None,
+                Ok(Ok(())) => None,
                 Ok(Err(error)) => {
                     app_core::diagnostic!("usage", "{} usage read failed: {error:#}", key.0);
                     Some(failure_reason(&error))

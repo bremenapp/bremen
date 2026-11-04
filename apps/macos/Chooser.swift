@@ -20,6 +20,10 @@ struct Choice: Identifiable {
   var recommended = false
   // A row shown but not pickable; the detail says why.
   var enabled = true
+  // A taller row in bold, for a short list of big choices such as teams.
+  var strong = false
+  // The Lead's tile before the title.
+  var lead = false
   let pick: @MainActor () -> Void
 }
 
@@ -86,10 +90,13 @@ struct ChoiceList: View {
       }
       ScrollView {
         VStack(alignment: .leading, spacing: 1) {
-          ForEach(shown) { section in
+          ForEach(Array(shown.enumerated()), id: \.element.id) { index, section in
             if let title = section.title {
               Text(title).font(Typeface.text(11, .medium)).foregroundStyle(Palette.fog)
                 .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 3)
+            } else if index > 0 {
+              // Untitled groups, such as Let Lead choose and the teams, part with a rule.
+              Rectangle().fill(Palette.rule).frame(height: 1).padding(.horizontal, 4).padding(.top, 7).padding(.bottom, 6)
             }
             ForEach(section.choices) { choice in row(choice) }
           }
@@ -105,7 +112,7 @@ struct ChoiceList: View {
     }
     .padding(6)
     .frame(width: width)
-    .background(Palette.sheet)
+    .background(Palette.card)
     // Without a filter the list itself takes the keys.
     .focusable(!filters)
     .focused($focused)
@@ -131,10 +138,11 @@ struct ChoiceList: View {
       close()
     } label: {
       HStack(spacing: 8) {
+        if choice.lead { RoleTile(symbol: .compass, size: 22) }
         if let provider = choice.provider { ProviderMark(provider: provider, size: 6) }
         Text(choice.title)
-          .font(choice.mono ? Typeface.mono(12) : Typeface.text(12.5))
-          .foregroundStyle(choice.recommended ? Palette.brass : Palette.black)
+          .font(choice.mono ? Typeface.mono(12) : Typeface.text(choice.strong ? 13 : 12.5, choice.strong ? .semibold : .regular))
+          .foregroundStyle(choice.recommended ? Palette.brass : Palette.ink)
           .lineLimit(1).truncationMode(.middle)
         if let tag = choice.tag {
           Text(tag).font(Typeface.text(10.5)).foregroundStyle(Palette.fog)
@@ -149,10 +157,8 @@ struct ChoiceList: View {
         Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.ink)
           .frame(width: 12).opacity(choice.selected ? 1 : 0).accessibilityHidden(true)
       }
-      .padding(.horizontal, 10).frame(height: 28)
-      .background(
-        RoundedRectangle(cornerRadius: 7).fill(choice.selected ? Palette.selection : on ? Palette.soft : .clear)
-      )
+      .padding(.horizontal, 10).frame(height: choice.strong || choice.lead ? 38 : 28)
+      .background(RoundedRectangle(cornerRadius: 7).fill(on ? Palette.soft : .clear))
       .contentShape(Rectangle())
     }
     .buttonStyle(.tactile)
@@ -177,6 +183,19 @@ struct ChoiceList: View {
 }
 
 // Models grouped by provider and account, in the order every model list uses.
+extension ModelIdentity {
+  // The CLI's ID as people say it: claude-opus-5-5 is Opus 5.5, gpt-6.1-sol is GPT-6.1 Sol.
+  static func title(_ id: String) -> String {
+    let parts = id.split(separator: "-").map(String.init)
+    switch parts.first {
+    case "claude" where parts.count > 2: return "\(parts[1].capitalized) \(parts[2...].joined(separator: "."))"
+    case "gpt" where parts.count > 2: return "GPT-\(parts[1]) \(parts[2...].map(\.capitalized).joined(separator: " "))"
+    default: return id
+    }
+  }
+  var title: String { Self.title(model) }
+}
+
 enum ModelChoices {
   static func sections(
     _ capabilities: [ModelCapability], checked: ModelIdentity?, choose: @escaping @MainActor (ModelCapability) -> Void
@@ -196,7 +215,7 @@ enum ModelChoices {
         title: several ? "\(name) · \(label)" : name,
         choices: items.map { capability in
           Choice(
-            id: "\(provider)/\(account)/\(capability.model.model)", title: capability.model.model,
+            id: "\(provider)/\(account)/\(capability.model.model)", title: capability.model.title,
             provider: provider, selected: checked == capability.model
           ) { choose(capability) }
         })

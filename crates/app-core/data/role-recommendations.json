@@ -1,42 +1,5 @@
 {
-  "version": "2026-10-18.1",
-  "as_of": "2026-10-18",
-  "sources": [
-    {
-      "kind": "official",
-      "url": "https://learn.chatgpt.com/docs/models"
-    },
-    {
-      "kind": "official",
-      "url": "https://platform.claude.com/docs/en/models/opus-5-5/whats-new-opus-5-5"
-    },
-    {
-      "kind": "official",
-      "url": "https://platform.claude.com/docs/en/models/fable-5-1/whats-new-fable-5-1"
-    },
-    {
-      "kind": "official",
-      "url": "https://deepmind.google/models/model-cards/gemini-3-8-flash/"
-    },
-    {
-      "kind": "official",
-      "url": "https://code.claude.com/docs/en/model-config"
-    },
-    {
-      "kind": "official",
-      "url": "https://antigravity.google/docs/models"
-    },
-    {
-      "kind": "public_review",
-      "published": "2026-10-12",
-      "url": "https://www.reddit.com/r/codex/comments/1x46r64/i_ran_gpt_61_sol_against_gpt_6_sol_on_24_tasks/"
-    },
-    {
-      "kind": "public_review",
-      "published": "2026-10-14",
-      "url": "https://www.reddit.com/r/GoogleGeminiAI/comments/1x5qfu7/gemini_4_argon_first_impressions/"
-    }
-  ],
+  "version": "bremen-0.1",
   "models": {
     "opus": {
       "provider": "claude",
@@ -68,20 +31,10 @@
       "name": "GPT-6 Astra",
       "documented_default": null
     },
-    "argon": {
-      "provider": "antigravity",
-      "model": "gemini-4-argon",
-      "name": "Gemini 4 Argon",
-      "documented_default": null,
-      "default_ids": [
-        "gemini-4-argon",
-        "gemini-4-argon-high"
-      ]
-    },
-    "flash": {
-      "provider": "antigravity",
-      "model": "gemini-3.8-flash",
-      "name": "Gemini 3.8 Flash",
+    "terra": {
+      "provider": "codex",
+      "model": "gpt-6.1-terra",
+      "name": "GPT-6.1 Terra",
       "documented_default": null
     }
   },
@@ -89,81 +42,12 @@
     {
       "role": "orchestrator",
       "name": "Lead",
-      "reason": "Strong at long agent work; medium effort keeps each step quick.",
+      "reason": null,
       "candidates": [
         {
           "model": "opus",
-          "effort": "medium"
-        },
-        {
-          "model": "sol",
-          "effort": "medium"
-        },
-        {
-          "model": "argon",
           "effort": "default"
         },
-        {
-          "model": "flash",
-          "effort": "medium"
-        }
-      ]
-    },
-    {
-      "role": "architecture",
-      "name": "Architecture",
-      "reason": "Built for the hardest reasoning. A wrong structure costs the most rework.",
-      "candidates": [
-        {
-          "model": "fable",
-          "effort": "high"
-        },
-        {
-          "model": "astra",
-          "effort": "high"
-        },
-        {
-          "model": "argon",
-          "effort": "default"
-        },
-        {
-          "model": "opus",
-          "effort": "high"
-        },
-        {
-          "model": "sol",
-          "effort": "high"
-        }
-      ]
-    },
-    {
-      "role": "implementation",
-      "name": "Coding",
-      "reason": "Close to the top model at lower cost; fits changes to existing code.",
-      "candidates": [
-        {
-          "model": "sol",
-          "effort": "medium"
-        },
-        {
-          "model": "opus",
-          "effort": "medium"
-        },
-        {
-          "model": "argon",
-          "effort": "default"
-        },
-        {
-          "model": "flash",
-          "effort": "medium"
-        }
-      ]
-    },
-    {
-      "role": "verification",
-      "name": "Review",
-      "reason": "Aimed at the hardest work; thorough on missed conditions and regressions.",
-      "candidates": [
         {
           "model": "astra",
           "effort": "high"
@@ -171,21 +55,54 @@
         {
           "model": "sol",
           "effort": "high"
-        },
+        }
+      ]
+    },
+    {
+      "role": "quick",
+      "name": "Quick",
+      "reason": null,
+      "candidates": [
         {
-          "model": "opus",
-          "effort": "high"
+          "model": "terra",
+          "effort": "default"
         },
         {
           "model": "sonnet",
-          "effort": "high"
-        },
-        {
-          "model": "argon",
           "effort": "default"
         },
         {
-          "model": "flash",
+          "model": "fable",
+          "effort": "default"
+        }
+      ]
+    },
+    {
+      "role": "research",
+      "name": "Research",
+      "reason": null,
+      "candidates": [
+        {
+          "model": "astra",
+          "effort": "default"
+        },
+        {
+          "model": "opus",
+          "effort": "default"
+        }
+      ]
+    },
+    {
+      "role": "product",
+      "name": "Product",
+      "reason": null,
+      "candidates": [
+        {
+          "model": "opus",
+          "effort": "default"
+        },
+        {
+          "model": "astra",
           "effort": "high"
         }
       ]
@@ -193,81 +110,70 @@
     {
       "role": "design",
       "name": "Design",
-      "reason": "Turns a design direction into working UI.",
-      "candidates": [
-        {
-          "model": "opus",
-          "effort": "medium"
-        },
-        {
-          "model": "argon",
-          "effort": "default"
-        },
-        {
-          "model": "sol",
-          "effort": "medium"
-        },
-        {
-          "model": "flash",
-          "effort": "medium"
-        }
-      ]
-    },
-    {
-      "role": "writing",
-      "name": "Writing",
-      "reason": "Keeps facts, decisions and voice intact.",
-      "candidates": [
-        {
-          "model": "opus",
-          "effort": "medium"
-        },
-        {
-          "model": "sonnet",
-          "effort": "medium"
-        },
-        {
-          "model": "sol",
-          "effort": "medium"
-        },
-        {
-          "model": "argon",
-          "effort": "default"
-        },
-        {
-          "model": "flash",
-          "effort": "medium"
-        }
-      ]
-    },
-    {
-      "role": "diagram",
-      "name": "Diagrams",
-      "reason": "Fast multimodal model; medium effort leaves room to check labels and data.",
-      "candidates": [
-        {
-          "model": "flash",
-          "effort": "medium"
-        },
-        {
-          "model": "argon",
-          "effort": "default"
-        },
-        {
-          "model": "sonnet",
-          "effort": "medium"
-        },
-        {
-          "model": "sol",
-          "effort": "medium"
-        }
-      ]
-    },
-    {
-      "role": "computer_use",
-      "name": "Computer Use",
       "reason": null,
-      "candidates": []
+      "candidates": [
+        {
+          "model": "opus",
+          "effort": "default"
+        },
+        {
+          "model": "astra",
+          "effort": "high"
+        }
+      ]
+    },
+    {
+      "role": "architecture",
+      "name": "Architecture",
+      "reason": null,
+      "candidates": [
+        {
+          "model": "fable",
+          "effort": "default"
+        },
+        {
+          "model": "astra",
+          "effort": "high"
+        },
+        {
+          "model": "opus",
+          "effort": "default"
+        }
+      ]
+    },
+    {
+      "role": "implementation",
+      "name": "Coding",
+      "reason": null,
+      "candidates": [
+        {
+          "model": "sol",
+          "effort": "default"
+        },
+        {
+          "model": "opus",
+          "effort": "default"
+        }
+      ]
+    },
+    {
+      "role": "verification",
+      "name": "Review",
+      "reason": null,
+      "candidates": [
+        {
+          "model": "astra",
+          "effort": "max"
+        },
+        {
+          "model": "opus",
+          "effort": "max"
+        },
+        {
+          "model": "sol",
+          "effort": "max"
+        }
+      ]
     }
   ]
 }

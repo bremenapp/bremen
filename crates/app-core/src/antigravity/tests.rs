@@ -47,7 +47,6 @@ fn assignment() -> Assignment {
 }
 fn policy(a: &Assignment) -> Policy {
     Policy {
-        account_credits: Default::default(),
         revision: "fixture".into(),
         models: vec![ModelPolicy {
             model: a.model.clone(),
@@ -181,8 +180,7 @@ fn unadvertised_speeds_are_hidden_and_rejected_at_save_and_launch() {
             .create_task("reject unsupported speed", &workspace)
             .unwrap();
         a.selection.as_mut().unwrap().preferences.speed = speed;
-        let mut p = policy(&a);
-        p.set_credits(crate::providers::Provider::Claude, &a.model.account, true); // Claude's opt-in grants nothing to Antigravity.
+        let p = policy(&a);
         let attempt = store
             .start_attempt(task.id, a, &p, &discovery.quota.observations, "fixture")
             .unwrap();
@@ -1225,38 +1223,6 @@ fn native_worktree_git_writes_keep_source_files_and_read_only_calls_protected() 
 }
 
 #[test]
-fn antigravity_credits_require_own_permission_and_fresh_settings_evidence() {
-    let at = super::now().unwrap();
-    let a = assignment();
-    let mut p = policy(&a);
-    p.set_credits(crate::providers::Provider::Codex, &a.model.account, true);
-    p.set_credits(crate::providers::Provider::Claude, &a.model.account, true);
-    let mut quota = protocol::quota("fixture", &quota_value(0.9), at).unwrap();
-    quota.credits_enabled = true;
-    assert!(quota.authorize(&a, &p, at).is_err());
-    p.set_credits(
-        crate::providers::Provider::Antigravity,
-        "other-account",
-        true,
-    );
-    assert!(quota.authorize(&a, &p, at).is_err());
-    p.set_credits(
-        crate::providers::Provider::Antigravity,
-        &a.model.account,
-        true,
-    );
-    quota.authorize(&a, &p, at).unwrap();
-    let mut api = a.clone();
-    api.billing = Billing::Api;
-    assert!(quota.authorize(&api, &p, at).is_err());
-    quota.credits_checked_ms = at - 60_001;
-    assert!(quota.authorize(&a, &p, at).is_err());
-    quota.credits_checked_ms = at;
-    quota.observations[0].used_percent = 100.;
-    assert!(quota.authorize(&a, &p, at).is_err());
-}
-
-#[test]
 fn antigravity_connection_applies_credits_only_in_private_profile_and_checks_effective_value() {
     let mut p = crate::test_support::Project::try_new().unwrap();
     let client = p
@@ -1523,7 +1489,7 @@ fn lightweight_usage_reads_only_the_prepared_profile_and_preserves_billing_evide
         .unwrap();
     p.mode(provider_fixture::Provider::Antigravity, "version-99.0.0")?;
     let probe = crate::providers::metadata_probe::MetadataProbe::start(client.provider, "test");
-    client.read_usage(&mut store, &p.workspace)?;
+    client.read_usage(&mut store, &p.workspace, |_| {})?;
     assert_eq!(crate::providers::metadata_probe::process_count(), 1);
     drop(probe);
     let root = super::session::account_directory(&store, discovery.account())?.join("usage");
@@ -1537,4 +1503,16 @@ fn lightweight_usage_reads_only_the_prepared_profile_and_preserves_billing_evide
     assert_eq!(after.credits_checked_ms, before.credits_checked_ms);
     assert_eq!(after.credits_enabled, before.credits_enabled);
     Ok(())
+}
+
+#[test]
+fn antigravity_personal_credits_never_authorize_execution() {
+    let at = super::now().unwrap();
+    let a = assignment();
+    let p = policy(&a);
+    let mut quota = protocol::quota("fixture", &quota_value(0.9), at).unwrap();
+    quota.credits_enabled = true;
+    assert!(quota.authorize(&a, &p, at).is_err());
+    quota.credits_enabled = false;
+    assert!(quota.authorize(&a, &p, at).is_ok());
 }

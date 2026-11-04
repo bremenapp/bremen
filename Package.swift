@@ -36,16 +36,11 @@ let package = Package(
     .executableTarget(name: "DesktopApp", dependencies: ["DesktopUI"], path: "apps/macos/App",
       swiftSettings: [.defaultIsolation(MainActor.self)]),
     // Native checks are plain executables that stop on the first failed
-    // precondition; scripts/test-macos.sh runs them, and the Rust host test
-    // runs NativeProtocolTests with its fixture file.
+    // precondition; scripts/test-macos.sh runs them.
     .target(name: "NativeFixtures", dependencies: ["DesktopUI"], path: "apps/macos/tests/Fixtures",
       swiftSettings: [.defaultIsolation(MainActor.self)]),
     .executableTarget(
       name: "ThreadTests", dependencies: ["DesktopUI", "NativeFixtures"], path: "apps/macos/tests/Thread",
-      swiftSettings: [.defaultIsolation(MainActor.self)]),
-    .executableTarget(
-      name: "NativeProtocolTests", dependencies: ["DesktopUI", "NativeFixtures"],
-      path: "apps/macos/tests/Protocol",
       swiftSettings: [.defaultIsolation(MainActor.self)]),
     .executableTarget(
       name: "AppModelTests", dependencies: ["DesktopUI", "NativeFixtures"], path: "apps/macos/tests/Model",

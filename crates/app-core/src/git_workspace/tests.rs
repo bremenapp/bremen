@@ -1022,9 +1022,20 @@ fn killed_checkout_host_never_replays_or_exposes_partial_files() {
     assert_eq!(p.store.task(id).unwrap().state, TaskState::Blocked);
     assert!(RunningCommand::start(&mut p.store, id, request("pass"), &permission()).is_err());
     assert_eq!(workspace::workspace_revision(&p.source).unwrap(), before);
-    let other = p.create();
-    assert_ne!(other.id, id);
-    assert_eq!(other.state, TaskState::Ready);
+    let partial = p.store.task(id).unwrap().workspace;
+    fs::write(partial.join("after-crash"), "preserve this edit").unwrap();
+    let retry = p.store.workspace_retry_info(id).unwrap().retry.unwrap();
+    let task = p
+        .store
+        .retry_git_workspace(id, &retry.token, &GitCreationControl::new(|| {}))
+        .unwrap();
+    assert_eq!(task.id, id);
+    assert_ne!(task.workspace, partial);
+    assert_eq!(
+        fs::read_to_string(partial.join("after-crash")).unwrap(),
+        "preserve this edit"
+    );
+    assert_eq!(task.state, TaskState::Ready);
 }
 
 #[test]
@@ -1707,14 +1718,14 @@ fn trash_retains_nested_git_pointer_and_bare_repository() {
 }
 
 #[test]
-fn trash_scan_does_not_follow_links() {
+fn trash_keeps_an_uncommitted_link_without_following_it() {
     let mut p = Project::new();
     let task = p.create();
     std::os::unix::fs::symlink(&p.source, task.workspace.join("external")).unwrap();
     p.store.trash_task(task.id).unwrap();
     expire_trash(&p.store, task.id);
     assert!(p.store.purge_expired_tasks().unwrap().is_empty());
-    assert!(!task.workspace.exists());
+    assert!(task.workspace.join("external").is_symlink());
     p.git(&["rev-parse", "--verify", "HEAD"]);
 }
 
@@ -1748,8 +1759,8 @@ fn trash_resumes_partial_checkout_removal_only_for_original_directory() {
             assert!(admin.exists());
         } else {
             assert!(errors.is_empty(), "{errors:?}");
-            assert!(!task.workspace.exists());
-            assert!(!admin.exists());
+            assert!(task.workspace.join("tracked.txt").exists());
+            assert!(admin.exists());
             assert!(p.store.trashed_tasks(None, 50).unwrap().is_empty());
         }
         p.git(&["rev-parse", "--verify", "HEAD"]);
@@ -1845,7 +1856,7 @@ fn ad_hoc_roles_pin_a_managed_worktree_without_creating_a_saved_team() {
     let config = p.store.crew_revision(task.crew.unwrap()).unwrap();
     assert_eq!(config.config.composition, CompositionKind::AdHoc);
     assert_eq!(config.config.roles[0].definition, Some(role.reference));
-    assert_eq!(p.store.saved_crews().unwrap().len(), 1);
+    assert_eq!(p.store.saved_crews().unwrap().len(), 4);
     assert_eq!(
         fs::read_to_string(task.workspace.join("tracked.txt")).unwrap(),
         "base\n"
@@ -1999,10 +2010,6 @@ fn screen_truncated_patch_never_attaches_partial_or_binary_contents_to_another_f
             deletions: Some(1),
             patch: None,
             patch_omitted: true,
-            last_attempt_id: None,
-            last_role: None,
-            modifying_attempt_ids: Vec::new(),
-            current_state: None,
         };
         3
     ];
@@ -2011,4 +2018,203 @@ fn screen_truncated_patch_never_attaches_partial_or_binary_contents_to_another_f
     crate::git_workspace::workspace::attach_patches(&mut files, patch, true);
     assert!(files[0].patch.as_ref().unwrap().ends_with("+new\n"));
     assert!(files[1].patch.is_none() && files[2].patch.is_none());
+}
+
+#[test]
+fn explicit_checkout_retry_preserves_partial_files_and_rejects_old_tickets() {
+    let mut p = Project::new();
+    let task = p.create();
+    let mut value = p.store.git_workspace(task.id).unwrap().unwrap();
+    value.phase = GitWorkspacePhase::Preparing;
+    super::workspace::save(&p.store.db, &value).unwrap();
+    p.store
+        .db
+        .execute(
+            "UPDATE tasks SET state='\"Blocked\"' WHERE id=?1",
+            [task.id],
+        )
+        .unwrap();
+    fs::write(task.workspace.join("tracked.txt"), "partial user edit\n").unwrap();
+    fs::write(task.workspace.join("keep-me"), "retained\n").unwrap();
+    let before = workspace::workspace_revision(&task.workspace).unwrap();
+    let info = p.store.workspace_retry_info(task.id).unwrap();
+    let retry = info.retry.unwrap();
+    assert_eq!(retry.preserved_path.as_ref(), Some(&task.workspace));
+    assert!(p.store.recover_git_workspace(task.id).is_err());
+    assert_eq!(
+        workspace::workspace_revision(&task.workspace).unwrap(),
+        before
+    );
+    let control = GitCreationControl::new(|| {});
+    let next = p
+        .store
+        .retry_git_workspace(task.id, &retry.token, &control)
+        .unwrap();
+    assert_eq!(next.id, task.id);
+    assert_ne!(next.workspace, task.workspace);
+    assert_eq!(
+        fs::read_to_string(next.workspace.join("tracked.txt")).unwrap(),
+        "base\n"
+    );
+    assert_eq!(
+        workspace::workspace_revision(&task.workspace).unwrap(),
+        before
+    );
+    assert!(task.workspace.join(".git").exists());
+    assert_eq!(
+        p.store
+            .workspace_retry_info(task.id)
+            .unwrap()
+            .preserved_paths,
+        [task.workspace]
+    );
+    assert!(p
+        .store
+        .retry_git_workspace(task.id, &retry.token, &control)
+        .is_err());
+}
+
+#[test]
+fn restoration_retry_keeps_task_commits_and_the_original_diff_baseline() -> Result<()> {
+    let mut p = Project::new();
+    let task = p.create();
+    let baseline = p.store.git_workspace(task.id)?.unwrap().source_head;
+    fs::write(task.workspace.join("tracked.txt"), "task commit\n")?;
+    for args in [
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "-qm",
+            "task change",
+        ],
+    ] {
+        assert!(Command::new("/usr/bin/git")
+            .current_dir(&task.workspace)
+            .args(args)
+            .status()?
+            .success());
+    }
+    let commit = String::from_utf8(
+        Command::new("/usr/bin/git")
+            .current_dir(&task.workspace)
+            .args(["rev-parse", "HEAD"])
+            .output()?
+            .stdout,
+    )?
+    .trim()
+    .to_owned();
+    // Ownership is sealed before restoration starts checkout. The partial
+    // checkout can contain user edits that are unrelated to that commit.
+    let mut value = p.store.git_workspace(task.id)?.unwrap();
+    let old_branch = value.worktree.as_ref().unwrap().branch.clone();
+    value.phase = GitWorkspacePhase::Restoring;
+    value.checkout_commit = Some(commit.clone());
+    super::workspace::save(&p.store.db, &value)?;
+    fs::write(
+        task.workspace.join("tracked.txt"),
+        "partial restoration edit\n",
+    )?;
+    let retry = p.store.workspace_retry_info(task.id)?.retry.unwrap();
+    assert_eq!(retry.checkout_commit, commit);
+    let next =
+        p.store
+            .retry_git_workspace(task.id, &retry.token, &GitCreationControl::new(|| {}))?;
+    assert_eq!(
+        fs::read_to_string(next.workspace.join("tracked.txt"))?,
+        "task commit\n"
+    );
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt"))?,
+        "partial restoration edit\n"
+    );
+    let value = p.store.git_workspace(task.id)?.unwrap();
+    assert_eq!(value.source_head, baseline);
+    assert_ne!(value.worktree.unwrap().branch, old_branch);
+    assert!(p
+        .store
+        .git_diff(task.id)?
+        .patch
+        .windows(b"+task commit".len())
+        .any(|v| v == b"+task commit"));
+    Ok(())
+}
+
+#[test]
+fn checkout_retry_rejects_a_replaced_directory() -> Result<()> {
+    let mut p = Project::new();
+    let task = p.create();
+    let mut value = p.store.git_workspace(task.id)?.unwrap();
+    value.phase = GitWorkspacePhase::Preparing;
+    super::workspace::save(&p.store.db, &value)?;
+    let retry = p.store.workspace_retry_info(task.id)?.retry.unwrap();
+    fs::rename(&task.workspace, task.workspace.with_extension("preserved"))?;
+    fs::create_dir(&task.workspace)?;
+    fs::write(task.workspace.join("keep"), "unrelated directory")?;
+    assert!(p.store.workspace_retry_info(task.id).is_err());
+    assert!(p
+        .store
+        .retry_git_workspace(task.id, &retry.token, &GitCreationControl::new(|| {}))
+        .is_err());
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("keep"))?,
+        "unrelated directory"
+    );
+    Ok(())
+}
+
+#[test]
+fn changes_during_an_owned_writer_are_pending_not_a_failed_diff() -> Result<()> {
+    let mut p = Project::new();
+    let task = p.create();
+    let mut running = RunningCommand::start(
+        &mut p.store,
+        task.id,
+        request("open('tracked.txt','w').write('writer edit\\n'); import time; time.sleep(60)"),
+        &permission(),
+    )?;
+    let id = running.id();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fs::read_to_string(task.workspace.join("tracked.txt"))? != "writer edit\n" {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let busy = p.store.workspace_changes(task.id)?;
+    assert!(busy.updating && busy.files.is_empty() && busy.baseline_available);
+    // Display reads do not grant execution or clear the writer's lease.
+    assert!(p.store.git_diff(task.id).is_err());
+    running.cancel(&mut p.store, proof(id))?;
+    let ready = p.store.workspace_changes(task.id)?;
+    assert!(!ready.updating);
+    assert!(ready.files.iter().any(|file| file.path == b"tracked.txt"));
+    Ok(())
+}
+
+#[test]
+fn changes_during_a_git_operation_are_pending_and_real_lock_errors_are_preserved() -> Result<()> {
+    let mut p = Project::new();
+    let task = p.create();
+    fs::write(task.workspace.join("tracked.txt"), "pending edit\n")?;
+    let lock_path = p.store.path.with_extension("git-lock");
+    let lock = super::workspace::Lock::at(&lock_path)?;
+    let busy = p.store.workspace_changes(task.id)?;
+    assert!(busy.updating && busy.files.is_empty() && busy.baseline_available);
+    assert!(p
+        .store
+        .git_diff(task.id)
+        .unwrap_err()
+        .is::<GitWorkspaceBusy>());
+    drop(lock);
+    let ready = p.store.workspace_changes(task.id)?;
+    assert!(!ready.updating);
+    assert!(ready.files.iter().any(|file| file.path == b"tracked.txt"));
+
+    fs::remove_file(&lock_path)?;
+    std::os::unix::fs::symlink(p.root.path(), &lock_path)?;
+    let error = p.store.workspace_changes(task.id).unwrap_err();
+    assert!(!error.is::<GitWorkspaceBusy>());
+    Ok(())
 }

@@ -11,6 +11,9 @@ pub(super) fn session_rules(assignment: &Assignment, crew: &CrewConfig) -> Resul
             parts.push(function.instructions.clone());
         }
     }
+    if crew.orchestrator.as_deref() == Some(assignment.role.as_str()) {
+        parts.push("Task completion protocol: when the requested work is complete and the evidence is checked, call team_finish before your final report. A prose report alone does not complete the task; it leaves the task waiting for the user. Do not ask for another user turn just to close completed work. Use team_ask only for a decision that blocks further work. After team_finish succeeds, give the final report without starting more work.".into());
+    }
     Ok(parts
         .into_iter()
         .filter(|s| !s.trim().is_empty())
@@ -38,6 +41,7 @@ pub(super) fn build(
             "task",
             format!("Task:\n{}", store.task(flow.task_id)?.request),
         );
+        push("attachments", store.initial_attachment_input(flow.task_id)?);
         if let Some(error) = store
             .git_workspace(flow.task_id)?
             .and_then(|git| git.fetch_error)
@@ -114,6 +118,11 @@ pub(super) fn build(
                     .collect::<Vec<_>>()
                     .join("\n\n"),
             );
+        }
+        // Resumed CLIs retain the original system prompt. Put the completion
+        // boundary in every Lead input as well, including a follow-up answer.
+        if !store.is_standalone_chat(flow.task_id)? {
+            push("completion", "Complete this turn's requested work, then call team_finish before the final report. Use team_ask only if a user decision blocks the work.".into());
         }
     }
     if parts.is_empty() {

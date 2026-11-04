@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import IOKit.pwr_mgt
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
@@ -13,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
   private var quitDialog = false
   private let notifier = TaskNotifier()
   private var homeObservation: Task<Void, Never>?
+  private var activity: NSObjectProtocol?
   private var appearance: NSKeyValueObservation?
   private var closeNoticeShown: Bool {
     get { UserDefaults.standard.bool(forKey: "closeNoticeShown") }
@@ -20,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    // Product decision: text is antialiased without the system's extra weight, as drawn on the canvas.
+    UserDefaults.standard.register(defaults: ["AppleFontSmoothing": 0])
     installMenus()
     KeyboardFocus.shared.start()
     showWindow()
@@ -44,6 +48,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
       }
       for await (home, showing) in updates {
         guard let self else { return }
+        let working = (home?.active_tasks ?? 0) > 0
+        if working && self.activity == nil {
+          self.activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled], reason: "Bremen tasks are running")
+        } else if !working, let activity = self.activity {
+          ProcessInfo.processInfo.endActivity(activity)
+          self.activity = nil
+        }
         let count = home?.response_needed ?? 0
         NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
         if let home {
@@ -106,24 +117,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     model.shown()
     NSApp.activate(ignoringOtherApps: true)
   }
+  // Edit > Paste and ⌘V: the message box takes copied files and pictures as
+  // attachments, and everything else pastes where the cursor is.
+  @objc func pasteOrAttach(_ sender: Any?) {
+    if PasteAttachments.take(NSApp.keyWindow?.firstResponder) { return }
+    NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: sender)
+  }
+  // Paste is on only where something can take it.
+  func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    guard item.action == #selector(pasteOrAttach(_:)) else { return true }
+    return NSApp.target(forAction: #selector(NSText.paste(_:))) != nil
+  }
+
   @objc func newTask() {
     showWindow()
     commands.newTask.send()
-  }
-  @objc func searchTasks() {
-    showWindow()
-    commands.search.send()
-  }
-  // The sidebar item names what it will do; the workspace saves the choice.
-  func validateMenuItem(_ item: NSMenuItem) -> Bool {
-    if item.action == #selector(toggleSidebar) {
-      item.title = UserDefaults.standard.bool(forKey: "sidebarHidden") ? "Show Sidebar" : "Hide Sidebar"
-    }
-    return true
-  }
-  @objc func toggleSidebar() {
-    showWindow()
-    commands.toggleSidebar.send()
   }
   @objc func togglePane() {
     showWindow()
@@ -280,7 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     bar.addItem(appItem)
     let file = NSMenu(title: "File")
     for (title, action, key) in [
-      ("New Task", #selector(newTask), "n"), ("Search Tasks", #selector(searchTasks), "k"),
+      ("New Task", #selector(newTask), "n"),
     ] {
       let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
       item.target = self
@@ -296,9 +304,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     fileItem.submenu = file
     bar.addItem(fileItem)
     let view = NSMenu(title: "View")
-    let sidebar = NSMenuItem(title: "Hide Sidebar", action: #selector(toggleSidebar), keyEquivalent: "\\")
-    sidebar.target = self
-    view.addItem(sidebar)
     let pane = NSMenuItem(title: "Right Panel", action: #selector(togglePane), keyEquivalent: "0")
     pane.keyEquivalentModifierMask = [.command, .option]
     pane.target = self
@@ -311,7 +316,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     redo.keyEquivalentModifierMask = [.command, .shift]
     edit.addItem(.separator())
     for (title, selector, key) in [
-      ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a"),
+      ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "pasteOrAttach:", "v"), ("Select All", "selectAll:", "a"),
     ] {
       edit.addItem(withTitle: title, action: Selector(selector), keyEquivalent: key)
     }

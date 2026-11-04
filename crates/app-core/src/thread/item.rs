@@ -277,6 +277,8 @@ impl ToolTally {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommandRecord {
+    #[serde(default)]
+    pub started_ms: Option<i64>,
     pub id: String,
     pub command: Option<String>,
     pub directory: Option<String>,

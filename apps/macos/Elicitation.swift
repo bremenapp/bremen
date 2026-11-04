@@ -5,9 +5,9 @@ import SwiftUI
 // An MCP server asking the user for input mid-task (`mcp_elicitation`). The
 // server's text is untrusted and shown verbatim. A form sends only the fields
 // the user entered; defaults are hints, never implicit answers. A link opens
-// only in the browser, on the user's click. Decline refuses; × dismisses the
-// request without refusing. Drafts stay in memory for this pending request,
-// including across navigation, and never enter persistent storage.
+// only in the browser, on the user's click. Decline refuses. Drafts stay in
+// memory for this pending request, including across navigation, and never
+// enter persistent storage.
 @Observable final class ElicitationDraft {
   let request: UInt64
   let detail: JSON
@@ -38,55 +38,43 @@ struct ElicitationCard: View {
   private var complete: Bool { fields.allSatisfy { !$0.required || draft.values[$0.name]?.answered == true } }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Text(link == nil ? "Input requested" : "Link requested").font(Typeface.text(13.5, .semibold))
-          .foregroundStyle(Palette.black)
-        if !server.isEmpty { Text(verbatim: server).font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1) }
-        Spacer(minLength: 8)
-        Button { respond(.cancel, nil) } label: {
-          Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 22, height: 22)
-        }
-        .buttonStyle(.tactile(.ghost, radius: 6)).foregroundStyle(Palette.fog)
-        .tip("Dismiss without answering").accessibilityLabel("Dismiss")
-      }
+    VStack(alignment: .leading, spacing: 0) {
       let message = params["message"].text
-      if !message.isEmpty {
-        Text(verbatim: message).font(Typeface.text(13)).foregroundStyle(Palette.ink)
-          .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+      Text(verbatim: message.isEmpty ? (link == nil ? "Input requested" : "Link requested") : message)
+        .font(Typeface.text(15, .medium)).foregroundStyle(Palette.ink).lineLimit(4).textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+        .padding(EdgeInsets(top: 10, leading: 10, bottom: 12, trailing: 10))
+      if !server.isEmpty {
+        Text("From the \(server) MCP server").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet).lineLimit(1)
+          .padding(EdgeInsets(top: -6, leading: 10, bottom: 12, trailing: 10))
       }
       if let link {
-        Text(verbatim: link.absoluteString).font(Typeface.mono(11.5)).foregroundStyle(Palette.ink)
+        Text(verbatim: link.absoluteString).font(Typeface.mono(12.5)).foregroundStyle(Palette.ink)
           .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
-          .padding(.horizontal, 8).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
-          .background(RoundedRectangle(cornerRadius: 8).fill(Palette.sheet))
+          .padding(.horizontal, 12).padding(.vertical, 11).frame(maxWidth: .infinity, alignment: .leading)
+          .background(RoundedRectangle(cornerRadius: 8).fill(Palette.soft))
+          .padding(.horizontal, 10).padding(.bottom, 10)
       } else {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
           ForEach(fields, id: \.name) { field in
             ElicitationFieldView(field: field, value: binding(field.name))
           }
         }
+        .padding(.horizontal, 10).padding(.bottom, 10)
       }
-      HStack(spacing: 6) {
-        Spacer()
-        Button("Decline") { respond(.decline, nil) }.buttonStyle(CardButton(primary: false))
-        if let link {
-          if draft.opened {
-            Button("Done") { respond(.accept, nil) }.buttonStyle(CardButton(primary: true))
-          } else {
-            Button("Open Link") {
-              NSWorkspace.shared.open(link)
-              draft.opened = true
-            }
-            .buttonStyle(CardButton(primary: true))
-          }
-        } else {
-          Button("Submit") { respond(.accept, content) }.buttonStyle(CardButton(primary: true))
-            .disabled(!complete)
-        }
-      }
+      SheetFooter(skip: { respond(.decline, nil) }, skipTitle: "Decline",
+        title: link == nil ? "Send" : draft.opened ? "Done" : "Open Link", enabled: enabled && (link != nil || complete), answer: send)
     }
     .disabled(!enabled)
+  }
+
+  private func send() {
+    if let link, !draft.opened {
+      NSWorkspace.shared.open(link)
+      draft.opened = true
+    } else {
+      respond(.accept, link == nil ? content : nil)
+    }
   }
 
   private func binding(_ name: String) -> Binding<ElicitationField.Value?> {
@@ -186,7 +174,7 @@ private struct ElicitationFieldView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 5) {
       HStack(spacing: 6) {
-        Text(verbatim: field.title).font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.black)
+        Text(verbatim: field.title).font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.ink)
         if !field.required { Text("Optional").font(Typeface.text(11.5)).foregroundStyle(Palette.fog) }
       }
       if !field.note.isEmpty {
@@ -242,7 +230,7 @@ private struct ElicitationFieldView: View {
         Text(verbatim: title)
       }
       .font(Typeface.text(12.5, on ? .medium : .regular))
-      .foregroundStyle(on && !check ? Palette.onBrand : Palette.black)
+      .foregroundStyle(on && !check ? Palette.onBrand : Palette.ink)
       .padding(.horizontal, 10).frame(height: 28)
       .background(RoundedRectangle(cornerRadius: 7).fill(on && !check ? Palette.brand : Palette.sheet))
       .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(on && !check ? .clear : Palette.rule))
@@ -250,5 +238,40 @@ private struct ElicitationFieldView: View {
     }
     .buttonStyle(.tactile)
     .accessibilityAddTraits(on ? .isSelected : [])
+  }
+}
+
+// Chips that wrap to the next line.
+struct Flow: Layout {
+  var spacing: CGFloat = 4
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let width = proposal.width ?? .infinity
+    var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, widest: CGFloat = 0
+    for view in subviews {
+      let size = view.sizeThatFits(.unspecified)
+      if x > 0 && x + size.width > width {
+        y += line + spacing
+        x = 0
+        line = 0
+      }
+      x += size.width + spacing
+      line = max(line, size.height)
+      widest = max(widest, x - spacing)
+    }
+    return CGSize(width: widest, height: y + line)
+  }
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    var x = bounds.minX, y = bounds.minY, line: CGFloat = 0
+    for view in subviews {
+      let size = view.sizeThatFits(.unspecified)
+      if x > bounds.minX && x + size.width > bounds.maxX {
+        y += line + spacing
+        x = bounds.minX
+        line = 0
+      }
+      view.place(at: CGPoint(x: x, y: y), proposal: .unspecified)
+      x += size.width + spacing
+      line = max(line, size.height)
+    }
   }
 }

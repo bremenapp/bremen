@@ -11,14 +11,15 @@ type CreatedTask = Result<(Task, Option<GitStart>)>;
 pub(super) struct Creation {
     pub id: String,
     pub project: Option<PathBuf>,
-    pub request: String,
-    pub crew: CrewSelection,
+    pub attachments: Vec<String>,
     pub control: GitCreationControl,
-    pub fallback: bool,
     pub cancelled: bool,
+    pub retains_task: bool,
     worker: Option<JoinHandle<CreatedTask>>,
     pub response: Option<serde_json::Value>,
     done: Arc<AtomicBool>,
+    #[cfg(test)]
+    completion: std::sync::mpsc::Receiver<()>,
 }
 impl Creation {
     pub fn start(
@@ -31,8 +32,8 @@ impl Creation {
         let control = GitCreationControl::new(crate::bridge::changed);
         let copy = control.clone();
         let worker_project = project.clone();
-        let worker_request = request.clone();
-        let worker_crew = crew.clone();
+        let worker_request = request;
+        let worker_crew = crew;
         let id = format!(
             "creation-{}",
             std::time::SystemTime::now()
@@ -41,6 +42,8 @@ impl Creation {
         );
         let done = Arc::new(AtomicBool::new(false));
         let completed = done.clone();
+        #[cfg(test)]
+        let (notify, completion) = std::sync::mpsc::channel();
         let worker = thread::Builder::new()
             .name("task-creation".into())
             .spawn(move || {
@@ -65,6 +68,8 @@ impl Creation {
                             &worker_crew,
                             &copy,
                         )?,
+                        // Retained for older headless requests. NewTask rejects
+                        // non-Git projects before starting this worker.
                         None => store.create_task_with_crew_notified(
                             &worker_request,
                             &worker_project,
@@ -75,24 +80,79 @@ impl Creation {
                     Ok((task, start))
                 })();
                 completed.store(true, Ordering::Release);
+                #[cfg(test)]
+                let _ = notify.send(());
                 crate::bridge::changed();
                 result
             })?;
         Ok(Self {
             id,
             project,
-            request,
-            crew,
+            attachments: Vec::new(),
             control,
-            fallback: false,
             cancelled: false,
+            retains_task: false,
             worker: Some(worker),
             response: None,
             done,
+            #[cfg(test)]
+            completion,
         })
     }
     pub fn finished(&self) -> bool {
         self.done.load(Ordering::Acquire) || self.worker.as_ref().is_none_or(|w| w.is_finished())
+    }
+    // Tests need the unpublished result, not a deadline for Git process startup.
+    // The worker's own Git/SQLite failures still close the channel and surface.
+    #[cfg(test)]
+    pub fn wait_for_result(&self) -> Result<()> {
+        if !self.finished() {
+            self.completion
+                .recv()
+                .context("The creation worker exited before publishing its result")?;
+        }
+        Ok(())
+    }
+    pub fn retry(database: PathBuf, task_id: i64, token: String, project: PathBuf) -> Result<Self> {
+        let control = GitCreationControl::new(crate::bridge::changed);
+        control.record_task(Some(task_id));
+        let copy = control.clone();
+        let done = Arc::new(AtomicBool::new(false));
+        let completed = done.clone();
+        #[cfg(test)]
+        let (notify, completion) = std::sync::mpsc::channel();
+        let id = format!(
+            "retry-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        );
+        let worker = thread::Builder::new()
+            .name("worktree-retry".into())
+            .spawn(move || {
+                let result = (|| {
+                    let mut store = Store::open(&database)?;
+                    Ok((store.retry_git_workspace(task_id, &token, &copy)?, None))
+                })();
+                completed.store(true, Ordering::Release);
+                #[cfg(test)]
+                let _ = notify.send(());
+                crate::bridge::changed();
+                result
+            })?;
+        Ok(Self {
+            id,
+            project: Some(project),
+            attachments: Vec::new(),
+            control,
+            cancelled: false,
+            retains_task: true,
+            worker: Some(worker),
+            response: None,
+            done,
+            #[cfg(test)]
+            completion,
+        })
     }
     pub fn stop(&mut self) -> Result<Option<i64>> {
         if self.response.is_some() {
@@ -105,7 +165,7 @@ impl Creation {
             None
         }
         .or(self.control.snapshot().task_id);
-        Ok(task_id)
+        Ok(if self.retains_task { None } else { task_id })
     }
     pub fn join(&mut self) -> CreatedTask {
         match self

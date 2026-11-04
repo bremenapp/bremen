@@ -112,11 +112,6 @@ impl Project {
             model: "fixture-model".into(),
         };
         let policy = Policy {
-            account_credits: [(
-                crate::providers::Provider::Claude,
-                [(model.account.clone(), allow_credits)].into(),
-            )]
-            .into(),
             revision: "fixture".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
@@ -550,7 +545,15 @@ fn cancellation_during_refresh_prevents_submission() {
     assert!(s.start_turn(&mut p.store, "must not submit").is_err());
     thread.join().unwrap();
     assert!(!p.root.path().join("submitted").exists());
-    s.abort(&mut p.store, Outcome::Cancelled).unwrap();
+    let stop = s.abort(&mut p.store, Outcome::Cancelled).unwrap();
+    assert!(stop.confirmed());
+    assert_eq!(stop.scope, StopScope::OwnedProcesses);
+    assert!(!stop.external_writers_stopped);
+    assert!(stop.detail.contains("No user input was submitted"));
+    assert_eq!(
+        p.store.task(p.task.id).unwrap().state,
+        TaskState::Interrupted
+    );
     assert_eq!(
         p.store.attempt(id).unwrap().stop_requested,
         Some(Outcome::Cancelled)
@@ -1052,7 +1055,6 @@ fn live_subscription_quota_admission() {
         writes_workspace: true,
     };
     let p = Policy {
-        account_credits: Default::default(),
         revision: "metadata-fixture".into(),
         models: vec![ModelPolicy {
             model: a.model.clone(),
@@ -1541,6 +1543,8 @@ fn lightweight_usage_preserves_snapshot_when_metadata_writes_fail_or_close() {
             &p.task.workspace,
             Some(p.root.path()),
             &p.discovery.account,
+            true,
+            |_| {},
         )
         .unwrap_err();
         assert!(error.to_string().contains(if closed {
@@ -1688,112 +1692,6 @@ fn metadata_isolation_does_not_turn_auxiliary_models_into_a_native_ban() {
 }
 
 #[test]
-fn claude_fast_requires_permission_and_confirmed_metadata() {
-    let mut p = Project::with_speed("low", true, Speed::Fast, true, "fast-enabled");
-    assert!(p.discovery.capabilities()[0].speeds.contains(&Speed::Fast));
-    for allow in [false, true] {
-        for enabled in [None, Some(false), Some(true)] {
-            let mut policy = p.policy.clone();
-            policy.set_credits(crate::providers::Provider::Claude, "other-account", true);
-            policy.set_credits(
-                crate::providers::Provider::Claude,
-                &p.attempt.assignment.model.account,
-                allow,
-            );
-            let mut quota = p.discovery.quota.clone();
-            quota.credits_enabled = enabled;
-            assert_eq!(
-                quota
-                    .authorize(&p.attempt.assignment, &policy, super::now().unwrap())
-                    .is_ok(),
-                allow && enabled == Some(true)
-            );
-        }
-    }
-    p.discovery
-        .fast_models
-        .get_mut(&p.attempt.assignment.model.model)
-        .unwrap()
-        .ready = false;
-    assert_eq!(
-        p.discovery.capabilities()[0].unavailable_speeds[0].reason,
-        SpeedUnavailableReason::Unknown
-    );
-    assert!(ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).is_err());
-    assert!(!p.root.path().join("session-launches").exists());
-    p.discovery
-        .fast_models
-        .get_mut(&p.attempt.assignment.model.model)
-        .unwrap()
-        .ready = true;
-    p.mode("fast-unknown");
-    assert!(ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).is_err());
-    assert!(
-        ClaudeAttempt::saved(&p.store, p.attempt.id)
-            .unwrap()
-            .unwrap()
-            .turns_started
-            == 0
-    );
-}
-#[test]
-fn claude_fast_fresh_unknown_credit_setting_revokes_previous_evidence() {
-    let mut p = Project::with_speed("low", true, Speed::Fast, true, "fast-enabled");
-    let mut session = p.connect();
-    p.mode("fast-missing-extra");
-    assert!(session.refresh(&mut p.store).is_err());
-    assert_eq!(session.state.quota.credits_enabled, None);
-    assert!(session
-        .state
-        .quota
-        .authorize(&p.attempt.assignment, &p.policy, super::now().unwrap())
-        .is_err());
-    assert!(session.start_turn(&mut p.store, "must not submit").is_err());
-    assert!(!p.root.path().join("submitted").exists());
-    session.abort(&mut p.store, Outcome::Failed).unwrap();
-}
-#[test]
-fn claude_fast_starts_in_settings_and_records_actual_fallback_separately() {
-    for mode in ["fast-enabled", "fast-fallback"] {
-        let mut p = Project::with_speed("low", true, Speed::Fast, true, mode);
-        let mut session = p.connect();
-        let settings: Value =
-            serde_json::from_slice(&fs::read(p.root.path().join("launch-settings")).unwrap())
-                .unwrap();
-        assert_eq!(settings["fastMode"], true);
-        session
-            .start_turn(&mut p.store, "protocol fixture, not a real account")
-            .unwrap();
-        finished(&mut session, &mut p.store);
-        let report = p.store.report(p.task.id).unwrap();
-        let row = &report.attempts[0];
-        assert_eq!(
-            row.attempt
-                .assignment
-                .selection
-                .as_ref()
-                .unwrap()
-                .preferences
-                .speed,
-            Speed::Fast
-        );
-        assert!(row.speed_observations.iter().any(|o| o.applied
-            == Some(if mode == "fast-fallback" {
-                Speed::Standard
-            } else {
-                Speed::Fast
-            })));
-        if mode == "fast-fallback" {
-            assert!(row.speed_observations.iter().any(|o| o
-                .reason
-                .as_ref()
-                .is_some_and(|r| r.contains("credits exhausted"))));
-        }
-        assert!(session.close(&mut p.store).unwrap().confirmed());
-    }
-}
-
-#[test]
 fn claude_fast_availability_is_scoped_to_each_advertised_model() {
     let mut p = Project::new();
     p.mode("fast-model-specific");
@@ -1865,61 +1763,6 @@ fn claude_fast_probe_failure_only_disables_the_affected_model() {
     );
     assert_eq!(blocked.unavailable_speeds[0].provider_reason, None);
     assert!(!p.root.path().join("submitted").exists());
-}
-
-#[test]
-fn claude_fast_retry_notice_without_usage_does_not_claim_standard_execution() {
-    let mut p = Project::with_speed("low", true, Speed::Fast, true, "fast-fallback-no-retry");
-    let mut session = p.connect();
-    session
-        .start_turn(&mut p.store, "local failed-retry fixture")
-        .unwrap();
-    finished(&mut session, &mut p.store);
-    assert!(session.close(&mut p.store).unwrap().confirmed());
-    let report = p.store.report(p.task.id).unwrap();
-    let observations = &report.attempts[0].speed_observations;
-    assert_eq!(observations.len(), 1);
-    assert_eq!(observations[0].applied, None);
-    assert_eq!(observations[0].estimated_cost, None);
-    assert!(observations[0]
-        .reason
-        .as_ref()
-        .unwrap()
-        .contains("credits exhausted"));
-}
-
-#[test]
-fn standard_claude_credits_require_permission_and_cli_confirmation() {
-    let p = Project::with_speed("low", true, Speed::Standard, true, "fast-enabled");
-    let at = super::now().unwrap();
-    for allowed in [false, true] {
-        for enabled in [None, Some(false), Some(true)] {
-            let mut policy = p.policy.clone();
-            policy.set_credits(crate::providers::Provider::Claude, "other-account", true);
-            policy.set_credits(
-                crate::providers::Provider::Claude,
-                &p.attempt.assignment.model.account,
-                allowed,
-            );
-            policy.set_credits(
-                crate::providers::Provider::Codex,
-                &p.attempt.assignment.model.account,
-                true,
-            );
-            policy.set_credits(
-                crate::providers::Provider::Antigravity,
-                &p.attempt.assignment.model.account,
-                true,
-            );
-            let mut quota = p.discovery.quota.clone();
-            quota.credits_enabled = enabled;
-            quota.overage.as_mut().unwrap().disabled = false;
-            assert_eq!(
-                quota.authorize(&p.attempt.assignment, &policy, at).is_ok(),
-                allowed && enabled == Some(true)
-            );
-        }
-    }
 }
 
 #[test]
@@ -2598,5 +2441,40 @@ fn metadata_windows_remain_usable_when_the_peer_streams_quota_updates() {
                 result.unwrap();
             }
         }
+    }
+}
+
+#[test]
+fn claude_fast_is_rejected_for_a_legacy_attempt() {
+    let mut p = Project::new();
+    p.attempt
+        .assignment
+        .selection
+        .as_mut()
+        .unwrap()
+        .preferences
+        .speed = Speed::Fast;
+    p.discovery.quota.credits_enabled = Some(true);
+    p.store.db.execute("UPDATE attempts SET data=json_set(data,'$.assignment.selection.preferences.speed','fast') WHERE id=?1", [p.attempt.id]).unwrap();
+    assert!(p
+        .discovery
+        .quota
+        .authorize(&p.attempt.assignment, &p.policy, super::now().unwrap())
+        .is_err());
+    assert!(ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).is_err());
+    assert!(!p.root.path().join("submitted").exists());
+}
+
+#[test]
+fn claude_extra_billing_is_blocked_even_with_confirmed_credit_metadata() {
+    let p = Project::new();
+    let at = super::now().unwrap();
+    for enabled in [None, Some(false), Some(true)] {
+        let mut quota = p.discovery.quota.clone();
+        quota.credits_enabled = enabled;
+        quota.overage.as_mut().unwrap().disabled = false;
+        assert!(quota
+            .authorize(&p.attempt.assignment, &p.policy, at)
+            .is_err());
     }
 }

@@ -23,14 +23,6 @@ final class ModalCenter {
     self.inset = inset
     self.card = AnyView(card())
   }
-  // Async saves may finish after their card was closed or replaced.
-  func dismissAction() -> @MainActor @Sendable () -> Void {
-    let expected = presentation
-    return { [weak self] in
-      guard let self, self.presentation == expected else { return }
-      self.dismiss()
-    }
-  }
   func dismiss() {
     presentation = UUID()
     card = nil
@@ -126,7 +118,7 @@ struct DialogCard<Buttons: View, Extra: View>: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       ProductBadge(size: 32)
-      Text(title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black)
+      Text(title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.ink)
         .fixedSize(horizontal: false, vertical: true)
       Text(message).font(Typeface.text(12.5)).foregroundStyle(Palette.ink).lineSpacing(2)
         .fixedSize(horizontal: false, vertical: true)
@@ -161,7 +153,7 @@ struct DialogButton: ButtonStyle {
   private var label: Color {
     switch kind {
     case .primary: Palette.onBrand
-    case .secondary: Palette.black
+    case .secondary: Palette.ink
     case .destructive: .white
     }
   }
@@ -189,11 +181,11 @@ struct SlidingSegments<Value: Hashable>: View {
           selection = option.value
         } label: {
           Text(option.title).font(Typeface.text(12, on ? .semibold : .regular))
-            .foregroundStyle(on ? Palette.black : Palette.fog).lineLimit(1)
-            .padding(.horizontal, 10).frame(maxWidth: .infinity).frame(height: 24)
+            .foregroundStyle(on ? Palette.ink : Palette.fog).lineLimit(1)
+            .padding(.horizontal, 8).frame(maxWidth: .infinity).frame(height: 26)
             .background {
               if on {
-                RoundedRectangle(cornerRadius: 6).fill(Palette.sheet).elevation(.card)
+                RoundedRectangle(cornerRadius: 6).fill(Palette.card).elevation(.card)
                   .matchedGeometryEffect(id: "pill", in: pill)
               }
             }
@@ -206,445 +198,6 @@ struct SlidingSegments<Value: Hashable>: View {
     .padding(2)
     .background(RoundedRectangle(cornerRadius: 8).fill(Palette.soft))
     .animation(reduceMotion ? nil : Motion.spring, value: selection)
-  }
-}
-
-// A usage cap as a booster gauge (the Cap slider board) over the window's
-// usage: the track is the sidebar's usage cells in the provider's color, red
-// past the cap, and the cap sits in the knob. At 100% the cap is gone: the
-// knob burns and brass chevrons run through the unused rest of the track.
-// Drags stretch the knob; reaching the end ignites it once.
-struct CapSlider: View {
-  @Binding var value: Double
-  var range: ClosedRange<Double> = 1...100
-  // The window's current usage, filled along the track.
-  var now: Double? = nil
-  var tint: Color = Palette.ink
-  let label: String
-  let commit: () -> Void
-  @State private var dragging = false
-  @State private var grabbedValue: Double?
-  @State private var stretch: CGFloat = 0
-  @State private var lastX: CGFloat?
-  @State private var ignite = false
-  @State private var pendingCommit: Task<Void, Never>?
-  @FocusState private var focused: Bool
-  @Environment(\.isEnabled) private var enabled
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-  private var free: Bool { value >= range.upperBound }
-
-  var body: some View {
-    GeometryReader { geometry in
-      let width = geometry.size.width
-      let x = width * fraction(of: value)
-      let knob: CGFloat = free ? 92 : 54
-      ZStack(alignment: .leading) {
-        UsageGauge(
-          strands: [UsageGauge.Strand(value: now, cap: free ? nil : value, over: (now ?? 0) >= value)],
-          tint: tint, cells: 40, height: 6)
-        if free {
-          let used = width * CGFloat(min(max((now ?? 0) / 100, 0), 1))
-          Chevrons(phase: 0, free: true, flowing: !reduceMotion)
-            .frame(width: max(0, width - used), height: 8).offset(x: used)
-        }
-        Knob(text: free ? "No cap" : "\(Int(value))%", free: free, focused: focused)
-          .frame(width: knob, height: 24)
-          .scaleEffect(x: 1 + stretch, y: 1 - stretch * 0.6)
-          .scaleEffect(ignite ? 1.15 : 1)
-          .offset(x: min(max(x - knob / 2, 0), width - knob))
-      }
-      .frame(maxHeight: .infinity)
-      .contentShape(Rectangle())
-      .gesture(
-        DragGesture(minimumDistance: 0)
-          .onChanged { drag in
-            guard enabled else { return }
-            if !dragging {
-              pendingCommit?.cancel()
-              let left = min(max(x - knob / 2, 0), width - knob)
-              grabbedValue = (left...(left + knob)).contains(drag.startLocation.x) ? value : nil
-            }
-            dragging = true
-            // The knob leans into fast drags and settles when the pointer slows.
-            if !reduceMotion, let lastX {
-              let speed = min(abs(drag.location.x - lastX) / 40, 1)
-              withAnimation(.interactiveSpring(response: 0.2, dampingFraction: 0.6)) { stretch = speed * 0.14 }
-            }
-            lastX = drag.location.x
-            if let grabbedValue {
-              // A clamped end knob keeps its value when grabbed anywhere;
-              // movement starts from that value, without jumping or snapping.
-              if drag.translation.width != 0 {
-                set(fraction(of: grabbedValue) + drag.translation.width / max(width, 1))
-              }
-            } else {
-              set(drag.location.x / max(width, 1))
-            }
-          }
-          .onEnded { _ in
-            dragging = false
-            grabbedValue = nil
-            lastX = nil
-            withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.45)) { stretch = 0 }
-            commit()
-          }
-      )
-    }
-    .frame(height: 30)
-    .opacity(enabled ? 1 : 0.4)
-    .focusable().focused($focused).focusEffectDisabled()
-    .onKeyPress(.leftArrow) { step(-1) }
-    .onKeyPress(.rightArrow) { step(1) }
-    .onChange(of: free) { was, now in
-      guard now, !was, !reduceMotion else { return }
-      withAnimation(.spring(response: 0.18, dampingFraction: 0.5)) { ignite = true }
-      Task {
-        try? await Task.sleep(for: .milliseconds(160))
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) { ignite = false }
-      }
-    }
-    .accessibilityElement()
-    .accessibilityLabel(label)
-    .accessibilityValue(
-      (free ? "No cap" : "Cap \(Int(value))%") + (now.map { ", \(Int($0.rounded()))% used" } ?? ""))
-    .accessibilityAdjustableAction { direction in
-      _ = step(direction == .increment ? 1 : -1)
-    }
-  }
-
-  private func fraction(of value: Double) -> CGFloat {
-    CGFloat((value - range.lowerBound) / (range.upperBound - range.lowerBound))
-  }
-  private var ticks: [Double] {
-    stride(from: (range.lowerBound / 10).rounded(.up) * 10, through: range.upperBound, by: 10).map { $0 }
-  }
-  // Within 2 points of a tick the value lands on it, with a tap from the trackpad.
-  private func set(_ fraction: CGFloat) {
-    let raw = range.lowerBound + Double(min(max(fraction, 0), 1)) * (range.upperBound - range.lowerBound)
-    let near = ticks.min { abs($0 - raw) < abs($1 - raw) }
-    let next = near.map { abs($0 - raw) <= 2 ? $0 : raw.rounded() } ?? raw.rounded()
-    if next != value, ticks.contains(next) {
-      NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-    }
-    value = next
-  }
-  private func step(_ delta: Double) -> KeyPress.Result {
-    guard enabled else { return .ignored }
-    value = min(max(value + delta, range.lowerBound), range.upperBound)
-    // Held arrow keys save once, shortly after the last step.
-    pendingCommit?.cancel()
-    pendingCommit = Task {
-      try? await Task.sleep(for: .milliseconds(400))
-      guard !Task.isCancelled else { return }
-      commit()
-    }
-    return .handled
-  }
-}
-
-// The fuel past the usage once the cap is gone: a brass bar with chevrons
-// running at 46pt/s, faint at the start.
-private struct Chevrons: NSViewRepresentable {
-  let phase: CGFloat
-  let free: Bool
-  let flowing: Bool
-  func makeNSView(context: Context) -> TrackView { TrackView() }
-  func updateNSView(_ view: TrackView, context: Context) { view.show(self) }
-
-  final class TrackView: MotionView {
-    private let fade = CAGradientLayer()
-    private let bar = CALayer()
-    private let marks = CAShapeLayer()
-    private var spec: Chevrons?
-    private static let gap: CGFloat = 12
-
-    override func setUp() {
-      fade.colors = [NSColor.black.withAlphaComponent(0.35).cgColor, NSColor.black.cgColor]
-      fade.startPoint = CGPoint(x: 0, y: 0.5)
-      fade.endPoint = CGPoint(x: 0.7, y: 0.5)
-      bar.masksToBounds = true
-      marks.fillColor = nil
-      marks.lineWidth = 1.4
-      marks.lineCap = .round
-      marks.lineJoin = .round
-      bar.addSublayer(marks)
-      layer?.addSublayer(bar)
-      layer?.mask = fade
-    }
-    func show(_ next: Chevrons) {
-      let old = spec
-      spec = next
-      if old?.phase != next.phase { needsLayout = true }
-      if old?.free != next.free { paint() }
-      if old?.flowing != next.flowing { animate() }
-    }
-    override func layout() {
-      super.layout()
-      guard let spec else { return }
-      let size = bounds.size, gap = Self.gap
-      still {
-        fade.frame = bounds
-        bar.frame = bounds
-        bar.cornerRadius = size.height / 2
-        marks.frame = bounds
-        // One spare chevron on each side covers the slide by a gap.
-        let path = CGMutablePath()
-        var x = -gap
-        while x < size.width + gap {
-          path.move(to: CGPoint(x: x, y: size.height * 0.22))
-          path.addLine(to: CGPoint(x: x + size.height * 0.3, y: size.height / 2))
-          path.addLine(to: CGPoint(x: x, y: size.height * 0.78))
-          x += gap
-        }
-        marks.path = path
-        if !spec.flowing {
-          marks.transform = CATransform3DMakeTranslation(spec.phase.truncatingRemainder(dividingBy: gap), 0, 0)
-        }
-      }
-    }
-    override func paint() {
-      still {
-        let free = spec?.free == true
-        bar.backgroundColor = resolved(free ? Palette.brass : Palette.brand)
-        marks.strokeColor = resolved(free ? Palette.onBrass.opacity(0.55) : Palette.onBrand.opacity(0.7))
-      }
-    }
-    override func animate() {
-      marks.removeAllAnimations()
-      guard let spec, spec.flowing, window != nil else { return }
-      still { marks.transform = CATransform3DIdentity }
-      let slide = CABasicAnimation(keyPath: "transform.translation.x")
-      slide.fromValue = 0
-      slide.toValue = Self.gap
-      slide.duration = Self.gap / 46
-      slide.repeatCount = .infinity
-      slide.preferredFrameRateRange = burnRate
-      marks.add(slide, forKey: "slide")
-    }
-  }
-}
-
-// The knob carries the value; with no cap it turns brass, burns and glows.
-private struct Knob: View {
-  let text: String
-  let free: Bool
-  let focused: Bool
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  var body: some View {
-    HStack(spacing: 5) {
-      if free { Flame(moving: !reduceMotion).frame(width: 12, height: 14) }
-      Text(text).font(Typeface.text(12, .semibold)).monospacedDigit()
-        .foregroundStyle(free ? Palette.onBrass : Palette.black).lineLimit(1).fixedSize()
-        .contentTransition(.numericText())
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(Capsule().fill(free ? Palette.brassFill : Palette.sheet))
-    .overlay(Capsule().strokeBorder(free ? Palette.brass : Palette.brand, lineWidth: 1.5))
-    .background { if free { Glow(moving: !reduceMotion) } }
-    .shadow(color: free ? .clear : .black.opacity(focused ? 0.3 : 0.12), radius: free ? 0 : 3, y: free ? 0 : 1)
-    .overlay(alignment: .top) {
-      if free && !reduceMotion { Embers().frame(width: 3.5, height: 3.5).offset(x: -14) }
-    }
-  }
-}
-
-// Three flame layers flickering at their own pace. Reduce Motion holds the
-// first frame.
-private struct Flame: NSViewRepresentable {
-  let moving: Bool
-  func makeNSView(context: Context) -> FlameView { FlameView() }
-  func updateNSView(_ view: FlameView, context: Context) { view.show(moving) }
-
-  final class FlameView: MotionView {
-    // Color, scale and flicker speed of each layer, back to front.
-    private static let layers: [(color: Color, scale: Double, speed: Double)] = [
-      (Palette.onBrass, 1, 18), (Palette.brass, 0.66, 23), (Palette.onBrass, 0.42, 29),
-    ]
-    private let shapes = layers.map { _ in CAShapeLayer() }
-    private var moving: Bool?
-
-    override func setUp() {
-      for shape in shapes {
-        shape.anchorPoint = CGPoint(x: 0.5, y: 0)
-        layer?.addSublayer(shape)
-      }
-    }
-    func show(_ next: Bool) {
-      guard moving != next else { return }
-      moving = next
-      animate()
-    }
-    override func layout() {
-      super.layout()
-      // FlameShape draws from the top left; these layers count up from the bottom.
-      var flip = CGAffineTransform(translationX: 0, y: bounds.height).scaledBy(x: 1, y: -1)
-      let path = FlameShape().path(in: bounds).cgPath.copy(using: &flip)
-      still {
-        for (shape, spec) in zip(shapes, Self.layers) {
-          shape.bounds = bounds
-          shape.position = CGPoint(x: bounds.midX, y: 0)
-          shape.path = path
-          shape.transform = Self.transform(scale: spec.scale, speed: spec.speed, at: 0)
-        }
-      }
-    }
-    override func paint() {
-      still { for (shape, spec) in zip(shapes, Self.layers) { shape.fillColor = resolved(spec.color) } }
-    }
-    override func animate() {
-      for shape in shapes { shape.removeAllAnimations() }
-      guard moving == true, window != nil else { return }
-      for (shape, spec) in zip(shapes, Self.layers) {
-        // Ten flickers of the scale make seven of the sway, so the loop closes.
-        let period = 10 * 2 * Double.pi / spec.speed
-        let flicker = sampled("transform", period: period, samples: 400) {
-          NSValue(caTransform3D: Self.transform(scale: spec.scale, speed: spec.speed, at: $0))
-        }
-        flicker.preferredFrameRateRange = burnRate
-        shape.add(flicker, forKey: "flicker")
-      }
-    }
-    // Scales about the bottom center, then sways up to 3 degrees, clockwise first.
-    private static func transform(scale: Double, speed: Double, at t: Double) -> CATransform3D {
-      let x = scale * (1 + 0.04 * sin(t * speed)), y = scale * (1 + 0.08 * sin(t * speed + 1))
-      let angle = -3 * sin(t * speed * 0.7) * Double.pi / 180
-      return CATransform3DConcat(CATransform3DMakeScale(x, y, 1), CATransform3DMakeRotation(angle, 0, 0, 1))
-    }
-  }
-}
-
-struct FlameShape: Shape {
-  func path(in r: CGRect) -> Path {
-    func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: r.minX + x * r.width, y: r.minY + y * r.height) }
-    var path = Path()
-    path.move(to: p(0.54, 0.02))
-    path.addCurve(to: p(0.86, 0.6), control1: p(0.6, 0.24), control2: p(0.86, 0.36))
-    path.addCurve(to: p(0.5, 1), control1: p(0.86, 0.84), control2: p(0.69, 1))
-    path.addCurve(to: p(0.14, 0.62), control1: p(0.3, 1), control2: p(0.14, 0.82))
-    path.addCurve(to: p(0.34, 0.3), control1: p(0.14, 0.48), control2: p(0.24, 0.36))
-    path.addCurve(to: p(0.45, 0.5), control1: p(0.35, 0.4), control2: p(0.39, 0.47))
-    path.addCurve(to: p(0.54, 0.02), control1: p(0.42, 0.32), control2: p(0.47, 0.16))
-    path.closeSubpath()
-    return path
-  }
-}
-
-// The burning knob's glow: a brand shadow whose radius breathes between 4 and 14.
-private struct Glow: NSViewRepresentable {
-  let moving: Bool
-  func makeNSView(context: Context) -> GlowView { GlowView() }
-  func updateNSView(_ view: GlowView, context: Context) { view.show(moving) }
-
-  final class GlowView: MotionView {
-    // AppKit owns the shadow of a view's own layer, so the glow is a sublayer.
-    private let halo = CALayer()
-    private var moving: Bool?
-    override func setUp() {
-      halo.shadowOpacity = 0.6
-      halo.shadowOffset = .zero
-      halo.shadowRadius = 9
-      layer?.addSublayer(halo)
-    }
-    func show(_ next: Bool) {
-      guard moving != next else { return }
-      moving = next
-      animate()
-    }
-    override func layout() {
-      super.layout()
-      still {
-        halo.frame = bounds
-        halo.shadowPath = CGPath(
-          roundedRect: bounds, cornerWidth: bounds.height / 2, cornerHeight: bounds.height / 2, transform: nil)
-      }
-    }
-    override func paint() {
-      still { halo.shadowColor = resolved(Palette.brass) }
-    }
-    override func animate() {
-      halo.removeAllAnimations()
-      guard moving == true, window != nil else { return }
-      let breathe = sampled("shadowRadius", period: 2 * Double.pi / 3.9, samples: 48) { 9 + 5 * sin($0 * 3.9) }
-      breathe.preferredFrameRateRange = burnRate
-      halo.add(breathe, forKey: "breathe")
-    }
-  }
-}
-
-// Sparks rising off the burning knob, a third of their 1.8s rise apart.
-private struct Embers: NSViewRepresentable {
-  func makeNSView(context: Context) -> EmberView { EmberView() }
-  func updateNSView(_ view: EmberView, context: Context) {}
-
-  final class EmberView: MotionView {
-    private let sparks = (0..<3).map { _ in CAShapeLayer() }
-    override func setUp() {
-      for spark in sparks {
-        spark.path = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: 3.5, height: 3.5), transform: nil)
-        spark.bounds = CGRect(x: 0, y: 0, width: 3.5, height: 3.5)
-        spark.opacity = 0
-        spark.shadowOpacity = 1
-        spark.shadowOffset = .zero
-        spark.shadowRadius = 2
-        layer?.addSublayer(spark)
-      }
-    }
-    override func paint() {
-      still {
-        for spark in sparks {
-          spark.fillColor = resolved(Palette.brass)
-          spark.shadowColor = resolved(Palette.brass)
-        }
-      }
-    }
-    override func animate() {
-      for spark in sparks { spark.removeAllAnimations() }
-      guard window != nil else { return }
-      let rise = 1.8
-      for (index, spark) in sparks.enumerated() {
-        let drift = CGFloat(index - 1) * 10
-        // Each spark fades in over the first 15% of its rise, then out.
-        let move = sampled("position", period: rise, samples: 36) { t in
-          let p = CGFloat(t / rise)
-          return NSValue(point: NSPoint(x: 1.75 + drift + 6 * p, y: 1.75 + 22 * p))
-        }
-        let fade = CAKeyframeAnimation(keyPath: "opacity")
-        fade.values = [0, 1, 0]
-        fade.keyTimes = [0, 0.15, 1]
-        let group = CAAnimationGroup()
-        group.animations = [move, fade]
-        group.duration = rise
-        group.repeatCount = .infinity
-        group.timeOffset = rise * Double(index) / 3
-        group.preferredFrameRateRange = burnRate
-        spark.add(group, forKey: "rise")
-      }
-    }
-  }
-}
-
-// An on/off switch in the canvas style: gray when off, black when on.
-struct SwitchStyle: ToggleStyle {
-  @Environment(\.isEnabled) private var enabled
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  func makeBody(configuration: Configuration) -> some View {
-    Button {
-      configuration.isOn.toggle()
-    } label: {
-      Capsule().fill(configuration.isOn ? Palette.brand : Palette.branch)
-        .frame(width: 28, height: 16)
-        .overlay(alignment: configuration.isOn ? .trailing : .leading) {
-          // On, the track flips with the appearance, so the knob takes the sheet's tone.
-          Circle().fill(configuration.isOn ? Palette.sheet : Color.white).shadow(color: .black.opacity(0.2), radius: 1, y: 1)
-            .frame(width: 12, height: 12).padding(2)
-        }
-        .animation(reduceMotion ? nil : Motion.spring, value: configuration.isOn)
-        .opacity(enabled ? 1 : 0.4)
-    }
-    .buttonStyle(.plain)
-    .accessibilityAddTraits(.isToggle)
-    .accessibilityValue(configuration.isOn ? "On" : "Off")
   }
 }
 
@@ -718,18 +271,6 @@ class MotionView: NSView {
     CATransaction.commit()
   }
 }
-
-// A repeating keyframe animation sampled from a function of time, so a layer
-// follows the same formula the SwiftUI drawing used.
-func sampled(_ keyPath: String, period: Double, samples: Int, at value: (Double) -> Any) -> CAKeyframeAnimation {
-  let animation = CAKeyframeAnimation(keyPath: keyPath)
-  animation.values = (0...samples).map { value(period * Double($0) / Double(samples)) }
-  animation.duration = period
-  animation.repeatCount = .infinity
-  return animation
-}
-// The burning knob was drawn at 30 frames per second; its layers keep that rate.
-let burnRate = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
 
 // A stroked arc of a circle that turns clockwise once per period. Core
 // Animation runs the turn outside the app, so a repeating SwiftUI animation
@@ -898,7 +439,7 @@ private struct SweepLayer: NSViewRepresentable {
     }
     override func paint() {
       guard let spec else { return }
-      let light = resolved(Palette.black)
+      let light = resolved(Palette.ink)
       still {
         words.string = string(spec, plain: false)
         glyphs.string = string(spec, plain: true)
@@ -921,11 +462,8 @@ private struct SweepLayer: NSViewRepresentable {
 
 // The user's turn: a filled amber dot.
 struct TurnDot: View {
-  var size: CGFloat = 8
-  var body: some View {
-    Circle().fill(Palette.Turn.fill).overlay(Circle().strokeBorder(Palette.Turn.edge, lineWidth: 1))
-      .frame(width: size, height: size)
-  }
+  var size: CGFloat = 7
+  var body: some View { Circle().fill(Palette.turn).frame(width: size, height: size) }
 }
 
 // A problem: a red triangle.
@@ -947,7 +485,7 @@ struct DetailCard: View {
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 8) {
-        Text(title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.black)
+        Text(title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.ink)
         if let changes {
           Text("\(changes.files.count) files").font(Typeface.text(12)).foregroundStyle(Palette.fog)
         }
@@ -968,7 +506,7 @@ struct DetailCard: View {
             ForEach(changes.files, id: \.display_path) { file in
               VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                  Text(file.display_path).font(Typeface.mono(12, .semibold)).foregroundStyle(Palette.black)
+                  Text(file.display_path).font(Typeface.mono(12, .semibold)).foregroundStyle(Palette.ink)
                   if let add = file.additions, add > 0 {
                     Text("+\(add)").font(Typeface.mono(11.5)).foregroundStyle(Palette.added)
                   }
@@ -998,16 +536,13 @@ struct DetailCard: View {
   }
 }
 
-// The rounded card that holds a message: the task's message box, the new-task
-// request and the card that replaces it while the workspace is made. Emphasis
-// marks a reply the Lead is waiting for.
+// The rounded card that holds a message: the task's message box and the new-task
+// request.
 extension View {
-  func inputCard(emphasis: Bool = false) -> some View {
-    clipShape(RoundedRectangle(cornerRadius: 20))
-      .background(RoundedRectangle(cornerRadius: 20).fill(Palette.sheet).elevation(.floating))
-      .overlay(
-        RoundedRectangle(cornerRadius: 20).strokeBorder(
-          emphasis ? Palette.brand : Palette.rule, lineWidth: emphasis ? 1.5 : 1))
+  func inputCard() -> some View {
+    clipShape(RoundedRectangle(cornerRadius: 12))
+      .background(RoundedRectangle(cornerRadius: 12).fill(Palette.card))
+      .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.rule))
   }
 
   // A screen laid on the window's paper, one level below the cards on it.
@@ -1071,6 +606,21 @@ struct UsageRefreshButton: View {
 
 // Headings, lists, quotes, code fences, tables and paragraphs with inline styling.
 // Model replies keep their line breaks; documents join wrapped lines.
+extension AttributedString {
+  // Markdown bold asks the font for a bold trait, which drops the Hangul cascade;
+  // an explicit weight keeps Korean bold too.
+  func weighted(_ size: CGFloat) -> AttributedString {
+    var out = self
+    for run in out.runs {
+      guard var intent = run.inlinePresentationIntent, intent.contains(.stronglyEmphasized) else { continue }
+      intent.remove(.stronglyEmphasized)
+      out[run.range].inlinePresentationIntent = intent
+      out[run.range].font = Typeface.text(size, .semibold)
+    }
+    return out
+  }
+}
+
 struct ParsedMarkdown: Equatable {
   enum ColumnAlignment: Hashable { case leading, center, trailing }
   enum Block: Hashable {
@@ -1080,7 +630,10 @@ struct ParsedMarkdown: Equatable {
   let blocks: [Block]
   let inline: [String: AttributedString]
   static func inline(_ text: String) -> AttributedString {
-    (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+    guard var parsed = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+    else { return AttributedString(text) }
+    for run in parsed.runs where run.link != nil { parsed[run.range].underlineStyle = .single }
+    return parsed
   }
   init(_ text: String, keepLines: Bool = false) {
     var out: [Block] = []
@@ -1218,11 +771,11 @@ struct MarkdownText: View {
   }
 
   @ViewBuilder private func view(_ block: ParsedMarkdown.Block, document: ParsedMarkdown) -> some View {
-    let inline: (String) -> Text = { Text(document.inline[$0] ?? AttributedString($0)) }
+    let inline: (String) -> Text = { Text((document.inline[$0] ?? AttributedString($0)).weighted(size)) }
     switch block {
     case .heading(let level, let text):
       inline(text).font(Typeface.text(size + (level == 1 ? 5 : level == 2 ? 2 : 0.5), .semibold))
-        .foregroundStyle(Palette.black).padding(.top, level == 1 ? 0 : 4)
+        .foregroundStyle(Palette.ink).padding(.top, level == 1 ? 0 : 4)
     case .item(let marker, let text):
       HStack(alignment: .firstTextBaseline, spacing: 8) {
         Text(marker).foregroundStyle(Palette.fog).monospacedDigit()
@@ -1286,6 +839,6 @@ struct FolderAccessButton: View {
         NSWorkspace.shared.open(url)
       }
     }
-    .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.black)
+    .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.ink)
   }
 }

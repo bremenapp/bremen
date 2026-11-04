@@ -39,6 +39,7 @@ pub(super) fn approval_method(method: &str) -> bool {
             | "item/fileChange/requestApproval"
             | "item/permissions/requestApproval"
             | "mcpServer/elicitation/request"
+            | super::user_input::METHOD
     )
 }
 
@@ -175,6 +176,7 @@ pub(super) fn tool(
         }
     }
     Ok(AgentToolRun {
+        started_ms: None,
         display: Some(display),
         id: 0,
         attempt_id,
@@ -489,6 +491,10 @@ impl CodexAttempt {
             }))
     }
 
+    pub(crate) fn pending_approval_count(&self) -> usize {
+        self.approvals.len()
+    }
+
     pub(crate) fn pending_approval(&self) -> Option<&CodexApproval> {
         self.approvals.first()
     }
@@ -560,12 +566,16 @@ impl CodexAttempt {
         mut decision: ApprovalDecision,
         content: Option<&Value>,
     ) -> Result<()> {
-        if request.method == "mcpServer/elicitation/request" {
+        if request.method == super::user_input::METHOD {
+            super::user_input::response(&request.params, decision, content)?;
+        } else if request.method == "mcpServer/elicitation/request" {
             crate::providers::elicitation::validate(&request.params, decision, content)?;
-        } else {
+        } else if let Some(content) = content {
+            let choice =
+                super::approval_choice::response(&request.method, &request.params, content)?;
             ensure!(
-                content.is_none(),
-                "This approval does not accept form content"
+                choice.decision == decision,
+                "The platform response changed its approval decision"
             );
         }
         store.refresh_policy(
@@ -639,9 +649,16 @@ impl CodexAttempt {
             self.interrupt(store, outcome)?;
             decision = ApprovalDecision::Cancel;
         }
-        let result = if request.method == "mcpServer/elicitation/request" {
+        let result = if request.method == super::user_input::METHOD {
+            super::user_input::response(&request.params, decision, content)?
+        } else if request.method == "mcpServer/elicitation/request" {
             json!({"action":match decision { ApprovalDecision::Approve => "accept", ApprovalDecision::Decline => "decline", ApprovalDecision::Cancel => "cancel" },
                 "content":if decision == ApprovalDecision::Approve && request.params["mode"] != "url" { content.cloned().unwrap_or_else(|| json!({})) } else { Value::Null }})
+        } else if let Some(content) = content.filter(|selected| {
+            super::approval_choice::response(&request.method, &request.params, selected)
+                .is_ok_and(|choice| choice.decision == decision)
+        }) {
+            content.clone()
         } else if request.method == "item/permissions/requestApproval" {
             json!({"permissions":if decision == ApprovalDecision::Approve {
                 request.params.get("permissions").cloned().context("missing requested Codex permissions")?

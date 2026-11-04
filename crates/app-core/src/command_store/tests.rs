@@ -302,6 +302,10 @@ fn final_scan_rejects_a_changed_managed_baseline_binding() {
     let task = f.task.clone();
     let _hook = ScanHook::after(move |_| {
         let metadata = GitWorkspace {
+            checkout_commit: None,
+            retired: false,
+            continued_after_merge: 0,
+            session_boundary: 0,
             base_branch: None,
             base_reference: None,
             fetch_error: None,

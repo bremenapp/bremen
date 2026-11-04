@@ -96,6 +96,19 @@ pub(super) fn recovered(store: &Store, owner: ProcessOwner) -> Result<Value> {
     match owner {
         ProcessOwner::Command { command_id } => Ok(command(&store.command(command_id)?)),
         ProcessOwner::Attempt { attempt_id } => {
+            let attempt = store.attempt(attempt_id)?;
+            if attempt
+                .stop
+                .as_ref()
+                .is_some_and(|stop| stop.owned_processes_stopped)
+            {
+                let workspace = store.task(attempt.task_id)?.workspace;
+                if let crate::supervisor::survivors::Scan::Found(found) =
+                    crate::supervisor::survivors::scan(&workspace, attempt.started_ms)?
+                {
+                    return Ok(survivors(&found));
+                }
+            }
             // Read only a bounded page of command facts, without tool outputs or a
             // full-history count on every blocked-task snapshot.
             let mut query = store.db.prepare(

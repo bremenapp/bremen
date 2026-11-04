@@ -57,7 +57,7 @@ pub(super) fn observe(
     );
     let mut settings: Settings = serde_json::from_slice(&fs::read(path)?)?;
     settings.runtime.policy = current.clone();
-    settings.add_quota_limits(observations, 90.0);
+    settings.add_quota_limits(observations, 100.0);
     settings.runtime.policy.revision = format!(
         "desktop-{}",
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -93,9 +93,9 @@ pub(super) fn save_connection(
         .ok_or_else(|| {
             anyhow::anyhow!("The account connection changed before its evidence could be saved")
         })?;
-    let label = saved.label.clone();
-    *saved = client.clone();
-    saved.label = label;
+    let mut updated = client.clone();
+    updated.retain_display_metadata(saved);
+    *saved = updated;
     if let Some(catalog) = catalog {
         settings.runtime.catalog.retain(|entry| {
             !(entry.model.provider == client.provider.identity().0

@@ -116,6 +116,7 @@ impl AntigravityAttempt {
                 "Too many unfinished Antigravity child executions"
             );
             let mut run = tool.run.clone().unwrap_or(AgentToolRun {
+                started_ms: None,
                 display: None,
                 id: 0,
                 attempt_id: self.state.attempt_id,
@@ -324,6 +325,7 @@ mod tests {
             "child".into(),
             Child {
                 run: AgentToolRun {
+                    started_ms: None,
                     display: None,
                     id: 1,
                     attempt_id: 1,

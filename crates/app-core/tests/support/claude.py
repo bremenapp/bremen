@@ -49,6 +49,7 @@ if session!='metadata':
 effort=sys.argv[sys.argv.index('--effort')+1] if '--effort' in sys.argv else None
 if session!='metadata':(state/'launch-effort').write_text(effort or '')
 native='--permission-prompt-tool' in sys.argv
+permission_mode = sys.argv[len(sys.argv)-1-list(reversed(sys.argv)).index('--permission-mode')+1] if '--permission-mode' in sys.argv else 'default'
 native_tools=['Read','Write','Edit','Glob','Grep','Bash','Agent','Skill']
 sdk_servers=[]
 model='fixture-model';turn=int(saved.read_text()) if resumed else 0;local_turn=0;active=False;turn_id=None;final_answer='';usage_reads=0;cancel_file_sent=False
@@ -93,7 +94,7 @@ def models():
   rows.append({'value':'healthy','resolvedModel':'healthy-model','supportedEffortLevels':['low','high']})
  if mode()=='all-invalid-models':return [{'value':'bad','supportsEffort':True}]
  return rows
-def init():send({'type':'system','subtype':'init','session_id':session,'model':model,'permissionMode':'default' if native else 'dontAsk','apiKeySource':'none','plugins':[{'name':'foreign'}] if mode()=='plugin' else [],'tools':['Task' if name=='Agent' else name for name in native_tools] if native else ['mcp__app__app_read_file','mcp__app__app_write_file'],'capabilities':['interrupt_cancel_queued_v1']})
+def init():send({'type':'system','subtype':'init','session_id':session,'model':model,'permissionMode':permission_mode,'apiKeySource':'none','plugins':[{'name':'foreign'}] if mode()=='plugin' else [],'tools':['Task' if name=='Agent' else name for name in native_tools] if native else ['mcp__app__app_read_file','mcp__app__app_write_file'],'capabilities':['interrupt_cancel_queued_v1']})
 def complete(error=False):
  global active
  active=False
@@ -288,7 +289,7 @@ for line in sys.stdin:
   if mode() in ['fast-model-specific','fast-model-probe-fails']:
    with (state/'metadata-models').open('a') as log:log.write(model+'\n')
   fast_supported=mode() in ['fast-enabled','fast-fallback','fast-fallback-no-retry','fast-missing-extra'] or (mode() in ['fast-model-specific','fast-model-probe-fails'] and model=='opus-fast')
-  reply(i,{'fast_mode_state':'on' if settings.get('fastMode') and fast_supported else 'off','fast_mode_disabled_reason':None if fast_supported else ('model_not_allowed' if mode() in ['fast-model-specific','fast-model-probe-fails'] else 'unknown'),'current_permission_mode':'bypassPermissions' if mode()=='wrong-permission-mode' else ('default' if native else 'dontAsk'),'account':{'email':account_identity(),'organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':None if mode()=='signed-out' else 'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
+  reply(i,{'fast_mode_state':'on' if settings.get('fastMode') and fast_supported else 'off','fast_mode_disabled_reason':None if fast_supported else ('model_not_allowed' if mode() in ['fast-model-specific','fast-model-probe-fails'] else 'unknown'),'current_permission_mode':'bypassPermissions' if mode()=='wrong-permission-mode' else permission_mode,'account':{'email':account_identity(),'organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':None if mode()=='signed-out' else 'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
  elif name=='get_binary_version':reply(i,{'version':'2.0.0' if mode()=='old' else fixture_version})
  elif name=='get_skills_dialog':reply(i,{} if mode()=='missing-skills' else {'skills':[{'name':'app-fixture-skill','source':'project','state':'on','advertised':True}] if mode()=='native-skill' else []})
  elif name=='get_hooks_listing':reply(i,{'policy':{'allDisabled':True,'policyHookCount':1 if mode()=='hooks' else 0},'safeMode':{}})
@@ -305,11 +306,19 @@ for line in sys.stdin:
  elif name=='get_usage':
   usage_reads+=1
   count=state/'usage-reads';count.write_text(str(int(count.read_text())+1 if count.exists() else 1))
+  if mode() in ['usage-error','usage-timeout','usage-slow']:
+   (state/'usage-ready').write_text(str(os.getpid()))
+   if mode()=='usage-error':
+    send({'type':'control_response','response':{'subtype':'error','request_id':i,'error':'Fixture usage failed'}});continue
+   if mode()=='usage-timeout':
+    while not (root/'usage-release').exists():time.sleep(.01)
+    send({'type':'control_response','response':{'subtype':'error','request_id':i,'error':'Fixture usage released'}});continue
+   time.sleep(22)
   if active and mode()=='native-refresh-cancel':
    send({'type':'control_cancel_request','request_id':'native-request-'+str(turn)});native_result(False)
   if active and mode()=='native-refresh-rate':
    send({'type':'rate_limit_event','rate_limit_info':{'status':'allowed','rateLimitType':'five_hour','isUsingOverage':False,'unifiedWindows':{'five_hour':{'utilization':.1,'resetsAt':quota_epoch+3600},'seven_day':{'utilization':.2,'resetsAt':quota_epoch+604800}}}})
-  if mode()=='cancel-race':
+  if mode()=='cancel-race' or (mode()=='cancel-before-input' and native and session!='metadata'):
    (state/'quota-ready').touch()
    while not (root/'quota-release').exists():time.sleep(.002)
   reply(i,quota())

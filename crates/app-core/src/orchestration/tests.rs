@@ -64,7 +64,6 @@ impl Fixture {
         )?;
         let flow = store.start_workflow(task.id, request)?;
         let policy = Policy {
-            account_credits: Default::default(),
             revision: "fixture".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
@@ -106,10 +105,6 @@ impl Fixture {
             instructions: "Inspect".into(),
             attempt_id: self.flow.calls.len() as i64 + 1,
             report: Some("Observed files".into()),
-            review_revision: Some(store::task_workspace_revision(
-                &self.store.db,
-                &self.store.task(self.flow.task_id)?.workspace,
-            )?),
         });
         Ok(())
     }
@@ -157,6 +152,80 @@ fn stopped() -> StopEvidence {
 }
 
 #[test]
+fn a_resumed_lead_does_not_resend_its_previous_report_as_instructions() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let data: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/smoke_context.json"))?;
+    let response = data["previous_response"].as_str().unwrap();
+    let answer = data["answer"].as_str().unwrap();
+    f.flow.last_response = Some(response.into());
+    f.store.save_workflow(&mut f.flow)?;
+    f.store
+        .send_message(f.flow.task_id, "smoke-answer", answer)?;
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    let crew = f.store.task_crew_revision(f.flow.task_id)?;
+    let request = storage::lead_request(&crew, &f.flow, &f.flow.feedback)?;
+    let (after, ids) = prompt::build(&f.store, &f.flow, &request, true, true)?;
+    let mut old = f.flow.clone();
+    old.feedback = response.into();
+    let request = storage::lead_request(&crew, &old, &old.feedback)?;
+    let (before, _) = prompt::build(&f.store, &old, &request, true, true)?;
+    let completion = after.input.pieces["completion"] + 2;
+    assert_eq!(before.input.total_bytes, 1180 + completion);
+    assert_eq!(after.input.total_bytes, 136 + completion);
+    assert_eq!(ids.len(), 1);
+    assert_eq!(after.text.matches(answer).count(), 1);
+    assert!(!after.text.contains(response));
+    let request = storage::lead_request(&crew, &f.flow, &f.flow.feedback)?;
+    let (fresh, _) = prompt::build(&f.store, &f.flow, &request, true, false)?;
+    assert!(fresh.text.contains(response));
+    assert!(fresh.text.contains(answer));
+    Ok(())
+}
+
+#[test]
+fn completion_protocol_is_attached_to_the_lead_not_delegated_roles() -> Result<()> {
+    let f = Fixture::try_new()?;
+    let crew = f.store.task_crew_revision(f.flow.task_id)?;
+    let mut assignment = f.flow.source.assignment(f.flow.crew);
+    let rules = prompt::session_rules(&assignment, &crew.config)?;
+    assert!(rules.contains("call team_finish before your final report"));
+    assignment.role = crew
+        .config
+        .roles
+        .iter()
+        .find(|role| Some(role.id.as_str()) != crew.config.orchestrator.as_deref())
+        .unwrap()
+        .id
+        .clone();
+    assert!(
+        !prompt::session_rules(&assignment, &crew.config)?.contains("Task completion protocol:")
+    );
+    let finish = crate::role_tools::specs(&crew.config)
+        .into_iter()
+        .find(|spec| spec["name"] == crate::role_tools::FINISH)
+        .unwrap();
+    assert!(finish["description"]
+        .as_str()
+        .unwrap()
+        .contains("Required before the final report"));
+    for resumed in [false, true] {
+        let (lead, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, resumed)?;
+        assert_eq!(
+            lead.text
+                .matches("call team_finish before the final report")
+                .count(),
+            1
+        );
+        assert!(lead.input.pieces.contains_key("completion"));
+        let (worker, _) = prompt::build(&f.store, &f.flow, &f.flow.source, false, resumed)?;
+        assert!(!worker.input.pieces.contains_key("completion"));
+        assert!(!worker.text.contains("team_finish"));
+    }
+    Ok(())
+}
+
+#[test]
 fn review_is_optional_and_required_is_only_a_tool_description() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let crew = f.store.task_crew_revision(f.flow.task_id)?;
@@ -169,7 +238,7 @@ fn review_is_optional_and_required_is_only_a_tool_description() -> Result<()> {
     );
     assert_eq!(
         specs.len(),
-        roles.len() + 4,
+        roles.len() + 5,
         "The lead is not its own role tool"
     );
     let lead_tool =
@@ -194,14 +263,13 @@ fn review_is_optional_and_required_is_only_a_tool_description() -> Result<()> {
             json!(["instructions", "purpose"])
         );
     }
-    super::finish_guard(&f.store, &f.flow)?;
     f.store.finish_workflow(&mut f.flow)?;
     assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Completed);
     Ok(())
 }
 
 #[test]
-fn review_rejects_only_the_latest_work_role_even_across_read_only_calls() -> Result<()> {
+fn lead_can_choose_a_review_role_and_the_app_only_validates_its_settings() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let crew = f.store.task_crew_revision(f.flow.task_id)?;
     let call = |role: &str, purpose: &str| crate::role_tools::Call {
@@ -216,12 +284,11 @@ fn review_rejects_only_the_latest_work_role_even_across_read_only_calls() -> Res
     )?;
     f.record("implementation", Purpose::Work)?;
     f.record("verification", Purpose::ReadOnly)?;
-    assert!(crate::orchestration::workflow::role_request(
+    crate::orchestration::workflow::role_request(
         &crew,
         &f.flow,
-        &call("implementation", "review")
-    )
-    .is_err());
+        &call("implementation", "review"),
+    )?;
     let review = crate::orchestration::workflow::role_request(
         &crew,
         &f.flow,
@@ -242,32 +309,16 @@ fn review_rejects_only_the_latest_work_role_even_across_read_only_calls() -> Res
 }
 
 #[test]
-fn finish_uses_the_last_review_and_current_workspace_without_required_role_inference() -> Result<()>
-{
+fn finish_preserves_the_leads_judgment_after_more_work_or_changed_files() -> Result<()> {
     let mut f = Fixture::try_new()?;
-    f.record("implementation", Purpose::Work)?;
-    super::finish_guard(&f.store, &f.flow)?;
     f.record("verification", Purpose::Review)?;
-    super::finish_guard(&f.store, &f.flow)?;
-    f.record("implementation", Purpose::ReadOnly)?;
-    super::finish_guard(&f.store, &f.flow)?;
     f.record("implementation", Purpose::Work)?;
-    assert!(super::finish_guard(&f.store, &f.flow)
-        .unwrap_err()
-        .to_string()
-        .contains("Work was called"));
-    f.record("verification", Purpose::Review)?;
-    super::finish_guard(&f.store, &f.flow)?;
     std::fs::write(
         f.store.task(f.flow.task_id)?.workspace.join("changed"),
         "after review",
     )?;
-    assert!(super::finish_guard(&f.store, &f.flow)
-        .unwrap_err()
-        .to_string()
-        .contains("workspace changed"));
-    f.record("verification", Purpose::Review)?;
-    super::finish_guard(&f.store, &f.flow)?;
+    f.store.finish_workflow(&mut f.flow)?;
+    assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Completed);
     Ok(())
 }
 
@@ -373,6 +424,10 @@ fn fresh_lead_receives_saved_fetch_fallback_without_repeating_it() -> Result<()>
         .pieces
         .contains_key("starting_commit"));
     let mut git = GitWorkspace {
+        checkout_commit: None,
+        retired: false,
+        continued_after_merge: 0,
+        session_boundary: 0,
         task_id: task.id,
         source: task.workspace.clone(),
         directory: task.workspace,
@@ -425,6 +480,7 @@ fn pr_observations_keep_one_entry_per_url_without_restamping_the_same_tool() -> 
     let parent = f.parent()?;
     let record = |f: &mut Fixture, item: &str, pr: serde_json::Value| -> Result<i64> {
         let mut run = f.store.record_agent_tool(AgentToolRun {
+            started_ms: None,
             display: None,
             id: 0,
             attempt_id: parent.id,
@@ -603,5 +659,96 @@ fn fresh_lead_context_excludes_private_role_questions() -> Result<()> {
     assert!(prompt.text.contains("Observed files"));
     assert!(!prompt.text.contains("Private user question"));
     assert!(!prompt.text.contains("Private role answer"));
+    Ok(())
+}
+
+#[test]
+fn stopping_one_role_resumes_its_lead_after_cleanup_and_task_stop_wins() -> Result<()> {
+    for stop_task in [false, true] {
+        let mut f = Fixture::try_new()?;
+        let parent = f.parent()?;
+        let child = f.child(parent.id)?;
+        assert!(f.store.stop_role(f.flow.task_id, parent.id).is_err());
+        f.store.stop_role(f.flow.task_id, child.id)?;
+        assert!(f.store.stop_role(f.flow.task_id, child.id).is_err());
+        let mut incomplete = stopped();
+        incomplete.owned_processes_stopped = false;
+        f.store
+            .finish_attempt(child.id, Outcome::Cancelled, incomplete)?;
+        assert!(store::owns_lease(&f.store.db, &parent).is_err());
+        if stop_task {
+            f.store.cancel_task(f.flow.task_id)?;
+        }
+        f.store.reconcile_stop(child.id, stopped())?;
+        store::owns_lease(&f.store.db, &parent)?;
+        assert_eq!(
+            f.store.attempt(parent.id)?.stop_requested,
+            stop_task.then_some(Outcome::Cancelled)
+        );
+        assert!(f.store.stop_role(f.flow.task_id, child.id).is_err());
+        f.store.finish_attempt(
+            parent.id,
+            if stop_task {
+                Outcome::Cancelled
+            } else {
+                Outcome::Succeeded
+            },
+            stopped(),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn task_plan_roles_come_from_the_task_snapshot_and_legacy_decisions_still_read() -> Result<()> {
+    let f = Fixture::try_new()?;
+    let crew = f.store.task_crew_revision(f.flow.task_id)?;
+    let id = &crew.config.roles[0].id;
+    let plan: crate::TaskPlan = serde_json::from_value(json!({
+        "goal":"Ship", "items":[{"id":"one","text":"Implement","done":false,"running":true,"role_id":id,
+            "role":{"id":"fake","name":"Spoofed","symbol":"bug"}}],
+        "decisions":[{"text":"Keep the existing storage","source_role_id":id},"Legacy note"]
+    }))?;
+    f.store.save_task_plan(f.flow.task_id, &plan)?;
+    let saved = f.store.task_plan(f.flow.task_id)?;
+    assert_eq!(saved.items[0].role.as_ref().unwrap().id, *id);
+    assert_eq!(saved.items[0].role, saved.decisions[0].source_role);
+    assert!(saved.items[0].running);
+    assert_eq!(saved.decisions[1].text, "Legacy note");
+    let mut invalid = saved.clone();
+    invalid.items[0].role_id = Some("not-in-this-team".into());
+    assert!(f.store.save_task_plan(f.flow.task_id, &invalid).is_err());
+    invalid = saved;
+    invalid.items[0].done = true;
+    assert!(f.store.save_task_plan(f.flow.task_id, &invalid).is_err());
+    Ok(())
+}
+
+#[test]
+fn queued_input_finish_rejection_preserves_input_and_explains_automatic_delivery() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    f.store.send_message(
+        f.flow.task_id,
+        "queued-during-lead",
+        "Please include the new instruction",
+    )?;
+    let before = serde_json::to_value(&f.flow)?;
+    for _ in 0..2 {
+        let error = f
+            .store
+            .finish_workflow(&mut f.flow)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("delivered automatically when this turn ends"));
+        assert!(error.contains("without retrying this call"));
+        assert_eq!(f.store.pending_messages(f.flow.task_id)?, 1);
+        assert_eq!(serde_json::to_value(&f.flow)?, before);
+        assert_ne!(f.store.task(f.flow.task_id)?.state, TaskState::Completed);
+    }
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    assert_eq!(f.store.pending_messages(f.flow.task_id)?, 0);
+    assert!(!f.store.apply_pending_messages(&mut f.flow)?);
+    f.store.finish_workflow(&mut f.flow)?;
+    assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Completed);
     Ok(())
 }

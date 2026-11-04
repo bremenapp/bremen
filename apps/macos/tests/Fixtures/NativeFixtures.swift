@@ -27,9 +27,9 @@ func fixtureHome(tasks: [JSON] = []) -> JSON {
     ]),
     "default_team": fixtureJSON(#"{"id":1,"revision":1}"#),
     "connections": fixtureJSON(#"""
-      [{"provider":"codex","usage_provider":"openai","display_name":"Codex","brand_key":"openai","model_menu_order":1,"multiple_accounts":true,"credits_tooltip":"Allows speeds that use credits outside your plan","executable":null,"inheritance":[]},
-       {"provider":"claude","usage_provider":"anthropic","display_name":"Claude","brand_key":"anthropic","model_menu_order":0,"multiple_accounts":true,"credits_tooltip":"Fast uses usage credits outside your plan. Your Anthropic account sets the budget; costs shown are estimates","executable":null,"inheritance":[]},
-       {"provider":"antigravity","usage_provider":"google","display_name":"Antigravity","brand_key":"google","model_menu_order":2,"multiple_accounts":false,"credits_tooltip":"Allows your personal AI credits","executable":null,"inheritance":[]}]
+      [{"provider":"codex","usage_provider":"openai","display_name":"Codex","brand_key":"openai","model_menu_order":1,"multiple_accounts":true,"executable":null,"inheritance":[]},
+       {"provider":"claude","usage_provider":"anthropic","display_name":"Claude","brand_key":"anthropic","model_menu_order":0,"multiple_accounts":true,"executable":null,"inheritance":[]},
+       {"provider":"antigravity","usage_provider":"google","display_name":"Antigravity","brand_key":"google","model_menu_order":2,"multiple_accounts":false,"executable":null,"inheritance":[]}]
       """#),
     "clients": .array([]), "catalog": .array([]), "projects": .array([]),
     "project_preferences": .object([:]), "chats": .array([]), "next_before": .null,
@@ -53,7 +53,7 @@ func fixtureThreadItem(_ ordinal: Int, text: String = "saved", revision: Int64? 
     "revision": .integer(revision ?? Int64(ordinal)),
     "value": .object(["notice": .object(["id": .string("event-\(ordinal)"), "text": .string(text)])]),
     "summary_text": .null,
-    "render": fixtureJSON(#"{"activity":[],"work":{},"files":[],"streaming":false,"question_from":null}"#),
+    "render": fixtureJSON(#"{"activity":[],"work":{},"files":[],"streaming":false}"#),
   ])
 }
 func fixtureThread(_ items: [JSON] = [], seq: Int64 = 0, hasEarlier: Bool = false, total: Int? = nil) -> JSON {

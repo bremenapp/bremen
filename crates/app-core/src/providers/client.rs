@@ -15,8 +15,17 @@ use crate::{
 };
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+pub(crate) fn account_email(value: &Value) -> Option<String> {
+    value
+        .pointer("/account/email")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty() && s.len() <= 320 && !s.chars().any(char::is_control))
+        .map(str::to_owned)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -57,6 +66,10 @@ pub struct Client {
     /// Bound by metadata discovery, never inferred from a display name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// Display-only email from the verified CLI account handshake. Never an
+    /// execution identity or a credential; absent when the CLI does not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_email: Option<String>,
     /// None retains the existing CLI login. Managed accounts use separate homes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<PathBuf>,
@@ -139,6 +152,7 @@ impl Client {
             .as_nanos();
         self.connection_error = None;
         self.account = Some(discovery.account().to_owned());
+        self.account_email = discovery.account_email().map(str::to_owned);
         self.cli_version = Some(discovery.cli_version().to_owned());
         self.compatibility = Some(discovery.compatibility());
         self.rehearsal = discovery.rehearsal().cloned();
@@ -175,18 +189,15 @@ impl Client {
             && self.executable == other.executable
     }
 
-    /// Installation maintenance uses the selected launcher and its companion
-    /// runtime, without opening a model session or changing an account profile.
-    pub fn update_command(&self) -> Result<crate::supervisor::ProcessCommand> {
-        self.validate()?;
-        let mut command = launcher::command(&self.executable)?;
-        command.args = self
-            .provider
-            .update_arguments()
-            .iter()
-            .map(|s| (*s).into())
-            .collect();
-        Ok(command)
+    /// Retain the current display name and any previously verified email that
+    /// this metadata result omits. Other connection evidence stays unchanged.
+    pub fn retain_display_metadata(&mut self, current: &Self) {
+        if self.same_connection(current) {
+            self.label = current.label.clone();
+            if self.account_email.is_none() {
+                self.account_email = current.account_email.clone();
+            }
+        }
     }
 
     pub fn installed_version(&self, workspace: &Path) -> Result<String> {
@@ -204,6 +215,7 @@ impl Client {
             provider,
             executable,
             account: None,
+            account_email: None,
             profile: None,
             label: None,
             cli_version: None,
@@ -248,26 +260,6 @@ impl Client {
         Ok(())
     }
 
-    /// Official login only; the CLI owns OAuth, credential storage and refresh.
-    pub fn login_command(&self) -> Result<crate::supervisor::ProcessCommand> {
-        self.validate()?;
-        ensure!(
-            self.profile.is_some(),
-            "A separate account profile is required"
-        );
-        match self.provider {
-            Provider::Codex => {
-                crate::codex::login_command(&self.executable, self.profile.as_deref())
-            }
-            Provider::Claude => {
-                crate::claude::login_command(&self.executable, self.profile.as_deref())
-            }
-            Provider::Antigravity => {
-                anyhow::bail!("This provider does not support adding accounts")
-            }
-        }
-    }
-
     pub fn validate_login_support(&self, version: &str, help: Result<String>) -> Result<()> {
         let check = compatibility::Check::new(self.provider, version);
         let help = check.require("subscription sign-in options", help)?;
@@ -286,8 +278,29 @@ impl Client {
         )
     }
 
-    /// Reads only account usage metadata; saved connection compatibility is unchanged.
-    pub fn read_usage(&self, store: &mut Store, workspace: &Path) -> Result<()> {
+    /// Reports the display email from the same verified account response.
+    /// Claude reports it before usage, including when the usage read later fails.
+    /// A cached session or omitted email emits nothing; no extra read is made.
+    pub fn read_usage(
+        &self,
+        store: &mut Store,
+        workspace: &Path,
+        on_account: impl FnMut(String),
+    ) -> Result<()> {
+        self.read_usage_inner(store, workspace, false, on_account)
+    }
+    /// A cached/owned usage session is not evidence that a failed connection
+    /// recovered. Reconnection requires a fresh official account/usage RPC.
+    pub(crate) fn probe_connection(&self, store: &mut Store, workspace: &Path) -> Result<()> {
+        self.read_usage_inner(store, workspace, true, |_| {})
+    }
+    fn read_usage_inner(
+        &self,
+        store: &mut Store,
+        workspace: &Path,
+        require_read: bool,
+        mut on_account: impl FnMut(String),
+    ) -> Result<()> {
         let probe = MetadataProbe::start(self.provider, "usage");
         let result = (|| {
             self.validate()?;
@@ -295,7 +308,7 @@ impl Client {
                 .account
                 .as_deref()
                 .ok_or_else(|| anyhow::anyhow!("Connect an account before reading usage."))?;
-            if UsageSession::contains(store, self.provider, account) {
+            if !require_read && UsageSession::contains(store, self.provider, account) {
                 return Ok(());
             }
             match self.provider {
@@ -305,13 +318,20 @@ impl Client {
                     workspace,
                     self.profile.as_deref(),
                     account,
-                ),
+                )
+                .map(|email| {
+                    if let Some(email) = email {
+                        on_account(email);
+                    }
+                }),
                 Provider::Claude => claude::read_usage(
                     store,
                     &self.executable,
                     workspace,
                     self.profile.as_deref(),
                     account,
+                    !require_read,
+                    on_account,
                 ),
                 Provider::Antigravity => {
                     antigravity::read_account_usage(store, &self.executable, account)
@@ -322,23 +342,13 @@ impl Client {
     }
 
     pub fn discover(&self, store: &mut Store, workspace: &Path) -> Result<Discovery> {
-        self.discover_with_credits(store, workspace, false)
+        self.discover_with_progress(store, workspace, &mut |_| {})
     }
-    pub fn discover_with_credits(
-        &self,
-        store: &mut Store,
-        workspace: &Path,
-        allow_credits: bool,
-    ) -> Result<Discovery> {
-        self.discover_with_progress(store, workspace, allow_credits, &mut |_| {})
-    }
-
     /// Refresh account/configuration evidence; invalid saved evidence requires one full discovery.
     pub fn discover_for_execution(
         &self,
         store: &mut Store,
         workspace: &Path,
-        allow_credits: bool,
         assignment: &Assignment,
     ) -> Result<Discovery> {
         let probe = MetadataProbe::start(self.provider, "execution_selected");
@@ -406,19 +416,15 @@ impl Client {
             {
                 let read = match client.provider {
                     Provider::Codex => {
-                        CodexDiscovery::read_for_execution(store, &client, workspace, allow_credits)
+                        CodexDiscovery::read_for_execution(store, &client, workspace, false)
                             .map(Discovery::Codex)
                     }
                     Provider::Claude => ClaudeDiscovery::read_for_execution(
-                        store,
-                        &client,
-                        workspace,
-                        allow_credits,
-                        assignment,
+                        store, &client, workspace, false, assignment,
                     )
                     .map(Discovery::Claude),
                     Provider::Antigravity => {
-                        AntigravityDiscovery::read_for_execution(store, &client, allow_credits)
+                        AntigravityDiscovery::read_for_execution(store, &client, false)
                             .map(Discovery::Antigravity)
                     }
                 };
@@ -450,7 +456,7 @@ impl Client {
             }
             let mut updated = client.clone();
             let result = client
-                .discover_metadata(store, workspace, allow_credits, &mut |_| {})
+                .discover_metadata(store, workspace, &mut |_| {})
                 .and_then(|discovery| {
                     updated.accept_discovery(&discovery)?;
                     Ok(discovery)
@@ -476,7 +482,7 @@ impl Client {
                     "Check the connection again because a newer check finished before this result could be saved."
                 );
                 // Metadata cannot replace a name edited while the CLI was being read.
-                updated.label = saved.label.clone();
+                updated.retain_display_metadata(saved);
             }
             if let Some(policy) = &store.metadata_policy {
                 policy.save_connection(&updated, catalog.as_deref())?;
@@ -513,11 +519,10 @@ impl Client {
         &self,
         store: &mut Store,
         workspace: &Path,
-        allow_credits: bool,
         progress: &mut dyn FnMut(ConnectionStage),
     ) -> Result<Discovery> {
         let probe = MetadataProbe::start(self.provider, "connection");
-        let result = self.discover_metadata(store, workspace, allow_credits, progress);
+        let result = self.discover_metadata(store, workspace, progress);
         probe.finish(result)
     }
 
@@ -525,7 +530,6 @@ impl Client {
         &self,
         store: &mut Store,
         workspace: &Path,
-        allow_credits: bool,
         progress: &mut dyn FnMut(ConnectionStage),
     ) -> Result<Discovery> {
         self.validate()?;
@@ -538,7 +542,7 @@ impl Client {
                 store,
                 &self.executable,
                 workspace,
-                allow_credits,
+                false,
                 self.profile.as_deref(),
                 self.rehearsal.as_ref(),
                 progress,
@@ -548,7 +552,7 @@ impl Client {
                 store,
                 &self.executable,
                 workspace,
-                allow_credits,
+                false,
                 self.profile.as_deref(),
                 progress,
             )
@@ -556,7 +560,7 @@ impl Client {
             Provider::Antigravity => AntigravityDiscovery::read_with_rehearsal(
                 store,
                 &self.executable,
-                allow_credits,
+                false,
                 self.rehearsal.as_ref(),
                 progress,
             )
@@ -592,6 +596,15 @@ impl Discovery {
             Self::Codex(d) => &d.account,
             Self::Claude(d) => &d.account,
             Self::Antigravity(d) => &d.account,
+        }
+    }
+
+    #[must_use]
+    pub fn account_email(&self) -> Option<&str> {
+        match self {
+            Self::Codex(d) => d.account_email.as_deref(),
+            Self::Claude(d) => d.account_email.as_deref(),
+            Self::Antigravity(_) => None,
         }
     }
 
@@ -695,7 +708,7 @@ pub enum ApprovalDecision {
     Cancel,
 }
 
-/// A response to the exact pending request. Content is only for MCP elicitation;
+/// A response to the exact pending request. Content contains native question or approval data;
 /// it stays in memory and is never reused for another request.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ApprovalResponse {
@@ -944,6 +957,13 @@ impl NativeSession {
             }
         }
     }
+    pub fn pending_approval_count(&self) -> usize {
+        match self {
+            Self::Codex(s, _) => s.pending_approval_count(),
+            Self::Claude(s, _) => s.pending_approval_count(),
+            Self::Antigravity(s, _) => usize::from(s.pending_approval().is_some()),
+        }
+    }
     pub fn pending_approval(&self) -> Option<NativeApproval> {
         match self {
             Self::Codex(s, _) => s.pending_approval().cloned().map(NativeApproval::Codex),
@@ -991,6 +1011,14 @@ impl NativeSession {
         response: &ApprovalResponse,
     ) -> Result<()> {
         if let (Self::Codex(s, _), NativeApproval::Codex(r)) = (&mut *self, request) {
+            return s.answer_approval_content(
+                store,
+                r,
+                response.decision,
+                response.content.as_ref(),
+            );
+        }
+        if let (Self::Claude(s, _), NativeApproval::Claude(r)) = (&mut *self, request) {
             return s.answer_approval_content(
                 store,
                 r,

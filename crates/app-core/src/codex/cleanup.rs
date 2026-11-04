@@ -282,6 +282,15 @@ fn conversations(store: &Store, task_id: i64) -> Result<Vec<Conversation>> {
                 (None, Some(_)) => false,
             });
         if let Some(previous) = previous {
+            ensure!(
+                previous.state.workspace.is_none()
+                    || state.workspace.is_none()
+                    || previous.state.workspace == state.workspace,
+                "The Codex conversation has conflicting working directories; cleanup is pending"
+            );
+            if previous.state.workspace.is_none() {
+                previous.state.workspace = state.workspace;
+            }
             previous.attempts.push(attempt);
             previous.state.conversation_deleted &= state.conversation_deleted;
         } else {
@@ -394,6 +403,7 @@ fn delete(
         state,
         attempts,
     } = conversation;
+    let workspace = state.workspace.as_deref().unwrap_or(workspace);
     let executable = client
         .map(|c| c.executable.as_path())
         .or_else(|| state.storage.as_ref().map(|s| s.executable.as_path()))

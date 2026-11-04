@@ -386,7 +386,7 @@ fn signal_group(record: &ProcessRecord, signal: i32, child: Option<&Child>) -> R
         .try_fold(false, |found, identity| -> Result<bool> {
             Ok(found
                 || observe(identity.pid)?
-                    .is_some_and(|p| p.identity == *identity && p.pgid == leader.pid))
+                    .is_some_and(|p| p.identity == *identity && p.pgid == leader.pid && !p.zombie))
         })?;
     if !anchored {
         return Ok(());
@@ -394,15 +394,7 @@ fn signal_group(record: &ProcessRecord, signal: i32, child: Option<&Child>) -> R
     // SAFETY: kill takes no pointers. The unreaped child or verified process
     // identity still anchors this owned process group; std only signals one child.
     if unsafe { libc::kill(-leader.pid, signal) } != 0 {
-        let error = io::Error::last_os_error();
-        crate::diagnostic!(
-            "process",
-            "{} {} not delivered to group {}: {error}",
-            owner_label(record.owner),
-            signal_name(signal),
-            leader.pid
-        );
-        signal_error(leader, child, error)?;
+        report_signal_error(record, signal, child, io::Error::last_os_error())?;
     } else {
         crate::diagnostic!(
             "process",
@@ -413,6 +405,93 @@ fn signal_group(record: &ProcessRecord, signal: i32, child: Option<&Child>) -> R
         );
     }
     Ok(())
+}
+
+fn report_signal_error(
+    record: &ProcessRecord,
+    signal: i32,
+    child: Option<&Child>,
+    error: io::Error,
+) -> Result<()> {
+    let leader = record.leader.as_ref().context("missing group identity")?;
+    let result = signal_error(leader, child, error);
+    match &result {
+        Ok(()) => crate::diagnostic!(
+            "process",
+            "{} group {} already stopped before {}",
+            owner_label(record.owner),
+            leader.pid,
+            signal_name(signal)
+        ),
+        Err(error) => crate::diagnostic!(
+            "process",
+            "{} {} not delivered to group {}: {error}",
+            owner_label(record.owner),
+            signal_name(signal),
+            leader.pid
+        ),
+    }
+    result
+}
+
+pub(crate) fn owned_members(store: &mut Store, attempt_id: i64) -> Result<Vec<ProcessIdentity>> {
+    let attempt = store.attempt(attempt_id)?;
+    if attempt.ended_ms.is_some() {
+        return Ok(Vec::new());
+    }
+    let Some(mut record) = store.process(attempt_id)? else {
+        return Ok(Vec::new());
+    };
+    if !matches!(
+        record.phase,
+        ProcessPhase::Running | ProcessPhase::Registered
+    ) {
+        return Ok(Vec::new());
+    }
+    let leader = record
+        .leader
+        .as_ref()
+        .context("missing group identity")?
+        .pid;
+    Ok(refresh(store, &mut record, None)?
+        .into_iter()
+        .filter(|p| !p.zombie && p.identity.pid != leader)
+        .map(|p| p.identity)
+        .collect())
+}
+
+pub(crate) fn stop_member(identity: &ProcessIdentity) -> Result<()> {
+    for (signal, wait) in [(libc::SIGTERM, TERM_WAIT), (libc::SIGKILL, KILL_WAIT)] {
+        let Some(current) = observe(identity.pid)? else {
+            return Ok(());
+        };
+        ensure!(
+            current.identity == *identity,
+            "The server process changed. Reload it."
+        );
+        if current.zombie {
+            return Ok(());
+        }
+        // SAFETY: kill takes no pointers; the kernel start identity was checked above.
+        if unsafe { libc::kill(identity.pid, signal) } != 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ESRCH) {
+                return Ok(());
+            }
+            return Err(error.into());
+        }
+        let deadline = Instant::now() + wait;
+        loop {
+            if observe(identity.pid)?.is_none_or(|p| p.identity != *identity || p.zombie) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(STOP_POLL);
+        }
+    }
+    bail!("The server has not stopped yet")
 }
 fn signal_error(leader: &ProcessIdentity, child: Option<&Child>, error: io::Error) -> Result<()> {
     if error.raw_os_error() == Some(libc::ESRCH) {

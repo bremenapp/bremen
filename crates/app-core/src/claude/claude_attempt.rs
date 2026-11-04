@@ -23,6 +23,11 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+// Reported Claude 2.1.305 get_usage timings were 12–16.9s; one hung beyond 60s.
+// Give working screen reads headroom, but bound hangs at 45s. Recovery and
+// execution RPCs keep their existing budget; shutdown never joins screen reads.
+const SCREEN_USAGE_WAIT: Duration = Duration::from_secs(45);
+
 /// The initial control handshake identifies the account without a model turn.
 pub(crate) fn read_usage(
     store: &mut Store,
@@ -30,6 +35,8 @@ pub(crate) fn read_usage(
     workspace: &Path,
     profile: Option<&Path>,
     expected_account: &str,
+    for_screen: bool,
+    mut on_account: impl FnMut(String),
 ) -> Result<()> {
     let mut spec = command(executable, None, None)?;
     apply_profile(&mut spec, profile);
@@ -44,7 +51,19 @@ pub(crate) fn read_usage(
         account == expected_account,
         "The Claude account changed while reading usage."
     );
-    let usage = wire.call("get_usage", json!({}), wire::metadata)?;
+    if let Some(email) = crate::providers::account_email(&init) {
+        on_account(email);
+    }
+    let usage = wire.call_with_timeout(
+        "get_usage",
+        json!({}),
+        if for_screen {
+            SCREEN_USAGE_WAIT
+        } else {
+            RPC_WAIT
+        },
+        wire::metadata,
+    )?;
     // Screen read failures preserve the entire last snapshot, including display-only windows.
     protocol::quota(&account, &usage, now()?)?;
     guard.stop()?;
@@ -160,13 +179,6 @@ pub(super) fn apply_profile(spec: &mut ProcessCommand, profile: Option<&Path>) {
         spec.env
             .insert("CLAUDE_CONFIG_DIR".into(), profile.as_os_str().into());
     }
-}
-
-pub(crate) fn login_command(executable: &Path, profile: Option<&Path>) -> Result<ProcessCommand> {
-    let mut spec = command(executable, None, None)?;
-    spec.args = ["auth", "login", "--claudeai"].map(Into::into).to_vec();
-    apply_profile(&mut spec, profile);
-    Ok(spec)
 }
 
 pub(super) fn configure_speed(spec: &mut ProcessCommand, fast: bool) -> Result<()> {
@@ -380,7 +392,7 @@ pub(super) fn merge_quota(
                 reported.contains(&o.bucket)
                     || (merged.blocked && merged.exhaustion_only && o.used_percent == 100.0)
             });
-            // A fresh unknown setting revokes previous opt-in evidence.
+            // A fresh unknown billing setting replaces the previous CLI observation.
             // Only sparse rate events may retain the previous setting.
             merged.credits_enabled = credits_enabled;
         }
@@ -535,6 +547,7 @@ pub struct ClaudeDiscovery {
     pub(super) executable: PathBuf,
     pub(super) profile: Option<PathBuf>,
     pub account: String,
+    pub account_email: Option<String>,
     pub plan: String,
     pub models: Vec<ClaudeModel>,
     pub model_catalog: crate::providers::ModelCatalogDiagnostics,
@@ -671,6 +684,7 @@ impl ClaudeDiscovery {
             executable: client.executable.clone(),
             profile: client.profile.clone(),
             account,
+            account_email: crate::providers::account_email(&init),
             plan,
             models: serde_json::from_value(evidence.models.clone())?,
             model_catalog: client
@@ -979,6 +993,7 @@ impl ClaudeDiscovery {
             executable: executable.into(),
             profile: profile.map(Path::to_path_buf),
             account,
+            account_email: crate::providers::account_email(&init),
             plan,
             models,
             model_catalog,
@@ -1194,16 +1209,17 @@ impl ClaudeAttempt {
             tools,
         };
         store.save_provider_state(id, &this.state)?;
-        if let Err(error) = this.refresh(store) {
-            // --resume can exit before initialization when the CLI lost its
-            // transcript. No user turn or native tool was sent on this process.
-            if (attempt.question_for.is_some() || store.conversation_run(attempt.id)?.is_some())
-                && this.state.resumed
-                && this.state.turns_started == 0
-                && !this.state.external_writers_possible
-                && this.wire.output_closed()
-            {
-                let proof = this
+        let startup = (|| -> Result<()> {
+            if let Err(error) = this.refresh(store) {
+                // --resume can exit before initialization when the CLI lost its
+                // transcript. No user turn or native tool was sent on this process.
+                if (attempt.question_for.is_some() || store.conversation_run(attempt.id)?.is_some())
+                    && this.state.resumed
+                    && this.state.turns_started == 0
+                    && !this.state.external_writers_possible
+                    && this.wire.output_closed()
+                {
+                    let proof = this
                     .running
                     .as_mut()
                     .context("The Claude process is missing")?
@@ -1221,30 +1237,38 @@ impl ClaudeAttempt {
                             confirmed_by: None,
                         },
                     )?;
-                ensure!(
-                    proof.confirmed(),
-                    "The unavailable session still requires cleanup"
-                );
-                return Err(crate::providers::ResumeUnavailable.into());
+                    ensure!(
+                        proof.confirmed(),
+                        "The unavailable session still requires cleanup"
+                    );
+                    return Err(crate::providers::ResumeUnavailable.into());
+                }
+                return Err(error);
+            }
+            let m = this.rpc(store, "mcp_status", json!({}))?;
+            native::validate_mcp(&m)?;
+            let dialog = this.rpc(store, "get_sandbox_dialog", json!({}))?;
+            let rules = this.rpc(store, "list_permission_rules", json!({}))?;
+            sandbox::verify(
+                &dialog,
+                &rules,
+                &forced,
+                &workspace,
+                this.assignment.writes_workspace,
+            )?;
+            if this.tools.enabled() {
+                wire::wait_tools(&m, || this.rpc(store, "mcp_status", json!({})))?;
+            }
+            this.state.isolation_verified = true;
+            store.save_provider_state(id, &this.state)?;
+            Ok(())
+        })();
+        if let Err(error) = startup {
+            if store.attempt(id)?.stop_requested == Some(Outcome::Cancelled) {
+                this.abort(store, Outcome::Cancelled)?;
             }
             return Err(error);
         }
-        let m = this.rpc(store, "mcp_status", json!({}))?;
-        native::validate_mcp(&m)?;
-        let dialog = this.rpc(store, "get_sandbox_dialog", json!({}))?;
-        let rules = this.rpc(store, "list_permission_rules", json!({}))?;
-        sandbox::verify(
-            &dialog,
-            &rules,
-            &forced,
-            &workspace,
-            this.assignment.writes_workspace,
-        )?;
-        if this.tools.enabled() {
-            wire::wait_tools(&m, || this.rpc(store, "mcp_status", json!({})))?;
-        }
-        this.state.isolation_verified = true;
-        store.save_provider_state(id, &this.state)?;
         Ok(this)
     }
     pub(super) fn rpc(&mut self, store: &mut Store, name: &str, data: Value) -> Result<Value> {
@@ -1296,6 +1320,10 @@ impl ClaudeAttempt {
         let params = json!({"sdkMcpServers":if self.tools.enabled() { vec![crate::role_tools::SERVER] } else { vec![] },"hooks":{}});
         let init = self.rpc(store, "initialize", params)?;
         ensure!(
+            init["current_permission_mode"] == "auto",
+            "Claude did not apply auto mode for this execution"
+        );
+        ensure!(
             protocol::account(&init)?.0 == self.state.account,
             "The signed-in Claude account changed"
         );
@@ -1318,15 +1346,8 @@ impl ClaudeAttempt {
             .as_ref()
             .is_some_and(|s| s.preferences.speed == Speed::Fast)
         {
-            ensure!(
-                self.policy.allows_credits(
-                    crate::providers::Provider::Claude,
-                    &self.assignment.model.account
-                ) && fast_ready(&init)
-                    && protocol::models(&init)?
-                        .iter()
-                        .any(|m| m.model == self.assignment.model.model && m.supports_fast),
-                "Could not verify Claude Fast availability"
+            anyhow::bail!(
+                "Claude Fast uses credits outside the plan, which Bremen 0.1 does not support"
             );
         }
         let settings = self.rpc(store, "get_settings", json!({}))?;
@@ -1537,6 +1558,15 @@ impl ClaudeAttempt {
             }
             "system" => self.system(store, &value)?,
             "assistant" => {
+                if value.get("error").and_then(Value::as_str) == Some("authentication_failed") {
+                    let attempt = store.attempt(self.state.attempt_id)?;
+                    if attempt.parent_attempt.is_none() {
+                        store.record_lead_error(
+                            attempt.task_id,
+                            &crate::LeadStopReason::SignedOut.into(),
+                        )?;
+                    }
+                }
                 self.assistant(store, &value)?;
                 if let Some(mut observed) = value
                     .get("message")
@@ -1552,11 +1582,7 @@ impl ClaudeAttempt {
                     if observed.applied != Some(requested) {
                         observed.reason = Some("The applied speed differs from the requested speed. This usage report provides no reason for the change.".into());
                     }
-                    let unauthorized = observed.applied == Some(Speed::Fast)
-                        && !self.policy.allows_credits(
-                            crate::providers::Provider::Claude,
-                            &self.assignment.model.account,
-                        );
+                    let unauthorized = observed.applied == Some(Speed::Fast);
                     store.record_speed_observation(self.state.attempt_id, observed)?;
                     if unauthorized {
                         self.interrupt(store, Outcome::Fallback)?;
@@ -2106,11 +2132,32 @@ impl ClaudeAttempt {
         Ok(evidence)
     }
     pub fn abort(&mut self, store: &mut Store, outcome: Outcome) -> Result<StopEvidence> {
+        // No input was submitted, so this execution cannot have queued a turn
+        // or launched a provider task. Killing its local startup is sufficient.
+        let before_input = self.state.turns_started == 0
+            && !self.state.external_writers_possible
+            && self.state.deferred_turns.is_empty()
+            && self.native.tools.is_empty()
+            && self.native.children.is_empty()
+            && self.native.unlinked_tasks.is_empty()
+            && self.native.background.is_empty();
+        let provider = if before_input {
+            ProviderStop {
+                scope: StopScope::OwnedProcesses,
+                attempt_id: Some(self.state.attempt_id),
+                provider_finished: true,
+                external_writers_stopped: false,
+                detail: "No user input was submitted in this execution; no provider turn or task was started.".into(),
+                confirmed_by: None,
+            }
+        } else {
+            ProviderStop::default()
+        };
         self.state.protocol_failed = true;
         store.save_provider_state(self.state.attempt_id, &self.state)?;
         self.running
             .as_mut()
             .context("The Claude process is missing")?
-            .stop(store, outcome, ProviderStop::default())
+            .stop(store, outcome, provider)
     }
 }

@@ -1,6 +1,91 @@
 use super::*;
 use crate::test_support::Project;
 
+thread_local! {
+    static AFTER_ATTEMPT_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn after_attempt_read() {
+    if let Some(hook) = AFTER_ATTEMPT_READ.with_borrow_mut(Option::take) {
+        hook();
+    }
+}
+
+struct ReadHook;
+impl ReadHook {
+    fn install(hook: impl FnOnce() + 'static) -> Self {
+        AFTER_ATTEMPT_READ.with_borrow_mut(|slot| {
+            assert!(slot.is_none());
+            *slot = Some(Box::new(hook));
+        });
+        Self
+    }
+}
+impl Drop for ReadHook {
+    fn drop(&mut self) {
+        AFTER_ATTEMPT_READ.with_borrow_mut(|slot| *slot = None);
+    }
+}
+
+#[test]
+fn execution_never_combines_finished_memory_with_an_older_cleanup_receipt() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let (client, settings, policy) =
+        crate::conversations::tests::setup(&mut project, crate::test_support::Provider::Codex)?;
+    let conversation = project
+        .store
+        .create_conversation(&project.workspace, settings.clone())?;
+    project
+        .store
+        .send_conversation_message(conversation.id, "one", "Complete this turn", None)?;
+    let mut session =
+        ConversationSession::start(Store::open(&project.db)?, conversation.id, &client, &policy)?;
+    let state = Arc::new(Mutex::new(WorkerState {
+        started: true,
+        ..WorkerState::default()
+    }));
+    let (answers, _) = mpsc::sync_channel(1);
+    let mut runtime = ConversationRuntime::new();
+    runtime.workers.insert(
+        conversation.id,
+        Worker {
+            settings,
+            stop: Arc::new(AtomicBool::new(false)),
+            state: state.clone(),
+            answers,
+            handle: None,
+            retained: None,
+            signal: project.store.change_signal(),
+            wake: Arc::new(Condvar::new()),
+        },
+    );
+    let finishing = state.clone();
+    let _hook = ReadHook::install(move || {
+        crate::conversations::tests::complete(&mut session).unwrap();
+        // A snapshot may keep completion publication waiting until its read
+        // ends; otherwise publish it between the durable and in-memory reads.
+        if let Ok(mut state) = finishing.try_lock() {
+            state.finished = true;
+        }
+    });
+    let snapshot = runtime.execution(&project.store, conversation.id)?;
+    assert!(
+        snapshot.active
+            || snapshot
+                .attempt
+                .as_ref()
+                .and_then(|a| a.stop.as_ref())
+                .is_some_and(StopEvidence::confirmed),
+        "{snapshot:?}"
+    );
+    state.lock().unwrap().finished = true;
+    let finished = runtime.execution(&project.store, conversation.id)?;
+    assert!(!finished.active);
+    assert!(finished.attempt.unwrap().stop.unwrap().confirmed());
+    runtime.shutdown()?;
+    Ok(())
+}
+
 #[test]
 fn recovery_collects_the_owner_after_finished_is_published() -> Result<()> {
     let mut project = Project::try_new()?;

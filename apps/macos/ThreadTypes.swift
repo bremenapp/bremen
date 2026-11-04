@@ -38,18 +38,11 @@ struct ThreadRender: Codable, NativeValue, Equatable {
   var work: [String: ThreadWorkSummary] = [:]
   var files: [FileTouch] = []
   var streaming = false
-  var question_from: ThreadQuestionOrigin?
 }
 struct ThreadRole: Codable, NativeValue, Equatable {
   let id: String
   let name: String?
   let symbol: RoleSymbol?
-}
-struct ThreadQuestionOrigin: Codable, NativeValue, Equatable {
-  let role: String
-  let symbol: RoleSymbol
-  // Whether that role's run ended in an error; nil in items stored before it was recorded.
-  var failed: Bool?
 }
 struct ThreadActivityLine: Codable, NativeValue, Equatable, Identifiable {
   let id: String
@@ -186,8 +179,7 @@ enum TrunkItem: Codable, NativeValue, Equatable {
 enum Clock {
   static func format(_ ms: Int64) -> String {
     let seconds = max(0, ms / 1000)
-    if seconds < 60 { return "\(seconds)s" }
-    if seconds < 3600 { return "\(seconds / 60)m \(seconds % 60)s" }
+    if seconds < 3600 { return "\(seconds / 60):" + String(format: "%02d", seconds % 60) }
     return "\(seconds / 3600)h \(seconds % 3600 / 60)m"
   }
 }

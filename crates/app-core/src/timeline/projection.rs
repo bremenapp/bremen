@@ -192,6 +192,9 @@ pub(crate) fn audit(
             )
         }
         "task_finished" => {
+            if crate::task_plan::is_chat(db, task_id)? {
+                return Ok(());
+            }
             let mut e = super::entry(TimelineKind::Result, "Task complete".into());
             e.payload = Some(TimelinePayload::Transition {
                 end_reason: AttemptEndReason::Completed,
@@ -265,6 +268,7 @@ pub(crate) fn audit(
             );
             e.payload = Some(TimelinePayload::Tool {
                 activity: ToolActivity {
+                    started_ms: run.started_ms,
                     turn_id: run.turn_id.clone(),
                     item_id: run.item_id.clone(),
                     status: run.status.clone(),

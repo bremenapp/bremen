@@ -220,6 +220,10 @@ impl ClaudeAttempt {
             .any(|tool| tool.permission != Some(false) && !subagents::is_tool(&tool.name)))
     }
 
+    pub(crate) fn pending_approval_count(&self) -> usize {
+        self.native.approvals.len()
+    }
+
     pub(crate) fn pending_approval(&self) -> Option<&ClaudeApproval> {
         self.native.approvals.first()
     }
@@ -315,6 +319,7 @@ impl ClaudeAttempt {
             let run = tool
                 .map(|tool| {
                     store.record_agent_tool(AgentToolRun {
+                        started_ms: None,
                         display: None,
                         id: 0,
                         attempt_id: self.state.attempt_id,
@@ -438,8 +443,26 @@ impl ClaudeAttempt {
         &mut self,
         store: &mut Store,
         request: &ClaudeApproval,
-        mut decision: ApprovalDecision,
+        decision: ApprovalDecision,
     ) -> Result<()> {
+        self.answer_approval_content(store, request, decision, None)
+    }
+    pub fn answer_approval_content(
+        &mut self,
+        store: &mut Store,
+        request: &ClaudeApproval,
+        mut decision: ApprovalDecision,
+        content: Option<&Value>,
+    ) -> Result<()> {
+        let question = request.params["tool_name"] == "AskUserQuestion";
+        if question {
+            super::question_input(&request.params, decision, content)?;
+        } else if let Some(content) = content {
+            ensure!(
+                super::approval_choice_response(&request.params, content)?.decision == decision,
+                "The platform response changed its approval decision"
+            );
+        }
         store.refresh_policy(
             store.attempt(self.state.attempt_id)?.task_id,
             &mut self.policy,
@@ -494,7 +517,19 @@ impl ClaudeAttempt {
         let allow = decision == ApprovalDecision::Approve;
         let denial = "The app did not authorize this tool execution";
         let response = if allow {
-            json!({"behavior":"allow","updatedInput":tool.input,"toolUseID":key})
+            let input = if question {
+                super::question_input(&request.params, decision, content)?
+                    .context("Question answers are missing")?
+            } else {
+                tool.input.clone()
+            };
+            let mut response = json!({"behavior":"allow","updatedInput":input,"toolUseID":key});
+            if !question {
+                if let Some(updates) = content.and_then(|value| value.get("updatedPermissions")) {
+                    response["updatedPermissions"] = updates.clone();
+                }
+            }
+            response
         } else {
             json!({"behavior":"deny","message":denial,"interrupt":decision == ApprovalDecision::Cancel,"toolUseID":key})
         };

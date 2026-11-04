@@ -68,6 +68,24 @@ pub(crate) fn conversation_matches<S: State>(
     previous: &crate::Attempt,
     target: Option<&str>,
 ) -> Result<bool> {
+    if let Some(git) = store.git_workspace(owner.task_id)? {
+        if previous.id <= git.session_boundary {
+            return Ok(false);
+        }
+    }
+    if owner.question_for.is_none() && owner.assignment.purpose == Some(crate::Purpose::Review) {
+        return Ok(false);
+    }
+    if owner.question_for.is_none() {
+        if let Some(binding) = &owner.assignment.crew {
+            let crew = store.crew_revision(binding.crew)?;
+            let role = crew.config.role(&owner.assignment.role)?;
+            // Old pinned snapshots predate fresh_session metadata.
+            if role.fresh_session || role.name == "Review" {
+                return Ok(false);
+            }
+        }
+    }
     if owner.task_id != previous.task_id || owner.assignment.model != previous.assignment.model {
         return Ok(false);
     }

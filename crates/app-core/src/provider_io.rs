@@ -1,5 +1,5 @@
 //! Bounded JSONL over the owned child's pipes. No idle reader or polling thread.
-use anyhow::{anyhow, bail, ensure, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -17,7 +17,8 @@ type DiagnosticParser = fn(&[u8]) -> Result<Option<Value>>;
 /// diagnostics and the existing bounded, static message.
 pub(crate) fn timeout(message: &'static str) -> anyhow::Error {
     crate::diagnostic!("protocol", "{message}");
-    io::Error::new(io::ErrorKind::TimedOut, message).into()
+    anyhow::Error::new(io::Error::new(io::ErrorKind::TimedOut, message))
+        .context(crate::providers::ConnectionLost(message))
 }
 fn frame_failure(message: &'static str, bytes: usize) -> anyhow::Error {
     crate::diagnostic!("protocol", "{message} ({bytes} bytes)");
@@ -261,7 +262,15 @@ impl JsonLines {
                 .context("provider input is closed")?
                 .write(&bytes[offset..])
             {
-                Ok(0) => bail!("provider input closed while sending a request"),
+                Ok(0) => {
+                    return Err(anyhow::Error::new(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "provider input closed while sending a request",
+                    )))
+                    .context(crate::providers::ConnectionLost(
+                        "provider input closed while sending a request",
+                    ))
+                }
                 Ok(n) => offset += n,
                 Err(e)
                     if matches!(
@@ -277,7 +286,9 @@ impl JsonLines {
                 }
                 // The CLI exited while this session waited, such as for a role.
                 Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
-                    return Err(e).context("the provider process had already ended")
+                    return Err(e).context(crate::providers::ConnectionLost(
+                        "the provider process had already ended",
+                    ))
                 }
                 Err(e) => return Err(e).context("cannot send provider request"),
             }
@@ -304,7 +315,13 @@ impl JsonLines {
             }
             ensure!(
                 self.stdout.is_some() || (self.diagnostic.is_some() && self.stderr.is_some()),
-                "provider event stream closed"
+                anyhow::Error::new(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "provider event stream closed"
+                ))
+                .context(crate::providers::ConnectionLost(
+                    "provider event stream closed"
+                ))
             );
             let ready = self.drain(
                 deadline.saturating_duration_since(Instant::now()),
@@ -327,7 +344,16 @@ impl JsonLines {
         if self.frames.is_empty() {
             self.drain(Duration::ZERO, false, &[])?;
         }
-        ensure!(!self.output_closed(), "provider event stream closed");
+        ensure!(
+            !self.output_closed(),
+            anyhow::Error::new(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "provider event stream closed"
+            ))
+            .context(crate::providers::ConnectionLost(
+                "provider event stream closed"
+            ))
+        );
         ensure!(
             self.frames.is_empty() && !self.has_partial_frame(),
             crate::providers::ApprovalPendingInput

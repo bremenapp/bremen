@@ -1,8 +1,28 @@
 #[cfg(all(test, target_os = "macos"))]
-use super::file_authorship;
-use crate::{Crew, CrewRevision, Policy, QuotaObservation, RoleSymbol, Store, WorkspaceEntryKind};
+use super::workspace_read;
+use crate::{Crew, CrewRevision, Policy, QuotaObservation, Store, WorkspaceEntryKind};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+impl crate::TaskReport {
+    /// Detailed prompt provenance stays in the original report and store;
+    /// Native uses the core's call/token totals and reported usage observations.
+    pub fn display_value(&self) -> anyhow::Result<serde_json::Value> {
+        let mut value = serde_json::to_value(self)?;
+        let fields = value.as_object_mut().expect("A task report is an object");
+        fields.remove("external_service_costs_included");
+        for attempt in value["attempts"]
+            .as_array_mut()
+            .expect("Report attempts form an array")
+        {
+            attempt
+                .as_object_mut()
+                .expect("An attempt report is an object")
+                .remove("inputs");
+        }
+        Ok(value)
+    }
+}
 
 impl CrewRevision {
     /// Saved crews expose membership only. Execution values are pinned separately
@@ -189,6 +209,9 @@ pub enum WorkspaceKind {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorkspaceLocation {
+    /// A removed checkout can still show its branch diff from Git objects.
+    #[serde(default)]
+    pub retired: bool,
     pub mode: WorkspaceKind,
     pub project: PathBuf,
     pub path: PathBuf,
@@ -211,12 +234,6 @@ pub enum FileChangeStatus {
     ModeChanged,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct FileChangeRole {
-    pub id: String,
-    pub name: Option<String>,
-    pub symbol: Option<RoleSymbol>,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FileChange {
     /// Raw relative path bytes preserve names that are not valid UTF-8.
     pub path: Vec<u8>,
@@ -227,19 +244,13 @@ pub struct FileChange {
     /// Bounded display-only unified diff. Never use it to apply a change.
     pub patch: Option<String>,
     pub patch_omitted: bool,
-    #[serde(skip)]
-    pub(crate) current_state: Option<Option<crate::workspace::FileState>>,
-    /// Last completed file-change observation whose state matches this diff.
-    #[serde(default)]
-    pub last_attempt_id: Option<i64>,
-    #[serde(default)]
-    pub last_role: Option<FileChangeRole>,
-    /// Distinct attempts in first observed modification order.
-    #[serde(default)]
-    pub modifying_attempt_ids: Vec<i64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorkspaceChanges {
+    /// Transient display state, not an empty diff. Retain the last snapshot
+    /// until a later request returns a stable comparison.
+    #[serde(default)]
+    pub updating: bool,
     pub location: WorkspaceLocation,
     pub baseline_available: bool,
     pub files: Vec<FileChange>,
@@ -274,6 +285,7 @@ impl Store {
         let task = self.task(task_id)?;
         Ok(match self.git_workspace(task_id)? {
             Some(git) => WorkspaceLocation {
+                retired: git.retired,
                 mode: WorkspaceKind::GitWorktree,
                 project: git.source,
                 path: git.directory,
@@ -283,6 +295,7 @@ impl Store {
                 baseline_commit: Some(git.source_head),
             },
             None => WorkspaceLocation {
+                retired: false,
                 mode: WorkspaceKind::Current,
                 project: task.workspace.clone(),
                 path: task.workspace,
@@ -296,9 +309,34 @@ impl Store {
 
     /// Reuse both comparison engines and their writer/cleanup exclusion checks.
     pub fn workspace_changes(&mut self, task_id: i64) -> anyhow::Result<WorkspaceChanges> {
+        match self.workspace_changes_ready(task_id) {
+            Err(error)
+                if error.is::<crate::store::WorkspaceBusy>()
+                    || error.is::<crate::store::WorkspaceReadChanged>()
+                    || error.is::<crate::git_workspace::GitWorkspaceBusy>() =>
+            {
+                let location = self.workspace_location(task_id)?;
+                let baseline_available = location.mode == WorkspaceKind::GitWorktree
+                    || self.db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM workspace_baselines WHERE task_id=?1)",
+                        [task_id],
+                        |r| r.get(0),
+                    )?;
+                Ok(WorkspaceChanges {
+                    location,
+                    baseline_available,
+                    files: Vec::new(),
+                    updating: true,
+                })
+            }
+            result => result,
+        }
+    }
+
+    fn workspace_changes_ready(&mut self, task_id: i64) -> anyhow::Result<WorkspaceChanges> {
         let location = self.workspace_location(task_id)?;
-        let record_version = self.file_authorship_version(task_id)?;
-        let (baseline_available, mut files) = match location.mode {
+        let record_version = self.workspace_read_version(task_id)?;
+        let (baseline_available, files) = match location.mode {
             WorkspaceKind::GitWorktree => (true, self.git_diff(task_id)?.files),
             WorkspaceKind::Current => {
                 let changes = self.current_folder_changes(task_id)?;
@@ -340,12 +378,6 @@ impl Store {
                             deletions: None,
                             patch: None,
                             patch_omitted: true,
-                            last_attempt_id: None,
-                            last_role: None,
-                            modifying_attempt_ids: Vec::new(),
-                            current_state: Some(
-                                change.after.as_ref().map(crate::current_folder::file_state),
-                            ),
                         };
                         if text && std::time::Instant::now() < deadline {
                             let diff = similar::TextDiff::configure()
@@ -387,13 +419,14 @@ impl Store {
             }
         };
         #[cfg(test)]
-        file_authorship::before_authors();
-        self.attach_file_authors(task_id, &location.path, &mut files)?;
+        workspace_read::before_return();
         anyhow::ensure!(
-            self.file_authorship_version(task_id)? == record_version,
-            "workspace activity changed while reading file authors; retry"
+            self.workspace_read_version(task_id)? == record_version,
+            anyhow::Error::new(crate::store::WorkspaceReadChanged)
+                .context("Workspace activity changed while reading the diff. Try again.")
         );
         Ok(WorkspaceChanges {
+            updating: false,
             location,
             baseline_available,
             files,

@@ -10,6 +10,11 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
+pub(crate) fn install_recommendations(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS automatic_role_models(role_id INTEGER PRIMARY KEY REFERENCES roles(id),revision INTEGER NOT NULL);")?;
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoleRef {
     pub id: i64,
@@ -54,6 +59,9 @@ pub struct RoleDefinition {
     /// Requires a provider screen tool with host approval and cleanup support.
     #[serde(default)]
     pub requires_computer_use: bool,
+    /// Built-in Review policy; preserved through edits and task snapshots.
+    #[serde(default)]
+    pub fresh_session: bool,
     pub symbol: RoleSymbol,
     /// None represents an unconfigured role, including a restored empty choice.
     #[serde(default)]
@@ -77,24 +85,14 @@ impl RoleDefinition {
             .map(|role| definition(&config, role))
             .collect()
     }
-
-    /// One default role by its recommendation-table key, so a user without it
-    /// can add it later. Saved roles are never changed to match.
-    pub fn starter(key: &str) -> Result<Option<Self>> {
-        let config = CrewConfig::starter("Default".into(), true)?;
-        config
-            .roles
-            .iter()
-            .find(|role| role.id == key)
-            .map(|role| definition(&config, role))
-            .transpose()
-    }
 }
 
 #[derive(Deserialize)]
 struct SavedRoleDefinition {
     #[serde(default)]
     requires_computer_use: bool,
+    #[serde(default)]
+    fresh_session: bool,
     model: Option<ModelId>,
     effort: Option<Effort>,
     #[serde(default)]
@@ -108,6 +106,7 @@ impl From<SavedRoleDefinition> for RoleDefinition {
     fn from(saved: SavedRoleDefinition) -> Self {
         Self {
             requires_computer_use: saved.requires_computer_use,
+            fresh_session: saved.fresh_session,
 
             symbol: saved
                 .symbol
@@ -195,6 +194,7 @@ pub enum CompositionKind {
 fn definition(config: &CrewConfig, role: &CrewRole) -> Result<RoleDefinition> {
     Ok(RoleDefinition {
         requires_computer_use: role.requires_computer_use,
+        fresh_session: role.fresh_session,
 
         speed: config.execution_preferences(&role.id, None)?.speed,
         symbol: role.symbol,
@@ -279,21 +279,51 @@ pub(crate) fn require_lead(config: &CrewConfig) -> Result<()> {
     Ok(())
 }
 
-/// First-install defaults: every default role definition plus the Default
-/// crew bound to the first four. Called once inside the schema transaction.
+/// First-install roles are shared by the four 0.1 teams. Task selections pin
+/// their resolved revision, so editing a role cannot alter an existing task.
 pub(crate) fn seed(db: &Connection) -> Result<()> {
-    let defaults = RoleDefinition::defaults()?;
-    let mut config = CrewConfig::try_new("Default".into())?;
-    for (member, definition) in config.roles.iter_mut().zip(defaults.iter().cloned()) {
+    let mut base = CrewConfig::starter("Product build".into(), true)?;
+    let definitions = base
+        .roles
+        .iter()
+        .map(|role| definition(&base, role))
+        .collect::<Result<Vec<_>>>()?;
+    for (member, definition) in base.roles.iter_mut().zip(definitions) {
         let role = insert(db, definition)?;
         member.definition = Some(role.reference);
         member.execution = overrides(role.execution());
     }
-    let crew = crate::crews::insert(db, config)?;
-    db.execute("INSERT INTO team_default VALUES(1,?1)", [crew.reference.id])?;
-    index_crew(db, &crew)?;
-    for definition in defaults.into_iter().skip(crew.config.roles.len()) {
-        insert(db, definition)?;
+    for (index, (name, ids)) in [
+        (
+            "Product build",
+            vec![
+                "product",
+                "design",
+                "architecture",
+                "implementation",
+                "verification",
+            ],
+        ),
+        ("Bug fix", vec!["implementation", "verification"]),
+        (
+            "Design pass",
+            vec!["design", "implementation", "verification"],
+        ),
+        ("Research", vec!["research", "verification"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut config = base.clone();
+        config.name = name.into();
+        config
+            .roles
+            .retain(|role| role.id == "orchestrator" || ids.contains(&role.id.as_str()));
+        let crew = crate::crews::insert(db, config)?;
+        if index == 0 {
+            db.execute("INSERT INTO team_default VALUES(1,?1)", [crew.reference.id])?;
+        }
+        index_crew(db, &crew)?;
     }
     Ok(())
 }
@@ -491,6 +521,7 @@ fn compose_revisions(
         }
         config.roles.push(CrewRole {
             requires_computer_use: role.definition.requires_computer_use,
+            fresh_session: role.definition.fresh_session,
 
             symbol: role.definition.symbol,
             definition: Some(*reference),
@@ -559,6 +590,7 @@ pub(crate) fn restore_composition(db: &Connection, saved: SavedComposition) -> R
         config.roles.push(CrewRole {
             execution: overrides(role.execution()),
             requires_computer_use: role.definition.requires_computer_use,
+            fresh_session: role.definition.fresh_session,
 
             symbol: role.definition.symbol,
             effort_requires_selection: false,
@@ -601,6 +633,7 @@ fn update_role_in(
     );
     // Tool requirements are internal metadata, not editable role settings.
     definition.requires_computer_use = role.definition.requires_computer_use;
+    definition.fresh_session = role.definition.fresh_session;
     ensure!(
         (role.definition.name == "Lead") == (definition.name == "Lead"),
         "The Lead name and other roles' lead status cannot be changed"
@@ -708,6 +741,7 @@ pub(crate) fn refresh_role_crews(db: &Connection, roles: &[RoleRevision]) -> Res
             member.name = role.definition.name.clone();
             member.symbol = role.definition.symbol;
             member.requires_computer_use = role.definition.requires_computer_use;
+            member.fresh_session = role.definition.fresh_session;
             member.instructions = role.definition.instructions.clone();
         }
         config.functions.retain(|f| {
@@ -730,6 +764,98 @@ impl Store {
             params![reference.id, reference.revision],
             |r| r.get(0),
         )?)
+    }
+
+    /// One-time additive upgrade for pre-0.1 stores. Existing task snapshots
+    /// and user model choices are retained; missing starter presets are added.
+    pub fn migrate_starter_presets(&mut self) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut q=tx.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?;
+        let mut roles = q
+            .query_map([], |r| r.get::<_, String>(0))?
+            .map(|raw| store::decode::<RoleRevision>(raw?))
+            .collect::<Result<Vec<_>>>()?;
+        drop(q);
+        let mut changed = Vec::new();
+        for definition in RoleDefinition::defaults()? {
+            if let Some(role) = roles
+                .iter_mut()
+                .find(|r| r.definition.name == definition.name)
+            {
+                let mut next = role.definition.clone();
+                if definition.fresh_session {
+                    next.fresh_session = true;
+                }
+                if definition.name == "Design" && next.requires_computer_use {
+                    next.requires_computer_use = false;
+                    next.instructions = definition.instructions;
+                }
+                if next != role.definition {
+                    role.reference.revision += 1;
+                    role.definition = next;
+                    tx.execute(
+                        "INSERT INTO role_revisions VALUES(?1,?2,?3)",
+                        params![
+                            role.reference.id,
+                            role.reference.revision,
+                            store::encode(role)?
+                        ],
+                    )?;
+                    tx.execute(
+                        "UPDATE roles SET revision=?2 WHERE id=?1",
+                        params![role.reference.id, role.reference.revision],
+                    )?;
+                    changed.push(role.clone());
+                }
+            } else {
+                roles.push(insert(&tx, definition)?);
+            }
+        }
+        refresh_role_crews(&tx, &changed)?;
+        for (name, members) in [
+            (
+                "Product build",
+                vec![
+                    "Lead",
+                    "Product",
+                    "Design",
+                    "Architecture",
+                    "Coding",
+                    "Review",
+                ],
+            ),
+            ("Bug fix", vec!["Lead", "Coding", "Review"]),
+            ("Design pass", vec!["Lead", "Design", "Coding", "Review"]),
+            ("Research", vec!["Lead", "Research", "Review"]),
+        ] {
+            let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM teams t JOIN team_revisions r ON r.team_id=t.id AND r.revision=t.revision WHERE t.deleted=0 AND t.ad_hoc=0 AND json_extract(r.data,'$.name')=?1)",[name],|r|r.get(0))?;
+            if exists {
+                continue;
+            }
+            let selected = members
+                .iter()
+                .map(|name| {
+                    roles
+                        .iter()
+                        .find(|r| r.definition.name == *name)
+                        .map(|r| r.reference)
+                        .context("A starter role is missing")
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let bindings = selected
+                .iter()
+                .map(|role| RoleBinding {
+                    role: *role,
+                    required: false,
+                })
+                .collect::<Vec<_>>();
+            let config = compose(&tx, name.into(), &selected, None, Some(&bindings), &[])?;
+            crate::crews::insert(&tx, config)?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Hide an unused role from future selections, keeping every saved revision.
@@ -807,6 +933,24 @@ impl Store {
         Ok(role)
     }
 
+    /// Record the exact revision automatically assigned by a connection or
+    /// Restore defaults. Any later user edit invalidates this ownership.
+    pub fn update_role_recommendation(
+        &mut self,
+        expected: RoleRef,
+        definition: RoleDefinition,
+        catalog: &[ModelCapabilities],
+    ) -> Result<RoleRevision> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let role = update_role_in(&tx, expected, definition, catalog)?;
+        tx.execute("INSERT INTO automatic_role_models(role_id,revision) VALUES(?1,?2) ON CONFLICT(role_id) DO UPDATE SET revision=excluded.revision", params![role.reference.id,role.reference.revision])?;
+        refresh_role_crews(&tx, std::slice::from_ref(&role))?;
+        tx.commit()?;
+        Ok(role)
+    }
+
     /// Save role membership; execution settings belong to the selected roles.
     pub fn create_crew_from_roles(
         &mut self,
@@ -872,59 +1016,8 @@ impl Store {
         Ok(crew)
     }
 
-    /// Apply model/effort to role definitions as one transaction. Return updated
-    /// revisions so a caller can restore its captured definitions with `update_role`.
-    #[cfg(target_os = "macos")]
-    pub fn apply_role_recommendations(
-        &mut self,
-        ids: &[i64],
-        recommendations: &crate::recommendations::Recommendations,
-        catalog: &[ModelCapabilities],
-    ) -> Result<Vec<RoleRevision>> {
-        ensure!(
-            !ids.is_empty(),
-            "Select at least one role for recommendations."
-        );
-        let unique: std::collections::BTreeSet<_> = ids.iter().copied().collect();
-        ensure!(unique.len() == ids.len(), "Select each role only once.");
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut result = Vec::new();
-        let mut changed = Vec::new();
-        for id in ids {
-            let role = current(&tx, *id)?;
-            let mut definition = role.definition.clone();
-            if !definition.requires_computer_use {
-                if let Some(choice) = recommendations.for_role(&definition.name) {
-                    definition.model = Some(
-                        choice
-                            .model
-                            .clone()
-                            .context("Recommendation has no model")?,
-                    );
-                    definition.effort = Some(
-                        choice
-                            .effort
-                            .clone()
-                            .context("Recommendation has no effort")?,
-                    );
-                }
-            }
-            result.push(if definition == role.definition {
-                role
-            } else {
-                let role = update_role_in(&tx, role.reference, definition, catalog)?;
-                changed.push(role.clone());
-                role
-            });
-        }
-        refresh_role_crews(&tx, &changed)?;
-        tx.commit()?;
-        Ok(result)
-    }
-
-    /// Initialization/connection only. Existing model and effort choices survive.
+    /// Refresh untouched automatic choices. Older assignments without recorded
+    /// provenance are preserved; equality to a recommendation proves no intent.
     #[cfg(target_os = "macos")]
     pub fn fill_recommended_roles(
         &mut self,
@@ -932,16 +1025,22 @@ impl Store {
         catalog: &[ModelCapabilities],
     ) -> Result<()> {
         for role in self.roles()? {
-            if role.definition.model.is_some() || role.definition.requires_computer_use {
+            let automatic: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM automatic_role_models WHERE role_id=?1 AND revision=?2)",params![role.reference.id,role.reference.revision],|r|r.get(0))?;
+            if (role.definition.model.is_some() && !automatic)
+                || role.definition.requires_computer_use
+            {
                 continue;
             }
             let Some(choice) = recommendations.for_role(&role.definition.name) else {
                 continue;
             };
-            let mut definition = role.definition;
+            let mut definition = role.definition.clone();
             definition.model = choice.model.clone();
-            if definition.effort.is_none() {
+            if automatic || definition.effort.is_none() {
                 definition.effort = choice.effort.clone();
+            }
+            if definition == role.definition {
+                continue;
             }
             // A saved effort or speed is never overwritten to make a default fit.
             let Some(model) = definition.model.as_ref() else {
@@ -963,7 +1062,13 @@ impl Store {
             )
             .is_ok()
             {
-                self.update_role(role.reference, definition, catalog)?;
+                if automatic || role.reference.revision == 1 {
+                    self.update_role_recommendation(role.reference, definition, catalog)?;
+                } else {
+                    // Filling an empty model does not take ownership of effort
+                    // or instructions the user already edited.
+                    self.update_role(role.reference, definition, catalog)?;
+                }
             }
         }
         Ok(())

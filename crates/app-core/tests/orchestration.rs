@@ -208,7 +208,6 @@ fn setup(p: &mut Project, providers: &[Provider]) -> Result<Models> {
         clients,
         catalog,
         policy: Policy {
-            account_credits: Default::default(),
             revision: "fixture".into(),
             models: policies,
         },
@@ -368,7 +367,6 @@ fn live_claude_orchestration_measures_input_and_cache() -> Result<()> {
             anyhow::anyhow!("explicit live model is not discovered; available: {available:?}")
         })?;
     let policy = Policy {
-        account_credits: Default::default(),
         revision: "orchestration-live-claude-fixture".into(),
         models: vec![ModelPolicy {
             model: selected.model.clone(),
@@ -838,7 +836,7 @@ fn stale_capped_native_approval_reaches_the_limit_question_after_cleanup() -> Re
             &p,
             which,
             json!({"orchestrator":[{
-                "command":command, "calls":[], "text":"The command must remain unexecuted"
+                "command":command, "approval":true, "calls":[], "text":"The command must remain unexecuted"
             }]}),
         )?;
         let mut runtime = TaskRuntime::try_new(
@@ -954,7 +952,7 @@ fn a_role_that_reaches_its_limit_asks_about_that_role_with_the_workspace_free() 
 }
 
 #[test]
-fn role_tools_round_trip_review_guards_and_reuse_work_sessions() -> Result<()> {
+fn role_tools_preserve_lead_judgment_and_reuse_work_sessions() -> Result<()> {
     for which in PROVIDERS {
         let mut p = Project::try_new()?;
         let models = setup(&mut p, &[which])?;
@@ -995,7 +993,7 @@ fn role_tools_round_trip_review_guards_and_reuse_work_sessions() -> Result<()> {
                 .iter()
                 .map(|r| succeeded(which, r))
                 .collect::<Vec<_>>(),
-            vec![true, false, true, true, false, true, true],
+            vec![true; 7],
             "{which:?}: {replies:#?}"
         );
         assert!(replies[0]
@@ -1006,13 +1004,16 @@ fn role_tools_round_trip_review_guards_and_reuse_work_sessions() -> Result<()> {
             workflow.last_response.as_deref(),
             Some("Final plain response")
         );
-        assert_eq!(workflow.calls.len(), 4);
+        assert_eq!(workflow.calls.len(), 5);
         let report = p.store.report(p.task.id)?;
         assert_eq!(report.calls.repairs, 0);
         let work: Vec<_> = report
             .attempts
             .iter()
-            .filter(|a| a.attempt.assignment.role == "implementation")
+            .filter(|a| {
+                a.attempt.assignment.role == "implementation"
+                    && a.attempt.assignment.purpose == Some(flow::Purpose::Work)
+            })
             .collect();
         assert_eq!(work.len(), 2);
         assert!(
@@ -1230,8 +1231,83 @@ fn cancellation_during_role_execution_stops_both_sessions() -> Result<()> {
 }
 
 #[test]
-fn a_workspace_change_after_finish_pauses_without_leaving_a_closed_execution_active() -> Result<()>
-{
+fn stopping_claude_before_input_needs_no_recovery_or_error() -> Result<()> {
+    use app_core::interactive::{Action, RuntimeConfig, TaskRuntime};
+    use std::time::{Duration, Instant};
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[Provider::Claude])?;
+    let first = request(
+        &models.catalog,
+        Provider::Claude,
+        "orchestrator",
+        flow::Purpose::Work,
+    );
+    start(&mut p, first, &[])?;
+    p.mode(Provider::Claude, "cancel-before-input")?;
+    let peer = p.root.path().join("claude");
+    let state = models.clients[0]
+        .profile
+        .clone()
+        .unwrap_or_else(|| peer.clone());
+    let mut runtime = TaskRuntime::try_new(
+        &p.db,
+        RuntimeConfig {
+            clients: models.clients,
+            catalog: models.catalog,
+            policy: models.policy,
+        },
+    )?;
+    let mut controller = runtime.open_task(p.task.id)?;
+    let snapshot = controller.snapshot()?;
+    controller.apply(Action::Run {
+        session: snapshot.session,
+        revision: snapshot.revision,
+        workflow_revision: snapshot.workflow_revision,
+    })?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !state.join("quota-ready").exists() {
+        ensure!(
+            Instant::now() < deadline,
+            "The fixture did not reach its input boundary"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let snapshot = controller.snapshot()?;
+    controller.apply(Action::Cancel {
+        session: snapshot.session,
+        revision: snapshot.revision,
+        workflow_revision: None,
+        owner: None,
+    })?;
+    fs::write(peer.join("quota-release"), "")?;
+    loop {
+        let snapshot = controller.snapshot()?;
+        if !snapshot.running {
+            assert_eq!(p.store.task(p.task.id)?.state, TaskState::Interrupted);
+            assert!(snapshot.recovery.is_none() && snapshot.pending.is_none());
+            assert!(snapshot.recovery_detail.is_none());
+            assert!(snapshot.can_resume);
+            assert!(!snapshot.status.unwrap().contains("Execution stopped:"));
+            break;
+        }
+        ensure!(Instant::now() < deadline, "Stop did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let report = p.store.report(p.task.id)?;
+    assert_eq!(report.attempts.len(), 1);
+    assert!(report.attempts[0]
+        .attempt
+        .stop
+        .as_ref()
+        .unwrap()
+        .confirmed());
+    assert!(!state.join("submitted").exists());
+    runtime.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn the_leads_finish_judgment_survives_later_files_in_the_same_turn() -> Result<()> {
     let which = Provider::Antigravity;
     let mut p = Project::try_new()?;
     let models = setup(&mut p, &[which])?;
@@ -1253,18 +1329,15 @@ fn a_workspace_change_after_finish_pauses_without_leaving_a_closed_execution_act
         }),
     )?;
     let status = models.advance(&mut p, &mut Host::new())?;
-    assert!(
-        matches!(status, flow::Status::Paused(ref reason) if reason.contains("workspace changed")),
-        "{status:?}"
-    );
+    assert!(status == flow::Status::Completed, "{status:?}");
     assert!(results(&p, which)?.iter().all(|r| succeeded(which, r)));
     let saved = p.store.workflow(p.task.id)?.unwrap();
     assert!(
         saved.active.is_none(),
         "A closed lead cannot require execution cleanup"
     );
-    assert!(!matches!(saved.action, flow::Action::Complete));
-    assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
+    assert!(matches!(saved.action, flow::Action::Complete));
+    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Completed);
     assert!(p.store.report(p.task.id)?.attempts.iter().all(|a| a
         .attempt
         .stop
@@ -1390,7 +1463,14 @@ fn lead_reads_saved_role_evidence_without_another_execution() -> Result<()> {
 fn direct_role_answers_keep_the_pending_lead_question_identity() -> Result<()> {
     for which in PROVIDERS {
         let mut p = Project::try_new()?;
-        let models = setup(&mut p, &[which])?;
+        let mut models = setup(&mut p, &[which])?;
+        // Repeated replies restart native CLIs; this case tests question identity,
+        // not elapsed quota freshness. Dedicated expiry cases keep their short age.
+        for policy in &mut models.policy.models {
+            for limit in &mut policy.limits {
+                limit.max_age_ms = 5 * 60_000;
+            }
+        }
         start(
             &mut p,
             request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
@@ -1876,5 +1956,45 @@ fn direct_role_question_keeps_external_changes_pending_until_reconciled() -> Res
     assert_eq!(branch.replies[0].attempts.len(), 1);
     assert!(serde_json::to_string(&branch.replies)?.contains("Answer after reconciliation"));
     runtime.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn lead_plan_tool_replaces_effective_decisions_and_survives_reopen() -> Result<()> {
+    for which in [Provider::Codex, Provider::Claude] {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        let lead = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+        start(&mut p, lead, &[])?;
+        script(
+            &p,
+            which,
+            json!({"orchestrator":[{
+                "calls":[
+                    {"name":"team_plan","arguments":{"goal":"Saved goal","items":[{"id":"verify","text":"Verify the core","done":false}],"decisions":["Old choice"]}},
+                    {"name":"team_plan","arguments":{"goal":"Saved goal","items":[{"id":"verify","text":"Verify the core","done":true}],"decisions":["Current choice"]}},
+                    {"name":"team_finish","arguments":{}}
+                ],"text":"A natural final response, not a plan envelope"
+            }]}),
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        p.reopen()?;
+        let plan = p.store.task_plan(p.task.id)?;
+        assert_eq!(plan.goal, "Saved goal");
+        assert_eq!(plan.decisions[0].text, "Current choice");
+        assert_eq!(plan.items[0].id, "verify");
+        assert!(plan.items[0].done);
+        assert_eq!(
+            p.store
+                .workflow(p.task.id)?
+                .unwrap()
+                .last_response
+                .as_deref(),
+            Some("A natural final response, not a plan envelope")
+        );
+    }
     Ok(())
 }

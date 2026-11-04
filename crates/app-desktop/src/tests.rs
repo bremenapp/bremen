@@ -1,6 +1,7 @@
+#[path = "bremen01_tests.rs"]
+mod bremen01;
 use super::*;
 use crate::host::app_host::ProjectPreferences;
-use crate::host::app_host::WorkspaceMode;
 use crate::test_support as support;
 use app_core::interactive::{Action, Snapshot};
 use app_core::orchestration as flow;
@@ -11,17 +12,19 @@ use app_core::RoleDefinition;
 use app_core::RoleRef;
 use app_core::{
     Assignment, Attempt, Billing, CompositionKind, Cost, CostBasis, Effort, EffortSupport,
-    ExecutionPreferences, ExecutionSelection, FileChangeRole, LimitChoice, ModelId, NativePlan,
-    NativePlanStatus, NativePlanStep, Outcome, Preference, ProviderUsage, Purpose, RoleRevision,
-    RoleSymbol, Speed, SpeedUnavailableReason, StaleMessageQuestion, StopEvidence, TaskState,
-    UnavailableSpeed, Usage, UsageWindow, WorkspaceChanges,
+    ExecutionPreferences, ExecutionSelection, LimitChoice, ModelId, NativePlanStatus, Outcome,
+    Preference, Purpose, RoleRevision, RoleSymbol, Speed, SpeedUnavailableReason,
+    StaleMessageQuestion, StopEvidence, TaskState, UnavailableSpeed, Usage,
 };
+use std::collections::BTreeMap;
 use std::os::fd::AsRawFd;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use support::{Project, Provider as FixtureProvider};
 
-#[path = "cli_update_tests.rs"]
-mod cli_updates;
+#[path = "cli_checks_tests.rs"]
+mod cli_checks;
+
 #[path = "quota_tests.rs"]
 mod quotas;
 
@@ -31,6 +34,19 @@ mod accounts;
 mod notifications;
 #[path = "recommendation_tests.rs"]
 mod recommendations;
+
+fn create_selected_task(
+    host: &mut AppHost,
+    project: Option<PathBuf>,
+    base: String,
+    selection: CrewSelection,
+    request: String,
+) -> Result<Value> {
+    let pending = host.create_task(project, base, request, selection)?;
+    let completed = host.finish_creation(pending["operation_id"].as_str().unwrap(), true)?;
+    ensure!(completed["state"] == "ready", "{completed}");
+    Ok(completed["result"].clone())
+}
 
 fn fixture() -> Result<(Project, AppHost)> {
     quota_fixture("", BTreeMap::new())
@@ -199,13 +215,13 @@ fn settings_tasks_and_teams_survive_restart_without_execution() -> Result<()> {
         .as_ref()
         .is_some_and(|m| matches!(m, Preference::Fixed(_)))));
     let crew = host.store.default_crew()?.reference;
-    let view = host.dispatch(Request::CreateTask {
-        project: Some(p.workspace.clone()),
-        mode: WorkspaceMode::Current,
-        base: "HEAD".into(),
-        crew,
-        request: "A saved task".into(),
-    })?;
+    let view = create_selected_task(
+        &mut host,
+        Some(p.workspace.clone()),
+        "HEAD".into(),
+        CrewSelection::Saved { crew },
+        "A saved task".into(),
+    )?;
     let id = view["task_id"].as_i64().unwrap();
     // Sending a new request runs it; the offline peer has no reply prepared.
     assert!(view["run_error"].is_null());
@@ -223,9 +239,7 @@ fn settings_tasks_and_teams_survive_restart_without_execution() -> Result<()> {
         .into_iter()
         .find(|t| t.config.name == "Another crew")
         .unwrap();
-    host.dispatch(Request::SetDefaultCrew {
-        id: copied.reference.id,
-    })?;
+    host.store.set_default_crew(copied.reference.id)?;
     let lead = host
         .store
         .roles()?
@@ -282,18 +296,25 @@ fn project_preferences_preserve_tasks_menu_and_history_across_restart() -> Resul
     host.settings.projects = vec![project.clone()];
     let before = host.home(None)?;
     let timeline = host.current(None, None)?["thread"].clone();
-    let renamed = host.dispatch(serde_json::from_value(json!({
-        "op": "rename_project", "project": project, "name": "  내 프로젝트  "
-    }))?)?;
+    let renamed = project_edit_test(
+        &mut host,
+        ProjectEdit::RenameProject {
+            project: project.clone(),
+            name: Some("  내 프로젝트  ".into()),
+        },
+    )?;
     assert_eq!(
         renamed["project_preferences"][key]["display_name"],
         "내 프로젝트"
     );
     assert_eq!(renamed["project_preferences"][key]["hidden"], false);
-    let hidden = host.dispatch(Request::SetProjectHidden {
-        project: project.clone(),
-        hidden: true,
-    })?;
+    let hidden = project_edit_test(
+        &mut host,
+        ProjectEdit::SetProjectHidden {
+            project: project.clone(),
+            hidden: true,
+        },
+    )?;
     for field in ["tasks", "projects", "response_needed"] {
         assert_eq!(hidden[field], before[field]);
     }
@@ -317,21 +338,30 @@ fn project_preferences_preserve_tasks_menu_and_history_across_restart() -> Resul
     assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
     for name in [Some(" \n\t".into()), None] {
-        host.dispatch(Request::RenameProject {
-            project: project.clone(),
-            name: Some("Name".into()),
-        })?;
-        let cleared = host.dispatch(Request::RenameProject {
-            project: project.clone(),
-            name,
-        })?;
+        project_edit_test(
+            &mut host,
+            ProjectEdit::RenameProject {
+                project: project.clone(),
+                name: Some("Name".into()),
+            },
+        )?;
+        let cleared = project_edit_test(
+            &mut host,
+            ProjectEdit::RenameProject {
+                project: project.clone(),
+                name,
+            },
+        )?;
         assert!(cleared["project_preferences"][key]["display_name"].is_null());
         assert_eq!(cleared["project_preferences"][key]["hidden"], true);
     }
-    let revealed = host.dispatch(Request::SetProjectHidden {
-        project,
-        hidden: false,
-    })?;
+    let revealed = project_edit_test(
+        &mut host,
+        ProjectEdit::SetProjectHidden {
+            project,
+            hidden: false,
+        },
+    )?;
     assert_eq!(revealed["project_preferences"], json!({}));
     assert_eq!(revealed["projects"], before["projects"]);
     Ok(())
@@ -354,31 +384,38 @@ fn project_preferences_load_legacy_settings_and_edit_unavailable_folders_atomica
     assert_eq!(host.home(None)?["project_preferences"], json!({}));
     let project = root.path().join("unavailable");
     let key = project.to_str().unwrap();
-    let home = host.dispatch(Request::RenameProject {
-        project: project.clone(),
-        name: Some("Saved name".into()),
-    })?;
+    let home = project_edit_test(
+        &mut host,
+        ProjectEdit::RenameProject {
+            project: project.clone(),
+            name: Some("Saved name".into()),
+        },
+    )?;
     assert_eq!(
         home["project_preferences"][key]["display_name"],
         "Saved name"
     );
     assert_eq!(home["projects"], json!([]));
     assert!(!project.exists());
-    assert!(host
-        .dispatch(Request::SetProjectHidden {
+    assert!(project_edit_test(
+        &mut host,
+        ProjectEdit::SetProjectHidden {
             project: "relative".into(),
             hidden: true
-        })
-        .is_err());
+        }
+    )
+    .is_err());
     // A failed settings replacement must not change the in-memory preferences.
     fs::remove_file(root.path().join("settings.json"))?;
     fs::create_dir(root.path().join("settings.json"))?;
-    assert!(host
-        .dispatch(Request::SetProjectHidden {
+    assert!(project_edit_test(
+        &mut host,
+        ProjectEdit::SetProjectHidden {
             project,
             hidden: true
-        })
-        .is_err());
+        }
+    )
+    .is_err());
     assert_eq!(
         host.home(None)?["project_preferences"],
         home["project_preferences"]
@@ -620,13 +657,13 @@ fn worktree_creation_preserves_dirty_project() -> Result<()> {
     }
     fs::write(p.workspace.join("file"), "dirty")?;
     let crew = host.store.default_crew()?.reference;
-    let value = host.dispatch(Request::CreateTask {
-        project: Some(p.workspace.clone()),
-        mode: WorkspaceMode::GitWorktree,
-        base: "HEAD".into(),
-        crew,
-        request: "Work separately".into(),
-    })?;
+    let value = create_selected_task(
+        &mut host,
+        Some(p.workspace.clone()),
+        "HEAD".into(),
+        CrewSelection::Saved { crew },
+        "Work separately".into(),
+    )?;
     let task = host.store.task(value["task_id"].as_i64().unwrap())?;
     assert_ne!(task.workspace, p.workspace);
     assert_eq!(fs::read_to_string(task.workspace.join("file"))?, "original");
@@ -648,758 +685,6 @@ fn native_ui_fixture() -> Result<()> {
     )?;
     drop(host);
     println!("DESKTOP_APP_DATA={}", p.root.keep().display());
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires the Swift protocol checker built by scripts/test-macos.sh"]
-fn native_contract_matches_swift() -> Result<()> {
-    let checker =
-        std::env::var_os("APP_NATIVE_CONTRACT_CHECK").context("missing Swift protocol checker")?;
-    let (p, mut host) = fixture()?;
-    fs::write(
-        p.workspace.join("baseline-fixture"),
-        "changed after creation",
-    )?;
-    let initial = snapshot(&host)?;
-    let changes = host.dispatch(Request::CurrentFolderChanges {
-        task_id: p.task.id,
-        session: initial.session.clone(),
-    })?;
-    assert!(host
-        .dispatch(Request::CurrentFolderChanges {
-            task_id: p.task.id,
-            session: "stale".into()
-        })
-        .is_err());
-    let diff = host.dispatch(Request::Diff {
-        task_id: p.task.id,
-        session: initial.session.clone(),
-    })?;
-    assert_eq!(diff["location"]["mode"], "current");
-    assert_eq!(
-        diff["files"][0]["display_path"],
-        changes["changes"][0]["display_path"]
-    );
-    assert_eq!(diff["files"][0]["additions"], 1);
-    let tree = host.dispatch(Request::WorkspaceTree {
-        task_id: p.task.id,
-        session: initial.session.clone(),
-    })?;
-    let listed = tree["entries"]
-        .as_array()
-        .context("tree entries")?
-        .iter()
-        .find(|e| e["display_path"] == "baseline-fixture")
-        .context("listed fixture")?
-        .clone();
-    let file = host.dispatch(Request::WorkspaceFile {
-        task_id: p.task.id,
-        session: initial.session.clone(),
-        path: serde_json::from_value(listed["path"].clone())?,
-    })?;
-    assert_eq!(file["text"], "changed after creation");
-    assert!(host
-        .dispatch(Request::WorkspaceFile {
-            task_id: p.task.id,
-            session: initial.session,
-            path: b"../outside".to_vec(),
-        })
-        .is_err());
-    fs::remove_file(p.workspace.join("baseline-fixture"))?;
-    // A completed turn records the task plan and evidence that the state
-    // fixture shows beside the next turn's pending native approval.
-    response(&p, &host, flow::Action::Complete)?;
-    run(&mut host)?;
-    wait(&host, |s| !s.running)?;
-    command(&p, &host, "print('must not execute without approval')")?;
-    // A message to the completed task starts the next turn itself.
-    let s = snapshot(&host)?;
-    let action = apply(
-        &mut host,
-        Action::Message {
-            session: s.session,
-            message_id: "contract-followup".into(),
-            text: "Run the fixture command".into(),
-            reply_to: None,
-        },
-    )?;
-    let pending = wait(&host, |s| s.pending.is_some())?;
-    let mut replies = serde_json::Map::new();
-    replies.insert(
-        "usage_views".into(),
-        serde_json::to_value(usage_contract_replies()?)?,
-    );
-    use app_core::timeline::{MessageDelivery, MessageDeliveryState};
-    replies.insert(
-        "receipt".into(),
-        serde_json::to_value(MessageDelivery {
-            text: Some("Pending instruction".into()),
-            editable: false,
-            deleted: false,
-            message_id: 7,
-            state: Some(MessageDeliveryState::Delivered),
-            delivered_ms: Some(150),
-            attempt_id: Some(42),
-        })?,
-    );
-    replies.insert(
-        "pending_receipt".into(),
-        serde_json::to_value(MessageDelivery {
-            text: Some("Edited instruction".into()),
-            editable: true,
-            deleted: false,
-            message_id: 8,
-            state: Some(MessageDeliveryState::Pending),
-            delivered_ms: None,
-            attempt_id: None,
-        })?,
-    );
-    replies.insert(
-        "deleted_receipt".into(),
-        serde_json::to_value(MessageDelivery {
-            text: Some("".into()),
-            editable: false,
-            deleted: true,
-            message_id: 9,
-            state: Some(MessageDeliveryState::Cancelled),
-            delivered_ms: None,
-            attempt_id: None,
-        })?,
-    );
-    replies.insert(
-        "usage".into(),
-        serde_json::to_value(vec![ProviderUsage {
-            plan: Default::default(),
-            provider: "google".into(),
-            account: "fixture".into(),
-            windows: vec![UsageWindow {
-                product: "antigravity-cli".into(),
-                window: "gemini-weekly".into(),
-                duration_minutes: Some(10080),
-                used_percent: Some(25.),
-                resets_ms: None,
-                observed_ms: 100,
-                scope: None,
-            }],
-        }])?,
-    );
-
-    replies.insert(
-        "role_symbols".into(),
-        serde_json::to_value([
-            RoleSymbol::Compass,
-            RoleSymbol::MagnifyingGlass,
-            RoleSymbol::Code,
-            RoleSymbol::ShieldCheck,
-            RoleSymbol::Sparkles,
-            RoleSymbol::Pen,
-            RoleSymbol::Brush,
-            RoleSymbol::Eye,
-            RoleSymbol::Flask,
-            RoleSymbol::Book,
-            RoleSymbol::Bug,
-            RoleSymbol::Layers,
-            RoleSymbol::Nodes,
-            RoleSymbol::Cursor,
-        ])?,
-    );
-    replies.insert(
-        "computer_use_role".into(),
-        serde_json::to_value(saved_computer_use_role(&mut host)?)?,
-    );
-    let lead = configured_host_lead(&mut host)?;
-    let created_role = host.dispatch(Request::CreateRole {
-        definition: RoleDefinition {
-            requires_computer_use: false,
-
-            speed: Default::default(),
-            symbol: RoleSymbol::Sparkles,
-            effort: Some(Effort::Level("low".into())),
-            model: Some(host.settings.runtime.catalog[0].model.clone()),
-            name: "Protocol role".into(),
-            instructions: "Inspect the fixture".into(),
-            functions: vec![],
-        },
-    })?;
-    let role: RoleRevision = serde_json::from_value(created_role.clone())?;
-    let mut definition = role.definition;
-    definition.instructions = "Inspect the fixture without writes".into();
-    definition.symbol = RoleSymbol::Eye;
-    let updated_role = host.dispatch(Request::UpdateRole {
-        expected: role.reference,
-        definition,
-    })?;
-    let role: RoleRevision = serde_json::from_value(updated_role.clone())?;
-    let team_value = host.dispatch(Request::CreateCrewFromRoles {
-        name: "Protocol crew".into(),
-        bindings: vec![
-            RoleBinding {
-                role: role.reference,
-                required: true,
-            },
-            host_lead_binding(lead.reference),
-        ],
-        planner: None,
-    })?;
-    let crew: CrewRevision = serde_json::from_value(team_value.clone())?;
-    let inherited_value = team_value.clone();
-    let configured = crew;
-    replies.insert(
-        "updated_team".into(),
-        host.dispatch(Request::UpdateCrewRoles {
-            expected: configured.reference,
-            bindings: vec![
-                RoleBinding {
-                    role: role.reference,
-                    required: true,
-                },
-                host_lead_binding(lead.reference),
-            ],
-            planner: None,
-        })?,
-    );
-    let removed = create_host_role(&mut host, "Removed role")?;
-    replies.insert(
-        "deleted_role".into(),
-        host.dispatch(Request::DeleteRole {
-            expected: removed.reference,
-        })?,
-    );
-    let original_default = host.store.default_crew()?.reference;
-    let deleted_team = host
-        .store
-        .copy_crew(original_default, "Deleted crew".into())?;
-    host.store.set_default_crew(deleted_team.reference.id)?;
-    replies.insert(
-        "deleted_team_target".into(),
-        serde_json::to_value(&deleted_team)?,
-    );
-    replies.insert(
-        "deleted_team".into(),
-        host.dispatch(Request::DeleteCrew {
-            expected: deleted_team.reference,
-            replacement_default: Some(original_default.id),
-        })?,
-    );
-    replies.insert(
-        "task_execution".into(),
-        host.dispatch(Request::TaskExecution {
-            task_id: p.task.id,
-            session: pending.session.clone(),
-        })?,
-    );
-    replies.insert("crews".into(), host.dispatch(Request::Crews {})?);
-    replies.insert("roles".into(), host.dispatch(Request::Roles {})?);
-    replies.insert("teams".into(), host.dispatch(Request::SavedCrews {})?);
-    replies.insert("created_role".into(), created_role);
-    replies.insert("updated_role".into(), updated_role);
-    replies.insert("created_role_team".into(), team_value);
-    replies.insert("inherited_role_team".into(), inherited_value);
-    replies.insert("changes".into(), changes);
-    let mut attributed: WorkspaceChanges = serde_json::from_value(diff.clone())?;
-    attributed.files[0].last_attempt_id = Some(42);
-    attributed.files[0].last_role = Some(FileChangeRole {
-        id: "implementation".into(),
-        name: Some("Implementation".into()),
-        symbol: Some(RoleSymbol::Code),
-    });
-    attributed.files[0].modifying_attempt_ids = vec![7, 42];
-    replies.insert("attributed_diff".into(), serde_json::to_value(attributed)?);
-    replies.insert("diff".into(), diff);
-    replies.insert("workspace_tree".into(), tree);
-    replies.insert("workspace_file".into(), file);
-    replies.insert(
-        "project_renamed".into(),
-        host.dispatch(Request::RenameProject {
-            project: p.workspace.clone(),
-            name: Some("계약 프로젝트".into()),
-        })?,
-    );
-    replies.insert(
-        "project_hidden".into(),
-        host.dispatch(Request::SetProjectHidden {
-            project: p.workspace.clone(),
-            hidden: true,
-        })?,
-    );
-    replies.insert(
-        "project_name_cleared".into(),
-        host.dispatch(Request::RenameProject {
-            project: p.workspace.clone(),
-            name: None,
-        })?,
-    );
-    replies.insert("cli_updates".into(), cli_updates::contract_replies()?);
-    replies.insert("home".into(), host.home(None)?);
-    replies.insert(
-        "notification_settings".into(),
-        host.dispatch(Request::SetNotifications {
-            notifications: serde_json::from_value(json!({
-                "response_needed": "off", "completed": "sound", "failed": "silent"
-            }))?,
-        })?,
-    );
-    let (connection_fixture, mut connection_host) = fixture()?;
-    connection_host.dispatch(Request::BeginConnection {
-        account: None,
-        provider: Provider::Codex,
-        executable: None,
-        workspace: None,
-        max_percent: 90.,
-        limits: BTreeMap::new(),
-    })?;
-    replies.insert(
-        "home_connected".into(),
-        connection_result(&mut connection_host)?,
-    );
-    connection_fixture.mode(FixtureProvider::Codex, "version-0.153.4")?;
-    connection_host.dispatch(Request::BeginConnection {
-        account: None,
-        provider: Provider::Codex,
-        executable: None,
-        workspace: None,
-        max_percent: 90.,
-        limits: BTreeMap::new(),
-    })?;
-    replies.insert(
-        "home_capabilities_verified".into(),
-        connection_result(&mut connection_host)?,
-    );
-    connection_fixture.mode(FixtureProvider::Codex, "missing-hidden-protocol")?;
-    connection_host.dispatch(Request::BeginConnection {
-        account: None,
-        provider: Provider::Codex,
-        executable: None,
-        workspace: None,
-        max_percent: 90.,
-        limits: BTreeMap::new(),
-    })?;
-    replies.insert(
-        "home_optional_unverified".into(),
-        connection_result(&mut connection_host)?,
-    );
-    connection_fixture.mode(FixtureProvider::Codex, "mixed-models")?;
-    connection_host.dispatch(Request::BeginConnection {
-        account: None,
-        provider: Provider::Codex,
-        executable: None,
-        workspace: None,
-        max_percent: 90.,
-        limits: BTreeMap::new(),
-    })?;
-    replies.insert(
-        "home_model_excluded".into(),
-        connection_result(&mut connection_host)?,
-    );
-    connection_fixture.mode(FixtureProvider::Codex, "missing-resume-model")?;
-    connection_host.dispatch(Request::BeginConnection {
-        account: None,
-        provider: Provider::Codex,
-        executable: None,
-        workspace: None,
-        max_percent: 90.,
-        limits: BTreeMap::new(),
-    })?;
-    replies.insert(
-        "home_capability_missing".into(),
-        connection_result(&mut connection_host)?,
-    );
-    connection_host.dispatch(Request::BeginConnection {
-        account: None,
-        provider: Provider::Codex,
-        executable: Some(PathBuf::from("/missing/app-cli")),
-        workspace: None,
-        max_percent: 90.,
-        limits: BTreeMap::new(),
-    })?;
-    replies.insert(
-        "home_connection_failed".into(),
-        connection_result(&mut connection_host)?,
-    );
-    replies.insert(
-        "home_connection_cancelled".into(),
-        runtime_check_connection_result(true)?,
-    );
-    replies.extend(synchronous_catalog_replies()?);
-
-    replies.insert("view".into(), host.current(None, None)?);
-    replies.insert("action".into(), action);
-    replies.insert(
-        "state".into(),
-        host.dispatch(Request::Poll {
-            task_id: p.task.id,
-            session: pending.session,
-            since_revision: None,
-            state_only: Some(true),
-            report_revision: None,
-        })?,
-    );
-    replies.insert(
-        "thread_open".into(),
-        host.dispatch(Request::ThreadOpen {
-            task_id: p.task.id,
-            count: 40,
-        })?,
-    );
-    replies.insert("storage".into(), host.dispatch(Request::Storage {})?);
-    host.dispatch(Request::TrashTask { task_id: p.task.id })?;
-    replies.insert(
-        "trash".into(),
-        host.dispatch(Request::Trash { before: None })?,
-    );
-    // Exercise actual response constructors without a real provider or a model
-    // request. The pending local command above was never approved.
-    let client = host.settings.runtime.clients[0].clone();
-    replies.insert(
-        "connection".into(),
-        host.dispatch(Request::Connect {
-            client,
-            workspace: Some(p.workspace.clone()),
-            max_percent: 90.0,
-            limits: BTreeMap::new(),
-        })?,
-    );
-    let crew = host.store.default_crew()?.reference;
-    replies.insert(
-        "created".into(),
-        host.dispatch(Request::CreateTask {
-            project: Some(p.workspace.clone()),
-            mode: WorkspaceMode::Current,
-            base: "HEAD".into(),
-            crew,
-            request: "Native contract fixture".into(),
-        })?,
-    );
-    replies.insert(
-        "project_info".into(),
-        host.dispatch(Request::ProjectInfo {
-            project: p.workspace.clone(),
-        })?,
-    );
-    let chat = host.store.create_chat_task_notified(
-        "Contract chat",
-        &CrewSelection::Saved { crew },
-        |_| {},
-    )?;
-    let chat_home = host.home(None)?;
-    assert!(chat_home["chats"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|t| t["id"] == chat.id));
-    replies.insert("home_chat".into(), chat_home);
-    let found = host.dispatch(Request::SearchTasks {
-        query: "CONTRACT".into(),
-        before: None,
-    })?;
-    assert_eq!(found["chats"][0]["id"], chat.id);
-    assert!(!found["tasks"].as_array().unwrap().is_empty());
-    replies.insert("search_tasks".into(), found);
-    replies.insert("detach".into(), host.dispatch(Request::Detach {})?);
-    replies.insert(
-        "shutdown_status".into(),
-        host.dispatch(Request::ShutdownStatus {})?,
-    );
-    replies.insert("shutdown".into(), host.dispatch(Request::Shutdown {})?);
-    // Stored recovery prompts from older executions remain decodable.
-    replies.insert("cleanup_prompt".into(), serde_json::to_value(app_core::interactive::Prompt {
-        id: 42, kind: "command_cleanup", detail: serde_json::json!({
-            "targets":[{"command":"python3 -c \"print('cleanup target')\"", "working_directory":p.workspace, "truncated":false}],
-            "targets_omitted":false
-        })
-    })?);
-    let (limit_project, mut limit_host) = fixture()?;
-    limit_project.mode(FixtureProvider::Codex, "quota-high")?;
-    run(&mut limit_host)?;
-    let limit = wait(&limit_host, |s| {
-        s.waiting_until.is_some() && s.limit_question.is_some()
-    })?;
-    replies.insert("limit_control".into(), serde_json::to_value(limit)?);
-    replies.insert(
-        "native_plan".into(),
-        serde_json::to_value(NativePlan {
-            attempt_id: 42,
-            role: "orchestrator".into(),
-            turn_id: "turn".into(),
-            steps: vec![NativePlanStep {
-                step: "Inspect".into(),
-                status: NativePlanStatus::InProgress,
-            }],
-        })?,
-    );
-    limit_host.dispatch(Request::Shutdown {})?;
-    for with_options in [false, true] {
-        let (question_project, mut question_host) = fixture()?;
-        response(
-            &question_project,
-            &question_host,
-            flow::Action::Ask {
-                question: "다음에 무엇을 할까요?".into(),
-            },
-        )?;
-        if with_options {
-            fs::write(
-                question_project.root.path().join("codex/workflow.json"),
-                serde_json::to_vec(&json!({"text":"Unused final response","calls":[
-                    {"name":"team_title","arguments":{"title":"다음 작업 선택"}},
-                    {"name":"team_ask","arguments":{"question":"다음에 무엇을 할까요?",
-                        "options":[{"label":"Wait","description":"Leave the task here"},
-                            {"label":"Inspect","description":"Inspect the current changes"}],"recommended":1}}
-                ]}))?,
-            )?;
-        }
-        run(&mut question_host)?;
-        let question = wait(&question_host, |s| !s.running && s.question.is_some())?;
-        replies.insert(
-            if with_options {
-                "options_control"
-            } else {
-                "question_control"
-            }
-            .into(),
-            serde_json::to_value(question)?,
-        );
-        question_host.dispatch(Request::Shutdown {})?;
-    }
-    let (suggestion_project, mut suggestion_host) = fixture()?;
-    response(
-        &suggestion_project,
-        &suggestion_host,
-        flow::Action::Complete,
-    )?;
-    fs::write(
-        suggestion_project.root.path().join("codex/workflow.json"),
-        serde_json::to_vec(&json!({"text":"Done","calls":[
-            {"name":"team_finish","arguments":{"suggestion":"Review the changes"}}
-        ]}))?,
-    )?;
-    run(&mut suggestion_host)?;
-    let suggestion = wait(&suggestion_host, |s| {
-        !s.running && s.next_instruction.is_some()
-    })?;
-    replies.insert(
-        "suggestion_control".into(),
-        serde_json::to_value(suggestion)?,
-    );
-    suggestion_host.dispatch(Request::Shutdown {})?;
-    replies.extend(recommendations::contract_replies()?);
-    replies.extend(accounts::contract()?);
-    let path = p.root.path().join("native-contract.json");
-    fs::write(&path, serde_json::to_vec(&replies)?)?;
-    let output = std::process::Command::new(checker).arg(path).output()?;
-    ensure!(
-        output.status.success(),
-        "Swift protocol checker failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 90);
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::ThreadOpen { count: 40, .. })));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::ThreadChanges { .. })));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::ThreadEarlier { count: 40, .. })));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::CheckCliVersions {})));
-    assert!(requests.iter().any(|r| matches!(r,
-        Request::PrepareCliUpdate { provider: Provider::Codex, account: Some(account), profile: None, executable: None }
-        if account == "fixture"
-    )));
-    assert!(requests.iter().any(|r| matches!(r,
-        Request::ConfirmCliUpdate { confirmation } if confirmation == "reviewed-command"
-    )));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::CancelCliUpdate {})));
-    assert!(requests.iter().any(|r| matches!(r,
-        Request::SetNotifications { notifications } if serde_json::to_value(notifications).unwrap()
-            == json!({"response_needed":"off","completed":"sound","failed":"silent"})
-    )));
-    assert!(requests.iter().any(|r| matches!(r,
-        Request::Action { action: Action::Message { message_id, text, reply_to, .. }, .. }
-        if message_id == "option-reply" && text == "Inspect"
-            && *reply_to == replies["options_control"]["workflow_revision"].as_i64()
-    )));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::ShutdownStatus {})));
-    assert!(requests.iter().any(
-        |r| matches!(r, Request::SetLimits { limits, .. } if limits.get("five_hour") == Some(&100.))
-    ));
-    assert!(requests.iter().any(|r| matches!(r, Request::RenameAccount { provider: Provider::Codex, label, .. } if label == "Renamed")));
-    assert!(requests.iter().any(|r| matches!(
-        r,
-        Request::RemoveAccount {
-            confirmed_uses: None,
-            ..
-        }
-    )));
-    assert!(requests.iter().any(|r| matches!(r, Request::RemoveAccount { confirmed_uses: Some(uses), .. } if serde_json::to_value(uses).unwrap() == replies["account_remove_preview"]["uses"])));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::BeginAccountLogin {
-        provider: Provider::Codex, label, executable: None, profile: None
-    } if label == "회사")));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::BeginAccountLogin {
-        provider: Provider::Claude, label, executable: Some(_), profile: Some(_)
-    } if label == "개인")));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::CancelConnection {})));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::BeginConnection {
-        account: Some(account), ..
-    } if account == "second")));
-    assert!(requests.iter().any(|r| matches!(r, Request::SetLimits {
-        account: Some(account), limits, ..
-    } if account == "second" && limits.get("300m") == Some(&70.))));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::BeginConnection {
-        account: None,
-        provider: Provider::Codex, executable: None, workspace: None, max_percent: 90.0, limits
-    } if limits.is_empty())));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::ConnectionStatus {})));
-    for (provider, allowed) in [
-        (Provider::Codex, true),
-        (Provider::Claude, true),
-        (Provider::Antigravity, false),
-    ] {
-        assert!(requests
-            .iter()
-            .any(|r| matches!(r, Request::SetAccountCredits {
-            provider: found, account, allowed: value
-        } if *found == provider && account == "second" && *value == allowed)));
-    }
-    for name in [Some("계약 프로젝트"), Some(""), None] {
-        assert!(requests.iter().any(|r| matches!(r,
-            Request::RenameProject { project, name: value }
-            if project == &p.workspace && value.as_deref() == name)));
-    }
-    for hidden in [true, false] {
-        assert!(requests.iter().any(|r| matches!(r,
-            Request::SetProjectHidden { project, hidden: value }
-            if project == &p.workspace && *value == hidden)));
-    }
-    for replacement in [None, Some(original_default.id)] {
-        assert!(requests.iter().any(|request| matches!(request,
-            Request::DeleteCrew { expected, replacement_default }
-                if *expected == deleted_team.reference && *replacement_default == replacement)));
-    }
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::DeleteRole { .. })));
-    assert!(requests.iter().any(|r| matches!(r, Request::UpdateCrewRoles { bindings, planner: None, .. } if bindings.len() == 1)));
-    assert!(requests.iter().any(|r| matches!(
-        r,
-        Request::Action {
-            action: Action::AnswerLimit {
-                choice: LimitChoice::ContinueTo100,
-                ..
-            },
-            ..
-        }
-    )));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::CreateCrewTask { project: None, .. })));
-    assert!(requests.iter().any(|r| matches!(
-        r,
-        Request::Action {
-            action: Action::EditPendingMessage { .. },
-            ..
-        }
-    )));
-    assert!(requests.iter().any(|r| matches!(
-        r,
-        Request::Action {
-            action: Action::DeletePendingMessage { .. },
-            ..
-        }
-    )));
-    assert!(requests.iter().any(|r| matches!(r, Request::Crews {})));
-    for kind in ["role", "team", "ad_hoc"] {
-        assert!(requests.iter().any(|r| match r {
-            Request::CreateCrewTask { crew, .. } =>
-                serde_json::to_value(crew).unwrap()["kind"] == kind,
-            _ => false,
-        }));
-    }
-    // The app omits the workspace mode, so every new task is created in the background.
-    assert!(requests.iter().all(|r| match r {
-        Request::CreateCrewTask { mode, .. } => *mode == WorkspaceMode::Auto,
-        _ => true,
-    }));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::PollTaskCreation { .. })));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::CancelTaskCreation { .. })));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::ContinueWithoutWorktree { .. })));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::ApplyRoleRecommendations { roles } if !roles.is_empty())));
-    assert!(requests
-        .iter()
-        .any(|r| matches!(r, Request::TaskExecution { .. })));
-    assert!(requests.iter().any(|r| matches!(
-        r,
-        Request::Action {
-            action: Action::AnswerLimit {
-                choice: LimitChoice::Switch {
-                    effort: Some(Effort::Level(_)),
-                    ..
-                },
-                ..
-            },
-            ..
-        }
-    )));
-    let restored: RoleRevision =
-        serde_json::from_value(replies["recommendation_restored"].clone())?;
-    assert!(requests.iter().any(|r| matches!(r, Request::UpdateRole { definition, .. } if *definition == restored.definition)));
-    assert!(requests.iter().any(|r| matches!(r, Request::Action {
-        action: Action::RespondElicitation { decision: app_core::interactive::ElicitationDecision::Accept, content: Some(content), .. }, ..
-    } if content == &json!({"choice":"verify"}))));
-    assert!(requests.iter().any(|r| matches!(
-        r,
-        Request::Action {
-            action: Action::RespondElicitation {
-                decision: app_core::interactive::ElicitationDecision::Cancel,
-                content: None,
-                ..
-            },
-            ..
-        }
-    )));
-    for one in [true, false] {
-        assert!(requests
-            .iter()
-            .any(|r| matches!(r, Request::DeleteTrashed { task_id } if task_id.is_some() == one)));
-    }
-    assert!(requests.iter().any(|r| matches!(
-        r,
-        Request::Action {
-            action: Action::ReconcileWorkspace { checkpoint: 17, .. },
-            ..
-        }
-    )));
-    assert!(matches!(requests.last(), Some(Request::Shutdown {})));
-    println!("Rust/Swift native contract checks passed");
     Ok(())
 }
 
@@ -1532,13 +817,13 @@ fn limits_and_source_summary_are_saved_without_reconnecting() -> Result<()> {
     })?;
     assert!(info["git"].is_null());
     let crew = host.store.default_crew()?.reference;
-    host.dispatch(Request::CreateTask {
-        project: Some(p.workspace.clone()),
-        mode: WorkspaceMode::Current,
-        base: "HEAD".into(),
-        crew,
-        request: "Remember the location".into(),
-    })?;
+    create_selected_task(
+        &mut host,
+        Some(p.workspace.clone()),
+        "HEAD".into(),
+        CrewSelection::Saved { crew },
+        "Remember the location".into(),
+    )?;
     approve_fixture_file(&mut host)?;
     wait(&host, |s| !s.running)?;
 
@@ -1662,9 +947,7 @@ fn native_host_answers_limit_questions_through_text_and_structured_requests() ->
         let (p, mut host) = fixture()?;
         p.mode(FixtureProvider::Codex, "quota-high")?;
         run(&mut host)?;
-        let question = wait(&host, |s| {
-            s.waiting_until.is_some() && s.limit_question.is_some()
-        })?;
+        let question = wait(&host, |s| s.waiting_until.is_some())?;
         assert!(!question.can_run);
         assert!(question.question.is_none());
         let page = host.store.timeline(p.task.id, None, 200)?;
@@ -1674,7 +957,8 @@ fn native_host_answers_limit_questions_through_text_and_structured_requests() ->
             .map(|e| format!("{} {}", e.text, e.detail))
             .collect::<Vec<_>>()
             .join("\n");
-        let details = question.limit_question.as_ref().unwrap();
+        assert!(question.limit_question.is_none());
+        let details = host.store.limit_question(p.task.id)?.unwrap();
         assert!(!body.contains(&details.model.account));
         for forbidden in ["모델 1:", "모델 번호", "답변:", " / effort "] {
             assert!(!body.contains(forbidden), "{body}");
@@ -1788,9 +1072,7 @@ fn a_limit_offers_connected_models_without_reading_other_accounts_before_the_run
     fs::write(claude.join("trace-metadata"), "")?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
-    wait(&host, |s| {
-        s.waiting_until.is_some() && s.limit_question.is_some()
-    })?;
+    wait(&host, |s| s.waiting_until.is_some())?;
     let question = host.store.limit_question(p.task.id)?.unwrap();
     assert!(
         question
@@ -1812,9 +1094,7 @@ fn connecting_a_model_refreshes_the_pending_limit_question_without_execution() -
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
-    let original = wait(&host, |s| {
-        s.waiting_until.is_some() && s.limit_question.is_some()
-    })?;
+    let original = wait(&host, |s| s.waiting_until.is_some())?;
     assert!(host
         .store
         .limit_question(p.task.id)?
@@ -1886,11 +1166,10 @@ fn a_new_limit_question_rejects_only_unreceived_unbound_messages() -> Result<()>
     host.store
         .send_message_at(p.task.id, "saved", "멈추기", None)?;
     run(&mut host)?;
-    let question = wait(&host, |s| {
-        s.waiting_until.is_some() && s.limit_question.is_some()
-    })?;
+    let question = wait(&host, |s| s.waiting_until.is_some())?;
     apply(&mut host, unbound("saved"))?;
-    assert!(snapshot(&host)?.limit_question.is_some());
+    assert!(snapshot(&host)?.limit_question.is_none());
+    assert!(host.store.limit_question(p.task.id)?.is_some());
     assert!(apply(&mut host, unbound("unreceived"))
         .unwrap_err()
         .is::<StaleMessageQuestion>());
@@ -1916,9 +1195,7 @@ fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<(
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
-    wait(&host, |s| {
-        s.waiting_until.is_some() && s.limit_question.is_some()
-    })?;
+    wait(&host, |s| s.waiting_until.is_some())?;
     response(&p, &host, flow::Action::Complete)?;
     // Pause the automatic wait as closing the app does, then let the reset
     // pass; dispatch must still use fresh admission.
@@ -1994,6 +1271,7 @@ fn host_lead_binding(role: RoleRef) -> RoleBinding {
 fn create_host_role(host: &mut AppHost, name: &str) -> Result<RoleRevision> {
     let definition = RoleDefinition {
         requires_computer_use: false,
+        fresh_session: false,
 
         speed: Default::default(),
         symbol: RoleSymbol::Sparkles,
@@ -2094,17 +1372,15 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
 }
 
 #[test]
-fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() -> Result<()> {
-    let workspace_cases = [WorkspaceMode::Current, WorkspaceMode::GitWorktree]
-        .into_iter()
-        .flat_map(|mode| {
-            ["legacy", "role", "team", "ad_hoc"]
-                .into_iter()
-                .map(move |kind| (mode, kind))
-        });
-    for (mode, kind) in workspace_cases {
+fn selected_roles_and_teams_are_pinned_in_plain_and_git_workspaces() -> Result<()> {
+    let workspace_cases = [false, true].into_iter().flat_map(|git| {
+        ["role", "team", "ad_hoc"]
+            .into_iter()
+            .map(move |kind| (git, kind))
+    });
+    for (git, kind) in workspace_cases {
         let (p, mut host) = fixture()?;
-        if mode == WorkspaceMode::GitWorktree {
+        if git {
             fs::write(p.workspace.join("tracked.txt"), "initial\n")?;
             for args in [
                 vec!["init", "--quiet"],
@@ -2150,7 +1426,7 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
             configured_host_lead(&mut host)?
         };
         let mut roles = vec![first.reference];
-        if kind == "ad_hoc" || (kind == "legacy" && mode == WorkspaceMode::GitWorktree) {
+        if kind == "ad_hoc" {
             roles.push(create_host_role(&mut host, "Explore")?.reference);
         }
         let crew = match kind {
@@ -2178,30 +1454,16 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
         };
         let count = host.store.crews()?.len();
         p.mode(FixtureProvider::Codex, "quota-high")?;
-        let request = if kind == "legacy" {
-            Request::CreateTaskWithRoles {
-                project: Some(p.workspace.clone()),
-                mode,
-                base: "HEAD".into(),
-                roles: roles.clone(),
-                planner: Some(first.reference.id),
-                request: "Inspect this folder".into(),
-            }
-        } else {
-            Request::CreateCrewTask {
-                project: Some(p.workspace.clone()),
-                mode,
-                base: "HEAD".into(),
-                crew,
-                request: "Inspect this folder".into(),
-            }
-        };
-        let result = host.dispatch(request)?;
+        let result = create_selected_task(
+            &mut host,
+            Some(p.workspace.clone()),
+            "HEAD".into(),
+            crew,
+            "Inspect this folder".into(),
+        )?;
         assert!(result["run_error"].is_null());
         let id = result["task_id"].as_i64().unwrap();
-        let question = wait(&host, |s| {
-            s.waiting_until.is_some() && s.limit_question.is_some()
-        })?;
+        let question = wait(&host, |s| s.waiting_until.is_some())?;
         let selected = host.store.task_crew_revision(id)?;
         assert_eq!(
             selected.config.composition,
@@ -2214,10 +1476,7 @@ fn crew_and_legacy_requests_pin_roles_and_teams_in_current_and_git_workspaces() 
         assert_eq!(selected.config.roles.len(), roles.len());
         assert_eq!(selected.config.roles[0].definition, Some(first.reference));
         assert_eq!(host.store.crews()?.len(), count);
-        assert_eq!(
-            host.store.git_workspace(id)?.is_some(),
-            mode == WorkspaceMode::GitWorktree
-        );
+        assert_eq!(host.store.git_workspace(id)?.is_some(), git);
         assert!(host.store.report(id)?.attempts.is_empty());
         apply(
             &mut host,
@@ -2239,9 +1498,7 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
-    let original = wait(&host, |s| {
-        s.waiting_until.is_some() && s.limit_question.is_some()
-    })?;
+    let original = wait(&host, |s| s.waiting_until.is_some())?;
     let pinned = host.store.task_crew_revision(p.task.id)?;
     let other = p.fixture(FixtureProvider::Claude)?;
     host.dispatch(Request::Connect {
@@ -2374,10 +1631,8 @@ fn structured_continue_uses_task_grant_with_live_desktop_policy() -> Result<()> 
     let policy = serde_json::to_value(&host.settings.runtime.policy)?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
-    let limit = wait(&host, |s| {
-        s.waiting_until.is_some() && s.limit_question.is_some()
-    })?;
-    let question = limit.limit_question.as_ref().unwrap();
+    let limit = wait(&host, |s| s.waiting_until.is_some())?;
+    let question = host.store.limit_question(p.task.id)?.unwrap();
     assert_eq!(question.reason, "The app usage cap has been reached.");
     assert!(question.text().contains("reached the usage limit"));
     response(
@@ -2412,6 +1667,12 @@ fn saved_team_deletion_returns_current_crews_and_default_without_changing_histor
     let root = tempfile::tempdir()?;
     let workspace = tempfile::tempdir()?;
     let mut host = AppHost::open(root.path())?;
+    let default = host.store.default_crew()?.reference.id;
+    for crew in host.store.saved_crews()? {
+        if crew.reference.id != default {
+            host.store.delete_crew(crew.reference, None)?;
+        }
+    }
     let first = host.store.default_crew()?;
     let roles = host.store.roles()?;
     let task = host.store.create_task_with_saved_crew(
@@ -2607,7 +1868,10 @@ fn platform_advertised_effort_can_be_saved_without_a_delegation_ban() -> Result<
         .find(|r| r.definition.name == "Lead")
         .unwrap();
     let home = host.dispatch(Request::Home { before: None })?;
-    assert_eq!(home["catalog"][0]["unavailable_efforts"], json!([]));
+    assert!(host.settings.runtime.catalog[0]
+        .unavailable_efforts
+        .is_empty());
+    assert!(home["catalog"][0].get("unavailable_efforts").is_none());
     let created: RoleRevision = serde_json::from_value(host.dispatch(Request::CreateRole {
         definition: RoleDefinition {
             name: "Platform effort".into(),
@@ -2632,6 +1896,7 @@ fn saved_computer_use_role(host: &mut AppHost) -> Result<RoleRevision> {
     host.store.create_role(
         RoleDefinition {
             requires_computer_use: true,
+            fresh_session: false,
 
             symbol: RoleSymbol::Cursor,
             model: Some(host.settings.runtime.catalog[0].model.clone()),
@@ -2815,7 +2080,7 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
             _ => &[],
         };
         for (turn, (lead, resumed, decision_repair)) in inputs.iter().enumerate() {
-            let input = json!({"turn":turn + 1,"shape":"full","total_bytes":10,"pieces":{},
+            let input = json!({"turn":turn + 1,"shape":"full","total_bytes":10,"session_bytes":123,"pieces":{"request":10},
                 "resumed":resumed,"lead":lead,"purpose":"read_only","decision_repair":decision_repair});
             db.execute(
                 "INSERT INTO prompt_inputs(attempt_id,turn,data) VALUES(?1,?2,?3)",
@@ -2925,6 +2190,28 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
     );
     let attempts = final_report["attempts"].as_array().unwrap();
     assert_eq!(attempts.len(), 5);
+    assert!(attempts
+        .iter()
+        .all(|attempt| attempt.get("inputs").is_none()));
+    assert!(final_report
+        .get("external_service_costs_included")
+        .is_none());
+    let preserved: Value = serde_json::to_value(host.store.report(p.task.id)?)?;
+    assert_eq!(preserved["attempts"][0]["inputs"][0]["session_bytes"], 123);
+    assert_eq!(
+        preserved["attempts"][0]["inputs"][0]["pieces"],
+        json!({"request":10})
+    );
+    let persisted: String = db.query_row(
+        "SELECT data FROM prompt_inputs WHERE attempt_id=1 AND turn=1",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&persisted)?["session_bytes"],
+        123
+    );
+
     assert_eq!(
         attempts
             .iter()
@@ -3045,272 +2332,6 @@ fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Resu
     Ok(())
 }
 
-#[test]
-fn claude_credit_permission_can_be_revoked_when_the_cli_is_unavailable() -> Result<()> {
-    let (p, mut host) = fixture()?;
-    let client = p.fixture(FixtureProvider::Claude)?;
-    fs::write(
-        client.executable.parent().unwrap().join("mode"),
-        "fast-enabled",
-    )?;
-    host.dispatch(Request::Connect {
-        client: client.configured(),
-        workspace: None,
-        max_percent: 80.0,
-        limits: BTreeMap::new(),
-    })?;
-    let account = host
-        .settings
-        .runtime
-        .clients
-        .iter()
-        .find(|c| c.provider == Provider::Claude)
-        .unwrap()
-        .account
-        .clone()
-        .unwrap();
-    host.dispatch(Request::SetAccountCredits {
-        provider: Provider::Claude,
-        account: account.clone(),
-        allowed: true,
-    })?;
-    fs::remove_file(&client.executable)?;
-    host.dispatch(Request::SetAccountCredits {
-        provider: Provider::Claude,
-        account: account.clone(),
-        allowed: false,
-    })?;
-    assert!(!host
-        .settings
-        .runtime
-        .policy
-        .allows_credits(Provider::Claude, &account));
-    let capability = host
-        .settings
-        .runtime
-        .catalog
-        .iter()
-        .find(|m| m.model.provider == "anthropic")
-        .unwrap();
-    assert!(capability.validate_speed(Speed::Fast).is_err());
-    assert_eq!(
-        capability.unavailable_speeds[0].reason,
-        SpeedUnavailableReason::CreditsNotAllowed
-    );
-    assert!(host
-        .dispatch(Request::SetAccountCredits {
-            provider: Provider::Claude,
-            account: account.clone(),
-            allowed: true
-        })
-        .is_err());
-    assert!(!host
-        .settings
-        .runtime
-        .policy
-        .allows_credits(Provider::Claude, &account));
-    host.dispatch(Request::Shutdown {})?;
-    drop(host);
-    let mut reopened = AppHost::open(p.root.path())?;
-    assert!(!reopened
-        .settings
-        .runtime
-        .policy
-        .allows_credits(Provider::Claude, &account));
-    reopened.dispatch(Request::Shutdown {})?;
-    Ok(())
-}
-
-#[test]
-fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Result<()> {
-    let (p, mut host) = fixture()?;
-    let client = p.fixture(FixtureProvider::Claude)?;
-    let directory = client.executable.parent().unwrap();
-    fs::write(directory.join("mode"), "fast-enabled")?;
-    host.dispatch(Request::Connect {
-        client: client.configured(),
-        workspace: None,
-        max_percent: 80.0,
-        limits: BTreeMap::new(),
-    })?;
-    let account = host
-        .settings
-        .runtime
-        .clients
-        .iter()
-        .find(|c| c.provider == Provider::Claude)
-        .unwrap()
-        .account
-        .clone()
-        .unwrap();
-    assert!(!host
-        .settings
-        .runtime
-        .policy
-        .allows_credits(Provider::Claude, &account));
-    let capability = host
-        .settings
-        .runtime
-        .catalog
-        .iter()
-        .find(|c| c.model.provider == "anthropic")
-        .unwrap();
-    assert!(!capability.speeds.contains(&Speed::Fast));
-    assert_eq!(
-        capability.unavailable_speeds[0].reason,
-        SpeedUnavailableReason::CreditsNotAllowed
-    );
-    let model = capability.model.clone();
-    let lead = host
-        .store
-        .roles()?
-        .into_iter()
-        .find(|r| r.definition.name == "Lead")
-        .unwrap();
-    let definition = RoleDefinition {
-        model: Some(model),
-        effort: Some("high".into()),
-        speed: Speed::Fast,
-        ..lead.definition.clone()
-    };
-    assert!(host
-        .dispatch(Request::UpdateRole {
-            expected: lead.reference,
-            definition: definition.clone()
-        })
-        .is_err());
-    host.dispatch(Request::SetAccountCredits {
-        provider: Provider::Claude,
-        account: account.clone(),
-        allowed: true,
-    })?;
-    assert!(host
-        .settings
-        .runtime
-        .catalog
-        .iter()
-        .find(|c| c.model.provider == "anthropic")
-        .unwrap()
-        .speeds
-        .contains(&Speed::Fast));
-    let role: RoleRevision = serde_json::from_value(host.dispatch(Request::UpdateRole {
-        expected: lead.reference,
-        definition: definition.clone(),
-    })?)?;
-    // Known disabled and unknown states both remain closed even with permission.
-    for mode in ["fast-disabled", "fast-unknown"] {
-        fs::write(directory.join("mode"), mode)?;
-        host.dispatch(Request::SetAccountCredits {
-            provider: Provider::Claude,
-            account: account.clone(),
-            allowed: true,
-        })?;
-        let capability = host
-            .settings
-            .runtime
-            .catalog
-            .iter()
-            .find(|c| c.model.provider == "anthropic")
-            .unwrap();
-        assert!(capability.validate_speed(Speed::Fast).is_err());
-        assert!(host
-            .dispatch(Request::CreateRole {
-                definition: RoleDefinition {
-                    name: "Fast worker".into(),
-                    ..definition.clone()
-                }
-            })
-            .is_err());
-    }
-    host.dispatch(Request::SetAccountCredits {
-        provider: Provider::Claude,
-        account: account.clone(),
-        allowed: false,
-    })?;
-    assert!(!host
-        .settings
-        .runtime
-        .policy
-        .allows_credits(Provider::Claude, &account));
-    // Permission changes do not rewrite the role's requested speed.
-    assert_eq!(
-        host.store
-            .roles()?
-            .into_iter()
-            .find(|r| r.reference == role.reference)
-            .unwrap()
-            .definition
-            .speed,
-        Speed::Fast
-    );
-    assert!(!directory.join("session-launches").exists());
-    Ok(())
-}
-
-#[test]
-fn reconnect_preserves_limits_roles_and_saved_connection() -> Result<()> {
-    let (p, mut host) = fixture()?;
-    let original = host.settings.runtime.clients[0].clone();
-    let windows = host.settings.runtime.policy.models[0]
-        .limits
-        .iter()
-        .map(|limit| (limit.window.clone(), 74.0))
-        .collect();
-    host.set_limits(Provider::Codex, None, &windows)?;
-    let policy = serde_json::to_value(&host.settings.runtime.policy)?;
-    let crew = serde_json::to_value(host.store.default_crew()?)?;
-    let replacement = original.executable.with_file_name("another-peer");
-    fs::copy(&original.executable, &replacement)?;
-    host.switch_cli(Client::new(Provider::Codex, replacement.clone()))?;
-    assert_eq!(host.settings.runtime.clients[0].executable, replacement);
-    host.dispatch(Request::VerifyCliConnection {
-        account: None,
-        provider: Provider::Codex,
-    })?;
-    assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
-    assert_eq!(serde_json::to_value(host.store.default_crew()?)?, crew);
-    host.dispatch(Request::Shutdown {})?;
-    drop(host);
-    let reopened = AppHost::open(p.root.path())?;
-    assert_eq!(reopened.settings.runtime.clients[0].executable, replacement);
-    assert_eq!(
-        serde_json::to_value(&reopened.settings.runtime.policy)?,
-        policy
-    );
-    Ok(())
-}
-
-#[test]
-fn cli_switch_failure_does_not_replace_connection_or_spending_policy() -> Result<()> {
-    let (p, mut host) = fixture()?;
-    let original = host.settings.runtime.clients[0].clone();
-    let before = fs::read(p.root.path().join("settings.json"))?;
-    fs::write(original.executable.parent().unwrap().join("mode"), "apikey")?;
-    assert!(host.switch_cli(original.clone()).is_err());
-    assert_eq!(fs::read(p.root.path().join("settings.json"))?, before);
-    assert_eq!(
-        host.settings.runtime.clients[0].executable,
-        original.executable
-    );
-    Ok(())
-}
-
-#[test]
-fn cli_switch_cannot_replace_a_running_runtime() -> Result<()> {
-    let (_p, mut host) = fixture()?;
-    let original = host.settings.runtime.clients[0].clone();
-    run(&mut host)?;
-    assert!(host.runtime.has_active_work());
-    let error = host.switch_cli(original.clone()).unwrap_err().to_string();
-    assert!(error.contains("running tasks"), "{error}");
-    assert_eq!(
-        host.settings.runtime.clients[0].executable,
-        original.executable
-    );
-    host.dispatch(Request::Shutdown {})?;
-    Ok(())
-}
-
 fn init_creation_project(p: &Project) -> Result<()> {
     fs::write(p.workspace.join("tracked.txt"), "base\n")?;
     for args in [
@@ -3341,11 +2362,15 @@ fn init_creation_project(p: &Project) -> Result<()> {
     Ok(())
 }
 fn begin_creation(host: &mut AppHost, project: &Path, base: Option<&str>) -> Result<String> {
-    let mut request = json!({"op": "create_task", "project": project, "team": host.store.default_crew()?.reference, "request": "Inspect independently"});
-    if let Some(base) = base {
-        request["base"] = json!(base);
-    }
-    let response = host.dispatch(serde_json::from_value(request)?)?;
+    // Worker fixtures cover historical plain folders too. The screen's NewTask
+    // still requires a Git project; these fixtures exercise the internal worker.
+    let crew = host.store.default_crew()?.reference;
+    let response = host.create_task(
+        Some(project.to_path_buf()),
+        base.unwrap_or_default().into(),
+        "Inspect independently".into(),
+        CrewSelection::Saved { crew },
+    )?;
     assert_eq!(response["state"], "preparing");
     assert_eq!(response["progress"]["phase"], "preparing");
     Ok(response["operation_id"].as_str().unwrap().to_owned())
@@ -3374,24 +2399,33 @@ fn automatic_creation_uses_default_or_chosen_branch_and_reopening_reuses_workspa
     init_creation_project(&p)?;
     let project = p.workspace.canonicalize()?;
     let key = project.to_str().unwrap();
-    host.dispatch(Request::RenameProject {
-        project: project.clone(),
-        name: Some("Git project".into()),
-    })?;
+    project_edit_test(
+        &mut host,
+        ProjectEdit::RenameProject {
+            project: project.clone(),
+            name: Some("Git project".into()),
+        },
+    )?;
     // Filling the existing recent menu must not evict another project's preferences.
     host.settings.projects = (0..20)
         .map(|n| p.root.path().join(format!("old-{n}")))
         .collect();
     let oldest = host.settings.projects[19].clone();
-    host.dispatch(Request::RenameProject {
-        project: oldest.clone(),
-        name: Some("Old project".into()),
-    })?;
+    project_edit_test(
+        &mut host,
+        ProjectEdit::RenameProject {
+            project: oldest.clone(),
+            name: Some("Old project".into()),
+        },
+    )?;
     for (base, expected) in [(None, "main"), (Some("feature"), "feature")] {
-        host.dispatch(Request::SetProjectHidden {
-            project: project.clone(),
-            hidden: true,
-        })?;
+        project_edit_test(
+            &mut host,
+            ProjectEdit::SetProjectHidden {
+                project: project.clone(),
+                hidden: true,
+            },
+        )?;
         let id = begin_creation(&mut host, &p.workspace, base)?;
         assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
         let done = finish_creation(&mut host, &id)?;
@@ -3414,9 +2448,7 @@ fn automatic_creation_uses_default_or_chosen_branch_and_reopening_reuses_workspa
             fs::read_to_string(task.workspace.join("tracked.txt"))?,
             "base\n"
         );
-        let stopped = wait(&host, |s| {
-            s.waiting_until.is_some() && s.limit_question.is_some()
-        })?;
+        let stopped = wait(&host, |s| s.waiting_until.is_some())?;
         apply(
             &mut host,
             Action::AnswerLimit {
@@ -3440,16 +2472,19 @@ fn automatic_creation_uses_default_or_chosen_branch_and_reopening_reuses_workspa
 }
 
 #[test]
-fn automatic_creation_cancel_and_current_folder_fallback_are_scoped_to_one_request() -> Result<()> {
+fn automatic_creation_cancellation_are_scoped_to_one_request() -> Result<()> {
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     init_creation_project(&p)?;
     let project = p.workspace.canonicalize()?;
     let key = project.to_str().unwrap();
-    host.dispatch(Request::SetProjectHidden {
-        project: project.clone(),
-        hidden: true,
-    })?;
+    project_edit_test(
+        &mut host,
+        ProjectEdit::SetProjectHidden {
+            project: project.clone(),
+            hidden: true,
+        },
+    )?;
     let invalid = begin_creation(&mut host, &project, Some("refs/heads/missing"))?;
     assert_eq!(finish_creation(&mut host, &invalid)?["state"], "failed");
     assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
@@ -3463,49 +2498,16 @@ fn automatic_creation_cancel_and_current_folder_fallback_are_scoped_to_one_reque
     assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
     assert_eq!(host.view.as_ref().map(|v| v.0), original_view);
     assert!(!host.runtime.has_active_work());
-    assert!(host
-        .dispatch(Request::ContinueWithoutWorktree { operation_id: id })
-        .is_err());
-
+    assert!(serde_json::from_value::<Request>(
+        json!({"op":"continue_without_worktree","operation_id":id})
+    )
+    .is_err());
     let id = begin_creation(&mut host, &p.workspace, None)?;
-    // Also cover a stop arriving after preparation finished but before the host
-    // accepts it: it must never run that prepared worktree.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !host.creation.as_ref().unwrap().finished() {
-        ensure!(Instant::now() < deadline, "worker did not finish");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    host.dispatch(Request::ContinueWithoutWorktree {
+    host.creation.as_ref().unwrap().wait_for_result()?;
+    host.dispatch(Request::CancelTaskCreation {
         operation_id: id.clone(),
     })?;
-    let fallback = finish_creation(&mut host, &id)?;
-    assert_eq!(fallback["state"], "ready", "{fallback}");
-    assert!(fallback["result"]["home"]["project_preferences"][key].is_null());
-    assert_eq!(fallback["result"]["without_worktree"], true);
-    assert_eq!(fallback["result"]["source_uncommitted"], 1);
-    let fallback_id = fallback["result"]["task_id"].as_i64().unwrap();
-    assert_eq!(
-        host.store.task(fallback_id)?.workspace,
-        p.workspace.canonicalize()?
-    );
-    assert!(host.store.git_workspace(fallback_id)?.is_none());
-    wait(&host, settled)?;
-    let id = begin_creation(&mut host, &p.workspace, None)?;
-    let next = finish_creation(&mut host, &id)?;
-    assert_eq!(next["state"], "ready", "{next}");
-    assert!(host
-        .store
-        .git_workspace(next["result"]["task_id"].as_i64().unwrap())?
-        .is_some());
-    wait(&host, settled)?;
-    host.dispatch(Request::OpenTask {
-        task_id: fallback_id,
-    })?;
-    assert_eq!(
-        host.store.task(fallback_id)?.workspace,
-        p.workspace.canonicalize()?
-    );
-    assert!(settled(&snapshot(&host)?));
+    assert_eq!(finish_creation(&mut host, &id)?["state"], "cancelled");
     assert_eq!(
         fs::read_to_string(p.workspace.join("tracked.txt"))?,
         "dirty\n"
@@ -3514,15 +2516,17 @@ fn automatic_creation_cancel_and_current_folder_fallback_are_scoped_to_one_reque
 }
 
 #[test]
-fn automatic_creation_plain_folder_and_legacy_current_git_requests_follow_project_kind(
-) -> Result<()> {
+fn automatic_creation_plain_and_git_folders_follow_project_kind() -> Result<()> {
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     let project = p.workspace.canonicalize()?;
-    host.dispatch(Request::SetProjectHidden {
-        project: project.clone(),
-        hidden: true,
-    })?;
+    project_edit_test(
+        &mut host,
+        ProjectEdit::SetProjectHidden {
+            project: project.clone(),
+            hidden: true,
+        },
+    )?;
     let id = begin_creation(&mut host, &p.workspace, None)?;
     let done = finish_creation(&mut host, &id)?;
     assert_eq!(done["state"], "ready", "{done}");
@@ -3536,13 +2540,14 @@ fn automatic_creation_plain_folder_and_legacy_current_git_requests_follow_projec
     );
     wait(&host, settled)?;
     init_creation_project(&p)?;
-    let response = host.dispatch(Request::CreateTask {
-        project: Some(p.workspace.clone()),
-        mode: WorkspaceMode::Current,
-        base: "".into(),
-        crew: host.store.default_crew()?.reference,
-        request: "legacy new request".into(),
-    })?;
+    let crew = host.store.default_crew()?.reference;
+    let response = create_selected_task(
+        &mut host,
+        Some(p.workspace.clone()),
+        "".into(),
+        CrewSelection::Saved { crew },
+        "New Git task".into(),
+    )?;
     assert!(host
         .store
         .git_workspace(response["task_id"].as_i64().unwrap())?
@@ -3556,11 +2561,7 @@ fn shutdown_joins_pending_creation_and_keeps_it_out_of_execution() -> Result<()>
     let (p, mut host) = fixture()?;
     init_creation_project(&p)?;
     let id = begin_creation(&mut host, &p.workspace, None)?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !host.creation.as_ref().unwrap().finished() {
-        ensure!(Instant::now() < deadline, "worker did not finish");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    host.creation.as_ref().unwrap().wait_for_result()?;
     let task_id = host
         .creation
         .as_ref()
@@ -3594,11 +2595,7 @@ fn pending_creation_cannot_be_prepared_or_trashed_through_saved_task_routes() ->
             init_creation_project(&p)?;
         }
         let id = begin_creation(&mut host, &p.workspace, None)?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !host.creation.as_ref().unwrap().finished() {
-            ensure!(Instant::now() < deadline, "worker did not finish");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        host.creation.as_ref().unwrap().wait_for_result()?;
         let task_id = host
             .creation
             .as_ref()
@@ -3642,11 +2639,7 @@ fn shutdown_with_unaccepted_creation_retries_runtime_failure_before_trashing() -
             path
         };
         let _id = begin_creation(&mut host, &project, None)?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !host.creation.as_ref().unwrap().finished() {
-            ensure!(Instant::now() < deadline, "worker did not finish");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        host.creation.as_ref().unwrap().wait_for_result()?;
         let task_id = host
             .creation
             .as_ref()
@@ -3768,7 +2761,7 @@ fn runtime_check_connection_result(cancel: bool) -> Result<Value> {
         "checking_login"
     );
     if cancel {
-        host.dispatch(Request::CancelConnection {})?;
+        host.connection.cancel();
     }
     // Closing the peer after cancellation must not turn it into a runtime failure.
     fs::write(root.join("runtime-release"), "")?;
@@ -3923,13 +2916,31 @@ fn connection_evidence_is_saved_per_account_and_home_does_not_probe_cli() -> Res
             90.,
             &BTreeMap::new(),
         )?;
+        if provider == Provider::Antigravity {
+            assert!(connected["home"]["clients"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["provider"] != "antigravity"));
+            continue;
+        }
         let saved = connected["home"]["clients"]
             .as_array()
             .unwrap()
             .last()
             .unwrap();
-        assert_eq!(saved["cli_version"], connected["cli_version"]);
-        assert_eq!(saved["compatibility"], connected["compatibility"]);
+        assert!(saved["cli_version"]
+            .as_str()
+            .is_some_and(|version| !version.is_empty()));
+        assert_eq!(saved["compatibility"]["status"], "tested_version");
+        for key in [
+            "cli_version",
+            "compatibility",
+            "model_catalog",
+            "observations",
+        ] {
+            assert!(connected.get(key).is_none(), "{key}");
+        }
     }
     let before = host.home(None)?;
     let other_accounts: Vec<_> = before["clients"].as_array().unwrap()[1..].to_vec();
@@ -4077,20 +3088,7 @@ fn legacy_cli_settings_migrate_without_deleting_active_executable_or_task() -> R
     );
     let migrated: Value = serde_json::from_slice(&fs::read(settings_path)?)?;
     assert!(migrated.get("previous_clients").is_none());
-    assert!(!reopened.settings.runtime.policy.allows_credits(
-        Provider::Codex,
-        reopened.settings.runtime.clients[0]
-            .account
-            .as_deref()
-            .unwrap()
-    ));
-    assert!(!reopened.settings.runtime.policy.allows_credits(
-        Provider::Antigravity,
-        reopened.settings.runtime.clients[0]
-            .account
-            .as_deref()
-            .unwrap()
-    ));
+
     assert!(!p.root.path().join("cli/releases.json").exists());
     for op in [
         "cli_updates",
@@ -4151,489 +3149,6 @@ fn legacy_cleanup_cannot_block_saved_connections_or_traverse_a_relocated_cache()
         assert!(root.join("releases.json").is_file());
         let migrated: Value = serde_json::from_slice(&fs::read(settings_path)?)?;
         assert!(migrated.get("previous_clients").is_none());
-    }
-    Ok(())
-}
-
-#[test]
-fn credit_permissions_are_independent_persisted_and_revocable_offline() -> Result<()> {
-    let p = Project::try_new()?;
-    let mut host = AppHost::open(p.root.path())?;
-    let mut accounts = Vec::new();
-    for (provider, fixture_provider) in [
-        (Provider::Codex, FixtureProvider::Codex),
-        (Provider::Antigravity, FixtureProvider::Antigravity),
-        (Provider::Claude, FixtureProvider::Claude),
-    ] {
-        let fixture = p.fixture(fixture_provider)?;
-        host.connect(
-            Client::new(provider, fixture.executable),
-            Some(&p.workspace),
-            90.,
-            &BTreeMap::new(),
-        )?;
-        let account = host
-            .settings
-            .runtime
-            .clients
-            .iter()
-            .find(|c| c.provider == provider)
-            .unwrap()
-            .account
-            .clone()
-            .unwrap();
-        assert!(!host
-            .settings
-            .runtime
-            .policy
-            .allows_credits(provider, &account));
-        host.dispatch(Request::SetAccountCredits {
-            provider,
-            account: account.clone(),
-            allowed: true,
-        })?;
-        assert!(host
-            .settings
-            .runtime
-            .policy
-            .allows_credits(provider, &account));
-        accounts.push((provider, account));
-    }
-    host.dispatch(Request::Shutdown {})?;
-    drop(host);
-    let mut host = AppHost::open(p.root.path())?;
-    for (provider, account) in accounts {
-        assert!(host
-            .settings
-            .runtime
-            .policy
-            .allows_credits(provider, &account));
-        host.dispatch(Request::SetAccountCredits {
-            provider,
-            account: account.clone(),
-            allowed: false,
-        })?;
-        assert!(!host
-            .settings
-            .runtime
-            .policy
-            .allows_credits(provider, &account));
-    }
-    Ok(())
-}
-
-#[test]
-fn codex_credit_revocation_removes_only_unconfirmed_speeds_offline() -> Result<()> {
-    let (p, mut host) = fixture()?;
-    let db = rusqlite::Connection::open(&p.db)?;
-    let account = host.settings.runtime.catalog[0].model.account.clone();
-    let original: String = db.query_row(
-        "SELECT data FROM provider_snapshots WHERE provider='openai' AND account=?1",
-        [&account],
-        |row| row.get(0),
-    )?;
-    host.settings.runtime.catalog[0].speeds = vec![Speed::Standard, Speed::Fast, Speed::Ultrafast];
-    let crew = host.store.default_crew()?;
-    let role = host
-        .store
-        .role_revision(crew.config.roles[0].definition.unwrap())?;
-    let mut definition = role.definition;
-    definition.speed = Speed::Ultrafast;
-    let role =
-        host.store
-            .update_role(role.reference, definition, &host.settings.runtime.catalog)?;
-    let saved = host.store.default_crew()?;
-    let roles = serde_json::to_value(host.store.roles()?)?;
-    let task = serde_json::to_value(host.store.task(p.task.id)?)?;
-    let mut sibling = host.settings.runtime.catalog[0].clone();
-    sibling.model.account = "other-account".into();
-    // No snapshot exists for this sibling. Revoking it by mistake would strip
-    // these speeds, so the unchanged entry proves the account boundary.
-    host.settings.runtime.catalog.push(sibling.clone());
-    host.settings.runtime.clients[0].executable = p.root.path().join("offline-codex");
-    for (plan, ordinary, available, expected) in [
-        (
-            Some("enterprise"),
-            Some(true),
-            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
-            vec![Speed::Standard, Speed::Fast],
-        ),
-        (
-            Some("edu"),
-            Some(true),
-            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
-            vec![Speed::Standard],
-        ),
-        (
-            Some("pro"),
-            Some(false),
-            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
-            vec![Speed::Standard],
-        ),
-        (
-            Some("pro"),
-            Some(true),
-            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
-            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
-        ),
-        (
-            Some("pro"),
-            Some(true),
-            vec![Speed::Standard],
-            vec![Speed::Standard],
-        ),
-        (
-            None,
-            Some(true),
-            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
-            vec![Speed::Standard],
-        ),
-    ] {
-        let mut snapshot: Value = serde_json::from_str(&original)?;
-        snapshot["plan"] = json!(plan);
-        snapshot["ordinary_usage_allowed"] = json!(ordinary);
-        db.execute(
-            "UPDATE provider_snapshots SET data=?1 WHERE provider='openai' AND account=?2",
-            rusqlite::params![serde_json::to_string(&snapshot)?, account],
-        )?;
-        host.settings
-            .runtime
-            .policy
-            .set_credits(Provider::Codex, &account, true);
-        host.settings.runtime.catalog[0].speeds = available.clone();
-        host.settings.runtime.catalog[0].unavailable_speeds.clear();
-        host.dispatch(Request::SetAccountCredits {
-            provider: Provider::Codex,
-            account: account.clone(),
-            allowed: false,
-        })?;
-        assert_eq!(
-            host.settings.runtime.catalog[0].speeds, expected,
-            "{plan:?}/{ordinary:?}"
-        );
-        let unavailable_speeds = available
-            .into_iter()
-            .filter(|speed| !expected.contains(speed));
-        for speed in unavailable_speeds {
-            assert!(
-                host.settings.runtime.catalog[0]
-                    .unavailable_speeds
-                    .iter()
-                    .any(|s| s.value == speed
-                        && s.reason == SpeedUnavailableReason::CreditsNotAllowed)
-            );
-            let mut definition = role.definition.clone();
-            definition.speed = speed;
-            // Saving an unchanged historical choice is permitted; a newly selected
-            // unsupported speed is rejected.
-            if speed != role.definition.speed {
-                assert!(host
-                    .dispatch(Request::UpdateRole {
-                        expected: role.reference,
-                        definition
-                    })
-                    .is_err());
-            }
-        }
-        assert_eq!(host.settings.runtime.catalog[1], sibling);
-        assert_eq!(host.store.default_crew()?, saved);
-        assert_eq!(serde_json::to_value(host.store.roles()?)?, roles);
-        assert_eq!(serde_json::to_value(host.store.task(p.task.id)?)?, task);
-    }
-    db.execute("DELETE FROM provider_snapshots WHERE provider='openai'", [])?;
-    host.settings.runtime.catalog[0].speeds = vec![Speed::Standard, Speed::Fast];
-    host.dispatch(Request::SetAccountCredits {
-        provider: Provider::Codex,
-        account: account.clone(),
-        allowed: false,
-    })?;
-    assert_eq!(
-        host.settings.runtime.catalog[0].speeds,
-        vec![Speed::Standard]
-    );
-    assert_eq!(host.settings.runtime.catalog[1], sibling);
-    Ok(())
-}
-
-#[test]
-fn multiple_accounts_preserve_policies_and_reconnect_by_identity() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    for (provider, fixture_provider) in [
-        (Provider::Codex, FixtureProvider::Codex),
-        (Provider::Claude, FixtureProvider::Claude),
-    ] {
-        let p = Project::try_new()?;
-        let fixture = p.fixture(fixture_provider)?;
-        let root = fixture.executable.parent().unwrap();
-        let mut host = AppHost::open(p.root.path())?;
-        host.connect(
-            Client::new(provider, fixture.executable.clone()),
-            Some(&p.workspace),
-            73.,
-            &BTreeMap::new(),
-        )?;
-        let first = host.settings.runtime.catalog[0].model.clone();
-        let policy = serde_json::to_value(&host.settings.runtime.policy.models)?;
-        fs::write(root.join("login-account"), "second@example.test")?;
-        host.dispatch(Request::BeginAccountLogin {
-            provider,
-            label: "회사".into(),
-            executable: Some(fixture.executable.clone()),
-            profile: None,
-        })?;
-        let done = connection_result(&mut host)?;
-        assert_eq!(done["connection"]["stage"], "connected", "{done}");
-        assert_eq!(host.settings.runtime.clients.len(), 2);
-        assert_eq!(host.settings.runtime.catalog.len(), 2);
-        let second = host
-            .settings
-            .runtime
-            .clients
-            .iter()
-            .find(|c| c.profile.is_some())
-            .unwrap()
-            .clone();
-        let profile = second.profile.clone().unwrap();
-        assert_eq!(fs::metadata(&profile)?.permissions().mode() & 0o777, 0o700);
-        assert_eq!(
-            fs::read_to_string(root.join("login-profile"))?,
-            profile.to_string_lossy()
-        );
-        assert_ne!(second.account.as_deref(), Some(first.account.as_str()));
-        assert_eq!(
-            serde_json::to_value(&host.settings.runtime.policy.models[..1])?,
-            policy
-        );
-        assert!(!root.join("account-turns").exists());
-        // One account's ceiling cannot overwrite its sibling's policy.
-        let window = host.settings.runtime.policy.models[1].limits[0]
-            .window
-            .clone();
-        host.set_limits(
-            provider,
-            second.account.as_deref(),
-            &BTreeMap::from([(window, 61.)]),
-        )?;
-        assert_eq!(
-            serde_json::to_value(&host.settings.runtime.policy.models[..1])?,
-            policy
-        );
-        let saved = fs::read(p.root.path().join("settings.json"))?;
-        fs::write(root.join("login-fails"), "")?;
-        host.dispatch(Request::BeginAccountLogin {
-            provider,
-            label: "변경한 이름".into(),
-            executable: None,
-            profile: Some(profile.clone()),
-        })?;
-        assert_eq!(
-            connection_result(&mut host)?["connection"]["stage"],
-            "failed"
-        );
-        assert_connection_update_preserves_settings(
-            &saved,
-            &fs::read(p.root.path().join("settings.json"))?,
-            1,
-        )?;
-        fs::remove_file(root.join("login-fails"))?;
-        host.dispatch(Request::BeginConnection {
-            provider,
-            account: second.account.clone(),
-            executable: None,
-            workspace: None,
-            max_percent: 10.,
-            limits: BTreeMap::new(),
-        })?;
-        assert_eq!(
-            connection_result(&mut host)?["connection"]["stage"],
-            "connected"
-        );
-        assert_connection_update_preserves_settings(
-            &saved,
-            &fs::read(p.root.path().join("settings.json"))?,
-            1,
-        )?;
-        fs::write(profile.join("fixture-account"), "unexpected@example.test")?;
-        host.dispatch(Request::BeginConnection {
-            provider,
-            account: second.account.clone(),
-            executable: None,
-            workspace: None,
-            max_percent: 10.,
-            limits: BTreeMap::new(),
-        })?;
-        assert_eq!(
-            connection_result(&mut host)?["connection"]["stage"],
-            "failed"
-        );
-        assert_connection_update_preserves_settings(
-            &saved,
-            &fs::read(p.root.path().join("settings.json"))?,
-            1,
-        )?;
-        host.dispatch(Request::Shutdown {})?;
-        drop(host);
-        let host = AppHost::open(p.root.path())?;
-        assert_eq!(host.settings.runtime.clients.len(), 2);
-        assert_eq!(host.settings.runtime.catalog.len(), 2);
-        assert_eq!(host.home(None)?["catalog"][1]["account_label"], "회사");
-        assert_eq!(
-            host.home(None)?["policy"]["windows"]
-                .as_array()
-                .unwrap()
-                .len(),
-            4
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn cancelled_account_login_stops_child_and_keeps_a_retryable_registration() -> Result<()> {
-    for (provider, fixture_provider) in [
-        (Provider::Codex, FixtureProvider::Codex),
-        (Provider::Claude, FixtureProvider::Claude),
-    ] {
-        let p = Project::try_new()?;
-        let fixture = p.fixture(fixture_provider)?;
-        let root = fixture.executable.parent().unwrap();
-        let mut host = AppHost::open(p.root.path())?;
-        fs::write(root.join("login-blocked"), "")?;
-        fs::write(root.join("login-child-writer"), "")?;
-        host.dispatch(Request::BeginAccountLogin {
-            provider,
-            label: "개인".into(),
-            executable: Some(fixture.executable.clone()),
-            profile: None,
-        })?;
-        let until = Instant::now() + Duration::from_secs(10);
-        while !root.join("login-ready").exists() || !root.join("login-writes").exists() {
-            ensure!(Instant::now() < until, "login did not start");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let pid: i32 = fs::read_to_string(root.join("login-ready"))?.parse()?;
-        let profile = host.settings.runtime.clients[0].profile.clone();
-        host.dispatch(Request::CancelConnection {})?;
-        let cancelled = connection_result(&mut host)?;
-        assert_eq!(cancelled["connection"]["stage"], "cancelled");
-        assert!(cancelled["connection"]["error"].is_null());
-        assert!(cancelled["connection"]["failed_stage"].is_null());
-        // SAFETY: signal zero only probes the fixture PID; it sends no signal.
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
-        let last_write = fs::read(root.join("login-writes"))?;
-        std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(fs::read(root.join("login-writes"))?, last_write);
-        assert!(!host.connection.busy());
-        assert!(host.settings.runtime.catalog.is_empty());
-        assert!(host.settings.runtime.policy.models.is_empty());
-        assert!(host.settings.runtime.clients[0].account.is_none());
-        host.dispatch(Request::Shutdown {})?;
-        drop(host);
-        let mut host = AppHost::open(p.root.path())?;
-        fs::remove_file(root.join("login-blocked"))?;
-        fs::remove_file(root.join("login-child-writer"))?;
-        host.dispatch(Request::BeginAccountLogin {
-            provider,
-            label: "개인".into(),
-            executable: None,
-            profile: profile.clone(),
-        })?;
-        let done = connection_result(&mut host)?;
-        assert_eq!(done["connection"]["stage"], "connected", "{done}");
-        assert_eq!(host.settings.runtime.clients.len(), 1);
-        assert_eq!(host.settings.runtime.clients[0].profile, profile);
-        assert!(host.settings.runtime.clients[0].account.is_some());
-        assert!(!root.join("account-turns").exists());
-    }
-    Ok(())
-}
-
-#[test]
-fn account_migration_and_failed_or_duplicate_login_preserve_existing_authority() -> Result<()> {
-    for (provider, fixture_provider) in [
-        (Provider::Codex, FixtureProvider::Codex),
-        (Provider::Claude, FixtureProvider::Claude),
-    ] {
-        let p = Project::try_new()?;
-        let fixture = p.fixture(fixture_provider)?;
-        let root = fixture.executable.parent().unwrap();
-        let mut host = AppHost::open(p.root.path())?;
-        host.connect(
-            Client::new(provider, fixture.executable.clone()),
-            Some(&p.workspace),
-            73.,
-            &BTreeMap::new(),
-        )?;
-        let account = host.settings.runtime.catalog[0].model.account.clone();
-        let policy = serde_json::to_value(&host.settings.runtime.policy)?;
-        let roles = serde_json::to_value(host.store.roles()?)?;
-        let crew = host.store.default_crew()?;
-        host.dispatch(Request::Shutdown {})?;
-        drop(host);
-        let settings_path = p.root.path().join("settings.json");
-        let mut legacy: Value = serde_json::from_slice(&fs::read(&settings_path)?)?;
-        for client in legacy["runtime"]["clients"].as_array_mut().unwrap() {
-            client.as_object_mut().unwrap().remove("account");
-            client.as_object_mut().unwrap().remove("label");
-        }
-        fs::write(&settings_path, serde_json::to_vec(&legacy)?)?;
-        let mut host = AppHost::open(p.root.path())?;
-        assert_eq!(
-            host.settings.runtime.clients[0].account.as_deref(),
-            Some(account.as_str())
-        );
-        assert_eq!(
-            host.settings.runtime.clients[0].label.as_deref(),
-            Some("Existing account")
-        );
-        fs::write(root.join("login-fails"), "")?;
-        host.dispatch(Request::BeginAccountLogin {
-            provider,
-            label: "회사".into(),
-            executable: Some(fixture.executable.clone()),
-            profile: None,
-        })?;
-        assert_eq!(
-            connection_result(&mut host)?["connection"]["stage"],
-            "failed"
-        );
-        let profile = host.settings.runtime.clients[1].profile.clone();
-        fs::remove_file(root.join("login-fails"))?;
-        // The fixture's default login identity is already registered.
-        host.dispatch(Request::BeginAccountLogin {
-            provider,
-            label: "회사".into(),
-            executable: None,
-            profile: profile.clone(),
-        })?;
-        let duplicate = connection_result(&mut host)?;
-        assert_eq!(duplicate["connection"]["stage"], "failed");
-        assert!(duplicate["connection"]["error"]
-            .as_str()
-            .unwrap()
-            .contains("already registered"));
-        assert_eq!(host.settings.runtime.catalog.len(), 1);
-        assert!(host.settings.runtime.clients[1].account.is_none());
-        assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
-        assert_eq!(serde_json::to_value(host.store.roles()?)?, roles);
-        assert_eq!(host.store.default_crew()?, crew);
-        fs::write(root.join("login-account"), "second@example.test")?;
-        host.dispatch(Request::BeginAccountLogin {
-            provider,
-            label: "회사".into(),
-            executable: None,
-            profile,
-        })?;
-        assert_eq!(
-            connection_result(&mut host)?["connection"]["stage"],
-            "connected"
-        );
-        assert_eq!(host.settings.runtime.catalog.len(), 2);
-        assert!(host.settings.runtime.policy.models[1]
-            .limits
-            .iter()
-            .all(|limit| limit.max_percent == 90.));
-        assert!(!root.join("account-turns").exists());
     }
     Ok(())
 }
@@ -4713,8 +3228,13 @@ fn folderless_requests_return_chats_and_hide_internal_projects_without_rewriting
         },
     );
     let saved = host.store.task(legacy.id)?;
-    let request = serde_json::from_value(json!({"op":"create_crew_task",
-        "crew":{"kind":"team","team":host.store.default_crew()?.reference}, "request":"Start a chat"}))?;
+    let request = Request::NewTask {
+        project: None,
+        base: String::new(),
+        team_id: Some(host.store.default_crew()?.reference.id),
+        request: "Start a chat".into(),
+        attachments: vec![],
+    };
     let pending = host.dispatch(request)?;
     let operation_id = pending["operation_id"].as_str().unwrap();
     let finished = host.finish_creation(operation_id, true)?;
@@ -4724,21 +3244,19 @@ fn folderless_requests_return_chats_and_hide_internal_projects_without_rewriting
     let id = result["task_id"].as_i64().unwrap();
     let task = host.store.task(id)?;
     assert!(task.workspace.starts_with(host.directory.join("chats")));
-    wait(&host, |s| {
-        s.waiting_until.is_some() && s.limit_question.is_some()
-    })?;
+    wait(&host, |s| s.waiting_until.is_some())?;
     let home = host.home(None)?;
-    assert!(home["chats"]
+    assert!(home["tasks"]
         .as_array()
         .unwrap()
         .iter()
         .any(|t| t["id"] == id));
-    assert!(home["chats"]
+    assert!(home["tasks"]
         .as_array()
         .unwrap()
         .iter()
         .any(|t| t["id"] == legacy.id));
-    assert!(!home["tasks"]
+    assert!(!home["chats"]
         .as_array()
         .unwrap()
         .iter()
@@ -4751,7 +3269,7 @@ fn folderless_requests_return_chats_and_hide_internal_projects_without_rewriting
     assert!(home["project_preferences"]
         .get(old_folder.to_str().unwrap())
         .is_none());
-    assert_eq!(home["next_before"], p.task.id);
+    assert!(home["next_before"].is_null());
     assert_eq!(host.store.task(legacy.id)?.request, saved.request);
     assert_eq!(host.store.task(legacy.id)?.workspace, saved.workspace);
     assert_eq!(
@@ -4769,7 +3287,7 @@ fn folderless_requests_return_chats_and_hide_internal_projects_without_rewriting
     host.dispatch(Request::Shutdown {})?;
     drop(host);
     let host = AppHost::open(p.root.path())?;
-    assert!(host.home(None)?["chats"]
+    assert!(host.home(None)?["tasks"]
         .as_array()
         .unwrap()
         .iter()
@@ -4779,7 +3297,7 @@ fn folderless_requests_return_chats_and_hide_internal_projects_without_rewriting
 }
 
 #[test]
-fn no_cap_uses_100_and_preserves_credit_policy() -> Result<()> {
+fn no_cap_uses_100_without_changing_saved_limits() -> Result<()> {
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     let ceilings = host.settings.runtime.policy.models[0]
@@ -4809,10 +3327,7 @@ fn no_cap_uses_100_and_preserves_credit_policy() -> Result<()> {
         host.settings.runtime.policy.models[0].limits[0].max_percent,
         100.0
     );
-    assert!(!host.settings.runtime.policy.allows_credits(
-        Provider::Codex,
-        host.settings.runtime.clients[0].account.as_deref().unwrap()
-    ));
+
     host.dispatch(Request::Shutdown {})?;
     drop(host);
     let host = AppHost::open(p.root.path())?;
@@ -4820,10 +3335,7 @@ fn no_cap_uses_100_and_preserves_credit_policy() -> Result<()> {
         host.settings.runtime.policy.models[0].limits[0].max_percent,
         100.0
     );
-    assert!(!host.settings.runtime.policy.allows_credits(
-        Provider::Codex,
-        host.settings.runtime.clients[0].account.as_deref().unwrap()
-    ));
+
     Ok(())
 }
 
@@ -4846,7 +3358,8 @@ fn reconnection_reports_new_models_without_granting_permissions() -> Result<()> 
     let done = connection_result(&mut host)?;
     assert_eq!(done["connection"]["stage"], "connected");
     assert_eq!(
-        done["connection"]["model_catalog"]["excluded"],
+        serde_json::to_value(host.connection.snapshot().unwrap().model_catalog.unwrap())?
+            ["excluded"],
         json!([
             {"model":"new-model", "reason":"not_enabled_by_policy"}
         ])
@@ -4868,8 +3381,8 @@ fn reconnection_reports_new_models_without_granting_permissions() -> Result<()> 
     let failed = connection_result(&mut host)?;
     assert_eq!(failed["connection"]["stage"], "failed");
     assert_eq!(
-        failed["connection"]["model_catalog"],
-        done["connection"]["model_catalog"]
+        serde_json::to_value(host.connection.snapshot().unwrap().model_catalog)?,
+        host.home(None)?["clients"][0]["model_catalog"]
     );
     assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
     assert_eq!(
@@ -4889,41 +3402,6 @@ fn synchronous_catalog_replies() -> Result<BTreeMap<String, Value>> {
     let (p, mut host) = fixture()?;
     let mut replies = BTreeMap::new();
     let saved = fs::read(p.root.path().join("settings.json"))?;
-    p.mode(FixtureProvider::Codex, "new-models")?;
-    let verified = host.dispatch(Request::VerifyCliConnection {
-        provider: Provider::Codex,
-        account: None,
-    })?;
-    assert!(verified["connection"].is_null());
-    assert_eq!(verified["model_catalog"]["observed"], true);
-    assert_eq!(
-        verified["model_catalog"]["excluded"],
-        json!([{"model":"new-model", "reason":"not_enabled_by_policy"}])
-    );
-    let mut previous: Value = serde_json::from_slice(&saved)?;
-    previous["runtime"]["clients"][0]["model_catalog"] = verified["model_catalog"].clone();
-    let saved = fs::read(p.root.path().join("settings.json"))?;
-    assert_connection_update_preserves_settings(&serde_json::to_vec(&previous)?, &saved, 0)?;
-    assert!(host.settings.runtime.clients[0].has_current_evidence());
-
-    p.mode(FixtureProvider::Codex, "new-only-models")?;
-    let error = host
-        .dispatch(Request::VerifyCliConnection {
-            provider: Provider::Codex,
-            account: None,
-        })
-        .unwrap_err();
-    let rejected = crate::bridge::failure_response(&error);
-    assert_eq!(rejected["ok"], false);
-    assert_eq!(rejected["model_catalog"], verified["model_catalog"]);
-    assert_eq!(
-        rejected["error"],
-        "No models support the saved usage limits. The existing connection is preserved."
-    );
-    assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
-    replies.insert("sync_catalog_verified".into(), verified);
-    replies.insert("sync_catalog_not_permitted".into(), rejected);
-
     p.mode(FixtureProvider::Codex, "all-invalid-models")?;
     let error = host
         .dispatch(Request::Connect {
@@ -4935,9 +3413,13 @@ fn synchronous_catalog_replies() -> Result<BTreeMap<String, Value>> {
         .unwrap_err();
     let rejected = crate::bridge::failure_response(&error);
     assert_eq!(rejected["ok"], false);
-    assert_eq!(rejected["model_catalog"]["observed"], true);
+    assert!(rejected.get("model_catalog").is_none());
+    let catalog_error = error
+        .downcast_ref::<app_core::providers::CompatibilityError>()
+        .unwrap();
+    assert!(catalog_error.model_catalog.observed);
     assert_eq!(
-        rejected["model_catalog"]["excluded"],
+        serde_json::to_value(&catalog_error.model_catalog.excluded)?,
         json!([{"model":"bad-model", "reason":"invalid_metadata"}])
     );
     assert_eq!(rejected["error"], format!("{error:#}"));
@@ -4953,7 +3435,7 @@ fn synchronous_catalog_replies() -> Result<BTreeMap<String, Value>> {
 }
 
 #[test]
-fn synchronous_connections_preserve_catalog_evidence_and_saved_settings() -> Result<()> {
+fn invalid_connection_catalog_preserves_saved_settings() -> Result<()> {
     synchronous_catalog_replies()?;
     Ok(())
 }
@@ -5000,98 +3482,204 @@ fn usage_refresh_reads_in_the_background_without_changing_settings() -> Result<(
 }
 
 #[test]
+fn existing_accounts_get_email_from_their_existing_usage_read() -> Result<()> {
+    for provider in [FixtureProvider::Codex, FixtureProvider::Claude] {
+        let (p, mut host) = fixture()?;
+        if provider == FixtureProvider::Claude {
+            let fixture = p.fixture(provider)?;
+            host.connect(
+                Client::new(Provider::Claude, fixture.executable),
+                Some(&p.workspace),
+                90.,
+                &BTreeMap::new(),
+            )?;
+        }
+        let mut next = host.settings.clone();
+        let client = next.runtime.clients.last_mut().unwrap();
+        let expected = client
+            .account_email
+            .take()
+            .context("fixture reports its email")?;
+        let account = client.account.clone().unwrap();
+        let usage_provider = client.provider.identity().0.to_owned();
+        client.label = Some("My account".into());
+        host.save_settings(&next)?;
+        host.replace_settings(next)?;
+        host.dispatch(Request::RefreshUsage {
+            provider: usage_provider,
+            account,
+        })?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !host.usage_refresh.running().is_empty() {
+            ensure!(Instant::now() < deadline, "The usage read did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let home = host.dispatch(Request::Home { before: None })?;
+        let updated = home["clients"].as_array().unwrap().last().unwrap();
+        assert_eq!(updated["account_email"], expected);
+        assert_eq!(updated["label"], "My account");
+        let saved: Value = serde_json::from_slice(&fs::read(p.root.path().join("settings.json"))?)?;
+        assert_eq!(
+            saved["runtime"]["clients"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["account_email"],
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn claude_email_survives_usage_failure_and_timeout_without_delaying_shutdown() -> Result<()> {
+    for timeout in [false, true] {
+        let (p, mut host) = fixture()?;
+        let fixture = p.fixture(FixtureProvider::Claude)?;
+        host.connect(
+            Client::new(Provider::Claude, fixture.executable),
+            Some(&p.workspace),
+            90.,
+            &BTreeMap::new(),
+        )?;
+        let mut next = host.settings.clone();
+        let client = next.runtime.clients.last_mut().unwrap();
+        let expected = client.account_email.take().context("fixture email")?;
+        let account = client.account.clone().unwrap();
+        client.label = Some("My Claude account".into());
+        host.save_settings(&next)?;
+        host.replace_settings(next)?;
+        let peer = p.root.path().join("claude");
+        fs::write(peer.join("trace-metadata"), "")?;
+        p.mode(
+            FixtureProvider::Claude,
+            if timeout {
+                "usage-timeout"
+            } else {
+                "usage-error"
+            },
+        )?;
+        let before = serde_json::to_value(host.store.usage_windows()?)?;
+        host.dispatch(Request::RefreshUsage {
+            provider: "anthropic".into(),
+            account: account.clone(),
+        })?;
+        if !timeout {
+            // A newer failed check arrives before the queued email is drained.
+            let mut newer = host.settings.clone();
+            newer
+                .runtime
+                .clients
+                .last_mut()
+                .unwrap()
+                .reject_connection("Delayed metadata check failed".into())?;
+            host.save_settings(&newer)?;
+            host.replace_settings(newer)?;
+        }
+        let reader = host.usage_refresh.clone();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let home = host.dispatch(Request::Home { before: None })?;
+            if home["clients"].as_array().unwrap().last().unwrap()["account_email"] == expected {
+                break;
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "Verified Claude email was not published"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let settings = p.root.path().join("settings.json");
+        let saved = fs::read(&settings)?;
+        let values: Value = serde_json::from_slice(&saved)?;
+        let updated = values["runtime"]["clients"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(updated["account_email"], expected);
+        assert_eq!(updated["label"], "My Claude account");
+        if !timeout {
+            assert_eq!(updated["connection_error"], "Delayed metadata check failed");
+            assert!(updated["compatibility"].is_null());
+        }
+        if timeout {
+            assert!(
+                !reader.running().is_empty(),
+                "Email must arrive before usage completes"
+            );
+            let (closed, completion) = std::sync::mpsc::channel();
+            let closer = std::thread::spawn(move || {
+                let result = host.dispatch(Request::Shutdown {}).map(|_| ());
+                drop(host);
+                closed.send(result).unwrap();
+            });
+            let result = completion.recv_timeout(Duration::from_secs(5));
+            if result.is_err() {
+                fs::write(peer.join("usage-release"), "")?;
+            }
+            closer.join().unwrap();
+            result.context("Shutdown waited for the Claude usage response")??;
+            assert!(!reader.running().is_empty());
+        }
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while !reader.running().is_empty() {
+            ensure!(Instant::now() < deadline, "Claude usage did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let failures = serde_json::to_value(reader.failures())?;
+        assert_eq!(failures.as_array().unwrap().len(), 1);
+        if timeout {
+            assert!(failures[0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("timed out"));
+        }
+        assert_eq!(
+            fs::read(&settings)?,
+            saved,
+            "A failed usage read must not overwrite settings"
+        );
+        let store = app_core::Store::open(&p.db)?;
+        assert_eq!(serde_json::to_value(store.usage_windows()?)?, before);
+        assert_eq!(fs::read_to_string(peer.join("processes"))?, "process\n");
+        assert_eq!(
+            fs::read_to_string(peer.join("requests"))?,
+            "initialize\nget_usage\n"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn home_connections_supply_the_ordered_provider_presentation_contract() -> Result<()> {
     let p = Project::try_new()?;
     let mut host = AppHost::open(p.root.path())?;
     let home = host.dispatch(Request::Home { before: None })?;
     let rows = home["connections"].as_array().unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 2);
     assert_eq!(
         rows.iter()
             .map(|r| r["model_menu_order"].clone())
             .collect::<Vec<_>>(),
-        vec![json!(1), json!(0), json!(2)]
+        vec![json!(0), json!(1)]
     );
-    for (row, (id, usage, name, multiple, tip)) in rows.iter().zip([
-        ("codex", "openai", "Codex", true, "Allows speeds that use credits outside your plan"),
-        ("claude", "anthropic", "Claude", true, "Fast uses usage credits outside your plan. Your Anthropic account sets the budget; costs shown are estimates"),
-        ("antigravity", "google", "Antigravity", false, "Allows your personal AI credits"),
+    for (row, (id, usage, name, multiple)) in rows.iter().zip([
+        ("claude", "anthropic", "Claude", true),
+        ("codex", "openai", "Codex", true),
     ]) {
         assert_eq!(row["provider"], id);
         assert_eq!(row["usage_provider"], usage);
         assert_eq!(row["display_name"], name);
         assert_eq!(row["brand_key"], usage);
         assert_eq!(row["multiple_accounts"], multiple);
-        assert_eq!(row["credits_tooltip"], tip);
+        assert!(row.get("credits_tooltip").is_none());
         assert!(row["executable"].is_null());
         assert_eq!(row["inheritance"].as_array().unwrap().len(), 6);
     }
     assert!(host.settings.runtime.clients.is_empty());
-    assert!(host.settings.runtime.policy.account_credits.is_empty());
-    assert!(host
-        .begin_account_login(Provider::Antigravity, "Another account".into(), None, None)
-        .is_err());
-    assert!(host.settings.runtime.clients.is_empty());
-    Ok(())
-}
 
-#[test]
-fn thread_contract_pages_updates_deletions_and_monotonic_revisions() -> Result<()> {
-    let (p, mut host) = fixture()?;
-    // Keep this task unselected so the test can supply its runtime facts directly.
-    let task = host.store.create_task("Thread contract", &p.workspace)?.id;
-    let first = host.dispatch(Request::ThreadOpen {
-        task_id: task,
-        count: 1,
-    })?;
-    let revision = first["head_revision"].as_i64().unwrap();
-    assert_eq!(first["total"], 1);
-    assert_eq!(first["items"].as_array().unwrap().len(), 1);
-    host.store
-        .thread_runtime(task, false, Some("First question"))?;
-    let added = host.dispatch(Request::ThreadChanges {
-        task_id: task,
-        since_revision: revision,
-    })?;
-    let question_id = added["items"][0]["id"].clone();
-    let added_revision = added["head_revision"].as_i64().unwrap();
-    assert!(added_revision > revision);
-    assert_eq!(added["total"], 2);
-    let last = host.dispatch(Request::ThreadOpen {
-        task_id: task,
-        count: 1,
-    })?;
-    assert_eq!(last["items"][0]["id"], question_id);
-    assert_eq!(last["has_earlier"], true);
-    let earlier = host.dispatch(Request::ThreadEarlier {
-        task_id: task,
-        before_ordinal: last["items"][0]["ordinal"].as_i64().unwrap(),
-        count: 1,
-    })?;
-    assert_eq!(earlier["items"], first["items"]);
-    assert_eq!(earlier["has_earlier"], false);
-    host.store
-        .thread_runtime(task, false, Some("Revised question"))?;
-    let updated = host.dispatch(Request::ThreadChanges {
-        task_id: task,
-        since_revision: added_revision,
-    })?;
-    let updated_revision = updated["head_revision"].as_i64().unwrap();
-    assert_eq!(updated["items"][0]["id"], question_id);
-    assert!(updated_revision > added_revision);
-    host.store.thread_runtime(task, false, None)?;
-    let removed = host.dispatch(Request::ThreadChanges {
-        task_id: task,
-        since_revision: updated_revision,
-    })?;
-    assert_eq!(removed["deleted"], json!([question_id]));
-    assert!(removed["head_revision"].as_i64().unwrap() > updated_revision);
-    assert_eq!(removed["total"], 1);
-    assert!(
-        serde_json::from_value::<Request>(json!({"op":"history","task_id":task,"count":40}))
-            .is_err()
-    );
-    host.dispatch(Request::Shutdown {})?;
+    assert!(host.settings.runtime.clients.is_empty());
     Ok(())
 }
 
@@ -5114,4 +3702,139 @@ fn startup_errors_name_the_saved_file_and_allow_retry_after_restoration() -> Res
         drop(AppHost::open(root.path())?);
     }
     Ok(())
+}
+
+enum ProjectEdit {
+    RenameProject {
+        project: PathBuf,
+        name: Option<String>,
+    },
+    SetProjectHidden {
+        project: PathBuf,
+        hidden: bool,
+    },
+}
+fn project_edit_test(host: &mut AppHost, edit: ProjectEdit) -> Result<Value> {
+    match edit {
+        ProjectEdit::RenameProject { project, name } => {
+            let name = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+            ensure!(
+                name.as_ref().is_none_or(|n| n.len() <= 256),
+                "Enter a project name within 256 bytes"
+            );
+            host.update_project_preferences(&project, |p| p.display_name = name)?;
+        }
+        ProjectEdit::SetProjectHidden { project, hidden } => {
+            host.update_project_preferences(&project, |p| p.hidden = hidden)?
+        }
+    }
+    host.home(None)
+}
+
+#[test]
+fn home_cursor_exists_only_when_an_older_visible_task_or_chat_remains() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut host = AppHost::open(root.path())?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    assert!(host.home(None)?["next_before"].is_null());
+    for n in 0..51 {
+        host.store.create_task(&format!("Task {n}"), &project)?;
+        let first = host.home(None)?;
+        assert_eq!(first["tasks"].as_array().unwrap().len(), (n + 1).min(50));
+        assert_eq!(first["next_before"].is_null(), n < 50);
+    }
+    let first = host.home(None)?;
+    let cursor = first["next_before"].as_i64().unwrap();
+    let second = host.home(Some(cursor))?;
+    assert_eq!(second["tasks"].as_array().unwrap().len(), 1);
+    assert!(second["next_before"].is_null());
+    let older = second["tasks"][0]["id"].as_i64().unwrap();
+    host.store.trash_task(older)?;
+    assert!(host.home(None)?["next_before"].is_null());
+    host.store.restore_task(older)?;
+    host.store.set_task_archived(older, true)?;
+    assert!(host.home(None)?["next_before"].is_null());
+    host.store.set_task_archived(older, false)?;
+    // Partitioning must not move the cursor to the last task instead of the
+    // last entry in the combined task/chat page.
+    let db = rusqlite::Connection::open(root.path().join("tasks.sqlite"))?;
+    db.execute("INSERT INTO task_details(task_id,chat) VALUES(?1,1) ON CONFLICT(task_id) DO UPDATE SET chat=1", [cursor])?;
+    let mixed = host.home(None)?;
+    assert_eq!(mixed["tasks"].as_array().unwrap().len(), 49);
+    assert_eq!(mixed["chats"].as_array().unwrap().len(), 1);
+    assert_eq!(mixed["next_before"], cursor);
+    Ok(())
+}
+
+#[test]
+fn legacy_credit_settings_are_ignored_without_a_database_migration() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let task = serde_json::to_value(host.store.task(p.task.id)?)?;
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let path = p.root.path().join("settings.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let account = saved["runtime"]["clients"][0]["account"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    saved["runtime"]["policy"]["account_credits"] = json!({"codex":{account.clone():true}});
+    for key in [
+        "allow_codex_credits",
+        "allow_claude_credits",
+        "allow_antigravity_credits",
+    ] {
+        saved["runtime"]["policy"][key] = json!(true);
+    }
+    let legacy = serde_json::to_vec(&saved)?;
+    fs::write(&path, &legacy)?;
+    let mut host = AppHost::open(p.root.path())?;
+    assert_eq!(fs::read(&path)?, legacy);
+    assert_eq!(serde_json::to_value(host.store.task(p.task.id)?)?, task);
+    let native = host.home(None)?;
+    assert!(native["policy"].get("account_credits").is_none());
+    assert!(native["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row.get("credits_tooltip").is_none()));
+    assert!(serde_json::from_value::<Request>(
+        json!({"op":"set_account_credits","provider":"codex","account":account,"allowed":true})
+    )
+    .is_err());
+    host.save_settings(&host.settings)?;
+    let current: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    for key in [
+        "account_credits",
+        "allow_codex_credits",
+        "allow_claude_credits",
+        "allow_antigravity_credits",
+    ] {
+        assert!(current["runtime"]["policy"].get(key).is_none(), "{key}");
+        saved["runtime"]["policy"]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+    }
+    assert_eq!(current, saved);
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn screen_retired_requests_are_rejected_with_complete_payloads() {
+    for value in [
+        json!({"op":"set_notifications","notifications":{"response_needed":"sound","completed":"silent","failed":"silent"}}),
+        json!({"op":"begin_account_login","provider":"codex","label":"Work","executable":null,"profile":null}),
+        json!({"op":"rename_account","provider":"codex","account":"saved","profile":null,"label":"Work"}),
+        json!({"op":"apply_role_recommendations","roles":[1]}),
+        json!({"op":"verify_cli_connection","provider":"codex","account":"saved"}),
+        json!({"op":"cancel_connection"}),
+    ] {
+        assert!(
+            serde_json::from_value::<Request>(value.clone()).is_err(),
+            "{value}"
+        );
+    }
 }

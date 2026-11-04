@@ -209,13 +209,13 @@ fn recover(
             return Ok(false);
         }
         let state = shared.lock();
-        if state.closed || state.cancelling {
-            return Ok(false);
-        }
         let store = Store::open(path)?;
         let Some(next) = owner(&store, task_id)? else {
             return Ok(true);
         };
+        if state.closed || state.cancelling {
+            return Ok(false);
+        }
         ensure!(
             Some(next) == parent,
             "The termination confirmation target changed"

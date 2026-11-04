@@ -7,6 +7,34 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 #[test]
+fn verified_account_email_is_display_metadata_and_survives_serialization() -> Result<()> {
+    for provider in [Provider::Codex, Provider::Claude] {
+        let mut project = Project::try_new()?;
+        let fixture = project.fixture(provider)?;
+        let mut client = fixture.configured();
+        let discovery = client.discover(&mut project.store, &project.workspace)?;
+        client.accept_discovery(&discovery)?;
+        assert!(client
+            .account_email
+            .as_deref()
+            .is_some_and(|s| s.contains('@')));
+        assert_ne!(client.account_email, client.account);
+        let saved = serde_json::to_value(&client)?;
+        let restored: Client = serde_json::from_value(saved)?;
+        assert_eq!(restored.account_email, client.account_email);
+        let mut old = serde_json::to_value(&client)?;
+        old.as_object_mut().unwrap().remove("account_email");
+        assert!(serde_json::from_value::<Client>(old)?
+            .account_email
+            .is_none());
+    }
+    for email in ["", "bad\nvalue"] {
+        assert!(super::account_email(&serde_json::json!({"account":{"email":email}})).is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn lightweight_usage_uses_one_process_and_only_usage_protocol_requests() -> Result<()> {
     for (provider, expected) in [
         (
@@ -27,7 +55,11 @@ fn lightweight_usage_uses_one_process_and_only_usage_protocol_requests() -> Resu
         let root = fixture.executable.parent().unwrap();
         fs::write(root.join("trace-metadata"), "")?;
         let probe = MetadataProbe::start(client.provider, "test");
-        client.read_usage(&mut project.store, &project.workspace)?;
+        let mut email = None;
+        client.read_usage(&mut project.store, &project.workspace, |value| {
+            email = Some(value)
+        })?;
+        assert_eq!(email.as_deref(), discovery.account_email());
         assert_eq!(metadata_probe::process_count(), 1);
         drop(probe);
         assert_eq!(fs::read_to_string(root.join("processes"))?, "process\n");
@@ -39,16 +71,87 @@ fn lightweight_usage_uses_one_process_and_only_usage_protocol_requests() -> Resu
             client.provider,
             client.account.as_deref().unwrap(),
         );
-        client.read_usage(&mut project.store, &project.workspace)?;
+        email = None;
+        client.read_usage(&mut project.store, &project.workspace, |value| {
+            email = Some(value)
+        })?;
+        assert!(email.is_none());
         assert_eq!(fs::read_to_string(root.join("processes"))?, "process\n");
+        // A live sibling session cannot stand in for reconnection evidence.
+        client.probe_connection(&mut project.store, &project.workspace)?;
+        assert_eq!(
+            fs::read_to_string(root.join("processes"))?,
+            "process\nprocess\n"
+        );
+        project.mode(provider, "signed-out")?;
+        client.read_usage(&mut project.store, &project.workspace, |_| {})?;
+        let error = client
+            .probe_connection(&mut project.store, &project.workspace)
+            .unwrap_err();
+        assert_eq!(
+            crate::LeadStopReason::from_error(&error),
+            crate::LeadStopReason::SignedOut
+        );
+        project.mode(provider, "version-99.0.0")?;
         drop(session);
         client.account = Some("different-account".into());
+        email = None;
         assert!(client
-            .read_usage(&mut project.store, &project.workspace)
+            .read_usage(&mut project.store, &project.workspace, |value| email =
+                Some(value))
             .unwrap_err()
             .to_string()
             .contains("account changed"));
+        assert!(email.is_none());
     }
+    Ok(())
+}
+
+#[test]
+fn claude_screen_usage_has_its_own_budget_and_recovery_keeps_the_normal_deadline() -> Result<()> {
+    let mut project = Project::try_new()?;
+    let fixture = project.fixture(Provider::Claude)?;
+    let mut client = fixture.configured();
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    client.accept_discovery(&discovery)?;
+    let root = fixture.executable.parent().unwrap();
+    project.mode(Provider::Claude, "usage-slow")?;
+    fs::write(root.join("trace-metadata"), "")?;
+    let mut email = None;
+    // The peer waits 22s, deliberately beyond the ordinary 20s RPC budget.
+    client.read_usage(&mut project.store, &project.workspace, |value| {
+        email = Some(value)
+    })?;
+    assert_eq!(email.as_deref(), discovery.account_email());
+    assert_eq!(fs::read_to_string(root.join("processes"))?, "process\n");
+    assert_eq!(
+        fs::read_to_string(root.join("requests"))?,
+        "initialize\nget_usage\n"
+    );
+    let before = project
+        .store
+        .provider_snapshot::<serde_json::Value>("anthropic", discovery.account())?;
+    let error = client
+        .probe_connection(&mut project.store, &project.workspace)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Timed out waiting for Claude"),
+        "{error:#}"
+    );
+    assert_eq!(
+        project
+            .store
+            .provider_snapshot::<serde_json::Value>("anthropic", discovery.account())?,
+        before
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("processes"))?,
+        "process\nprocess\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("requests"))?,
+        "initialize\nget_usage\ninitialize\nget_usage\n"
+    );
     Ok(())
 }
 
@@ -188,12 +291,12 @@ fn live_sessions_reuse_recent_usage_until_the_session_closes() -> Result<()> {
         let mut session = discovery.connect(&mut project.store, attempt.id)?;
         let mut reader = crate::Store::open(&project.db)?;
         let probe = MetadataProbe::start(client.provider, "test");
-        client.read_usage(&mut reader, &project.workspace)?;
+        client.read_usage(&mut reader, &project.workspace, |_| {})?;
         assert_eq!(metadata_probe::process_count(), 0);
         drop(probe);
         session.abort(&mut project.store)?;
         let probe = MetadataProbe::start(client.provider, "test");
-        client.read_usage(&mut reader, &project.workspace)?;
+        client.read_usage(&mut reader, &project.workspace, |_| {})?;
         assert_eq!(metadata_probe::process_count(), 1);
         drop(probe);
     }
@@ -224,7 +327,7 @@ fn assignment(discovery: &super::Discovery) -> crate::Assignment {
 fn policy(discovery: &super::Discovery, assignment: &crate::Assignment) -> crate::Policy {
     crate::Policy {
         revision: "fixture".into(),
-        account_credits: Default::default(),
+
         models: vec![crate::ModelPolicy {
             model: assignment.model.clone(),
             allow_workspace_write: true,
@@ -264,7 +367,7 @@ fn selected_execution_reads_only_fresh_account_billing_and_settings() -> Result<
             fs::write(root.join("metadata-trace-port"), trace.local_addr()?.port().to_string())?;
         }
         let probe = MetadataProbe::start(client.provider, "test");
-        let fresh = client.discover_for_execution(&mut project.store, &project.workspace, false, &assignment)?;
+        let fresh = client.discover_for_execution(&mut project.store, &project.workspace, &assignment)?;
         assert_eq!(metadata_probe::process_count(), count, "{provider:?}");
         drop(probe);
         if provider == Provider::Antigravity {
@@ -287,7 +390,7 @@ fn selected_execution_reads_only_fresh_account_billing_and_settings() -> Result<
         let mut missing = assignment.clone();
         missing.model.model = "missing-model".into();
         let probe = MetadataProbe::start(client.provider, "test");
-        let error = client.discover_for_execution(&mut project.store, &project.workspace, false, &missing).err().unwrap();
+        let error = client.discover_for_execution(&mut project.store, &project.workspace, &missing).err().unwrap();
         assert!(error.to_string().contains("not in the connected account's catalog"));
         assert_eq!(metadata_probe::process_count(), 0);
         drop(probe);
@@ -319,7 +422,6 @@ fn invalid_connection_evidence_retries_full_discovery_once_then_returns_to_thin_
             let recovered = client.discover_for_execution(
                 &mut project.store,
                 &project.workspace,
-                false,
                 &assignment,
             )?;
             assert_eq!(
@@ -335,12 +437,7 @@ fn invalid_connection_evidence_retries_full_discovery_once_then_returns_to_thin_
                 assert!(connections.clients[0].compatibility.is_some());
             }
             let probe = MetadataProbe::start(client.provider, "test");
-            client.discover_for_execution(
-                &mut project.store,
-                &project.workspace,
-                false,
-                &assignment,
-            )?;
+            client.discover_for_execution(&mut project.store, &project.workspace, &assignment)?;
             assert_eq!(
                 metadata_probe::process_count(),
                 if provider == Provider::Antigravity {
@@ -367,12 +464,8 @@ fn recovered_claude_connection_keeps_optional_hook_checks_optional_on_the_next_s
     let policy = policy(&discovery, &assignment);
     client.reject_connection("The metadata request timed out.".into())?;
     project.mode(Provider::Claude, "hooks")?;
-    let recovered = client.discover_for_execution(
-        &mut project.store,
-        &project.workspace,
-        false,
-        &assignment,
-    )?;
+    let recovered =
+        client.discover_for_execution(&mut project.store, &project.workspace, &assignment)?;
     recovered.authorize(&assignment, &policy)?;
     let compatibility = recovered.compatibility();
     assert!(compatibility
@@ -387,12 +480,8 @@ fn recovered_claude_connection_keeps_optional_hook_checks_optional_on_the_next_s
     let root = fixture.executable.parent().unwrap();
     fs::write(root.join("trace-metadata"), "")?;
     let probe = MetadataProbe::start(client.provider, "test");
-    let next = client.discover_for_execution(
-        &mut project.store,
-        &project.workspace,
-        false,
-        &assignment,
-    )?;
+    let next =
+        client.discover_for_execution(&mut project.store, &project.workspace, &assignment)?;
     next.authorize(&assignment, &policy)?;
     assert_eq!(
         serde_json::to_value(next.compatibility())?,
@@ -439,7 +528,7 @@ fn failed_execution_rechecks_keep_identity_and_settings_denials_and_update_the_r
             }
             client.reject_connection("The metadata request timed out.".into())?;
             let error = client
-                .discover_for_execution(&mut project.store, &project.workspace, false, &assignment)
+                .discover_for_execution(&mut project.store, &project.workspace, &assignment)
                 .err()
                 .unwrap_or_else(|| {
                     panic!("{provider:?} must reject the fresh failure (wrong account: {wrong_account}, mode: {mode})")
@@ -490,7 +579,7 @@ fn thin_execution_read_rechecks_connection_evidence_invalidated_during_io() -> R
     project.store.set_metadata_policy(metadata);
     let root = client.executable.parent().unwrap();
     fs::write(root.join("trace-metadata"), "")?;
-    client.discover_for_execution(&mut project.store, &project.workspace, false, &assignment)?;
+    client.discover_for_execution(&mut project.store, &project.workspace, &assignment)?;
     let requests = fs::read_to_string(root.join("requests"))?;
     assert_eq!(
         requests
@@ -536,7 +625,7 @@ fn execution_fallback_keeps_a_label_changed_during_metadata_read() -> Result<()>
     }))?;
     project.store.set_metadata_policy(metadata);
     project.mode(Provider::Codex, "version-99.0.0")?;
-    client.discover_for_execution(&mut project.store, &project.workspace, false, &assignment)?;
+    client.discover_for_execution(&mut project.store, &project.workspace, &assignment)?;
     let connections = project.store.connections.read().unwrap();
     assert_eq!(connections.clients[0].label.as_deref(), Some("Renamed"));
     assert_eq!(
@@ -583,8 +672,7 @@ fn execution_fallback_cannot_replace_a_newer_failed_connection_check() -> Result
     }))?;
     project.store.set_metadata_policy(metadata);
     project.mode(Provider::Codex, "version-99.0.0")?;
-    let result =
-        client.discover_for_execution(&mut project.store, &project.workspace, false, &assignment);
+    let result = client.discover_for_execution(&mut project.store, &project.workspace, &assignment);
     assert!(
         !saved.load(Ordering::SeqCst),
         "Older evidence must not reach the settings writer"
@@ -620,22 +708,14 @@ fn changed_execution_evidence_falls_back_once_then_uses_the_new_connection() -> 
             fs::set_permissions(&client.executable, fs::Permissions::from_mode(0o700))?;
         }
         let probe = MetadataProbe::start(client.provider, "test");
-        let refreshed = client.discover_for_execution(
-            &mut project.store,
-            &project.workspace,
-            false,
-            &assignment,
-        )?;
+        let refreshed =
+            client.discover_for_execution(&mut project.store, &project.workspace, &assignment)?;
         assert_eq!(refreshed.cli_version(), "99.0.0");
         let fallback_processes = metadata_probe::process_count();
         drop(probe);
         let probe = MetadataProbe::start(client.provider, "test");
-        let next = client.discover_for_execution(
-            &mut project.store,
-            &project.workspace,
-            false,
-            &assignment,
-        )?;
+        let next =
+            client.discover_for_execution(&mut project.store, &project.workspace, &assignment)?;
         assert_eq!(next.cli_version(), "99.0.0");
         let expected = if provider == Provider::Antigravity {
             3
@@ -672,7 +752,7 @@ fn fresh_execution_reads_keep_account_quota_and_settings_rejections() -> Result<
         client.account = Some("other-account".into());
         assignment.model.account = "other-account".into();
         let error = client
-            .discover_for_execution(&mut project.store, &project.workspace, false, &assignment)
+            .discover_for_execution(&mut project.store, &project.workspace, &assignment)
             .err()
             .unwrap();
         assert!(
@@ -689,12 +769,9 @@ fn fresh_execution_reads_keep_account_quota_and_settings_rejections() -> Result<
                 "empty-quota"
             },
         )?;
-        if let Ok(empty) = client.discover_for_execution(
-            &mut project.store,
-            &project.workspace,
-            false,
-            &assignment,
-        ) {
+        if let Ok(empty) =
+            client.discover_for_execution(&mut project.store, &project.workspace, &assignment)
+        {
             assert!(empty.authorize(&assignment, &policy).is_err());
         }
         let (mode, reason) = match provider {
@@ -707,7 +784,7 @@ fn fresh_execution_reads_keep_account_quota_and_settings_rejections() -> Result<
         };
         project.mode(provider, mode)?;
         let error = client
-            .discover_for_execution(&mut project.store, &project.workspace, false, &assignment)
+            .discover_for_execution(&mut project.store, &project.workspace, &assignment)
             .err()
             .unwrap();
         assert!(error.to_string().contains(reason), "{error:#}");
@@ -757,12 +834,8 @@ fn thin_execution_metadata_adds_caps_and_keeps_existing_values() -> Result<()> {
         );
         project.store.set_metadata_policy(metadata);
         project.mode(provider, next_mode)?;
-        let next = client.discover_for_execution(
-            &mut project.store,
-            &project.workspace,
-            false,
-            &assignment,
-        )?;
+        let next =
+            client.discover_for_execution(&mut project.store, &project.workspace, &assignment)?;
         next.authorize(&assignment, &current.read().unwrap())?;
         {
             let mut policy = current.write().unwrap();
@@ -774,12 +847,7 @@ fn thin_execution_metadata_adds_caps_and_keeps_existing_values() -> Result<()> {
             assert_eq!(cap.max_percent, 90.);
             cap.max_percent = 75.;
         }
-        client.discover_for_execution(
-            &mut project.store,
-            &project.workspace,
-            false,
-            &assignment,
-        )?;
+        client.discover_for_execution(&mut project.store, &project.workspace, &assignment)?;
         assert_eq!(
             current.read().unwrap().models[0]
                 .limits
@@ -810,12 +878,8 @@ fn selecting_another_executable_with_the_same_version_requires_full_evidence() -
             "The previous path cannot verify another executable"
         );
         let probe = MetadataProbe::start(client.provider, "test");
-        let next = client.discover_for_execution(
-            &mut project.store,
-            &project.workspace,
-            false,
-            &assignment,
-        )?;
+        let next =
+            client.discover_for_execution(&mut project.store, &project.workspace, &assignment)?;
         assert_eq!(next.cli_version(), discovery.cli_version());
         assert!(
             metadata_probe::process_count()
@@ -851,7 +915,7 @@ fn failed_cached_discovery_rechecks_metadata_but_still_rejects_an_unknown_model(
     let root = fixture.executable.parent().unwrap();
     fs::write(root.join("trace-metadata"), "")?;
     let error = client
-        .discover_for_execution(&mut project.store, &project.workspace, false, &missing)
+        .discover_for_execution(&mut project.store, &project.workspace, &missing)
         .err()
         .unwrap();
     assert!(error

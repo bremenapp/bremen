@@ -13,9 +13,11 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const DESKTOP_PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -32,27 +34,79 @@ pub(crate) enum Request {
     Home {
         before: Option<i64>,
     },
-    SearchTasks {
-        query: String,
-        before: Option<i64>,
-    },
-    CheckCliVersions {},
-    PrepareCliUpdate {
-        provider: Provider,
-        account: Option<String>,
-        profile: Option<PathBuf>,
-        executable: Option<PathBuf>,
-    },
-    ConfirmCliUpdate {
-        confirmation: String,
-    },
-    CancelCliUpdate {},
-    SetNotifications {
-        notifications: NotificationPreferences,
-    },
     Trash {
         before: Option<i64>,
     },
+    ChatSettings {
+        task_id: i64,
+    },
+    SetChatModel {
+        task_id: i64,
+        session: String,
+        revision: i64,
+        model: app_core::ModelId,
+        effort: Option<app_core::Effort>,
+    },
+    PromoteChat {
+        task_id: i64,
+        session: String,
+        revision: i64,
+        project: PathBuf,
+        base: String,
+    },
+    NewTask {
+        project: Option<PathBuf>,
+        base: String,
+        team_id: Option<i64>,
+        request: String,
+        #[serde(default)]
+        attachments: Vec<String>,
+    },
+    ImportAttachment {
+        source: PathBuf,
+        task_id: Option<i64>,
+        draft_id: Option<String>,
+    },
+    ClaimAttachments {
+        task_id: i64,
+        ids: Vec<String>,
+    },
+    DiscardDraftAttachment {
+        id: String,
+        draft_id: String,
+    },
+    AttachmentInput {
+        task_id: Option<i64>,
+        ids: Vec<String>,
+    },
+    TaskPlan {
+        task_id: i64,
+    },
+    WorkspaceRetryInfo {
+        task_id: i64,
+    },
+    RetryWorkspace {
+        task_id: i64,
+        token: String,
+    },
+    TaskServers {
+        task_id: i64,
+        session: String,
+    },
+    StopServer {
+        task_id: i64,
+        session: String,
+        reference: app_core::ServerRef,
+    },
+    RenameTask {
+        task_id: i64,
+        title: String,
+    },
+    ArchiveTask {
+        task_id: i64,
+        archived: bool,
+    },
+    Archive {},
     TrashTask {
         task_id: i64,
     },
@@ -64,14 +118,7 @@ pub(crate) enum Request {
         task_id: Option<i64>,
     },
     Storage {},
-    ThreadOpen {
-        task_id: i64,
-        count: usize,
-    },
-    ThreadChanges {
-        task_id: i64,
-        since_revision: i64,
-    },
+
     ThreadEarlier {
         task_id: i64,
         before_ordinal: i64,
@@ -95,19 +142,6 @@ pub(crate) enum Request {
         #[serde(default)]
         limits: BTreeMap<String, f64>,
     },
-    BeginAccountLogin {
-        provider: Provider,
-        label: String,
-        executable: Option<PathBuf>,
-        /// Only a previously registered profile may be used for another login.
-        profile: Option<PathBuf>,
-    },
-    RenameAccount {
-        provider: Provider,
-        account: Option<String>,
-        profile: Option<PathBuf>,
-        label: String,
-    },
     RemoveAccount {
         provider: Provider,
         account: Option<String>,
@@ -115,22 +149,12 @@ pub(crate) enum Request {
         /// Omitted for preview; echo the complete preview list to confirm.
         confirmed_uses: Option<Vec<AccountUse>>,
     },
-    CancelConnection {},
     ConnectionStatus {},
-    VerifyCliConnection {
-        provider: Provider,
-        account: Option<String>,
-    },
     /// Read an account's usage again in the background; Home reports it while running.
     RefreshUsage {
         /// The usage provider, as Home reports it (openai, anthropic, google).
         provider: String,
         account: String,
-    },
-    SetAccountCredits {
-        provider: Provider,
-        account: String,
-        allowed: bool,
     },
     SetLimits {
         provider: Provider,
@@ -139,14 +163,6 @@ pub(crate) enum Request {
     },
     ProjectInfo {
         project: PathBuf,
-    },
-    RenameProject {
-        project: PathBuf,
-        name: Option<String>,
-    },
-    SetProjectHidden {
-        project: PathBuf,
-        hidden: bool,
     },
     Crews {},
     Roles {},
@@ -158,6 +174,9 @@ pub(crate) enum Request {
     UpdateRole {
         expected: RoleRef,
         definition: RoleDefinition,
+    },
+    ResetRole {
+        expected: RoleRef,
     },
     DeleteRole {
         expected: RoleRef,
@@ -179,12 +198,6 @@ pub(crate) enum Request {
         bindings: Vec<RoleBinding>,
         planner: Option<i64>,
     },
-    ApplyRoleRecommendations {
-        roles: Vec<i64>,
-    },
-    AddRecommendedRole {
-        role: String,
-    },
     TaskExecution {
         task_id: i64,
         session: String,
@@ -194,46 +207,10 @@ pub(crate) enum Request {
         source: CrewRef,
         name: String,
     },
-    #[serde(rename = "default_team")]
-    SetDefaultCrew {
-        id: i64,
-    },
-    CreateTask {
-        project: Option<PathBuf>,
-        #[serde(default)]
-        mode: WorkspaceMode,
-        #[serde(default)]
-        base: String,
-        #[serde(rename = "team")]
-        crew: CrewRef,
-        request: String,
-    },
-    CreateCrewTask {
-        project: Option<PathBuf>,
-        #[serde(default)]
-        mode: WorkspaceMode,
-        #[serde(default)]
-        base: String,
-        crew: CrewSelection,
-        request: String,
-    },
-    CreateTaskWithRoles {
-        project: Option<PathBuf>,
-        #[serde(default)]
-        mode: WorkspaceMode,
-        #[serde(default)]
-        base: String,
-        roles: Vec<RoleRef>,
-        planner: Option<i64>,
-        request: String,
-    },
     PollTaskCreation {
         operation_id: String,
     },
     CancelTaskCreation {
-        operation_id: String,
-    },
-    ContinueWithoutWorktree {
         operation_id: String,
     },
     PrepareTask {
@@ -259,40 +236,22 @@ pub(crate) enum Request {
         session: String,
         reference: TimelineReference,
     },
-    CurrentFolderChanges {
-        task_id: i64,
-        session: String,
-    },
     Diff {
         task_id: i64,
         session: String,
     },
-    WorkspaceTree {
-        task_id: i64,
-        session: String,
-    },
-    WorkspaceFile {
-        task_id: i64,
-        session: String,
-        path: Vec<u8>,
-    },
     ShutdownStatus {},
     Shutdown {},
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum WorkspaceMode {
-    #[default]
-    Auto,
-    Current,
-    GitWorktree,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Settings {
     pub(super) version: u32,
+    #[serde(default)]
+    pub(super) starter_version: u32,
+    #[serde(default)]
+    pub(super) new_task_defaults: NewTaskDefaults,
     pub(super) runtime: RuntimeConfig,
     /// Connection-time overrides, including windows not yet reported.
     #[serde(default)]
@@ -305,15 +264,21 @@ pub(super) struct Settings {
     #[serde(default)]
     pub(super) notifications: NotificationPreferences,
 }
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct NewTaskDefaults {
+    pub(super) team_id: Option<i64>,
+    pub(super) project: Option<PathBuf>,
+}
 impl Default for Settings {
     fn default() -> Self {
         Self {
             version: 1,
+            starter_version: 1,
+            new_task_defaults: NewTaskDefaults::default(),
             runtime: RuntimeConfig {
                 clients: vec![],
                 catalog: vec![],
                 policy: Policy {
-                    account_credits: Default::default(),
                     revision: "desktop-unconfigured".into(),
                     models: vec![],
                 },
@@ -347,8 +312,7 @@ pub(crate) struct AppHost {
     pub(super) closing: bool,
     pub(super) creation: Option<crate::task_creation::Creation>,
     pub(super) connection: crate::connections::Connection,
-    pub(super) cli_checks: crate::cli_updates::Checks,
-    pub(super) cli_update: crate::cli_updates::Update,
+    pub(super) cli_checks: crate::cli_checks::Checks,
     pub(super) usage_refresh: crate::usage_refresh::UsageRefresh,
     pub(super) maintenance: Option<crate::storage::Maintenance>,
     pub(super) _changes: app_core::changes::ChangeSubscription,
@@ -372,7 +336,6 @@ impl Drop for AppHost {
         let _ = self.conversations.shutdown();
         let _ = self.runtime.shutdown();
         let _ = self.connection.stop();
-        let _ = self.cli_update.stop();
         self.cli_checks.stop();
         self.maintenance.take();
         // A forked child may still hold this file description before exec.
@@ -417,7 +380,6 @@ impl AppHost {
         app_core::diagnostics::install(&directory);
         app_core::diagnostic!("host", "opened");
         let config_path = directory.join("settings.json");
-        let mut legacy_credits = Vec::new();
         let (mut settings, mut migrated) = (|| -> Result<(Settings, bool)> {
             let result = if config_path.try_exists()? {
                 ensure!(
@@ -443,25 +405,9 @@ impl AppHost {
                     .context("Invalid app settings format")?
                     .remove("previous_clients")
                     .is_some();
-                let policy = value
-                    .pointer_mut("/runtime/policy")
-                    .and_then(Value::as_object_mut)
-                    .context("Invalid credit settings")?;
-                let has_account_credits = policy.contains_key("account_credits");
-                let mut removed_legacy = false;
-                for provider in Provider::ALL {
-                    let field = provider.credit_setting_key();
-                    if let Some(value) = policy.remove(field) {
-                        removed_legacy = true;
-                        let allowed: bool = serde_json::from_value(value)?;
-                        if !has_account_credits {
-                            legacy_credits.push((provider, allowed));
-                        }
-                    }
-                }
                 (
                     serde_json::from_value::<Settings>(value)?,
-                    migrated_catalog || legacy_clients || removed_legacy || !has_account_credits,
+                    migrated_catalog || legacy_clients,
                 )
             } else {
                 (Settings::default(), false)
@@ -495,22 +441,6 @@ impl AppHost {
                 }
             }
         }
-        // Only verified, registered accounts inherit the old provider choice.
-        // Pending logins and accounts connected later remain disabled.
-        for (provider, allowed) in legacy_credits {
-            let connected_accounts = settings
-                .runtime
-                .clients
-                .iter()
-                .filter(|c| c.provider == provider)
-                .filter_map(|c| c.account.as_deref());
-            for account in connected_accounts {
-                settings
-                    .runtime
-                    .policy
-                    .set_credits(provider, account, allowed);
-            }
-        }
         let database = directory.join("tasks.sqlite");
         // Create the database owner-only before SQLite does, but never open an
         // existing one here: closing any descriptor of a file releases every
@@ -530,6 +460,17 @@ impl AppHost {
         let mut store = Store::open(&database).with_context(|| {
             format!("Could not open the task database at {}", database.display())
         })?;
+        if settings.starter_version == 0 {
+            store.migrate_starter_presets()?;
+            settings.quota_overrides.clear();
+            for model in &mut settings.runtime.policy.models {
+                for limit in &mut model.limits {
+                    limit.max_percent = 100.0;
+                }
+            }
+            settings.starter_version = 1;
+            migrated = true;
+        }
         let reader = TimelineReader::open(&database)
             .with_context(|| format!("Could not read task history from {}", database.display()))?;
         let mut runtime = TaskRuntime::try_new(&database, settings.runtime.clone())?;
@@ -550,7 +491,6 @@ impl AppHost {
         let mut host = Self {
             connection: Default::default(),
             cli_checks: Default::default(),
-            cli_update: Default::default(),
             usage_refresh: Default::default(),
             _changes: changes,
             maintenance,
@@ -581,8 +521,8 @@ impl AppHost {
                 eprintln!("Could not clean up legacy CLI data: {error:#}");
             }
         }
+        host.fill_recommended_roles()?;
         if !host.settings.role_defaults_initialized {
-            host.fill_recommended_roles()?;
             host.settings.role_defaults_initialized = true;
             host.save_settings(&host.settings)?;
         }
@@ -636,17 +576,19 @@ impl AppHost {
     // Splits a task page into project tasks and chats; the cursor covers both.
     pub(super) fn page(
         &self,
-        page: Vec<TaskListItem>,
+        mut page: Vec<TaskListItem>,
     ) -> (Vec<TaskListItem>, Vec<TaskListItem>, Option<i64>) {
-        let next_before = page.last().map(|task| task.id);
+        let has_more = page.len() > 50;
+        page.truncate(50);
+        let next_before = page.last().filter(|_| has_more).map(|task| task.id);
         let (chats, tasks) = page
             .into_iter()
-            .partition(|task| self.internal_workspace(&task.project));
+            .partition(|task| self.store.is_standalone_chat(task.id).unwrap_or(false));
         (tasks, chats, next_before)
     }
 
     pub(super) fn home(&self, before: Option<i64>) -> Result<Value> {
-        let mut overview = self.runtime.overview(before, 50)?;
+        let mut overview = self.runtime.overview(before, 51)?;
         let (tasks, chats, next_before) = self.page(std::mem::take(&mut overview.tasks));
         let projects: Vec<_> = self
             .settings
@@ -660,44 +602,36 @@ impl AppHost {
             .iter()
             .filter(|(path, _)| !self.internal_workspace(path))
             .collect();
-        let mut cli_updates_blocked = serde_json::Map::new();
-        for provider in Provider::ALL {
-            if let Some(reason) = self.cli_update_blocked(provider) {
-                cli_updates_blocked.insert(
-                    serde_json::to_value(provider)?
-                        .as_str()
-                        .expect("Provider serializes as a string enum")
-                        .into(),
-                    json!(reason),
-                );
-            }
-        }
-        let usage = self.store.usage_windows()?;
+        let usage = self
+            .store
+            .usage_windows()?
+            .into_iter()
+            .filter(|u| u.provider != Provider::Antigravity.identity().0)
+            .collect::<Vec<_>>();
         let current_policy = self.runtime.policy()?;
         let mut policy = serde_json::to_value(&current_policy)?;
         policy["windows"] = serde_json::to_value(current_policy.windows())?;
         Ok(
-            json!({ "tasks": tasks, "chats": chats, "next_before": next_before, "response_needed": overview.response_needed, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.saved_crews()?.iter().map(CrewRevision::crew_display_value).collect::<Result<Vec<_>>>()?,
+            json!({ "tasks": tasks, "chats": chats, "next_before": next_before, "response_needed": overview.response_needed, "active_tasks": overview.active_tasks, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.saved_crews()?.iter().map(CrewRevision::crew_display_value).collect::<Result<Vec<_>>>()?,
             "default_team": self.store.default_crew()?.reference,
-            "clients": self.settings.runtime.clients, "catalog": self.catalog_value()?,
+            "clients": self.settings.runtime.clients.iter().filter(|c| DESKTOP_PROVIDERS.contains(&c.provider)).collect::<Vec<_>>(), "catalog": self.catalog_value()?,
+            "new_task_defaults": self.settings.new_task_defaults,
             "recommendations": app_core::recommendations::calculate(&self.settings.runtime.clients, &self.settings.runtime.catalog),
             "projects": projects,
             "project_preferences": project_preferences,
             "policy": policy,
             "directory": self.directory, "closing": self.closing,
-            "connections": (Provider::ALL.map(|provider| json!({
+            "connections": (DESKTOP_PROVIDERS.map(|provider| json!({
                 "provider": provider,
                 "usage_provider": provider.identity().0,
                 "display_name": provider.properties().display_name,
                 "brand_key": provider.properties().brand_key,
                 "model_menu_order": provider.properties().model_menu_order,
                 "multiple_accounts": provider.properties().multiple_accounts,
-                "credits_tooltip": provider.properties().credits.tooltip(),
                 "executable": self.settings.runtime.clients.iter().find(|c| c.provider == provider).map(|c| &c.executable),
                 "inheritance": provider.inheritance(),
             }))),
-            "connection": self.connection.snapshot(), "connection_results": self.connection.completed(), "storage": self.maintenance.as_ref().map(|m|m.status()),
-            "cli_updates_blocked": cli_updates_blocked, "cli_health": self.cli_health(), "cli_update": self.cli_update.snapshot(),
+            "connection": self.connection.snapshot(), "storage": self.maintenance.as_ref().map(|m|m.status()),
             "usage_failures": self.usage_refresh.failures(),
             "usage_refreshing": self.usage_refresh.running().into_iter().map(|(provider, account)| json!({"provider": provider, "account": account})).collect::<Vec<_>>() }),
         )
@@ -737,11 +671,23 @@ impl AppHost {
     }
 
     pub(super) fn catalog_value(&self) -> Result<Value> {
-        let mut catalog = serde_json::to_value(&self.settings.runtime.catalog)?;
+        let mut catalog = serde_json::to_value(
+            self.settings
+                .runtime
+                .catalog
+                .iter()
+                .filter(|c| c.model.provider != Provider::Antigravity.identity().0)
+                .collect::<Vec<_>>(),
+        )?;
         for entry in catalog
             .as_array_mut()
             .expect("The model catalog serializes as an array")
         {
+            let fields = entry
+                .as_object_mut()
+                .expect("A model capability is an object");
+            fields.remove("unavailable_efforts");
+            fields.remove("unavailable_speeds");
             entry["account_label"] = self
                 .settings
                 .runtime
@@ -814,22 +760,8 @@ impl AppHost {
                 .find(|saved| saved.provider == client.provider && saved.profile == client.profile)
                 .and_then(|saved| saved.account.clone());
         }
-        let discovery = client.discover_with_credits(
-            &mut self.store,
-            &workspace,
-            self.settings
-                .runtime
-                .policy
-                .allows_credits(client.provider, client.account.as_deref().unwrap_or("")),
-        )?;
+        let discovery = client.discover(&mut self.store, &workspace)?;
         self.accept_connection(client, &discovery, max_percent, overrides)
-            .map_err(|error| {
-                crate::connections::CatalogFailure {
-                    error,
-                    model_catalog: discovery.model_catalog().clone(),
-                }
-                .into()
-            })
     }
 
     pub(super) fn accept_connection(
@@ -904,11 +836,7 @@ impl AppHost {
         self.view = None;
         self.replace_settings(next)?;
         self.fill_recommended_roles()?;
-        Ok(
-            json!({ "home": self.home(None)?, "observations": observations,
-            "cli_version": discovery.cli_version(), "compatibility": discovery.compatibility(),
-            "model_catalog": discovery.model_catalog() }),
-        )
+        Ok(json!({ "home": self.home(None)? }))
     }
 
     pub(super) fn bind_client(
@@ -952,40 +880,6 @@ impl AppHost {
             client.label = Some("Existing account".into());
         }
         Ok(client)
-    }
-
-    pub(super) fn switch_cli(
-        &mut self,
-        client: Client,
-    ) -> Result<app_core::providers::ModelCatalogDiagnostics> {
-        ensure!(
-            !self.connection.busy(),
-            "Wait for CLI connection verification to finish, then check again"
-        );
-        self.conversations
-            .ensure_account_idle(client.provider.identity().0, None)?;
-        self.runtime.end_limit_waits()?;
-        ensure!(
-            !self.runtime.has_active_work(),
-            "Finish running tasks before applying the CLI"
-        );
-        let workspace = self.directory.join("discovery");
-        fs::create_dir_all(&workspace)?;
-        let discovery = client.discover_with_credits(
-            &mut self.store,
-            &workspace,
-            self.settings
-                .runtime
-                .policy
-                .allows_credits(client.provider, client.account.as_deref().unwrap_or("")),
-        )?;
-        let mut model_catalog = discovery.model_catalog().clone();
-        self.accept_reconnection(client, &discovery, &mut model_catalog)
-            .map_err(|error| crate::connections::CatalogFailure {
-                error,
-                model_catalog: model_catalog.clone(),
-            })?;
-        Ok(model_catalog)
     }
 
     pub(super) fn accept_reconnection(
@@ -1134,7 +1028,6 @@ impl AppHost {
                 account: saved.and_then(|c| c.account.clone()),
                 profile: saved.and_then(|c| c.profile.clone()),
                 label: saved.and_then(|c| c.label.clone()),
-                login: false,
                 executable: executable.or_else(|| saved.map(|c| c.executable.clone())),
                 workspace,
                 max_percent,
@@ -1144,157 +1037,6 @@ impl AppHost {
                 rehearsal: saved.and_then(|client| client.rehearsal.clone()),
             },
             self.directory.join("tasks.sqlite"),
-            self.settings.runtime.policy.allows_credits(
-                provider,
-                saved.and_then(|c| c.account.as_deref()).unwrap_or(""),
-            ),
-        )?;
-        self.home(None)
-    }
-
-    pub(super) fn begin_account_login(
-        &mut self,
-        provider: Provider,
-        label: String,
-        executable: Option<PathBuf>,
-        profile: Option<PathBuf>,
-    ) -> Result<Value> {
-        ensure!(
-            provider.properties().multiple_accounts,
-            "GPT and Claude support adding accounts"
-        );
-        self.conversations
-            .ensure_account_idle(provider.identity().0, None)?;
-        self.runtime.end_limit_waits()?;
-        ensure!(
-            !self.runtime.has_active_work(),
-            "Finish running tasks before registering an account"
-        );
-        ensure!(
-            self.creation.as_ref().is_none_or(|c| c.response.is_some()),
-            "Wait for workspace creation to finish before registering an account"
-        );
-        let label = label.trim().to_owned();
-        ensure!(
-            !label.is_empty()
-                && label.chars().count() <= 40
-                && !label.chars().any(char::is_control),
-            "Enter an account name of 1–40 characters"
-        );
-        let saved = if let Some(profile) = &profile {
-            Some(
-                self.settings
-                    .runtime
-                    .clients
-                    .iter()
-                    .find(|c| c.provider == provider && c.profile.as_ref() == Some(profile))
-                    .cloned()
-                    .context("The registered account profile was not found")?,
-            )
-        } else {
-            None
-        };
-        ensure!(
-            !self
-                .settings
-                .runtime
-                .clients
-                .iter()
-                .any(|c| c.provider == provider
-                    && (saved.is_none() || c.profile != profile)
-                    && c.label.as_deref() == Some(&label)),
-            "This account name is already in use"
-        );
-        if saved.is_none() {
-            ensure!(
-                !self
-                    .settings
-                    .runtime
-                    .clients
-                    .iter()
-                    .any(|c| c.provider == provider && c.profile.is_some() && c.account.is_none()),
-                "Finish signing in to the pending account first"
-            );
-        }
-        let executable = crate::connections::find_executable(
-            provider,
-            executable
-                .as_deref()
-                .or_else(|| saved.as_ref().map(|c| c.executable.as_path())),
-        )?;
-        let workspace = self.directory.join("discovery");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&workspace)?;
-        let mut next = self.settings.clone();
-        let new_registration = saved.is_none();
-        let mut new_profile = None;
-        let client = if let Some(mut saved) = saved {
-            saved.executable = executable;
-            saved.label = Some(label);
-            saved
-        } else {
-            let root = self.directory.join("accounts");
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&root)?;
-            let profile = tempfile::Builder::new()
-                .prefix(provider.identity().0)
-                .permissions(fs::Permissions::from_mode(0o700))
-                .tempdir_in(root)?;
-            let path = profile.path().to_path_buf();
-            new_profile = Some(profile);
-            Client {
-                provider,
-                executable,
-                profile: Some(path),
-                account: None,
-                label: Some(label),
-                cli_version: None,
-                compatibility: None,
-                rehearsal: None,
-                connection_evidence: None,
-                connection_error: None,
-                connection_checked_at_ns: 0,
-                model_catalog: None,
-            }
-        };
-        if new_registration {
-            next.runtime.clients.push(client.clone());
-            self.runtime.edit_accounts(&next.runtime, None, |runtime| {
-                let mut saved = next.clone();
-                saved.runtime = runtime.clone();
-                Self::write_settings(&self.directory, &saved)
-            })?;
-            self.sync_account_labels(&next)?;
-            if let Some(profile) = new_profile {
-                let _ = profile.keep();
-            }
-            self.view = None;
-            self.replace_settings(next)?;
-        }
-        self.connection.start(
-            crate::connections::Pending {
-                provider,
-                account: client.account.clone(),
-                profile: client.profile,
-                label: client.label,
-                login: true,
-                executable: Some(client.executable),
-                workspace,
-                max_percent: 90.0,
-                limits: BTreeMap::new(),
-                policy_revision: self.settings.runtime.policy.revision.clone(),
-                preserve_policy: client.account.is_some(),
-                rehearsal: client.rehearsal.clone(),
-            },
-            self.directory.join("tasks.sqlite"),
-            self.settings
-                .runtime
-                .policy
-                .allows_credits(provider, client.account.as_deref().unwrap_or("")),
         )?;
         self.home(None)
     }
@@ -1340,80 +1082,14 @@ impl AppHost {
                 .accepted_policy(&previous_revision, &self.settings.runtime.policy.revision);
             if let Some(account) = connected_account {
                 self.connection.connected_account(&account);
-                self.cli_update.connected_account(&account);
             }
         }
         self.connection
             .finish(&result, version, compatibility, model_catalog);
         self.record_cli_connection(required_error);
-        self.cli_update.reconnected(&result);
         if let Err(error) = self.connection.start_next() {
             self.connection.finish(&Err(error), None, None, None);
         }
-        if !self.cli_update.busy() {
-            let _ = self.runtime.set_cli_updating(None);
-        }
-    }
-
-    pub(super) fn set_account_credits(
-        &mut self,
-        provider: Provider,
-        account: &str,
-        allowed: bool,
-    ) -> Result<Value> {
-        self.conversations
-            .ensure_account_idle(provider.identity().0, Some(account))?;
-        self.runtime.end_limit_waits()?;
-        ensure!(
-            !self.runtime.has_active_work(),
-            "Finish or cancel running tasks before changing additional-credit settings"
-        );
-        let mut clients = self
-            .settings
-            .runtime
-            .clients
-            .iter()
-            .filter(|c| c.provider == provider && c.account.as_deref() == Some(account));
-        let client = clients
-            .next()
-            .filter(|_| !account.is_empty())
-            .context("The registered account was not found")?
-            .clone();
-        ensure!(
-            clients.next().is_none(),
-            "The account has duplicate connections"
-        );
-        let mut next = self.settings.clone();
-        if !allowed {
-            provider.revoke_credit_speeds(&self.store, &mut next.runtime.catalog, account)?;
-        } else {
-            ensure!(
-                !self.connection.login_active(),
-                "Finish signing in before changing credit settings"
-            );
-            let workspace = self.directory.join("discovery");
-            fs::create_dir_all(&workspace)?;
-            let discovery = client.discover_with_credits(&mut self.store, &workspace, allowed)?;
-            next.runtime.catalog.retain(|c| {
-                c.model.provider != provider.identity().0 || c.model.account != account
-            });
-            next.runtime.catalog.extend(discovery.capabilities());
-            let saved = next
-                .runtime
-                .clients
-                .iter_mut()
-                .find(|c| c.provider == provider && c.account.as_deref() == Some(account))
-                .context("The registered account was not found")?;
-            saved.accept_discovery(&discovery)?;
-        }
-        next.runtime.policy.set_credits(provider, account, allowed);
-        next.runtime.policy.revision = format!(
-            "desktop-{}",
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-        );
-        self.save_settings(&next)?;
-        self.replace_settings(next)?;
-        self.home(None)
     }
 
     /// Change saved ceilings without rediscovery. Running tasks keep working
@@ -1466,10 +1142,38 @@ impl AppHost {
         self.home(None)
     }
 
+    fn automatic_crew(&self, chat: bool) -> Result<CrewSelection> {
+        let roles = self.store.roles()?;
+        let team = self.store.default_crew()?;
+        let lead = team
+            .config
+            .roles
+            .iter()
+            .find(|role| Some(role.id.as_str()) == team.config.orchestrator.as_deref())
+            .context("The default team has no Lead")?
+            .definition
+            .context("The Lead role is missing")?;
+        if chat {
+            return Ok(CrewSelection::Role { role: lead });
+        }
+        let selected = roles
+            .into_iter()
+            .filter(|r| r.definition.model.is_some() && r.definition.effort.is_some())
+            .map(|r| r.reference)
+            .collect::<Vec<_>>();
+        ensure!(
+            selected.iter().any(|r| r.id == lead.id),
+            "Connect Claude or Codex to configure the Lead model"
+        );
+        Ok(CrewSelection::AdHoc {
+            roles: selected,
+            planner: Some(lead.id),
+        })
+    }
+
     pub(super) fn create_task(
         &mut self,
         project: Option<PathBuf>,
-        mode: WorkspaceMode,
         base: String,
         request: String,
         selection: CrewSelection,
@@ -1527,25 +1231,9 @@ impl AppHost {
             request,
             selection,
         )?);
-        if mode == WorkspaceMode::Auto {
-            return Ok(
-                json!({"operation_id": creation.id, "state": "preparing", "progress": creation.control.snapshot()}),
-            );
-        }
-        // Legacy callers wait for the same worker and keep their response shape.
-        // Their saved Current choice never bypasses Git isolation.
-        let id = creation.id.clone();
-        let response = self.finish_creation(&id, true)?;
-        if response["state"] == "ready" {
-            Ok(response["result"].clone())
-        } else {
-            bail!(
-                "{}",
-                response["error"]
-                    .as_str()
-                    .unwrap_or("Could not create the workspace")
-            )
-        }
+        Ok(
+            json!({"operation_id": creation.id, "state": "preparing", "progress": creation.control.snapshot()}),
+        )
     }
 
     pub(super) fn activate_created(
@@ -1557,12 +1245,14 @@ impl AppHost {
         if let Some(project) = project {
             self.update_project_preferences(project, |preferences| preferences.hidden = false)?;
         }
-        self.prepare(task.id).with_context(|| {
-            format!(
-                "Task {} was saved, but execution preparation failed",
-                task.id
-            )
-        })?;
+        if self.store.workflow(task.id)?.is_none() {
+            self.prepare(task.id).with_context(|| {
+                format!(
+                    "Task {} was saved, but execution preparation failed",
+                    task.id
+                )
+            })?;
+        }
         self.open_task(task.id)?;
         // Sending a new request runs it. A failed start keeps the saved task;
         // reopening a task never runs it.
@@ -1573,7 +1263,7 @@ impl AppHost {
         )
     }
 
-    pub(super) fn stop_creation(&mut self, id: &str, fallback: bool) -> Result<Value> {
+    pub(super) fn stop_creation(&mut self, id: &str) -> Result<Value> {
         let creation = self
             .creation
             .as_mut()
@@ -1583,16 +1273,8 @@ impl AppHost {
             creation.response.is_none(),
             "This creation request has already finished"
         );
-        ensure!(
-            !creation.cancelled && !creation.fallback,
-            "A stop has already been requested"
-        );
-        ensure!(
-            !fallback || creation.project.is_some(),
-            "A chat has no project worktree to bypass"
-        );
-        creation.cancelled = !fallback;
-        creation.fallback = fallback;
+        ensure!(!creation.cancelled, "A stop has already been requested");
+        creation.cancelled = true;
         creation.control.cancel();
         self.poll_creation(id)
     }
@@ -1612,7 +1294,7 @@ impl AppHost {
         }
         if !wait && !creation.finished() {
             return Ok(
-                json!({"operation_id": id, "state": if creation.cancelled || creation.fallback { "stopping" } else { "creating" }, "progress": creation.control.snapshot()}),
+                json!({"operation_id": id, "state": if creation.cancelled { "stopping" } else { "creating" }, "progress": creation.control.snapshot()}),
             );
         }
         let mut creation = self
@@ -1621,44 +1303,26 @@ impl AppHost {
             .expect("The matching workspace creation was checked above");
         let outcome = creation.join();
         let snapshot = creation.control.snapshot();
-        let mut retained_task_id = outcome
+        let retained_task_id = outcome
             .as_ref()
             .ok()
             .map(|(t, _)| t.id)
             .or(snapshot.task_id);
         let result = (|| -> Result<Value> {
-            if creation.cancelled || creation.fallback {
+            if creation.cancelled {
                 let task_id = outcome
                     .as_ref()
                     .ok()
                     .map(|(t, _)| t.id)
                     .or(snapshot.task_id);
-                if let Some(task_id) = task_id {
+                if let Some(task_id) = task_id.filter(|_| !creation.retains_task) {
                     self.store.trash_task(task_id)?;
                 }
-                if creation.fallback {
-                    let project = creation
-                        .project
-                        .as_deref()
-                        .context("A chat has no project worktree")?;
-                    let summary = self.store.git_source_summary(project)?;
-                    let task = self.store.create_task_with_crew(
-                        &creation.request,
-                        project,
-                        &creation.crew,
-                    )?;
-                    retained_task_id = Some(task.id);
-                    let mut response = self.activate_created(task, None, Some(project))?;
-                    response["source_uncommitted"] = json!(summary.map(|s| s.uncommitted));
-                    response["without_worktree"] = json!(true);
-                    Ok(json!({"operation_id": id, "state": "ready", "result": response}))
-                } else {
-                    Ok(
-                        json!({"operation_id": id, "state": "cancelled", "retained_task_id": task_id}),
-                    )
-                }
+                Ok(json!({"operation_id": id, "state": "cancelled", "retained_task_id": task_id}))
             } else {
                 let (task, start) = outcome?;
+                self.store
+                    .claim_initial_attachments(task.id, &creation.attachments)?;
                 Ok(
                     json!({"operation_id": id, "state": "ready", "result": self.activate_created(task, start, creation.project.as_deref())?}),
                 )
@@ -1717,6 +1381,10 @@ impl AppHost {
 
     pub(super) fn open_task(&mut self, task_id: i64) -> Result<Value> {
         self.ensure_creation_released(task_id)?;
+        ensure!(
+            !self.store.task_archived(task_id)?,
+            "Restore the task from Archive before opening it"
+        );
         if let Some(question) = self.store.limit_question(task_id)? {
             let models = self
                 .settings
@@ -1752,17 +1420,6 @@ impl AppHost {
         })
     }
 
-    pub(super) fn sync_thread(&self, task_id: i64) -> Result<()> {
-        if let Some((selected, controller)) = &self.view {
-            if *selected == task_id {
-                let control = controller.snapshot()?;
-                self.store
-                    .thread_runtime(task_id, control.running, control.question.as_deref())?;
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn current(
         &self,
         since_revision: Option<i64>,
@@ -1773,6 +1430,10 @@ impl AppHost {
         self.store
             .thread_runtime(*task_id, control.running, control.question.as_deref())?;
         let (report_revision, report) = self.store.report_update(*task_id, known_report)?;
+        let report = report
+            .as_ref()
+            .map(app_core::TaskReport::display_value)
+            .transpose()?;
         let thread = match since_revision {
             Some(revision) => serde_json::to_value(self.store.thread_changes(*task_id, revision)?)?,
             None => serde_json::to_value(self.store.thread_open(*task_id, 40)?)?,
@@ -1802,7 +1463,7 @@ impl AppHost {
             return Ok(json!({
                 "running_tasks": self.runtime.active_task_count() + self.conversations.active_count(),
                 "creating_task": self.creation.as_ref().is_some_and(|c| c.response.is_none()),
-                "connecting": self.connection.busy() || self.cli_update.busy(),
+                "connecting": self.connection.busy(),
             }));
         }
         if matches!(request, Request::Shutdown {}) {
@@ -1825,13 +1486,11 @@ impl AppHost {
             let conversations_stopped = self.conversations.shutdown();
             let runtime_stopped = self.runtime.shutdown();
             let connection_stopped = self.connection.stop();
-            let update_stopped = self.cli_update.stop();
             self.cli_checks.stop();
             let task_id = creation_task?;
             conversations_stopped?;
             runtime_stopped?;
             connection_stopped?;
-            update_stopped?;
             if let Some(task_id) = task_id {
                 self.store.trash_task(task_id)?;
             }
@@ -1859,24 +1518,10 @@ impl AppHost {
         // policy. Ordinary requests still reject that state.
         self.runtime
             .refresh_configuration(&mut self.settings.runtime)?;
-        if matches!(request, Request::CancelConnection {}) {
-            self.connection.cancel();
-        }
         self.finish_connection();
         self.finish_cli_checks()?;
-        self.finish_cli_update();
-        if self.cli_update.busy()
-            && matches!(
-                request,
-                Request::Connect { .. }
-                    | Request::BeginConnection { .. }
-                    | Request::BeginAccountLogin { .. }
-                    | Request::VerifyCliConnection { .. }
-                    | Request::RemoveAccount { .. }
-            )
-        {
-            bail!("Wait for the CLI update and reconnection to finish.");
-        }
+        self.finish_usage_refresh()?;
+
         // A failed account cleanup must not prevent observing or stopping an
         // existing worker. These requests cannot start a new task execution;
         // responses only control work that was already admitted.
@@ -1887,8 +1532,6 @@ impl AppHost {
                 request,
                 Request::OpenTask { .. }
                     | Request::Poll { .. }
-                    | Request::ThreadOpen { .. }
-                    | Request::ThreadChanges { .. }
                     | Request::ThreadEarlier { .. }
                     | Request::Detach {}
                     | Request::Action {
@@ -1901,18 +1544,6 @@ impl AppHost {
         {
             self.finish_account_removal()?;
         }
-        if matches!(
-            request,
-            Request::CreateTask { .. }
-                | Request::CreateCrewTask { .. }
-                | Request::CreateTaskWithRoles { .. }
-                | Request::Action { .. }
-        ) {
-            ensure!(
-                !self.connection.login_active(),
-                "Finish or cancel account sign-in before running a task"
-            );
-        }
         match request {
             Request::Work { .. } => unreachable!("Data requests return before runtime maintenance"),
             Request::Conversation { request } => self.conversation_request(request),
@@ -1920,49 +1551,222 @@ impl AppHost {
                 bail!("The app is already open")
             }
             Request::Home { before } => self.home(before),
-            Request::SearchTasks { query, before } => {
-                let found = self.runtime.search(&query, before, 50)?;
-                let (tasks, chats, next_before) = self.page(found.tasks);
-                Ok(json!({ "tasks": tasks, "chats": chats, "next_before": next_before }))
-            }
-            Request::CheckCliVersions {} => {
-                self.check_cli_versions();
-                self.home(None)
-            }
-            Request::PrepareCliUpdate {
-                provider,
-                account,
-                profile,
-                executable,
-            } => self.prepare_cli_update(provider, account, profile, executable),
-            Request::ConfirmCliUpdate { confirmation } => self.confirm_cli_update(&confirmation),
-            Request::CancelCliUpdate {} => {
-                self.cli_update.cancel();
-                if self
-                    .cli_update
-                    .snapshot()
-                    .is_some_and(|s| s.stage == crate::cli_updates::UpdateStage::Reconnecting)
-                {
-                    self.connection.cancel();
-                }
-                self.home(None)
-            }
-            Request::SetNotifications { notifications } => {
-                if notifications != self.settings.notifications {
-                    let mut next = self.settings.clone();
-                    next.notifications = notifications;
-                    // Notification preferences have no effect on accounts or execution.
-                    self.save_settings(&next)?;
-                    self.replace_settings(next)?;
-                }
-                self.home(None)
-            }
             Request::Storage {} => Ok(serde_json::to_value(
                 self.maintenance.as_ref().map(|m| m.status()),
             )?),
             Request::Trash { before } => {
                 Ok(json!({"tasks": self.store.trashed_tasks(before, 50)?}))
             }
+            Request::ChatSettings { task_id } => {
+                Ok(serde_json::to_value(self.store.chat_settings(task_id)?)?)
+            }
+            Request::SetChatModel {
+                task_id,
+                session,
+                revision,
+                model,
+                effort,
+            } => {
+                self.check_view(task_id, &session)?;
+                let snapshot = self
+                    .view
+                    .as_ref()
+                    .context("Reopen the chat")?
+                    .1
+                    .snapshot()?;
+                ensure!(
+                    !snapshot.running && snapshot.pending.is_none() && snapshot.recovery.is_none(),
+                    "Finish or stop the chat turn before changing its model"
+                );
+                let effort = effort
+                    .or_else(|| {
+                        self.settings
+                            .runtime
+                            .catalog
+                            .iter()
+                            .find(|c| c.model == model)
+                            .and_then(app_core::recommendations::default_effort)
+                    })
+                    .context("The CLI did not provide a supported default effort for this model")?;
+                Ok(serde_json::to_value(self.store.set_chat_model(
+                    task_id,
+                    revision,
+                    model,
+                    effort,
+                    &self.settings.runtime.catalog,
+                )?)?)
+            }
+            Request::PromoteChat {
+                task_id,
+                session,
+                revision,
+                project,
+                base,
+            } => {
+                self.check_view(task_id, &session)?;
+                let snapshot = self
+                    .view
+                    .as_ref()
+                    .context("Reopen the chat")?
+                    .1
+                    .snapshot()?;
+                ensure!(
+                    !snapshot.running
+                        && snapshot.pending.is_none()
+                        && snapshot.recovery.is_none()
+                        && snapshot.workflow_revision == revision,
+                    "Finish the chat turn and reload it before making it a task"
+                );
+                ensure!(
+                    self.store.is_standalone_chat(task_id)?,
+                    "This chat was already made a task"
+                );
+                let selection = self.automatic_crew(false)?;
+                let project = project.canonicalize()?;
+                let control = app_core::GitCreationControl::new(crate::bridge::changed);
+                let start = self
+                    .store
+                    .git_task_start(&project, &base, &control)?
+                    .context("Choose a Git repository folder")?;
+                self.runtime.close_task(task_id)?;
+                self.view = None;
+                let task = self
+                    .store
+                    .promote_chat_to_git_task(task_id, &project, &start, &selection, &control)?;
+                self.activate_created(task, Some(start), Some(&project))
+            }
+            Request::NewTask {
+                project,
+                base,
+                team_id,
+                request,
+                attachments,
+            } => {
+                if let Some(project) = &project {
+                    self.store
+                        .git_source_summary(project)?
+                        .context("Choose a Git repository folder")?;
+                }
+                let selection = if let Some(id) = team_id {
+                    CrewSelection::Saved {
+                        crew: self
+                            .store
+                            .saved_crews()?
+                            .into_iter()
+                            .find(|c| c.reference.id == id)
+                            .context("Select a saved team")?
+                            .reference,
+                    }
+                } else {
+                    self.automatic_crew(project.is_none())?
+                };
+                self.store.attachment_input(None, &attachments)?;
+                let mut next = self.settings.clone();
+                next.new_task_defaults = NewTaskDefaults {
+                    team_id,
+                    project: project.clone(),
+                };
+                self.save_settings(&next)?;
+                self.replace_settings(next)?;
+                let response = self.create_task(project, base, request, selection)?;
+                if let Some(creation) = &mut self.creation {
+                    creation.attachments = attachments;
+                }
+                Ok(response)
+            }
+            Request::ImportAttachment {
+                source,
+                task_id,
+                draft_id,
+            } => Ok(serde_json::to_value(self.store.import_attachment(
+                &source,
+                task_id,
+                draft_id.as_deref(),
+            )?)?),
+            Request::ClaimAttachments { task_id, ids } => {
+                self.store.claim_attachments(task_id, &ids)?;
+                Ok(json!({"attachments":self.store.task_attachments(task_id)?}))
+            }
+
+            Request::DiscardDraftAttachment { id, draft_id } => {
+                self.store.discard_draft_attachment(&id, &draft_id)?;
+                Ok(json!({}))
+            }
+            Request::AttachmentInput { task_id, ids } => {
+                Ok(json!({"text":self.store.attachment_input(task_id,&ids)?}))
+            }
+            Request::TaskPlan { task_id } => {
+                Ok(serde_json::to_value(self.store.task_plan(task_id)?)?)
+            }
+            Request::WorkspaceRetryInfo { task_id } => Ok(serde_json::to_value(
+                self.store.workspace_retry_info(task_id)?,
+            )?),
+            Request::RetryWorkspace { task_id, token } => {
+                self.runtime.ensure_task_idle(task_id)?;
+                ensure!(
+                    self.creation.as_ref().is_none_or(|c| c.response.is_some()),
+                    "Wait for workspace creation to finish"
+                );
+                let preview = self
+                    .store
+                    .workspace_retry_info(task_id)?
+                    .retry
+                    .context("This worktree no longer needs a retry")?;
+                ensure!(
+                    preview.token == token,
+                    "The worktree retry changed. Review it again."
+                );
+                self.runtime.close_task(task_id)?;
+                if self.view.as_ref().is_some_and(|(id, _)| *id == task_id) {
+                    self.view = None;
+                }
+                let source = self
+                    .store
+                    .git_workspace(task_id)?
+                    .context("The worktree record is missing")?
+                    .source;
+                let creation = crate::task_creation::Creation::retry(
+                    self.directory.join("tasks.sqlite"),
+                    task_id,
+                    token,
+                    source,
+                )?;
+                let reply = json!({"operation_id":creation.id,"state":"preparing","progress":creation.control.snapshot()});
+                self.creation = Some(creation);
+                Ok(reply)
+            }
+            Request::TaskServers { task_id, session } => {
+                self.check_view(task_id, &session)?;
+                Ok(json!({"servers":self.store.role_servers(task_id)?}))
+            }
+            Request::StopServer {
+                task_id,
+                session,
+                reference,
+            } => {
+                self.check_view(task_id, &session)?;
+                self.store.stop_role_server(task_id, &reference)?;
+                Ok(json!({"servers":self.store.role_servers(task_id)?}))
+            }
+            Request::RenameTask { task_id, title } => {
+                self.store.rename_task(task_id, &title)?;
+                self.home(None)
+            }
+            Request::ArchiveTask { task_id, archived } => {
+                self.ensure_creation_released(task_id)?;
+                if archived {
+                    self.runtime.close_task(task_id)?;
+                    if self.view.as_ref().is_some_and(|(id, _)| *id == task_id) {
+                        self.view = None;
+                    }
+                }
+                self.store.set_task_archived(task_id, archived)?;
+                if archived {
+                    self.store.retire_git_workspace(task_id)?;
+                }
+                self.home(None)
+            }
+            Request::Archive {} => Ok(json!({"tasks":self.store.archived_tasks()?})),
             Request::TrashTask { task_id } => {
                 self.ensure_creation_released(task_id)?;
                 self.runtime.close_task(task_id)?;
@@ -1970,6 +1774,7 @@ impl AppHost {
                     self.view = None;
                 }
                 self.store.trash_task(task_id)?;
+                self.store.retire_git_workspace(task_id)?;
                 self.home(None)
             }
             Request::RestoreTask { task_id } => {
@@ -1982,21 +1787,6 @@ impl AppHost {
                     maintenance.wake();
                 }
                 Ok(json!({"tasks": self.store.trashed_tasks(None, 50)?}))
-            }
-            Request::ThreadOpen { task_id, count } => {
-                self.sync_thread(task_id)?;
-                Ok(serde_json::to_value(
-                    self.store.thread_open(task_id, count)?,
-                )?)
-            }
-            Request::ThreadChanges {
-                task_id,
-                since_revision,
-            } => {
-                self.sync_thread(task_id)?;
-                Ok(serde_json::to_value(
-                    self.store.thread_changes(task_id, since_revision)?,
-                )?)
             }
             Request::ThreadEarlier {
                 task_id,
@@ -2013,11 +1803,7 @@ impl AppHost {
                 workspace,
                 max_percent,
                 limits,
-            } => {
-                let recovery = crate::cli_updates::Recovery::client(&client);
-                self.connect(client, workspace.as_deref(), max_percent, &limits)
-                    .map_err(|error| crate::cli_updates::Failure { error, recovery }.into())
-            }
+            } => self.connect(client, workspace.as_deref(), max_percent, &limits),
             Request::BeginConnection {
                 provider,
                 account,
@@ -2033,18 +1819,6 @@ impl AppHost {
                 max_percent,
                 limits,
             ),
-            Request::BeginAccountLogin {
-                provider,
-                label,
-                executable,
-                profile,
-            } => self.begin_account_login(provider, label, executable, profile),
-            Request::RenameAccount {
-                provider,
-                account,
-                profile,
-                label,
-            } => self.rename_account(provider, account.as_deref(), profile.as_deref(), &label),
             Request::RemoveAccount {
                 provider,
                 account,
@@ -2056,42 +1830,8 @@ impl AppHost {
                 profile.as_deref(),
                 confirmed_uses.as_deref(),
             ),
-            Request::CancelConnection {} => self.home(None),
             Request::ConnectionStatus {} => self.home(None),
-            Request::VerifyCliConnection { provider, account } => {
-                let client = self
-                    .settings
-                    .runtime
-                    .clients
-                    .iter()
-                    .find(|c| {
-                        c.provider == provider
-                            && match account.as_deref() {
-                                Some(id) => c.account.as_deref() == Some(id),
-                                None => c.profile.is_none(),
-                            }
-                    })
-                    .cloned()
-                    .context("Connect a provider first")?;
-                let recovery = crate::cli_updates::Recovery::client(&client);
-                let model_catalog = self
-                    .switch_cli(client)
-                    .map_err(|error| crate::cli_updates::Failure { error, recovery })?;
-                let mut home = self.home(None)?;
-                home["model_catalog"] = serde_json::to_value(model_catalog)?;
-                Ok(home)
-            }
             Request::RefreshUsage { provider, account } => {
-                ensure!(
-                    !self.cli_update.busy()
-                        || self.cli_update.snapshot().is_none_or(|s| s
-                            .recovery
-                            .provider
-                            .identity()
-                            .0
-                            != provider),
-                    "Wait for the CLI update and reconnection to finish."
-                );
                 let client = self
                     .settings
                     .runtime
@@ -2114,22 +1854,6 @@ impl AppHost {
                 );
                 self.home(None)
             }
-            Request::SetAccountCredits {
-                provider,
-                account,
-                allowed,
-            } => {
-                ensure!(
-                    !allowed
-                        || !self.cli_update.busy()
-                        || self
-                            .cli_update
-                            .snapshot()
-                            .is_none_or(|s| s.recovery.provider != provider),
-                    "Wait for the CLI update and reconnection to finish."
-                );
-                self.set_account_credits(provider, &account, allowed)
-            }
             Request::SetLimits {
                 provider,
                 account,
@@ -2138,21 +1862,6 @@ impl AppHost {
             Request::ProjectInfo { project } => Ok(json!({
                 "git": self.store.git_source_summary(&project)?,
             })),
-            Request::RenameProject { project, name } => {
-                let name = name
-                    .map(|name| name.trim().to_owned())
-                    .filter(|name| !name.is_empty());
-                self.update_project_preferences(&project, |preferences| {
-                    preferences.display_name = name
-                })?;
-                self.home(None)
-            }
-            Request::SetProjectHidden { project, hidden } => {
-                self.update_project_preferences(&project, |preferences| {
-                    preferences.hidden = hidden
-                })?;
-                self.home(None)
-            }
             Request::Crews {} => self.crews(),
             Request::Roles {} => {
                 Ok(json!({ "roles": self.store.roles()?, "models": self.catalog_value()? }))
@@ -2176,6 +1885,32 @@ impl AppHost {
                 definition,
                 &self.settings.runtime.catalog,
             )?)?),
+            Request::ResetRole { expected } => {
+                self.store.role_revision(expected)?;
+                let original = self.store.role_revision(RoleRef {
+                    id: expected.id,
+                    revision: 1,
+                })?;
+                let mut definition = RoleDefinition::defaults()?
+                    .into_iter()
+                    .find(|role| role.name == original.definition.name)
+                    .context("This role has no built-in default")?;
+                let recommendations = app_core::recommendations::calculate(
+                    &self.settings.runtime.clients,
+                    &self.settings.runtime.catalog,
+                );
+                if let Some(choice) = recommendations.for_role(&definition.name) {
+                    definition.model = choice.model.clone();
+                    definition.effort = choice.effort.clone();
+                }
+                Ok(serde_json::to_value(
+                    self.store.update_role_recommendation(
+                        expected,
+                        definition,
+                        &self.settings.runtime.catalog,
+                    )?,
+                )?)
+            }
             Request::DeleteRole { expected } => {
                 self.store.delete_role(expected)?;
                 self.crews()
@@ -2210,44 +1945,6 @@ impl AppHost {
                     )?
                     .crew_display_value()
             }
-            Request::ApplyRoleRecommendations { roles } => {
-                let recommendations = app_core::recommendations::calculate(
-                    &self.settings.runtime.clients,
-                    &self.settings.runtime.catalog,
-                );
-                let roles = self.store.apply_role_recommendations(
-                    &roles,
-                    &recommendations,
-                    &self.settings.runtime.catalog,
-                )?;
-                Ok(json!({ "roles": roles, "models": self.catalog_value()? }))
-            }
-            Request::AddRecommendedRole { role } => {
-                let mut definition = app_core::RoleDefinition::starter(&role)?
-                    .context("The app has no default role for this recommendation")?;
-                ensure!(
-                    !self
-                        .store
-                        .roles()?
-                        .iter()
-                        .any(|r| r.definition.name == definition.name),
-                    "You already have a {} role",
-                    definition.name
-                );
-                let recommendations = app_core::recommendations::calculate(
-                    &self.settings.runtime.clients,
-                    &self.settings.runtime.catalog,
-                );
-                let choice = recommendations
-                    .for_role(&definition.name)
-                    .context("No connected model is recommended for this role yet")?;
-                definition.model = choice.model.clone();
-                definition.effort = choice.effort.clone();
-                Ok(serde_json::to_value(self.store.create_role(
-                    definition,
-                    &self.settings.runtime.catalog,
-                )?)?)
-            }
             Request::TaskExecution { task_id, session } => {
                 self.check_view(task_id, &session)?;
                 self.store.task_crew_revision(task_id)?.display_value()
@@ -2257,45 +1954,8 @@ impl AppHost {
                 self.store.copy_crew(source, name)?;
                 self.home(None)
             }
-            Request::SetDefaultCrew { id } => {
-                self.store.set_default_crew(id)?;
-                self.home(None)
-            }
-            Request::CreateTask {
-                project,
-                mode,
-                base,
-                crew,
-                request,
-            } => self.create_task(project, mode, base, request, CrewSelection::Saved { crew }),
-            Request::CreateCrewTask {
-                project,
-                mode,
-                base,
-                crew,
-                request,
-            } => self.create_task(project, mode, base, request, crew),
-            Request::CreateTaskWithRoles {
-                project,
-                mode,
-                base,
-                roles,
-                planner,
-                request,
-            } => self.create_task(
-                project,
-                mode,
-                base,
-                request,
-                CrewSelection::AdHoc { roles, planner },
-            ),
             Request::PollTaskCreation { operation_id } => self.poll_creation(&operation_id),
-            Request::CancelTaskCreation { operation_id } => {
-                self.stop_creation(&operation_id, false)
-            }
-            Request::ContinueWithoutWorktree { operation_id } => {
-                self.stop_creation(&operation_id, true)
-            }
+            Request::CancelTaskCreation { operation_id } => self.stop_creation(&operation_id),
             Request::PrepareTask { task_id } => {
                 self.prepare(task_id)?;
                 self.open_task(task_id)
@@ -2316,6 +1976,10 @@ impl AppHost {
                 if state_only == Some(true) {
                     let (report_revision, report) =
                         self.store.report_update(task_id, report_revision)?;
+                    let report = report
+                        .as_ref()
+                        .map(app_core::TaskReport::display_value)
+                        .transpose()?;
                     Ok(
                         json!({"control": self.view.as_ref().context("Select a task")?.1.snapshot()?, "report": report, "report_revision": report_revision, "storage": self.maintenance.as_ref().map(|m|m.status())}),
                     )
@@ -2339,30 +2003,10 @@ impl AppHost {
                     self.reader.reference(task_id, &reference)?,
                 )?)
             }
-            Request::CurrentFolderChanges { task_id, session } => {
-                self.check_view(task_id, &session)?;
-                Ok(serde_json::to_value(
-                    self.store.current_folder_changes(task_id)?,
-                )?)
-            }
             Request::Diff { task_id, session } => {
                 self.check_view(task_id, &session)?;
                 Ok(serde_json::to_value(
                     self.store.workspace_changes(task_id)?,
-                )?)
-            }
-            Request::WorkspaceTree { task_id, session } => {
-                self.check_view(task_id, &session)?;
-                Ok(serde_json::to_value(self.store.workspace_tree(task_id)?)?)
-            }
-            Request::WorkspaceFile {
-                task_id,
-                session,
-                path,
-            } => {
-                self.check_view(task_id, &session)?;
-                Ok(serde_json::to_value(
-                    self.store.workspace_file(task_id, &path)?,
                 )?)
             }
         }

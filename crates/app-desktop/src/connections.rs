@@ -4,39 +4,16 @@ use app_core::providers::{
     CliCompatibility, Client, CompatibilityError, ConnectionStage, Discovery, InheritanceItem,
     ModelCatalogDiagnostics, Provider,
 };
-use app_core::supervisor;
 use app_core::Store;
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
-
-/// Discovery succeeded, but accepting the connection failed. Keep its display
-/// evidence alongside the original error without changing the rejection.
-#[derive(Debug)]
-pub(crate) struct CatalogFailure {
-    pub error: anyhow::Error,
-    pub model_catalog: ModelCatalogDiagnostics,
-}
-impl std::fmt::Display for CatalogFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.error, f)
-    }
-}
-impl std::error::Error for CatalogFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(self.error.as_ref())
-    }
-}
 
 #[derive(Clone, Serialize)]
 pub(super) struct Snapshot {
@@ -50,10 +27,10 @@ pub(super) struct Snapshot {
     pub executable: Option<PathBuf>,
     pub cli_version: Option<String>,
     pub compatibility: Option<CliCompatibility>,
+    #[serde(skip)]
     pub model_catalog: Option<ModelCatalogDiagnostics>,
     pub error: Option<String>,
     pub inheritance: Vec<InheritanceItem>,
-    pub cli_recovery: Option<crate::cli_updates::Recovery>,
 }
 impl Snapshot {
     fn new(provider: Provider) -> Self {
@@ -71,7 +48,6 @@ impl Snapshot {
             model_catalog: None,
             error: None,
             inheritance: provider.inheritance(),
-            cli_recovery: None,
         }
     }
 }
@@ -81,7 +57,6 @@ pub(super) struct Pending {
     pub account: Option<String>,
     pub profile: Option<PathBuf>,
     pub label: Option<String>,
-    pub login: bool,
     pub executable: Option<PathBuf>,
     pub workspace: PathBuf,
     pub max_percent: f64,
@@ -98,23 +73,16 @@ pub(super) struct Connected {
 struct QueuedConnection {
     pending: Pending,
     database: PathBuf,
-    allow_credits: bool,
 }
 #[derive(Default)]
 pub(super) struct Connection {
     queued: VecDeque<QueuedConnection>,
-    completed: Vec<Snapshot>,
     state: Arc<Mutex<Option<Snapshot>>>,
     worker: Option<JoinHandle<()>>,
     result: Option<mpsc::Receiver<Result<Connected>>>,
     cancelled: Arc<AtomicBool>,
-    login_active: bool,
-    cleanup_pending: Arc<Mutex<Option<Child>>>,
 }
 impl Connection {
-    pub fn completed(&self) -> &[Snapshot] {
-        &self.completed
-    }
     pub fn connected_account(&mut self, account: &str) {
         if let Some(snapshot) = self
             .state
@@ -133,13 +101,6 @@ impl Connection {
     }
     /// Completed connection progress must not advertise a removed registration.
     pub fn account_changed(&mut self, client: &Client, removed: bool) {
-        self.completed.retain_mut(|snapshot| {
-            if snapshot.provider != client.provider || snapshot.profile != client.profile {
-                return true;
-            }
-            snapshot.label = client.label.clone();
-            !removed
-        });
         let mut state = self
             .state
             .lock()
@@ -156,25 +117,10 @@ impl Connection {
             }
         }
     }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "A pending owned CLI child must keep new work blocked until shutdown retries cleanup."
-    )]
     pub fn busy(&self) -> bool {
-        !self.queued.is_empty()
-            || self.worker.is_some()
-            || self
-                .cleanup_pending
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_some()
+        !self.queued.is_empty() || self.worker.is_some()
     }
-    pub fn start(
-        &mut self,
-        pending: Pending,
-        database: PathBuf,
-        allow_credits: bool,
-    ) -> Result<()> {
+    pub fn start(&mut self, pending: Pending, database: PathBuf) -> Result<()> {
         if self.worker.is_some() || !self.queued.is_empty() {
             if self.queued.iter().any(|queued| {
                 queued.pending.provider == pending.provider
@@ -183,14 +129,11 @@ impl Connection {
             }) {
                 return Ok(());
             }
-            self.queued.push_back(QueuedConnection {
-                pending,
-                database,
-                allow_credits,
-            });
+            self.queued
+                .push_back(QueuedConnection { pending, database });
             return Ok(());
         }
-        self.start_now(pending, database, allow_credits)
+        self.start_now(pending, database)
     }
 
     pub fn accepted_policy(&mut self, previous: &str, current: &str) {
@@ -205,27 +148,14 @@ impl Connection {
     pub fn start_next(&mut self) -> Result<()> {
         if self.worker.is_none() {
             if let Some(queued) = self.queued.pop_front() {
-                self.start_now(queued.pending, queued.database, queued.allow_credits)?;
+                self.start_now(queued.pending, queued.database)?;
             }
         }
         Ok(())
     }
 
-    fn start_now(
-        &mut self,
-        pending: Pending,
-        database: PathBuf,
-        allow_credits: bool,
-    ) -> Result<()> {
-        ensure!(
-            self.cleanup_pending
-                .lock()
-                .expect("Connection cleanup must remain owned")
-                .is_none(),
-            "Wait for the previous CLI process to stop."
-        );
+    fn start_now(&mut self, pending: Pending, database: PathBuf) -> Result<()> {
         self.cancelled.store(false, Ordering::Release);
-        self.login_active = pending.login;
         let mut snapshot = Snapshot::new(pending.provider);
         snapshot.account = pending.account.clone();
         snapshot.profile = pending.profile.clone();
@@ -238,7 +168,6 @@ impl Connection {
         crate::bridge::changed();
         let state = self.state.clone();
         let cancelled = self.cancelled.clone();
-        let cleanup_pending = self.cleanup_pending.clone();
         let (sender, receiver) = mpsc::channel();
         self.result = Some(receiver);
         self.worker = Some(thread::spawn(move || {
@@ -251,6 +180,7 @@ impl Connection {
                     provider: pending.provider,
                     executable: find_executable(pending.provider, pending.executable.as_deref())?,
                     account: pending.account.clone(),
+                    account_email: None,
                     profile: pending.profile.clone(),
                     label: pending.label.clone(),
                     cli_version: None,
@@ -267,30 +197,13 @@ impl Connection {
                     .as_mut()
                     .expect("The connection snapshot exists until its worker is joined")
                     .executable = Some(client.executable.clone());
-                if pending.login {
-                    {
-                        let mut guard = state
-                            .lock()
-                            .expect("Shared state must not be used after a panicking update");
-                        let snapshot = guard
-                            .as_mut()
-                            .expect("The connection snapshot exists until its worker is joined");
-                        snapshot.stage = ConnectionStage::SigningIn;
-                        snapshot.stages.push(ConnectionStage::SigningIn);
-                    }
-                    crate::bridge::changed();
-                    login(&client, &pending.workspace, &cancelled, &cleanup_pending)?;
-                }
                 ensure!(
                     !cancelled.load(Ordering::Acquire),
                     "Account connection cancelled"
                 );
                 let mut store = Store::open(&database)?;
-                let discovery = client.discover_with_progress(
-                    &mut store,
-                    &pending.workspace,
-                    allow_credits,
-                    &mut |stage| {
+                let discovery =
+                    client.discover_with_progress(&mut store, &pending.workspace, &mut |stage| {
                         let mut guard = state
                             .lock()
                             .expect("Shared state must not be used after a panicking update");
@@ -301,8 +214,7 @@ impl Connection {
                         snapshot.stages.push(stage);
                         drop(guard);
                         crate::bridge::changed();
-                    },
-                );
+                    });
                 ensure!(
                     !cancelled.load(Ordering::Acquire),
                     "Account connection cancelled"
@@ -393,24 +305,12 @@ impl Connection {
                     snapshot.failed_stage = Some(snapshot.stage);
                     snapshot.stage = ConnectionStage::Failed;
                     snapshot.error = Some(format!("{error:#}"));
-                    snapshot.cli_recovery = Some(crate::cli_updates::Recovery::new(
-                        snapshot.provider,
-                        snapshot.account.clone(),
-                        snapshot.profile.clone(),
-                        snapshot.executable.clone(),
-                    ));
                 }
             }
             snapshot.stages.push(snapshot.stage);
-            self.completed
-                .retain(|previous| previous.provider != snapshot.provider);
-            self.completed.push(snapshot.clone());
         }
         drop(guard);
         crate::bridge::changed();
-    }
-    pub fn login_active(&self) -> bool {
-        self.busy() && self.login_active
     }
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
@@ -425,18 +325,6 @@ impl Connection {
             let _ = worker.join();
         }
         self.result = None;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "Shutdown must retain access to the owned CLI child after a panic."
-        )]
-        let mut pending = self
-            .cleanup_pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(child) = pending.as_mut() {
-            supervisor::stop_utility_child(child)?;
-            *pending = None;
-        }
         Ok(())
     }
 }
@@ -444,170 +332,6 @@ impl Drop for Connection {
     fn drop(&mut self) {
         let _ = self.stop();
     }
-}
-
-/// Login output may contain OAuth URLs or codes. Never expose or persist it.
-/// The unreaped child anchors group cancellation; no shell or model is started.
-struct LoginChild {
-    child: Option<Child>,
-    cleanup_pending: Arc<Mutex<Option<Child>>>,
-}
-impl LoginChild {
-    fn stop(&mut self) -> Result<()> {
-        if let Some(child) = &mut self.child {
-            supervisor::stop_utility_child(child)?;
-            self.child = None;
-        }
-        Ok(())
-    }
-}
-impl Drop for LoginChild {
-    fn drop(&mut self) {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "Retain the unreaped child for a later explicit shutdown retry."
-        )]
-        if self.stop().is_err() {
-            // Keep the unreaped leader and block another login or model run.
-            // Explicit host shutdown retries cleanup and reports uncertainty.
-            *self
-                .cleanup_pending
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = self.child.take();
-        }
-    }
-}
-fn login_process(
-    spec: app_core::supervisor::ProcessCommand,
-    workspace: &Path,
-    cancelled: &AtomicBool,
-    output_limit: Option<u64>,
-    cleanup_pending: &Arc<Mutex<Option<Child>>>,
-) -> Result<Option<String>> {
-    let mut output = tempfile::tempfile()?;
-    let mut command = Command::new(&spec.program);
-    command
-        .args(&spec.args)
-        .envs(spec.env)
-        .current_dir(workspace)
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    for name in spec.env_remove {
-        command.env_remove(name);
-    }
-    command.stdout(if output_limit.is_some() {
-        Stdio::from(output.try_clone()?)
-    } else {
-        Stdio::null()
-    });
-    let mut child = LoginChild {
-        child: Some(command.spawn().context("Could not start the sign-in CLI")?),
-        cleanup_pending: cleanup_pending.clone(),
-    };
-    let result = (|| {
-        let deadline =
-            Instant::now() + Duration::from_secs(if output_limit.is_some() { 20 } else { 600 });
-        loop {
-            ensure!(
-                !cancelled.load(Ordering::Acquire),
-                "Account connection cancelled"
-            );
-            ensure!(
-                Instant::now() < deadline,
-                "Sign-in timed out. Sign in again."
-            );
-            if let Some(limit) = output_limit {
-                ensure!(
-                    output.metadata()?.len() <= limit,
-                    "The CLI metadata response is too large"
-                );
-            }
-            // waitid WNOWAIT keeps the process ID owned until the group is cleaned up.
-            // SAFETY: Darwin siginfo_t has integer and pointer fields for which
-            // zero is valid. waitid's no-event case can leave this buffer unchanged.
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            // SAFETY: info is a live writable buffer and the unreaped child owns
-            // this PID. WNOWAIT preserves that ownership anchor for group cleanup.
-            let result = unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    child
-                        .child
-                        .as_ref()
-                        .expect("The login child remains owned until cleanup completes")
-                        .id(),
-                    &mut info,
-                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-                )
-            };
-            ensure!(result == 0, "Could not confirm sign-in process termination");
-            if info.si_pid != 0 {
-                let status = info.si_status;
-                ensure!(
-                    info.si_code == libc::CLD_EXITED && status == 0,
-                    "Sign-in is incomplete. Finish signing in through the browser, then try again."
-                );
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        if let Some(limit) = output_limit {
-            ensure!(
-                output.metadata()?.len() <= limit,
-                "The CLI metadata response is too large"
-            );
-            output.seek(SeekFrom::Start(0))?;
-            let mut text = String::new();
-            output.read_to_string(&mut text)?;
-            Ok(Some(text))
-        } else {
-            Ok(None)
-        }
-    })();
-    child.stop()?;
-    result
-}
-
-fn login(
-    client: &Client,
-    workspace: &Path,
-    cancelled: &AtomicBool,
-    cleanup_pending: &Arc<Mutex<Option<Child>>>,
-) -> Result<()> {
-    let mut version_command = client.login_command()?;
-    version_command.args = vec!["--version".into()];
-    let version = login_process(
-        version_command,
-        workspace,
-        cancelled,
-        Some(4096),
-        cleanup_pending,
-    )?
-    .context("Could not verify the CLI version")?;
-    let mut help_command = client.login_command()?;
-    help_command.args.push("--help".into());
-    let help = login_process(
-        help_command,
-        workspace,
-        cancelled,
-        Some(64 * 1024),
-        cleanup_pending,
-    )
-    .and_then(|text| text.context("Could not read sign-in options"));
-    client.validate_login_support(&version, help)?;
-    ensure!(
-        !cancelled.load(Ordering::Acquire),
-        "Account connection cancelled"
-    );
-    login_process(
-        client.login_command()?,
-        workspace,
-        cancelled,
-        None,
-        cleanup_pending,
-    )?;
-    Ok(())
 }
 
 fn executable(path: &Path) -> bool {
@@ -741,121 +465,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cancelling_login_help_stops_its_writers_without_starting_signin() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let workspace = directory.path().canonicalize()?;
-        let executable = workspace.join("cli.py");
-        fs::write(
-            &executable,
-            r#"#!/usr/bin/python3
-import os, pathlib, subprocess, sys, time
-if '--version' in sys.argv:
-    print('codex-cli 0.159.2')
-    sys.exit(0)
-if '--help' in sys.argv:
-    subprocess.Popen([sys.executable, '-c', "import pathlib,time;\nwhile True:pathlib.Path('help-writes').write_text(str(time.time_ns()));time.sleep(.002)"])
-    pathlib.Path('help-ready').write_text(str(os.getpid()))
-    while True: time.sleep(.01)
-pathlib.Path('signin-started').touch()
-"#,
-        )?;
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
-        let mut client = Client::new(Provider::Codex, executable);
-        let profile = workspace.join("profile");
-        fs::create_dir(&profile)?;
-        client.profile = Some(profile);
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let cleanup_pending = Arc::new(Mutex::new(None));
-        let worker_cancelled = cancelled.clone();
-        let worker_pending = cleanup_pending.clone();
-        let worker_workspace = workspace.clone();
-        let worker = thread::spawn(move || {
-            super::login(
-                &client,
-                &worker_workspace,
-                &worker_cancelled,
-                &worker_pending,
-            )
-        });
-        // Wait for the fixture, not a startup performance target. Cancellation
-        // still has its separate three-second bound below.
-        let until = Instant::now() + Duration::from_secs(60);
-        while (!workspace.join("help-ready").exists() || !workspace.join("help-writes").exists())
-            && !worker.is_finished()
-            && Instant::now() < until
-        {
-            thread::sleep(Duration::from_millis(10));
-        }
-        let started = workspace.join("help-writes").exists();
-        cancelled.store(true, Ordering::Release);
-        let cancelled_at = Instant::now();
-        let result = worker.join().expect("login worker panicked");
-        assert!(started, "help never started: {result:?}");
-        assert!(result.is_err());
-        assert!(cancelled_at.elapsed() < Duration::from_secs(3));
-        assert!(cleanup_pending.lock().unwrap().is_none());
-        let pid: i32 = fs::read_to_string(workspace.join("help-ready"))?.parse()?;
-        // SAFETY: signal zero only probes the fixture PID; it sends no signal.
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
-        let last_write = fs::read(workspace.join("help-writes"))?;
-        thread::sleep(Duration::from_millis(100));
-        assert_eq!(fs::read(workspace.join("help-writes"))?, last_write);
-        assert!(!workspace.join("signin-started").exists());
-        Ok(())
-    }
-
-    #[test]
-    fn uncertain_login_cleanup_keeps_ownership_and_blocks_reuse() -> Result<()> {
-        // A child outside its promised group must not be mistaken for a stop.
-        let child = Command::new("/bin/sleep").arg("30").spawn()?;
-        let mut connection = Connection::default();
-        let owned = LoginChild {
-            child: Some(child),
-            cleanup_pending: connection.cleanup_pending.clone(),
-        };
-        drop(owned);
-        let pending = connection.cleanup_pending.clone();
-        let failed_reader = thread::spawn(move || {
-            let _child = pending.lock().unwrap();
-            panic!("cleanup inspection failed while holding the child handle");
-        });
-        assert!(failed_reader.join().is_err());
-        assert!(connection.cleanup_pending.is_poisoned());
-        connection.login_active = true;
-        assert!(connection.busy());
-        assert!(connection.login_active());
-        assert!(connection.stop().is_err());
-        *connection.state.lock().unwrap() = Some(Snapshot::new(Provider::Codex));
-        connection.finish(
-            &Err(anyhow::anyhow!("Could not stop the sign-in process")),
-            None,
-            None,
-            None,
-        );
-        let snapshot = connection.snapshot().unwrap();
-        assert_eq!(snapshot.stage, ConnectionStage::Cancelled);
-        assert!(snapshot.failed_stage.is_none());
-        assert!(snapshot.error.is_none());
-        assert!(connection.busy());
-        assert!(connection.login_active());
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "The test retrieves its deliberately poisoned owned child to guarantee cleanup."
-        )]
-        let mut pending = connection
-            .cleanup_pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let mut child = pending.take().unwrap();
-        let stopped = child.kill();
-        child.wait()?;
-        stopped?;
-        drop(pending);
-        connection.stop()?;
-        assert!(!connection.busy());
-        Ok(())
-    }
     #[test]
     fn explicit_path_path_and_known_locations_are_ordered_and_never_install() -> Result<()> {
         let root = tempfile::tempdir()?;

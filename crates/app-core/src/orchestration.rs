@@ -19,9 +19,9 @@ use anyhow::{ensure, Context, Result};
 use serde_json::json;
 use std::time::Duration;
 mod workflow;
+use workflow::observe;
 pub use workflow::{
     advance, advance_at, Action, Active, ActiveStep, Host, ModelRequest, QuestionOption, RoleCall,
     Status, Workflow,
 };
-use workflow::{finish_guard, observe};
 pub(crate) use workflow::{session_instructions, Prompt};

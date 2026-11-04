@@ -57,15 +57,11 @@ pub struct RoleRecommendation {
 #[derive(Clone, Debug, Serialize)]
 pub struct RecommendationCandidate {
     pub provider: Provider,
-    pub model_id: String,
     pub name: String,
     pub account: Option<String>,
-    pub cli_version: Option<String>,
-    pub requested_effort: Effort,
     /// Concrete identity/effort to save. Antigravity's effort is encoded in model.model.
     pub model: Option<ModelId>,
     pub effort: Option<Effort>,
-    pub used_default_effort: bool,
     pub speed: Speed,
     pub available: bool,
     pub unavailable: Option<RecommendationUnavailable>,
@@ -82,18 +78,34 @@ impl Recommendations {
         role.candidates.get(role.selected?)
     }
 }
-fn allowed(effort: &Effort) -> bool {
-    !matches!(effort, Effort::Level(v) if ["xhigh", "max", "ultra"].iter().any(|s| v.eq_ignore_ascii_case(s)))
-}
 fn supported(cap: &ModelCapabilities, effort: &Effort) -> bool {
-    allowed(effort)
-        && match (&cap.effort, effort) {
-            (EffortSupport::ModelDefined, Effort::ModelDefined) => true,
-            (EffortSupport::Levels(levels), Effort::Level(v)) => {
-                levels.contains(v) && !cap.unavailable_efforts.iter().any(|e| &e.value == v)
-            }
-            _ => false,
+    match (&cap.effort, effort) {
+        (EffortSupport::ModelDefined, Effort::ModelDefined) => true,
+        (EffortSupport::Levels(levels), Effort::Level(v)) => {
+            levels.contains(v) && !cap.unavailable_efforts.iter().any(|e| &e.value == v)
         }
+        _ => false,
+    }
+}
+
+/// Concrete default reported by the CLI, or a bundled documented default that
+/// the connected CLI's effort catalog also supports.
+#[must_use]
+pub fn default_effort(cap: &ModelCapabilities) -> Option<Effort> {
+    cap.default_effort
+        .clone()
+        .or_else(|| match &cap.effort {
+            EffortSupport::ModelDefined => Some(Effort::ModelDefined),
+            _ => table()
+                .models
+                .values()
+                .find(|m| {
+                    m.provider.identity().0 == cap.model.provider && m.model == cap.model.model
+                })
+                .and_then(|m| m.documented_default.as_ref())
+                .map(|v| Effort::Level(v.clone())),
+        })
+        .filter(|e| supported(cap, e))
 }
 fn exclusion(reason: ModelExclusionReason) -> (&'static str, &'static str) {
     #[allow(
@@ -159,14 +171,10 @@ fn candidate(
     };
     let mut result = RecommendationCandidate {
         provider: data.provider,
-        model_id: data.model.clone(),
         name: data.name.clone(),
         account: client.and_then(|c| c.account.clone()),
-        cli_version: client.and_then(|c| c.cli_version.clone()),
-        requested_effort: requested.clone(),
         model: None,
         effort: None,
-        used_default_effort: false,
         speed: Speed::Standard,
         available: false,
         unavailable: None,
@@ -226,21 +234,14 @@ fn candidate(
         );
     };
     result.model = Some(cap.model.clone());
-    let mut used_default_effort = false;
     let effort = if data.provider.properties().effort_in_model_id {
         Some(Effort::ModelDefined)
     } else if supported(cap, &requested) {
         Some(requested)
+    } else if spec.effort == "default" {
+        default_effort(cap)
     } else {
-        used_default_effort = true;
-        let default = cap.default_effort.clone().or_else(|| match &cap.effort {
-            EffortSupport::ModelDefined => Some(Effort::ModelDefined),
-            _ => data
-                .documented_default
-                .as_ref()
-                .map(|v| Effort::Level(v.clone())),
-        });
-        default.filter(|e| supported(cap, e))
+        None
     };
     let Some(effort) = effort else {
         result.unavailable = Some(RecommendationUnavailable {
@@ -258,7 +259,6 @@ fn candidate(
         return result;
     }
     result.effort = Some(effort);
-    result.used_default_effort = used_default_effort;
     result.available = true;
     result
 }
@@ -324,79 +324,107 @@ mod tests {
         }
     }
     #[test]
-    fn order_efforts_and_excluded_models_match_the_user_table() {
-        let r = super::calculate(&[], &[]);
-        assert_eq!(
-            r.roles
-                .iter()
-                .map(|r| r.candidates.len())
-                .collect::<Vec<_>>(),
-            [4, 5, 4, 6, 4, 5, 4, 0]
-        );
-        assert_eq!(
-            r.roles[0]
-                .candidates
-                .iter()
-                .map(|c| c.model_id.as_str())
-                .collect::<Vec<_>>(),
-            [
-                "claude-opus-5-5",
-                "gpt-6.1-sol",
-                "gemini-4-argon",
-                "gemini-3.8-flash"
-            ]
-        );
-        assert_eq!(
-            r.roles[1].candidates[0].requested_effort,
-            Effort::from("high")
-        );
-        for role in r.roles {
-            assert!(role.selected.is_none());
-            for candidate in role.candidates {
-                assert!(super::allowed(&candidate.requested_effort));
-                assert_eq!(candidate.speed, Speed::Standard);
-                assert!(!["haiku", "luna", "flash-lite"]
-                    .iter()
-                    .any(|s| candidate.model_id.contains(s)));
-                assert_eq!(
-                    candidate.unavailable.unwrap().code,
-                    "provider_not_connected"
-                );
-            }
-        }
-    }
-    #[test]
-    fn chooses_each_roles_first_available_candidate_and_resolves_defaults() {
+    fn requested_defaults_and_review_max_use_only_claude_and_codex() {
         let clients = [client(Provider::Codex, "a"), client(Provider::Claude, "b")];
         let catalog = [
             cap(
                 Provider::Codex,
                 "a",
                 "gpt-6.1-sol",
-                &["low", "high"],
+                &["low", "high", "max"],
                 Some("low"),
+            ),
+            cap(
+                Provider::Codex,
+                "a",
+                "gpt-6.1-terra",
+                &["low", "high", "max"],
+                Some("low"),
+            ),
+            cap(
+                Provider::Codex,
+                "a",
+                "gpt-6-astra",
+                &["medium", "high", "max"],
+                Some("medium"),
             ),
             cap(
                 Provider::Claude,
                 "b",
                 "claude-opus-5-5",
-                &["medium", "high"],
+                &["medium", "high", "max"],
+                None,
+            ),
+            cap(
+                Provider::Claude,
+                "b",
+                "claude-fable-5-1",
+                &["high", "max"],
                 None,
             ),
         ];
-        let r = super::calculate(&clients, &catalog);
-        assert_eq!(
-            r.for_role("Lead").unwrap().model.as_ref().unwrap().model,
-            "claude-opus-5-5"
-        );
-        let implementation = r.for_role("Coding").unwrap();
-        assert_eq!(implementation.effort, Some(Effort::from("low")));
-        assert!(implementation.used_default_effort);
-        assert_eq!(
-            r.for_role("Review").unwrap().effort,
-            Some(Effort::from("high"))
-        );
-        let r2 = super::calculate(
+        let r = calculate(&clients, &catalog);
+        for (role, model, effort) in [
+            ("Lead", "claude-opus-5-5", "medium"),
+            ("Product", "claude-opus-5-5", "medium"),
+            ("Design", "claude-opus-5-5", "medium"),
+            ("Architecture", "claude-fable-5-1", "high"),
+            ("Quick", "gpt-6.1-terra", "low"),
+            ("Research", "gpt-6-astra", "medium"),
+            ("Coding", "gpt-6.1-sol", "low"),
+            ("Review", "gpt-6-astra", "max"),
+        ] {
+            let choice = r.for_role(role).unwrap();
+            assert_eq!(choice.model.as_ref().unwrap().model, model);
+            assert_eq!(choice.effort, Some(effort.into()));
+        }
+        assert!(r
+            .roles
+            .iter()
+            .flat_map(|r| &r.candidates)
+            .all(|c| c.provider != Provider::Antigravity));
+        assert!(calculate(&[], &[])
+            .roles
+            .iter()
+            .all(|r| r.selected.is_none()));
+    }
+
+    #[test]
+    fn a_single_provider_uses_supported_fallbacks_without_lowering_review_max() {
+        for provider in [Provider::Claude, Provider::Codex] {
+            let clients = [client(provider, "a")];
+            let models = if provider == Provider::Claude {
+                vec!["claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5-5"]
+            } else {
+                vec!["gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra"]
+            };
+            let catalog = models
+                .iter()
+                .map(|m| {
+                    cap(
+                        provider,
+                        "a",
+                        m,
+                        &["low", "medium", "high", "max"],
+                        Some("medium"),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let r = calculate(&clients, &catalog);
+            assert!(r.roles.iter().all(|role| role.selected.is_some()));
+            assert_eq!(r.for_role("Review").unwrap().effort, Some("max".into()));
+            let mut limited = catalog;
+            for c in &mut limited {
+                c.effort = EffortSupport::Levels(vec!["medium".into(), "high".into()]);
+            }
+            assert!(calculate(&clients, &limited).for_role("Review").is_none());
+        }
+    }
+
+    #[test]
+    fn catalog_defaults_accept_advertised_effort_and_reject_missing_defaults() {
+        let clients = [client(Provider::Codex, "a")];
+        let r = calculate(
             &clients,
             &[cap(
                 Provider::Codex,
@@ -406,77 +434,17 @@ mod tests {
                 Some("xhigh"),
             )],
         );
-        assert!(r2.for_role("Coding").is_none());
-        assert!(!r2.roles[2].candidates[0].used_default_effort);
-        assert!(r2.roles[2].candidates[0].effort.is_none());
-        assert_eq!(
-            r2.roles[2].candidates[0].unavailable.as_ref().unwrap().code,
-            "default_effort_unavailable"
-        );
-    }
-    #[test]
-    fn claude_uses_documented_model_default_only_when_catalog_supports_it() {
-        let clients = [client(Provider::Claude, "a")];
-        let catalog = [cap(
-            Provider::Claude,
-            "a",
-            "claude-opus-5-5",
-            &["medium"],
-            None,
-        )];
-        let r = super::calculate(&clients, &catalog);
-        let verification = r.for_role("Review").unwrap();
-        assert_eq!(verification.requested_effort, Effort::from("high"));
-        assert_eq!(verification.effort, Some(Effort::from("medium")));
-        assert!(verification.used_default_effort);
-        let catalog = [cap(
-            Provider::Claude,
-            "a",
-            "claude-opus-5-5",
-            &["low"],
-            None,
-        )];
-        assert!(super::calculate(&clients, &catalog)
-            .for_role("Review")
-            .is_none());
+        assert_eq!(r.for_role("Coding").unwrap().effort, Some("xhigh".into()));
+        assert!(calculate(
+            &clients,
+            &[cap(Provider::Codex, "a", "gpt-6.1-sol", &["high"], None)]
+        )
+        .for_role("Coding")
+        .is_none());
     }
 
     #[test]
-    fn antigravity_requires_exact_effort_variant_and_keeps_model_defined_execution() {
-        let clients = [client(Provider::Antigravity, "g")];
-        let catalog = [cap(
-            Provider::Antigravity,
-            "g",
-            "gemini-3.8-flash-medium",
-            &[],
-            None,
-        )];
-        let r = super::calculate(&clients, &catalog);
-        let diagram = r.for_role("Diagrams").unwrap();
-        assert_eq!(
-            diagram.model.as_ref().unwrap().model,
-            "gemini-3.8-flash-medium"
-        );
-        assert_eq!(diagram.requested_effort, Effort::from("medium"));
-        assert_eq!(diagram.effort, Some(Effort::ModelDefined));
-        assert!(r.for_role("Review").is_none());
-        let r = super::calculate(
-            &clients,
-            &[cap(
-                Provider::Antigravity,
-                "g",
-                "gemini-4-argon-high",
-                &[],
-                None,
-            )],
-        );
-        assert_eq!(
-            r.for_role("Architecture").unwrap().effort,
-            Some(Effort::ModelDefined)
-        );
-    }
-    #[test]
-    fn defaults_to_existing_login_and_preserves_account_and_exclusion_evidence() {
+    fn existing_login_and_cli_exclusion_evidence_remain_authoritative() {
         let default = client(Provider::Codex, "default");
         let mut additional = client(Provider::Codex, "additional");
         additional.profile = Some("/fixture/managed".into());
@@ -488,8 +456,13 @@ mod tests {
             Some("medium"),
         )];
         let mut clients = vec![additional, default];
-        let r = super::calculate(&clients, &catalog);
-        let c = &r.roles[2].candidates[0];
+        let r = calculate(&clients, &catalog);
+        let c = &r
+            .roles
+            .iter()
+            .find(|r| r.name == "Coding")
+            .unwrap()
+            .candidates[0];
         assert_eq!(c.account.as_deref(), Some("default"));
         assert_eq!(c.unavailable.as_ref().unwrap().code, "account_unavailable");
         clients[1].model_catalog = Some(Provider::Codex.model_catalog());
@@ -497,16 +470,18 @@ mod tests {
             Some("gpt-6.1-sol"),
             ModelExclusionReason::NotEnabledByPolicy,
         );
-        let r = super::calculate(&clients, &catalog);
+        let r = calculate(&clients, &catalog);
         assert_eq!(
-            r.roles[2].candidates[0].unavailable.as_ref().unwrap().code,
+            r.roles
+                .iter()
+                .find(|r| r.name == "Coding")
+                .unwrap()
+                .candidates[0]
+                .unavailable
+                .as_ref()
+                .unwrap()
+                .code,
             "not_enabled_by_policy"
         );
-        let c = &r.roles[3].candidates[0];
-        assert_eq!(
-            c.unavailable.as_ref().unwrap().code,
-            "cli_model_unavailable"
-        );
-        assert!(c.unavailable.as_ref().unwrap().message.contains("1.2.3"));
     }
 }

@@ -73,6 +73,9 @@ pub struct TaskListItem {
 #[derive(Clone, Debug, Serialize)]
 pub struct TaskOverview {
     pub tasks: Vec<TaskListItem>,
+    /// Live task workers, including tasks outside the current sidebar page.
+    /// A quota wait has a worker but no active provider execution.
+    pub active_tasks: usize,
     /// All non-trashed projects and pages, including detached tasks.
     pub response_needed: usize,
     /// Compact global observation, independent of the sidebar cursor/limit.
@@ -81,6 +84,7 @@ pub struct TaskOverview {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct TaskNotificationState {
+    pub requesting_role: Option<crate::RoleIdentity>,
     pub id: i64,
     pub request: String,
     pub title: Option<String>,
@@ -203,21 +207,6 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
 
 impl TaskRuntime {
     pub fn overview(&self, before: Option<i64>, limit: usize) -> Result<TaskOverview> {
-        self.listing(before, limit, None)
-    }
-
-    /// A page of the tasks whose request contains `query`, ignoring case,
-    /// across every task outside the trash rather than only a loaded page.
-    pub fn search(&self, query: &str, before: Option<i64>, limit: usize) -> Result<TaskOverview> {
-        self.listing(before, limit, Some(&query.trim().to_lowercase()))
-    }
-
-    fn listing(
-        &self,
-        before: Option<i64>,
-        limit: usize,
-        query: Option<&str>,
-    ) -> Result<TaskOverview> {
         ensure!(
             (1..=100).contains(&limit),
             "task page must contain 1–100 entries"
@@ -252,13 +241,13 @@ impl TaskRuntime {
             EXISTS(SELECT 1 FROM task_limits WHERE task_id=t.id),
             EXISTS(SELECT 1 FROM json_each(o.data,'$.pull_requests') WHERE json_extract(value,'$.state')='open'),
             json_extract(o.data,'$.pull_requests'),substr(t.request,1,180),
-            CASE WHEN ?1 IS NULL THEN 1 ELSE instr(lower(t.request||' '||coalesce(json_extract(o.data,'$.title'),'')),?1)>0 END,
-            json_extract(o.data,'$.title'),json_extract(o.data,'$.workspace_conflict') IS NOT NULL,
+            1,
+            coalesce((SELECT title FROM task_details WHERE task_id=t.id),json_extract(o.data,'$.title')),json_extract(o.data,'$.workspace_conflict') IS NOT NULL,
             EXISTS(SELECT 1 FROM user_messages WHERE task_id=t.id AND status='pending')
             FROM tasks t LEFT JOIN orchestrations o ON o.task_id=t.id
-            WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id)
+            WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) AND NOT EXISTS(SELECT 1 FROM task_details WHERE task_id=t.id AND archived=1)
             AND NOT EXISTS(SELECT 1 FROM conversations WHERE execution_task=t.id) ORDER BY t.id DESC")?;
-        let rows = scan.query_map([query], |r| {
+        let rows = scan.query_map([], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -284,17 +273,34 @@ impl TaskRuntime {
         let mut response_needed = 0;
         let mut notification_tasks = Vec::new();
         for row in rows {
-            let (id, state, mut saved, pull_requests, request, matches, title) = row?;
+            let (id, state, mut saved, pull_requests, request, _matches, title) = row?;
             saved.state = crate::store::decode(state)?;
             let status = status(&saved, live.get(&id));
-            response_needed += usize::from(
-                status
-                    .as_ref()
-                    .is_some_and(|s| s.kind == TaskStatusKind::ResponseNeeded),
-            );
+            response_needed += usize::from(status.as_ref().is_some_and(|s| {
+                matches!(
+                    s.kind,
+                    TaskStatusKind::ResponseNeeded | TaskStatusKind::Stopped
+                )
+            }));
             // Reuse the badge scan and status calculation. No task/controller,
             // history, workspace or file reads for entries outside the page.
+            let requesting_role = if status.as_ref().is_some_and(|s| {
+                matches!(
+                    s.kind,
+                    TaskStatusKind::ResponseNeeded | TaskStatusKind::Stopped
+                )
+            }) {
+                self.store.requesting_role(
+                    id,
+                    live.get(&id)
+                        .and_then(|s| s.pending.as_ref())
+                        .and_then(|p| p.detail["attempt_id"].as_i64()),
+                )?
+            } else {
+                None
+            };
             notification_tasks.push(TaskNotificationState {
+                requesting_role,
                 id,
                 request,
                 title: title.clone(),
@@ -303,13 +309,14 @@ impl TaskRuntime {
                     .filter(|status| {
                         matches!(
                             status.kind,
-                            TaskStatusKind::ResponseNeeded | TaskStatusKind::Done
-                        ) || (status.kind == TaskStatusKind::Stopped
-                            && status.reason == Some(TaskStatusReason::Error))
+                            TaskStatusKind::ResponseNeeded
+                                | TaskStatusKind::Done
+                                | TaskStatusKind::Stopped
+                        )
                     })
                     .cloned(),
             });
-            if !matches || id >= before.unwrap_or(i64::MAX) || tasks.len() == limit {
+            if id >= before.unwrap_or(i64::MAX) || tasks.len() == limit {
                 continue;
             }
             let task = self.store.task(id)?;
@@ -360,6 +367,10 @@ impl TaskRuntime {
         }
         Ok(TaskOverview {
             tasks,
+            active_tasks: live
+                .values()
+                .filter(|s| s.running && s.waiting_until.is_none())
+                .count(),
             response_needed,
             notification_tasks,
         })
@@ -369,6 +380,18 @@ impl TaskRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stopped_tasks_remain_in_the_global_response_list_without_a_view() -> Result<()> {
+        let (_root, mut original, _) = super::super::tests::fixture()?;
+        original.store.cancel_task(original.task_id)?;
+        let app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
+        let overview = app.overview(None, 1)?;
+        assert_eq!(overview.response_needed, 1);
+        let status = overview.notification_tasks[0].status.as_ref().unwrap();
+        assert_eq!(status.kind, TaskStatusKind::Stopped);
+        assert_eq!(status.reason, Some(TaskStatusReason::Interrupted));
+        Ok(())
+    }
     #[test]
     fn screen_global_badge_includes_other_projects_pages_and_detached_tasks() -> Result<()> {
         let (root, original, mut flow) = super::super::tests::fixture()?;
@@ -555,32 +578,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(1, "merged", true), (2, "open", true)]
         );
-        Ok(())
-    }
-
-    #[test]
-    fn search_finds_tasks_beyond_the_loaded_page_and_keeps_the_badge() -> Result<()> {
-        let (root, original, _) = super::super::tests::fixture()?;
-        let mut app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
-        let project = root.path().join("search-project");
-        std::fs::create_dir(&project)?;
-        let project = project.canonicalize()?;
-        let old = app.store.create_task("Fix the Retry button", &project)?;
-        for n in 0..60 {
-            app.store
-                .create_task(&format!("Other work {n}"), &project)?;
-        }
-        assert!(app.overview(None, 50)?.tasks.iter().all(|t| t.id != old.id));
-        let found = app.search("  retry ", None, 50)?;
-        assert_eq!(
-            found.tasks.iter().map(|t| t.id).collect::<Vec<_>>(),
-            [old.id]
-        );
-        assert_eq!(
-            found.notification_tasks.len(),
-            app.overview(None, 50)?.notification_tasks.len()
-        );
-        assert!(app.search("결제", None, 50)?.tasks.is_empty());
         Ok(())
     }
 }

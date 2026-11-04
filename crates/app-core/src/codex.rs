@@ -8,6 +8,7 @@ mod isolation;
 mod native;
 mod protocol;
 mod runtime;
+mod user_input;
 mod wire;
 pub use crate::providers::ApprovalDecision;
 use crate::supervisor::ProcessCommand;
@@ -34,7 +35,14 @@ use codex_attempt::{
     command, credit_plan, included_speed, metadata_event, now, MetadataProcess, DISABLED,
     HIDDEN_THREAD_SOURCE,
 };
-pub(crate) use codex_attempt::{login_command, saved_native_plan, CLI_VERSIONS};
+pub(crate) use codex_attempt::{saved_native_plan, CLI_VERSIONS};
 pub use codex_attempt::{CodexAttempt, CodexDiscovery};
 
 pub(crate) use codex_attempt::read_usage;
+
+pub(crate) use user_input::response as user_input_response;
+
+mod approval_choice;
+pub(crate) use approval_choice::{
+    choices as approval_choices, response as approval_choice_response,
+};

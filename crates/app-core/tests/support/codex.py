@@ -155,10 +155,11 @@ def complete(state):
     if (root/'pause-steer-refresh').exists(): (root/'steer-turn-completed').touch()
 def metadata(method, i):
     if method == 'account/read':
+        if mode() == 'offline-transport': sys.exit(0)
         if count > 0 and (root/'pause-steer-refresh').exists():
             (root/'steer-refresh-ready').touch()
             while not (root/'steer-refresh-release').exists(): time.sleep(.002)
-        reply(i, {'account':{'type':'apiKey' if mode()=='apikey' else 'chatgpt','planType':mode().removeprefix('plan-') if mode().startswith('plan-') else 'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':account_identity()}})
+        reply(i, {'account':None if mode()=='signed-out' else {'type':'apiKey' if mode()=='apikey' else 'chatgpt','planType':mode().removeprefix('plan-') if mode().startswith('plan-') else 'pro','email':'unused@example.test'},'workspaceRouting':{'chatgptAccountId':account_identity()}})
     elif method == 'account/rateLimits/read':
         with (root/'quota-reads').open('a') as log: log.write('read\n')
         if mode() == 'cancel-before-submit':
@@ -193,6 +194,7 @@ def steer(message):
     return True
 def native_permission(plan, item, method):
     approval = plan.get('approval', {}) if method == 'item/commandExecution/requestApproval' else {}
+    if not isinstance(approval, dict): approval = {}
     params = {'threadId':thread_id,'turnId':turn,'itemId':item['id'],
               'cwd':os.getcwd(),'reason':'fixture permission request'}
     if 'command' in item: params['command'] = item['command']
@@ -241,7 +243,7 @@ def native_permission(plan, item, method):
         complete('interrupted'); return None
     assert answer['id'] == 'native-approval'
     (root/'native-approval-answer').write_text(json.dumps(answer))
-    if answer['result'].get('decision') != 'accept' and answer['result'].get('action') != 'accept' and not answer['result'].get('permissions'):
+    if answer['result'].get('decision') not in ['accept', 'acceptForSession'] and answer['result'].get('action') != 'accept' and not answer['result'].get('permissions'):
         item['status'] = 'declined'
         notify('item/completed', {'threadId':thread_id,'turnId':turn,'item':item})
         return False
@@ -299,7 +301,7 @@ def native_work(plan):
                 'changes':[{'path':str(path.absolute()),'kind':{'type':'update'},'diff':''}]}
         notify('item/started', {'threadId':thread_id,'turnId':turn,'item':item})
         allowed = True
-        if not plan.get('preapproved') and thread_params.get('approvalPolicy') == 'untrusted':
+        if not plan.get('preapproved') and (plan.get('approval') or thread_params.get('approvalPolicy') == 'untrusted'):
             allowed = native_permission(plan, item, 'item/fileChange/requestApproval')
             if allowed is None: return
         if allowed:
@@ -440,7 +442,10 @@ for line in sys.stdin:
             (root/'models-ready').touch()
             while not (root/'models-release').exists(): time.sleep(.001)
         row = {'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':level} for level in ['low','high','ultra']]}
-        if mode()=='recommendation-models':row['model']='gpt-6.1-sol'
+
+        if mode()=='recommendation-models':
+            reply(i, {'data':[dict(row,model=model,defaultReasoningEffort='low' if model != 'gpt-6-astra' else 'medium',supportedReasoningEfforts=[{'reasoningEffort':v} for v in ['low','medium','high','max']]) for model in ['gpt-6.1-sol','gpt-6-astra','gpt-6.1-terra']], 'nextCursor':None})
+            continue
         if mode()=='duplicate-models':row['serviceTiers']=[{'id':v} for v in (['priority','ultrafast'] if not p.get('cursor') else ['ultrafast','priority'])]
         if mode().startswith('speed-'):row['serviceTiers']=[{'id':v,'name':v,'description':'fixture'} for v in ['priority','ultrafast']]
         if mode().startswith('catalog-cursor-') and not p.get('cursor'):
@@ -549,7 +554,7 @@ for line in sys.stdin:
             import crew_fixture
             plan=crew_fixture.plan(root);final_answer=plan['text'];crew_fixture.record_input(root,plan,p['input'])
             if plan.get('command'):
-                native_work({'native_commands':[['/bin/sh','-c',plan['command']]],'calls':plan.get('calls',[])})
+                native_work({'native_commands':[['/bin/sh','-c',plan['command']]],'calls':plan.get('calls',[]), 'approval':plan.get('approval',False)})
             elif 'calls' in plan:
                 chatter=plan.get('chatter',0)
                 crew_pending=list(plan['calls']);next_crew_call()

@@ -17,6 +17,10 @@ extern crate self as app_core;
 )]
 mod test_support;
 
+#[cfg(target_os = "macos")]
+mod attachment;
+#[cfg(target_os = "macos")]
+pub use attachment::Attachment;
 mod accounts;
 mod agent_tools;
 pub use accounts::*;
@@ -48,7 +52,10 @@ mod git_workspace;
 #[cfg(target_os = "macos")]
 pub mod work;
 #[cfg(target_os = "macos")]
-pub use git_workspace::{GitCreationControl, GitCreationPhase, GitCreationSnapshot, GitStart};
+pub use git_workspace::{
+    GitCreationControl, GitCreationPhase, GitCreationSnapshot, GitStart, WorkspaceRetry,
+    WorkspaceRetryInfo,
+};
 #[cfg(target_os = "macos")]
 mod identity;
 #[cfg(target_os = "macos")]
@@ -81,15 +88,17 @@ mod roles;
 mod selection;
 mod store;
 #[cfg(target_os = "macos")]
+mod task_chat;
+#[cfg(target_os = "macos")]
+pub use task_chat::ChatSettings;
+mod task_plan;
+pub use task_plan::{TaskPlan, TaskPlanDecision, TaskPlanItem};
+#[cfg(target_os = "macos")]
 pub mod supervisor;
 pub mod thread;
 pub mod timeline;
 pub mod trash;
 mod workspace;
-#[cfg(target_os = "macos")]
-mod workspace_files;
-#[cfg(target_os = "macos")]
-pub use workspace_files::*;
 #[cfg(target_os = "macos")]
 mod workspace_observation;
 
@@ -107,3 +116,17 @@ pub use workspace::workspace_revision;
 
 mod speed;
 pub use speed::*;
+
+mod role_identity;
+pub use role_identity::RoleIdentity;
+
+mod running_command;
+pub use running_command::RunningCommand;
+mod lead_stop_reason;
+mod role_stop;
+pub use lead_stop_reason::LeadStopReason;
+pub use role_stop::RunningRole;
+#[cfg(target_os = "macos")]
+mod role_server;
+#[cfg(target_os = "macos")]
+pub use role_server::{RoleServer, ServerEndpoint, ServerRef};

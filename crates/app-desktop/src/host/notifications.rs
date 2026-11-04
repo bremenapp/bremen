@@ -9,7 +9,7 @@ pub(crate) enum NotificationDelivery {
 }
 
 // Persisted locally, independent of provider settings and macOS authorization.
-// Requests replace all categories atomically; incomplete/unknown values fail.
+// Preserve saved values and use defaults for older settings; no mutation request is exposed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NotificationPreferences {

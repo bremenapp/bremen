@@ -17,7 +17,6 @@ use crate::{
     Store, UnavailableSpeed,
 };
 use anyhow::{ensure, Context, Result};
-use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::os::unix::process::CommandExt;
@@ -32,7 +31,7 @@ pub(crate) fn read_usage(
     workspace: &Path,
     profile: Option<&Path>,
     expected_account: &str,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let mut spec = command(executable, true)?;
     apply_profile(&mut spec, profile);
     let mut command = Command::new(&spec.program);
@@ -71,7 +70,7 @@ pub(crate) fn read_usage(
     protocol::quota(&account, &usage, now()?)?;
     guard.stop()?;
     read_quota_snapshot(store, &account, &usage, Some(&plan))?;
-    Ok(())
+    Ok(crate::providers::account_email(&value))
 }
 
 pub(crate) const CLI_VERSIONS: &[&str] = &["0.159.0", "0.159.2"];
@@ -159,15 +158,6 @@ pub(super) fn apply_profile(spec: &mut ProcessCommand, profile: Option<&Path>) {
         spec.args
             .extend(["-c".into(), "cli_auth_credentials_store=\"file\"".into()]);
     }
-}
-
-pub(crate) fn login_command(executable: &Path, profile: Option<&Path>) -> Result<ProcessCommand> {
-    let mut spec = command(executable, true)?;
-    spec.args = ["login", "-c", "forced_login_method=\"chatgpt\""]
-        .map(Into::into)
-        .to_vec();
-    apply_profile(&mut spec, profile);
-    Ok(spec)
 }
 
 pub(super) fn initialize(wire: &mut Wire) -> Result<Value> {
@@ -307,6 +297,7 @@ pub struct CodexDiscovery {
     pub(super) codex_home: runtime::Home,
     pub(super) profile: Option<PathBuf>,
     pub account: String,
+    pub account_email: Option<String>,
     pub plan: String,
     pub models: Vec<CodexModel>,
     pub model_catalog: crate::providers::ModelCatalogDiagnostics,
@@ -348,49 +339,7 @@ pub(super) fn credit_speed(speed: Speed, plan: &str) -> bool {
             || matches!(plan, "edu" | "edu_plus" | "edu_pro"))
 }
 
-impl Store {
-    /// Revoke credit-dependent choices offline, without granting new speeds or
-    /// changing saved roles and task selections. Execution still refreshes usage.
-    pub fn revoke_codex_credit_speeds(
-        &self,
-        catalog: &mut [ModelCapabilities],
-        account: &str,
-    ) -> Result<()> {
-        let raw: Option<String> = self
-            .db
-            .query_row(
-                "SELECT data FROM provider_snapshots WHERE provider='openai' AND account=?1",
-                [account],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let quota = raw.and_then(|raw| serde_json::from_str::<CodexQuota>(&raw).ok());
-        let account_models = catalog
-            .iter_mut()
-            .filter(|c| c.model.provider == "openai" && c.model.account == account);
-        for capability in account_models {
-            let quota = quota.as_ref();
-            let plan = quota.and_then(|q| q.plan.as_deref()).unwrap_or("");
-            let ordinary_usage_allowed = quota.and_then(|q| q.ordinary_usage_allowed);
-            let revoked: Vec<_> = capability
-                .speeds
-                .iter()
-                .copied()
-                .filter(|speed| !included_speed(*speed, plan, ordinary_usage_allowed))
-                .collect();
-            capability.speeds.retain(|speed| !revoked.contains(speed));
-            for speed in revoked {
-                capability.unavailable_speeds.retain(|s| s.value != speed);
-                capability.unavailable_speeds.push(UnavailableSpeed {
-                    value: speed,
-                    reason: SpeedUnavailableReason::CreditsNotAllowed,
-                    provider_reason: None,
-                });
-            }
-        }
-        Ok(())
-    }
-}
+impl Store {}
 
 impl CodexDiscovery {
     pub(crate) fn read_for_execution(
@@ -455,10 +404,7 @@ impl CodexDiscovery {
             "account usage and billing evidence",
             read_quota_snapshot(store, &account, &usage, Some(&plan)),
         )?;
-        check.require(
-            "allowed subscription billing",
-            quota.check_usage(allow_credits),
-        )?;
+        check.require("allowed subscription billing", quota.check_usage())?;
         let config = wire.call(
             "config/read",
             json!({"includeLayers":false}),
@@ -490,6 +436,7 @@ impl CodexDiscovery {
             codex_home,
             profile: client.profile.clone(),
             account,
+            account_email: crate::providers::account_email(&value),
             plan,
             models: serde_json::from_value(evidence.models.clone())?,
             model_catalog: client
@@ -676,10 +623,7 @@ impl CodexDiscovery {
             "account usage and billing evidence",
             read_quota_snapshot(store, &account, &usage, Some(&plan)),
         )?;
-        check.require(
-            "allowed subscription billing",
-            quota.check_usage(allow_credits),
-        )?;
+        check.require("allowed subscription billing", quota.check_usage())?;
         progress(crate::providers::ConnectionStage::LoadingModels);
         let mut models = Vec::new();
         let mut model_catalog = crate::providers::Provider::Codex.model_catalog();
@@ -758,6 +702,7 @@ impl CodexDiscovery {
             codex_home: check.require("runtime home identity", runtime::home(&initialized))?,
             profile: profile.map(Path::to_path_buf),
             account,
+            account_email: crate::providers::account_email(&account_value),
             plan,
             models,
             model_catalog,
@@ -863,22 +808,21 @@ impl CodexAttempt {
         if let Some(git) = &git {
             git.environment(&mut spec)?;
         }
-        let native_policy = (!attempt.assignment.writes_workspace
-            || git.as_ref().is_some_and(|g| g.managed()))
-        .then(|| {
-            isolation::NativePolicy::apply(
-                &mut spec,
-                store,
-                &workspace,
-                &discovery.codex_home.logical,
-                attempt.assignment.writes_workspace,
-                git.as_ref(),
-            )
-        })
-        .transpose()?;
+        let native_policy = Some(isolation::NativePolicy::apply(
+            &mut spec,
+            store,
+            &workspace,
+            &discovery.codex_home.logical,
+            attempt.assignment.writes_workspace,
+            git.as_ref(),
+        )?);
         // the app's fixed task rules go to the thread's developer instructions,
         // which Codex renders ahead of the conversation as a developer message.
-        let rules = crate::orchestration::session_instructions(store, &attempt)?;
+        let rules = format!(
+            "{}\n\n{}",
+            crate::orchestration::session_instructions(store, &attempt)?,
+            isolation::PERMISSION_INSTRUCTIONS
+        );
         let mut running = RunningProcess::spawn(store, id, spec)?;
         let wire = Wire::try_new(
             running.take_stdin().context("missing Codex input")?,
@@ -892,6 +836,7 @@ impl CodexAttempt {
             steer_deferred_turn: None,
             wire,
             state: CodexState {
+                workspace: Some(workspace.clone()),
                 hidden_thread: discovery.source_tag_supported
                     && previous_thread.as_ref().is_none_or(|s| s.hidden_thread),
                 attempt_id: id,
@@ -979,6 +924,7 @@ impl CodexAttempt {
         };
         let mut params = json!({"model":this.assignment.model.model,
             "modelProvider":"openai", "cwd":workspace,
+            "approvalPolicy":"on-request", "approvalsReviewer":"user",
             "developerInstructions":developer_instructions,
             "runtimeWorkspaceRoots":[workspace]});
         if let Some(policy) = &this.native_policy {
@@ -1015,6 +961,10 @@ impl CodexAttempt {
         ensure!(
             Path::new(protocol::text(&response, "cwd")?).canonicalize()? == workspace,
             "Codex workspace changed"
+        );
+        ensure!(
+            response["approvalPolicy"] == "on-request" && response["approvalsReviewer"] == "user",
+            "Codex did not apply the requested approval policy"
         );
         if !this.assignment.writes_workspace {
             ensure!(
@@ -1138,17 +1088,8 @@ impl CodexAttempt {
                     .speed,
                 &plan,
                 self.state.quota.ordinary_usage_allowed,
-            ) || (credit_speed(
-                self.assignment
-                    .selection
-                    .as_ref()
-                    .context("missing speed selection")?
-                    .preferences
-                    .speed,
-                &plan,
-            ) && self.policy.allows_credits(crate::providers::Provider::Codex, &self.assignment.model.account)
-                && self.state.quota.credits_ready()),
-            "Could not verify included Codex usage or an authorized additional-credit path for this speed"
+            ),
+            "The selected Codex speed is not included in this plan; Bremen 0.1 does not use additional credits"
         );
         self.state
             .quota
@@ -1193,7 +1134,7 @@ impl CodexAttempt {
             .turns_started
             .checked_add(1)
             .context("Codex turn count overflow")?;
-        let mut params = json!({"threadId":self.state.thread_id,
+        let mut params = json!({"threadId":self.state.thread_id, "approvalPolicy":"on-request",
             "input":[{"type":"text","text":input}], "model":self.assignment.model.model,
             "effort":self.effort, "summary":"auto", "serviceTierForTurn":self.assignment.selection.as_ref().context("missing speed selection")?.preferences.speed.codex_tier()});
         if let Some(policy) = &self.native_policy {
@@ -1598,6 +1539,15 @@ impl CodexAttempt {
                         "inconsistent Codex turn event"
                     );
                     self.state.turn_status = Some(status);
+                    if status == TurnStatus::Failed {
+                        if let Some(error) = turn.get("error") {
+                            let reason = protocol::stop_reason(error);
+                            let attempt = store.attempt(self.state.attempt_id)?;
+                            if attempt.parent_attempt.is_none() {
+                                store.record_lead_error(attempt.task_id, &reason.into())?;
+                            }
+                        }
+                    }
                     state_changed = true;
                     self.emit(CodexEvent::Turn {
                         id: id.into(),
