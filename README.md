@@ -13,15 +13,15 @@
   <img src="https://img.shields.io/badge/Rust-1.98-B8842F?labelColor=22252A" alt="Rust 1.98">
 </p>
 
-Bremen is a local macOS app for working with multiple AI models in one place. You choose which model to ask, continue each conversation independently, and pass selected messages or results between conversations. Bremen connects official coding CLIs and uses their tools, settings and approval flows.
+Bremen is a local macOS app for working with a team of AI models through a Lead. You give the Lead your goal; it delegates to roles as needed and brings their results together. Bremen connects official coding CLIs and uses their tools, settings and approval flows.
 
-The Rust core and desktop host provide an independent conversation execution path. The workflow below describes the agreed design; the screens still use a team and Lead structure. See the [product contract](docs/product-contract.md) for decisions and limitations, and [architecture](docs/architecture.md) for the proposed structure and current code layout.
+Bremen 0.1 uses one Task execution path for Lead and team work. See the [product contract](docs/product-contract.md) for decisions and limitations, and [architecture](docs/architecture.md) for the current code layout.
 
-## Planned workflow
+## Workflow
 
-1. Choose a model and start a conversation. Group related conversations into a task when useful.
-2. Let each model work within the scope you assign. Add instructions, change the settings for the next run, or stop a run when needed.
-3. Send selected context and its source to another conversation. Change models within a conversation while continuing its latest progress.
+1. Start with a goal, a team and an optional Git folder. With Let Lead choose and no folder, start a single-model Chat.
+2. Send instructions to the Lead. Read role conversations as the Lead delegates work and collects results; follow the saved Plan and file changes.
+3. Add instructions during execution for delivery at the next safe input boundary, or stop and resume the work. A Chat can change models or become a Task while keeping its messages and history.
 
 ## Build and run
 

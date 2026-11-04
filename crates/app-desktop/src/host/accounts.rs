@@ -100,8 +100,6 @@ impl AppHost {
         let client =
             self.settings.runtime.clients[self.account_index(provider, account, profile)?].clone();
         if let Some(account) = &client.account {
-            self.conversations
-                .ensure_account_idle(provider.identity().0, Some(account))?;
             self.runtime
                 .ensure_account_idle(provider.identity().0, account)?;
         }

@@ -10,19 +10,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod accounts;
 mod app_host;
 mod cli_checks;
-pub(crate) mod conversation_api;
 mod notifications;
 mod quota_settings;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
-pub(crate) mod waiting_item;
-mod work_api;
 use app_host::Settings;
 pub(super) use app_host::{AppHost, Request};
 
-/// Maintenance needs current launchers for legacy conversations.
-/// The conversation's saved storage location remains authoritative.
+/// Maintenance needs current launchers for saved provider sessions.
+/// The provider session's saved storage location remains authoritative.
 pub(super) fn cleanup_clients(directory: &Path) -> Result<Vec<Client>> {
     let path = directory.join("settings.json");
     if !path.try_exists()? {

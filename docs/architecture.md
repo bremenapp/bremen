@@ -31,7 +31,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - `crates/app-core/src/codex/isolation.rs`는 모든 역할에서 Bremen 제어 DB의 접근 금지를 공식 파일 권한에 넣어 저장된 명령 허용 규칙의 샌드박스 우회를 막는다. 명령의 인라인 추가 권한은 끄고 공식 `request_permissions` 도구를 켜며, 적용된 프로필과 권한 기능을 모델 실행 전에 확인한다.
 - `crates/app-core/src/codex/codex_attempt.rs`는 제공사 설정의 지시·작업 지시와 DB 차단 프로필의 공식 권한 요청 지시를 합쳐 `developerInstructions`로 전달한다. 처음 실행과 재개 모두 `request_permissions`로 추가 파일 권한을 요청하도록 안내한다.
 - Codex 질문은 `crates/app-core/src/codex/user_input.rs`에서 질문 ID별 답변을 검증한다. Claude AskUserQuestion은 `crates/app-core/src/claude/approval_choice.rs`에서 원래 질문 입력을 보존한 채 답변을 추가한다.
-- `crates/app-core/src/providers/approval_choice.rs`는 호스트 접수 전에 응답 형식을 확인한다. 선택값이나 질문 답을 앱이 미리 정하지 않으며, 거절에 붙인 지시는 영수증 확인 후 저장하고 공식 거절 뒤 전달한다.
+- `crates/app-core/src/interactive/task_controller.rs`는 제공사별 검증 함수로 사용자 응답 형식을 확인한다. 선택값이나 질문 답을 앱이 미리 정하지 않으며, 거절에 붙인 지시는 영수증 확인 후 저장하고 공식 거절 뒤 전달한다.
 
 ## 워크트리와 정리
 
@@ -63,18 +63,18 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - 체크아웃 재시도는 같은 생성 작업자를 사용한다. 재시도 중에는 기존 작업의 실행을 막으며, 취소와 호스트 종료는 기존 작업을 Trash로 옮기지 않는다. 성공 뒤 실행을 시작하는 권한은 호스트에 둔다.
 - Native 요청·응답의 필드와 화면 사용법은 Native 파일의 주석을 기준으로 한다. 새 화면은 NewTask를 사용하며 워크트리 생략 요청은 받지 않는다.
 - 검색·파일 트리·파일 미리보기·프로젝트 이름 변경과 숨기기·역할 직접 질문·추천 역할 추가·CLI 자체 업데이트 요청은 제거한다. 저장된 프로젝트 설정과 과거 역할 질문의 재개 경로, 계정 연결 검사는 이력 호환과 복구에 남긴다.
-- 작업 생성은 `new_task`, Thread 열기와 변경 조회는 `open_task`·`poll`, 이전 페이지 조회는 `thread_earlier`로 모은다. 별도 첨부 목록·현재 폴더 변경·기본 팀 지정·옛 작업 생성 요청은 호스트 경계에서 받지 않는다.
+- 작업 생성은 `new_task`, Thread 열기와 변경 조회는 `open_task`·`poll`, 이전 페이지 조회는 `thread_earlier`로 모은다. 역할·팀·계정 상태 조회는 화면이 사용하는 Crews·Home 응답으로 제공하고, 선택한 첨부는 NewTask가 연결한다. 별도 첨부 목록·현재 폴더 변경·기본 팀 지정·옛 작업 생성 요청은 호스트 경계에서 받지 않는다.
 - `crates/app-desktop/src/connections.rs`는 기존 CLI 로그인으로 연결 메타데이터를 확인한다. 앱 안의 계정 로그인·이름 변경·연결 취소·별도 검증 요청은 받지 않으며 저장된 계정·프로필의 조회와 연결 해제는 유지한다.
 - 알림은 저장된 `NotificationPreferences`와 기본값을 읽고 변경 요청은 받지 않는다. `home.recommendations`는 Reset 표시에 남기며 자동 배정·기본 역할 복원은 개별 추천 적용 요청 없이 코어에서 수행한다.
 - 크레딧 허용 정책 키는 기존 JSON을 읽을 때 무시하고 다음 설정 저장에서 제외한다. 과금 상태 관찰과 과거 실행 기록은 유지하며 SQLite 스키마는 바꾸지 않는다.
-- `crates/app-desktop/src/cli_checks.rs`는 계정 연결의 메타데이터 검사와 결과 순서를 관리한다. CLI 업데이트 분류·설치 안내와 사용하지 않는 Home 상태는 제공하지 않는다.
+- `crates/app-desktop/src/cli_checks.rs`는 앱을 열 때 한 번 계정 연결의 메타데이터를 검사하고 결과 순서를 관리한다. CLI 업데이트 분류·설치 안내와 사용하지 않는 Home 상태는 제공하지 않는다.
 - 화면 응답에서 제외한 모델 가용성 정보·작업 폴더 기준값·프롬프트 측정값은 코어 판단과 저장 이력에 남긴다. 역할 편집은 화면에 보이지 않는 실행 속성도 왕복 보존하며 저장 형식은 바꾸지 않는다.
 - Diff의 동시 변경 검사는 `crates/app-core/src/presentation/workspace_read.rs`에 둔다. 비교 뒤 작업 활동이 바뀌면 파일 목록 대신 `updating`을 반환하며, 표시에서 쓰지 않는 파일별 작성자 계산은 하지 않는다.
 - 화면 담당자는 승인 선택지·요청 역할과 대기 수·Plan 출처·멈춤 사유·Chat 설정·역할 중단과 복원·실행 시간·서버 목록과 중단을 연결한다. 코어 구현과 화면 연결·실구독 검증은 별도로 확인한다.
 - `scripts/check-native-core.sh`는 화면과 독립적으로 Native 응답을 디코딩하고 Swift 요청을 Rust로 되돌려 확인한다. 검사 코드는 `apps/macos/Bridge/CoreContractCheck.swift`에 둔다.
 
-## 별도 기록 API
+## 저장 이력 호환
 
-`crates/app-core/src/work`와 `crates/app-core/src/conversations`에는 작업·일·결정·산출물의 별도 기록 API가 남아 있다. `crates/app-desktop/src/host/work_api.rs`와 `crates/app-desktop/src/host/conversation_api.rs`가 이 경로를 제공하지만, 이것을 0.1 Task 화면의 조율 구현 완료로 간주하지 않는다.
+`crates/app-core/src/store.rs`는 기존 스키마 버전을 유지하고, 과거 독립 대화·작업 기록 테이블을 새로 설치하지 않는다. 기존 테이블과 앱 데이터의 conversations 폴더는 기록과 제공사 정리 정보를 보존하기 위해 남긴다. DB를 열 때 과거 대화 테이블의 존재를 확인하고, 있으면 실행용 Task를 목록과 전역 알림에서 제외한다.
 
-두 실행 경로 모두 기존 제공사 어댑터·프로세스 감독·승인 영수증·사용량 경계를 재사용한다. 서로 다른 작업 ID나 대화 ID를 같은 것으로 추정해 합치거나, 한 경로에서 다른 경로의 실행 권한 검사를 우회하지 않는다.
+Task의 제공사 세션 정리는 `crates/app-core/src/providers/conversations.rs`가 맡고 `crates/app-core/src/trash.rs`가 사용한다. Lead의 역할 호출은 `team_role_N` 도구를 사용한다.

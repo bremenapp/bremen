@@ -658,25 +658,6 @@ impl AntigravityAttempt {
                 .context("The Antigravity turn number is missing")?,
         )
     }
-    /// After `settle_native`, lets the same attempt start another turn. The
-    /// writer receipt for this turn is collected with the handoff's receipt.
-    pub fn defer_native_stop(&mut self, store: &mut Store) -> Result<()> {
-        self.settle_native(store)?;
-        ensure!(
-            self.native_turn_quiet(),
-            "The Antigravity connection must close before another turn"
-        );
-        let turn = self
-            .state
-            .turn_id
-            .clone()
-            .context("The Antigravity turn number is missing")?;
-        if !self.state.deferred_turns.contains(&turn) {
-            self.state.deferred_turns.push(turn);
-        }
-        store.save_provider_state(self.state.attempt_id, &self.state)
-    }
-
     pub fn confirm_native_stop(&mut self, store: &mut Store, receipt: &AgentStop) -> Result<()> {
         self.settle_native(store)?;
         ensure!(

@@ -1291,13 +1291,13 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
     let (p, mut host) = fixture()?;
     let role = create_host_role(&mut host, "Inspect")?;
     let lead = configured_host_lead(&mut host)?;
-    let listed = host.dispatch(Request::Roles {})?;
-    assert!(listed["roles"]
-        .as_array()
-        .unwrap()
+    let listed = host.dispatch(Request::Home { before: None })?;
+    assert!(host
+        .store
+        .roles()?
         .iter()
-        .any(|r| r["reference"]["id"] == role.reference.id));
-    assert!(!listed["models"].as_array().unwrap().is_empty());
+        .any(|r| r.reference == role.reference));
+    assert!(!listed["catalog"].as_array().unwrap().is_empty());
     let crew: CrewRevision =
         serde_json::from_value(host.dispatch(Request::CreateCrewFromRoles {
             name: "Read only".into(),
@@ -1325,7 +1325,8 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
             definition
         })
         .is_err());
-    let crews: Vec<CrewRevision> = serde_json::from_value(host.dispatch(Request::SavedCrews {})?)?;
+    let crews: Vec<CrewRevision> =
+        serde_json::from_value(host.dispatch(Request::Home { before: None })?["teams"].clone())?;
     let latest = crews
         .iter()
         .find(|t| t.reference.id == crew.reference.id)
@@ -1957,7 +1958,7 @@ fn crew_and_task_replies_expose_core_tool_availability_for_each_role() -> Result
         saved["value"]["config"]["roles"][1]["tool_unavailability"],
         reason
     );
-    let crews = host.dispatch(Request::SavedCrews {})?;
+    let crews = host.dispatch(Request::Home { before: None })?["teams"].clone();
     let listed = crews
         .as_array()
         .unwrap()
@@ -2698,7 +2699,7 @@ fn creation_commit_failure_releases_the_unpublished_task_reservation() -> Result
 fn connection_result(host: &mut AppHost) -> Result<Value> {
     let until = Instant::now() + Duration::from_secs(15);
     loop {
-        let home = host.dispatch(Request::ConnectionStatus {})?;
+        let home = host.dispatch(Request::Home { before: None })?;
         if matches!(
             home["connection"]["stage"].as_str(),
             Some("connected" | "failed" | "cancelled")
@@ -2757,7 +2758,7 @@ fn runtime_check_connection_result(cancel: bool) -> Result<Value> {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(
-        host.dispatch(Request::ConnectionStatus {})?["connection"]["stage"],
+        host.dispatch(Request::Home { before: None })?["connection"]["stage"],
         "checking_login"
     );
     if cancel {
@@ -2868,7 +2869,7 @@ fn connection_progress_arrives_before_metadata_finishes_and_preserves_policy() -
         ensure!(Instant::now() < until, "model metadata did not start");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let during = host.dispatch(Request::ConnectionStatus {})?;
+    let during = host.dispatch(Request::Home { before: None })?;
     assert_eq!(during["connection"]["stage"], "loading_models");
     assert_eq!(
         during["connection"]["stages"],
@@ -2973,7 +2974,7 @@ fn connection_evidence_is_saved_per_account_and_home_does_not_probe_cli() -> Res
     // watching for launches caused by Home reads.
     let until = Instant::now() + Duration::from_secs(60);
     while reopened.cli_checks.busy() {
-        reopened.dispatch(Request::ConnectionStatus {})?;
+        reopened.dispatch(Request::Home { before: None })?;
         ensure!(Instant::now() < until, "startup CLI checks did not settle");
         std::thread::sleep(Duration::from_millis(10));
     }

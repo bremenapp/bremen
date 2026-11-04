@@ -95,34 +95,8 @@ impl std::fmt::Display for MissingThread {
 }
 impl std::error::Error for MissingThread {}
 
-/// These exact official precondition errors certify that no input was queued.
-#[derive(Debug)]
-pub(super) struct SteerDeferred;
-impl std::fmt::Display for SteerDeferred {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("The current Codex turn cannot receive follow-up input")
-    }
-}
-impl std::error::Error for SteerDeferred {}
-
 pub(super) fn response(value: Value, method: &str) -> Result<Value> {
     if let Some(error) = value.get("error") {
-        if method == "turn/steer"
-            && error.get("code").and_then(Value::as_i64) == Some(-32600)
-            && error
-                .get("message")
-                .and_then(Value::as_str)
-                .is_some_and(|message| {
-                    matches!(
-                        message,
-                        "no active turn to steer"
-                            | "cannot steer a review turn"
-                            | "cannot steer a compact turn"
-                    )
-                })
-        {
-            return Err(SteerDeferred.into());
-        }
         if error.get("code").and_then(Value::as_i64) == Some(-32600)
             && error
                 .get("message")

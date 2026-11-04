@@ -297,11 +297,7 @@ fn native_catalog_and_home_omit_retired_display_data_without_rewriting_settings(
     ] {
         assert!(home.get(key).is_none(), "{key}");
     }
-    for reply in [
-        home["catalog"].clone(),
-        host.dispatch(Request::Roles {})?["models"].clone(),
-        host.crews()?["models"].clone(),
-    ] {
+    for reply in [home["catalog"].clone(), host.crews()?["models"].clone()] {
         let rows = reply.as_array().unwrap();
         assert!(!rows.is_empty());
         for row in rows {
@@ -330,6 +326,9 @@ fn native_catalog_and_home_omit_retired_display_data_without_rewriting_settings(
 #[test]
 fn removed_screen_requests_are_rejected_at_the_host_boundary() {
     for op in [
+        "connection_status",
+        "roles",
+        "teams",
         "search_tasks",
         "continue_without_worktree",
         "workspace_tree",
@@ -348,6 +347,9 @@ fn removed_screen_requests_are_rejected_at_the_host_boundary() {
         );
     }
     for request in [
+        json!({"op":"conversation","request":{"action":"list"}}),
+        json!({"op":"work","request":{"action":"list_teams"}}),
+        json!({"op":"claim_attachments","task_id":1,"ids":[]}),
         json!({"op":"attachments","task_id":1}),
         json!({"op":"current_folder_changes","task_id":1,"session":"old"}),
         json!({"op":"default_team","id":1}),

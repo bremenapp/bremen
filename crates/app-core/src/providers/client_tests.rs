@@ -22,6 +22,14 @@ fn verified_account_email_is_display_metadata_and_survives_serialization() -> Re
         let saved = serde_json::to_value(&client)?;
         let restored: Client = serde_json::from_value(saved)?;
         assert_eq!(restored.account_email, client.account_email);
+        let mut legacy = serde_json::to_value(&client)?;
+        legacy["connection_evidence"]["steering"] = serde_json::json!(true);
+        let restored: Client = serde_json::from_value(legacy)?;
+        assert!(restored.has_current_evidence());
+        assert_eq!(
+            serde_json::to_value(&restored)?,
+            serde_json::to_value(&client)?
+        );
         let mut old = serde_json::to_value(&client)?;
         old.as_object_mut().unwrap().remove("account_email");
         assert!(serde_json::from_value::<Client>(old)?

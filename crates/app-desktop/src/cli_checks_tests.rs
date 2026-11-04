@@ -67,7 +67,7 @@ fn late_failed_connection_updates_preserve_a_verified_email() -> Result<()> {
 }
 
 #[test]
-fn cli_checks_run_at_start_and_after_a_day_not_on_home_reads() -> Result<()> {
+fn cli_checks_run_once_at_start_and_preserve_results() -> Result<()> {
     let (p, host, executable) = provider_fixture(FixtureProvider::Codex)?;
     drop(host);
     let reads = executable.parent().unwrap().join("version-reads");
@@ -201,7 +201,7 @@ fn cli_checks_keeps_previous_observation_when_local_data_cannot_open() -> Result
 }
 
 fn checked(host: &mut AppHost) -> Result<()> {
-    host.cli_checks.expire();
+    host.cli_checks.reset_started();
     host.check_cli_versions();
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {

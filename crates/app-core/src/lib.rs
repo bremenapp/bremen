@@ -40,8 +40,6 @@ mod command_store;
 #[cfg(target_os = "macos")]
 pub mod commands;
 pub mod content;
-#[cfg(target_os = "macos")]
-pub mod conversations;
 mod crews;
 pub mod diagnostics;
 pub mod folder_access;
@@ -49,8 +47,6 @@ pub mod folder_access;
 mod git_protection;
 #[cfg(target_os = "macos")]
 mod git_workspace;
-#[cfg(target_os = "macos")]
-pub mod work;
 #[cfg(target_os = "macos")]
 pub use git_workspace::{
     GitCreationControl, GitCreationPhase, GitCreationSnapshot, GitStart, WorkspaceRetry,

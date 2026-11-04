@@ -3,15 +3,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Executable-only connection results. Account, billing and settings are read again at admission.
+// Removed capability fields in saved settings are ignored on read.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ConnectionEvidence {
     pub(crate) identity: Rehearsal,
     pub(crate) models: Value,
     pub(crate) role_tools: bool,
     pub(crate) source_tag_supported: bool,
-    #[serde(default)]
-    pub(crate) steering: bool,
 }
 
 /// Only a changed executable/version permits a full metadata retry.

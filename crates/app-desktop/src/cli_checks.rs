@@ -1,5 +1,5 @@
 //! Metadata checks for saved CLI connections. Home only reads
-//! snapshots; the app schedules one check at launch and once per day.
+//! snapshots; the app schedules one check at launch.
 use app_core::providers::{Client, Provider};
 use app_core::Store;
 use std::fs;
@@ -7,9 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-pub(super) const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug)]
 pub(super) struct Recovery {
@@ -79,7 +77,7 @@ impl Observation {
 #[derive(Default)]
 pub(super) struct Checks {
     pub rows: Vec<Observation>,
-    last_started: Option<Instant>,
+    started: bool,
     result: Option<mpsc::Receiver<Vec<Observation>>>,
     worker: Option<JoinHandle<()>>,
     cancelled: Arc<AtomicBool>,
@@ -91,8 +89,8 @@ impl Checks {
     }
 
     #[cfg(test)]
-    pub fn expire(&mut self) {
-        self.last_started = Some(Instant::now() - DAY);
+    pub fn reset_started(&mut self) {
+        self.started = false;
     }
     pub fn busy(&self) -> bool {
         self.worker.is_some()
@@ -134,10 +132,10 @@ impl Checks {
         policy: Option<app_core::MetadataPolicy>,
     ) {
         self.finish();
-        if self.busy() || self.last_started.is_some_and(|last| last.elapsed() < DAY) {
+        if self.busy() || self.started {
             return;
         }
-        self.last_started = Some(Instant::now());
+        self.started = true;
         self.cancelled = Arc::new(AtomicBool::new(false));
         let cancelled = self.cancelled.clone();
         let checked_at = now();

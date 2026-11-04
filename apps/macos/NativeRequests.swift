@@ -135,10 +135,6 @@ nonisolated enum NativeRequests {
     // nil only previews. After confirmation, echo uses unchanged, including [].
     var confirmed_uses: [AccountUse]? = nil
   }
-  struct ConnectionStatus: NativeRequest {
-    static let operation = "connection_status"
-    typealias Reply = HomeReply
-  }
   // Reads one account's usage again in the background; Home lists it as
   // refreshing until the read ends. Provider is the usage provider (openai, anthropic, google).
   struct RefreshUsage: NativeRequest {
@@ -172,14 +168,6 @@ nonisolated enum NativeRequests {
     static let operation = "cancel_task_creation"
     typealias Reply = TaskCreation
     let operation_id: String
-  }
-  struct Roles: NativeRequest {
-    static let operation = "roles"
-    typealias Reply = RolesReply
-  }
-  struct Teams: NativeRequest {
-    static let operation = "teams"
-    typealias Reply = [ExecutionSnapshot]
   }
   struct CreateRole: NativeRequest {
     static let operation = "create_role"
@@ -409,12 +397,6 @@ extension NativeRequests {
     let source: String
     var task_id: Int64? = nil
     var draft_id: String? = nil
-  }
-  struct ClaimAttachments: NativeRequest {
-    static let operation = "claim_attachments"
-    typealias Reply = AttachmentsReply
-    let task_id: Int64
-    let ids: [String]
   }
   struct DiscardDraftAttachment: NativeRequest {
     static let operation = "discard_draft_attachment"
