@@ -23,7 +23,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 ## 입력과 승인
 
 - `crates/app-core/src/messages.rs`는 사용자 입력의 접수·전송 준비·확인을 구분한다. 전송 여부가 불확실한 입력을 자동으로 다시 보내지 않는다.
-- `crates/app-core/src/orchestration/prompt.rs`는 Lead가 쓴 지침을 보존하고 역할의 매 호출 입력에 공통 보고 계약과 목적별 형식을 붙인다. 새 Lead 세션은 호출별·전체 바이트 상한 안에서 최근 호출의 지침·보고를 우선 복원하고 잘림·생략과 전문 조회 방법을 표시하며, 재개한 Lead에는 보고를 다시 넣지 않고 기존 새 입력 전달을 유지한다. 이전 Lead 응답은 새 세션의 문맥 복원에만 넣고, `scripts/analyze-claude-context.py`가 읽는 입력 조각별 바이트 기록을 유지한다.
+- `crates/app-core/src/orchestration/prompt.rs`는 Lead가 쓴 지침을 보존하고 역할의 매 호출 입력에 공통 보고 계약과 목적별 형식을 붙인다. 새 Lead 세션은 호출별·전체 바이트 상한 안에서 최근 호출의 지침·보고를 우선 복원하고 잘림·생략과 전문 조회 방법을 표시하며, 재개한 Lead에는 보고를 다시 넣지 않고 기존 새 입력 전달을 유지한다. 이전 Lead 응답은 새 세션의 문맥 복원에만 넣는다. `scripts/analyze-claude-context.py`는 저장된 앱 입력 바이트와 Claude 요청별 토큰을 구분하고, Lead 입력을 앱 조각·자기 명령 출력·전달된 역할 보고·새 세션에 다시 넣은 보고로 귀속하며 모델이나 토큰 계산 API를 호출하지 않는다.
 - `crates/app-core/src/attachment.rs`는 일반 파일을 앱 저장소에 복사하고 해시·소속·이름을 기록한다. 새 작업의 선택된 첨부만 최초 입력에 넣고, Task에 붙이지 않은 초안 파일은 보존 기간 뒤 정리한다.
 - `crates/app-core/src/interactive`는 화면과 분리된 작업자·입력 대기·취소·종료 복구를 관리한다. 조회나 화면 전환은 작업을 시작하지 않는다.
 - `crates/app-core/src/role_identity.rs`는 요청과 알림의 역할 이름·표식을 작업의 팀 사본에서 읽는다. 대기 수는 현재 요청 뒤에 도착한 플랫폼 요청만 센다.
