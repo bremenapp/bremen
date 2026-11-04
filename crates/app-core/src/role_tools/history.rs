@@ -1,7 +1,7 @@
 //! Bounded, task-scoped evidence read directly from SQLite, without execution.
 use crate::Store;
-use anyhow::{ensure, Result};
-use rusqlite::params;
+use anyhow::{ensure, Context, Result};
+use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -15,6 +15,7 @@ pub(crate) struct History {
     #[serde(default)]
     pub offset: usize,
     pub max_bytes: Option<usize>,
+    pub report_offset: Option<usize>,
 }
 
 impl History {
@@ -31,6 +32,32 @@ impl History {
             "The history offset is too large"
         );
         let budget = self.max_bytes.unwrap_or(32 * 1024).clamp(4096, MAX_BYTES);
+        if let Some(offset) = self.report_offset {
+            ensure!(
+                self.offset == 0,
+                "Use report_offset without a history offset"
+            );
+            let attempt = self.attempt_id.context("Report pages require attempt_id")?;
+            let report: Option<String> = store.db.query_row(
+                "SELECT json_extract(j.value,'$.report') FROM orchestrations o,json_each(o.data,'$.calls') j WHERE o.task_id=?1 AND json_extract(j.value,'$.attempt_id')=?2",
+                params![task, attempt],
+                |row| row.get(0),
+            ).optional()?.context("The role call was not found")?;
+            let report = report.context("The role call has no completed report")?;
+            ensure!(
+                report.is_char_boundary(offset),
+                "Invalid report byte offset"
+            );
+            // JSON can escape one source byte as six bytes. Leave room for the
+            // envelope while keeping pages valid UTF-8 and losslessly resumable.
+            let (text, more) = crate::timeline::clip(&report[offset..], (budget - 256) / 6);
+            return Ok(serde_json::to_string(&json!({
+                "attempt_id":attempt,
+                "report_offset":offset,
+                "next_report_offset":more.then_some(offset + text.len()),
+                "report":text,
+            }))?);
+        }
         // Each source retains its own identity. The cursor indexes this stable
         // source order; callers should read finished calls for a stable snapshot.
         let mut query = store.db.prepare(
