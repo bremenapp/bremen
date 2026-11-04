@@ -1120,6 +1120,68 @@ fn only_antigravity_refuses_and_audits_role_calls_after_a_command_in_the_same_tu
 }
 
 #[test]
+fn task_lead_denies_file_and_git_writes_but_can_read_evidence() -> Result<()> {
+    for which in [Provider::Claude, Provider::Codex] {
+        for command_write in [false, true] {
+            let mut p = Project::try_new()?;
+            git(&p, &["init"])?;
+            fs::write(p.workspace.join("api.py"), BAD)?;
+            let models = setup(&mut p, &[which])?;
+            let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
+            start(&mut p, first, &[])?;
+            let pinned = serde_json::to_value(p.store.task_crew_revision(p.task.id)?)?;
+            let command =
+                "cat api.py; printf forbidden > forbidden.txt; printf forbidden > .git/forbidden";
+            let plan = if command_write {
+                json!({"command":command,"native_commands":[["/bin/sh","-c",command]],"text":"Evidence checked"})
+            } else {
+                json!({"write":{"path":"forbidden.txt","content":"forbidden"},"text":"Edit denied"})
+            };
+            script(&p, which, json!({"orchestrator":[plan]}))?;
+            let mut host = Host::new();
+            host.native_command = Some(command.into());
+            assert!(matches!(
+                models.advance(&mut p, &mut host)?,
+                flow::Status::AwaitingInput(_)
+            ));
+            let report = p.store.report(p.task.id)?;
+            assert_eq!(report.attempts.len(), 1);
+            let lead = &report.attempts[0].attempt;
+            assert!(!lead.assignment.writes_workspace);
+            assert_eq!(lead.assignment.purpose, Some(flow::Purpose::ReadOnly));
+            assert_eq!(
+                serde_json::to_value(p.store.task_crew_revision(p.task.id)?)?,
+                pinned
+            );
+            assert!(!p.workspace.join("forbidden.txt").exists());
+            assert!(!p.workspace.join(".git/forbidden").exists());
+            let runs = p.store.agent_tools(p.task.id, 0, 200)?;
+            assert!(runs.iter().any(|run| matches!(
+                run.status,
+                AgentToolStatus::Declined | AgentToolStatus::Failed
+            )));
+            if command_write {
+                assert!(runs.iter().any(|run| matches!(&run.tool, AgentTool::Command { output: Some(output), .. } if output.contains("def greet"))));
+            }
+            if which == Provider::Claude {
+                let settings: serde_json::Value =
+                    serde_json::from_str(&evidence(&p, which, "launch-settings")?)?;
+                let paths = settings["sandbox"]["filesystem"]["denyWrite"]
+                    .as_array()
+                    .unwrap();
+                assert!(paths.contains(&json!(p.workspace.canonicalize()?)));
+                assert!(paths.contains(&json!(p.workspace.join(".git").canonicalize()?)));
+                assert!(settings["permissions"]["deny"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("Write")));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn plain_question_resumes_the_lead_without_parsing_control_json() -> Result<()> {
     for which in PROVIDERS {
         let mut p = Project::try_new()?;
@@ -1147,6 +1209,16 @@ fn plain_question_resumes_the_lead_without_parsing_control_json() -> Result<()> 
         let report = p.store.report(p.task.id)?;
         assert_eq!(report.attempts.len(), 2);
         assert!(report.attempts[1].inputs[0].resumed, "{which:?}");
+        for run in &report.attempts {
+            assert!(!run.attempt.assignment.writes_workspace);
+            if which == Provider::Claude {
+                assert!(
+                    app_core::claude::ClaudeAttempt::saved(&p.store, run.attempt.id)?
+                        .unwrap()
+                        .session_persisted
+                );
+            }
+        }
     }
     Ok(())
 }

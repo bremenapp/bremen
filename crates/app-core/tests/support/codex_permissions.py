@@ -233,6 +233,25 @@ def run(guarded, actions, answers, code=False):
 
 
 try:
+    if fixture.get('readonly'):
+        evidence = workspace / 'evidence.txt'
+        evidence.write_text('readable evidence')
+        git = workspace / '.git'
+        git.mkdir()
+        denied = [workspace / 'forbidden.txt', git / 'forbidden']
+        approval, outputs = run(True, [
+            shell('cat ' + shlex.quote(str(evidence))),
+            *[write(path) for path in denied],
+            shell('cat ' + shlex.quote(str(control))),
+        ], [])
+        assert 'readable evidence' in outputs['c0'], outputs
+        assert not approval and all(not path.exists() for path in denied), outputs
+        for call in ['c1', 'c2', 'c3']:
+            assert 'code 1' in outputs[call], outputs[call]
+        assert control.read_bytes() == secret
+        assert (home / 'rules/default.rules').read_text() == rule
+        print(json.dumps({'status': 'Official read-only app-server: evidence read succeeds; workspace and Git writes and control DB reads fail despite a saved shell allow.'}))
+        sys.exit(0)
     # Reproduce the saved shell grant without the app's denied DB restriction.
     approval, outputs = run(False, [write(target)], [])
     assert target.exists(), outputs

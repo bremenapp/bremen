@@ -333,7 +333,8 @@ def native_work(plan):
             if not allowed: continue
         executed = command
         if thread_sandbox == 'read-only':
-            executed = ['/usr/bin/sandbox-exec', '-p', '(version 1)(allow default)(deny file-write*)(deny network*)'] + command
+            # Production read-only profiles retain network access.
+            executed = ['/usr/bin/sandbox-exec', '-p', '(version 1)(allow default)(deny file-write*)'] + command
         process = subprocess.Popen(executed, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if plan.get('detach'):
             # The turn ends when the command does; turn/interrupt terminates it first.

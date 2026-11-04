@@ -698,7 +698,7 @@ fn account_removal_recovers_a_committed_intent_after_restart() -> Result<()> {
 
 #[test]
 fn account_removal_keeps_unconfirmed_owners_after_restart() -> Result<()> {
-    let (p, mut host) = fixture()?;
+    let (p, mut host) = chat_fixture()?;
     let first = host.settings.runtime.clients[0].clone();
     // A process that left the run's group keeps using the workspace, so the
     // stop cannot be confirmed without the user.

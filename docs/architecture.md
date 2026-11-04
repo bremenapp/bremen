@@ -13,7 +13,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 ## Task와 Chat
 
 - `crates/app-core/src/roles.rs`는 공유 역할 정의와 기본 팀을, `crates/app-core/src/crews.rs`는 저장된 팀과 작업별 설정 사본을 관리한다. 팀 수정은 이미 시작한 작업의 설정을 바꾸지 않는다.
-- `crates/app-core/src/orchestration`은 Lead의 공식 세션과 역할 도구 호출을 이어 준다. 역할 선택·Review 시점·완료는 Lead의 판단이며 코드가 고정된 리뷰 순서를 강제하지 않는다.
+- `crates/app-core/src/orchestration`은 Lead의 공식 세션과 역할 도구 호출을 이어 주며, 새 Task Lead 실행마다 읽기 전용 purpose를 적용한다. 기존 실행과 팀 설정 사본은 보존하고 Chat은 쓰기를 허용한다. 역할 선택·Review 시점·완료는 Lead의 판단이며 코드가 고정된 리뷰 순서를 강제하지 않는다.
 - `crates/app-core/src/role_tools`는 역할 호출·질문·제목·완료·Plan 저장 도구를 제공하며 역할 호출 설명에는 필요한 결과와 관련 경로·참조를 지정하도록 안내한다. 도구는 현재 실행의 작업·역할·팀 범위 안에서 처리하고, `team_history`는 호출 식별자와 보고 바이트 위치로 저장된 보고 전문을 나누어 읽되 기존 기록 조회를 유지한다.
 - `crates/app-core/src/task_plan.rs`는 제목·Archive·Chat 구분과 Lead가 작성한 Plan 사본을 보관한다. 할 일의 역할·진행 상태와 결정의 출처는 구조화된 도구 입력을 저장하며, 역할 이름·표식은 작업에 고정된 팀에서 읽는다.
 - `crates/app-core/src/task_chat.rs`는 다음 Chat 턴의 모델 설정을 바꾼다. 설정 변경은 실행 중 허용하지 않고 기존 기록을 보존한다.
@@ -28,8 +28,9 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - `crates/app-core/src/interactive`는 화면과 분리된 작업자·입력 대기·취소·종료 복구를 관리한다. 조회나 화면 전환은 작업을 시작하지 않는다.
 - `crates/app-core/src/role_identity.rs`는 요청과 알림의 역할 이름·표식을 작업의 팀 사본에서 읽는다. 대기 수는 현재 요청 뒤에 도착한 플랫폼 요청만 센다.
 - Native 승인에는 실제 제공사 요청과 현재 실행에만 유효한 영수증을 붙인다. 제공사가 제안한 권한 응답만 전달하고, stale·중복·다른 실행의 응답을 거절한다.
-- `crates/app-core/src/codex/isolation.rs`는 모든 역할에서 Bremen 제어 DB의 접근 금지를 공식 파일 권한에 넣어 저장된 명령 허용 규칙의 샌드박스 우회를 막는다. 명령의 인라인 추가 권한은 끄고 공식 `request_permissions` 도구를 켜며, 적용된 프로필과 권한 기능을 모델 실행 전에 확인한다.
-- `crates/app-core/src/codex/codex_attempt.rs`는 제공사 설정의 지시·작업 지시와 DB 차단 프로필의 공식 권한 요청 지시를 합쳐 `developerInstructions`로 전달한다. 처음 실행과 재개 모두 `request_permissions`로 추가 파일 권한을 요청하도록 안내한다.
+- `crates/app-core/src/claude/sandbox.rs`는 Task Lead의 쓰기 도구를 거절하고 워크트리·Git 메타데이터를 공식 sandbox denyWrite에 넣으며 Read·검색·Bash는 유지한다. `crates/app-core/src/claude/session.rs`와 `crates/app-core/src/claude/claude_attempt.rs`는 읽기 전용 Lead도 세션을 저장·재사용하고 Review의 새 세션 정책은 유지한다.
+- `crates/app-core/src/codex/isolation.rs`는 Task Lead에 공식 `:read-only` 프로필을 적용하며 모든 역할에서 Bremen 제어 DB의 접근 금지를 공식 파일 권한에 넣어 저장된 명령 허용 규칙의 샌드박스 우회를 막는다. 명령의 인라인 추가 권한은 끄고 공식 `request_permissions` 도구를 켜며, 적용된 프로필과 권한 기능을 모델 실행 전에 확인한다.
+- `crates/app-core/src/codex/codex_attempt.rs`는 제공사 설정의 지시·작업 지시와 DB 차단 프로필의 공식 권한 요청 지시를 합쳐 `developerInstructions`로 전달한다. 처음 실행과 재개 모두 `request_permissions`로 추가 파일 권한을 요청하도록 안내하며, `crates/app-core/src/codex/native.rs`는 읽기 전용 Lead의 다음 턴에도 공식 세션을 재사용한다.
 - Codex 질문은 `crates/app-core/src/codex/user_input.rs`에서 질문 ID별 답변을 검증한다. Claude AskUserQuestion은 `crates/app-core/src/claude/approval_choice.rs`에서 원래 질문 입력을 보존한 채 답변을 추가한다.
 - `crates/app-core/src/providers/approval_choice.rs`는 호스트 접수 전에 응답 형식을 확인한다. 선택값이나 질문 답을 앱이 미리 정하지 않으며, 거절에 붙인 지시는 영수증 확인 후 저장하고 공식 거절 뒤 전달한다.
 

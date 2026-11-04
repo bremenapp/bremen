@@ -188,9 +188,12 @@ pub(super) fn tool(
 }
 
 pub(super) fn previous_thread(store: &Store, owner: &Attempt) -> Result<Option<CodexState>> {
-    // Review runs always start independently. A work role may return to its own
-    // previous conversation after another role or a host command has finished.
-    if !owner.assignment.writes_workspace && owner.question_for.is_none() {
+    // Review runs start independently. The Lead and work roles may return to
+    // their own previous conversation after another role or command finishes.
+    if !owner.assignment.writes_workspace
+        && owner.question_for.is_none()
+        && !crate::role_tools::is_lead(store, owner)?
+    {
         return Ok(None);
     }
     let target = crate::providers::conversation_target::<CodexState>(store, owner)?;

@@ -66,7 +66,10 @@ pub(super) fn previous(
     owner: &Attempt,
     cli_version: &str,
 ) -> Result<Option<AntigravityState>> {
-    if !owner.assignment.writes_workspace && owner.question_for.is_none() {
+    if !owner.assignment.writes_workspace
+        && owner.question_for.is_none()
+        && !crate::role_tools::is_lead(store, owner)?
+    {
         return Ok(None);
     }
     let workspace = store.task(owner.task_id)?.workspace;
