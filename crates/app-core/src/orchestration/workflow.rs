@@ -916,9 +916,6 @@ pub(crate) fn session_instructions(store: &Store, attempt: &Attempt) -> Result<S
     if store.is_standalone_chat(attempt.task_id)? {
         return Ok("Respond to the user's messages in their language. Use the available CLI tools when needed for their request.".into());
     }
-    if let Some(run) = store.conversation_run(attempt.id)? {
-        return Ok(run.settings.instructions);
-    }
     let crew = store.task_crew_revision(attempt.task_id)?;
     prompt::session_rules(&attempt.assignment, &crew.config)
 }

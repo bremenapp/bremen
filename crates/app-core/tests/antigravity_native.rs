@@ -372,7 +372,6 @@ fn terminal_parent_waits_for_child_cleanup_and_requires_a_closed_connection() ->
             .settle_native(&mut p.store)?
             .iter()
             .all(|run| run.status == AgentToolStatus::Completed));
-        assert!(s.defer_native_stop(&mut p.store).is_err());
         settle(&mut s, &mut p.store)?;
         assert!(!s.state().fully_idle);
         assert!(s

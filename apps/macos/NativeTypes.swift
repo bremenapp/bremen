@@ -1,33 +1,5 @@
 import Foundation
 
-// The work-record API has its own contract in host/work_api.rs and fixtures;
-// the legacy task/team types below do not decode those records yet.
-// start_job accepts task_id/request_id/role_id/purpose and returns the new job
-// without waiting for completion. Its start receipt is durable acceptance only;
-// dispatch_error records a known failure before the worker took ownership.
-// Retrying the same request returns that job without launching it again.
-// resume_job and interrupt_job use the job's existing conversation. Approval,
-// uncertain-message retry and cleanup recovery use the conversation API.
-// execution reports the actual run; questions and reports are separate records.
-// A non-null answer closes a question; its required decision_id is created in
-// the same transaction. Retrying the same text keeps that original decision ID.
-// Reports retain their author and pinned source/artifact versions.
-// job.role is a copied team preset. Promoting a conversation preserves its ID,
-// messages and settings, so that preset may differ from conversation.settings.
-// Start validates the selected model against that role in the current task team;
-// it never silently replaces a promoted conversation's settings.
-// task.revision detects task edits; team_revision identifies an applied team copy.
-// Changing the task team preserves existing jobs and conversation settings.
-// task_list.revision detects concurrent edits; items have editor-owned IDs,
-// text, job_ids within the task, and explicit done flags, not inferred progress.
-// read_task.decisions and list_decisions contain active decision histories:
-// root_id is stable; current_id selects the current entry in entries. Canceled
-// histories have no current_id and require include_inactive or a history read.
-// list_waiting returns all open questions and live approvals still needing a
-// user response. Stable item IDs and optional task/job/conversation scope IDs
-// let the UI exclude requests already visible. Approval receipts stay live-only.
-// Source references pin an immutable revision.
-
 // Wire values are encoded and decoded on the Rust queue as well as read by UI.
 // Protocol inference also keeps property-wrapper storage nonisolated; marking
 // wrapped structs nonisolated directly is rejected by Swift's storage checks.
@@ -153,11 +125,6 @@ struct CrewsReply: Decodable, NativeValue {
   // The current saved default is included after crew deletion so one response
   // updates both the list and the default, without reloading Home.
   let default_team: ExecutionReference
-}
-
-struct RolesReply: Decodable, NativeValue {
-  let roles: [RoleRevision]
-  let models: [ModelCapability]
 }
 
 // A crew stores role membership only. Edit or duplicate the role to change settings.
@@ -682,7 +649,7 @@ struct ProviderConnectionInfo: Decodable, NativeValue, Identifiable {
   let inheritance: [CLIInheritance]
 }
 // BeginConnection checks the existing official CLI login and returns Home.
-// Read ConnectionStatus or Home on native change notifications until terminal.
+// Read Home on native change notifications until terminal.
 // stages retains transitions between refreshes; no stage calls a model.
 // error explains a failed connection; existing account bindings stay intact.
 // cancelled records interrupted connection metadata. Reconnection preserves
@@ -1537,7 +1504,7 @@ struct NativeApprovalChoice: Codable, Equatable, NativeValue {
 
 // Import files into app storage before sending these paths to the Lead. For a
 // pasted image, save a temporary local image and pass its path to ImportAttachment.
-// Draft IDs are caller-generated ASCII tokens; ClaimAttachments assigns them to
+// Draft IDs are caller-generated ASCII tokens; NewTask assigns selected attachments to
 // the created task. Existing task imports use task_id directly.
 struct AttachmentRecord: Decodable, NativeValue, Identifiable {
   let id: String
@@ -1548,7 +1515,6 @@ struct AttachmentRecord: Decodable, NativeValue, Identifiable {
   let bytes: UInt64
   let sha256: String
 }
-struct AttachmentsReply: Decodable, NativeValue { let attachments: [AttachmentRecord] }
 struct AttachmentInputReply: Decodable, NativeValue { let text: String }
 
 // A Chat has one model and no team tools. Revision is the stored workflow

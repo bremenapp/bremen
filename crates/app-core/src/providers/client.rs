@@ -124,17 +124,14 @@ impl Client {
             self.provider == provider,
             "Connection evidence belongs to another provider"
         );
-        let (models, role_tools, source_tag_supported, steering) = match discovery {
+        let (models, role_tools, source_tag_supported) = match discovery {
             Discovery::Codex(d) => (
                 serde_json::to_value(&d.models)?,
                 d.role_tools,
                 d.source_tag_supported,
-                d.steering,
             ),
-            Discovery::Claude(d) => (serde_json::to_value(&d.models)?, d.role_tools, false, false),
-            Discovery::Antigravity(d) => {
-                (serde_json::to_value(&d.models)?, d.role_tools, false, false)
-            }
+            Discovery::Claude(d) => (serde_json::to_value(&d.models)?, d.role_tools, false),
+            Discovery::Antigravity(d) => (serde_json::to_value(&d.models)?, d.role_tools, false),
         };
         let identity = match discovery.rehearsal() {
             Some(identity) => identity.clone(),
@@ -145,7 +142,6 @@ impl Client {
             models,
             role_tools,
             source_tag_supported,
-            steering,
         }));
         self.connection_checked_at_ns = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
@@ -878,13 +874,6 @@ impl NativeSession {
         }
     }
 
-    pub(crate) fn session_id(&self) -> Option<String> {
-        match self {
-            Self::Codex(s, _) => s.state().thread_id.clone(),
-            Self::Claude(s, _) => Some(s.state().session_id.clone()),
-            Self::Antigravity(s, _) => Some(s.state().session_id.clone()),
-        }
-    }
     /// The connection reopened an earlier attempt's conversation of this execution.
     pub fn resumed(&self) -> bool {
         match self {
@@ -907,20 +896,6 @@ impl NativeSession {
             Self::Codex(s, _) => s.session_instruction_bytes(),
             Self::Claude(s, _) => s.session_instruction_bytes(),
             Self::Antigravity(s, _) => s.session_instruction_bytes(),
-        }
-    }
-    pub fn supports_steering(&self) -> bool {
-        matches!(self, Self::Codex(session, _) if session.supports_steering())
-    }
-    pub fn steer(
-        &mut self,
-        store: &mut Store,
-        prompt: &str,
-        cancelled: impl Fn() -> bool,
-    ) -> super::InputSubmission {
-        match self {
-            Self::Codex(session, _) => session.steer_turn(store, prompt, cancelled),
-            Self::Claude(..) | Self::Antigravity(..) => super::InputSubmission::Deferred,
         }
     }
     pub fn start(&mut self, store: &mut Store, prompt: &str) -> Result<()> {
@@ -1079,34 +1054,6 @@ impl NativeSession {
             Self::Antigravity(s, _) => s.settle_native(store),
         }
     }
-    pub(crate) fn defer_stop(&mut self, store: &mut Store) -> Result<()> {
-        match self {
-            Self::Codex(s, _) => s.defer_native_stop(store),
-            Self::Claude(s, _) => s.defer_native_stop(store),
-            Self::Antigravity(s, _) => s.defer_native_stop(store),
-        }
-    }
-
-    pub(crate) fn close_owned(&mut self, store: &mut Store) -> Result<StopEvidence> {
-        let id = self.attempt_id();
-        let turn = self
-            .turn_id()
-            .ok_or_else(|| anyhow::anyhow!("The native turn is missing"))?
-            .to_owned();
-        let mut turns = self.deferred_turns().to_vec();
-        if !turns.contains(&turn) {
-            turns.push(turn.clone());
-        }
-        self.close_observed(store, &mut |store, process| {
-            for turn in &turns {
-                ensure!(store.agent_turn_tools(id, turn)?.iter().all(|run| run.status != crate::AgentToolStatus::Running), "A provider tool is still active");
-            }
-            ensure!(process.cleanup_owned(store)?, "App-owned processes are still active");
-            Ok(AgentStop { scope: crate::StopScope::OwnedProcesses, attempt_id: id, turn_id: turn.clone(), external_writers_stopped: false,
-                detail: "Provider execution ended and app-owned processes stopped. External service and application effects are outside this receipt.".into() })
-        })
-    }
-
     pub fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
         match self {
             Self::Codex(s, _) => s.interrupt(store, outcome),

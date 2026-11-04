@@ -44,15 +44,6 @@ impl Tools {
         if store.is_standalone_chat(attempt.task_id)? {
             return Ok(Self::default());
         }
-        if store
-            .conversation_run(attempt.id)?
-            .is_some_and(|run| run.work.is_some())
-        {
-            return Ok(Self {
-                specs: crate::work::tool_specs(),
-                pending: VecDeque::new(),
-            });
-        }
         if !is_lead(store, attempt)? {
             return Ok(Self::default());
         }

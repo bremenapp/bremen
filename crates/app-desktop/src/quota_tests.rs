@@ -205,7 +205,7 @@ fn closing_does_not_wait_for_metadata_or_let_it_overwrite_the_next_host() -> Res
             p.mode(FixtureProvider::Codex, "cancel-before-submit")?;
             let check_reader = if check_cli {
                 host.settings.runtime.clients[0].compatibility = None;
-                host.cli_checks.expire();
+                host.cli_checks.reset_started();
                 host.check_cli_versions();
                 Some(host.cli_checks.worker_lifetime())
             } else {
@@ -376,7 +376,7 @@ fn connection_requests_wait_for_the_previous_provider() -> Result<()> {
                 Instant::now() < deadline,
                 "Queued connections did not finish"
             );
-            host.dispatch(Request::ConnectionStatus {})?;
+            host.dispatch(Request::Home { before: None })?;
             std::thread::sleep(Duration::from_millis(10));
         }
         let home = host.dispatch(Request::Home { before: None })?;
@@ -471,7 +471,7 @@ fn selected_assignment(host: &AppHost) -> Assignment {
 }
 
 #[test]
-fn daily_timeout_is_rechecked_at_execution_and_the_saved_error_is_cleared() -> Result<()> {
+fn startup_timeout_is_rechecked_at_execution_and_the_saved_error_is_cleared() -> Result<()> {
     let (p, mut host) = fixture()?;
     host.cli_checks.stop();
     // Missing evidence also represents settings written before connection receipts were stored.
@@ -480,13 +480,13 @@ fn daily_timeout_is_rechecked_at_execution_and_the_saved_error_is_cleared() -> R
     host.save_settings(&next)?;
     host.replace_settings(next)?;
     p.mode(FixtureProvider::Codex, "pause-model-list")?;
-    host.cli_checks.expire();
+    host.cli_checks.reset_started();
     host.check_cli_versions();
     let deadline = Instant::now() + Duration::from_secs(60);
     while host.cli_checks.busy() {
         ensure!(
             Instant::now() < deadline,
-            "The daily metadata timeout did not finish"
+            "The startup metadata timeout did not finish"
         );
         std::thread::sleep(Duration::from_millis(10));
         host.dispatch(Request::Home { before: None })?;
@@ -495,7 +495,7 @@ fn daily_timeout_is_rechecked_at_execution_and_the_saved_error_is_cleared() -> R
     let reason = failed
         .connection_error
         .as_deref()
-        .context("The daily check must record its timeout")?;
+        .context("The startup check must record its timeout")?;
     assert!(failed
         .executable
         .parent()

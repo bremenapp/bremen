@@ -900,24 +900,6 @@ impl ClaudeAttempt {
             && self.native.stop_requests.is_empty()
     }
 
-    /// After `settle_native`, lets the same attempt start another turn. The
-    /// writer receipt for this turn is collected with the handoff's receipt.
-    pub fn defer_native_stop(&mut self, store: &mut Store) -> Result<()> {
-        ensure!(
-            self.native_turn_quiet(),
-            "Could not confirm Claude turn termination"
-        );
-        let turn = self
-            .state
-            .turn_id
-            .clone()
-            .context("The Claude turn number is missing")?;
-        if !self.state.deferred_turns.contains(&turn) {
-            self.state.deferred_turns.push(turn);
-        }
-        store.save_provider_state(self.state.attempt_id, &self.state)
-    }
-
     pub fn confirm_native_stop(&mut self, store: &mut Store, receipt: &AgentStop) -> Result<()> {
         ensure!(
             self.state.queue_cleared

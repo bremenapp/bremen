@@ -49,7 +49,7 @@ fn failed_requests_and_connection_checks_are_recorded_without_their_payloads() {
     );
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        let home = request(json!({"op": "connection_status"}));
+        let home = request(json!({"op": "home"}));
         if home["data"]["connection"]["stage"] == "failed" {
             break;
         }

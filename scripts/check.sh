@@ -50,7 +50,6 @@ step() {
 
 # Keep short fixture startup/cleanup checks in a separate serial pass.
 serial='codex::runtime::tests::handshake_is_bounded_and_reaps_the_host_on_success_and_failure
-conversations::tests::quota_before_a_queued_turn_does_not_continue_the_completed_work
 git_workspace::tests::creation::cancel_hanging_fetch_stops_the_transfer_and_does_not_start_locally
 git_workspace::tests::killed_checkout_host_never_replays_or_exposes_partial_files
 interactive::tests::blocked_tasks::application_recovery_survives_view_detach_and_shutdown_keeps_unconfirmed_input
@@ -164,6 +163,8 @@ elif [ -n "$core_lib" ]; then
   step core-unit cargo test -p app-core --lib --locked -- $skip $core_lib
 fi
 for name in $(printf '%s\n' $core_tests | sort -u); do
+  # Deleted integration test files no longer define Cargo targets.
+  [ -f "crates/app-core/tests/$name.rs" ] || continue
   step "core-$name" cargo test -p app-core --test "$name" --locked
 done
 # A changed module runs the serial tests whose names it prefixes.

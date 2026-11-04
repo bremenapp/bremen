@@ -395,27 +395,13 @@ mod tests {
         let connect = CString::new(json!({"op":"connect", "client":{"provider":"codex","executable":client.executable}, "workspace":project.workspace, "max_percent":90.0}).to_string())?;
         let connected = call(Some(&connect));
         assert_eq!(connected["ok"], true, "{connected}");
-        let models = &connected["data"]["home"]["catalog"];
-        let model = models.as_array().unwrap().first().unwrap()["model"].clone();
-        let create = CString::new(json!({"op":"conversation","request":{
-            "action":"create","workspace":null,"settings":{
-                "model":model,"billing":"Subscription","instructions":"Follow the user's request",
-                "selection":{"preferences":{"model":{"mode":"auto"},"effort":{"mode":"auto"},"speed":"standard"},"effort":{"kind":"level","value":"low"},"reason":"User choice"},
-                "writes_workspace":true
-            }
-        }}).to_string())?;
-        let created = call(Some(&create));
-        assert_eq!(created["ok"], true, "{created}");
-        let conversation_id = created["data"]["conversation"]["id"].as_i64().unwrap();
-        let send = CString::new(json!({"op":"conversation","request":{"action":"send","conversation_id":conversation_id,"client_id":"ffi-input","text":"Keep this message","source":null}}).to_string())?;
-        let saved = call(Some(&send));
-        assert_eq!(saved["ok"], true, "{saved}");
-        assert_eq!(saved["data"]["execution"]["phase"], "idle");
-        assert_eq!(saved["data"]["messages"][0]["text"], "Keep this message");
-        assert_eq!(
-            call(Some(&send))["data"]["messages"],
-            saved["data"]["messages"]
-        );
+        for request in [
+            json!({"op":"conversation","request":{"action":"list"}}),
+            json!({"op":"work","request":{"action":"list_teams"}}),
+        ] {
+            let retired = CString::new(request.to_string())?;
+            assert_eq!(call(Some(&retired))["ok"], false);
+        }
         let mut current: libc::sigset_t = 0;
         // SAFETY: current is writable; null input queries this thread without changing it.
         unsafe {

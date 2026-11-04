@@ -11,7 +11,6 @@ pub(super) struct Schema {
     /// another client receives the tag in listings or filters its sidebar.
     pub source_tag_supported: bool,
     pub role_tools: bool,
-    pub steering: bool,
 }
 
 pub(super) fn check(executable: &Path, workspace: &Path, check: &Check) -> Result<Schema> {
@@ -412,9 +411,6 @@ fn validate(requests: &Value, approvals: &Value, events: &Value, check: &Check) 
     Ok(Schema {
         source_tag_supported,
         role_tools,
-        steering: parameters(requests, "turn/steer", "TurnSteerParams")
-            && field(requests, "TurnSteerParams", "threadId", json!("thread"))
-            && field(requests, "TurnSteerParams", "expectedTurnId", json!("turn")),
     })
 }
 

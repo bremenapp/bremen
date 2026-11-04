@@ -1214,7 +1214,7 @@ impl ClaudeAttempt {
             if let Err(error) = this.refresh(store) {
                 // --resume can exit before initialization when the CLI lost its
                 // transcript. No user turn or native tool was sent on this process.
-                if (attempt.question_for.is_some() || store.conversation_run(attempt.id)?.is_some())
+                if attempt.question_for.is_some()
                     && this.state.resumed
                     && this.state.turns_started == 0
                     && !this.state.external_writers_possible

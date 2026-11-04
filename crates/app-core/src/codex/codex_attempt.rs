@@ -292,7 +292,6 @@ pub struct CodexDiscovery {
     /// New threads carry the hidden desktop source only when the schema declares it.
     pub(crate) source_tag_supported: bool,
     pub(crate) role_tools: bool,
-    pub(crate) steering: bool,
     pub(super) executable: PathBuf,
     pub(super) codex_home: runtime::Home,
     pub(super) profile: Option<PathBuf>,
@@ -431,7 +430,6 @@ impl CodexDiscovery {
                 .clone(),
             source_tag_supported: evidence.source_tag_supported,
             role_tools: evidence.role_tools,
-            steering: evidence.steering,
             executable: executable.clone(),
             codex_home,
             profile: client.profile.clone(),
@@ -697,7 +695,6 @@ impl CodexDiscovery {
             unverified: Vec::new(),
             source_tag_supported: schema.source_tag_supported,
             role_tools: schema.role_tools,
-            steering: schema.steering,
             executable: executable.into(),
             codex_home: check.require("runtime home identity", runtime::home(&initialized))?,
             profile: profile.map(Path::to_path_buf),
@@ -731,8 +728,6 @@ pub struct CodexAttempt {
     pub(super) running: Option<RunningProcess>,
     // The thread-idle receipt remains valid while retrying persistence after EOF.
     closing_idle: Option<bool>,
-    steering: bool,
-    steer_deferred_turn: Option<String>,
     pub(super) wire: Wire,
     pub(super) state: CodexState,
     pub(super) assignment: Assignment,
@@ -832,8 +827,6 @@ impl CodexAttempt {
         let mut this = Self {
             running: Some(running),
             closing_idle: None,
-            steering: discovery.steering,
-            steer_deferred_turn: None,
             wire,
             state: CodexState {
                 workspace: Some(workspace.clone()),
@@ -1170,97 +1163,6 @@ impl CodexAttempt {
                 self.state.protocol_failed = true;
                 store.save_provider_state(attempt.id, &self.state)?;
                 Err(error)
-            }
-        }
-    }
-
-    pub(crate) fn supports_steering(&self) -> bool {
-        self.steering
-            && self
-                .steer_deferred_turn
-                .as_ref()
-                .is_none_or(|turn| Some(turn) != self.state.turn_id.as_ref())
-    }
-
-    /// Append input to the exact current turn without changing its settings,
-    /// starting another turn, or interrupting an active tool.
-    pub(crate) fn steer_turn(
-        &mut self,
-        store: &mut Store,
-        input: &str,
-        cancelled: impl Fn() -> bool,
-    ) -> crate::providers::InputSubmission {
-        use crate::providers::InputSubmission;
-        if !self.supports_steering() || self.state.turn_status != Some(TurnStatus::Running) {
-            return InputSubmission::Deferred;
-        }
-        let mut sent = false;
-        let mut target = None;
-        let result = (|| -> Result<bool> {
-            ensure!(!input.trim().is_empty(), "Codex input is empty");
-            ensure!(
-                !self.state.protocol_failed,
-                "The Codex connection needs recovery"
-            );
-            // Drain pending frames through the normal poll path before issuing
-            // metadata RPCs, including a partial frame left by the previous try.
-            self.wire.ensure_input_idle()?;
-            self.refresh_quota(store)?;
-            // Metadata replies can contain completion events for the old turn.
-            if self.state.turn_status != Some(TurnStatus::Running) {
-                return Ok(false);
-            }
-            let turn = self
-                .state
-                .turn_id
-                .clone()
-                .context("The active Codex turn is missing")?;
-            target = Some(turn.clone());
-            let params = json!({"threadId":self.state.thread_id,
-                "expectedTurnId":turn, "input":[{"type":"text","text":input}]});
-            let id = store.activate_provider_action(
-                self.state.attempt_id,
-                &self.state,
-                &self.policy,
-                &self.state.quota.observations,
-                false,
-                || {
-                    ensure!(
-                        !cancelled(),
-                        "Follow-up delivery was cancelled before submission"
-                    );
-                    // The metadata reply may share a read with an account,
-                    // quota or terminal event. Do not send ahead of that event.
-                    self.wire.ensure_input_idle()?;
-                    sent = true;
-                    self.wire.request("turn/steer", params)
-                },
-            )?;
-            let response = self.wait_response(store, id, "turn/steer")?;
-            ensure!(
-                response.get("turnId").and_then(Value::as_str) == Some(turn.as_str()),
-                "Codex acknowledged follow-up input for a different turn"
-            );
-            Ok(true)
-        })();
-        match result {
-            Ok(true) => InputSubmission::Accepted,
-            Ok(false) => InputSubmission::Deferred,
-            Err(error) if error.is::<wire::SteerDeferred>() => {
-                self.steer_deferred_turn = target;
-                InputSubmission::Deferred
-            }
-            Err(error) if !sent && error.is::<crate::providers::ApprovalPendingInput>() => {
-                InputSubmission::Deferred
-            }
-            Err(error) if !sent => InputSubmission::NotSent(error),
-            Err(error) => {
-                self.state.protocol_failed = true;
-                let result = store.save_provider_state(self.state.attempt_id, &self.state);
-                InputSubmission::Uncertain(match result {
-                    Ok(()) => error,
-                    Err(save) => anyhow::anyhow!("{error:#}; saving connection failure: {save:#}"),
-                })
             }
         }
     }

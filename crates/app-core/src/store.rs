@@ -601,6 +601,7 @@ pub struct Store {
     pub(crate) metadata_policy: Option<crate::MetadataPolicy>,
     pub(crate) live_policy: Option<std::sync::Arc<std::sync::RwLock<Policy>>>,
     pub(crate) db: Connection,
+    legacy_conversations: bool,
     pub(crate) path: PathBuf,
     #[cfg(target_os = "macos")]
     pub(crate) capture: crate::timeline::Capture,
@@ -688,10 +689,11 @@ impl Store {
         #[cfg(target_os = "macos")]
         crate::attachment::install(&db)?;
         crate::thread::install(&db)?;
-        #[cfg(target_os = "macos")]
-        crate::conversations::conversation_store::install(&db)?;
-        #[cfg(target_os = "macos")]
-        crate::work::install(&db)?;
+        // Retain old records without installing the retired conversation/work schema.
+        let legacy_conversations: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations')",
+            [], |row| row.get(0),
+        )?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
         // Opening another connection is not proof that another runtime died.
@@ -703,6 +705,7 @@ impl Store {
             live_policy: None,
             connections: Default::default(),
             metadata_policy: None,
+            legacy_conversations,
             db,
             path,
             #[cfg(target_os = "macos")]
@@ -736,6 +739,16 @@ impl Store {
         task(&self.db, id)
     }
 
+    /// SQL for hidden execution containers retained from the retired conversation path.
+    /// Avoid installing compatibility tables or temporary schemas on fresh stores.
+    pub(crate) fn legacy_conversation_tasks(&self) -> &'static str {
+        if self.legacy_conversations {
+            "SELECT execution_task FROM conversations"
+        } else {
+            "SELECT NULL WHERE 0"
+        }
+    }
+
     /// Recent tasks in one committed view. Page by the last returned ID, without
     /// loading execution history or starting a runtime.
     pub fn tasks(&self, before: Option<i64>, limit: usize) -> Result<Vec<Task>> {
@@ -744,11 +757,8 @@ impl Store {
             "task page must contain 1–100 entries"
         );
         let tx = self.db.unchecked_transaction()?;
-        #[cfg(target_os = "macos")]
-        let sql = "SELECT id FROM tasks WHERE id < ?1 AND id NOT IN (SELECT task_id FROM task_trash) AND id NOT IN (SELECT task_id FROM task_details WHERE archived=1) AND id NOT IN (SELECT execution_task FROM conversations) ORDER BY id DESC LIMIT ?2";
-        #[cfg(not(target_os = "macos"))]
-        let sql = "SELECT id FROM tasks WHERE id < ?1 AND id NOT IN (SELECT task_id FROM task_trash) AND id NOT IN (SELECT task_id FROM task_details WHERE archived=1) ORDER BY id DESC LIMIT ?2";
-        let mut query = tx.prepare(sql)?;
+        let sql = format!("SELECT id FROM tasks WHERE id < ?1 AND id NOT IN (SELECT task_id FROM task_trash) AND id NOT IN (SELECT task_id FROM task_details WHERE archived=1) AND id NOT IN ({}) ORDER BY id DESC LIMIT ?2", self.legacy_conversation_tasks());
+        let mut query = tx.prepare(&sql)?;
         let ids = query.query_map(params![before.unwrap_or(i64::MAX), limit as i64], |r| {
             r.get(0)
         })?;
@@ -956,17 +966,10 @@ impl Store {
             observed.validate(&tx, &task)?;
             let saved =
                 latest_checkpoint(&tx, task.id)?.context("missing provider input checkpoint")?;
-            let independent: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM conversation_runs WHERE attempt_id=?1)",
-                [id],
-                |row| row.get(0),
-            )?;
-            if !independent {
-                ensure!(
-                    observed.revision == saved.workspace_revision,
-                    "artifacts changed before native turn submission; reconcile before continuing"
-                );
-            }
+            ensure!(
+                observed.revision == saved.workspace_revision,
+                "artifacts changed before native turn submission; reconcile before continuing"
+            );
         }
         let mut policy = policy.clone();
         crate::limits::apply_grants(&tx, value.task_id, &mut policy)?;
