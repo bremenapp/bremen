@@ -1,7 +1,63 @@
 //! Plain task instructions. The session retains earlier tool calls and reports.
 use super::{
-    Assignment, CrewConfig, ModelRequest, Prompt, PromptInput, PromptShape, Result, Store, Workflow,
+    Assignment, CrewConfig, ModelRequest, Prompt, PromptInput, PromptShape, Purpose, Result,
+    RoleCall, Store, Workflow,
 };
+
+// Product decision: restored role calls share a 32 KiB budget, including labels
+// and recovery guidance, with at most 8 KiB per call. Keep the newest calls first
+// so a long task cannot crowd out its latest result. Preserve UTF-8 prefixes:
+// reports should lead with the requested result. Limit instructions to 1 KiB and
+// role labels to 256 bytes so they cannot consume the report allowance. An
+// entry needs at least 2 KiB to fit this metadata and useful report text. Full
+// records remain in history; these are input limits, not storage limits.
+pub(super) const REPORTS_BYTES: usize = 32 * 1024;
+pub(super) const CALL_BYTES: usize = 8 * 1024;
+const OLDER_REPORTS: &str = "\n\n[Older role reports omitted; use team_history to find their attempt_id, then read the full report with report_offset=0 and follow next_report_offset.]";
+
+fn restored_call(call: &RoleCall, budget: usize) -> String {
+    let (role, role_cut) = crate::timeline::clip(&call.role, 256);
+    let (instructions, instructions_cut) = crate::timeline::clip(&call.instructions, 1024);
+    let header = format!(
+        "{role} ({:?}, attempt_id={}):\nInstructions:\n{instructions}\nReport:\n",
+        call.purpose, call.attempt_id,
+    );
+    let notice = format!(
+        "\n[truncated; use team_history with attempt_id={} for saved instructions, or add report_offset=0 for the full report and follow next_report_offset.]",
+        call.attempt_id,
+    );
+    let report = call
+        .report
+        .as_deref()
+        .unwrap_or("Interrupted; no completed report. Inspect actual work before continuing.");
+    if !role_cut && !instructions_cut && header.len() + report.len() <= budget {
+        return format!("{header}{report}");
+    }
+    let (report, _) = crate::timeline::clip(report, budget - header.len() - notice.len());
+    format!("{header}{report}{notice}")
+}
+
+fn restored_reports(flow: &Workflow) -> String {
+    let mut reports = String::new();
+    for call in flow
+        .calls
+        .iter()
+        .rev()
+        .filter(|call| call.question_for.is_none())
+    {
+        // Reserve space for the omission notice even when all calls fit.
+        let remaining = (REPORTS_BYTES - reports.len() - OLDER_REPORTS.len()).saturating_sub(2);
+        if remaining < 2 * 1024 {
+            reports.push_str(OLDER_REPORTS);
+            break;
+        }
+        if !reports.is_empty() {
+            reports.push_str("\n\n");
+        }
+        reports.push_str(&restored_call(call, remaining.min(CALL_BYTES)));
+    }
+    reports
+}
 
 pub(super) fn session_rules(assignment: &Assignment, crew: &CrewConfig) -> Result<String> {
     let role = crew.role(&assignment.role)?;
@@ -74,12 +130,20 @@ pub(super) fn build(
             format!("Instructions:\n{}", request.instructions),
         );
     }
+    if !lead {
+        // A resumed CLI retains its original session instructions. Attach the
+        // current purpose's report contract to every role input without changing
+        // the lead-authored instructions saved in the request and call history.
+        let mut contract = "Role report contract: Report only what was requested. Distinguish observed results from judgments. Include facts the next role needs: paths, commands, what you verified and what you could not verify. Omit greetings, preambles and process narration.".to_owned();
+        if request.purpose == Purpose::ReadOnly {
+            contract.push_str(" Use structured bullets only. Start each bullet with an exact file path, name, type or line number; put details in nested bullets.");
+        }
+        push("report_contract", contract);
+    }
     let mut message_ids = Vec::new();
     if lead {
         if !resumed {
-            let reports = flow.calls.iter().filter(|call| call.question_for.is_none()).map(|c| format!("{} ({:?}):\n{}\nReport:\n{}", c.role, c.purpose, c.instructions,
-                c.report.as_deref().unwrap_or("Interrupted; no completed report. Inspect actual work before continuing."))).collect::<Vec<_>>().join("\n\n");
-            push("reports", reports);
+            push("reports", restored_reports(flow));
             if let Some(response) = flow.last_response.as_ref().filter(|response| {
                 *response != &flow.feedback && *response != &request.instructions
             }) {

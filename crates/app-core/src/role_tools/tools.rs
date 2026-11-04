@@ -85,7 +85,7 @@ pub(crate) fn specs(crew: &CrewConfig) -> Vec<Value> {
     let mut specs: Vec<_> = crew.roles.iter().enumerate().filter(|(_, role)| lead != Some(role.id.as_str())).map(|(index, role)| {
         let instructions: String = role.instructions.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(320).collect();
         let required = if role.required { "\nthe user marked this role as required for this team" } else { "" };
-        json!({"name":name(index),"description":format!("{}: {}{}", role.name, instructions, required),
+        json!({"name":name(index),"description":format!("{}: {}{}\nSpecify the result you need and the relevant paths or references.", role.name, instructions, required),
             "inputSchema":{"type":"object","properties":{
                 "instructions":{"type":"string","description":"Instructions for this role"},
                 "purpose":{"type":"string","enum":["work","read_only","review"]}},
@@ -94,7 +94,8 @@ pub(crate) fn specs(crew: &CrewConfig) -> Vec<Value> {
     specs.push(json!({"name":super::HISTORY,"description":"Read this task's saved role instructions, reports, commands, exit codes, output tails, tools, changed files and checkpoint notes. Omit attempt_id for the whole task. Use call attempt_id values to inspect a role; continue with next_offset. Truncated fields are marked. This reads saved evidence without running a model or process, including when restoring context in a new lead session.",
         "inputSchema":{"type":"object","properties":{
             "attempt_id":{"type":"integer"},"offset":{"type":"integer","minimum":0},
-            "max_bytes":{"type":"integer","minimum":4096,"maximum":49152}},"additionalProperties":false}}));
+            "max_bytes":{"type":"integer","minimum":4096,"maximum":49152},
+            "report_offset":{"type":"integer","minimum":0,"description":"With attempt_id, read a full saved report in pages: start at byte offset 0, then follow next_report_offset; omit offset."}},"additionalProperties":false}}));
     specs.push(json!({"name":TITLE,"description":"Name the task once in the request's language, a few words, before other tool calls.",
         "inputSchema":{"type":"object","properties":{"title":{"type":"string","minLength":1}},
             "required":["title"],"additionalProperties":false}}));

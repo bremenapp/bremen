@@ -395,6 +395,7 @@ fn a_new_lead_gets_plain_reports_while_a_resumed_lead_keeps_its_context() -> Res
         .text
         .contains("The previous lead found the failing input"));
     assert!(resumed.input.total_bytes < fresh.input.total_bytes);
+    assert!(!resumed.input.pieces.contains_key("reports"));
     assert!(!fresh.input.decision_repair);
     let (worker, _) = prompt::build(&f.store, &f.flow, &f.flow.source, false, false)?;
     assert!(!worker.input.pieces.contains_key("task"));
@@ -409,6 +410,237 @@ fn a_new_lead_gets_plain_reports_while_a_resumed_lead_keeps_its_context() -> Res
             .count(),
         1
     );
+    Ok(())
+}
+
+#[test]
+fn role_inputs_apply_the_current_report_contract_without_rewriting_instructions() -> Result<()> {
+    let f = Fixture::try_new()?;
+    let crew = f.store.task_crew_revision(f.flow.task_id)?;
+    let index = crew
+        .config
+        .roles
+        .iter()
+        .position(|r| r.id == "implementation")
+        .unwrap();
+    let instructions = "Inspect src/例.rs\nKeep the exact names and commands.\n";
+    for purpose in [Purpose::ReadOnly, Purpose::Review, Purpose::Work] {
+        let call = crate::role_tools::Call {
+            receipt: json!(1),
+            name: crate::role_tools::name(index),
+            arguments: json!({"instructions":instructions,"purpose":purpose}),
+        };
+        let request = workflow::role_request(&crew, &f.flow, &call)?;
+        assert_eq!(request.instructions, instructions);
+        assert_eq!(call.arguments["instructions"], instructions);
+        for resumed in [false, true] {
+            let (input, _) = prompt::build(&f.store, &f.flow, &request, false, resumed)?;
+            assert!(input.text.contains(instructions));
+            assert!(input.text.contains("Report only what was requested."));
+            assert!(input
+                .text
+                .contains("Distinguish observed results from judgments."));
+            assert!(input
+                .text
+                .contains("paths, commands, what you verified and what you could not verify"));
+            assert!(input
+                .text
+                .contains("Omit greetings, preambles and process narration."));
+            assert_eq!(
+                input.text.contains("Use structured bullets only."),
+                purpose == Purpose::ReadOnly
+            );
+            assert_eq!(input.text.contains("Start each bullet with an exact file path, name, type or line number; put details in nested bullets."), purpose == Purpose::ReadOnly);
+            assert_eq!(input.input.total_bytes, input.text.len() as u64);
+            assert!(input.input.pieces.contains_key("report_contract"));
+        }
+    }
+    for resumed in [false, true] {
+        let (lead, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, resumed)?;
+        assert!(!lead.text.contains("Role report contract:"));
+        assert!(!lead.input.pieces.contains_key("report_contract"));
+    }
+    Ok(())
+}
+
+#[test]
+fn restored_reports_bound_each_call_and_the_total_with_newest_calls_first() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    for index in 1..=30 {
+        f.record("implementation", Purpose::Work)?;
+        let call = f.flow.calls.last_mut().unwrap();
+        call.instructions = format!("instructions-{index}: {}", "指示\n".repeat(2000));
+        call.report = Some(format!(
+            "result-{index}: {}END-{index}",
+            "결과🦀\n".repeat(5000)
+        ));
+    }
+    // A private question must neither consume the budget nor displace results.
+    f.record("implementation", Purpose::ReadOnly)?;
+    f.flow.calls.last_mut().unwrap().question_for = Some(30);
+    f.flow.calls.last_mut().unwrap().report = Some("Private role answer".repeat(10000));
+    let saved = serde_json::to_value(&f.flow.calls)?;
+    let (fresh, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, false)?;
+    let start = fresh
+        .text
+        .find("implementation (Work, attempt_id=30):")
+        .unwrap();
+    let bytes = fresh.input.pieces["reports"] as usize;
+    let reports = &fresh.text[start..start + bytes];
+    assert!(bytes <= prompt::REPORTS_BYTES);
+    assert_eq!(fresh.input.total_bytes, fresh.text.len() as u64);
+    assert_eq!(
+        fresh.input.total_bytes,
+        fresh.input.pieces.values().sum::<u64>() + 2 * (fresh.input.pieces.len() as u64 - 1)
+    );
+    assert!(reports.contains("result-30:"));
+    assert!(reports.find("result-30:") < reports.find("result-29:"));
+    assert!(!reports.contains("result-1:"));
+    assert!(!reports.contains("END-30"));
+    assert!(!fresh.text.contains("Private role answer"));
+    assert!(reports.contains("[truncated; use team_history with attempt_id=30"));
+    assert!(reports.contains("report_offset=0"));
+    assert!(reports.contains("[Older role reports omitted; use team_history"));
+    let entries = reports
+        .split("\n\n[Older role reports omitted")
+        .next()
+        .unwrap();
+    for entry in entries.split("\n\n") {
+        assert!(entry.len() <= prompt::CALL_BYTES);
+    }
+    assert_eq!(serde_json::to_value(&f.flow.calls)?, saved);
+    let (resumed, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, true)?;
+    assert!(!resumed.input.pieces.contains_key("reports"));
+    assert!(!resumed.text.contains("result-30:"));
+    // ASCII fills the last allowance exactly; even the separator must fit.
+    for call in &mut f.flow.calls {
+        call.report = Some("x".repeat(40000));
+    }
+    let (exact, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, false)?;
+    assert!(exact.input.pieces["reports"] <= prompt::REPORTS_BYTES as u64);
+    Ok(())
+}
+
+#[test]
+fn standalone_chat_has_no_report_contract_or_coordination_tools() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    f.store.db.execute(
+        "INSERT INTO task_details(task_id,chat) VALUES(?1,1) ON CONFLICT(task_id) DO UPDATE SET chat=1",
+        [f.flow.task_id],
+    )?;
+    let attempt = f.parent()?;
+    assert!(crate::role_tools::Tools::for_attempt(&f.store, &attempt)?
+        .specs
+        .is_empty());
+    assert_eq!(
+        session_instructions(&f.store, &attempt)?,
+        "Respond to the user's messages in their language. Use the available CLI tools when needed for their request."
+    );
+    for resumed in [false, true] {
+        let (input, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, resumed)?;
+        assert!(!input.input.pieces.contains_key("report_contract"));
+        assert!(!input.input.pieces.contains_key("reports"));
+        assert!(!input.input.pieces.contains_key("completion"));
+        assert!(!input.text.contains("team_history"));
+    }
+    Ok(())
+}
+
+#[test]
+fn restored_reports_keep_short_and_interrupted_calls_and_bound_long_labels() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    f.record("implementation", Purpose::Work)?;
+    f.record("verification", Purpose::Review)?;
+    f.flow.calls[1].report = None;
+    let (fresh, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, false)?;
+    assert!(fresh.text.contains("Observed files"));
+    assert!(fresh
+        .text
+        .contains("Interrupted; no completed report. Inspect actual work before continuing."));
+    assert!(!fresh.text.contains("[truncated"));
+    f.flow.calls[1].role = "역할".repeat(10000);
+    f.flow.calls[1].instructions = "instruction".repeat(10000);
+    let (bounded, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, false)?;
+    assert!(bounded.input.pieces["reports"] <= (2 * prompt::CALL_BYTES + 2) as u64);
+    assert!(bounded
+        .text
+        .contains("[truncated; use team_history with attempt_id=2"));
+    assert!(bounded.text.contains("Interrupted; no completed report."));
+    Ok(())
+}
+
+#[test]
+fn history_recovers_the_full_saved_report_in_bounded_pages() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let parent = f.parent()?;
+    let child = f.child(parent.id)?;
+    let report = format!("{}FINAL RESULT", "한🦀\n\"\\\u{0001}".repeat(10000));
+    f.record("implementation", Purpose::Work)?;
+    f.flow.calls[0].attempt_id = child.id;
+    f.flow.calls[0].report = Some(report.clone());
+    f.store.save_workflow(&mut f.flow)?;
+    let (fresh, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, false)?;
+    assert!(!fresh.text.contains("FINAL RESULT"));
+    for budget in [4096, 49152] {
+        let mut offset = 0;
+        let mut recovered = String::new();
+        loop {
+            let text = crate::role_tools::History {
+                attempt_id: Some(child.id),
+                report_offset: Some(offset),
+                max_bytes: Some(budget),
+                ..Default::default()
+            }
+            .read(&f.store, f.flow.task_id)?;
+            assert!(text.len() <= budget);
+            let page: serde_json::Value = serde_json::from_str(&text)?;
+            assert_eq!(page["attempt_id"], child.id);
+            assert_eq!(page["report_offset"], offset);
+            recovered.push_str(page["report"].as_str().unwrap());
+            let Some(next) = page["next_report_offset"].as_u64() else {
+                break;
+            };
+            assert!(next as usize > offset);
+            offset = next as usize;
+        }
+        assert_eq!(recovered, report);
+    }
+    let history = |attempt_id, report_offset, offset| {
+        crate::role_tools::History {
+            attempt_id,
+            report_offset: Some(report_offset),
+            offset,
+            ..Default::default()
+        }
+        .read(&f.store, f.flow.task_id)
+    };
+    assert!(history(None, 0, 0).is_err());
+    assert!(history(Some(parent.id), 0, 0).is_err());
+    assert!(history(Some(child.id), 1, 0).is_err()); // Inside a UTF-8 character.
+    assert!(history(Some(child.id), usize::MAX, 0).is_err());
+    assert!(history(Some(child.id), 0, 1).is_err());
+    let end: serde_json::Value = serde_json::from_str(&history(Some(child.id), report.len(), 0)?)?;
+    assert_eq!(end["report"], "");
+    assert!(end["next_report_offset"].is_null());
+    let other = f
+        .store
+        .create_task("Other task", &f.store.task(f.flow.task_id)?.workspace)?;
+    assert!(crate::role_tools::History {
+        attempt_id: Some(child.id),
+        report_offset: Some(0),
+        ..Default::default()
+    }
+    .read(&f.store, other.id)
+    .is_err());
+    f.flow.calls[0].report = None;
+    f.store.save_workflow(&mut f.flow)?;
+    assert!(crate::role_tools::History {
+        attempt_id: Some(child.id),
+        report_offset: Some(0),
+        ..Default::default()
+    }
+    .read(&f.store, f.flow.task_id)
+    .is_err());
     Ok(())
 }
 
