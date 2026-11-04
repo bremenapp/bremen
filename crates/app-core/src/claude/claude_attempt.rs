@@ -1143,7 +1143,8 @@ impl ClaudeAttempt {
         )?;
         let session_persisted = a.writes_workspace
             || attempt.parent_attempt.is_some()
-            || attempt.question_for.is_some();
+            || attempt.question_for.is_some()
+            || crate::role_tools::is_lead(store, &attempt)?;
         if session_persisted {
             spec.args.retain(|arg| arg != "--no-session-persistence");
         }

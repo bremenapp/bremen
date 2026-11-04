@@ -186,7 +186,14 @@ mod tests {
     use std::process::Stdio;
 
     #[test]
-    fn saved_command_allows_cannot_bypass_outside_write_permission_requests() -> Result<()> {
+    fn saved_command_allows_cannot_bypass_role_write_boundaries() -> Result<()> {
+        for writes in [true, false] {
+            check_native_write_boundary(writes)?;
+        }
+        Ok(())
+    }
+
+    fn check_native_write_boundary(writes: bool) -> Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path().canonicalize()?;
         let workspace = root.join("workspace");
@@ -195,7 +202,7 @@ mod tests {
         fs::create_dir(&home)?;
         let store = Store::open(&root.join("control.db"))?;
         let mut spec = ProcessCommand::new("codex".into());
-        let policy = NativePolicy::apply(&mut spec, &store, &workspace, &home, true, None)?;
+        let policy = NativePolicy::apply(&mut spec, &store, &workspace, &home, writes, None)?;
         let mut config = json!({"permissions":{&policy.name:policy.profile},"features":{"exec_permission_approvals":false,"request_permissions_tool":true}});
         policy.verify(&config)?;
         config["features"]["exec_permission_approvals"] = json!(true);
@@ -215,7 +222,7 @@ mod tests {
             .iter()
             .map(|arg| arg.to_str().context("fixture arguments must be UTF-8"))
             .collect::<Result<_>>()?;
-        let input = json!({"root":root,"database":store.path,"args":arguments,"name":policy.name,"instructions":PERMISSION_INSTRUCTIONS});
+        let input = json!({"root":root,"database":store.path,"args":arguments,"name":policy.name,"instructions":PERMISSION_INSTRUCTIONS,"readonly":!writes});
         let mut stdin = child.stdin.take().context("missing fixture input")?;
         let stdout = child.stdout.take().context("missing fixture output")?;
         let replies = (|| -> Result<()> {

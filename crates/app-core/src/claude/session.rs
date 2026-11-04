@@ -7,7 +7,10 @@ pub(super) fn previous(
     owner: &Attempt,
     cli_version: &str,
 ) -> Result<Option<ClaudeState>> {
-    if !owner.assignment.writes_workspace && owner.question_for.is_none() {
+    if !owner.assignment.writes_workspace
+        && owner.question_for.is_none()
+        && !crate::role_tools::is_lead(store, owner)?
+    {
         return Ok(None);
     }
     let target = crate::providers::conversation_target::<ClaudeState>(store, owner)?;

@@ -51,6 +51,15 @@ fn create_selected_task(
 fn fixture() -> Result<(Project, AppHost)> {
     quota_fixture("", BTreeMap::new())
 }
+// Writer lifecycle cases use Chat, whose model retains workspace write access.
+fn chat_fixture() -> Result<(Project, AppHost)> {
+    let (p, host) = fixture()?;
+    rusqlite::Connection::open(&p.db)?.execute(
+        "INSERT INTO task_details(task_id,chat) VALUES(?1,1) ON CONFLICT(task_id) DO UPDATE SET chat=1",
+        [p.task.id],
+    )?;
+    Ok((p, host))
+}
 fn quota_fixture(mode: &str, limits: BTreeMap<String, f64>) -> Result<(Project, AppHost)> {
     let mut p = Project::try_new()?;
     let client = p.fixture(FixtureProvider::Codex)?;
@@ -174,6 +183,7 @@ fn command(p: &Project, host: &AppHost, code: &str) -> Result<()> {
     payload["native_commands"] = json!([["/usr/bin/python3", "-c", code]]);
     payload["approval"] = json!({"method":"item/commandExecution/requestApproval"});
     payload["detach"] = json!(true);
+    payload["finish"] = json!(!host.store.is_standalone_chat(p.task.id)?);
     fs::write(path, serde_json::to_vec(&payload)?)?;
     Ok(())
 }
@@ -466,7 +476,7 @@ fn shutdown_status_counts_detached_approval_beyond_the_home_page() -> Result<()>
 
 #[test]
 fn detached_approval_requires_new_session_and_shutdown_stops_hidden_writer() -> Result<()> {
-    let (p, mut host) = fixture()?;
+    let (p, mut host) = chat_fixture()?;
     command(&p, &host, "import time; open('started','w').close(); time.sleep(2); open('late-write','w').close(); time.sleep(30)")?;
     run(&mut host)?;
     let old = wait(&host, |s| s.pending.is_some())?;
@@ -677,7 +687,7 @@ fn worktree_creation_preserves_dirty_project() -> Result<()> {
 #[test]
 #[ignore = "creates a retained, offline-only data directory for native UI inspection"]
 fn native_ui_fixture() -> Result<()> {
-    let (p, host) = fixture()?;
+    let (p, host) = chat_fixture()?;
     command(
         &p,
         &host,
@@ -2807,7 +2817,7 @@ fn cancelled_connection_suppresses_runtime_errors_but_failure_keeps_its_reason()
 #[test]
 fn shutdown_stops_running_work_before_waiting_for_connection_metadata() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let (p, mut host) = fixture()?;
+    let (p, mut host) = chat_fixture()?;
     let stalled = p.root.path().join("stalled-cli");
     let release = p.root.path().join("release-metadata");
     fs::write(

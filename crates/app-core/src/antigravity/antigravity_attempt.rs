@@ -1092,7 +1092,8 @@ impl AntigravityAttempt {
                     && outcome == Outcome::Succeeded
                     && (self.assignment.writes_workspace
                         || attempt.parent_attempt.is_some()
-                        || attempt.question_for.is_some())
+                        || attempt.question_for.is_some()
+                        || crate::role_tools::is_lead(store, &attempt)?)
                     && self.state.fully_idle
                     && self.state.usage_current
                     && self.state.turn_status == Some(TurnStatus::Completed)

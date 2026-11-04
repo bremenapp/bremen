@@ -460,10 +460,19 @@ impl<H: Host> Runner<'_, H> {
         &mut self,
         store: &mut Store,
         flow: &mut Workflow,
-        request: ModelRequest,
+        mut request: ModelRequest,
         parent: Option<i64>,
     ) -> Result<RunResult> {
         let crew = store.task_crew_revision(flow.task_id)?;
+        // Apply the current execution policy to each new Lead attempt, including
+        // requests restored from older workflows, without editing pinned roles.
+        if parent.is_none()
+            && flow.role_question.is_none()
+            && crew.config.orchestrator.as_deref() == Some(request.role.as_str())
+            && !store.is_standalone_chat(flow.task_id)?
+        {
+            request.purpose = Purpose::ReadOnly;
+        }
         request.validate(&crew)?;
         flow.action = Action::Model {
             request: request.clone(),

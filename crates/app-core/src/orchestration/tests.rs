@@ -190,6 +190,9 @@ fn completion_protocol_is_attached_to_the_lead_not_delegated_roles() -> Result<(
     let mut assignment = f.flow.source.assignment(f.flow.crew);
     let rules = prompt::session_rules(&assignment, &crew.config)?;
     assert!(rules.contains("call team_finish before your final report"));
+    assert!(rules
+        .contains("Delegate implementation, builds and tests to roles called with purpose=work"));
+    assert!(rules.contains("keep the Lead read-only and verify their results and evidence"));
     assignment.role = crew
         .config
         .roles

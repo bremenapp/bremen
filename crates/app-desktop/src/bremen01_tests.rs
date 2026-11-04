@@ -32,6 +32,13 @@ fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history(
     let old_work_ms = host.store.report(id)?.totals.active_ms;
     let old_attempts = host.store.report(id)?.attempts.len();
     assert_eq!(old_attempts, 1);
+    assert!(
+        host.store.report(id)?.attempts[0]
+            .attempt
+            .assignment
+            .writes_workspace
+    );
+    assert!(host.store.task(id)?.workspace.join("result.txt").exists());
     assert_eq!(host.store.task_crew_revision(id)?.config.roles.len(), 1);
     let settings = host.store.chat_settings(id)?;
     let control = snapshot(&host)?;
@@ -69,6 +76,15 @@ fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history(
     assert_eq!(promoted["task_id"], id);
     approve_fixture_file(&mut host)?;
     assert!(!host.store.is_standalone_chat(id)?);
+    assert!(host.store.report(id)?.attempts[old_attempts..]
+        .iter()
+        .all(|run| !run.attempt.assignment.writes_workspace));
+    assert!(
+        host.store.report(id)?.attempts[0]
+            .attempt
+            .assignment
+            .writes_workspace
+    );
     assert_eq!(host.store.task_attachments(id)?.len(), 1);
     assert!(host.store.report(id)?.attempts.len() > old_attempts);
     assert!(host.store.report(id)?.totals.active_ms >= old_work_ms);
@@ -100,7 +116,7 @@ fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history(
     assert!(reopened.store.task(id).is_err());
     assert!(!chat_directory.exists());
     assert!(!saved_path.exists());
-    assert!(managed.directory.join("result.txt").exists());
+    assert!(!managed.directory.join("result.txt").exists());
     assert!(std::process::Command::new("/usr/bin/git")
         .current_dir(&p.workspace)
         .args(["rev-parse", "--verify", &branch])
@@ -507,17 +523,19 @@ fn session_approval_echoes_the_platform_grant_without_expanding_it() -> Result<(
         p.root.path().join("codex/native-approval-answer"),
     )?)?;
     assert_eq!(answer["result"], response);
-    assert_eq!(
-        fs::read_to_string(p.workspace.join("session-approved"))?,
-        "approved"
-    );
+    assert!(!p.workspace.join("session-approved").exists());
+    assert!(host
+        .store
+        .agent_tools(p.task.id, 0, 100)?
+        .iter()
+        .any(|run| run.status == app_core::AgentToolStatus::Failed));
     Ok(())
 }
 
 #[test]
 fn filesystem_permissions_use_native_choices_for_grants_and_declines() -> Result<()> {
     for accept in [true, false] {
-        let (p, mut host) = fixture()?;
+        let (p, mut host) = chat_fixture()?;
         command(
             &p,
             &host,
