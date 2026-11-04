@@ -37,16 +37,24 @@ final class FakeNative: NativeCalling {
       })
   }
   @discardableResult func reply(
-    _ op: String, _ value: JSON = .null, error: String? = nil, staleQuestion: Bool = false
+    _ op: String, _ value: JSON = .null, error: String? = nil, staleQuestion: Bool = false,
+    file: StaticString = #file, line: UInt = #line
   ) -> JSON {
-    let index = pending.firstIndex { $0.request["op"].text == op }!
+    guard let index = pending.firstIndex(where: { $0.request["op"].text == op }) else {
+      preconditionFailure("No pending \(op) request; pending: \(pending.map { $0.request["op"].text })", file: file, line: line)
+    }
     let item = pending.remove(at: index)
     item.completion(
       error.map { .failure(NativeFailure(message: $0, staleQuestion: staleQuestion)) }
         ?? .success(value))
     return item.request
   }
-  func request(_ op: String) -> JSON { pending.first { $0.request["op"].text == op }!.request }
+  func request(_ op: String, file: StaticString = #file, line: UInt = #line) -> JSON {
+    guard let item = pending.first(where: { $0.request["op"].text == op }) else {
+      preconditionFailure("No pending \(op) request; pending: \(pending.map { $0.request["op"].text })", file: file, line: line)
+    }
+    return item.request
+  }
 }
 @main struct AppModelTests {
   static func main() async throws {
