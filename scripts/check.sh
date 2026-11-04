@@ -13,9 +13,10 @@ set -eu
 # It waits while another checkout on this Mac runs --all so the full runs do
 # not compete for resources used by timing-sensitive process tests.
 #
-# Each step prints one line; a failed step prints its log tail. Full logs are
-# in target/check/, one file per step. Tests that use a real subscription are
-# ignored by default; their annotations name the environment they need.
+# Each step prints one line; a failed step prints its log tail locally and its
+# full log in GitHub Actions, including failures before later test binaries.
+# Full logs are in target/check/, one file per step. Tests that use a real
+# subscription are ignored by default; their annotations name the environment they need.
 
 cd "$(dirname "$0")/.."
 
@@ -43,7 +44,11 @@ step() {
     printf 'ok   %4ss  %s\n' $(($(date +%s) - start)) "$name"
   else
     printf 'FAIL %4ss  %s  (%s)\n' $(($(date +%s) - start)) "$name" "$log"
-    tail -n 60 "$log"
+    if [ "${GITHUB_ACTIONS-}" = true ]; then
+      cat "$log"
+    else
+      tail -n 60 "$log"
+    fi
     exit 1
   fi
 }
