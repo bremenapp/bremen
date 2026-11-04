@@ -678,8 +678,6 @@ struct ProviderConnectionInfo: Decodable, NativeValue, Identifiable {
   let brand_key: String
   let model_menu_order: Int
   let multiple_accounts: Bool
-  // Retained for the screen-owned provider fixture; Home no longer sends it.
-  let credits_tooltip: String?
   let executable: String?
   let inheritance: [CLIInheritance]
 }

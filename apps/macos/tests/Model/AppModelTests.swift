@@ -1539,7 +1539,7 @@ private func checkProviderMetadata() {
   let model = AppModel(native: native)
   model.open()
   var home = fixtureHome()
-  let connections = fixtureJSON(#"[{"provider":"new-cli","usage_provider":"new-vendor","display_name":"New provider","brand_key":"new-brand","model_menu_order":0,"multiple_accounts":true,"credits_tooltip":"Uses personal credits","executable":null,"inheritance":[]}]"#)
+  let connections = fixtureJSON(#"[{"provider":"new-cli","usage_provider":"new-vendor","display_name":"New provider","brand_key":"new-brand","model_menu_order":0,"multiple_accounts":true,"executable":null,"inheritance":[]}]"#)
   if case .object(var fields) = home {
     fields["connections"] = connections
     home = .object(fields)
@@ -1550,7 +1550,6 @@ private func checkProviderMetadata() {
   precondition(ProviderDirectory.name("new-vendor") == "New provider")
   precondition(ProviderDirectory.usage("new-cli") == "new-vendor")
   precondition(ProviderDirectory.info("new-cli")?.multiple_accounts == true)
-  precondition(ProviderDirectory.info("new-cli")?.credits_tooltip == "Uses personal credits")
   precondition(Palette.providerColors("new-cli") == [Palette.fog])
   precondition(Palette.providerColors("unrecognized") == [Palette.fog])
   precondition(ProviderDirectory.name("unrecognized") == "unrecognized")
