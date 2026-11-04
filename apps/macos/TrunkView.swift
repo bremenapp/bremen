@@ -813,7 +813,7 @@ struct UserBubble: View {
           Text(message.body).font(Typeface.text(13.5)).lineSpacing(3).foregroundStyle(Palette.ink).textSelection(.enabled)
         }
       }
-      .frame(maxWidth: 420, alignment: .leading).fixedSize(horizontal: true, vertical: false)
+      .capWidth(420)
       .padding(.horizontal, 14).padding(.vertical, 9)
       .background(
         UnevenRoundedRectangle(
@@ -828,6 +828,23 @@ struct UserBubble: View {
     }
     .frame(maxWidth: .infinity, alignment: .trailing)
   }
+}
+
+// Wraps its content at `width` while keeping the content's own size, so a short
+// message hugs its text and a long one wraps in full. `fixedSize` would measure
+// the height at the unwrapped width and cut the wrapped text short.
+private struct CapWidth: Layout {
+  let width: CGFloat
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    subviews.first?.sizeThatFits(ProposedViewSize(width: min(proposal.width ?? width, width), height: nil)) ?? .zero
+  }
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+  }
+}
+
+extension View {
+  fileprivate func capWidth(_ width: CGFloat) -> some View { CapWidth(width: width) { self } }
 }
 
 // The model that wrote a user-facing message, shown when a conversation model
