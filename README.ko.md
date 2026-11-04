@@ -35,3 +35,5 @@ open target/macos/release/Bremen.app
 빌드는 [product.json](product.json)에서 표시명과 고정 설치 식별자를 읽는다. 별도 테스트 데이터로 실행하려면 `DESKTOP_APP_DATA`에 절대 경로를 지정한다.
 
 작업 중에는 `./scripts/check.sh`를 실행한다. `./scripts/check-native-core.sh`는 코어와 Native 데이터 계약을 오프라인으로 확인한다.
+
+PR을 열기 전에는 `./scripts/check.sh --all`을 실행한다. Codex 샌드박스 테스트는 `PATH`에 `codex`가 있어야 하며, CI는 `@openai/codex@0.164.0`을 설치한다. 이 테스트는 별도 CLI 홈과 로컬 모의 서버를 사용하며 로그인이나 실구독 호출이 필요하지 않다.

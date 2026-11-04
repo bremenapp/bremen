@@ -35,3 +35,5 @@ open target/macos/release/Bremen.app
 The build reads the display name and fixed installation IDs from [product.json](product.json). To run with separate test data, set `DESKTOP_APP_DATA` to an absolute directory path.
 
 Run `./scripts/check.sh` during development. `./scripts/check-native-core.sh` checks the core and Native data contract offline.
+
+Run `./scripts/check.sh --all` before opening a PR. Codex sandbox tests require `codex` on `PATH`; CI installs `@openai/codex@0.164.0`. These tests use an isolated CLI home and a local mock server, with no login or real subscription calls.

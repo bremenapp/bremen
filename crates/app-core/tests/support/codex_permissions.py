@@ -11,12 +11,16 @@ from pathlib import Path
 import queue
 import signal
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
 import time
 
 fixture = json.loads(sys.stdin.readline())
+codex = shutil.which('codex')
+if codex is None:
+    sys.exit('Offline permission tests require codex on PATH (CI uses @openai/codex@0.164.0); no login or subscription is needed.')
 root = Path(fixture['root'])
 workspace = root / 'workspace'
 home = root / 'codex-home'
@@ -142,7 +146,7 @@ def run(guarded, actions, answers, code=False):
     messages = queue.Queue()
     approvals = []
     with open(root / 'stderr.log', 'w') as stderr:
-        child = subprocess.Popen(['codex', 'app-server', '--listen', 'stdio://', *args],
+        child = subprocess.Popen([codex, 'app-server', '--listen', 'stdio://', *args],
             cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=stderr, text=True, start_new_session=True)
         def read():

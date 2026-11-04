@@ -12,6 +12,8 @@ set -eu
 # cases run separately; concurrent CLI and Git checks inside each case stay enabled.
 # It waits while another checkout on this Mac runs --all so the full runs do
 # not compete for resources used by timing-sensitive process tests.
+# Codex sandbox tests require codex on PATH (CI pins 0.164.0). They use a
+# loopback model fixture and an isolated CLI home, without an account or subscription.
 #
 # Each step prints one line; a failed step prints its log tail locally and its
 # full log in GitHub Actions, including failures before later test binaries.
