@@ -15,6 +15,11 @@
 # reports the lead received. Claude's Read/Grep/Glob results are not in the
 # database; pass the task's official session with --session to size them by
 # tool name. Recorded output may be truncated, so those bytes are lower bounds.
+#
+# Role call latency comes from saved clocks only: the lead's role_call timeline
+# entry, and the role attempt's start and end. spin_up_ms is request to role
+# start, run_ms the role's own run, wait_ms request to role end. The lead's
+# resumption after the result is not separately clocked.
 import argparse
 import json
 import sqlite3
@@ -123,20 +128,45 @@ def piece_sizes(inputs):
     return dict(total)
 
 
-def role_calls(flow):
+def role_calls(flow, attempts=(), requests_at=()):
+    # requests_at: (lead attempt_id, at_ms) of saved role_call timeline entries.
+    # A call matches the latest request its lead made before the role started.
+    clocks = {a["attempt_id"]: a for a in attempts}
     calls = []
     for call in (flow or {}).get("calls") or []:
         if call.get("question_for") is not None:
             continue
-        calls.append({
+        entry = {
             "role": call.get("role"),
             "purpose": call.get("purpose"),
             "attempt_id": call.get("attempt_id"),
             "instructions_bytes": size(call.get("instructions")),
             "report_bytes": size(call.get("report")),
             "reported": isinstance(call.get("report"), str),
-        })
+        }
+        child = clocks.get(call.get("attempt_id"))
+        if child and type(child.get("started_ms")) is int:
+            started, ended = child["started_ms"], child.get("ended_ms")
+            requested = max((at for lead, at in requests_at
+                             if lead == child.get("parent_attempt") and at <= started), default=None)
+            entry["spin_up_ms"] = None if requested is None else started - requested
+            entry["run_ms"] = None if type(ended) is not int else ended - started
+            entry["wait_ms"] = None if requested is None or type(ended) is not int else ended - requested
+        calls.append(entry)
     return calls
+
+
+def latency(calls):
+    timed = [c for c in calls if c.get("wait_ms") is not None]
+    return {
+        "timed_calls": len(timed),
+        "untimed_calls": len(calls) - len(timed),
+        "spin_up_ms_total": sum(c["spin_up_ms"] for c in timed),
+        "spin_up_ms_max": max((c["spin_up_ms"] for c in timed), default=None),
+        "run_ms_total": sum(c["run_ms"] for c in timed),
+        "wait_ms_total": sum(c["wait_ms"] for c in timed),
+        "wait_ms_max": max((c["wait_ms"] for c in timed), default=None),
+    }
 
 
 def lead_sources(attempts, calls):
@@ -182,6 +212,9 @@ def analyze(database, task_id, session):
             attempts.append({
                 "attempt_id": attempt_id,
                 "lead": attempt.get("parent_attempt") is None,
+                "parent_attempt": attempt.get("parent_attempt"),
+                "started_ms": attempt.get("started_ms"),
+                "ended_ms": attempt.get("ended_ms"),
                 "role": attempt["assignment"].get("role"),
                 "model": attempt["assignment"]["model"]["model"],
                 "app_inputs": inputs,
@@ -193,12 +226,17 @@ def analyze(database, task_id, session):
                 )} for u in usage],
             })
         flow = db.execute("SELECT data FROM orchestrations WHERE task_id=?", (task_id,)).fetchone()
-        calls = role_calls(json.loads(flow[0]) if flow else None)
+        requests_at = [(lead, at) for lead, at in db.execute(
+            "SELECT json_extract(data,'$.source.attempt_id'), at_ms FROM timeline_entries "
+            "WHERE task_id=? AND json_extract(data,'$.payload.kind')='role_call'", (task_id,)
+        ) if type(lead) is int and type(at) is int]
+        calls = role_calls(json.loads(flow[0]) if flow else None, attempts, requests_at)
     result = {
         "task_id": task_id,
         "attempts": attempts,
         "role_calls": calls,
         "lead_sources": lead_sources(attempts, calls),
+        "role_call_latency": latency(calls),
     }
     if session:
         with open(session) as source:
@@ -258,6 +296,31 @@ def self_test():
         {"role": "coding", "purpose": "work", "attempt_id": 4, "question_for": 3, "report": "ignored"},
     ]})
     assert [c["report_bytes"] for c in calls] == [4, 0] and calls[1]["reported"] is False
+    assert "wait_ms" not in calls[0]
+
+    # Latency uses saved clocks only: the lead's latest request before the
+    # role started, the role's start and end. An unfinished or unmatched role
+    # stays untimed instead of being guessed.
+    timed = role_calls(
+        {"calls": [
+            {"role": "research", "purpose": "read_only", "attempt_id": 2, "report": "ok"},
+            {"role": "coding", "purpose": "work", "attempt_id": 3, "report": None},
+            {"role": "review", "purpose": "review", "attempt_id": 5, "report": "ok"},
+        ]},
+        [
+            {"attempt_id": 1, "parent_attempt": None, "started_ms": 0, "ended_ms": 900},
+            {"attempt_id": 2, "parent_attempt": 1, "started_ms": 103, "ended_ms": 500},
+            {"attempt_id": 3, "parent_attempt": 1, "started_ms": 620, "ended_ms": None},
+            {"attempt_id": 5, "parent_attempt": 4, "started_ms": 700, "ended_ms": 750},
+        ],
+        [(1, 50), (1, 100), (1, 600), (9, 650)],
+    )
+    assert (timed[0]["spin_up_ms"], timed[0]["run_ms"], timed[0]["wait_ms"]) == (3, 397, 400)
+    assert (timed[1]["spin_up_ms"], timed[1]["run_ms"], timed[1]["wait_ms"]) == (20, None, None)
+    assert (timed[2]["spin_up_ms"], timed[2]["run_ms"], timed[2]["wait_ms"]) == (None, 50, None)
+    summary = latency(timed)
+    assert summary == {"timed_calls": 1, "untimed_calls": 2, "spin_up_ms_total": 3, "spin_up_ms_max": 3,
+                       "run_ms_total": 397, "wait_ms_total": 400, "wait_ms_max": 400}
     attempts = [
         {"lead": True, "input_pieces": piece_sizes([{"pieces": {"task": 5, "reports": 9}}, {"pieces": {"reports": 1}}]),
          "tools": {"command_output_bytes": 3, "command_output_truncated": 1}},
