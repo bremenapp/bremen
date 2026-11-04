@@ -150,6 +150,8 @@ pub enum Active {
     Command(i64),
 }
 
+pub(super) const QUEUED_INPUT: &str = "New user input is queued and will be delivered automatically when this turn ends. End this turn without retrying this call, then address the new input before finishing.";
+
 /// Implemented by the trusted application, never deserialized from model output.
 /// Command authorization must cover the exact invocation; cleanup evidence must
 /// cover detached/remote work too. There is deliberately no permissive default.
@@ -493,7 +495,6 @@ impl<H: Host> Runner<'_, H> {
         let discovery = client.discover_for_execution(
             store,
             &store.task(flow.task_id)?.workspace,
-            policy.allows_credits(client.provider, &request.model.account),
             &request.assignment(flow.crew),
         )?;
         let assignment = store.resolve_crew_assignment(
@@ -715,14 +716,15 @@ impl<H: Host> Runner<'_, H> {
                 });
             }
             if let Some(call) = session.take_role_call(store)? {
-                if store.attempt(id)?.stop_requested.is_some()
-                    || store.pending_messages(attempt.task_id)? != 0
-                {
-                    session.role_result(
-                        &call.receipt,
-                        "New user input or cancellation superseded this call",
-                        false,
-                    )?;
+                let superseded = if store.attempt(id)?.stop_requested.is_some() {
+                    Some("The user stopped this run. Do not continue or finish it.")
+                } else if store.pending_messages(attempt.task_id)? != 0 {
+                    Some(QUEUED_INPUT)
+                } else {
+                    None
+                };
+                if let Some(message) = superseded {
+                    session.role_result(&call.receipt, message, false)?;
                     continue;
                 }
                 if call.name == crate::role_tools::TITLE {

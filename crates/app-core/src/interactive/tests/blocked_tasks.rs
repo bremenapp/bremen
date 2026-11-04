@@ -35,7 +35,6 @@ fn runtime(p: &Project) -> Result<TaskRuntime> {
             catalog: vec![],
             clients: vec![],
             policy: Policy {
-                account_credits: Default::default(),
                 revision: "fixture".into(),
                 models: vec![],
             },

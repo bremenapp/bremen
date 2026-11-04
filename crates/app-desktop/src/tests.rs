@@ -2332,272 +2332,6 @@ fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Resu
     Ok(())
 }
 
-#[test]
-fn claude_credit_permission_can_be_revoked_when_the_cli_is_unavailable() -> Result<()> {
-    let (p, mut host) = fixture()?;
-    let client = p.fixture(FixtureProvider::Claude)?;
-    fs::write(
-        client.executable.parent().unwrap().join("mode"),
-        "fast-enabled",
-    )?;
-    host.dispatch(Request::Connect {
-        client: client.configured(),
-        workspace: None,
-        max_percent: 80.0,
-        limits: BTreeMap::new(),
-    })?;
-    let account = host
-        .settings
-        .runtime
-        .clients
-        .iter()
-        .find(|c| c.provider == Provider::Claude)
-        .unwrap()
-        .account
-        .clone()
-        .unwrap();
-    host.dispatch(Request::SetAccountCredits {
-        provider: Provider::Claude,
-        account: account.clone(),
-        allowed: true,
-    })?;
-    fs::remove_file(&client.executable)?;
-    host.dispatch(Request::SetAccountCredits {
-        provider: Provider::Claude,
-        account: account.clone(),
-        allowed: false,
-    })?;
-    assert!(!host
-        .settings
-        .runtime
-        .policy
-        .allows_credits(Provider::Claude, &account));
-    let capability = host
-        .settings
-        .runtime
-        .catalog
-        .iter()
-        .find(|m| m.model.provider == "anthropic")
-        .unwrap();
-    assert!(capability.validate_speed(Speed::Fast).is_err());
-    assert_eq!(
-        capability.unavailable_speeds[0].reason,
-        SpeedUnavailableReason::CreditsNotAllowed
-    );
-    assert!(host
-        .dispatch(Request::SetAccountCredits {
-            provider: Provider::Claude,
-            account: account.clone(),
-            allowed: true
-        })
-        .is_err());
-    assert!(!host
-        .settings
-        .runtime
-        .policy
-        .allows_credits(Provider::Claude, &account));
-    host.dispatch(Request::Shutdown {})?;
-    drop(host);
-    let mut reopened = AppHost::open(p.root.path())?;
-    assert!(!reopened
-        .settings
-        .runtime
-        .policy
-        .allows_credits(Provider::Claude, &account));
-    reopened.dispatch(Request::Shutdown {})?;
-    Ok(())
-}
-
-#[test]
-fn claude_credit_opt_in_only_opens_fast_with_verified_account_metadata() -> Result<()> {
-    let (p, mut host) = fixture()?;
-    let client = p.fixture(FixtureProvider::Claude)?;
-    let directory = client.executable.parent().unwrap();
-    fs::write(directory.join("mode"), "fast-enabled")?;
-    host.dispatch(Request::Connect {
-        client: client.configured(),
-        workspace: None,
-        max_percent: 80.0,
-        limits: BTreeMap::new(),
-    })?;
-    let account = host
-        .settings
-        .runtime
-        .clients
-        .iter()
-        .find(|c| c.provider == Provider::Claude)
-        .unwrap()
-        .account
-        .clone()
-        .unwrap();
-    assert!(!host
-        .settings
-        .runtime
-        .policy
-        .allows_credits(Provider::Claude, &account));
-    let capability = host
-        .settings
-        .runtime
-        .catalog
-        .iter()
-        .find(|c| c.model.provider == "anthropic")
-        .unwrap();
-    assert!(!capability.speeds.contains(&Speed::Fast));
-    assert_eq!(
-        capability.unavailable_speeds[0].reason,
-        SpeedUnavailableReason::CreditsNotAllowed
-    );
-    let model = capability.model.clone();
-    let lead = host
-        .store
-        .roles()?
-        .into_iter()
-        .find(|r| r.definition.name == "Lead")
-        .unwrap();
-    let definition = RoleDefinition {
-        model: Some(model),
-        effort: Some("high".into()),
-        speed: Speed::Fast,
-        ..lead.definition.clone()
-    };
-    assert!(host
-        .dispatch(Request::UpdateRole {
-            expected: lead.reference,
-            definition: definition.clone()
-        })
-        .is_err());
-    host.dispatch(Request::SetAccountCredits {
-        provider: Provider::Claude,
-        account: account.clone(),
-        allowed: true,
-    })?;
-    assert!(host
-        .settings
-        .runtime
-        .catalog
-        .iter()
-        .find(|c| c.model.provider == "anthropic")
-        .unwrap()
-        .speeds
-        .contains(&Speed::Fast));
-    let role: RoleRevision = serde_json::from_value(host.dispatch(Request::UpdateRole {
-        expected: lead.reference,
-        definition: definition.clone(),
-    })?)?;
-    // Known disabled and unknown states both remain closed even with permission.
-    for mode in ["fast-disabled", "fast-unknown"] {
-        fs::write(directory.join("mode"), mode)?;
-        host.dispatch(Request::SetAccountCredits {
-            provider: Provider::Claude,
-            account: account.clone(),
-            allowed: true,
-        })?;
-        let capability = host
-            .settings
-            .runtime
-            .catalog
-            .iter()
-            .find(|c| c.model.provider == "anthropic")
-            .unwrap();
-        assert!(capability.validate_speed(Speed::Fast).is_err());
-        assert!(host
-            .dispatch(Request::CreateRole {
-                definition: RoleDefinition {
-                    name: "Fast worker".into(),
-                    ..definition.clone()
-                }
-            })
-            .is_err());
-    }
-    host.dispatch(Request::SetAccountCredits {
-        provider: Provider::Claude,
-        account: account.clone(),
-        allowed: false,
-    })?;
-    assert!(!host
-        .settings
-        .runtime
-        .policy
-        .allows_credits(Provider::Claude, &account));
-    // Permission changes do not rewrite the role's requested speed.
-    assert_eq!(
-        host.store
-            .roles()?
-            .into_iter()
-            .find(|r| r.reference == role.reference)
-            .unwrap()
-            .definition
-            .speed,
-        Speed::Fast
-    );
-    assert!(!directory.join("session-launches").exists());
-    Ok(())
-}
-
-#[test]
-fn reconnect_preserves_limits_roles_and_saved_connection() -> Result<()> {
-    let (p, mut host) = fixture()?;
-    let original = host.settings.runtime.clients[0].clone();
-    let windows = host.settings.runtime.policy.models[0]
-        .limits
-        .iter()
-        .map(|limit| (limit.window.clone(), 74.0))
-        .collect();
-    host.set_limits(Provider::Codex, None, &windows)?;
-    let policy = serde_json::to_value(&host.settings.runtime.policy)?;
-    let crew = serde_json::to_value(host.store.default_crew()?)?;
-    let replacement = original.executable.with_file_name("another-peer");
-    fs::copy(&original.executable, &replacement)?;
-    host.switch_cli(Client::new(Provider::Codex, replacement.clone()))?;
-    assert_eq!(host.settings.runtime.clients[0].executable, replacement);
-    host.dispatch(Request::VerifyCliConnection {
-        account: None,
-        provider: Provider::Codex,
-    })?;
-    assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
-    assert_eq!(serde_json::to_value(host.store.default_crew()?)?, crew);
-    host.dispatch(Request::Shutdown {})?;
-    drop(host);
-    let reopened = AppHost::open(p.root.path())?;
-    assert_eq!(reopened.settings.runtime.clients[0].executable, replacement);
-    assert_eq!(
-        serde_json::to_value(&reopened.settings.runtime.policy)?,
-        policy
-    );
-    Ok(())
-}
-
-#[test]
-fn cli_switch_failure_does_not_replace_connection_or_spending_policy() -> Result<()> {
-    let (p, mut host) = fixture()?;
-    let original = host.settings.runtime.clients[0].clone();
-    let before = fs::read(p.root.path().join("settings.json"))?;
-    fs::write(original.executable.parent().unwrap().join("mode"), "apikey")?;
-    assert!(host.switch_cli(original.clone()).is_err());
-    assert_eq!(fs::read(p.root.path().join("settings.json"))?, before);
-    assert_eq!(
-        host.settings.runtime.clients[0].executable,
-        original.executable
-    );
-    Ok(())
-}
-
-#[test]
-fn cli_switch_cannot_replace_a_running_runtime() -> Result<()> {
-    let (_p, mut host) = fixture()?;
-    let original = host.settings.runtime.clients[0].clone();
-    run(&mut host)?;
-    assert!(host.runtime.has_active_work());
-    let error = host.switch_cli(original.clone()).unwrap_err().to_string();
-    assert!(error.contains("running tasks"), "{error}");
-    assert_eq!(
-        host.settings.runtime.clients[0].executable,
-        original.executable
-    );
-    host.dispatch(Request::Shutdown {})?;
-    Ok(())
-}
-
 fn init_creation_project(p: &Project) -> Result<()> {
     fs::write(p.workspace.join("tracked.txt"), "base\n")?;
     for args in [
@@ -2769,11 +2503,7 @@ fn automatic_creation_cancellation_are_scoped_to_one_request() -> Result<()> {
     )
     .is_err());
     let id = begin_creation(&mut host, &p.workspace, None)?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !host.creation.as_ref().unwrap().finished() {
-        ensure!(Instant::now() < deadline, "worker did not finish");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    host.creation.as_ref().unwrap().wait_for_result()?;
     host.dispatch(Request::CancelTaskCreation {
         operation_id: id.clone(),
     })?;
@@ -2831,11 +2561,7 @@ fn shutdown_joins_pending_creation_and_keeps_it_out_of_execution() -> Result<()>
     let (p, mut host) = fixture()?;
     init_creation_project(&p)?;
     let id = begin_creation(&mut host, &p.workspace, None)?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !host.creation.as_ref().unwrap().finished() {
-        ensure!(Instant::now() < deadline, "worker did not finish");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    host.creation.as_ref().unwrap().wait_for_result()?;
     let task_id = host
         .creation
         .as_ref()
@@ -2869,11 +2595,7 @@ fn pending_creation_cannot_be_prepared_or_trashed_through_saved_task_routes() ->
             init_creation_project(&p)?;
         }
         let id = begin_creation(&mut host, &p.workspace, None)?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !host.creation.as_ref().unwrap().finished() {
-            ensure!(Instant::now() < deadline, "worker did not finish");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        host.creation.as_ref().unwrap().wait_for_result()?;
         let task_id = host
             .creation
             .as_ref()
@@ -2917,11 +2639,7 @@ fn shutdown_with_unaccepted_creation_retries_runtime_failure_before_trashing() -
             path
         };
         let _id = begin_creation(&mut host, &project, None)?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !host.creation.as_ref().unwrap().finished() {
-            ensure!(Instant::now() < deadline, "worker did not finish");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        host.creation.as_ref().unwrap().wait_for_result()?;
         let task_id = host
             .creation
             .as_ref()
@@ -3043,7 +2761,7 @@ fn runtime_check_connection_result(cancel: bool) -> Result<Value> {
         "checking_login"
     );
     if cancel {
-        host.dispatch(Request::CancelConnection {})?;
+        host.connection.cancel();
     }
     // Closing the peer after cancellation must not turn it into a runtime failure.
     fs::write(root.join("runtime-release"), "")?;
@@ -3370,20 +3088,7 @@ fn legacy_cli_settings_migrate_without_deleting_active_executable_or_task() -> R
     );
     let migrated: Value = serde_json::from_slice(&fs::read(settings_path)?)?;
     assert!(migrated.get("previous_clients").is_none());
-    assert!(!reopened.settings.runtime.policy.allows_credits(
-        Provider::Codex,
-        reopened.settings.runtime.clients[0]
-            .account
-            .as_deref()
-            .unwrap()
-    ));
-    assert!(!reopened.settings.runtime.policy.allows_credits(
-        Provider::Antigravity,
-        reopened.settings.runtime.clients[0]
-            .account
-            .as_deref()
-            .unwrap()
-    ));
+
     assert!(!p.root.path().join("cli/releases.json").exists());
     for op in [
         "cli_updates",
@@ -3444,489 +3149,6 @@ fn legacy_cleanup_cannot_block_saved_connections_or_traverse_a_relocated_cache()
         assert!(root.join("releases.json").is_file());
         let migrated: Value = serde_json::from_slice(&fs::read(settings_path)?)?;
         assert!(migrated.get("previous_clients").is_none());
-    }
-    Ok(())
-}
-
-#[test]
-fn credit_permissions_are_independent_persisted_and_revocable_offline() -> Result<()> {
-    let p = Project::try_new()?;
-    let mut host = AppHost::open(p.root.path())?;
-    let mut accounts = Vec::new();
-    for (provider, fixture_provider) in [
-        (Provider::Codex, FixtureProvider::Codex),
-        (Provider::Antigravity, FixtureProvider::Antigravity),
-        (Provider::Claude, FixtureProvider::Claude),
-    ] {
-        let fixture = p.fixture(fixture_provider)?;
-        host.connect(
-            Client::new(provider, fixture.executable),
-            Some(&p.workspace),
-            90.,
-            &BTreeMap::new(),
-        )?;
-        let account = host
-            .settings
-            .runtime
-            .clients
-            .iter()
-            .find(|c| c.provider == provider)
-            .unwrap()
-            .account
-            .clone()
-            .unwrap();
-        assert!(!host
-            .settings
-            .runtime
-            .policy
-            .allows_credits(provider, &account));
-        host.dispatch(Request::SetAccountCredits {
-            provider,
-            account: account.clone(),
-            allowed: true,
-        })?;
-        assert!(host
-            .settings
-            .runtime
-            .policy
-            .allows_credits(provider, &account));
-        accounts.push((provider, account));
-    }
-    host.dispatch(Request::Shutdown {})?;
-    drop(host);
-    let mut host = AppHost::open(p.root.path())?;
-    for (provider, account) in accounts {
-        assert!(host
-            .settings
-            .runtime
-            .policy
-            .allows_credits(provider, &account));
-        host.dispatch(Request::SetAccountCredits {
-            provider,
-            account: account.clone(),
-            allowed: false,
-        })?;
-        assert!(!host
-            .settings
-            .runtime
-            .policy
-            .allows_credits(provider, &account));
-    }
-    Ok(())
-}
-
-#[test]
-fn codex_credit_revocation_removes_only_unconfirmed_speeds_offline() -> Result<()> {
-    let (p, mut host) = fixture()?;
-    let db = rusqlite::Connection::open(&p.db)?;
-    let account = host.settings.runtime.catalog[0].model.account.clone();
-    let original: String = db.query_row(
-        "SELECT data FROM provider_snapshots WHERE provider='openai' AND account=?1",
-        [&account],
-        |row| row.get(0),
-    )?;
-    host.settings.runtime.catalog[0].speeds = vec![Speed::Standard, Speed::Fast, Speed::Ultrafast];
-    let crew = host.store.default_crew()?;
-    let role = host
-        .store
-        .role_revision(crew.config.roles[0].definition.unwrap())?;
-    let mut definition = role.definition;
-    definition.speed = Speed::Ultrafast;
-    let role =
-        host.store
-            .update_role(role.reference, definition, &host.settings.runtime.catalog)?;
-    let saved = host.store.default_crew()?;
-    let roles = serde_json::to_value(host.store.roles()?)?;
-    let task = serde_json::to_value(host.store.task(p.task.id)?)?;
-    let mut sibling = host.settings.runtime.catalog[0].clone();
-    sibling.model.account = "other-account".into();
-    // No snapshot exists for this sibling. Revoking it by mistake would strip
-    // these speeds, so the unchanged entry proves the account boundary.
-    host.settings.runtime.catalog.push(sibling.clone());
-    host.settings.runtime.clients[0].executable = p.root.path().join("offline-codex");
-    for (plan, ordinary, available, expected) in [
-        (
-            Some("enterprise"),
-            Some(true),
-            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
-            vec![Speed::Standard, Speed::Fast],
-        ),
-        (
-            Some("edu"),
-            Some(true),
-            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
-            vec![Speed::Standard],
-        ),
-        (
-            Some("pro"),
-            Some(false),
-            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
-            vec![Speed::Standard],
-        ),
-        (
-            Some("pro"),
-            Some(true),
-            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
-            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
-        ),
-        (
-            Some("pro"),
-            Some(true),
-            vec![Speed::Standard],
-            vec![Speed::Standard],
-        ),
-        (
-            None,
-            Some(true),
-            vec![Speed::Standard, Speed::Fast, Speed::Ultrafast],
-            vec![Speed::Standard],
-        ),
-    ] {
-        let mut snapshot: Value = serde_json::from_str(&original)?;
-        snapshot["plan"] = json!(plan);
-        snapshot["ordinary_usage_allowed"] = json!(ordinary);
-        db.execute(
-            "UPDATE provider_snapshots SET data=?1 WHERE provider='openai' AND account=?2",
-            rusqlite::params![serde_json::to_string(&snapshot)?, account],
-        )?;
-        host.settings
-            .runtime
-            .policy
-            .set_credits(Provider::Codex, &account, true);
-        host.settings.runtime.catalog[0].speeds = available.clone();
-        host.settings.runtime.catalog[0].unavailable_speeds.clear();
-        host.dispatch(Request::SetAccountCredits {
-            provider: Provider::Codex,
-            account: account.clone(),
-            allowed: false,
-        })?;
-        assert_eq!(
-            host.settings.runtime.catalog[0].speeds, expected,
-            "{plan:?}/{ordinary:?}"
-        );
-        let unavailable_speeds = available
-            .into_iter()
-            .filter(|speed| !expected.contains(speed));
-        for speed in unavailable_speeds {
-            assert!(
-                host.settings.runtime.catalog[0]
-                    .unavailable_speeds
-                    .iter()
-                    .any(|s| s.value == speed
-                        && s.reason == SpeedUnavailableReason::CreditsNotAllowed)
-            );
-            let mut definition = role.definition.clone();
-            definition.speed = speed;
-            // Saving an unchanged historical choice is permitted; a newly selected
-            // unsupported speed is rejected.
-            if speed != role.definition.speed {
-                assert!(host
-                    .dispatch(Request::UpdateRole {
-                        expected: role.reference,
-                        definition
-                    })
-                    .is_err());
-            }
-        }
-        assert_eq!(host.settings.runtime.catalog[1], sibling);
-        assert_eq!(host.store.default_crew()?, saved);
-        assert_eq!(serde_json::to_value(host.store.roles()?)?, roles);
-        assert_eq!(serde_json::to_value(host.store.task(p.task.id)?)?, task);
-    }
-    db.execute("DELETE FROM provider_snapshots WHERE provider='openai'", [])?;
-    host.settings.runtime.catalog[0].speeds = vec![Speed::Standard, Speed::Fast];
-    host.dispatch(Request::SetAccountCredits {
-        provider: Provider::Codex,
-        account: account.clone(),
-        allowed: false,
-    })?;
-    assert_eq!(
-        host.settings.runtime.catalog[0].speeds,
-        vec![Speed::Standard]
-    );
-    assert_eq!(host.settings.runtime.catalog[1], sibling);
-    Ok(())
-}
-
-#[test]
-fn multiple_accounts_preserve_policies_and_reconnect_by_identity() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    for (provider, fixture_provider) in [
-        (Provider::Codex, FixtureProvider::Codex),
-        (Provider::Claude, FixtureProvider::Claude),
-    ] {
-        let p = Project::try_new()?;
-        let fixture = p.fixture(fixture_provider)?;
-        let root = fixture.executable.parent().unwrap();
-        let mut host = AppHost::open(p.root.path())?;
-        host.connect(
-            Client::new(provider, fixture.executable.clone()),
-            Some(&p.workspace),
-            73.,
-            &BTreeMap::new(),
-        )?;
-        let first = host.settings.runtime.catalog[0].model.clone();
-        let policy = serde_json::to_value(&host.settings.runtime.policy.models)?;
-        fs::write(root.join("login-account"), "second@example.test")?;
-        host.dispatch(Request::BeginAccountLogin {
-            provider,
-            label: "회사".into(),
-            executable: Some(fixture.executable.clone()),
-            profile: None,
-        })?;
-        let done = connection_result(&mut host)?;
-        assert_eq!(done["connection"]["stage"], "connected", "{done}");
-        assert_eq!(host.settings.runtime.clients.len(), 2);
-        assert_eq!(host.settings.runtime.catalog.len(), 2);
-        let second = host
-            .settings
-            .runtime
-            .clients
-            .iter()
-            .find(|c| c.profile.is_some())
-            .unwrap()
-            .clone();
-        let profile = second.profile.clone().unwrap();
-        assert_eq!(fs::metadata(&profile)?.permissions().mode() & 0o777, 0o700);
-        assert_eq!(
-            fs::read_to_string(root.join("login-profile"))?,
-            profile.to_string_lossy()
-        );
-        assert_ne!(second.account.as_deref(), Some(first.account.as_str()));
-        assert_eq!(
-            serde_json::to_value(&host.settings.runtime.policy.models[..1])?,
-            policy
-        );
-        assert!(!root.join("account-turns").exists());
-        // One account's ceiling cannot overwrite its sibling's policy.
-        let window = host.settings.runtime.policy.models[1].limits[0]
-            .window
-            .clone();
-        host.set_limits(
-            provider,
-            second.account.as_deref(),
-            &BTreeMap::from([(window, 61.)]),
-        )?;
-        assert_eq!(
-            serde_json::to_value(&host.settings.runtime.policy.models[..1])?,
-            policy
-        );
-        let saved = fs::read(p.root.path().join("settings.json"))?;
-        fs::write(root.join("login-fails"), "")?;
-        host.dispatch(Request::BeginAccountLogin {
-            provider,
-            label: "변경한 이름".into(),
-            executable: None,
-            profile: Some(profile.clone()),
-        })?;
-        assert_eq!(
-            connection_result(&mut host)?["connection"]["stage"],
-            "failed"
-        );
-        assert_connection_update_preserves_settings(
-            &saved,
-            &fs::read(p.root.path().join("settings.json"))?,
-            1,
-        )?;
-        fs::remove_file(root.join("login-fails"))?;
-        host.dispatch(Request::BeginConnection {
-            provider,
-            account: second.account.clone(),
-            executable: None,
-            workspace: None,
-            max_percent: 10.,
-            limits: BTreeMap::new(),
-        })?;
-        assert_eq!(
-            connection_result(&mut host)?["connection"]["stage"],
-            "connected"
-        );
-        assert_connection_update_preserves_settings(
-            &saved,
-            &fs::read(p.root.path().join("settings.json"))?,
-            1,
-        )?;
-        fs::write(profile.join("fixture-account"), "unexpected@example.test")?;
-        host.dispatch(Request::BeginConnection {
-            provider,
-            account: second.account.clone(),
-            executable: None,
-            workspace: None,
-            max_percent: 10.,
-            limits: BTreeMap::new(),
-        })?;
-        assert_eq!(
-            connection_result(&mut host)?["connection"]["stage"],
-            "failed"
-        );
-        assert_connection_update_preserves_settings(
-            &saved,
-            &fs::read(p.root.path().join("settings.json"))?,
-            1,
-        )?;
-        host.dispatch(Request::Shutdown {})?;
-        drop(host);
-        let host = AppHost::open(p.root.path())?;
-        assert_eq!(host.settings.runtime.clients.len(), 2);
-        assert_eq!(host.settings.runtime.catalog.len(), 2);
-        assert_eq!(host.home(None)?["catalog"][1]["account_label"], "회사");
-        assert_eq!(
-            host.home(None)?["policy"]["windows"]
-                .as_array()
-                .unwrap()
-                .len(),
-            4
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn cancelled_account_login_stops_child_and_keeps_a_retryable_registration() -> Result<()> {
-    for (provider, fixture_provider) in [
-        (Provider::Codex, FixtureProvider::Codex),
-        (Provider::Claude, FixtureProvider::Claude),
-    ] {
-        let p = Project::try_new()?;
-        let fixture = p.fixture(fixture_provider)?;
-        let root = fixture.executable.parent().unwrap();
-        let mut host = AppHost::open(p.root.path())?;
-        fs::write(root.join("login-blocked"), "")?;
-        fs::write(root.join("login-child-writer"), "")?;
-        host.dispatch(Request::BeginAccountLogin {
-            provider,
-            label: "개인".into(),
-            executable: Some(fixture.executable.clone()),
-            profile: None,
-        })?;
-        let until = Instant::now() + Duration::from_secs(10);
-        while !root.join("login-ready").exists() || !root.join("login-writes").exists() {
-            ensure!(Instant::now() < until, "login did not start");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let pid: i32 = fs::read_to_string(root.join("login-ready"))?.parse()?;
-        let profile = host.settings.runtime.clients[0].profile.clone();
-        host.dispatch(Request::CancelConnection {})?;
-        let cancelled = connection_result(&mut host)?;
-        assert_eq!(cancelled["connection"]["stage"], "cancelled");
-        assert!(cancelled["connection"]["error"].is_null());
-        assert!(cancelled["connection"]["failed_stage"].is_null());
-        // SAFETY: signal zero only probes the fixture PID; it sends no signal.
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
-        let last_write = fs::read(root.join("login-writes"))?;
-        std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(fs::read(root.join("login-writes"))?, last_write);
-        assert!(!host.connection.busy());
-        assert!(host.settings.runtime.catalog.is_empty());
-        assert!(host.settings.runtime.policy.models.is_empty());
-        assert!(host.settings.runtime.clients[0].account.is_none());
-        host.dispatch(Request::Shutdown {})?;
-        drop(host);
-        let mut host = AppHost::open(p.root.path())?;
-        fs::remove_file(root.join("login-blocked"))?;
-        fs::remove_file(root.join("login-child-writer"))?;
-        host.dispatch(Request::BeginAccountLogin {
-            provider,
-            label: "개인".into(),
-            executable: None,
-            profile: profile.clone(),
-        })?;
-        let done = connection_result(&mut host)?;
-        assert_eq!(done["connection"]["stage"], "connected", "{done}");
-        assert_eq!(host.settings.runtime.clients.len(), 1);
-        assert_eq!(host.settings.runtime.clients[0].profile, profile);
-        assert!(host.settings.runtime.clients[0].account.is_some());
-        assert!(!root.join("account-turns").exists());
-    }
-    Ok(())
-}
-
-#[test]
-fn account_migration_and_failed_or_duplicate_login_preserve_existing_authority() -> Result<()> {
-    for (provider, fixture_provider) in [
-        (Provider::Codex, FixtureProvider::Codex),
-        (Provider::Claude, FixtureProvider::Claude),
-    ] {
-        let p = Project::try_new()?;
-        let fixture = p.fixture(fixture_provider)?;
-        let root = fixture.executable.parent().unwrap();
-        let mut host = AppHost::open(p.root.path())?;
-        host.connect(
-            Client::new(provider, fixture.executable.clone()),
-            Some(&p.workspace),
-            73.,
-            &BTreeMap::new(),
-        )?;
-        let account = host.settings.runtime.catalog[0].model.account.clone();
-        let policy = serde_json::to_value(&host.settings.runtime.policy)?;
-        let roles = serde_json::to_value(host.store.roles()?)?;
-        let crew = host.store.default_crew()?;
-        host.dispatch(Request::Shutdown {})?;
-        drop(host);
-        let settings_path = p.root.path().join("settings.json");
-        let mut legacy: Value = serde_json::from_slice(&fs::read(&settings_path)?)?;
-        for client in legacy["runtime"]["clients"].as_array_mut().unwrap() {
-            client.as_object_mut().unwrap().remove("account");
-            client.as_object_mut().unwrap().remove("label");
-        }
-        fs::write(&settings_path, serde_json::to_vec(&legacy)?)?;
-        let mut host = AppHost::open(p.root.path())?;
-        assert_eq!(
-            host.settings.runtime.clients[0].account.as_deref(),
-            Some(account.as_str())
-        );
-        assert_eq!(
-            host.settings.runtime.clients[0].label.as_deref(),
-            Some("Existing account")
-        );
-        fs::write(root.join("login-fails"), "")?;
-        host.dispatch(Request::BeginAccountLogin {
-            provider,
-            label: "회사".into(),
-            executable: Some(fixture.executable.clone()),
-            profile: None,
-        })?;
-        assert_eq!(
-            connection_result(&mut host)?["connection"]["stage"],
-            "failed"
-        );
-        let profile = host.settings.runtime.clients[1].profile.clone();
-        fs::remove_file(root.join("login-fails"))?;
-        // The fixture's default login identity is already registered.
-        host.dispatch(Request::BeginAccountLogin {
-            provider,
-            label: "회사".into(),
-            executable: None,
-            profile: profile.clone(),
-        })?;
-        let duplicate = connection_result(&mut host)?;
-        assert_eq!(duplicate["connection"]["stage"], "failed");
-        assert!(duplicate["connection"]["error"]
-            .as_str()
-            .unwrap()
-            .contains("already registered"));
-        assert_eq!(host.settings.runtime.catalog.len(), 1);
-        assert!(host.settings.runtime.clients[1].account.is_none());
-        assert_eq!(serde_json::to_value(&host.settings.runtime.policy)?, policy);
-        assert_eq!(serde_json::to_value(host.store.roles()?)?, roles);
-        assert_eq!(host.store.default_crew()?, crew);
-        fs::write(root.join("login-account"), "second@example.test")?;
-        host.dispatch(Request::BeginAccountLogin {
-            provider,
-            label: "회사".into(),
-            executable: None,
-            profile,
-        })?;
-        assert_eq!(
-            connection_result(&mut host)?["connection"]["stage"],
-            "connected"
-        );
-        assert_eq!(host.settings.runtime.catalog.len(), 2);
-        assert!(host.settings.runtime.policy.models[1]
-            .limits
-            .iter()
-            .all(|limit| limit.max_percent == 100.));
-        assert!(!root.join("account-turns").exists());
     }
     Ok(())
 }
@@ -4047,7 +3269,7 @@ fn folderless_requests_return_chats_and_hide_internal_projects_without_rewriting
     assert!(home["project_preferences"]
         .get(old_folder.to_str().unwrap())
         .is_none());
-    assert_eq!(home["next_before"], p.task.id);
+    assert!(home["next_before"].is_null());
     assert_eq!(host.store.task(legacy.id)?.request, saved.request);
     assert_eq!(host.store.task(legacy.id)?.workspace, saved.workspace);
     assert_eq!(
@@ -4075,7 +3297,7 @@ fn folderless_requests_return_chats_and_hide_internal_projects_without_rewriting
 }
 
 #[test]
-fn no_cap_uses_100_and_preserves_credit_policy() -> Result<()> {
+fn no_cap_uses_100_without_changing_saved_limits() -> Result<()> {
     let (p, mut host) = fixture()?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     let ceilings = host.settings.runtime.policy.models[0]
@@ -4105,10 +3327,7 @@ fn no_cap_uses_100_and_preserves_credit_policy() -> Result<()> {
         host.settings.runtime.policy.models[0].limits[0].max_percent,
         100.0
     );
-    assert!(!host.settings.runtime.policy.allows_credits(
-        Provider::Codex,
-        host.settings.runtime.clients[0].account.as_deref().unwrap()
-    ));
+
     host.dispatch(Request::Shutdown {})?;
     drop(host);
     let host = AppHost::open(p.root.path())?;
@@ -4116,10 +3335,7 @@ fn no_cap_uses_100_and_preserves_credit_policy() -> Result<()> {
         host.settings.runtime.policy.models[0].limits[0].max_percent,
         100.0
     );
-    assert!(!host.settings.runtime.policy.allows_credits(
-        Provider::Codex,
-        host.settings.runtime.clients[0].account.as_deref().unwrap()
-    ));
+
     Ok(())
 }
 
@@ -4186,43 +3402,6 @@ fn synchronous_catalog_replies() -> Result<BTreeMap<String, Value>> {
     let (p, mut host) = fixture()?;
     let mut replies = BTreeMap::new();
     let saved = fs::read(p.root.path().join("settings.json"))?;
-    p.mode(FixtureProvider::Codex, "new-models")?;
-    let verified = host.dispatch(Request::VerifyCliConnection {
-        provider: Provider::Codex,
-        account: None,
-    })?;
-    assert!(verified["connection"].is_null());
-    let verified_catalog = serde_json::to_value(&host.settings.runtime.clients[0].model_catalog)?;
-    assert_eq!(verified_catalog["observed"], true);
-    assert!(verified.get("model_catalog").is_none());
-    assert_eq!(
-        verified_catalog["excluded"],
-        json!([{"model":"new-model", "reason":"not_enabled_by_policy"}])
-    );
-    let mut previous: Value = serde_json::from_slice(&saved)?;
-    previous["runtime"]["clients"][0]["model_catalog"] = verified_catalog;
-    let saved = fs::read(p.root.path().join("settings.json"))?;
-    assert_connection_update_preserves_settings(&serde_json::to_vec(&previous)?, &saved, 0)?;
-    assert!(host.settings.runtime.clients[0].has_current_evidence());
-
-    p.mode(FixtureProvider::Codex, "new-only-models")?;
-    let error = host
-        .dispatch(Request::VerifyCliConnection {
-            provider: Provider::Codex,
-            account: None,
-        })
-        .unwrap_err();
-    let rejected = crate::bridge::failure_response(&error);
-    assert_eq!(rejected["ok"], false);
-    assert!(rejected.get("model_catalog").is_none());
-    assert_eq!(
-        rejected["error"],
-        "No models support the saved usage limits. The existing connection is preserved."
-    );
-    assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
-    replies.insert("sync_catalog_verified".into(), verified);
-    replies.insert("sync_catalog_not_permitted".into(), rejected);
-
     p.mode(FixtureProvider::Codex, "all-invalid-models")?;
     let error = host
         .dispatch(Request::Connect {
@@ -4235,11 +3414,7 @@ fn synchronous_catalog_replies() -> Result<BTreeMap<String, Value>> {
     let rejected = crate::bridge::failure_response(&error);
     assert_eq!(rejected["ok"], false);
     assert!(rejected.get("model_catalog").is_none());
-    let cause = &error
-        .downcast_ref::<crate::cli_checks::Failure>()
-        .unwrap()
-        .error;
-    let catalog_error = cause
+    let catalog_error = error
         .downcast_ref::<app_core::providers::CompatibilityError>()
         .unwrap();
     assert!(catalog_error.model_catalog.observed);
@@ -4260,7 +3435,7 @@ fn synchronous_catalog_replies() -> Result<BTreeMap<String, Value>> {
 }
 
 #[test]
-fn synchronous_connections_preserve_catalog_evidence_and_saved_settings() -> Result<()> {
+fn invalid_connection_catalog_preserves_saved_settings() -> Result<()> {
     synchronous_catalog_replies()?;
     Ok(())
 }
@@ -4489,24 +3664,21 @@ fn home_connections_supply_the_ordered_provider_presentation_contract() -> Resul
             .collect::<Vec<_>>(),
         vec![json!(0), json!(1)]
     );
-    for (row, (id, usage, name, multiple, tip)) in rows.iter().zip([
-        ("claude", "anthropic", "Claude", true, "Fast uses usage credits outside your plan. Your Anthropic account sets the budget; costs shown are estimates"),
-        ("codex", "openai", "Codex", true, "Allows speeds that use credits outside your plan"),
+    for (row, (id, usage, name, multiple)) in rows.iter().zip([
+        ("claude", "anthropic", "Claude", true),
+        ("codex", "openai", "Codex", true),
     ]) {
         assert_eq!(row["provider"], id);
         assert_eq!(row["usage_provider"], usage);
         assert_eq!(row["display_name"], name);
         assert_eq!(row["brand_key"], usage);
         assert_eq!(row["multiple_accounts"], multiple);
-        assert_eq!(row["credits_tooltip"], tip);
+        assert!(row.get("credits_tooltip").is_none());
         assert!(row["executable"].is_null());
         assert_eq!(row["inheritance"].as_array().unwrap().len(), 6);
     }
     assert!(host.settings.runtime.clients.is_empty());
-    assert!(host.settings.runtime.policy.account_credits.is_empty());
-    assert!(host
-        .begin_account_login(Provider::Antigravity, "Another account".into(), None, None)
-        .is_err());
+
     assert!(host.settings.runtime.clients.is_empty());
     Ok(())
 }
@@ -4557,4 +3729,112 @@ fn project_edit_test(host: &mut AppHost, edit: ProjectEdit) -> Result<Value> {
         }
     }
     host.home(None)
+}
+
+#[test]
+fn home_cursor_exists_only_when_an_older_visible_task_or_chat_remains() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut host = AppHost::open(root.path())?;
+    let project = root.path().join("project");
+    fs::create_dir(&project)?;
+    assert!(host.home(None)?["next_before"].is_null());
+    for n in 0..51 {
+        host.store.create_task(&format!("Task {n}"), &project)?;
+        let first = host.home(None)?;
+        assert_eq!(first["tasks"].as_array().unwrap().len(), (n + 1).min(50));
+        assert_eq!(first["next_before"].is_null(), n < 50);
+    }
+    let first = host.home(None)?;
+    let cursor = first["next_before"].as_i64().unwrap();
+    let second = host.home(Some(cursor))?;
+    assert_eq!(second["tasks"].as_array().unwrap().len(), 1);
+    assert!(second["next_before"].is_null());
+    let older = second["tasks"][0]["id"].as_i64().unwrap();
+    host.store.trash_task(older)?;
+    assert!(host.home(None)?["next_before"].is_null());
+    host.store.restore_task(older)?;
+    host.store.set_task_archived(older, true)?;
+    assert!(host.home(None)?["next_before"].is_null());
+    host.store.set_task_archived(older, false)?;
+    // Partitioning must not move the cursor to the last task instead of the
+    // last entry in the combined task/chat page.
+    let db = rusqlite::Connection::open(root.path().join("tasks.sqlite"))?;
+    db.execute("INSERT INTO task_details(task_id,chat) VALUES(?1,1) ON CONFLICT(task_id) DO UPDATE SET chat=1", [cursor])?;
+    let mixed = host.home(None)?;
+    assert_eq!(mixed["tasks"].as_array().unwrap().len(), 49);
+    assert_eq!(mixed["chats"].as_array().unwrap().len(), 1);
+    assert_eq!(mixed["next_before"], cursor);
+    Ok(())
+}
+
+#[test]
+fn legacy_credit_settings_are_ignored_without_a_database_migration() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let task = serde_json::to_value(host.store.task(p.task.id)?)?;
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let path = p.root.path().join("settings.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let account = saved["runtime"]["clients"][0]["account"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    saved["runtime"]["policy"]["account_credits"] = json!({"codex":{account.clone():true}});
+    for key in [
+        "allow_codex_credits",
+        "allow_claude_credits",
+        "allow_antigravity_credits",
+    ] {
+        saved["runtime"]["policy"][key] = json!(true);
+    }
+    let legacy = serde_json::to_vec(&saved)?;
+    fs::write(&path, &legacy)?;
+    let mut host = AppHost::open(p.root.path())?;
+    assert_eq!(fs::read(&path)?, legacy);
+    assert_eq!(serde_json::to_value(host.store.task(p.task.id)?)?, task);
+    let native = host.home(None)?;
+    assert!(native["policy"].get("account_credits").is_none());
+    assert!(native["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row.get("credits_tooltip").is_none()));
+    assert!(serde_json::from_value::<Request>(
+        json!({"op":"set_account_credits","provider":"codex","account":account,"allowed":true})
+    )
+    .is_err());
+    host.save_settings(&host.settings)?;
+    let current: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    for key in [
+        "account_credits",
+        "allow_codex_credits",
+        "allow_claude_credits",
+        "allow_antigravity_credits",
+    ] {
+        assert!(current["runtime"]["policy"].get(key).is_none(), "{key}");
+        saved["runtime"]["policy"]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+    }
+    assert_eq!(current, saved);
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn screen_retired_requests_are_rejected_with_complete_payloads() {
+    for value in [
+        json!({"op":"set_notifications","notifications":{"response_needed":"sound","completed":"silent","failed":"silent"}}),
+        json!({"op":"begin_account_login","provider":"codex","label":"Work","executable":null,"profile":null}),
+        json!({"op":"rename_account","provider":"codex","account":"saved","profile":null,"label":"Work"}),
+        json!({"op":"apply_role_recommendations","roles":[1]}),
+        json!({"op":"verify_cli_connection","provider":"codex","account":"saved"}),
+        json!({"op":"cancel_connection"}),
+    ] {
+        assert!(
+            serde_json::from_value::<Request>(value.clone()).is_err(),
+            "{value}"
+        );
+    }
 }

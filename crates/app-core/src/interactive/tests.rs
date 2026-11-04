@@ -66,7 +66,6 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, TaskController, Value)> {
             catalog: Vec::new(),
             clients: vec![],
             policy: Policy {
-                account_credits: Default::default(),
                 revision: "fixture".into(),
                 models: vec![],
             },

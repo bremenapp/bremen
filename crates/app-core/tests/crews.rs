@@ -114,7 +114,6 @@ fn with_function(mut config: CrewConfig, execution: ExecutionOverrides) -> CrewC
 }
 fn policy() -> Policy {
     Policy {
-        account_credits: Default::default(),
         revision: "fixture".into(),
         models: ["a", "b"]
             .into_iter()

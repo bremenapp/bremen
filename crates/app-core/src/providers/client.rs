@@ -260,26 +260,6 @@ impl Client {
         Ok(())
     }
 
-    /// Official login only; the CLI owns OAuth, credential storage and refresh.
-    pub fn login_command(&self) -> Result<crate::supervisor::ProcessCommand> {
-        self.validate()?;
-        ensure!(
-            self.profile.is_some(),
-            "A separate account profile is required"
-        );
-        match self.provider {
-            Provider::Codex => {
-                crate::codex::login_command(&self.executable, self.profile.as_deref())
-            }
-            Provider::Claude => {
-                crate::claude::login_command(&self.executable, self.profile.as_deref())
-            }
-            Provider::Antigravity => {
-                anyhow::bail!("This provider does not support adding accounts")
-            }
-        }
-    }
-
     pub fn validate_login_support(&self, version: &str, help: Result<String>) -> Result<()> {
         let check = compatibility::Check::new(self.provider, version);
         let help = check.require("subscription sign-in options", help)?;
@@ -362,23 +342,13 @@ impl Client {
     }
 
     pub fn discover(&self, store: &mut Store, workspace: &Path) -> Result<Discovery> {
-        self.discover_with_credits(store, workspace, false)
+        self.discover_with_progress(store, workspace, &mut |_| {})
     }
-    pub fn discover_with_credits(
-        &self,
-        store: &mut Store,
-        workspace: &Path,
-        allow_credits: bool,
-    ) -> Result<Discovery> {
-        self.discover_with_progress(store, workspace, allow_credits, &mut |_| {})
-    }
-
     /// Refresh account/configuration evidence; invalid saved evidence requires one full discovery.
     pub fn discover_for_execution(
         &self,
         store: &mut Store,
         workspace: &Path,
-        allow_credits: bool,
         assignment: &Assignment,
     ) -> Result<Discovery> {
         let probe = MetadataProbe::start(self.provider, "execution_selected");
@@ -446,19 +416,15 @@ impl Client {
             {
                 let read = match client.provider {
                     Provider::Codex => {
-                        CodexDiscovery::read_for_execution(store, &client, workspace, allow_credits)
+                        CodexDiscovery::read_for_execution(store, &client, workspace, false)
                             .map(Discovery::Codex)
                     }
                     Provider::Claude => ClaudeDiscovery::read_for_execution(
-                        store,
-                        &client,
-                        workspace,
-                        allow_credits,
-                        assignment,
+                        store, &client, workspace, false, assignment,
                     )
                     .map(Discovery::Claude),
                     Provider::Antigravity => {
-                        AntigravityDiscovery::read_for_execution(store, &client, allow_credits)
+                        AntigravityDiscovery::read_for_execution(store, &client, false)
                             .map(Discovery::Antigravity)
                     }
                 };
@@ -490,7 +456,7 @@ impl Client {
             }
             let mut updated = client.clone();
             let result = client
-                .discover_metadata(store, workspace, allow_credits, &mut |_| {})
+                .discover_metadata(store, workspace, &mut |_| {})
                 .and_then(|discovery| {
                     updated.accept_discovery(&discovery)?;
                     Ok(discovery)
@@ -553,11 +519,10 @@ impl Client {
         &self,
         store: &mut Store,
         workspace: &Path,
-        allow_credits: bool,
         progress: &mut dyn FnMut(ConnectionStage),
     ) -> Result<Discovery> {
         let probe = MetadataProbe::start(self.provider, "connection");
-        let result = self.discover_metadata(store, workspace, allow_credits, progress);
+        let result = self.discover_metadata(store, workspace, progress);
         probe.finish(result)
     }
 
@@ -565,7 +530,6 @@ impl Client {
         &self,
         store: &mut Store,
         workspace: &Path,
-        allow_credits: bool,
         progress: &mut dyn FnMut(ConnectionStage),
     ) -> Result<Discovery> {
         self.validate()?;
@@ -578,7 +542,7 @@ impl Client {
                 store,
                 &self.executable,
                 workspace,
-                allow_credits,
+                false,
                 self.profile.as_deref(),
                 self.rehearsal.as_ref(),
                 progress,
@@ -588,7 +552,7 @@ impl Client {
                 store,
                 &self.executable,
                 workspace,
-                allow_credits,
+                false,
                 self.profile.as_deref(),
                 progress,
             )
@@ -596,7 +560,7 @@ impl Client {
             Provider::Antigravity => AntigravityDiscovery::read_with_rehearsal(
                 store,
                 &self.executable,
-                allow_credits,
+                false,
                 self.rehearsal.as_ref(),
                 progress,
             )

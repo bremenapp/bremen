@@ -17,7 +17,6 @@ use crate::{
     Store, UnavailableSpeed,
 };
 use anyhow::{ensure, Context, Result};
-use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::os::unix::process::CommandExt;
@@ -159,15 +158,6 @@ pub(super) fn apply_profile(spec: &mut ProcessCommand, profile: Option<&Path>) {
         spec.args
             .extend(["-c".into(), "cli_auth_credentials_store=\"file\"".into()]);
     }
-}
-
-pub(crate) fn login_command(executable: &Path, profile: Option<&Path>) -> Result<ProcessCommand> {
-    let mut spec = command(executable, true)?;
-    spec.args = ["login", "-c", "forced_login_method=\"chatgpt\""]
-        .map(Into::into)
-        .to_vec();
-    apply_profile(&mut spec, profile);
-    Ok(spec)
 }
 
 pub(super) fn initialize(wire: &mut Wire) -> Result<Value> {
@@ -349,49 +339,7 @@ pub(super) fn credit_speed(speed: Speed, plan: &str) -> bool {
             || matches!(plan, "edu" | "edu_plus" | "edu_pro"))
 }
 
-impl Store {
-    /// Revoke credit-dependent choices offline, without granting new speeds or
-    /// changing saved roles and task selections. Execution still refreshes usage.
-    pub fn revoke_codex_credit_speeds(
-        &self,
-        catalog: &mut [ModelCapabilities],
-        account: &str,
-    ) -> Result<()> {
-        let raw: Option<String> = self
-            .db
-            .query_row(
-                "SELECT data FROM provider_snapshots WHERE provider='openai' AND account=?1",
-                [account],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let quota = raw.and_then(|raw| serde_json::from_str::<CodexQuota>(&raw).ok());
-        let account_models = catalog
-            .iter_mut()
-            .filter(|c| c.model.provider == "openai" && c.model.account == account);
-        for capability in account_models {
-            let quota = quota.as_ref();
-            let plan = quota.and_then(|q| q.plan.as_deref()).unwrap_or("");
-            let ordinary_usage_allowed = quota.and_then(|q| q.ordinary_usage_allowed);
-            let revoked: Vec<_> = capability
-                .speeds
-                .iter()
-                .copied()
-                .filter(|speed| !included_speed(*speed, plan, ordinary_usage_allowed))
-                .collect();
-            capability.speeds.retain(|speed| !revoked.contains(speed));
-            for speed in revoked {
-                capability.unavailable_speeds.retain(|s| s.value != speed);
-                capability.unavailable_speeds.push(UnavailableSpeed {
-                    value: speed,
-                    reason: SpeedUnavailableReason::CreditsNotAllowed,
-                    provider_reason: None,
-                });
-            }
-        }
-        Ok(())
-    }
-}
+impl Store {}
 
 impl CodexDiscovery {
     pub(crate) fn read_for_execution(
@@ -456,10 +404,7 @@ impl CodexDiscovery {
             "account usage and billing evidence",
             read_quota_snapshot(store, &account, &usage, Some(&plan)),
         )?;
-        check.require(
-            "allowed subscription billing",
-            quota.check_usage(allow_credits),
-        )?;
+        check.require("allowed subscription billing", quota.check_usage())?;
         let config = wire.call(
             "config/read",
             json!({"includeLayers":false}),
@@ -678,10 +623,7 @@ impl CodexDiscovery {
             "account usage and billing evidence",
             read_quota_snapshot(store, &account, &usage, Some(&plan)),
         )?;
-        check.require(
-            "allowed subscription billing",
-            quota.check_usage(allow_credits),
-        )?;
+        check.require("allowed subscription billing", quota.check_usage())?;
         progress(crate::providers::ConnectionStage::LoadingModels);
         let mut models = Vec::new();
         let mut model_catalog = crate::providers::Provider::Codex.model_catalog();
@@ -1146,17 +1088,8 @@ impl CodexAttempt {
                     .speed,
                 &plan,
                 self.state.quota.ordinary_usage_allowed,
-            ) || (credit_speed(
-                self.assignment
-                    .selection
-                    .as_ref()
-                    .context("missing speed selection")?
-                    .preferences
-                    .speed,
-                &plan,
-            ) && self.policy.allows_credits(crate::providers::Provider::Codex, &self.assignment.model.account)
-                && self.state.quota.credits_ready()),
-            "Could not verify included Codex usage or an authorized additional-credit path for this speed"
+            ),
+            "The selected Codex speed is not included in this plan; Bremen 0.1 does not use additional credits"
         );
         self.state
             .quota

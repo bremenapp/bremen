@@ -114,12 +114,8 @@ impl ConversationSession {
             "Add a message before starting this conversation"
         );
         let assignment = conversation.settings.assignment();
-        let discovery = client.discover_for_execution(
-            &mut store,
-            &conversation.workspace,
-            policy.allows_credits(client.provider, &conversation.settings.model.account),
-            &assignment,
-        )?;
+        let discovery =
+            client.discover_for_execution(&mut store, &conversation.workspace, &assignment)?;
         conversation
             .settings
             .selection

@@ -217,12 +217,7 @@ impl ClaudeQuota {
         let Some(extra) = &self.overage else {
             return false;
         };
-        if self.blocked
-            || !self.unsupported.is_empty()
-            || (!extra.disabled
-                && !(p.allows_credits(crate::providers::Provider::Claude, &a.model.account)
-                    && self.credits_enabled == Some(true)))
-        {
+        if self.blocked || !self.unsupported.is_empty() || !extra.disabled {
             return false;
         }
         let mut stale = false;
@@ -296,10 +291,8 @@ impl ClaudeQuota {
             .as_ref()
             .is_some_and(|s| s.preferences.speed == Speed::Fast)
         {
-            ensure!(
-                p.allows_credits(crate::providers::Provider::Claude, &a.model.account)
-                    && self.credits_enabled == Some(true),
-                "Could not verify usage credit availability for Claude Fast"
+            anyhow::bail!(
+                "Claude Fast uses credits outside the plan, which Bremen 0.1 does not support"
             );
         }
         let extra = self
@@ -307,9 +300,7 @@ impl ClaudeQuota {
             .as_ref()
             .context("Could not verify Claude additional billing status")?;
         ensure!(
-            (extra.disabled
-                || (p.allows_credits(crate::providers::Provider::Claude, &a.model.account)
-                    && self.credits_enabled == Some(true)))
+            extra.disabled
                 && extra.observed_ms <= now
                 && extra.observed_ms >= 0
                 && rule
@@ -321,10 +312,8 @@ impl ClaudeQuota {
         let mut scoped_observations;
         let observations = if a.model.model.starts_with("claude-fable-") {
             ensure!(
-                self.plan.as_deref() == Some("max")
-                    || (p.allows_credits(crate::providers::Provider::Claude, &a.model.account)
-                        && self.credits_enabled == Some(true)),
-                "Fable is not included in this plan; usage credit permission is required"
+                self.plan.as_deref() == Some("max"),
+                "Fable is not included in this plan; Bremen 0.1 does not use additional credits"
             );
             if self.plan.as_deref() == Some("max") {
                 let scoped = self

@@ -399,7 +399,6 @@ impl Project {
             model: "fixture-model".into(),
         };
         let policy = Policy {
-            account_credits: Default::default(),
             revision: "fixture".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
@@ -859,7 +858,6 @@ fn live_edit_reuse_and_cancel() {
             })
             .collect();
         let policy = Policy {
-            account_credits: Default::default(),
             revision: "explicit-live-test".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
@@ -2013,7 +2011,7 @@ fn screen_partial_codex_reads_are_saved_without_changing_authorization() {
                 assert!(primary.observed_ms > 0);
                 let saved = saved_screen_quota(&store);
                 assert_eq!(authorization_fields(&saved), authorization_fields(&before));
-                assert!(saved.check_usage(false).is_err());
+                assert!(saved.check_usage().is_err());
             }
         }
     }
@@ -2041,7 +2039,7 @@ fn partial_quota_read_uses_fresh_account_plan_without_authorizing_execution() {
         )
         .is_err());
         assert_eq!(store.usage_windows().unwrap()[0].plan.as_deref(), expected);
-        assert!(saved_screen_quota(&store).check_usage(false).is_err());
+        assert!(saved_screen_quota(&store).check_usage().is_err());
     }
 }
 
@@ -2077,7 +2075,7 @@ fn screen_partial_codex_bucket_events_keep_sparse_history_and_strict_errors() {
     assert_eq!(usage[0].windows[1], old_secondary);
     let saved = saved_screen_quota(&store);
     assert_eq!(authorization_fields(&saved), authorization_fields(&before));
-    assert!(saved.check_usage(false).is_err());
+    assert!(saved.check_usage().is_err());
 }
 
 #[test]
@@ -2130,7 +2128,7 @@ fn screen_legacy_codex_rows_require_duration_evidence_before_slot_migration() {
     assert_eq!(usage[0].windows[0].duration_minutes, Some(300));
     assert_eq!(usage[0].windows[1].window, "10080m");
     assert_eq!(usage[0].windows[1].observed_ms, 100);
-    assert!(saved_screen_quota(&store).check_usage(false).is_err());
+    assert!(saved_screen_quota(&store).check_usage().is_err());
 }
 
 #[test]
@@ -2526,157 +2524,6 @@ fn fresh_account_plan_replaces_old_display_and_rechecks_speed_before_each_turn()
 }
 
 #[test]
-fn codex_credits_require_own_permission_fresh_cli_evidence_and_existing_limits() {
-    let p = Project::new("");
-    let at = super::now().unwrap();
-    let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":false,
-        "rateLimits":{"limitId":"codex", "planType":"enterprise", "spendControlReached":false,
-        "credits":{"hasCredits":true,"unlimited":false,"balance":"10"},
-        "primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":at/1000+3600},
-        "secondary":{"usedPercent":20,"windowDurationMins":10080,"resetsAt":at/1000+604800}}});
-    let quota = protocol::quota(&p.discovery.account, &raw, at).unwrap();
-    let mut policy = p.policy.clone();
-    policy.set_credits(
-        crate::providers::Provider::Claude,
-        &p.attempt.assignment.model.account,
-        true,
-    );
-    policy.set_credits(
-        crate::providers::Provider::Antigravity,
-        &p.attempt.assignment.model.account,
-        true,
-    );
-    assert!(quota.authorize(&p.attempt.assignment, &policy, at).is_err());
-    policy.set_credits(crate::providers::Provider::Codex, "other-account", true);
-    assert!(quota.authorize(&p.attempt.assignment, &policy, at).is_err());
-    policy.set_credits(
-        crate::providers::Provider::Codex,
-        &p.attempt.assignment.model.account,
-        true,
-    );
-    quota.authorize(&p.attempt.assignment, &policy, at).unwrap();
-    let mut api = p.attempt.assignment.clone();
-    api.billing = Billing::Api;
-    assert!(quota.authorize(&api, &policy, at).is_err());
-    for (field, value) in [
-        ("/rateLimits/credits", Value::Null),
-        ("/rateLimits/credits/hasCredits", json!(false)),
-        ("/rateLimits/credits/unlimited", json!(true)),
-        ("/rateLimits/planType", json!("enterprise_cbp_usage_based")),
-        ("/rateLimits/spendControlReached", Value::Null),
-        ("/rateLimits/spendControlReached", json!(true)),
-        ("/rateLimits/primary/usedPercent", json!(100)),
-    ] {
-        let mut changed = raw.clone();
-        *changed.pointer_mut(field).unwrap() = value;
-        let changed = protocol::quota(&p.discovery.account, &changed, at).unwrap();
-        assert!(
-            changed
-                .authorize(&p.attempt.assignment, &policy, at)
-                .is_err(),
-            "{field}"
-        );
-    }
-    let mut stale = quota.clone();
-    stale.credits_observed_ms = Some(at - 60_001);
-    assert!(stale.authorize(&p.attempt.assignment, &policy, at).is_err());
-    // A bucket notification cannot extend the lifetime of account credit proof.
-    stale
-        .update_bucket(&p.discovery.account, &raw["rateLimits"], at)
-        .unwrap();
-    assert!(stale.authorize(&p.attempt.assignment, &policy, at).is_err());
-    let mut unrelated = quota.clone();
-    let mut other = raw["rateLimits"].clone();
-    other["limitId"] = "codex-spark".into();
-    other["credits"] = Value::Null;
-    unrelated
-        .update_bucket(&p.discovery.account, &other, at)
-        .unwrap();
-    assert_eq!(unrelated.credits_available, quota.credits_available);
-    assert_eq!(unrelated.credits_observed_ms, quota.credits_observed_ms);
-    let mut revoked = quota.clone();
-    let mut event = raw["rateLimits"].clone();
-    event["credits"] = Value::Null;
-    revoked
-        .update_bucket(&p.discovery.account, &event, at)
-        .unwrap();
-    assert!(revoked
-        .authorize(&p.attempt.assignment, &policy, at)
-        .is_err());
-    let mut discovery = p.discovery.clone();
-    discovery.plan = "enterprise".into();
-    discovery.quota = quota;
-    discovery.models[0].service_tiers = vec!["ultrafast".into()];
-    assert!(!discovery.capabilities()[0]
-        .speeds
-        .contains(&Speed::Ultrafast));
-    discovery.allow_credits = true;
-    assert!(discovery.capabilities()[0]
-        .speeds
-        .contains(&Speed::Ultrafast));
-    discovery.quota.credits_available = None;
-    assert!(!discovery.capabilities()[0]
-        .speeds
-        .contains(&Speed::Ultrafast));
-}
-
-#[test]
-fn credit_gated_limit_questions_use_the_executing_accounts_permission() {
-    let p = Project::new("");
-    let at = super::now().unwrap();
-    let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":false,
-        "rateLimits":{"limitId":"codex", "planType":"enterprise", "spendControlReached":false,
-        "credits":{"hasCredits":true,"unlimited":false,"balance":"10"},
-        "primary":{"usedPercent":90,"windowDurationMins":300,"resetsAt":at/1000+3600},
-        "secondary":{"usedPercent":20,"windowDurationMins":10080,"resetsAt":at/1000+604800}}});
-    let quota = protocol::quota(&p.discovery.account, &raw, at).unwrap();
-    let mut policy = p.policy.clone();
-    let mut sibling = p.attempt.assignment.clone();
-    sibling.model.account = "other-account".into();
-    let mut sibling_rule = policy.models[0].clone();
-    sibling_rule.model = sibling.model.clone();
-    policy.models.push(sibling_rule);
-    policy.set_credits(
-        crate::providers::Provider::Codex,
-        &sibling.model.account,
-        true,
-    );
-    // Another account's opt-in cannot turn a billing denial into a continue card.
-    assert!(!quota
-        .authorize(&p.attempt.assignment, &policy, at)
-        .unwrap_err()
-        .is::<QuotaLimitReached>());
-    policy.set_credits(
-        crate::providers::Provider::Codex,
-        &p.discovery.account,
-        true,
-    );
-    let error = quota
-        .authorize(&p.attempt.assignment, &policy, at)
-        .unwrap_err();
-    assert!(
-        error
-            .downcast_ref::<QuotaLimitReached>()
-            .unwrap()
-            .can_continue
-    );
-    // Even with both opt-ins, usage/credit evidence from one account is not reusable.
-    assert!(!quota
-        .authorize(&sibling, &policy, at)
-        .unwrap_err()
-        .is::<QuotaLimitReached>());
-    policy.set_credits(
-        crate::providers::Provider::Codex,
-        &p.discovery.account,
-        false,
-    );
-    assert!(!quota
-        .authorize(&p.attempt.assignment, &policy, at)
-        .unwrap_err()
-        .is::<QuotaLimitReached>());
-}
-
-#[test]
 fn model_catalog_isolates_malformed_hidden_and_unsupported_rows() {
     use crate::providers::ModelExclusionReason as Reason;
     let good = json!({"model":"gpt-6.1-sol", "defaultReasoningEffort":"high",
@@ -2995,4 +2842,36 @@ fn user_input_questions_use_native_receipts_and_question_ids() -> Result<()> {
         assert!(s.close(&mut p.store)?.confirmed());
     }
     Ok(())
+}
+
+#[test]
+fn codex_credit_balance_cannot_replace_included_usage() {
+    let p = Project::new("");
+    let at = super::now().unwrap();
+    let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":false,
+        "rateLimits":{"limitId":"codex", "planType":"enterprise", "spendControlReached":false,
+        "credits":{"hasCredits":true,"unlimited":false,"balance":"10"},
+        "primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":at/1000+3600},
+        "secondary":{"usedPercent":20,"windowDurationMins":10080,"resetsAt":at/1000+604800}}});
+    let quota = protocol::quota(&p.discovery.account, &raw, at).unwrap();
+    assert!(quota
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .is_err());
+    assert_eq!(quota.credits_available, Some(true));
+}
+
+#[test]
+fn credit_only_codex_denials_do_not_offer_continue_to_100() {
+    let p = Project::new("");
+    let at = super::now().unwrap();
+    let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":false,
+        "rateLimits":{"limitId":"codex", "planType":"enterprise", "spendControlReached":false,
+        "credits":{"hasCredits":true,"unlimited":false,"balance":"10"},
+        "primary":{"usedPercent":90,"windowDurationMins":300,"resetsAt":at/1000+3600},
+        "secondary":{"usedPercent":20,"windowDurationMins":10080,"resetsAt":at/1000+604800}}});
+    let quota = protocol::quota(&p.discovery.account, &raw, at).unwrap();
+    assert!(!quota
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .unwrap_err()
+        .is::<QuotaLimitReached>());
 }

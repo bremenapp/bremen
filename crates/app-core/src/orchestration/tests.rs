@@ -64,7 +64,6 @@ impl Fixture {
         )?;
         let flow = store.start_workflow(task.id, request)?;
         let policy = Policy {
-            account_credits: Default::default(),
             revision: "fixture".into(),
             models: vec![ModelPolicy {
                 model: model.clone(),
@@ -722,5 +721,34 @@ fn task_plan_roles_come_from_the_task_snapshot_and_legacy_decisions_still_read()
     invalid = saved;
     invalid.items[0].done = true;
     assert!(f.store.save_task_plan(f.flow.task_id, &invalid).is_err());
+    Ok(())
+}
+
+#[test]
+fn queued_input_finish_rejection_preserves_input_and_explains_automatic_delivery() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    f.store.send_message(
+        f.flow.task_id,
+        "queued-during-lead",
+        "Please include the new instruction",
+    )?;
+    let before = serde_json::to_value(&f.flow)?;
+    for _ in 0..2 {
+        let error = f
+            .store
+            .finish_workflow(&mut f.flow)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("delivered automatically when this turn ends"));
+        assert!(error.contains("without retrying this call"));
+        assert_eq!(f.store.pending_messages(f.flow.task_id)?, 1);
+        assert_eq!(serde_json::to_value(&f.flow)?, before);
+        assert_ne!(f.store.task(f.flow.task_id)?.state, TaskState::Completed);
+    }
+    assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    assert_eq!(f.store.pending_messages(f.flow.task_id)?, 0);
+    assert!(!f.store.apply_pending_messages(&mut f.flow)?);
+    f.store.finish_workflow(&mut f.flow)?;
+    assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Completed);
     Ok(())
 }

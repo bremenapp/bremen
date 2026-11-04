@@ -79,15 +79,7 @@ impl AppHost {
             .clients
             .iter()
             .filter(|c| c.account.is_some())
-            .map(|client| {
-                (
-                    client.clone(),
-                    self.settings
-                        .runtime
-                        .policy
-                        .allows_credits(client.provider, client.account.as_deref().unwrap_or("")),
-                )
-            })
+            .cloned()
             .collect();
         self.cli_checks.start(
             clients,

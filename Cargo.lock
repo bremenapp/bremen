@@ -9,6 +9,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
+name = "app-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "similar",
+ "tempfile",
+ "time",
+]
+
+[[package]]
+name = "app-desktop"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "app-core",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -310,6 +339,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust-style"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "syn",
+]
+
+[[package]]
 name = "rustix"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -414,43 +451,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f66ca1f7aca2474dc10c942eb22feffc897735f54cd1db90138c2fddb490987"
 dependencies = [
  "bstr",
-]
-
-[[package]]
-name = "app-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "libc",
- "rusqlite",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "sha2",
- "similar",
- "tempfile",
- "time",
-]
-
-[[package]]
-name = "app-desktop"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "libc",
- "rusqlite",
- "serde",
- "serde_json",
- "app-core",
- "tempfile",
-]
-
-[[package]]
-name = "rust-style"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "syn",
 ]
 
 [[package]]

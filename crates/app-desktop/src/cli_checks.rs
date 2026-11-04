@@ -2,7 +2,6 @@
 //! snapshots; the app schedules one check at launch and once per day.
 use app_core::providers::{Client, Provider};
 use app_core::Store;
-use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub(super) struct Recovery {
     pub provider: Provider,
     pub account: Option<String>,
@@ -42,18 +41,6 @@ impl Recovery {
         )
     }
 }
-
-#[derive(Debug)]
-pub(super) struct Failure {
-    pub error: anyhow::Error,
-    pub recovery: Recovery,
-}
-impl std::fmt::Display for Failure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.error, f)
-    }
-}
-impl std::error::Error for Failure {}
 
 // Retained only for connection evidence, retry eligibility and result ordering.
 // No update-availability classification or installation guidance is published.
@@ -142,7 +129,7 @@ impl Checks {
     }
     pub fn start(
         &mut self,
-        clients: Vec<(Client, bool)>,
+        clients: Vec<Client>,
         directory: PathBuf,
         policy: Option<app_core::MetadataPolicy>,
     ) {
@@ -162,7 +149,7 @@ impl Checks {
             let mut rows = vec![];
             let mut versions = std::collections::BTreeMap::new();
             if fs::create_dir_all(&workspace).is_ok() {
-                for (client, credits) in clients {
+                for client in clients {
                     if cancelled.load(Ordering::Acquire) {
                         break;
                     }
@@ -198,7 +185,7 @@ impl Checks {
                         if let Some(policy) = &policy {
                             store.set_metadata_policy(policy.clone());
                         }
-                        match client.discover_with_credits(&mut store, &workspace, credits) {
+                        match client.discover(&mut store, &workspace) {
                             Ok(discovery) => {
                                 let mut updated = client.clone();
                                 match updated.accept_discovery(&discovery) {

@@ -18,6 +18,8 @@ pub(super) struct Creation {
     worker: Option<JoinHandle<CreatedTask>>,
     pub response: Option<serde_json::Value>,
     done: Arc<AtomicBool>,
+    #[cfg(test)]
+    completion: std::sync::mpsc::Receiver<()>,
 }
 impl Creation {
     pub fn start(
@@ -40,6 +42,8 @@ impl Creation {
         );
         let done = Arc::new(AtomicBool::new(false));
         let completed = done.clone();
+        #[cfg(test)]
+        let (notify, completion) = std::sync::mpsc::channel();
         let worker = thread::Builder::new()
             .name("task-creation".into())
             .spawn(move || {
@@ -76,6 +80,8 @@ impl Creation {
                     Ok((task, start))
                 })();
                 completed.store(true, Ordering::Release);
+                #[cfg(test)]
+                let _ = notify.send(());
                 crate::bridge::changed();
                 result
             })?;
@@ -89,10 +95,23 @@ impl Creation {
             worker: Some(worker),
             response: None,
             done,
+            #[cfg(test)]
+            completion,
         })
     }
     pub fn finished(&self) -> bool {
         self.done.load(Ordering::Acquire) || self.worker.as_ref().is_none_or(|w| w.is_finished())
+    }
+    // Tests need the unpublished result, not a deadline for Git process startup.
+    // The worker's own Git/SQLite failures still close the channel and surface.
+    #[cfg(test)]
+    pub fn wait_for_result(&self) -> Result<()> {
+        if !self.finished() {
+            self.completion
+                .recv()
+                .context("The creation worker exited before publishing its result")?;
+        }
+        Ok(())
     }
     pub fn retry(database: PathBuf, task_id: i64, token: String, project: PathBuf) -> Result<Self> {
         let control = GitCreationControl::new(crate::bridge::changed);
@@ -100,6 +119,8 @@ impl Creation {
         let copy = control.clone();
         let done = Arc::new(AtomicBool::new(false));
         let completed = done.clone();
+        #[cfg(test)]
+        let (notify, completion) = std::sync::mpsc::channel();
         let id = format!(
             "retry-{}",
             std::time::SystemTime::now()
@@ -114,6 +135,8 @@ impl Creation {
                     Ok((store.retry_git_workspace(task_id, &token, &copy)?, None))
                 })();
                 completed.store(true, Ordering::Release);
+                #[cfg(test)]
+                let _ = notify.send(());
                 crate::bridge::changed();
                 result
             })?;
@@ -127,6 +150,8 @@ impl Creation {
             worker: Some(worker),
             response: None,
             done,
+            #[cfg(test)]
+            completion,
         })
     }
     pub fn stop(&mut self) -> Result<Option<i64>> {

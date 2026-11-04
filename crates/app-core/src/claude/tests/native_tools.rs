@@ -655,7 +655,6 @@ pub(super) fn live_native_fixture_with_sample(
         model: std::env::var("APP_CLAUDE_MODEL").unwrap(),
     };
     let policy = Policy {
-        account_credits: Default::default(),
         revision: "live-native-fixture".into(),
         models: vec![ModelPolicy {
             model: model.clone(),

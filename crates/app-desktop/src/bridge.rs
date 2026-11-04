@@ -191,17 +191,9 @@ fn request_op_of(input: &[u8]) -> String {
 }
 
 pub(crate) fn failure_response(error: &anyhow::Error) -> Value {
-    let recovery = error
-        .downcast_ref::<crate::cli_checks::Failure>()
-        .map(|f| &f.recovery);
-    let error = error
-        .downcast_ref::<crate::cli_checks::Failure>()
-        .map(|f| &f.error)
-        .unwrap_or(error);
     json!({ "ok": false, "error": format!("{error:#}"),
         "folder_access": error.downcast_ref::<app_core::folder_access::FolderAccessError>()
             .map(|e| if e.pending { "pending" } else { "denied" }),
-        "cli_recovery": recovery,
         "stale_question": error.is::<app_core::StaleMessageQuestion>() })
 }
 

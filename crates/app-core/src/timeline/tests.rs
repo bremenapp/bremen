@@ -1035,3 +1035,42 @@ fn stopping_preserves_unknown_and_handled_message_receipts() {
         Some(MessageDeliveryState::Handled)
     );
 }
+
+#[test]
+fn chat_completion_keeps_the_audit_event_without_a_task_complete_entry() {
+    let (_root, store, task) = project();
+    store
+        .db
+        .execute(
+            "INSERT INTO task_details(task_id,chat) VALUES(?1,1)",
+            [task.id],
+        )
+        .unwrap();
+    store::audit(&store.db, task.id, None, "task_finished", &()).unwrap();
+    assert!(!store
+        .timeline(task.id, None, 100)
+        .unwrap()
+        .entries
+        .iter()
+        .any(|entry| entry.text == "Task complete"));
+    let count: i64 = store
+        .db
+        .query_row(
+            "SELECT count(*) FROM events WHERE task_id=?1 AND kind='task_finished'",
+            [task.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
+    store
+        .db
+        .execute("UPDATE task_details SET chat=0 WHERE task_id=?1", [task.id])
+        .unwrap();
+    store::audit(&store.db, task.id, None, "task_finished", &()).unwrap();
+    assert!(store
+        .timeline(task.id, None, 100)
+        .unwrap()
+        .entries
+        .iter()
+        .any(|entry| entry.text == "Task complete"));
+}

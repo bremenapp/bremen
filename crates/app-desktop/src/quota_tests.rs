@@ -525,7 +525,7 @@ fn daily_timeout_is_rechecked_at_execution_and_the_saved_error_is_cleared() -> R
     let assignment = selected_assignment(&host);
     fs::write(root.join("requests"), "")?;
     fs::write(root.join("processes"), "")?;
-    failed.discover_for_execution(&mut host.store, &p.workspace, false, &assignment)?;
+    failed.discover_for_execution(&mut host.store, &p.workspace, &assignment)?;
     assert_eq!(fs::read_to_string(root.join("processes"))?, "process\n");
     assert!(!fs::read_to_string(root.join("requests"))?.contains("model/list"));
     Ok(())
@@ -546,7 +546,7 @@ fn failed_execution_recheck_saves_its_reason_without_discarding_the_catalog() ->
     for mode in ["wrong-account", "agents-enabled"] {
         p.mode(FixtureProvider::Codex, mode)?;
         let error = client
-            .discover_for_execution(&mut host.store, &p.workspace, false, &assignment)
+            .discover_for_execution(&mut host.store, &p.workspace, &assignment)
             .err()
             .expect("An invalid account or configuration must deny execution");
         let saved: Value = serde_json::from_slice(&fs::read(p.root.path().join("settings.json"))?)?;
@@ -566,7 +566,7 @@ fn failed_execution_recheck_saves_its_reason_without_discarding_the_catalog() ->
     }
     // A retry is still possible after more than one recorded failure.
     p.mode(FixtureProvider::Codex, "")?;
-    client.discover_for_execution(&mut host.store, &p.workspace, false, &assignment)?;
+    client.discover_for_execution(&mut host.store, &p.workspace, &assignment)?;
     assert!(host.runtime.configuration()?.clients[0]
         .connection_error
         .is_none());
@@ -581,8 +581,7 @@ fn execution_fallback_persists_and_a_stale_settings_edit_keeps_new_evidence() ->
     let client = host.settings.runtime.clients[0].clone();
     let mut old = host.settings.clone();
     p.mode(FixtureProvider::Codex, "version-99.0.0")?;
-    let discovery =
-        client.discover_for_execution(&mut host.store, &p.workspace, false, &assignment)?;
+    let discovery = client.discover_for_execution(&mut host.store, &p.workspace, &assignment)?;
     assert_eq!(discovery.cli_version(), "99.0.0");
     let path = p.root.path().join("settings.json");
     let saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
@@ -598,7 +597,7 @@ fn execution_fallback_persists_and_a_stale_settings_edit_keeps_new_evidence() ->
     );
     let root = client.executable.parent().unwrap();
     fs::write(root.join("trace-metadata"), "")?;
-    let again = client.discover_for_execution(&mut host.store, &p.workspace, false, &assignment)?;
+    let again = client.discover_for_execution(&mut host.store, &p.workspace, &assignment)?;
     assert_eq!(again.cli_version(), "99.0.0");
     assert_eq!(fs::read_to_string(root.join("processes"))?, "process\n");
     assert!(!fs::read_to_string(root.join("requests"))?.contains("model/list"));
@@ -624,7 +623,7 @@ fn failed_connection_evidence_save_cannot_publish_a_successful_fallback() -> Res
         }))?;
     p.mode(FixtureProvider::Codex, "version-99.0.0")?;
     let error = client
-        .discover_for_execution(&mut host.store, &p.workspace, false, &assignment)
+        .discover_for_execution(&mut host.store, &p.workspace, &assignment)
         .err()
         .unwrap();
     assert!(error

@@ -82,51 +82,6 @@ impl AppHost {
             .context("The registered account was not found.")
     }
 
-    pub(super) fn rename_account(
-        &mut self,
-        provider: Provider,
-        account: Option<&str>,
-        profile: Option<&Path>,
-        label: &str,
-    ) -> Result<Value> {
-        ensure!(
-            !self.connection.busy(),
-            "Finish or cancel the account connection before renaming it."
-        );
-        let index = self.account_index(provider, account, profile)?;
-        let label = label.trim();
-        ensure!(
-            !label.is_empty()
-                && label.chars().count() <= 40
-                && !label.chars().any(char::is_control),
-            "Enter an account name with 1–40 characters."
-        );
-        ensure!(
-            !self
-                .settings
-                .runtime
-                .clients
-                .iter()
-                .enumerate()
-                .any(|(i, c)| i != index
-                    && c.provider == provider
-                    && c.label.as_deref() == Some(label)),
-            "This provider already has an account with that name."
-        );
-        let mut next = self.settings.clone();
-        next.runtime.clients[index].label = Some(label.into());
-        self.runtime.edit_accounts(&next.runtime, None, |runtime| {
-            let mut saved = next.clone();
-            saved.runtime = runtime.clone();
-            Self::write_settings(&self.directory, &saved)?;
-            self.store.set_account_labels(&labels(&next))
-        })?;
-        self.replace_settings(next)?;
-        self.connection
-            .account_changed(&self.settings.runtime.clients[index], false);
-        self.home(None)
-    }
-
     pub(super) fn remove_account(
         &mut self,
         provider: Provider,
@@ -192,7 +147,6 @@ impl AppHost {
                 && c.profile == client.profile)
         });
         if let Some(account) = &client.account {
-            next.runtime.policy.remove_credits(client.provider, account);
             if let Some(accounts) = next.quota_overrides.get_mut(provider) {
                 accounts.remove(account);
             }

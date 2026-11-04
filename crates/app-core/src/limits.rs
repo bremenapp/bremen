@@ -469,7 +469,6 @@ mod tests {
             model: "m".into(),
         };
         let policy = Policy {
-            account_credits: Default::default(),
             revision: "initial".into(),
             models: ["m", "other"]
                 .into_iter()

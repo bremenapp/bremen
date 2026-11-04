@@ -13,7 +13,6 @@ mod tests {
     #[test]
     fn policy_windows_include_known_durations_and_preserve_unknowns() {
         let mut policy = Policy {
-            account_credits: Default::default(),
             revision: "test".into(),
             models: vec![ModelPolicy {
                 model: ModelId {
