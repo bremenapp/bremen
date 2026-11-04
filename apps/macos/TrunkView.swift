@@ -804,13 +804,34 @@ struct UserBubble: View {
   // The newest reply is where a chosen option or a delivered message lands.
   var flight = "draft"
   static func flight(_ text: String) -> String { "reply-" + text }
+  // Product decision: a sent message folds after 8 lines so a long paste
+  // doesn't push the thread away; Show more opens it in place.
+  static let foldLines = 8
+  @State private var open = false
+  @State private var shown: CGFloat = 0
+  @State private var whole: CGFloat = 0
+  @Environment(\.threadScroll) private var scroll
   var body: some View {
     let message = AttachedMessage(text)
     VStack(alignment: .trailing, spacing: 4) {
       VStack(alignment: .leading, spacing: 8) {
         ForEach(message.files, id: \.path) { AttachedPreview(file: $0) }
         if !message.body.isEmpty {
-          Text(message.body).font(Typeface.text(13.5)).lineSpacing(3).foregroundStyle(Palette.ink).textSelection(.enabled)
+          prose(message.body).lineLimit(open ? nil : Self.foldLines)
+            .onGeometryChange(for: CGFloat.self, of: \.size.height) { shown = $0 }
+            .background(alignment: .topLeading) {
+              // The unfolded height, measured at the same width, tells whether anything is folded.
+              prose(message.body).fixedSize(horizontal: false, vertical: true).hidden()
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { whole = $0 }
+            }
+          if open || whole > shown + 1 {
+            Button(open ? "Show less" : "Show more") {
+              scroll?.hold()
+              open.toggle()
+            }
+            .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .medium)).foregroundStyle(Palette.quiet)
+            .padding(.top, -2)
+          }
         }
       }
       .capWidth(420)
@@ -827,6 +848,10 @@ struct UserBubble: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .trailing)
+  }
+
+  private func prose(_ text: String) -> some View {
+    Text(text).font(Typeface.text(13.5)).lineSpacing(3).foregroundStyle(Palette.ink).textSelection(.enabled)
   }
 }
 
