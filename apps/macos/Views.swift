@@ -176,7 +176,8 @@ struct TaskThread: View {
       earlier: model.thread.hasEarlier ? { model.earlier(count: $0) } : nil,
       initialLoading: !model.thread.opened, historyLoading: model.historyLoading,
       waiting: model.waitsForUser, result: AnyView(ResultChips(model: model, openFile: openFile)))
-      .environment(\.openRole, openRole).environment(\.threadChat, chat).id(model.selected)
+      .environment(\.openRole, openRole).environment(\.threadChat, chat).environment(\.doneShown, model.showsChangedFiles)
+      .id(model.selected)
   }
 }
 
@@ -482,6 +483,13 @@ private struct WorkspaceOpenMenu: View {
 // What the work produced, under the Lead's last message: its pull requests and
 // the changed files with their branch. A file opens its diff; the header opens
 // Changes, where Finder and Terminal are.
+extension AppModel {
+  // A finished task that changed files ends on the file card.
+  var showsChangedFiles: Bool {
+    control?.running == false && taskRows.first { $0.id == selected }?.status?.kind == .done && !(changes?.files ?? []).isEmpty
+  }
+}
+
 struct ResultChips: View {
   let model: AppModel
   var openFile: (String?) -> Void = { _ in }
@@ -530,7 +538,10 @@ private struct ChangedFiles: View {
     VStack(alignment: .leading, spacing: 0) {
       Button { open(nil) } label: {
         HStack(spacing: 8) {
-          Text(files.count == 1 ? "1 file changed" : "\(files.count) files changed").font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+          // The task's closing line leads the card instead of a line of its own above it.
+          Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.ink)
+          Text("Task complete").font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink).padding(.trailing, 4)
+          Text(files.count == 1 ? "1 file changed" : "\(files.count) files changed").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet)
           HStack(spacing: 6) {
             if added > 0 { Text("+\(added)").foregroundStyle(Palette.quiet) }
             if removed > 0 { Text("−\(removed)").foregroundStyle(Palette.fog) }

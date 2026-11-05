@@ -291,11 +291,16 @@ private struct ThreadRenderKey: EnvironmentKey { static let defaultValue = Threa
 private struct TrunkMarkdownKey: EnvironmentKey { static let defaultValue: [String: ParsedMarkdown] = [:] }
 private struct ThreadScrollKey: EnvironmentKey { static let defaultValue: ScrollMemory? = nil }
 private struct OpenRoleKey: EnvironmentKey { static let defaultValue: (String) -> Void = { _ in } }
+private struct DoneShownKey: EnvironmentKey { static let defaultValue = false }
 private struct ThreadChatKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
   // Opens a role's conversation in the center column, by its thread entry.
   var openRole: (String) -> Void {
     get { self[OpenRoleKey.self] } set { self[OpenRoleKey.self] = newValue }
+  }
+  // The finished task's file card shows, and its header says the task is complete.
+  var doneShown: Bool {
+    get { self[DoneShownKey.self] } set { self[DoneShownKey.self] = newValue }
   }
   // In a chat the answer is signed by its model; there is no Lead.
   var threadChat: Bool {
@@ -565,10 +570,16 @@ private struct BlockList: View {
       .animation(live && !reduceMotion ? Motion.ease : nil, value: blocks.map(\.id))
     }
   }
-  // A lead-in with nothing open below the name line takes no room.
+  // The core's closing line for a finished task (timeline/projection.rs).
+  static let doneLine = "Task complete"
+  @Environment(\.doneShown) private var doneShown
+  // A lead-in with nothing open below the name line takes no room, and the
+  // closing line moves into the file card's header when the card shows.
   private var shownBlocks: [TrunkBlock] {
-    guard part == .afterLeadIn, let first = blocks.first, !hasDetail(first) else { return blocks }
-    return Array(blocks.dropFirst())
+    var shown = blocks
+    if part == .afterLeadIn, let first = shown.first, !hasDetail(first) { shown.removeFirst() }
+    if doneShown, case .prose(_, Self.doneLine, _, _, _)? = shown.last { shown.removeLast() }
+    return shown
   }
   private func hasDetail(_ block: TrunkBlock) -> Bool {
     switch block {
