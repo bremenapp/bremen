@@ -2,8 +2,8 @@ import QuickLookThumbnailing
 import SwiftUI
 
 // Center panel: one flat conversation. The user's words on the right; the Lead's
-// and each finished role's on the left under their tile and name. Roles at work
-// stay out of the thread, on the strip above the message box.
+// on the left under its tile and name, and the work it hands to each role one
+// step below, where that role's progress and report stay.
 
 struct TrunkView: View {
   let items: [TrunkEntry]
@@ -36,14 +36,10 @@ struct TrunkView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   // The received items that are laid out.
   private var shown: ArraySlice<TrunkEntry> { items.suffix(window.count) }
-  // A role at work shows in the strip below; a Lead run that ended before it
-  // wrote anything has only its name to show.
+  // A Lead run that ended before it wrote anything has only its name to show.
   private func unshown(_ entry: TrunkEntry) -> Bool {
-    switch entry.value {
-    case .branch(let branch): branch.state == .now
-    case .lead(let lead): !lead.live && lead.blocks.isEmpty
-    default: false
-    }
+    if case .lead(let lead) = entry.value { return !lead.live && lead.blocks.isEmpty }
+    return false
   }
 
   private var scrollStatus: String {
@@ -412,37 +408,62 @@ private struct LeadView: View {
   private var blocks: some View { BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live, liveLabel: lead.liveLabel) }
 }
 
-// A role's finished report. A press opens its conversation.
+// Work the Lead handed to a role, under the Lead's words and one step below
+// them: the role and what it was asked on one line, then what it is doing or
+// its report. The line opens the role's conversation.
+// Product decision: the report folds after two lines and opens in place.
 struct BranchView: View {
+  static let reportLines = 2
   let id: String
   let branch: TrunkBranch
   let summary: AttributedString?
   @Environment(\.openRole) private var open
   private var failed: Bool { branch.endReason == .error }
+  // The Lead's instructions; the core falls back to the role's name without them.
+  private var ask: String? {
+    let first = branch.title.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init)
+    return first == branch.role ? nil : first
+  }
   var body: some View {
-    Button { open(id) } label: {
-      AuthorRow(symbol: branch.symbol, name: branch.role) {
-        Group {
-          if let summary, !failed {
-            MarkdownLine(plain: summary)
-          } else if let text = branch.summary {
-            Text(text).font(Typeface.text(13.5)).lineSpacing(4).foregroundStyle(failed ? Palette.red : Palette.ink)
+    VStack(alignment: .leading, spacing: 3) {
+      Button { open(id) } label: {
+        HStack(spacing: 10) {
+          RoleTile(symbol: branch.symbol, size: 22)
+          HStack(spacing: 8) {
+            Text(branch.role).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.ink)
+            if let ask { Text(ask).font(Typeface.text(13)).foregroundStyle(Palette.fog).lineLimit(1) }
+          }
+        }
+        .frame(height: 22).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityHint("Opens \(branch.role)'s conversation")
+      progress.padding(.leading, 32)
+    }
+    .continuing()
+  }
+  @ViewBuilder private var progress: some View {
+    if branch.state == .now {
+      HStack(spacing: 8) {
+        Spinner(size: 10, color: Palette.fog)
+        Text(branch.liveLabel ?? "Working").font(Typeface.text(13)).foregroundStyle(Palette.quiet).lineLimit(1)
+        if let started = branch.startedMs {
+          TimelineView(.periodic(from: .now, by: 1)) { context in
+            Text(Clock.format(Int64(context.date.timeIntervalSince1970 * 1000) - started))
+              .font(Typeface.text(12)).monospacedDigit().foregroundStyle(Palette.fog)
           }
         }
       }
-      .contentShape(Rectangle())
+      .frame(height: 24)
+    } else if let summary, !failed {
+      Folded(lines: Self.reportLines) {
+        Text(summary.weighted(13)).font(Typeface.text(13)).lineSpacing(4).foregroundStyle(Palette.ink).textSelection(.enabled)
+      }
+    } else if let text = branch.summary {
+      Folded(lines: Self.reportLines) {
+        Text(text).font(Typeface.text(13)).lineSpacing(4).foregroundStyle(failed ? Palette.red : Palette.ink).textSelection(.enabled)
+      }
     }
-    .buttonStyle(.plain)
-    .accessibilityHint("Opens \(branch.role)'s conversation")
-  }
-}
-
-// Markdown read as one plain paragraph, cut at two lines.
-private struct MarkdownLine: View {
-  let plain: AttributedString
-  var body: some View {
-    Text(plain.weighted(13.5)).font(Typeface.text(13.5)).lineSpacing(3).foregroundStyle(Palette.ink)
-      .lineLimit(2).textSelection(.enabled).frame(maxWidth: 640, alignment: .leading)
   }
 }
 
@@ -807,30 +828,14 @@ struct UserBubble: View {
   // Product decision: a sent message folds after 8 lines so a long paste
   // doesn't push the thread away; Show more opens it in place.
   static let foldLines = 8
-  @State private var open = false
-  @State private var shown: CGFloat = 0
-  @State private var whole: CGFloat = 0
-  @Environment(\.threadScroll) private var scroll
   var body: some View {
     let message = AttachedMessage(text)
     VStack(alignment: .trailing, spacing: 4) {
       VStack(alignment: .leading, spacing: 8) {
         ForEach(message.files, id: \.path) { AttachedPreview(file: $0) }
         if !message.body.isEmpty {
-          prose(message.body).lineLimit(open ? nil : Self.foldLines)
-            .onGeometryChange(for: CGFloat.self, of: \.size.height) { shown = $0 }
-            .background(alignment: .topLeading) {
-              // The unfolded height, measured at the same width, tells whether anything is folded.
-              prose(message.body).fixedSize(horizontal: false, vertical: true).hidden()
-                .onGeometryChange(for: CGFloat.self, of: \.size.height) { whole = $0 }
-            }
-          if open || whole > shown + 1 {
-            Button(open ? "Show less" : "Show more") {
-              scroll?.hold()
-              open.toggle()
-            }
-            .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .medium)).foregroundStyle(Palette.quiet)
-            .padding(.top, -2)
+          Folded(lines: Self.foldLines) {
+            Text(message.body).font(Typeface.text(13.5)).lineSpacing(3).foregroundStyle(Palette.ink).textSelection(.enabled)
           }
         }
       }
@@ -849,9 +854,34 @@ struct UserBubble: View {
     }
     .frame(maxWidth: .infinity, alignment: .trailing)
   }
+}
 
-  private func prose(_ text: String) -> some View {
-    Text(text).font(Typeface.text(13.5)).lineSpacing(3).foregroundStyle(Palette.ink).textSelection(.enabled)
+// Text folded to a number of lines, with Show more and Show less when it runs
+// longer. An unfolded copy, measured at the same width, tells whether anything
+// is folded.
+struct Folded<Content: View>: View {
+  let lines: Int
+  @ViewBuilder let content: Content
+  @State private var open = false
+  @State private var shown: CGFloat = 0
+  @State private var whole: CGFloat = 0
+  @Environment(\.threadScroll) private var scroll
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      content.lineLimit(open ? nil : lines)
+        .onGeometryChange(for: CGFloat.self, of: \.size.height) { shown = $0 }
+        .background(alignment: .topLeading) {
+          content.fixedSize(horizontal: false, vertical: true).hidden()
+            .onGeometryChange(for: CGFloat.self, of: \.size.height) { whole = $0 }
+        }
+      if open || whole > shown + 1 {
+        Button(open ? "Show less" : "Show more") {
+          scroll?.hold()
+          open.toggle()
+        }
+        .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .medium)).foregroundStyle(Palette.fog)
+      }
+    }
   }
 }
 

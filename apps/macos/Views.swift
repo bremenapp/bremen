@@ -108,7 +108,7 @@ private struct TaskScreen: View {
           } else {
             TaskThread(model: model, chat: chat, openFile: open) { roleOpen = $0 }
           }
-          TaskComposer(model: model, showsStrip: role == nil) { roleOpen = $0 }
+          TaskComposer(model: model, showsStrip: role == nil)
         }
         .environment(\.trunkColumn, TrunkColumn(proxy.size.width))
       }
@@ -183,17 +183,12 @@ struct TaskThread: View {
 private struct TaskComposer: View {
   let model: AppModel
   let showsStrip: Bool
-  let openRole: (String) -> Void
   @Environment(\.trunkColumn) private var column
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       if let error = model.error { ErrorLine(text: error, opensSettings: model.errorOpensSettings) { model.error = nil } }
       if showsStrip && !model.waitsForUser {
-        VStack(spacing: 0) {
-          RoleProgressStrip(model: model, open: openRole)
-          ServerStrip(model: model)
-        }
-        .padding(.bottom, 2)
+        ServerStrip(model: model).padding(.bottom, 2)
       }
       LeadStopRow(model: model)
       if model.waitsForUser && model.control?.limit_question?.waiting != true {
@@ -646,35 +641,3 @@ final class WorkspaceCommands {
   let openTeams = PassthroughSubject<Void, Never>()
 }
 
-// The roles at work, above the message box; a press opens the role's conversation.
-private struct RoleProgressStrip: View {
-  let model: AppModel
-  let open: (String) -> Void
-  private var working: [TrunkEntry] {
-    model.trunk.filter { if case .branch(let branch) = $0.value { return branch.state == .now }; return false }
-  }
-  var body: some View {
-    VStack(spacing: 0) {
-      ForEach(working) { entry in
-        if case .branch(let branch) = entry.value {
-          Button { open(entry.id) } label: {
-            HStack(spacing: 10) {
-              RoleTile(symbol: branch.symbol, size: 22)
-              Text(branch.role).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink).frame(width: 92, alignment: .leading)
-              Text(branch.liveLabel ?? "Working").font(Typeface.text(13)).foregroundStyle(Palette.quiet).lineLimit(1)
-              Spacer()
-              if let started = branch.startedMs {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                  Text(Clock.format(Int64(context.date.timeIntervalSince1970 * 1000) - started))
-                    .font(Typeface.text(12)).monospacedDigit().foregroundStyle(Palette.fog)
-                }
-              }
-            }
-            .frame(height: 30).contentShape(Rectangle())
-          }
-          .buttonStyle(.tactile(.row, radius: 6))
-        }
-      }
-    }
-  }
-}
