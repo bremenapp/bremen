@@ -9,6 +9,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - `apps/macos/NativeRequests.swift`는 호스트 요청을, `apps/macos/NativeTypes.swift`는 응답과 화면 데이터의 의미를 정의한다. `apps/macos/NativeClient.swift`와 `apps/macos/Bridge`가 Swift와 C 경계를 연결한다.
 - 나머지 `apps/macos`는 화면·알림·창·절전 처리를 맡는다. 실행 사실은 Native 응답에서 읽고 화면 문자열로 실행 여부를 판단하지 않는다.
 - 코어의 제공사별 처리는 `crates/app-core/src/providers` 경계를 거쳐 `crates/app-core/src/codex`와 `crates/app-core/src/claude`에 둔다.
+- 기존 응답에 같은 판단을 위한 구조화 신호가 없는 CLI 오류·도움말·버전 문구는 `crates/app-core/src/codex/cli_text.rs`와 `crates/app-core/src/claude/cli_text.rs`에서만 해석한다. 오류는 RPC 메서드·코드도 확인하며, `crates/app-core/tests/cli_contracts`의 오프라인 실제 출력 계약을 시험 버전과 묶어 검증한다. 알 수 없는 출력은 오류로 남기고 문구만으로 종료나 재시도를 확정하지 않는다.
 
 ## Task와 Chat
 

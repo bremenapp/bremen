@@ -3,9 +3,10 @@ use super::{ensure, json, Context, Path, PathBuf, ProcessCommand, Result, Store,
 use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
 
-// Codex 0.164.0 still advertises require_escalated, but normalizes it to
-// default permissions when denied reads are active. Keep the model's route to
-// the official approval request consistent with the enforced profile.
+// Codex 0.159.2 sandbox_permissions_preserving_denied_reads normalizes
+// require_escalated to default permissions when denied reads are active:
+// https://github.com/openai/codex/blob/rust-v0.159.2/codex-rs/core/src/tools/sandboxing.rs
+// Keep the official approval request consistent with the enforced profile.
 pub(super) const PERMISSION_INSTRUCTIONS: &str = "Filesystem approvals in Bremen use request_permissions. Before a role-permitted write outside writable roots, call request_permissions with only the needed absolute paths in permissions.file_system.write and a reason. Wait for the grant, then run the command with default sandbox permissions. If denied, do not attempt the write. exec_command with sandbox_permissions=require_escalated stays sandboxed in this profile and does not request approval. Denied reads and role restrictions remain in force.";
 
 pub(super) struct NativePolicy {

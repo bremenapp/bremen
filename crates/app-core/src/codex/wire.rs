@@ -1,4 +1,5 @@
 //! Codex JSON-RPC envelopes over the shared bounded transport.
+use super::cli_text::{CliText, RpcError};
 use crate::provider_io;
 use crate::provider_io::JsonLines;
 pub(super) use crate::provider_io::RPC_WAIT;
@@ -85,7 +86,7 @@ impl std::fmt::Display for ArchivedThread {
 impl std::error::Error for ArchivedThread {}
 
 /// The official local-store RPC found no persisted conversation. Recognize
-/// only its specific errors; permission, protocol and I/O failures must retry.
+/// only its specific errors; permission, protocol and I/O failures remain errors.
 #[derive(Debug)]
 pub(super) struct MissingThread;
 impl std::fmt::Display for MissingThread {
@@ -97,25 +98,12 @@ impl std::error::Error for MissingThread {}
 
 pub(super) fn response(value: Value, method: &str) -> Result<Value> {
     if let Some(error) = value.get("error") {
-        if error.get("code").and_then(Value::as_i64) == Some(-32600)
-            && error
-                .get("message")
-                .and_then(Value::as_str)
-                .is_some_and(|message| {
-                    (method == "thread/delete"
-                        && message.starts_with("no rollout found for thread id "))
-                        || (method == "thread/read" && message.starts_with("thread not loaded: "))
-                })
-        {
-            return Err(MissingThread.into());
-        }
-        if method == "thread/resume"
-            && error
-                .get("message")
-                .and_then(Value::as_str)
-                .is_some_and(|m| m.contains("is archived"))
-        {
-            return Err(ArchivedThread.into());
+        match CliText::rpc_error(method, error) {
+            Some(RpcError::MissingThread) => return Err(MissingThread.into()),
+            Some(RpcError::ArchivedThread) => return Err(ArchivedThread.into()),
+            // Only the outstanding interrupt handler can accept this race;
+            // it still waits for terminal events and cleanup confirmation.
+            Some(RpcError::NoActiveTurn) | None => {}
         }
         bail!(
             "Codex {method} failed (RPC code {})",

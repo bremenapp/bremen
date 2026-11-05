@@ -265,8 +265,8 @@ impl Client {
         let check = compatibility::Check::new(self.provider, version);
         let help = check.require("subscription sign-in options", help)?;
         let supported = match self.provider {
-            Provider::Codex => help.contains("--config") && help.contains("login"),
-            Provider::Claude => help.contains("--claudeai"),
+            Provider::Codex => codex::CliText::supports_login(&help),
+            Provider::Claude => claude::CliText::supports_login(&help),
         };
         check.require(
             "subscription sign-in options",
