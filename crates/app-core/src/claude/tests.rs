@@ -2467,7 +2467,8 @@ fn metadata_windows_remain_usable_when_the_peer_streams_quota_updates() {
                 assert_eq!(session.state.turn_status, Some(TurnStatus::Running));
                 session.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
             } else {
-                let limit = p.store.quota_stop(p.attempt.id).unwrap().unwrap();
+                let error = p.store.quota_stop_error(p.attempt.id).unwrap().unwrap();
+                let limit = error.downcast_ref::<QuotaLimitReached>().unwrap();
                 assert_eq!(limit.window, id);
                 assert!(!limit.can_continue);
             }
@@ -2525,4 +2526,75 @@ fn claude_extra_billing_is_blocked_even_with_confirmed_credit_metadata() {
             .authorize(&p.attempt.assignment, &p.policy, at)
             .is_err());
     }
+}
+
+#[test]
+fn unconfigured_account_meters_are_display_only_for_opus_and_fable() {
+    let p = Project::new();
+    let at = super::now().unwrap();
+    let key = "seven_day_overage_included";
+    let mut usage = fable_quota_reply(7.0);
+    usage["rate_limits"][key] = json!({"utilization":7.0,"resets_at":"2099-01-01T00:00:00Z"});
+    let parsed = protocol::quota(&p.discovery.account, &usage, at).unwrap();
+    for model in ["claude-opus-5-5", "claude-fable-5-1"] {
+        let mut assignment = p.attempt.assignment.clone();
+        assignment.model.model = model.into();
+        let mut policy = p.policy.clone();
+        policy.models[0].model = assignment.model.clone();
+        assert!(!policy.has_unconfigured_quota(&parsed.observations));
+        for source in ["usage", "event"] {
+            let event = json!({"status":"allowed","rateLimitType":"five_hour","isUsingOverage":false,
+            "unifiedWindows":{
+                "five_hour":{"utilization":0.05,"resetsAt":4070908800_i64},
+                "seven_day":{"utilization":0.07,"resetsAt":4070908800_i64},
+                key:{"utilization":0.07,"resetsAt":4070908800_i64}
+            }});
+            let quota = if source == "usage" {
+                parsed.clone()
+            } else {
+                protocol::rate_event(&p.discovery.account, &event, at)
+                    .unwrap()
+                    .merge(Some(parsed.clone()), at)
+            };
+            quota.authorize(&assignment, &policy, at).unwrap();
+            // Admission also runs directly on observations when creating a lease.
+            crate::policy::authorize(&policy, &assignment, &quota.observations, at).unwrap();
+            let display = quota.display_windows.as_ref().unwrap();
+            assert!(display.iter().any(|w| w.window == key
+                && w.used_percent
+                    .is_some_and(|used| (used - 7.0).abs() < 0.001)));
+            assert_eq!(policy.models[0].limits.len(), 2);
+            let mut stale = quota.clone();
+            for observation in &mut stale.observations {
+                observation.observed_ms = at - 61_000;
+            }
+            assert!(stale.refresh_required(&assignment, &policy, at));
+            // Even 100% on an unconfigured meter is not an explicit rejection.
+            let mut full = quota.clone();
+            let meter = full
+                .observations
+                .iter_mut()
+                .find(|o| o.bucket.window == key)
+                .unwrap();
+            meter.used_percent = 100.0;
+            meter.observed_ms = at - 61_000;
+            full.authorize(&assignment, &policy, at).unwrap();
+            let mut rejected = event.clone();
+            rejected["status"] = json!("rejected");
+            rejected["rateLimitType"] = json!(key);
+            let rejected = protocol::rate_event(&p.discovery.account, &rejected, at)
+                .unwrap()
+                .merge(Some(quota), at);
+            assert!(rejected.authorize(&assignment, &policy, at).is_err());
+            // A cached usage response cannot erase a rejection of the same window.
+            let cached = parsed.clone().merge(Some(rejected), at + 1);
+            assert!(cached.authorize(&assignment, &policy, at + 1).is_err());
+        }
+    }
+    // Display-only windows cannot provide admission evidence on their own.
+    let mut only_extra = parsed;
+    only_extra.observations.retain(|o| o.bucket.window == key);
+    assert!(only_extra
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .is_err());
 }

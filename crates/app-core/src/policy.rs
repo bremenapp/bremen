@@ -11,6 +11,17 @@ pub struct Bucket {
     pub product: String,
     pub window: String,
 }
+impl Bucket {
+    /// Only the app's session and week presets create saved limits. Additional
+    /// Claude meters and Codex periods do not change settings from a response.
+    #[must_use]
+    pub fn allows_metadata_limit(&self) -> bool {
+        !matches!(
+            (self.provider.as_str(), self.product.as_str()),
+            ("anthropic", "claude-code") | ("openai", "codex")
+        ) || matches!(self.window.as_str(), "300m" | "10080m")
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QuotaObservation {
     pub bucket: Bucket,
@@ -35,6 +46,9 @@ pub struct QuotaLimit {
 /// Providers report a window's reset to the millisecond and move it slightly
 /// between reads of the same window; the next window resets hours later.
 const RESET_JITTER_MS: i64 = 60_000;
+
+/// Unconfigured Codex periods enforce the provider's 100% limit with fresh evidence.
+pub(crate) const DEFAULT_QUOTA_MAX_AGE_MS: i64 = 60_000;
 
 impl QuotaLimit {
     /// The ceiling for a window that resets at `resets_ms`: 100% when the task
@@ -91,6 +105,7 @@ impl Policy {
                 bucket.provider == rule.model.provider
                     && bucket.account == rule.model.account
                     && bucket.product == rule.model.product
+                    && bucket.allows_metadata_limit()
                     && !rule
                         .limits
                         .iter()
@@ -180,7 +195,11 @@ pub fn authorize(
         !assignment.writes_workspace || rule.allow_workspace_write,
         "workspace writes are not allowed"
     );
-    ensure!(!rule.limits.is_empty(), "quota windows are unavailable");
+    let provider = Provider::for_model(model);
+    ensure!(
+        !rule.limits.is_empty() || provider == Some(Provider::Codex),
+        "quota windows are unavailable"
+    );
     let mut names = HashSet::new();
     for limit in &rule.limits {
         ensure!(
@@ -205,37 +224,43 @@ pub fn authorize(
         {
             continue;
         }
+        let limit = rule
+            .limits
+            .iter()
+            .find(|limit| limit.window == bucket.window);
+        let (max_age_ms, ceiling) = match limit {
+            Some(limit) => (limit.max_age_ms, limit.ceiling(value.resets_ms)),
+            // Codex's primary and secondary periods are actual provider limits.
+            None if provider == Some(Provider::Codex) => (DEFAULT_QUOTA_MAX_AGE_MS, 100.0),
+            // Claude's parser keeps unverified model scopes out of observations.
+            None if provider == Some(Provider::Claude) => continue,
+            None => anyhow::bail!("The usage policy needs refreshing"),
+        };
         ensure!(
             observed_names.insert(&bucket.window),
             "duplicate quota observation"
         );
-        let limit = rule
-            .limits
-            .iter()
-            .find(|limit| limit.window == bucket.window)
-            .context("The usage policy needs refreshing")?;
         ensure!(
             value.used_percent.is_finite() && (0.0..=100.0).contains(&value.used_percent),
             "{}: invalid quota observation",
-            limit.window
+            bucket.window
         );
         ensure!(
             value.observed_ms >= 0
                 && value.observed_ms <= now_ms
-                && now_ms - value.observed_ms <= limit.max_age_ms
+                && now_ms - value.observed_ms <= max_age_ms
                 && if value.window_not_started {
                     value.used_percent == 0.0 && value.resets_ms == 0
                 } else {
                     value.resets_ms > now_ms
                 },
             "{}: refresh required",
-            limit.window
+            bucket.window
         );
-        let ceiling = limit.ceiling(value.resets_ms);
         if value.used_percent >= ceiling {
             let limit = QuotaLimitReached {
                 can_continue: ceiling < 100.0 && value.used_percent < 100.0,
-                window: limit.window.clone(),
+                window: bucket.window.clone(),
                 resets_ms: value.resets_ms,
             };
             // Validate every window before offering a quota decision. An

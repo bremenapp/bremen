@@ -246,7 +246,9 @@ for line in sys.stdin:
   if mode()=='crew-tools':
    import crew_fixture
    plan=crew_fixture.plan(root);final_answer=plan['text'];crew_fixture.record_input(root,plan,m['message']['content'])
-   if 'calls' in plan:
+   if plan.get('rate_event'):
+    send({'type':'rate_limit_event','rate_limit_info':plan['rate_event']})
+   elif 'calls' in plan:
     crew_pending=list(plan['calls'])
     if plan.get('command'):native_tool('Bash',{'command':plan['command']})
     else:next_crew_call()

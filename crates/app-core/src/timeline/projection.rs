@@ -40,6 +40,7 @@ pub(crate) fn audit(
             | "pull_request_observed"
             | "limit_question"
             | "quota_stop"
+            | "quota_authorization_failed"
             | "limit_answered"
             | "task_model_changed"
     ) {
@@ -47,6 +48,11 @@ pub(crate) fn audit(
     }
     let raw = serde_json::to_value(data)?;
     let mut e = match kind {
+        "quota_authorization_failed" => {
+            let mut e = super::entry(TimelineKind::Error, "Quota authorization failed".into());
+            e.detail = serde_json::from_value(raw)?;
+            e
+        }
         "quota_stop" => super::entry(
             TimelineKind::Waiting,
             "Usage limit reached · awaiting response".into(),
