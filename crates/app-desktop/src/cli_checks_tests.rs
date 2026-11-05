@@ -23,7 +23,6 @@ fn provider_fixture(provider: FixtureProvider) -> Result<(Project, AppHost, Path
     let kind = match provider {
         FixtureProvider::Codex => Provider::Codex,
         FixtureProvider::Claude => Provider::Claude,
-        FixtureProvider::Antigravity => Provider::Antigravity,
     };
     host.dispatch(Request::Connect {
         client: Client::new(kind, peer.executable.clone()),

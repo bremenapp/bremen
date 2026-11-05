@@ -19,7 +19,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::process::Command;
 use std::time::Duration;
-use support::{Client, Discovery, Project, Provider, Terminal, PROVIDERS, QUOTA_MAX_AGE, ROUTE};
+use support::{Client, Discovery, Project, Provider, Terminal, PROVIDERS, ROUTE};
 
 const LOCAL_WAIT: Duration = Duration::from_secs(10);
 
@@ -36,7 +36,6 @@ fn capabilities(d: &Discovery) -> Vec<ModelCapabilities> {
     match d {
         Discovery::Codex(d) => d.capabilities(),
         Discovery::Claude(d) => d.capabilities(),
-        Discovery::Antigravity(d) => d.capabilities(),
     }
 }
 
@@ -68,7 +67,7 @@ fn equivalent_catalog_rows_allow_execution_for_all_providers() -> Result<()> {
 }
 
 #[test]
-fn selected_team_settings_reach_all_three_provider_adapters() -> Result<()> {
+fn selected_team_settings_reach_both_provider_adapters() -> Result<()> {
     for provider in PROVIDERS {
         let mut p = Project::try_new()?;
         let client = p.fixture(provider)?;
@@ -143,11 +142,6 @@ fn conflicting_catalog_rows_and_invalid_model_ids_remain_blocked() -> Result<()>
         )
         .is_err());
     }
-    let mut p = Project::try_new()?;
-    let client = p.fixture(Provider::Antigravity)?;
-    p.mode(Provider::Antigravity, "invalid-models")?;
-    let d = client.discover(&mut p.store, &p.workspace)?;
-    assert_eq!(capabilities(&d).len(), 1);
     Ok(())
 }
 
@@ -364,7 +358,7 @@ fn provider_edit_failed_local_check_repair_and_verified_completion() -> Result<(
 }
 
 #[test]
-fn all_six_adapter_handoffs_preserve_artifacts_checkpoints_and_usage_after_reopen() -> Result<()> {
+fn both_adapter_handoffs_preserve_artifacts_checkpoints_and_usage_after_reopen() -> Result<()> {
     let mut p = Project::try_new()?;
     let mut edges = HashSet::new();
     for (stage, provider) in ROUTE.into_iter().enumerate() {
@@ -374,15 +368,11 @@ fn all_six_adapter_handoffs_preserve_artifacts_checkpoints_and_usage_after_reope
             edges.insert((ROUTE[stage - 1], provider));
         }
     }
-    assert_eq!(edges.len(), 6);
+    assert_eq!(edges.len(), 2);
     let report = p.store.report(p.task.id)?;
-    assert_eq!(report.attempts.len(), 7);
-    assert_eq!(report.tokens.len(), 3);
-    for (provider, input, output) in [
-        ("openai", 300, 30),
-        ("anthropic", 120, 10),
-        ("google", 200, 20),
-    ] {
+    assert_eq!(report.attempts.len(), ROUTE.len());
+    assert_eq!(report.tokens.len(), 2);
+    for (provider, input, output) in [("openai", 200, 20), ("anthropic", 60, 5)] {
         let subtotal = tokens(&report, provider);
         assert_eq!(subtotal.input_tokens, Some(input));
         assert_eq!(subtotal.output_tokens, Some(output));
@@ -394,7 +384,7 @@ fn all_six_adapter_handoffs_preserve_artifacts_checkpoints_and_usage_after_reope
         .all(|r| r.usage.len() == 1 && r.usage[0].is_final));
     assert_eq!(
         fs::read_to_string(p.workspace.join("result.txt"))?,
-        "|codex|antigravity|claude|codex|claude|antigravity|codex"
+        "|codex|claude|codex"
     );
     // Provider completion still requires an independent verifier to complete the task.
     assert_eq!(report.task.state, TaskState::Waiting);
@@ -406,8 +396,8 @@ fn quota_fallback_skips_an_exhausted_candidate_and_retains_every_attempt() -> Re
     for (i, source) in PROVIDERS.into_iter().enumerate() {
         let mut p = Project::try_new()?;
         let from = p.fixture(source)?;
-        let blocked = p.fixture(PROVIDERS[(i + 1) % 3])?;
-        let available = p.fixture(PROVIDERS[(i + 2) % 3])?;
+        let blocked = p.fixture(source)?;
+        let available = p.fixture(PROVIDERS[(i + 1) % PROVIDERS.len()])?;
         let d = from.discover(&mut p.store, &p.workspace)?;
         let a = d.admit(&mut p.store, p.task.id, &from)?;
         let mut session = d.connect(&mut p.store, a.id)?;
@@ -421,13 +411,7 @@ fn quota_fallback_skips_an_exhausted_candidate_and_retains_every_attempt() -> Re
             &mut p.store,
             "The provider reaches the fixture quota boundary",
         )?;
-        // Antigravity discovers the changed quota when idle polling refreshes expired evidence.
-        let quota_wait = if source == Provider::Antigravity {
-            QUOTA_MAX_AGE + LOCAL_WAIT
-        } else {
-            LOCAL_WAIT
-        };
-        session.wait(&mut p.store, quota_wait)?;
+        session.wait(&mut p.store, LOCAL_WAIT)?;
         assert_eq!(
             p.store.attempt(a.id)?.stop_requested,
             Some(Outcome::Fallback)
@@ -477,7 +461,7 @@ fn cancellation_blocks_other_providers_until_cleanup_and_explicit_resume() -> Re
     for (i, source) in PROVIDERS.into_iter().enumerate() {
         let mut p = Project::try_new()?;
         let from = p.fixture(source)?;
-        let next = p.fixture(PROVIDERS[(i + 1) % 3])?;
+        let next = p.fixture(PROVIDERS[(i + 1) % PROVIDERS.len()])?;
         let next_d = next.discover(&mut p.store, &p.workspace)?;
         let d = from.discover(&mut p.store, &p.workspace)?;
         let a = d.admit(&mut p.store, p.task.id, &from)?;
@@ -534,7 +518,7 @@ fn uncertain_provider_shutdown_keeps_handoff_blocked_after_reopen() -> Result<()
     for (i, source) in PROVIDERS.into_iter().enumerate() {
         let mut p = Project::try_new()?;
         let from = p.fixture(source)?;
-        let next = p.fixture(PROVIDERS[(i + 1) % 3])?;
+        let next = p.fixture(PROVIDERS[(i + 1) % PROVIDERS.len()])?;
         let d = from.discover(&mut p.store, &p.workspace)?;
         let a = d.admit(&mut p.store, p.task.id, &from)?;
         let mut session = d.connect(&mut p.store, a.id)?;
@@ -571,7 +555,7 @@ fn missing_terminal_frames_never_complete_or_release_an_adapter() -> Result<()> 
         for mode in ["early-eof", "truncated-eof"] {
             let mut p = Project::try_new()?;
             let client = p.fixture(source)?;
-            let next = p.fixture(PROVIDERS[(i + 1) % 3])?;
+            let next = p.fixture(PROVIDERS[(i + 1) % PROVIDERS.len()])?;
             let d = client.discover(&mut p.store, &p.workspace)?;
             let a = d.admit(&mut p.store, p.task.id, &client)?;
             let mut session = d.connect(&mut p.store, a.id)?;
@@ -726,23 +710,15 @@ fn verify_pipeline(p: &Project, expression: &str) -> Result<CheckResult> {
 }
 
 #[test]
-#[ignore = "requires APP_{CODEX,GEMINI,CLAUDE}_{BIN,MODEL}; uses all three real subscriptions"]
-fn live_all_six_adapter_handoffs() -> Result<()> {
+#[ignore = "requires APP_{CODEX,CLAUDE}_{BIN,MODEL}; uses both real subscriptions"]
+fn live_both_adapter_handoffs() -> Result<()> {
     let mut p = Project::try_new()?;
     // Fail before any provider call if a selected executable/model is missing.
     let clients = PROVIDERS
         .into_iter()
         .map(Client::live)
         .collect::<Result<Vec<_>>>()?;
-    let operations = [
-        ("+", 1),
-        ("*", 2),
-        ("-", 3),
-        ("+", 4),
-        ("*", 5),
-        ("-", 6),
-        ("+", 7),
-    ];
+    let operations = [("+", 1), ("*", 2), ("-", 3)];
     let mut expression = "x".to_string();
     let run = (|| -> Result<()> {
         // Check every required provider before spending the first model turn.
@@ -820,7 +796,7 @@ fn live_all_six_adapter_handoffs() -> Result<()> {
         p.reopen()?;
         let report = p.store.report(p.task.id)?;
         assert_eq!(report.task.state, TaskState::Completed);
-        assert_eq!(report.attempts.len(), 7);
+        assert_eq!(report.attempts.len(), ROUTE.len());
         assert!(report
             .tokens
             .iter()
@@ -843,10 +819,6 @@ fn preflight_rejects_provider_specific_blocks_before_admission() -> Result<()> {
         match &mut discovery {
             Discovery::Codex(d) => d.quota.blocked_products.push("codex".into()),
             Discovery::Claude(d) => d.quota.overage.as_mut().unwrap().disabled = false,
-            Discovery::Antigravity(d) => {
-                d.quota.unsupported =
-                    Some(app_core::antigravity::AntigravityQuotaRejection { expires_ms: None })
-            }
         }
         assert!(discovery.check_quota(&client).is_err(), "{provider:?}");
         assert!(discovery.admit(&mut p.store, p.task.id, &client).is_err());

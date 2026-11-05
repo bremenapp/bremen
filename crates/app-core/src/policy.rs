@@ -265,11 +265,7 @@ mod tests {
 
     #[test]
     fn fast_admission_rejects_credit_only_speeds() {
-        for (provider, requires_credits) in [
-            (Provider::Codex, false),
-            (Provider::Claude, true),
-            (Provider::Antigravity, false),
-        ] {
+        for (provider, requires_credits) in [(Provider::Codex, false), (Provider::Claude, true)] {
             let (vendor, product) = provider.identity();
             let model = ModelId {
                 provider: vendor.into(),

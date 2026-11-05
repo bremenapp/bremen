@@ -20,8 +20,12 @@ use std::thread::{self, JoinHandle};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
+    #[serde(deserialize_with = "crate::providers::deserialize_clients")]
     pub clients: Vec<flow::Client>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "crate::providers::catalog::deserialize_catalog"
+    )]
     pub catalog: Vec<ModelCapabilities>,
     pub policy: Policy,
 }
@@ -1309,10 +1313,6 @@ impl InteractiveHost {
                     "claude_approval"
                 },
                 json!({"attempt_id":r.attempt_id,"turn_id":r.turn_id,"params":r.params,"choices":crate::providers::claude_approval_choices(&r.params)}),
-            ),
-            NativeApproval::Antigravity(r) => (
-                "gemini_approval",
-                json!({"attempt_id":r.attempt_id,"turn_id":r.turn_id,"params":r.params}),
             ),
         };
         let accepted = self.poll_response(kind, || Ok(detail))?;

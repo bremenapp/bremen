@@ -31,11 +31,6 @@ pub fn replace(dest: &Path, contents: &str) -> Result<()> {
     script(dest, contents)
 }
 
-/// Links the program clang builds from this C source to `dest`.
-pub fn compiled(dest: &Path, source: &str) -> Result<()> {
-    link(dest, source, |out| build(out, source))
-}
-
 /// Copies the compiled program instead, for a process whose executable path
 /// is checked: `proc_pidpath` may report any name of a hard-linked file.
 pub fn compiled_copy(dest: &Path, source: &str) -> Result<()> {

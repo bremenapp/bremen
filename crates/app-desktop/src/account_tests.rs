@@ -457,7 +457,6 @@ fn account_removal_unlinks_default_logins_for_all_providers() -> Result<()> {
     for (provider, fixture_provider) in [
         (Provider::Codex, FixtureProvider::Codex),
         (Provider::Claude, FixtureProvider::Claude),
-        (Provider::Antigravity, FixtureProvider::Antigravity),
     ] {
         let p = Project::try_new()?;
         let fixture = p.fixture(fixture_provider)?;

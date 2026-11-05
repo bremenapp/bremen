@@ -6,7 +6,7 @@ use crate::supervisor::ProcessCommand;
 use crate::Store;
 use anyhow::Result;
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The Codex permission profile that bounds a fixture's Git command; returns
 /// the profile name to pass to `codex sandbox -P`.
@@ -18,16 +18,6 @@ pub(crate) fn codex_git_policy(
     git: &GitProtection,
 ) -> Result<String> {
     crate::codex::git_fixture_policy(spec, store, workspace, home, git)
-}
-
-/// The sandbox profile that the app's fence puts around an Antigravity
-/// fixture's Git command.
-pub(crate) fn antigravity_git_sandbox(
-    root: &Path,
-    workspace: &Path,
-    metadata: &[PathBuf],
-) -> Result<String> {
-    crate::antigravity::git_fixture_sandbox(root, workspace, metadata)
 }
 
 /// A provider state for an attempt whose turn finished with nothing left

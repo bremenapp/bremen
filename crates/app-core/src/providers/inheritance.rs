@@ -27,7 +27,6 @@ impl Provider {
                 state: InheritanceState::Inherited,
                 reason: match item {
                     "mcp" | "plugins" => Some("Uses configured platform integrations. External service charges are outside the app's model usage caps and are unreported unless the service provides them."),
-                    "hooks" => self.properties().hooks_note,
                     _ => None,
                 }.map(str::to_owned),
             }).collect()
@@ -39,7 +38,7 @@ mod tests {
     use super::*;
     #[test]
     fn native_connections_preserve_platform_customizations_and_explain_cost_scope() {
-        for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
+        for provider in Provider::ALL {
             let items = provider.inheritance();
             assert_eq!(items.len(), 6);
             assert!(items

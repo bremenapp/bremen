@@ -151,6 +151,7 @@ pub(crate) fn merge_display_windows(
 }
 pub(crate) fn duration_minutes(window: &str) -> Option<i64> {
     match window {
+        // Historical policy windows retain their displayed duration.
         "gemini-weekly" | "3p-weekly" => Some(7 * 24 * 60),
         value => value.strip_suffix('m')?.parse().ok().filter(|n| *n > 0),
     }

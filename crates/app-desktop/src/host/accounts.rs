@@ -126,7 +126,14 @@ impl AppHost {
         if !path.try_exists()? {
             return Ok(());
         }
-        let intent: RemovalIntent = serde_json::from_slice(&fs::read(path)?)?;
+        let saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        // Retired connections are already excluded from settings. Discard their
+        // old removal intent without clearing saved role models or task history.
+        if saved.pointer("/client/provider").and_then(Value::as_str) == Some("antigravity") {
+            fs::remove_file(path)?;
+            return Ok(());
+        }
+        let intent: RemovalIntent = serde_json::from_value(saved)?;
         self.complete_account_removal(&intent.client, None, false)
     }
 

@@ -165,116 +165,41 @@ fn claude_screen_usage_has_its_own_budget_and_recovery_keeps_the_normal_deadline
 
 #[test]
 fn rehearsals_are_reused_only_for_the_same_executable_and_version() -> Result<()> {
-    for provider in [Provider::Codex, Provider::Antigravity] {
-        let mut project = Project::try_new()?;
-        let fixture = project.fixture(provider)?;
-        let mut client: Client = fixture.configured();
-        let probe = MetadataProbe::start(client.provider, "test");
-        let first = client.discover(&mut project.store, &project.workspace)?;
-        let cold = metadata_probe::process_count();
-        drop(probe);
-        client.account = Some(first.account().into());
-        client.rehearsal = first.rehearsal().cloned();
-        assert!(client.rehearsal.is_some());
-        let probe = MetadataProbe::start(client.provider, "test");
-        client.discover(&mut project.store, &project.workspace)?;
-        let warm = metadata_probe::process_count();
-        assert!(warm < cold);
-        drop(probe);
-        if provider == Provider::Antigravity {
-            project.mode(provider, "terminal-sandbox")?;
-            let error = client
-                .discover(&mut project.store, &project.workspace)
-                .err()
-                .unwrap();
-            assert!(format!("{error:#}").contains("current inherited subscription settings"));
-        }
-        project.mode(provider, "version-99.0.0")?;
-        let probe = MetadataProbe::start(client.provider, "test");
-        client.discover(&mut project.store, &project.workspace)?;
-        assert_eq!(
-            metadata_probe::process_count(),
-            cold,
-            "A different version must repeat the rehearsal"
-        );
-        drop(probe);
-        project.mode(provider, "handoff")?;
-        // Replace the selected file with identical contents but a new modification time.
-        let bytes = fs::read(&client.executable)?;
-        fs::remove_file(&client.executable)?;
-        fs::write(&client.executable, bytes)?;
-        fs::set_permissions(&client.executable, fs::Permissions::from_mode(0o700))?;
-        let probe = MetadataProbe::start(client.provider, "test");
-        client.discover(&mut project.store, &project.workspace)?;
-        assert_eq!(metadata_probe::process_count(), cold);
-        drop(probe);
-    }
-    Ok(())
-}
-
-#[test]
-fn cached_antigravity_keeps_team_configuration_errors_optional() -> Result<()> {
-    const CHILD: &str = "APP_TEST_ANTIGRAVITY_CONFIG_HOME";
-    let Some(home) = std::env::var_os(CHILD) else {
-        // Run with an isolated HOME without changing the environment of parallel tests.
-        let home = tempfile::tempdir()?;
-        let output = std::process::Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "providers::client::tests::cached_antigravity_keeps_team_configuration_errors_optional",
-                "--nocapture",
-            ])
-            .env(CHILD, home.path())
-            .env("HOME", home.path())
-            .output()?;
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return Ok(());
-    };
+    let provider = Provider::Codex;
     let mut project = Project::try_new()?;
-    let fixture = project.fixture(Provider::Antigravity)?;
-    let mut client = fixture.configured();
+    let fixture = project.fixture(provider)?;
+    let mut client: Client = fixture.configured();
+    let probe = MetadataProbe::start(client.provider, "test");
     let first = client.discover(&mut project.store, &project.workspace)?;
+    let cold = metadata_probe::process_count();
+    drop(probe);
     client.account = Some(first.account().into());
     client.rehearsal = first.rehearsal().cloned();
     assert!(client.rehearsal.is_some());
-
-    let config = std::path::Path::new(&home).join(".gemini/config");
-    fs::create_dir_all(&config)?;
-    fs::write(
-        config.join("mcp_config.json"),
-        r#"{"mcpServers":{"app_team":{"serverUrl":"http://127.0.0.1:1"}}}"#,
-    )?;
-    // The local peer skips user MCP startup, so the name collision alone is under test.
-    project.mode(Provider::Antigravity, "no-crew-tools")?;
-    let warm = client.discover(&mut project.store, &project.workspace)?;
-    assert_eq!(warm.rehearsal(), client.rehearsal.as_ref());
-    client.rehearsal = None;
-    let cold = client.discover(&mut project.store, &project.workspace)?;
-    for discovery in [&warm, &cold] {
-        assert!(discovery
-            .compatibility()
-            .unverified
-            .contains(&crate::role_tools::CAPABILITY.to_owned()));
-        let super::Discovery::Antigravity(discovery) = discovery else {
-            panic!("The Antigravity fixture must return its own discovery");
-        };
-        assert!(!discovery.role_tools);
-    }
-    fs::remove_file(config.join("mcp_config.json"))?;
-    fs::write(config.join("hooks.json"), r#"{"user-hook":42}"#)?;
-    client.rehearsal = first.rehearsal().cloned();
-    assert!(client
-        .discover(&mut project.store, &project.workspace)
-        .is_err());
-    client.rehearsal = None;
-    assert!(client
-        .discover(&mut project.store, &project.workspace)
-        .is_err());
+    let probe = MetadataProbe::start(client.provider, "test");
+    client.discover(&mut project.store, &project.workspace)?;
+    let warm = metadata_probe::process_count();
+    assert!(warm < cold);
+    drop(probe);
+    project.mode(provider, "version-99.0.0")?;
+    let probe = MetadataProbe::start(client.provider, "test");
+    client.discover(&mut project.store, &project.workspace)?;
+    assert_eq!(
+        metadata_probe::process_count(),
+        cold,
+        "A different version must repeat the rehearsal"
+    );
+    drop(probe);
+    project.mode(provider, "handoff")?;
+    // Replace the selected file with identical contents but a new modification time.
+    let bytes = fs::read(&client.executable)?;
+    fs::remove_file(&client.executable)?;
+    fs::write(&client.executable, bytes)?;
+    fs::set_permissions(&client.executable, fs::Permissions::from_mode(0o700))?;
+    let probe = MetadataProbe::start(client.provider, "test");
+    client.discover(&mut project.store, &project.workspace)?;
+    assert_eq!(metadata_probe::process_count(), cold);
+    drop(probe);
     Ok(())
 }
 
@@ -290,9 +215,6 @@ fn live_sessions_reuse_recent_usage_until_the_session_closes() -> Result<()> {
             super::Discovery::Codex(value) => crate::test_support::Discovery::Codex(value.clone()),
             super::Discovery::Claude(value) => {
                 crate::test_support::Discovery::Claude(value.clone())
-            }
-            super::Discovery::Antigravity(value) => {
-                crate::test_support::Discovery::Antigravity(value.clone())
             }
         };
         let attempt = fixture_discovery.admit(&mut project.store, project.task.id, &fixture)?;
@@ -358,7 +280,6 @@ fn selected_execution_reads_only_fresh_account_billing_and_settings() -> Result<
     for (provider, expected, count) in [
         (Provider::Codex, "initialize\ninitialized\nserver/diagnostics\naccount/read\naccount/rateLimits/read\nconfig/read\n", 1),
         (Provider::Claude, "initialize\nget_binary_version\nget_hooks_listing\nget_settings\nget_usage\n", 1),
-        (Provider::Antigravity, "/usage\n/hooks\n/config\n", 3),
     ] {
         let mut project = Project::try_new()?;
         let fixture = project.fixture(provider)?;
@@ -369,27 +290,11 @@ fn selected_execution_reads_only_fresh_account_billing_and_settings() -> Result<
         let policy = policy(&discovery, &assignment);
         let root = fixture.executable.parent().unwrap();
         fs::write(root.join("trace-metadata"), "")?;
-        let trace = std::net::UdpSocket::bind("127.0.0.1:0")?;
-        trace.set_read_timeout(Some(std::time::Duration::from_secs(2)))?;
-        if provider == Provider::Antigravity {
-            fs::write(root.join("metadata-trace-port"), trace.local_addr()?.port().to_string())?;
-        }
         let probe = MetadataProbe::start(client.provider, "test");
         let fresh = client.discover_for_execution(&mut project.store, &project.workspace, &assignment)?;
         assert_eq!(metadata_probe::process_count(), count, "{provider:?}");
         drop(probe);
-        if provider == Provider::Antigravity {
-            let mut requests = String::new();
-            for _ in 0..count {
-                let mut buffer = [0u8; 128];
-                let size = trace.recv(&mut buffer)?;
-                requests.push_str(std::str::from_utf8(&buffer[..size])?);
-                requests.push('\n');
-            }
-            assert_eq!(requests, expected);
-            let mut buffer = [0u8; 128];
-            assert!(trace.recv(&mut buffer).is_err(), "No extra metadata process may run");
-        } else {
+        {
             assert_eq!(fs::read_to_string(root.join("requests")).context("peer request trace")?, expected, "{provider:?}");
             assert_eq!(fs::read_to_string(root.join("processes")).context("peer process trace")?.lines().count(), count as usize);
         }
@@ -409,7 +314,7 @@ fn selected_execution_reads_only_fresh_account_billing_and_settings() -> Result<
 #[test]
 fn invalid_connection_evidence_retries_full_discovery_once_then_returns_to_thin_reads() -> Result<()>
 {
-    for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
+    for provider in [Provider::Codex, Provider::Claude] {
         for failed in [false, true] {
             let mut project = Project::try_new()?;
             let fixture = project.fixture(provider)?;
@@ -446,14 +351,7 @@ fn invalid_connection_evidence_retries_full_discovery_once_then_returns_to_thin_
             }
             let probe = MetadataProbe::start(client.provider, "test");
             client.discover_for_execution(&mut project.store, &project.workspace, &assignment)?;
-            assert_eq!(
-                metadata_probe::process_count(),
-                if provider == Provider::Antigravity {
-                    3
-                } else {
-                    1
-                }
-            );
+            assert_eq!(metadata_probe::process_count(), 1);
             drop(probe);
         }
     }
@@ -514,11 +412,6 @@ fn failed_execution_rechecks_keep_identity_and_settings_denials_and_update_the_r
             Provider::Claude,
             "advisor-still-enabled",
             "billing and settings isolation",
-        ),
-        (
-            Provider::Antigravity,
-            "terminal-sandbox",
-            "current inherited subscription settings",
         ),
     ] {
         for wrong_account in [false, true] {
@@ -697,7 +590,7 @@ fn execution_fallback_cannot_replace_a_newer_failed_connection_check() -> Result
 
 #[test]
 fn changed_execution_evidence_falls_back_once_then_uses_the_new_connection() -> Result<()> {
-    for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
+    for provider in [Provider::Codex, Provider::Claude] {
         let mut project = Project::try_new()?;
         let fixture = project.fixture(provider)?;
         let mut client = fixture.configured();
@@ -708,13 +601,6 @@ fn changed_execution_evidence_falls_back_once_then_uses_the_new_connection() -> 
         client.accept_discovery(&discovery)?;
         let assignment = assignment(&discovery);
         project.mode(provider, "version-99.0.0")?;
-        if provider == Provider::Antigravity {
-            // Slash metadata has no version field; replacement is detected before launching it.
-            let bytes = fs::read(&client.executable)?;
-            fs::remove_file(&client.executable)?;
-            fs::write(&client.executable, bytes)?;
-            fs::set_permissions(&client.executable, fs::Permissions::from_mode(0o700))?;
-        }
         let probe = MetadataProbe::start(client.provider, "test");
         let refreshed =
             client.discover_for_execution(&mut project.store, &project.workspace, &assignment)?;
@@ -725,20 +611,11 @@ fn changed_execution_evidence_falls_back_once_then_uses_the_new_connection() -> 
         let next =
             client.discover_for_execution(&mut project.store, &project.workspace, &assignment)?;
         assert_eq!(next.cli_version(), "99.0.0");
-        let expected = if provider == Provider::Antigravity {
-            3
-        } else {
-            1
-        };
+        let expected = 1;
         assert_eq!(metadata_probe::process_count(), expected);
         assert_eq!(
             fallback_processes,
-            full_processes
-                + if provider == Provider::Antigravity {
-                    0
-                } else {
-                    1
-                },
+            full_processes + 1,
             "Changed evidence must perform exactly one full read"
         );
         drop(probe);
@@ -748,7 +625,7 @@ fn changed_execution_evidence_falls_back_once_then_uses_the_new_connection() -> 
 
 #[test]
 fn fresh_execution_reads_keep_account_quota_and_settings_rejections() -> Result<()> {
-    for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
+    for provider in [Provider::Codex, Provider::Claude] {
         let mut project = Project::try_new()?;
         let fixture = project.fixture(provider)?;
         let mut client = fixture.configured();
@@ -785,10 +662,6 @@ fn fresh_execution_reads_keep_account_quota_and_settings_rejections() -> Result<
         let (mode, reason) = match provider {
             Provider::Codex => continue,
             Provider::Claude => ("advisor-still-enabled", "billing and settings isolation"),
-            Provider::Antigravity => (
-                "terminal-sandbox",
-                "current inherited subscription settings",
-            ),
         };
         project.mode(provider, mode)?;
         let error = client
@@ -807,7 +680,6 @@ fn thin_execution_metadata_adds_caps_and_keeps_existing_values() -> Result<()> {
     for (provider, first_mode, next_mode, window) in [
         (Provider::Codex, "quota-weekly", "handoff", "300m"),
         (Provider::Claude, "weekly-only", "handoff", "300m"),
-        (Provider::Antigravity, "handoff", "new-window", "daily"),
     ] {
         let mut project = Project::try_new()?;
         let fixture = project.fixture(provider)?;
@@ -871,7 +743,7 @@ fn thin_execution_metadata_adds_caps_and_keeps_existing_values() -> Result<()> {
 
 #[test]
 fn selecting_another_executable_with_the_same_version_requires_full_evidence() -> Result<()> {
-    for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
+    for provider in [Provider::Codex, Provider::Claude] {
         let mut project = Project::try_new()?;
         let fixture = project.fixture(provider)?;
         let mut client = fixture.configured();
@@ -889,14 +761,7 @@ fn selecting_another_executable_with_the_same_version_requires_full_evidence() -
         let next =
             client.discover_for_execution(&mut project.store, &project.workspace, &assignment)?;
         assert_eq!(next.cli_version(), discovery.cli_version());
-        assert!(
-            metadata_probe::process_count()
-                > if provider == Provider::Antigravity {
-                    3
-                } else {
-                    1
-                }
-        );
+        assert!(metadata_probe::process_count() > 1);
         drop(probe);
     }
     Ok(())
@@ -933,5 +798,31 @@ fn failed_cached_discovery_rechecks_metadata_but_still_rejects_an_unknown_model(
     assert!(requests.lines().any(|request| request == "model/list"));
     assert!(!requests.lines().any(|request| request == "turn/start"));
     assert!(project.store.report(project.task.id)?.attempts.is_empty());
+    Ok(())
+}
+
+#[test]
+fn runtime_settings_retire_only_antigravity_connections() -> Result<()> {
+    use crate::interactive::RuntimeConfig;
+    use serde_json::json;
+
+    let supported: Vec<_> = super::Provider::ALL
+        .into_iter()
+        .map(|provider| Client::new(provider, "/fixture/cli".into()))
+        .collect();
+    let mut saved = json!({"clients":supported,"policy":{"revision":"saved","models":[]}});
+    saved["clients"].as_array_mut().unwrap().push(json!({
+        "provider":"antigravity", "executable":"/removed/cli",
+        "model_catalog":{"source":"antigravity_models"}
+    }));
+    let current: RuntimeConfig = serde_json::from_value(saved.clone())?;
+    assert_eq!(serde_json::to_value(current.clients)?, json!(supported));
+    for invalid in [json!("unknown-provider"), json!(null)] {
+        saved["clients"][0]["provider"] = invalid;
+        assert!(serde_json::from_value::<RuntimeConfig>(saved.clone()).is_err());
+    }
+    saved["clients"][0]["provider"] = json!("codex");
+    saved["clients"][0]["unexpected"] = json!(true);
+    assert!(serde_json::from_value::<RuntimeConfig>(saved).is_err());
     Ok(())
 }

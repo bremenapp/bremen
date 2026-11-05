@@ -37,11 +37,7 @@ fn catalog_contract_replies() -> Result<BTreeMap<String, Value>> {
     let mut host = AppHost::open(root.path())?;
     let mut replies = BTreeMap::new();
     replies.insert("recommendations_disconnected".into(), host.home(None)?);
-    host.settings.runtime.clients = vec![
-        client(Provider::Codex),
-        client(Provider::Claude),
-        client(Provider::Antigravity),
-    ];
+    host.settings.runtime.clients = vec![client(Provider::Codex), client(Provider::Claude)];
     host.settings.runtime.catalog = vec![
         cap(
             Provider::Codex,
@@ -56,7 +52,6 @@ fn catalog_contract_replies() -> Result<BTreeMap<String, Value>> {
             None,
         ),
         cap(Provider::Claude, "claude-fable-5-1", &["high"], None),
-        cap(Provider::Antigravity, "gemini-3.8-flash-medium", &[], None),
     ];
     replies.insert("recommendations_home".into(), host.home(None)?);
     host.settings.runtime.clients[1].model_catalog = Some(serde_json::from_value(json!({
@@ -68,13 +63,6 @@ fn catalog_contract_replies() -> Result<BTreeMap<String, Value>> {
         .catalog
         .retain(|c| c.model.model != "claude-fable-5-1");
     replies.insert("recommendations_excluded".into(), host.home(None)?);
-    host.settings.runtime.catalog.push(cap(
-        Provider::Antigravity,
-        "gemini-4-argon-high",
-        &[],
-        None,
-    ));
-    replies.insert("recommendations_argon".into(), host.home(None)?);
     Ok(replies)
 }
 

@@ -413,40 +413,30 @@ fn connection_requests_wait_for_the_previous_provider() -> Result<()> {
 }
 
 #[test]
-fn lightweight_reads_add_claude_and_antigravity_caps() -> Result<()> {
-    for (provider, fixture_provider, initial, changed, window) in [
-        (
-            Provider::Claude,
-            FixtureProvider::Claude,
-            "weekly-only",
-            "handoff",
-            "300m",
-        ),
-        (
-            Provider::Antigravity,
-            FixtureProvider::Antigravity,
-            "handoff",
-            "new-window",
-            "daily",
-        ),
-    ] {
-        let p = Project::try_new()?;
-        let fixture = p.fixture(fixture_provider)?;
-        p.mode(fixture_provider, initial)?;
-        let mut host = AppHost::open(p.root.path())?;
-        host.dispatch(Request::Connect {
-            client: fixture.configured(),
-            workspace: Some(p.workspace.clone()),
-            max_percent: 90.,
-            limits: BTreeMap::new(),
-        })?;
-        assert_eq!(cap(&saved_policy(&p)?, window), None);
-        p.mode(fixture_provider, changed)?;
-        let home = refresh(&mut host)?;
-        assert!(home["usage_failures"].as_array().unwrap().is_empty());
-        assert_eq!(cap(&saved_policy(&p)?, window), Some(100.));
-        assert_eq!(host.settings.runtime.clients[0].provider, provider);
-    }
+fn lightweight_reads_add_claude_caps() -> Result<()> {
+    let (provider, fixture_provider, initial, changed, window) = (
+        Provider::Claude,
+        FixtureProvider::Claude,
+        "weekly-only",
+        "handoff",
+        "300m",
+    );
+    let p = Project::try_new()?;
+    let fixture = p.fixture(fixture_provider)?;
+    p.mode(fixture_provider, initial)?;
+    let mut host = AppHost::open(p.root.path())?;
+    host.dispatch(Request::Connect {
+        client: fixture.configured(),
+        workspace: Some(p.workspace.clone()),
+        max_percent: 90.,
+        limits: BTreeMap::new(),
+    })?;
+    assert_eq!(cap(&saved_policy(&p)?, window), None);
+    p.mode(fixture_provider, changed)?;
+    let home = refresh(&mut host)?;
+    assert!(home["usage_failures"].as_array().unwrap().is_empty());
+    assert_eq!(cap(&saved_policy(&p)?, window), Some(100.));
+    assert_eq!(host.settings.runtime.clients[0].provider, provider);
     Ok(())
 }
 

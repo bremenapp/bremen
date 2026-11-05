@@ -8,7 +8,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - `crates/app-desktop`은 로컬 호스트 요청, 백그라운드 생성·메타데이터 조회, C 브리지와 앱 종료를 관리하며 코어를 호출한다.
 - `apps/macos/NativeRequests.swift`는 호스트 요청을, `apps/macos/NativeTypes.swift`는 응답과 화면 데이터의 의미를 정의한다. `apps/macos/NativeClient.swift`와 `apps/macos/Bridge`가 Swift와 C 경계를 연결한다.
 - 나머지 `apps/macos`는 화면·알림·창·절전 처리를 맡는다. 실행 사실은 Native 응답에서 읽고 화면 문자열로 실행 여부를 판단하지 않는다.
-- 코어의 제공사별 처리는 `crates/app-core/src/providers` 경계를 거쳐 `crates/app-core/src/codex`, `crates/app-core/src/claude`, `crates/app-core/src/antigravity`에 둔다. Antigravity 구현과 저장 이력은 남기고 데스크톱의 새 선택 목록에서 숨긴다.
+- 코어의 제공사별 처리는 `crates/app-core/src/providers` 경계를 거쳐 `crates/app-core/src/codex`와 `crates/app-core/src/claude`에 둔다.
 
 ## Task와 Chat
 
@@ -78,4 +78,6 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 
 `crates/app-core/src/store.rs`는 기존 스키마 버전을 유지하고, 과거 독립 대화·작업 기록 테이블을 새로 설치하지 않는다. 기존 테이블과 앱 데이터의 conversations 폴더는 기록과 제공사 정리 정보를 보존하기 위해 남긴다. DB를 열 때 과거 대화 테이블의 존재를 확인하고, 있으면 실행용 Task를 목록과 전역 알림에서 제외한다.
 
-Task의 제공사 세션 정리는 `crates/app-core/src/providers/conversations.rs`가 맡고 `crates/app-core/src/trash.rs`가 사용한다. Lead의 역할 호출은 `team_role_N` 도구를 사용한다.
+Antigravity의 실행 어댑터는 두지 않는다. DB의 과거 attempt·제공사 상태·작업별 계정 라벨은 기존 저장 형식으로 읽으며 스키마 버전을 올리지 않는다. 설정의 Antigravity 연결과 모델 카탈로그는 역직렬화할 때 제외하고 다음 설정 저장에서 빠진다. 미완료 Antigravity 연결 해제 표식도 제거하되 역할과 작업에 저장된 모델·effort는 보존하며, 지원하지 않는 모델은 자동 추천으로 바꾸지 않는다. 다시 실행하려면 사용자가 지원 모델을 선택해야 한다.
+
+Task의 제공사 세션 정리는 `crates/app-core/src/providers/conversations.rs`가 맡고 `crates/app-core/src/trash.rs`가 사용한다. 옛 Antigravity 작업의 tasks.sqlite.gemini 아래 작업별 프로필과 단독 소유 스냅샷은 기존 소유 경로 검사 뒤 CLI 없이 파일로 삭제하며, 공유 스냅샷은 마지막 작업이 삭제될 때까지 보존한다. Lead의 역할 호출은 `team_role_N` 도구를 사용한다.

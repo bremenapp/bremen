@@ -175,8 +175,7 @@ pub trait Host {
     fn cancelled(&mut self, active: Active) -> Result<bool>;
     /// Authorize the exact live request, preserving its provider-defined scope:
     /// Codex's command, file and permission requests, every enabled Claude tool
-    /// call (a grant runs only this call and never adds a persistent rule), and
-    /// the call Antigravity's immutable `PreToolUse` hook waits on. Return
+    /// call (a grant runs only this call and never adds a persistent rule). Return
     /// promptly with None while input is pending so the core can still enforce
     /// cancellation and new instructions. A host that does not answer declines.
     fn approval(

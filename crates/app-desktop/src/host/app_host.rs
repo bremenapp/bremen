@@ -141,7 +141,7 @@ pub(crate) enum Request {
     },
     /// Read an account's usage again in the background; Home reports it while running.
     RefreshUsage {
-        /// The usage provider, as Home reports it (openai, anthropic, google).
+        /// The usage provider, as Home reports it (openai, anthropic).
         provider: String,
         account: String,
     },
@@ -584,19 +584,14 @@ impl AppHost {
             .iter()
             .filter(|(path, _)| !self.internal_workspace(path))
             .collect();
-        let usage = self
-            .store
-            .usage_windows()?
-            .into_iter()
-            .filter(|u| u.provider != Provider::Antigravity.identity().0)
-            .collect::<Vec<_>>();
+        let usage = self.store.usage_windows()?;
         let current_policy = self.runtime.policy()?;
         let mut policy = serde_json::to_value(&current_policy)?;
         policy["windows"] = serde_json::to_value(current_policy.windows())?;
         Ok(
             json!({ "tasks": tasks, "chats": chats, "next_before": next_before, "response_needed": overview.response_needed, "active_tasks": overview.active_tasks, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.saved_crews()?.iter().map(CrewRevision::crew_display_value).collect::<Result<Vec<_>>>()?,
             "default_team": self.store.default_crew()?.reference,
-            "clients": self.settings.runtime.clients.iter().filter(|c| DESKTOP_PROVIDERS.contains(&c.provider)).collect::<Vec<_>>(), "catalog": self.catalog_value()?,
+            "clients": self.settings.runtime.clients, "catalog": self.catalog_value()?,
             "new_task_defaults": self.settings.new_task_defaults,
             "recommendations": app_core::recommendations::calculate(&self.settings.runtime.clients, &self.settings.runtime.catalog),
             "projects": projects,
@@ -653,14 +648,7 @@ impl AppHost {
     }
 
     pub(super) fn catalog_value(&self) -> Result<Value> {
-        let mut catalog = serde_json::to_value(
-            self.settings
-                .runtime
-                .catalog
-                .iter()
-                .filter(|c| c.model.provider != Provider::Antigravity.identity().0)
-                .collect::<Vec<_>>(),
-        )?;
+        let mut catalog = serde_json::to_value(&self.settings.runtime.catalog)?;
         for entry in catalog
             .as_array_mut()
             .expect("The model catalog serializes as an array")

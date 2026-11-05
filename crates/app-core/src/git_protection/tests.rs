@@ -146,23 +146,6 @@ impl Fixture {
             // Claude Code's own sandbox bounds local files; only the remote
             // hook and gc settings travel with the child environment.
             "claude" => {}
-            "antigravity" => {
-                let profile = self.home.join("agy");
-                fs::create_dir_all(&profile)?;
-                let sandbox = format!(
-                    "{}{}",
-                    crate::providers::fixtures::antigravity_git_sandbox(
-                        &profile,
-                        &self.workspace,
-                        &self.guard.metadata
-                    )?,
-                    self.guard.seatbelt()?
-                );
-                spec.program = "/usr/bin/sandbox-exec".into();
-                spec.args
-                    .splice(0..0, ["-p".into(), sandbox.into(), "/usr/bin/git".into()]);
-                spec.env.insert("TMPDIR".into(), profile.into_os_string());
-            }
             "codex" => {
                 let command = std::mem::take(&mut spec.args);
                 spec.program = "codex".into();
@@ -307,10 +290,7 @@ fn claude_managed_worktree_keeps_the_remote_guard_and_gc_settings() -> Result<()
     f.succeeds("claude", &["push", "--delete", "origin", &branch])?;
     Ok(())
 }
-#[test]
-fn antigravity_preserves_other_git_state() -> Result<()> {
-    managed("antigravity")
-}
+
 // Codex itself is exercised when installed; CI keeps the configuration contract
 // tests and runs this CLI check only on hosts that have the supported executable.
 #[test]
@@ -323,7 +303,7 @@ fn codex_preserves_other_git_state() -> Result<()> {
 
 #[test]
 fn current_folder_keeps_local_git_writable_and_remote_hook() -> Result<()> {
-    for provider in ["claude", "antigravity", "codex"] {
+    for provider in ["claude", "codex"] {
         if provider == "codex" && Command::new("codex").arg("--version").output().is_err() {
             continue;
         }
@@ -337,7 +317,7 @@ fn current_folder_keeps_local_git_writable_and_remote_hook() -> Result<()> {
 }
 
 #[test]
-fn hook_bypass_and_packed_task_ref_have_explicit_limits() -> Result<()> {
+fn hook_bypass_has_explicit_limits() -> Result<()> {
     // The supported Claude/Codex command sandboxes do not bind remote Git
     // updates to a commit receipt. Exercise real Git against disposable remotes.
     for provider in ["claude", "codex"] {
@@ -351,32 +331,12 @@ fn hook_bypass_and_packed_task_ref_have_explicit_limits() -> Result<()> {
         )?;
     }
 
-    let f = Fixture::try_new(true, true)?;
-    let branch = f
-        .store
-        .git_workspace(f.task)?
-        .unwrap()
-        .worktree
-        .unwrap()
-        .branch;
-    // Hooks are auxiliary: an explicit --no-verify skips the remote guard.
-    f.succeeds(
-        "antigravity",
-        &["push", "--no-verify", "--delete", "origin", "other"],
-    )?;
-    // Shared packed-refs cannot be edited safely with path-level permissions,
-    // even when an external Git process has packed this task's own branch.
-    git(&f.source, &["pack-refs", "--all"])?;
-    let packed = fs::read(f.source.join(".git/packed-refs"))?;
-    f.succeeds("antigravity", &["checkout", "--detach"])?;
-    f.denies("antigravity", &["branch", "-D", &branch])?;
-    assert_eq!(fs::read(f.source.join(".git/packed-refs"))?, packed);
     Ok(())
 }
 
 #[test]
 fn current_folder_hooks_do_not_persist_into_terminal_git() -> Result<()> {
-    for provider in ["claude", "antigravity", "codex"] {
+    for provider in ["claude", "codex"] {
         if provider == "codex" && Command::new("codex").arg("--version").output().is_err() {
             continue;
         }

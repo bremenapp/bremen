@@ -16,13 +16,12 @@ pub use launcher::user_path;
 pub(crate) mod metadata_probe;
 mod properties;
 mod state;
-use crate::antigravity::AntigravityState;
 use crate::claude::ClaudeState;
 use crate::codex::CodexState;
 use crate::{ProviderUsage, QuotaObservation, UsageWindow};
 use anyhow::Result;
 pub use inheritance::{InheritanceItem, InheritanceState};
-pub use properties::{DecisionChannel, ProviderProperties};
+pub use properties::ProviderProperties;
 use serde::{Deserialize, Serialize};
 pub(crate) use state::{conversation_matches, conversation_target, saved_usage, State};
 mod client;
@@ -30,9 +29,9 @@ pub(crate) mod elicitation;
 mod event_view;
 #[cfg(test)]
 pub(crate) mod fixtures;
-pub(crate) use client::account_email;
 #[cfg(test)]
 pub(crate) use client::Event;
+pub(crate) use client::{account_email, deserialize_clients};
 pub(crate) use client::{native_plan, NativeSession, ResumeUnavailable, Terminal, WriterCleanup};
 pub use client::{
     ApprovalDecision, ApprovalPendingInput, ApprovalResponse, Client, ConnectionStage, Discovery,

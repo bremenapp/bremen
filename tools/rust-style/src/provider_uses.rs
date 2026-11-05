@@ -1,12 +1,12 @@
 //! Keeps provider differences inside `providers` (docs/architecture.md): core
 //! modules outside it, and each adapter outside its own module, do not name
-//! the `codex`, `claude` or `antigravity` modules.
+//! the `codex` or `claude` modules.
 use proc_macro2::Span;
 use syn::visit::{self, Visit};
 use syn::{ItemMod, ItemUse, Path, UseTree};
 
 const CORE_SOURCE: &str = "crates/app-core/src/";
-const PROVIDERS: [&str; 3] = ["codex", "claude", "antigravity"];
+const PROVIDERS: [&str; 2] = ["codex", "claude"];
 
 /// Provider modules a core file may name: every one in `lib.rs` and
 /// `providers`, its own in an adapter, none elsewhere. None outside the core.
@@ -159,7 +159,7 @@ mod tests {
     #[test]
     fn rejects_provider_modules_outside_providers() {
         let source = "use crate::codex::CodexEvent; use crate::{claude, roles};
-            fn f(_: &crate::antigravity::Approval) { super::codex::purge(); }";
+            fn f(_: &crate::claude::Approval) { super::codex::purge(); }";
         assert_eq!(errors("crates/app-core/src/trash.rs", source), 4);
         // Nested modules resolve `super` from their own depth.
         let nested = "mod tests { use super::super::codex::X; use super::helper; }";
@@ -169,10 +169,10 @@ mod tests {
 
     #[test]
     fn allows_providers_own_adapters_and_unrelated_paths() {
-        let source = "use crate::codex::X; use crate::claude::Y; use crate::antigravity::Z;";
+        let source = "use crate::codex::X; use crate::claude::Y;";
         assert_eq!(errors("crates/app-core/src/providers/client.rs", source), 0);
         assert_eq!(errors("crates/app-core/src/lib.rs", "use codex::X;"), 0);
-        assert_eq!(errors("crates/app-core/src/codex/session.rs", source), 2);
+        assert_eq!(errors("crates/app-core/src/codex/session.rs", source), 1);
         let unrelated =
             "use super::codex::X; use std::codex; fn f() { let codex = 1; codex::g(); }";
         assert_eq!(
