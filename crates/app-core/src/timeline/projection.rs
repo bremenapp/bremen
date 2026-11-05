@@ -241,6 +241,7 @@ pub(crate) fn audit(
             let label = match run.status {
                 AgentToolStatus::Running => "Running",
                 AgentToolStatus::Completed => "Complete",
+                AgentToolStatus::Interrupted => "Result unobserved",
                 AgentToolStatus::Failed => "Failed",
                 AgentToolStatus::Declined => "Denied",
             };

@@ -359,3 +359,168 @@ fn incremental_streams_and_interleaved_tools_match_the_full_projection() {
         );
     }
 }
+
+fn command_entry(seq: i64, attempt: i64, item: &str, status: &str) -> TimelineEntry {
+    let mut entry = tool_entry(seq, attempt, item, status);
+    let Some(TimelinePayload::Tool { activity }) = &mut entry.payload else {
+        unreachable!()
+    };
+    activity.started_ms = (status == "Running").then_some(1234);
+    activity.metadata = serde_json::from_value(serde_json::json!({
+        "kind":"command","targets":[],"working_directory":"/work",
+        "command":"sed -n '1,20p' index.html && git diff -- index.html"
+    }))
+    .unwrap();
+    entry
+}
+
+fn command_records(items: &[ThreadItem]) -> Vec<&CommandRecord> {
+    items
+        .iter()
+        .flat_map(|item| match &item.value {
+            Item::Branch { branch } => branch.blocks.as_slice(),
+            Item::Lead { lead } => lead.blocks.as_slice(),
+            _ => &[],
+        })
+        .flat_map(|block| match block {
+            Block::Work { steps, .. } => steps.as_slice(),
+            block => std::slice::from_ref(block),
+        })
+        .flat_map(|block| match block {
+            Block::Tools { tally, .. } => tally.records.as_slice(),
+            _ => &[],
+        })
+        .collect()
+}
+
+#[test]
+fn command_completion_updates_one_record_across_output_and_role_segments() {
+    for output in ["", "command output"] {
+        let (_root, store, task) = project();
+        let mut page = store.timeline(task, None, 40).unwrap();
+        page.chapters = vec![
+            chapter_fixture(1, "lead", None),
+            chapter_fixture(2, "worker", Some(1)),
+        ];
+        page.entries.extend([
+            command_entry(2, 2, "command", "Running"),
+            row_fixture(3, 2, TimelineKind::Output, output),
+            row_fixture(4, 1, TimelineKind::Answer, "Lead progress"),
+            row_fixture(5, 2, TimelineKind::Explanation, "Checking results"),
+        ]);
+        storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
+        let started = store.thread_open(task, 40).unwrap();
+        let records = command_records(&started.items);
+        assert_eq!(records.len(), 1);
+        assert!(records[0].running);
+        let id = records[0].id.clone();
+        // The same command text with another item ID is another execution.
+        page.entries.extend([
+            command_entry(6, 2, "second", "Running"),
+            command_entry(7, 2, "second", "Failed"),
+            command_entry(8, 2, "command", "Completed"),
+        ]);
+        storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
+        let completed = store.thread_open(task, 40).unwrap();
+        let records = command_records(&completed.items);
+        assert_eq!(records.len(), 2);
+        assert!(records.iter().all(|r| !r.running));
+        assert_eq!(records[0].id, id);
+        assert_eq!(records[0].started_ms, Some(1234));
+        assert!(!records[0].failed);
+        assert!(records[1].failed);
+        let actions: Vec<_> = completed
+            .items
+            .iter()
+            .flat_map(|i| &i.render.activity)
+            .filter(|a| a.mono && a.text.contains("sed -n"))
+            .collect();
+        assert_eq!(actions.len(), 2);
+        assert!(actions.iter().all(|a| a.verb == "Ran"));
+        if !output.is_empty() {
+            assert!(serde_json::to_string(&completed.items)
+                .unwrap()
+                .contains(output));
+        }
+    }
+}
+
+#[test]
+fn ended_command_without_completion_is_neither_running_nor_successful() {
+    let (_root, store, task) = project();
+    let mut page = store.timeline(task, None, 40).unwrap();
+    page.chapters = vec![completed(2, "worker", Some(1))];
+    page.entries.push(command_entry(2, 2, "unknown", "Running"));
+    storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
+    let shown = store.thread_open(task, 40).unwrap();
+    let records = command_records(&shown.items);
+    assert_eq!(records.len(), 1);
+    assert!(!records[0].running);
+    assert!(!records[0].failed);
+    let work = &shown.items.last().unwrap().render.work["all"];
+    assert!(
+        work.phrases.is_empty(),
+        "no successful command count without a result"
+    );
+}
+
+#[test]
+fn reopening_old_tool_rows_repairs_the_cached_branch_once_without_changing_evidence() {
+    let (root, store, task) = project();
+    let mut page = store.timeline(task, None, 40).unwrap();
+    page.chapters = vec![completed(2, "worker", Some(1))];
+    let start = command_entry(2, 2, "command", "Running");
+    let end = command_entry(4, 2, "command", "Completed");
+    page.entries.extend([
+        start.clone(),
+        row_fixture(3, 2, TimelineKind::Output, ""),
+        end.clone(),
+    ]);
+    storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
+    let before = store.thread_open(task, 40).unwrap();
+    store.db.execute("DELETE FROM thread_rows WHERE task_id=?1 AND json_extract(data,'$.payload.kind')='tool'", [task]).unwrap();
+    for entry in [start, end] {
+        let mut row = assembled(&entry);
+        row.id = format!("event-{}", entry.seq);
+        store.db.execute("INSERT INTO thread_rows(task_id,id,ordinal,attempt_id,segment,data) VALUES(?1,?2,?3,2,2,?4)", rusqlite::params![task,row.id,entry.seq,serde_json::to_string(&row).unwrap()]).unwrap();
+    }
+    // Model a stale saved render; opening must publish a revision, not just
+    // change an in-memory view or rewrite the provider's evidence.
+    store.db.execute("UPDATE thread_items SET data=json_set(data,'$.render.activity[0].verb','Running') WHERE task_id=?1 AND id='branch-2'", [task]).unwrap();
+    let journal: i64 = store
+        .db
+        .query_row(
+            "SELECT count(*) FROM timeline_entries WHERE task_id=?1",
+            [task],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(store);
+    let store = Store::open(&root.path().join("tasks.sqlite")).unwrap();
+    let repaired = store.thread_open(task, 40).unwrap();
+    assert_eq!(command_records(&repaired.items).len(), 1);
+    assert!(!command_records(&repaired.items)[0].running);
+    assert!(repaired.head_revision > before.head_revision);
+    let delta = store.thread_changes(task, before.head_revision).unwrap();
+    assert_eq!(delta.items.len(), 1);
+    assert!(delta.items[0]
+        .render
+        .activity
+        .iter()
+        .all(|a| a.verb != "Running"));
+    assert_eq!(
+        store.thread_open(task, 40).unwrap().head_revision,
+        repaired.head_revision
+    );
+    assert_eq!(
+        store
+            .db
+            .query_row(
+                "SELECT count(*) FROM timeline_entries WHERE task_id=?1",
+                [task],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        journal
+    );
+}

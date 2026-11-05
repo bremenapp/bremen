@@ -38,6 +38,9 @@ pub(super) struct Row {
 }
 impl Row {
     pub fn key(entry: &TimelineEntry) -> String {
+        if let Some(TimelinePayload::Tool { activity }) = &entry.payload {
+            return Self::tool_key(entry.source.as_ref().map(|s| s.attempt_id), activity);
+        }
         entry.stream.as_ref().map_or_else(
             || format!("event-{}", entry.seq),
             |stream| {
@@ -54,6 +57,13 @@ impl Row {
                 ];
                 format!("[\n  {}\n]", values.join(",\n  "))
             },
+        )
+    }
+    pub fn tool_key(attempt: Option<i64>, activity: &ToolActivity) -> String {
+        format!(
+            "tool-{}",
+            serde_json::to_string(&(attempt, &activity.turn_id, &activity.item_id))
+                .expect("Tool identity fields serialize without failure")
         )
     }
     pub fn new(entry: &TimelineEntry) -> Self {
@@ -84,8 +94,18 @@ impl Row {
     }
     pub fn apply(&mut self, entry: &TimelineEntry) {
         self.last_sequence = entry.seq;
-        if entry.payload.is_some() {
-            self.payload = entry.payload.clone();
+        if let Some(mut payload) = entry.payload.clone() {
+            if let (
+                Some(TimelinePayload::Tool { activity: previous }),
+                TimelinePayload::Tool { activity },
+            ) = (&self.payload, &mut payload)
+            {
+                activity.started_ms = previous.started_ms.or(activity.started_ms);
+            }
+            self.payload = Some(payload);
+        }
+        if entry.reference.is_some() {
+            self.reference = entry.reference.clone();
         }
         let Some(stream) = &entry.stream else {
             let (text, cut) = crate::timeline::clip(&entry.text, BLOCK_BYTES);
@@ -517,7 +537,7 @@ impl Tools {
                     command: activity.metadata.command.clone(),
                     directory: activity.metadata.working_directory.clone(),
                     reference: self.references.get(key).cloned(),
-                    running: activity.status == AgentToolStatus::Running,
+                    running: !ended && activity.status == AgentToolStatus::Running,
                     failed: activity.status == AgentToolStatus::Failed,
                 });
             }
@@ -534,7 +554,7 @@ impl Tools {
             match activity.status {
                 AgentToolStatus::Failed => tally.failed += 1,
                 AgentToolStatus::Declined => tally.declined += 1,
-                AgentToolStatus::Running => (),
+                AgentToolStatus::Running | AgentToolStatus::Interrupted => (),
                 AgentToolStatus::Completed => match activity.metadata.kind {
                     ToolKind::Read => tally.read.extend(paths),
                     ToolKind::Search => tally.searches += 1,

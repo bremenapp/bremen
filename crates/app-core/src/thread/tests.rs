@@ -6,7 +6,7 @@ use crate::timeline::TimelineStream;
 use crate::{timeline, Effort, Store};
 
 #[test]
-fn recorded_586_events_match_swift_items_in_full() {
+fn recorded_586_events_match_materialized_items_in_full() {
     let mut recorded: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/RecordedTask4.json")).unwrap();
     // The original DB export retained the JSON quotes around the saved state.
@@ -49,7 +49,7 @@ fn recorded_586_events_match_swift_items_in_full() {
             row.status = Some(ContentStatus::Interrupted);
         }
     }
-    assert_eq!(input.rows.len(), 369);
+    assert_eq!(input.rows.len(), 270);
     let actual = projection::items(&input);
     let expected: Vec<Item> =
         serde_json::from_str(include_str!("fixtures/RecordedTask4Items.json")).unwrap();

@@ -1628,6 +1628,7 @@ impl Store {
         value.outcome = Some(outcome);
         value.stop = Some(evidence.clone());
         save_attempt(&tx, &value)?;
+        crate::agent_tools::interrupt_commands(&tx, id)?;
         audit(&tx, task.id, Some(id), "ended", &(outcome, &evidence))?;
         if evidence.confirmed() {
             #[cfg(target_os = "macos")]
@@ -1665,6 +1666,7 @@ impl Store {
             .get_or_insert(value.stop_requested.unwrap_or(Outcome::Failed));
         value.stop = Some(evidence.clone());
         save_attempt(&tx, &value)?;
+        crate::agent_tools::interrupt_commands(&tx, id)?;
         audit(&tx, task.id, Some(id), "stop_reconciled", &evidence)?;
         #[cfg(target_os = "macos")]
         let revision = Some(observed.revision);
