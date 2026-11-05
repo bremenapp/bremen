@@ -108,7 +108,7 @@ private struct TaskScreen: View {
           } else {
             TaskThread(model: model, chat: chat, openFile: open) { roleOpen = $0 }
           }
-          TaskComposer(model: model, showsStrip: role == nil) { roleOpen = $0 }
+          TaskComposer(model: model, showsStrip: role == nil)
         }
         .environment(\.trunkColumn, TrunkColumn(proxy.size.width))
       }
@@ -176,24 +176,20 @@ struct TaskThread: View {
       earlier: model.thread.hasEarlier ? { model.earlier(count: $0) } : nil,
       initialLoading: !model.thread.opened, historyLoading: model.historyLoading,
       waiting: model.waitsForUser, result: AnyView(ResultChips(model: model, openFile: openFile)))
-      .environment(\.openRole, openRole).environment(\.threadChat, chat).id(model.selected)
+      .environment(\.openRole, openRole).environment(\.threadChat, chat).environment(\.doneShown, model.showsChangedFiles)
+      .id(model.selected)
   }
 }
 
 private struct TaskComposer: View {
   let model: AppModel
   let showsStrip: Bool
-  let openRole: (String) -> Void
   @Environment(\.trunkColumn) private var column
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       if let error = model.error { ErrorLine(text: error, opensSettings: model.errorOpensSettings) { model.error = nil } }
       if showsStrip && !model.waitsForUser {
-        VStack(spacing: 0) {
-          RoleProgressStrip(model: model, open: openRole)
-          ServerStrip(model: model)
-        }
-        .padding(.bottom, 2)
+        ServerStrip(model: model).padding(.bottom, 2)
       }
       LeadStopRow(model: model)
       if model.waitsForUser && model.control?.limit_question?.waiting != true {
@@ -487,6 +483,13 @@ private struct WorkspaceOpenMenu: View {
 // What the work produced, under the Lead's last message: its pull requests and
 // the changed files with their branch. A file opens its diff; the header opens
 // Changes, where Finder and Terminal are.
+extension AppModel {
+  // A finished task that changed files ends on the file card.
+  var showsChangedFiles: Bool {
+    control?.running == false && taskRows.first { $0.id == selected }?.status?.kind == .done && !(changes?.files ?? []).isEmpty
+  }
+}
+
 struct ResultChips: View {
   let model: AppModel
   var openFile: (String?) -> Void = { _ in }
@@ -535,7 +538,10 @@ private struct ChangedFiles: View {
     VStack(alignment: .leading, spacing: 0) {
       Button { open(nil) } label: {
         HStack(spacing: 8) {
-          Text(files.count == 1 ? "1 file changed" : "\(files.count) files changed").font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+          // The task's closing line leads the card instead of a line of its own above it.
+          Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.ink)
+          Text("Task complete").font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink).padding(.trailing, 4)
+          Text(files.count == 1 ? "1 file changed" : "\(files.count) files changed").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet)
           HStack(spacing: 6) {
             if added > 0 { Text("+\(added)").foregroundStyle(Palette.quiet) }
             if removed > 0 { Text("−\(removed)").foregroundStyle(Palette.fog) }
@@ -646,35 +652,3 @@ final class WorkspaceCommands {
   let openTeams = PassthroughSubject<Void, Never>()
 }
 
-// The roles at work, above the message box; a press opens the role's conversation.
-private struct RoleProgressStrip: View {
-  let model: AppModel
-  let open: (String) -> Void
-  private var working: [TrunkEntry] {
-    model.trunk.filter { if case .branch(let branch) = $0.value { return branch.state == .now }; return false }
-  }
-  var body: some View {
-    VStack(spacing: 0) {
-      ForEach(working) { entry in
-        if case .branch(let branch) = entry.value {
-          Button { open(entry.id) } label: {
-            HStack(spacing: 10) {
-              RoleTile(symbol: branch.symbol, size: 22)
-              Text(branch.role).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink).frame(width: 92, alignment: .leading)
-              Text(branch.liveLabel ?? "Working").font(Typeface.text(13)).foregroundStyle(Palette.quiet).lineLimit(1)
-              Spacer()
-              if let started = branch.startedMs {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                  Text(Clock.format(Int64(context.date.timeIntervalSince1970 * 1000) - started))
-                    .font(Typeface.text(12)).monospacedDigit().foregroundStyle(Palette.fog)
-                }
-              }
-            }
-            .frame(height: 30).contentShape(Rectangle())
-          }
-          .buttonStyle(.tactile(.row, radius: 6))
-        }
-      }
-    }
-  }
-}
