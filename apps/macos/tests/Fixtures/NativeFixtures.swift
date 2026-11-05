@@ -19,6 +19,7 @@ func fixtureShutdownStatus(running: Int64 = 0, creating: Bool = false, connectin
 }
 func fixtureHome(tasks: [JSON] = []) -> JSON {
   .object([
+    "task_execution": .object(["inherit_cli_extensions": .bool(true)]),
     "notification_tasks": .array(tasks),
     "notifications": fixtureJSON(#"{"response_needed":"sound","completed":"silent","failed":"silent"}"#),
     "tasks": .array(tasks), "response_needed": .integer(0), "usage": .array([]),

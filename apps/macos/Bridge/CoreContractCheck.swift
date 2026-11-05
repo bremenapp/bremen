@@ -17,6 +17,11 @@ import Foundation
     precondition(prompt.choices.contains { $0.response["decision"].text == "acceptForSession" })
     let decline = prompt.choices.first { $0.response["decision"].text == "decline" }!
     let home = try decode(HomeReply.self, "home")
+    precondition(home.task_execution.inherit_cli_extensions)
+    let isolatedHome = try decode(HomeReply.self, "isolated_home")
+    precondition(!isolatedHome.task_execution.inherit_cli_extensions)
+    let claudeInheritance = isolatedHome.connections!.first { $0.provider == "claude" }!.inheritance
+    precondition(claudeInheritance.filter { ["skills", "plugins", "mcp"].contains($0.item) }.allSatisfy { $0.state == .isolated })
     for key in ["cli_update", "cli_health", "cli_updates_blocked", "connection_results"] {
       if case .object(let fields) = fixtures["home"]! { precondition(fields[key] == nil) }
     }
@@ -75,6 +80,7 @@ import Foundation
       reference: servers.servers[0].reference))
     try append(NativeRequests.WorkspaceRetryInfo(task_id: taskID))
     try append(NativeRequests.RetryWorkspace(task_id: taskID, token: workspaceRetry.retry!.token))
+    try append(NativeRequests.SetTaskExtensions(enabled: false))
     let reasons = try decode([LeadStopReason].self, "reasons")
     precondition(reasons == [.signedOut, .disconnected, .other])
     FileHandle.standardOutput.write(try JSONEncoder().encode(requests))

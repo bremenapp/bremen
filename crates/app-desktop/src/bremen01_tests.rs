@@ -3,6 +3,7 @@ use super::*;
 #[test]
 fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history() -> Result<()> {
     let (p, mut host) = fixture()?;
+    host.dispatch(Request::SetTaskExtensions { enabled: false })?;
     let source = p.root.path().join("reference.png");
     fs::write(&source, b"offline reference")?;
     let attachment = host.dispatch(Request::ImportAttachment {
@@ -74,6 +75,7 @@ fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history(
         base: "main".into(),
     })?;
     assert_eq!(promoted["task_id"], id);
+    assert!(!host.store.task_settings(id)?.inherit_cli_extensions);
     approve_fixture_file(&mut host)?;
     assert!(!host.store.is_standalone_chat(id)?);
     assert!(host.store.report(id)?.attempts[old_attempts..]
@@ -403,6 +405,7 @@ fn native_contract_matches_swift() -> Result<()> {
     let chat = host.store.create_chat_task_notified(
         "Native chat",
         &CrewSelection::Role { role: lead },
+        &app_core::TaskSettings::default(),
         |_| {},
     )?;
     host.prepare(chat.id)?;
@@ -437,6 +440,7 @@ fn native_contract_matches_swift() -> Result<()> {
     let path = p.root.path().join("core-contract.json");
     let changes = host.store.workspace_changes(p.task.id)?;
     assert!(changes.updating);
+    let isolated_home = host.dispatch(Request::SetTaskExtensions { enabled: false })?;
     // Use a real interrupted checkout quote. The transport wait fixture reuses
     // the real snapshot shape without starting another model or network call.
     init_creation_project(&p)?;
@@ -455,6 +459,7 @@ fn native_contract_matches_swift() -> Result<()> {
         &path,
         serde_json::to_vec(&json!({
             "task_id":p.task.id,"chat_id":chat.id,"pending":pending,"home":home,
+            "isolated_home":isolated_home,
             "changes":changes,
             "plan":host.store.task_plan(p.task.id)?,"running":running,"servers":servers,
             "reconnecting":reconnecting,"workspace_retry":workspace_retry,
@@ -469,7 +474,11 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 9);
+    assert_eq!(requests.len(), 10);
+    assert!(matches!(
+        &requests[9],
+        Request::SetTaskExtensions { enabled: false }
+    ));
     assert!(
         matches!(&requests[0],Request::Action{action:Action::RespondNative{instructions:Some(text),..},..} if text=="Explain instead")
     );
@@ -806,5 +815,55 @@ fn cancelling_worktree_retry_keeps_existing_history_and_never_runs_it() -> Resul
         [task.id],
         |r| r.get::<_, bool>(0)
     )?);
+    Ok(())
+}
+
+#[test]
+fn extension_setting_defaults_persists_and_is_pinned_at_creation() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let mut old_settings = serde_json::to_value(&host.settings)?;
+    old_settings
+        .as_object_mut()
+        .unwrap()
+        .remove("task_execution");
+    assert!(
+        serde_json::from_value::<Settings>(old_settings)?
+            .task_execution
+            .inherit_cli_extensions
+    );
+    assert!(host.home(None)?["task_execution"]["inherit_cli_extensions"]
+        .as_bool()
+        .unwrap());
+    assert!(host.store.task_settings(p.task.id)?.inherit_cli_extensions);
+    host.dispatch(Request::SetTaskExtensions { enabled: false })?;
+    let creation = host.dispatch(Request::NewTask {
+        project: None,
+        base: String::new(),
+        team_id: None,
+        request: "Keep the creation settings".into(),
+        attachments: vec![],
+    })?;
+    // Change the desktop preference while the creation worker owns its copy.
+    host.dispatch(Request::SetTaskExtensions { enabled: true })?;
+    let created = finish_creation(&mut host, creation["operation_id"].as_str().unwrap())?;
+    assert_eq!(created["state"], "ready", "{created}");
+    let id = created["result"]["task_id"].as_i64().unwrap();
+    assert!(!host.store.task_settings(id)?.inherit_cli_extensions);
+    assert!(host.store.task_settings(p.task.id)?.inherit_cli_extensions);
+    assert!(host
+        .store
+        .pin_task_settings(id, &app_core::TaskSettings::default())
+        .is_err());
+    approve_fixture_file(&mut host)?;
+    let saved: Settings = serde_json::from_slice(&fs::read(host.directory.join("settings.json"))?)?;
+    assert!(saved.task_execution.inherit_cli_extensions);
+    host.dispatch(Request::SetTaskExtensions { enabled: false })?;
+    let directory = host.directory.clone();
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let host = AppHost::open(&directory)?;
+    assert!(!host.settings.task_execution.inherit_cli_extensions);
+    assert!(!host.store.task_settings(id)?.inherit_cli_extensions);
+    assert!(host.store.task_settings(p.task.id)?.inherit_cli_extensions);
     Ok(())
 }

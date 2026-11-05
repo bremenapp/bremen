@@ -47,7 +47,7 @@ impl Snapshot {
             compatibility: None,
             model_catalog: None,
             error: None,
-            inheritance: provider.inheritance(),
+            inheritance: provider.inheritance(true),
         }
     }
 }

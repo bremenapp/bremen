@@ -880,6 +880,10 @@ final class AppModel {
       self.setLimits(Array(changes.dropFirst()))
     }
   }
+  func setTaskExtensions(_ enabled: Bool) {
+    submit(NativeRequests.SetTaskExtensions(enabled: enabled)) { self.updateHome($0) }
+  }
+
   // Progress arrives in Home on change notifications; the first cap applies
   // only to a new account and can be changed under usage limits afterwards.
   // A chosen executable replaces the search for this connection.

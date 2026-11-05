@@ -1980,3 +1980,105 @@ fn lead_plan_tool_replaces_effective_decisions_and_survives_reopen() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn claude_task_extensions_preserve_team_tools_and_permissions_in_both_modes() -> Result<()> {
+    for inherit in [true, false] {
+        let mut p = Project::try_new()?;
+        git(&p, &["init"])?;
+        let models = setup(&mut p, &[Provider::Claude])?;
+        let lead = request(
+            &models.catalog,
+            Provider::Claude,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        start(&mut p, lead, &[])?;
+        p.store.pin_task_settings(
+            p.task.id,
+            &app_core::TaskSettings {
+                inherit_cli_extensions: inherit,
+            },
+        )?;
+        let peer = p.root.path().join("claude");
+        let user_settings = json!({
+            "enabledPlugins":{"fixture@marketplace":true},
+            "hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"user-hook"}]}]},
+            "env":{"USER_SETTING":"preserved"}
+        });
+        fs::write(
+            peer.join("user-settings.json"),
+            serde_json::to_vec(&user_settings)?,
+        )?;
+        script(
+            &p,
+            Provider::Claude,
+            json!({"orchestrator":[{
+                "calls":[{"name":"team_finish","arguments":{}}],"text":"Done"
+            }]}),
+        )?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        let args: Vec<String> =
+            serde_json::from_str(&evidence(&p, Provider::Claude, "launch-args")?)?;
+        let settings: serde_json::Value =
+            serde_json::from_str(&evidence(&p, Provider::Claude, "launch-settings")?)?;
+        let init: serde_json::Value =
+            serde_json::from_str(&evidence(&p, Provider::Claude, "initialize")?)?;
+        assert_eq!(init["sdkMcpServers"], json!(["app_team"]));
+        assert_eq!(settings["enabledPlugins"]["fixture@marketplace"], inherit);
+        assert_eq!(settings["hooks"], user_settings["hooks"]);
+        assert_eq!(settings["env"], user_settings["env"]);
+        assert!(settings.get("disableAllHooks").is_none());
+        assert_eq!(settings["sandbox"]["enabled"], true);
+        assert!(settings["sandbox"]["filesystem"]["denyWrite"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(p.workspace.canonicalize()?)));
+        assert!(settings["sandbox"]["filesystem"]["denyWrite"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(p.workspace.join(".git").canonicalize()?)));
+        assert!(settings["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Write")));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--permission-mode", "auto"]));
+        assert!(!args.iter().any(|arg| matches!(
+            arg.as_str(),
+            "--setting-sources" | "--safe-mode" | "--restricted"
+        )));
+        for flag in ["--strict-mcp-config", "--disable-slash-commands"] {
+            assert_eq!(args.iter().any(|arg| arg == flag), !inherit);
+        }
+        assert_eq!(peer.join("plugin-list-cwd").exists(), !inherit);
+        if !inherit {
+            assert_eq!(
+                fs::read_to_string(peer.join("plugin-list-cwd"))?,
+                p.workspace.canonicalize()?.to_str().unwrap()
+            );
+            assert!(args
+                .windows(2)
+                .any(|pair| pair == ["--mcp-config", r#"{"mcpServers":{}}"#]));
+        }
+        assert!(results(&p, Provider::Claude)?
+            .iter()
+            .all(|result| succeeded(Provider::Claude, result)));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(
+                peer.join("user-settings.json")
+            )?)?,
+            user_settings
+        );
+        p.reopen()?;
+        assert_eq!(
+            p.store.task_settings(p.task.id)?.inherit_cli_extensions,
+            inherit
+        );
+    }
+    Ok(())
+}

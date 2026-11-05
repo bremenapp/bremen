@@ -28,6 +28,9 @@ pub(crate) enum Request {
     Home {
         before: Option<i64>,
     },
+    SetTaskExtensions {
+        enabled: bool,
+    },
     Trash {
         before: Option<i64>,
     },
@@ -238,6 +241,8 @@ pub(super) struct Settings {
     pub(super) starter_version: u32,
     #[serde(default)]
     pub(super) new_task_defaults: NewTaskDefaults,
+    #[serde(default)]
+    pub(super) task_execution: app_core::TaskSettings,
     pub(super) runtime: RuntimeConfig,
     /// Connection-time overrides, including windows not yet reported.
     #[serde(default)]
@@ -261,6 +266,7 @@ impl Default for Settings {
             version: 1,
             starter_version: 1,
             new_task_defaults: NewTaskDefaults::default(),
+            task_execution: app_core::TaskSettings::default(),
             runtime: RuntimeConfig {
                 clients: vec![],
                 catalog: vec![],
@@ -593,6 +599,7 @@ impl AppHost {
             "default_team": self.store.default_crew()?.reference,
             "clients": self.settings.runtime.clients, "catalog": self.catalog_value()?,
             "new_task_defaults": self.settings.new_task_defaults,
+            "task_execution": self.settings.task_execution,
             "recommendations": app_core::recommendations::calculate(&self.settings.runtime.clients, &self.settings.runtime.catalog),
             "projects": projects,
             "project_preferences": project_preferences,
@@ -606,9 +613,12 @@ impl AppHost {
                 "model_menu_order": provider.properties().model_menu_order,
                 "multiple_accounts": provider.properties().multiple_accounts,
                 "executable": self.settings.runtime.clients.iter().find(|c| c.provider == provider).map(|c| &c.executable),
-                "inheritance": provider.inheritance(),
+                "inheritance": provider.inheritance(self.settings.task_execution.inherit_cli_extensions),
             }))),
-            "connection": self.connection.snapshot(), "storage": self.maintenance.as_ref().map(|m|m.status()),
+            "connection": self.connection.snapshot().map(|mut snapshot| {
+                snapshot.inheritance = snapshot.provider.inheritance(self.settings.task_execution.inherit_cli_extensions);
+                snapshot
+            }), "storage": self.maintenance.as_ref().map(|m|m.status()),
             "usage_failures": self.usage_refresh.failures(),
             "usage_refreshing": self.usage_refresh.running().into_iter().map(|(provider, account)| json!({"provider": provider, "account": account})).collect::<Vec<_>>() }),
         )
@@ -1192,6 +1202,7 @@ impl AppHost {
             base,
             request,
             selection,
+            self.settings.task_execution.clone(),
         )?);
         Ok(
             json!({"operation_id": creation.id, "state": "preparing", "progress": creation.control.snapshot()}),
@@ -1489,6 +1500,13 @@ impl AppHost {
                 bail!("The app is already open")
             }
             Request::Home { before } => self.home(before),
+            Request::SetTaskExtensions { enabled } => {
+                let mut next = self.settings.clone();
+                next.task_execution.inherit_cli_extensions = enabled;
+                self.save_settings(&next)?;
+                self.replace_settings(next)?;
+                self.home(None)
+            }
             Request::Storage {} => Ok(serde_json::to_value(
                 self.maintenance.as_ref().map(|m| m.status()),
             )?),
