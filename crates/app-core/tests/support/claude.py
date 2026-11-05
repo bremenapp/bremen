@@ -56,7 +56,8 @@ if session!='metadata':
  (state/'launch-args').write_text(json.dumps(sys.argv[1:]))
 native='--permission-prompt-tool' in sys.argv
 permission_mode = sys.argv[len(sys.argv)-1-list(reversed(sys.argv)).index('--permission-mode')+1] if '--permission-mode' in sys.argv else 'default'
-native_tools=['Read','Write','Edit','Glob','Grep','Bash','Agent','Skill']
+disallowed_tools=sys.argv[sys.argv.index('--disallowedTools')+1].split(',') if '--disallowedTools' in sys.argv else []
+native_tools=[name for name in ['Read','Write','Edit','Glob','Grep','Bash','Agent','Skill','ToolSearch','AskUserQuestion','WebFetch','WebSearch','Artifact','ArtifactCheck','ArtifactComments','ArtifactData','Workflow','ScheduleWakeup','ListAgents','ReportFindings'] if name not in disallowed_tools]
 sdk_servers=[]
 model='fixture-model';turn=int(saved.read_text()) if resumed else 0;local_turn=0;active=False;turn_id=None;final_answer='';usage_reads=0;cancel_file_sent=False
 def workflow():
@@ -100,7 +101,10 @@ def models():
   rows.append({'value':'healthy','resolvedModel':'healthy-model','supportedEffortLevels':['low','high']})
  if mode()=='all-invalid-models':return [{'value':'bad','supportsEffort':True}]
  return rows
-def init():send({'type':'system','subtype':'init','session_id':session,'model':model,'permissionMode':permission_mode,'apiKeySource':'none','plugins':[{'name':'foreign'}] if mode()=='plugin' else [],'tools':['Task' if name=='Agent' else name for name in native_tools] if native else ['mcp__app__app_read_file','mcp__app__app_write_file'],'capabilities':['interrupt_cancel_queued_v1']})
+def init():
+ tools=['Task' if name=='Agent' else name for name in native_tools] if native else ['mcp__app__app_read_file','mcp__app__app_write_file']
+ if mode().startswith('exposed-lead-tool-'):tools.append(mode().removeprefix('exposed-lead-tool-'))
+ send({'type':'system','subtype':'init','session_id':session,'model':model,'permissionMode':permission_mode,'apiKeySource':'none','plugins':[{'name':'foreign'}] if mode()=='plugin' else [],'tools':tools,'capabilities':['interrupt_cancel_queued_v1']})
 def complete(error=False):
  global active
  active=False
@@ -330,6 +334,9 @@ for line in sys.stdin:
   reply(i,quota())
  elif name=='list_permission_rules':
   forced=[{'behavior':b,'source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-sandbox-rule'} for b,l in settings.get('permissions',{}).items() if b in ['ask','deny','allow'] for t in l]
+  for t in disallowed_tools:
+   if mode()=='missing-lead-tool-rule' and t=='Agent':continue
+   forced.append({'behavior':'allow' if mode()=='allowed-lead-tool-rule' else 'deny','source':'userSettings' if mode()=='wrong-lead-tool-rule-source' else 'cliArg','rule':t,'notInEffect':mode()=='inactive-lead-tool-rule'})
   reply(i,{} if mode()=='missing-permission-metadata' else {'state':{'managedOnly':mode()=='managed-rules-only','rules':forced+[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
  elif name=='mcp_status':reply(i,{'mcpServers':([{'name':'app_team','source':'sdk','config':{'type':'sdk','name':'app_team'},'status':'failed' if mode()=='no-crew-tools' else 'connected'}] if 'app_team' in sdk_servers else []) + ([{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'app','source':'sdk','status':'connected','tools':[{'name':'app_read_file'},{'name':'app_write_file'}]}])})
  elif name=='stop_task':

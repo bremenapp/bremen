@@ -1060,6 +1060,10 @@ pub struct ClaudeState {
     /// This connection resumed an earlier attempt's saved session.
     #[serde(default)]
     pub resumed: bool,
+    /// Preserve the tool policy of the original session, including sessions
+    /// created before Task Lead tool exclusions were introduced.
+    #[serde(default)]
+    pub lead_tools_restricted: bool,
 }
 #[derive(Clone, Debug)]
 pub enum ClaudeEvent {

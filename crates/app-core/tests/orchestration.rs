@@ -2082,3 +2082,48 @@ fn claude_task_extensions_preserve_team_tools_and_permissions_in_both_modes() ->
     }
     Ok(())
 }
+
+#[test]
+fn claude_task_lead_init_mismatch_stops_the_execution_as_failed() -> Result<()> {
+    for resumed in [false, true] {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[Provider::Claude])?;
+        let lead = request(
+            &models.catalog,
+            Provider::Claude,
+            "orchestrator",
+            flow::Purpose::Work,
+        );
+        start(&mut p, lead, &[])?;
+        if resumed {
+            script(
+                &p,
+                Provider::Claude,
+                json!({"orchestrator":[{"text":"Which file?"}]}),
+            )?;
+            assert_eq!(
+                models.advance(&mut p, &mut Host::new())?,
+                flow::Status::AwaitingInput("Which file?".into())
+            );
+            p.store.answer_workflow(p.task.id, "api.py")?;
+        }
+        p.mode(Provider::Claude, "exposed-lead-tool-Workflow")?;
+        let mut host = Host::new();
+        let status = models.advance(&mut p, &mut host)?;
+        assert!(
+            matches!(&status, flow::Status::Paused(error) if error.contains("excluded Task Lead tool Workflow")),
+            "{status:?}"
+        );
+        let report = p.store.report(p.task.id)?;
+        let attempt = &report.attempts.last().unwrap().attempt;
+        assert_eq!(attempt.outcome, Some(app_core::Outcome::Failed));
+        assert!(attempt.stop.as_ref().unwrap().owned_processes_stopped);
+        let state = app_core::claude::ClaudeAttempt::saved(&p.store, attempt.id)?.unwrap();
+        assert!(state.protocol_failed);
+        assert_eq!(state.resumed, resumed);
+        assert_eq!(host.calls, 0);
+        assert_ne!(p.store.task(p.task.id)?.state, TaskState::Completed);
+        assert!(!p.workspace.join("result.txt").exists());
+    }
+    Ok(())
+}
