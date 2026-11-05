@@ -46,7 +46,9 @@ struct NewTaskScreen: View {
         RoundedRectangle(cornerRadius: 16).fill(Palette.markTile)
         ProductMark().fill(Palette.brassFill).frame(width: 46, height: 46)
       }
-      .frame(width: 64, height: 64).padding(.bottom, 28)
+      .frame(width: 64, height: 64).padding(.bottom, 20)
+      Text("What should we work on?").font(Typeface.text(24, .semibold)).tracking(-0.3).foregroundStyle(Palette.ink)
+        .padding(.bottom, 26)
       VStack(alignment: .leading, spacing: 10) {
         if let error = model.error { ErrorLine(text: error, opensSettings: model.errorOpensSettings) { model.error = nil } }
         if let creation = model.creation {
@@ -84,8 +86,10 @@ struct NewTaskScreen: View {
       }
       .frame(maxWidth: 680).padding(.horizontal, 28)
       }
-      // Product decision: the mark starts a fifth of the way down.
-      .padding(.top, screen.size.height * 0.19).frame(maxWidth: .infinity)
+      // Product decision: the mark, heading and empty composer (about 250pt)
+      // center at 42% of the height, so more space sits below than above. The
+      // top stays fixed while typing, so the composer grows downward.
+      .padding(.top, max(40, screen.size.height * 0.42 - 125)).frame(maxWidth: .infinity)
     }
     .background(Palette.sheet)
     .onAppear { model.loadCrews(); focused = true }
