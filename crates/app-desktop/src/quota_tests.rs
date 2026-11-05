@@ -655,3 +655,42 @@ fn previous_settings_catalog_migrates_without_guessing_connection_features() -> 
     assert_eq!(saved["runtime"]["catalog"], serde_json::to_value(catalog)?);
     Ok(())
 }
+
+#[test]
+fn claude_unknown_account_windows_are_displayed_without_adding_policy() -> Result<()> {
+    let p = Project::try_new()?;
+    let fixture = p.fixture(FixtureProvider::Claude)?;
+    let peer = p.root.path().join("claude");
+    let raw = json!({"subscription_type":"pro","rate_limits_available":true,"rate_limits":{
+        "five_hour":{"utilization":5,"resets_at":"2099-01-01T00:00:00Z"},
+        "seven_day":{"utilization":7,"resets_at":"2099-01-01T00:00:00Z"},
+        "seven_day_overage_included":{"utilization":7,"resets_at":"2099-01-01T00:00:00Z"},
+        "extra_usage":{"is_enabled":false}
+    }});
+    fs::write(peer.join("quota.json"), serde_json::to_vec(&raw)?)?;
+    let mut host = AppHost::open(p.root.path())?;
+    host.dispatch(Request::Connect {
+        client: fixture.configured(),
+        workspace: Some(p.workspace.clone()),
+        max_percent: 90.,
+        limits: BTreeMap::new(),
+    })?;
+    let saved = saved_policy(&p)?;
+    assert!(saved.models.iter().all(|m| m.limits.len() == 2));
+    assert_eq!(cap(&saved, "seven_day_overage_included"), None);
+    let home = refresh(&mut host)?;
+    assert!(home["usage_failures"].as_array().unwrap().is_empty());
+    assert!(home["usage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|account| account["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|window| window["window"] == "seven_day_overage_included"
+                && window["used_percent"] == 7.0)));
+    assert_eq!(saved_policy(&p)?, saved);
+    assert_eq!(host.runtime.policy()?, saved);
+    Ok(())
+}

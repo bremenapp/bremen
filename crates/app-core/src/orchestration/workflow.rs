@@ -592,8 +592,8 @@ impl<H: Host> Runner<'_, H> {
                     },
                 )?;
                 ensure!(evidence.confirmed(), "Provider cleanup remains unconfirmed");
-                if let Some(limit) = store.quota_stop(attempt.id)? {
-                    return Err(limit.into());
+                if let Some(error) = store.quota_stop_error(attempt.id)? {
+                    return Err(error);
                 }
                 if let Some(question) = &response.question {
                     let mut entry = crate::timeline::entry(
@@ -621,6 +621,7 @@ impl<H: Host> Runner<'_, H> {
             Err(error) => {
                 // A nested role must return the workspace lease before the lead
                 // can receive a result or be stopped through its native path.
+                let error = store.quota_stop_error(attempt.id)?.unwrap_or(error);
                 let mut evidence = session
                     .abort(store)
                     .map_err(|cleanup| anyhow::anyhow!("{error:#}; cleanup: {cleanup:#}"))?;
@@ -849,12 +850,21 @@ impl<H: Host> Runner<'_, H> {
                 let (report, success) = match report {
                     Ok(report) => (report.text, report.terminal == Terminal::Completed),
                     Err(error) => {
+                        let report = format!("Role failed: {error:#}");
+                        if let Some(ActiveStep::Model(child)) = flow.active {
+                            if let Some(call) =
+                                flow.calls.iter_mut().find(|call| call.attempt_id == child)
+                            {
+                                call.report = Some(report.clone());
+                                store.save_workflow(flow)?;
+                            }
+                        }
                         if error.is::<crate::policy::QuotaLimitReached>()
                             || store::owns_lease(&store.db, &store.attempt(id)?).is_err()
                         {
                             return Err(error);
                         }
-                        (format!("Role failed: {error:#}"), false)
+                        (report, false)
                     }
                 };
                 flow.active = Some(ActiveStep::Model(id));

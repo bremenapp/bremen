@@ -1451,3 +1451,91 @@ fn crew_calls_wait_only_for_native_tools_listed_before_them() {
     };
     s.abort(&mut p.store, Outcome::Failed).unwrap();
 }
+
+#[test]
+fn quota_refresh_and_events_keep_unknown_meters_and_record_other_failures() {
+    let log = crate::diagnostics::install_for_tests();
+    for source in ["refresh", "event"] {
+        for rejected in [false, true] {
+            let mut p = Project::new();
+            p.mode("hold");
+            let mut session = connect(&mut p);
+            session
+                .start_turn(&mut p.store, "Wait for quota evidence")
+                .unwrap();
+            let key = "seven_day_overage_included";
+            if source == "refresh" {
+                let mut usage = super::quota_reply(5.0, 7.0);
+                usage["rate_limits"][key] =
+                    json!({"utilization":7,"resets_at":"2099-01-01T00:00:00Z"});
+                usage["rate_limits"]["extra_usage"]["is_enabled"] = json!(rejected);
+                fs::write(
+                    p.root.path().join("quota.json"),
+                    serde_json::to_vec(&usage).unwrap(),
+                )
+                .unwrap();
+                expire_native_quota(&mut session);
+                assert!(session.refresh_native_quota(&mut p.store).unwrap());
+            } else {
+                let event = json!({"type":"rate_limit_event","rate_limit_info":{
+                "status":if rejected {"rejected"} else {"allowed"},
+                "rateLimitType":if rejected {key} else {"five_hour"},"isUsingOverage":false,
+                "unifiedWindows":{
+                    "five_hour":{"utilization":0.05,"resetsAt":4070908800_i64},
+                    "seven_day":{"utilization":0.07,"resetsAt":4070908800_i64},
+                    key:{"utilization":0.07,"resetsAt":4070908800_i64}
+                }}});
+                session.handle(&mut p.store, event).unwrap();
+            }
+            assert!(session
+                .state
+                .quota
+                .display_windows
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|w| w.window == key));
+            let saved = p.store.attempt(p.attempt.id).unwrap();
+            if rejected {
+                assert_eq!(saved.stop_requested, Some(Outcome::Fallback));
+                let reason = p
+                    .store
+                    .quota_stop_error(saved.id)
+                    .unwrap()
+                    .unwrap()
+                    .to_string();
+                assert!(reason.starts_with("Quota authorization failed: "));
+                let original = if source == "refresh" {
+                    "Claude additional billing is enabled or its status needs refreshing"
+                } else {
+                    "Claude usage is blocked or a usage window could not be interpreted"
+                };
+                assert!(reason.contains(original));
+                super::finished(&mut session, &mut p.store);
+                assert!(session.close(&mut p.store).unwrap().confirmed());
+                let reopened = Store::open(&p.store.path).unwrap();
+                assert_eq!(
+                    reopened
+                        .quota_stop_error(saved.id)
+                        .unwrap()
+                        .unwrap()
+                        .to_string(),
+                    reason
+                );
+                let page = reopened.timeline(p.task.id, None, 200).unwrap();
+                assert!(page
+                    .entries
+                    .iter()
+                    .any(|e| e.text == "Quota authorization failed" && e.detail == original));
+                crate::diagnostics::flush(Duration::from_secs(2));
+                assert!(fs::read_to_string(log).unwrap().contains(original));
+            } else {
+                assert_eq!(saved.stop_requested, None);
+                assert_eq!(session.state.turn_status, Some(TurnStatus::Running));
+                session.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
+                super::finished(&mut session, &mut p.store);
+                assert!(session.close(&mut p.store).unwrap().confirmed());
+            }
+        }
+    }
+}

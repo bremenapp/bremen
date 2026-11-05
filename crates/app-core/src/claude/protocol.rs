@@ -234,7 +234,7 @@ impl ClaudeQuota {
                 .iter()
                 .find(|limit| limit.window == bucket.window)
             else {
-                return false;
+                continue;
             };
             stale |= (observation.observed_ms >= 0
                 && observation.observed_ms <= now
@@ -256,7 +256,7 @@ impl ClaudeQuota {
         stale
     }
 
-    /// Check billing and mapping evidence, then every reported quota window.
+    /// Check billing, mapping and rejection evidence, then configured windows.
     pub fn authorize(&self, a: &Assignment, p: &Policy, now: i64) -> Result<()> {
         ensure!(
             a.model.provider == "anthropic" && a.model.product == "claude-code",

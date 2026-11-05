@@ -11,6 +11,16 @@ pub struct Bucket {
     pub product: String,
     pub window: String,
 }
+impl Bucket {
+    /// Claude's default policy covers the shared session and week. New account
+    /// meters remain visible without creating policy from a usage response.
+    #[must_use]
+    pub fn allows_metadata_limit(&self) -> bool {
+        self.provider != "anthropic"
+            || self.product != "claude-code"
+            || matches!(self.window.as_str(), "300m" | "10080m")
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QuotaObservation {
     pub bucket: Bucket,
@@ -91,6 +101,7 @@ impl Policy {
                 bucket.provider == rule.model.provider
                     && bucket.account == rule.model.account
                     && bucket.product == rule.model.product
+                    && bucket.allows_metadata_limit()
                     && !rule
                         .limits
                         .iter()
@@ -205,15 +216,20 @@ pub fn authorize(
         {
             continue;
         }
+        let limit = rule
+            .limits
+            .iter()
+            .find(|limit| limit.window == bucket.window);
+        // Claude's parser keeps scoped, unverified windows out of observations.
+        // Unconfigured account-wide meters are display evidence, not limits.
+        if limit.is_none() && Provider::for_model(model) == Some(Provider::Claude) {
+            continue;
+        }
+        let limit = limit.context("The usage policy needs refreshing")?;
         ensure!(
             observed_names.insert(&bucket.window),
             "duplicate quota observation"
         );
-        let limit = rule
-            .limits
-            .iter()
-            .find(|limit| limit.window == bucket.window)
-            .context("The usage policy needs refreshing")?;
         ensure!(
             value.used_percent.is_finite() && (0.0..=100.0).contains(&value.used_percent),
             "{}: invalid quota observation",

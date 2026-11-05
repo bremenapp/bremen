@@ -52,6 +52,9 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 
 ## 사용량과 수명주기
 
+- `crates/app-core/src/claude/protocol.rs`는 계정 전체 창을 원래 ID와 표시 정보로 보존하고, 명시적 거절과 모델별 창의 검증되지 않은 매핑을 차단한다. `crates/app-core/src/policy.rs`는 Claude 관측 중 정책에 제한이 있는 창만 승인에 사용하며, 승인 대상 관측이 하나도 없으면 실행을 막는다.
+- `crates/app-desktop/src/host/quota_settings.rs`는 Claude의 추가 계정 전체 창으로 정책 제한을 만들지 않는다.
+- `crates/app-core/src/store.rs`는 쿼터 승인 실패를 기존 시도별 이벤트에 저장하고 오류 타임라인과 진단 로그에 남긴다. `crates/app-core/src/orchestration/workflow.rs`는 정리가 끝난 뒤 저장된 사유를 읽어 Lead의 중단 상태나 역할 실패 보고로 전달하며, 한도 도달은 기존 한도 대기를 유지한다.
 - `crates/app-core/src/report.rs`는 저장된 실행과 공식 사용량을 읽어 보고서를 만든다. 작성기 합계는 실행 구간의 합집합과 input·output 토큰의 보고된 합계이며 cache·reasoning 하위 수치를 중복 합산하지 않는다.
 - `crates/app-core/src/interactive/overview.rs`는 페이지와 독립적인 응답 필요 수·실행 수·알림 상태를 만든다. 절전과 종료 확인은 알림 목록이 아닌 전역 실행 수를 사용한다.
 - 공식 한도 대기는 Native 질문을 숨기고 해제 시각과 같은 모델을 유지하며, 살아 있는 앱 작업자만 해제 시각 뒤 다시 admission을 확인한다. 앱 재시작은 저장된 입력이나 승인을 자동 실행하지 않는다.

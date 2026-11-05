@@ -6,8 +6,8 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 impl Settings {
-    /// CLI observations select the windows; saved user settings select their
-    /// ceilings. This is not reachable from model messages or usage events.
+    /// Add app-supported windows from metadata, preserving saved ceilings.
+    /// Claude's additional account meters never create limits.
     pub(super) fn add_quota_limits(&mut self, observations: &[QuotaObservation], default: f64) {
         for rule in &mut self.runtime.policy.models {
             let overrides = self
@@ -19,6 +19,7 @@ impl Settings {
                 if bucket.provider != rule.model.provider
                     || bucket.account != rule.model.account
                     || bucket.product != rule.model.product
+                    || !bucket.allows_metadata_limit()
                     || rule
                         .limits
                         .iter()
