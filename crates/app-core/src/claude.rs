@@ -1,6 +1,8 @@
 //! Claude Code subscription adapter. The selected official CLI owns authentication
 //! and native tools; the app owns admission, permission replies and stop evidence.
+mod cli_text;
 mod display;
+pub(crate) use cli_text::CliText;
 mod native;
 mod sandbox;
 mod session;

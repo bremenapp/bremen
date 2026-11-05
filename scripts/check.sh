@@ -126,6 +126,10 @@ for path in $changed; do
       module=${path#crates/app-core/src/}
       module=${module%%/*}
       [ "$core_lib" = all ] || core_lib="$core_lib ${module%.rs}::" ;;
+    crates/app-core/tests/cli_contracts/*)
+      # These real CLI captures are included by provider unit tests.
+      rust=1
+      [ "$core_lib" = all ] || core_lib="$core_lib codex::cli_text:: claude::cli_text::" ;;
     crates/app-core/tests/support/*)
       # Unit tests in both crates include this directory through #[path].
       rust=1 core_lib=all desktop=1

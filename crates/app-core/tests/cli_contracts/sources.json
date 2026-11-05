@@ -1,0 +1,39 @@
+{
+  "capture": "output.json; captured by capture.py from already installed Bremen-managed CLIs, with network denied and disposable configuration directories",
+  "codex": {
+    "captured_version": "0.159.2",
+    "tested_versions": [
+      "0.159.0",
+      "0.159.2"
+    ],
+    "binary_sha256": "16593cc2f422d5f398a8e40f550ebbaf1245392528957be342c295920a300704",
+    "commands": [
+      "--version",
+      "--help",
+      "app-server --stdio"
+    ],
+    "sources": [
+      "https://developers.openai.com/codex/cli/reference",
+      "https://developers.openai.com/codex/app-server",
+      "https://github.com/openai/codex/blob/rust-v0.159.2/codex-rs/app-server-protocol/schema/json/JSONRPCErrorError.json",
+      "https://github.com/openai/codex/blob/rust-v0.159.2/codex-rs/app-server/src/error_code.rs",
+      "https://github.com/openai/codex/blob/rust-v0.159.2/codex-rs/app-server/src/request_processors/thread_processor.rs",
+      "https://github.com/openai/codex/blob/rust-v0.159.2/codex-rs/app-server/src/request_processors/turn_processor.rs"
+    ],
+    "older_version_evidence": "0.159.0 is still a tested version, not a captured executable. Its official thread_processor.rs and turn_processor.rs contain the same read/resume/interrupt messages. Do not describe output.json as a 0.159.0 capture."
+  },
+  "claude": {
+    "captured_version": "2.1.286",
+    "tested_versions": [
+      "2.1.286"
+    ],
+    "binary_sha256": "75e3016e9d2570767b08e43a7467d4817a4f149232c169ca295f2c95fef21433",
+    "commands": [
+      "--version",
+      "auth login --help"
+    ],
+    "sources": [
+      "https://code.claude.com/docs/en/cli-reference"
+    ]
+  }
+}

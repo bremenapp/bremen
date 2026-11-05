@@ -23,9 +23,8 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-// Reported Claude 2.1.305 get_usage timings were 12–16.9s; one hung beyond 60s.
-// Give working screen reads headroom, but bound hangs at 45s. Recovery and
-// execution RPCs keep their existing budget; shutdown never joins screen reads.
+// Product decision: give screen usage reads a 45s budget. Recovery and execution
+// RPCs keep their existing budget; shutdown never joins screen reads.
 const SCREEN_USAGE_WAIT: Duration = Duration::from_secs(45);
 
 /// The initial control handshake identifies the account without a model turn.

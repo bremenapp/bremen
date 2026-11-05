@@ -81,7 +81,7 @@ impl Check {
     pub fn new(provider: Provider, version: &str) -> Self {
         Self {
             provider,
-            version: version_token(version).unwrap_or("unknown").into(),
+            version: version_atom(version).unwrap_or("unknown").into(),
             model_catalog: provider.model_catalog(),
             unverified: RefCell::new(Vec::new()),
         }
@@ -151,23 +151,26 @@ impl Check {
         spec.args = vec!["--version".into()];
         let unknown = Self::new(provider, "unknown");
         let output = unknown.require("CLI version metadata", output(spec, workspace))?;
-        let version = unknown.require(
-            "CLI version metadata",
-            version_token(&output).context("missing version"),
-        )?;
+        let version = match provider {
+            Provider::Codex => crate::codex::CliText::version(&output),
+            Provider::Claude => crate::claude::CliText::version(&output),
+        };
+        let version =
+            unknown.require("CLI version metadata", version.context("missing version"))?;
         Ok(Self::new(provider, version))
     }
 }
 
-pub(crate) fn version_token(text: &str) -> Option<&str> {
-    text.split_whitespace().find(|token| {
-        token.len() <= 80
-            && token.as_bytes().first().is_some_and(u8::is_ascii_digit)
-            && token.bytes().filter(|b| *b == b'.').count() >= 2
-            && token
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
-    })
+/// Bound a version already extracted by the provider or a structured handshake.
+/// This validator never selects a token from CLI prose.
+pub(crate) fn version_atom(text: &str) -> Option<&str> {
+    (text.len() <= 80
+        && text.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        && text.bytes().filter(|b| *b == b'.').count() >= 2
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b)))
+    .then_some(text)
 }
 
 struct Process(Option<Child>);

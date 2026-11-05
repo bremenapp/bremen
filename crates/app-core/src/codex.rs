@@ -3,6 +3,8 @@
 //! One connection serves sequential turns of an admitted attempt. Orchestration
 //! uses native file/search/command tools and resumes a work role's saved thread.
 pub(crate) mod cleanup;
+mod cli_text;
+pub(crate) use cli_text::CliText;
 mod compatibility;
 mod isolation;
 mod native;
