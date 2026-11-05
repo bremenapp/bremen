@@ -694,3 +694,42 @@ fn claude_unknown_account_windows_are_displayed_without_adding_policy() -> Resul
     assert_eq!(host.runtime.policy()?, saved);
     Ok(())
 }
+
+#[test]
+fn new_codex_periods_keep_settings_and_enforce_the_provider_limit() -> Result<()> {
+    for used in [7, 100] {
+        let (p, mut host) = fixture()?;
+        let saved = saved_policy(&p)?;
+        let raw = json!({"limitId":"codex",
+            "primary":{"usedPercent":used,"windowDurationMins":1440,"resetsAt":4070908800_i64},
+            "secondary":{"usedPercent":9,"windowDurationMins":43200,"resetsAt":4070908800_i64}});
+        fs::write(
+            p.root.path().join("codex/quota.json"),
+            serde_json::to_vec(&raw)?,
+        )?;
+        let home = refresh(&mut host)?;
+        assert!(home["usage_failures"].as_array().unwrap().is_empty());
+        assert_eq!(saved_policy(&p)?, saved);
+        assert_eq!(host.runtime.policy()?, saved);
+        assert!(home["usage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|account| account["windows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|window| window["duration_minutes"] == 1440
+                    && window["used_percent"].as_f64() == Some(f64::from(used)))));
+        if used == 7 {
+            run_local_turn(&mut host)?;
+        } else {
+            run(&mut host)?;
+            let state = wait(&host, |state| state.waiting_until.is_some())?;
+            assert!(state.waiting_until.is_some());
+            assert!(host.store.report(p.task.id)?.attempts.is_empty());
+        }
+        assert_eq!(saved_policy(&p)?, saved);
+    }
+    Ok(())
+}

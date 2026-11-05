@@ -876,31 +876,25 @@ impl Store {
 
     #[cfg(target_os = "macos")]
     pub(crate) fn quota_stop_error(&self, id: i64) -> Result<Option<anyhow::Error>> {
-        if let Some(limit) = self.quota_stop(id)? {
-            return Ok(Some(limit.into()));
-        }
         if self.attempt(id)?.stop_requested != Some(Outcome::Fallback) {
             return Ok(None);
         }
-        let raw: Option<String> = self.db.query_row(
-            "SELECT data FROM events WHERE attempt_id=?1 AND kind='quota_authorization_failed' ORDER BY id DESC LIMIT 1",
-            [id], |r| r.get(0)).optional()?;
-        raw.map(|raw| {
-            let message: String = decode(raw)?;
-            Ok(anyhow::anyhow!("Quota authorization failed: {message}"))
-        })
-        .transpose()
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn quota_stop(&self, id: i64) -> Result<Option<crate::policy::QuotaLimitReached>> {
-        if self.attempt(id)?.stop_requested != Some(Outcome::Fallback) {
-            return Ok(None);
-        }
-        let raw: Option<String> = self.db.query_row(
-            "SELECT data FROM events WHERE attempt_id=?1 AND kind='quota_stop' ORDER BY id DESC LIMIT 1",
-            [id], |r| r.get(0)).optional()?;
-        raw.map(decode).transpose()
+        // Preserve the existing precedence of a confirmed usage limit over a
+        // generic authorization failure, without reading the attempt twice.
+        let saved: Option<(String, String)> = self.db.query_row(
+            "SELECT kind,data FROM events WHERE attempt_id=?1 AND kind IN ('quota_stop','quota_authorization_failed') ORDER BY kind='quota_stop' DESC,id DESC LIMIT 1",
+            [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        saved
+            .map(|(kind, raw)| {
+                if kind == "quota_stop" {
+                    let limit: crate::policy::QuotaLimitReached = decode(raw)?;
+                    Ok(limit.into())
+                } else {
+                    let message: String = decode(raw)?;
+                    Ok(anyhow::anyhow!("Quota authorization failed: {message}"))
+                }
+            })
+            .transpose()
     }
 
     #[cfg(all(test, target_os = "macos"))]

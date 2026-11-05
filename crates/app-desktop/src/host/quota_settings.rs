@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 impl Settings {
     /// Add app-supported windows from metadata, preserving saved ceilings.
-    /// Claude's additional account meters never create limits.
+    /// Additional Claude meters and Codex periods never create limits.
     pub(super) fn add_quota_limits(&mut self, observations: &[QuotaObservation], default: f64) {
         for rule in &mut self.runtime.policy.models {
             let overrides = self

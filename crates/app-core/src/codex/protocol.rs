@@ -66,16 +66,14 @@ impl CodexQuota {
             {
                 continue;
             }
-            let Some(limit) = rule
+            let max_age_ms = rule
                 .limits
                 .iter()
                 .find(|limit| limit.window == bucket.window)
-            else {
-                return false;
-            };
+                .map_or(policy::DEFAULT_QUOTA_MAX_AGE_MS, |limit| limit.max_age_ms);
             stale |= (observation.observed_ms >= 0
                 && observation.observed_ms <= now
-                && now - observation.observed_ms > limit.max_age_ms)
+                && now - observation.observed_ms > max_age_ms)
                 || (observation.resets_ms > 0 && observation.resets_ms <= now);
         }
         stale

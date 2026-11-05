@@ -145,6 +145,7 @@ def metadata(method, i):
         bucket = {'limitId':'codex','primary':{'usedPercent':90 if mode() in ['quota-high','ordinary-block-high','ordinary-unknown-high'] else 10,'windowDurationMins':300,'resetsAt':quota_epoch+3600},'secondary':{'usedPercent':20,'windowDurationMins':10080,'resetsAt':quota_epoch+604800}}
         if (root/'native-quota').exists(): bucket['primary']['usedPercent'] = float((root/'native-quota').read_text())
         if bucket['primary']['usedPercent'] == 100: bucket['rateLimitReachedType'] = 'rate_limit_reached'
+        if (root/'quota.json').exists(): bucket = json.loads((root/'quota.json').read_text())
         if mode() == 'credits-ready':
             bucket['credits'] = {'hasCredits':True, 'unlimited':False, 'balance':'10'}
             bucket['spendControlReached'] = False
@@ -516,7 +517,9 @@ for line in sys.stdin:
         if mode() == 'crew-tools':
             import crew_fixture
             plan=crew_fixture.plan(root);final_answer=plan['text'];crew_fixture.record_input(root,plan,p['input'])
-            if plan.get('command'):
+            if plan.get('rate_event'):
+                notify('account/rateLimits/updated', {'rateLimits':plan['rate_event']})
+            elif plan.get('command'):
                 native_work({'native_commands':[['/bin/sh','-c',plan['command']]],'calls':plan.get('calls',[]), 'approval':plan.get('approval',False)})
             elif 'calls' in plan:
                 chatter=plan.get('chatter',0)

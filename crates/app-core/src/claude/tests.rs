@@ -2467,7 +2467,8 @@ fn metadata_windows_remain_usable_when_the_peer_streams_quota_updates() {
                 assert_eq!(session.state.turn_status, Some(TurnStatus::Running));
                 session.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
             } else {
-                let limit = p.store.quota_stop(p.attempt.id).unwrap().unwrap();
+                let error = p.store.quota_stop_error(p.attempt.id).unwrap().unwrap();
+                let limit = error.downcast_ref::<QuotaLimitReached>().unwrap();
                 assert_eq!(limit.window, id);
                 assert!(!limit.can_continue);
             }

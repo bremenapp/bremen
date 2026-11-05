@@ -298,7 +298,11 @@ fn native_decline_cancel_and_quota_recheck_never_grant_execution() {
                 p.store.attempt(p.attempt.id).unwrap().stop_requested,
                 Some(Outcome::Fallback)
             );
-            assert!(p.store.quota_stop(p.attempt.id).unwrap().is_some());
+            assert!(p
+                .store
+                .quota_stop_error(p.attempt.id)
+                .unwrap()
+                .is_some_and(|error| error.is::<crate::policy::QuotaLimitReached>()));
             s.abort(&mut p.store, Outcome::Fallback).unwrap();
         } else {
             s.answer_approval(
@@ -661,12 +665,14 @@ fn native_stale_capped_approval_refreshes_before_deciding_and_keeps_provider_den
         } else {
             result.unwrap();
             super::completed(&mut session, &mut p.store);
-            let limit = p.store.quota_stop(p.attempt.id).unwrap();
+            let limit = p.store.quota_stop_error(p.attempt.id).unwrap();
             if matches!(mode, "stale-reset" | "expired-reset") {
                 assert!(limit.is_none());
             } else {
-                let limit =
-                    limit.expect("The approval denial must reach the existing quota-question path");
+                let limit = limit
+                    .expect("The approval denial must reach the existing quota-question path")
+                    .downcast::<crate::policy::QuotaLimitReached>()
+                    .expect("An exhausted window must retain its structured limit");
                 assert_eq!(limit.window, "300m");
                 assert!(limit.can_continue);
                 assert!(limit.resets_ms > now);

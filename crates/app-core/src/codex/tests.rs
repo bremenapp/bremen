@@ -790,7 +790,7 @@ fn stderr_is_drained_and_usage_before_eof_is_included() {
 }
 
 #[test]
-fn quota_identity_missing_values_and_new_uncapped_windows_are_rejected() {
+fn quota_identity_and_missing_values_are_rejected_but_missing_caps_use_defaults() {
     let mut p = Project::new("");
     for mode in ["apikey", "wrong-account", "missing-reset"] {
         p.mode(mode);
@@ -804,7 +804,7 @@ fn quota_identity_missing_values_and_new_uncapped_windows_are_rejected() {
         .discovery
         .quota
         .authorize(&p.attempt.assignment, &policy, super::now().unwrap())
-        .is_err());
+        .is_ok());
     let raw = json!({"accountId":"account-fixture", "ordinaryUsageAllowed":true,
         "rateLimitsByLimitId":{"codex":{"limitId":"codex", "primary":{"usedPercent":0,
             "windowDurationMins":10080, "resetsAt":now().unwrap()/1000+1000}, "secondary":null}}});
@@ -1165,7 +1165,6 @@ fn provider_exhaustion_is_a_limit_question_only_with_complete_safe_evidence() {
         ("/rateLimits/spendControlReached", json!(true)),
         ("/rateLimits/primary/usedPercent", json!(95)),
         ("/rateLimits/primary/resetsAt", json!(at / 1000 - 1)),
-        ("/rateLimits/secondary/windowDurationMins", json!(123)),
         ("/rateLimits/secondary/resetsAt", json!(at / 1000 - 1)),
     ] {
         let mut rejected = raw.clone();
@@ -2203,12 +2202,14 @@ fn native_stale_capped_approval_refreshes_before_deciding_and_keeps_provider_den
         } else {
             result.unwrap();
             completed(&mut session, &mut p.store);
-            let limit = p.store.quota_stop(p.attempt.id).unwrap();
+            let limit = p.store.quota_stop_error(p.attempt.id).unwrap();
             if matches!(mode, "stale-reset" | "expired-reset") {
                 assert!(limit.is_none());
             } else {
-                let limit =
-                    limit.expect("The approval denial must reach the existing quota-question path");
+                let limit = limit
+                    .expect("The approval denial must reach the existing quota-question path")
+                    .downcast::<crate::policy::QuotaLimitReached>()
+                    .expect("An exhausted window must retain its structured limit");
                 assert_eq!(limit.window, "300m");
                 assert!(limit.can_continue);
                 assert!(limit.resets_ms > now);
@@ -2874,4 +2875,160 @@ fn credit_only_codex_denials_do_not_offer_continue_to_100() {
         .authorize(&p.attempt.assignment, &p.policy, at)
         .unwrap_err()
         .is::<QuotaLimitReached>());
+}
+
+#[test]
+fn new_codex_periods_use_app_defaults_without_changing_policy() {
+    let p = Project::new("normal");
+    let at = super::now().unwrap();
+    let raw = json!({"accountId":p.discovery.account,"ordinaryUsageAllowed":true,
+        "rateLimits":{"limitId":"codex",
+            "primary":{"usedPercent":7,"windowDurationMins":1440,"resetsAt":at/1000+3600},
+            "secondary":{"usedPercent":9,"windowDurationMins":43200,"resetsAt":at/1000+604800}}});
+    let quota = protocol::quota(&p.discovery.account, &raw, at).unwrap();
+    quota
+        .authorize(&p.attempt.assignment, &p.policy, at)
+        .unwrap();
+    assert!(!p.policy.has_unconfigured_quota(&quota.observations));
+    assert!(quota
+        .display_windows
+        .as_ref()
+        .unwrap()
+        .iter()
+        .any(|window| window.duration_minutes == Some(1440) && window.used_percent == Some(7.0)));
+    let mut defaults = p.policy.clone();
+    defaults.models[0].limits.clear();
+    quota
+        .authorize(&p.attempt.assignment, &defaults, at)
+        .unwrap();
+    assert!(quota.refresh_required(&p.attempt.assignment, &defaults, at + 60_001));
+    assert!(quota
+        .authorize(&p.attempt.assignment, &defaults, at + 60_001)
+        .is_err());
+    let mut capped = p.policy.clone();
+    capped.models[0].limits.push(QuotaLimit {
+        window: "1440m".into(),
+        max_percent: 7.0,
+        max_age_ms: 60_000,
+        continue_until_reset: None,
+    });
+    assert!(
+        quota
+            .authorize(&p.attempt.assignment, &capped, at)
+            .unwrap_err()
+            .downcast_ref::<QuotaLimitReached>()
+            .unwrap()
+            .can_continue
+    );
+    let mut full = raw.clone();
+    full["rateLimits"]["primary"]["usedPercent"] = json!(100);
+    let full = protocol::quota(&p.discovery.account, &full, at).unwrap();
+    let error = full
+        .authorize(&p.attempt.assignment, &defaults, at)
+        .unwrap_err();
+    let limit = error.downcast_ref::<QuotaLimitReached>().unwrap();
+    assert_eq!(limit.window, "1440m");
+    assert!(!limit.can_continue);
+    for change in [
+        json!({"rateLimitReachedType":"rate_limit_reached"}),
+        json!({"rateLimitReachedType":"workspace_owner_credits_depleted"}),
+        json!({"spendControlReached":true}),
+    ] {
+        let mut blocked = raw.clone();
+        blocked["rateLimits"]
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        assert!(protocol::quota(&p.discovery.account, &blocked, at)
+            .unwrap()
+            .authorize(&p.attempt.assignment, &defaults, at)
+            .is_err());
+    }
+    let mut empty = quota;
+    empty.observations.clear();
+    assert!(empty
+        .authorize(&p.attempt.assignment, &defaults, at)
+        .is_err());
+    assert_eq!(p.policy.models[0].limits.len(), 2);
+}
+
+#[test]
+fn new_codex_period_event_keeps_the_turn_running_without_metadata_reads() {
+    let mut p = Project::new("hold");
+    let mut session = p.connect();
+    session
+        .start_turn(&mut p.store, "Observe a new period")
+        .unwrap();
+    let reads = fs::read_to_string(p.root.path().join("quota-reads")).unwrap();
+    let policy = session.policy.clone();
+    let event = json!({"method":"account/rateLimits/updated","params":{"rateLimits":{
+        "limitId":"codex","primary":{"usedPercent":7,"windowDurationMins":1440,
+        "resetsAt":super::now().unwrap()/1000+3600},"secondary":null}}});
+    session.handle(&mut p.store, event).unwrap();
+    let stopped = p.store.attempt(p.attempt.id).unwrap().stop_requested;
+    assert_eq!(session.policy, policy);
+    assert_eq!(
+        fs::read_to_string(p.root.path().join("quota-reads")).unwrap(),
+        reads
+    );
+    session.interrupt(&mut p.store, Outcome::Cancelled).unwrap();
+    finished(&mut session, &mut p.store);
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+    assert_eq!(stopped, None);
+}
+
+#[test]
+fn new_codex_period_denials_remain_blocked_and_record_their_reasons() {
+    let log = crate::diagnostics::install_for_tests();
+    for used in [7, 100] {
+        let mut p = Project::new("hold");
+        let mut session = p.connect();
+        session
+            .start_turn(&mut p.store, "Wait for a denial")
+            .unwrap();
+        let reset = super::now().unwrap() / 1000 + 3600;
+        let mut bucket = json!({"limitId":"codex","rateLimitReachedType":"rate_limit_reached",
+            "primary":{"usedPercent":used,"windowDurationMins":1440,"resetsAt":reset}});
+        session
+            .handle(
+                &mut p.store,
+                json!({"method":"account/rateLimits/updated",
+            "params":{"rateLimits":bucket}}),
+            )
+            .unwrap();
+        let error = p.store.quota_stop_error(p.attempt.id).unwrap().unwrap();
+        assert_eq!(error.is::<QuotaLimitReached>(), used == 100);
+        let message = if used == 100 {
+            "1440m: quota limit reached"
+        } else {
+            "Codex provider quota is blocked"
+        };
+        assert!(error.to_string().contains(message));
+        finished(&mut session, &mut p.store);
+        assert!(session.close(&mut p.store).unwrap().confirmed());
+        let mut reopened = Store::open(&p.store.path).unwrap();
+        assert_eq!(
+            reopened
+                .quota_stop_error(p.attempt.id)
+                .unwrap()
+                .unwrap()
+                .to_string(),
+            error.to_string()
+        );
+        bucket["primary"]["usedPercent"] = json!(1);
+        bucket["rateLimitReachedType"] = Value::Null;
+        let fresh = crate::codex::codex_attempt::read_quota_snapshot(
+            &mut reopened,
+            &p.discovery.account,
+            &json!({"accountId":p.discovery.account,
+                "ordinaryUsageAllowed":true,"rateLimits":bucket}),
+            Some("pro"),
+        )
+        .unwrap();
+        assert!(fresh
+            .authorize(&p.attempt.assignment, &p.policy, super::now().unwrap())
+            .is_err());
+        crate::diagnostics::flush(Duration::from_secs(2));
+        assert!(fs::read_to_string(log).unwrap().contains(message));
+    }
 }

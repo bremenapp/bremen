@@ -2130,87 +2130,104 @@ fn claude_task_lead_init_mismatch_stops_the_execution_as_failed() -> Result<()> 
 
 #[test]
 fn quota_authorization_fallback_reaches_the_lead_and_saved_role_report() -> Result<()> {
-    for delegated in [false, true] {
-        let mut p = Project::try_new()?;
-        let models = setup(&mut p, &[Provider::Claude])?;
-        let lead = request(
-            &models.catalog,
-            Provider::Claude,
-            "orchestrator",
-            flow::Purpose::ReadOnly,
-        );
-        let role = request(
-            &models.catalog,
-            Provider::Claude,
-            "implementation",
-            flow::Purpose::ReadOnly,
-        );
-        start(&mut p, lead, &[role])?;
-        let mut rejected = json!({"text":"","rate_event":{
-        "status":"rejected","rateLimitType":"seven_day_overage_included","isUsingOverage":false,
-        "unifiedWindows":{
-            "five_hour":{"utilization":0.05,"resetsAt":4070908800_i64},
-            "seven_day":{"utilization":0.07,"resetsAt":4070908800_i64},
-            "seven_day_overage_included":{"utilization":0.07,"resetsAt":4070908800_i64}
-        }}});
-        // Billing evidence fails this role, then the Lead's fresh metadata read
-        // verifies disabled overage before receiving the failed tool result.
-        if delegated {
-            rejected["rate_event"]["status"] = json!("allowed");
-            rejected["rate_event"]["rateLimitType"] = json!("five_hour");
-            rejected["rate_event"]["isUsingOverage"] = json!(true);
-        }
-        let message = if delegated {
-            "Claude additional billing is enabled or its status needs refreshing"
-        } else {
-            "Claude usage is blocked or a usage window could not be interpreted"
-        };
-        script(
-            &p,
-            Provider::Claude,
-            if delegated {
-                json!({"orchestrator":[{"text":"Reported role failure","calls":[
-                call(&p,"implementation","read_only"),
-                {"name":"team_finish","arguments":{}}
-            ]}],"implementation":[rejected]})
-            } else {
-                json!({"orchestrator":[rejected]})
-            },
-        )?;
-        let status = models.advance(&mut p, &mut Host::new())?;
-        let reason = format!("Quota authorization failed: {message}");
-        if delegated {
-            assert_eq!(status, flow::Status::Completed);
-            let replies = results(&p, Provider::Claude)?;
-            assert!(!succeeded(Provider::Claude, &replies[0]));
-            assert!(replies[0]
-                .to_string()
-                .contains(&format!("Role failed: {reason}")));
-            let reopened = app_core::Store::open(&p.db)?;
-            let flow = reopened.workflow(p.task.id)?.unwrap();
-            assert_eq!(
-                flow.calls[0].report.as_deref(),
-                Some(format!("Role failed: {reason}").as_str())
+    for provider in PROVIDERS {
+        for delegated in [false, true] {
+            let mut p = Project::try_new()?;
+            let models = setup(&mut p, &[provider])?;
+            let lead = request(
+                &models.catalog,
+                provider,
+                "orchestrator",
+                flow::Purpose::ReadOnly,
             );
-        } else {
-            assert_eq!(status, flow::Status::Paused(reason.clone()));
+            let role = request(
+                &models.catalog,
+                provider,
+                "implementation",
+                flow::Purpose::ReadOnly,
+            );
+            start(&mut p, lead, &[role])?;
+            let (event, message) = match provider {
+                Provider::Claude => {
+                    let mut event = json!({
+                    "status":"rejected","rateLimitType":"seven_day_overage_included","isUsingOverage":false,
+                    "unifiedWindows":{
+                        "five_hour":{"utilization":0.05,"resetsAt":4070908800_i64},
+                        "seven_day":{"utilization":0.07,"resetsAt":4070908800_i64},
+                        "seven_day_overage_included":{"utilization":0.07,"resetsAt":4070908800_i64}
+                    }});
+                    let message = if delegated {
+                        event["status"] = json!("allowed");
+                        event["rateLimitType"] = json!("five_hour");
+                        event["isUsingOverage"] = json!(true);
+                        "Claude additional billing is enabled or its status needs refreshing"
+                    } else {
+                        "Claude usage is blocked or a usage window could not be interpreted"
+                    };
+                    (event, message)
+                }
+                Provider::Codex => (
+                    json!({
+                        "limitId":"codex","spendControlReached":delegated,
+                        "rateLimitReachedType":if delegated {None} else {Some("rate_limit_reached")},
+                        "primary":{"usedPercent":7,"windowDurationMins":1440,"resetsAt":4070908800_i64}
+                    }),
+                    "Codex provider quota is blocked",
+                ),
+            };
+            // For a delegated failure the Lead verifies fresh billing evidence
+            // before receiving the error; an account-wide exhaustion still blocks it.
+            let failed = json!({"text":"","rate_event":event});
+            script(
+                &p,
+                provider,
+                if delegated {
+                    json!({"orchestrator":[{"text":"Reported role failure","calls":[
+                    call(&p,"implementation","read_only"),
+                    {"name":"team_finish","arguments":{}}
+                ]}],"implementation":[failed]})
+                } else {
+                    json!({"orchestrator":[failed]})
+                },
+            )?;
+            let status = models.advance(&mut p, &mut Host::new())?;
+            let reason = format!("Quota authorization failed: {message}");
+            if delegated {
+                assert_eq!(status, flow::Status::Completed);
+                let replies = results(&p, provider)?;
+                assert!(!succeeded(provider, &replies[0]));
+                assert!(replies[0]
+                    .to_string()
+                    .contains(&format!("Role failed: {reason}")));
+                let reopened = app_core::Store::open(&p.db)?;
+                let flow = reopened.workflow(p.task.id)?.unwrap();
+                assert_eq!(
+                    flow.calls[0].report.as_deref(),
+                    Some(format!("Role failed: {reason}").as_str())
+                );
+            } else {
+                assert_eq!(status, flow::Status::Paused(reason.clone()));
+            }
+            assert!(p
+                .store
+                .events(p.task.id)?
+                .iter()
+                .any(|e| e.kind == "quota_authorization_failed" && e.data == json!(message)));
+            let page = p.store.timeline(p.task.id, None, 200)?;
+            assert!(page
+                .entries
+                .iter()
+                .any(|e| e.text == "Quota authorization failed" && reason.ends_with(&e.detail)));
+            assert!(
+                serde_json::to_string(&p.store.thread_open(p.task.id, 200)?)?.contains(message)
+            );
+            assert!(p
+                .store
+                .report(p.task.id)?
+                .attempts
+                .iter()
+                .any(|a| a.attempt.outcome == Some(app_core::Outcome::Fallback)));
         }
-        let events = p.store.events(p.task.id)?;
-        assert!(events
-            .iter()
-            .any(|e| e.kind == "quota_authorization_failed" && e.data == json!(message)));
-        let page = p.store.timeline(p.task.id, None, 200)?;
-        assert!(page
-            .entries
-            .iter()
-            .any(|e| e.text == "Quota authorization failed" && reason.ends_with(&e.detail)));
-        assert!(serde_json::to_string(&p.store.thread_open(p.task.id, 200)?)?.contains(message));
-        assert!(p
-            .store
-            .report(p.task.id)?
-            .attempts
-            .iter()
-            .any(|a| a.attempt.outcome == Some(app_core::Outcome::Fallback)));
     }
     Ok(())
 }
