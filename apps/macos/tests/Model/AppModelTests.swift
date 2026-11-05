@@ -66,6 +66,7 @@ final class FakeNative: NativeCalling {
       == "Runs outside Claude Code's sandbox. Push the branch")
     precondition(ApprovalPrompt.reason(fixtureJSON(#"{"input":{"description":"List files"}}"#)) == "List files")
 
+    checkWorkspaceRestore()
     checkProviderMetadata()
     checkReportRevisions()
     let native = FakeNative()

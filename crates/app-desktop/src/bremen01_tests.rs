@@ -388,7 +388,7 @@ fn removed_screen_requests_are_rejected_at_the_host_boundary() {
 #[test]
 #[ignore = "requires APP_NATIVE_CONTRACT_CHECK; offline Native DTO contract only"]
 fn native_contract_matches_swift() -> Result<()> {
-    let (call_snapshots, call_diff) = snapshot_native_replies()?;
+    let (call_snapshots, call_diff, workspace_restore) = snapshot_native_replies()?;
     let checker =
         std::env::var_os("APP_NATIVE_CONTRACT_CHECK").context("missing Native contract checker")?;
     let (p, mut host) = fixture()?;
@@ -461,7 +461,7 @@ fn native_contract_matches_swift() -> Result<()> {
         serde_json::to_vec(&json!({
             "task_id":p.task.id,"chat_id":chat.id,"pending":pending,"home":home,
             "isolated_home":isolated_home,
-            "changes":changes, "call_snapshots":call_snapshots, "call_diff":call_diff,
+            "changes":changes, "call_snapshots":call_snapshots, "call_diff":call_diff, "workspace_restore":workspace_restore,
             "plan":host.store.task_plan(p.task.id)?,"running":running,"servers":servers,
             "reconnecting":reconnecting,"workspace_retry":workspace_retry,
             "role":role,"chat":host.store.chat_settings(chat.id)?,"report":host.store.report(p.task.id)?,
@@ -1042,7 +1042,7 @@ fn native_call_snapshots_restore_undo_and_next_chat_input() -> Result<()> {
     Ok(())
 }
 
-fn snapshot_native_replies() -> Result<(Value, Value)> {
+fn snapshot_native_replies() -> Result<(Value, Value, Value)> {
     let (_p, mut host, task) = managed_snapshot_chat()?;
     run(&mut host)?;
     approve_fixture_file(&mut host)?;
@@ -1082,5 +1082,127 @@ fn snapshot_native_replies() -> Result<(Value, Value)> {
         attempt_id: attempt,
     })?;
     host.dispatch(Request::Shutdown {})?;
-    Ok((snapshots, diff))
+    Ok((
+        snapshots,
+        diff,
+        serde_json::to_value(host.store.workspace_restore_status(task.id)?)?,
+    ))
+}
+
+// BREMEN_REWIND_FIXTURE writes a pointer to retained, isolated mock-CLI app data
+// for exercising the built macOS app. Normal test runs remove it on completion.
+#[test]
+fn native_rewind_role_footer_survives_reopen() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    init_creation_project(&p)?;
+    let roles = host.store.roles()?;
+    let selected: Vec<_> = ["Lead", "Coding", "Review"]
+        .iter()
+        .map(|name| {
+            roles
+                .iter()
+                .find(|r| r.definition.name == *name)
+                .unwrap()
+                .reference
+        })
+        .collect();
+    let task = host.store.create_git_task_with_roles(
+        "Rewind files offline",
+        &p.workspace,
+        "main",
+        &selected,
+        Some(selected[0].id),
+    )?;
+    let crew = host.store.task_crew_revision(task.id)?;
+    let tool = |name: &str| {
+        let index = crew
+            .config
+            .roles
+            .iter()
+            .position(|r| r.name == name)
+            .unwrap();
+        format!("team_role_{index}")
+    };
+    p.mode(FixtureProvider::Codex, "workflow")?;
+    fs::write(
+        p.root.path().join("codex/workflow.json"),
+        serde_json::to_vec(&json!([
+            {"text":"I'll ask Coding to update the file, then Review to inspect it.", "calls":[
+                {"name":tool("Coding"),"arguments":{"instructions":"Write result.txt for the rewind check.","purpose":"work"}},
+                {"name":tool("Review"),"arguments":{"instructions":"Read the change without editing files.","purpose":"read_only"}},
+                {"name":"team_finish","arguments":{}}
+            ]},
+            {"text":"Added result.txt with the offline fixture content.", "write":{"path":"result.txt","content":"offline rewind check\n"},"preapproved":true},
+            {"text":"result.txt contains the expected content. No files changed."}
+        ]))?,
+    )?;
+    host.dispatch(Request::PrepareTask { task_id: task.id })?;
+    run(&mut host)?;
+    approve_fixture_file(&mut host)?;
+    let idle = wait(&host, |s| !s.running)?;
+    ensure!(
+        task.workspace.join("result.txt").exists(),
+        "Fixture role did not write its file: {idle:?}"
+    );
+    let attempt = host
+        .store
+        .report(task.id)?
+        .attempts
+        .into_iter()
+        .find(|a| a.attempt.assignment.writes_workspace)
+        .unwrap()
+        .attempt;
+    let expected = host
+        .store
+        .attempt_snapshots(task.id, attempt.id)?
+        .checkpoint_id
+        .unwrap();
+    apply(
+        &mut host,
+        Action::RestoreAttempt {
+            session: idle.session,
+            revision: idle.revision,
+            workflow_revision: idle.workflow_revision,
+            checkpoint: expected,
+            attempt_id: attempt.id,
+        },
+    )?;
+    let status = host.current(None, None)?["workspace_restore"].clone();
+    assert_eq!(status["role"], "Coding");
+    assert_eq!(status["later_calls"], 1);
+    assert_eq!(status["execution_started"], false);
+    assert!(!task.workspace.join("result.txt").exists());
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    let mut host = AppHost::open(p.root.path())?;
+    let reopened = host.dispatch(Request::OpenTask { task_id: task.id })?;
+    assert_eq!(reopened["workspace_restore"], status);
+    let idle = snapshot(&host)?;
+    apply(
+        &mut host,
+        Action::UndoWorkspaceRestore {
+            session: idle.session,
+            revision: idle.revision,
+            workflow_revision: idle.workflow_revision,
+            checkpoint: status["checkpoint_id"].as_i64().unwrap(),
+            restore_checkpoint: status["checkpoint"]["id"].as_i64().unwrap(),
+        },
+    )?;
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("result.txt"))?,
+        "offline rewind check\n"
+    );
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    if let Some(pointer) = std::env::var_os("BREMEN_REWIND_FIXTURE") {
+        fs::write(pointer, p.root.path().to_string_lossy().as_bytes())?;
+        println!(
+            "Retained offline app data: {} (task {}, call {})",
+            p.root.path().display(),
+            task.id,
+            attempt.id
+        );
+        let _ = p.root.keep();
+    }
+    Ok(())
 }

@@ -32,6 +32,11 @@ import Foundation
     }
     let snapshots = try decode(AttemptSnapshotsReply.self, "call_snapshots")
     let callDiff = try decode(AttemptDiffReply.self, "call_diff")
+    let restore = try decode(WorkspaceRestoreStatus.self, "workspace_restore")
+    precondition(restore.checkpoint.id == snapshots.latest_restore?.id)
+    precondition(restore.role == "Lead" && restore.later_calls == 0)
+    precondition(restore.action == "Undo" && !restore.execution_started)
+    precondition(snapshots.writes_workspace)
     precondition(snapshots.start?.workspace_snapshot?.phase == .start)
     precondition(snapshots.end?.workspace_snapshot?.phase == .end)
     precondition(snapshots.start?.workspace_snapshot?.commit == callDiff.start_commit)

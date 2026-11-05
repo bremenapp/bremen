@@ -860,6 +860,7 @@ struct TrashReply: Decodable, NativeValue {
   let tasks: [Row]
 }
 struct TaskViewReply: Decodable, NativeValue {
+  let workspace_restore: WorkspaceRestoreStatus?
   // Null only when the poll's report_revision still matches. The client keeps
   // its displayed report; opening a task always receives the complete report.
   @RequiredNullable var report: TaskUsageReport?
@@ -1118,8 +1119,7 @@ struct FileChange: Codable, Equatable, NativeValue {
 // files untracked. HEAD and branch positions stay put; admission waits for the
 // resulting checkpoint.
 // Lead and resumed writing sessions receive a Bremen notice on their next input;
-// model conversations retain their existing messages. These contracts are not
-// connected to Swift views yet.
+// model conversations retain their existing messages.
 struct WorkspaceSnapshotCheckpoint: Codable, Equatable, NativeValue {
   struct Snapshot: Codable, Equatable, Sendable {
     enum Phase: String, Codable, Sendable { case start, end, restore, undo }
@@ -1148,6 +1148,7 @@ struct WorkspaceSnapshotCheckpoint: Codable, Equatable, NativeValue {
 }
 struct AttemptSnapshotsReply: Codable, Equatable, NativeValue {
   let attempt_id: Int64
+  let writes_workspace: Bool
   // Echo with the current control and workflow revisions for restore/undo.
   let checkpoint_id: Int64?
   let start: WorkspaceSnapshotCheckpoint?
@@ -1164,6 +1165,32 @@ struct AttemptDiffReply: Codable, Equatable, NativeValue {
   let patch: [UInt8]
   let total_bytes: UInt64
   let truncated: Bool
+}
+// Task-wide durable footer, present even when its role call is outside the loaded
+// history page. later_calls counts saved role attempts (including read-only),
+// excluding Lead turns, after the target and before the original rewind.
+// execution_started uses admission's input checkpoint, never wall-clock order;
+// once true, Undo stays hidden even after that execution finishes or the app reopens.
+struct WorkspaceRestoreStatus: Codable, Equatable, NativeValue {
+  let checkpoint_id: Int64
+  let checkpoint: WorkspaceSnapshotCheckpoint
+  let role: String
+  let later_calls: UInt64
+  let execution_started: Bool
+  var snapshot: WorkspaceSnapshotCheckpoint.Snapshot? { checkpoint.workspace_snapshot }
+  var failed: Bool { snapshot?.restore?.applied != true }
+  var action: String? {
+    guard !execution_started else { return nil }
+    if failed { return snapshot?.commit == nil ? "Try again" : "Undo" }
+    return snapshot?.phase == .restore ? "Undo" : nil
+  }
+  var text: String {
+    let point = "before \(role)'s call"
+    let calls = "\(later_calls) later \(later_calls == 1 ? "call" : "calls")"
+    if failed { return "Rewind \(point) unfinished · \(calls)" }
+    if snapshot?.phase == .undo { return "Rewind \(point) undone" }
+    return "Files rewound \(point) · \(calls)"
+  }
 }
 struct WorkspaceChanges: Codable, Equatable, NativeValue {
   // true is an expected writer/read race or held Git operation lock.

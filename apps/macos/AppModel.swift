@@ -57,6 +57,11 @@ final class AppModel {
   // Right pane: where the task works and what it changed. Changes reload only
   // when a chapter ends or the task opens, not on every poll.
   private(set) var workspace: WorkspaceLocation?
+  private(set) var workspaceRestore: WorkspaceRestoreStatus?
+  var attemptFiles = AttemptFiles()
+  var rewindFailure: (attempt: Int64, role: String, message: String, undo: Int64?)?
+  var restoringFiles = false
+  private var rewindFailureCheckpoint: Int64?
   private(set) var changes: WorkspaceChanges?
   // Why the latest read of the changes failed; the last list stays on screen.
   private(set) var changesError: String?
@@ -493,6 +498,11 @@ final class AppModel {
     reportRevision = nil
     thread = ThreadStore()
     workspace = nil
+    workspaceRestore = nil
+    attemptFiles = AttemptFiles()
+    rewindFailure = nil
+    rewindFailureCheckpoint = nil
+    restoringFiles = false
     changes = nil
     changesError = nil
     changesKey = nil
@@ -629,6 +639,14 @@ final class AppModel {
     applyThread(value.thread)
     if let selected { loadExecution(selected, session: value.control.session) }
     if workspace != value.workspace { workspace = value.workspace }
+    if workspaceRestore != value.workspace_restore { workspaceRestore = value.workspace_restore }
+    // Keep recovery actions unavailable until the post-action read has told us
+    // whether a backup was saved, including after a failed native action.
+    if !busy { restoringFiles = false }
+    if value.control.running { rewindFailure = nil }
+    if let saved = value.workspace_restore, saved.failed || saved.checkpoint.id != rewindFailureCheckpoint {
+      rewindFailure = nil
+    }
     loadChanges(session: value.control.session)
   }
   func failed(
@@ -712,6 +730,50 @@ final class AppModel {
     case stopRole(Int64)
     case respondElicitation(ElicitationDecision, JSON?)
     case answerLimit(LimitChoice)
+  }
+  var canRestoreFiles: Bool {
+    canAct && !restoringFiles && control?.running == false && control?.recovery == nil
+      && workspace?.mode == .gitWorktree && workspace?.retired != true
+  }
+  func rewindFiles(attempt: Int64, role: String, checkpoint: Int64) {
+    restoreFiles(attempt: attempt, role: role, checkpoint: checkpoint, undo: nil)
+  }
+  func recoverFiles() {
+    if let failure = rewindFailure {
+      // A rejection before a durable receipt needs fresh optimistic-lock tokens.
+      guard canRestoreFiles, let selected, let control else { return }
+      submit(NativeRequests.AttemptSnapshots(task_id: selected, session: control.session, attempt_id: failure.attempt), taskScoped: true) { value in
+        guard let checkpoint = value.checkpoint_id else { return }
+        self.restoreFiles(attempt: failure.attempt, role: failure.role, checkpoint: checkpoint, undo: failure.undo)
+      }
+    } else if let status = workspaceRestore, let restore = status.snapshot?.restore, status.action != nil {
+      let undo = status.snapshot?.commit != nil ? status.checkpoint.id : restore.undo_of
+      restoreFiles(attempt: restore.attempt_id, role: status.role, checkpoint: status.checkpoint_id, undo: undo)
+    }
+  }
+  private func restoreFiles(attempt: Int64, role: String, checkpoint: Int64, undo: Int64?) {
+    guard canRestoreFiles, let selected, let control else { return }
+    let action: TaskAction = if let undo {
+      .undoWorkspaceRestore(session: control.session, revision: control.revision,
+        workflow: control.workflow_revision, checkpoint: checkpoint, restore: undo)
+    } else {
+      .restoreAttempt(session: control.session, revision: control.revision,
+        workflow: control.workflow_revision, checkpoint: checkpoint, attempt: attempt)
+    }
+    restoringFiles = true
+    rewindFailureCheckpoint = workspaceRestore?.checkpoint.id
+    rewindFailure = nil
+    submit(NativeRequests.Action(task_id: selected, action: action), taskScoped: true,
+      onFailure: {
+        self.poll()
+      }, formError: { message in
+        self.rewindFailure = (attempt, role, message, undo)
+      }) { value in
+        self.control = value.control
+        self.changesKey = nil
+        self.changesRefresh.needed = true
+        self.poll()
+    }
   }
   func roleLabel(_ id: String) -> (name: String, symbol: RoleSymbol?) {
     if let member = executionMembers[id] { return (member.name, member.symbol) }

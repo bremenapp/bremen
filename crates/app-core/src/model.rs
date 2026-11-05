@@ -324,10 +324,21 @@ pub struct WorkspaceRestore {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AttemptSnapshots {
     pub attempt_id: i64,
+    pub writes_workspace: bool,
     pub checkpoint_id: Option<i64>,
     pub latest_restore: Option<Checkpoint>,
     pub start: Option<Checkpoint>,
     pub end: Option<Checkpoint>,
+}
+
+/// Durable thread footer, independent of the loaded history page.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkspaceRestoreStatus {
+    pub checkpoint_id: i64,
+    pub checkpoint: Checkpoint,
+    pub role: String,
+    pub later_calls: u64,
+    pub execution_started: bool,
 }
 
 /// Uses the same file and patch limits as the task diff, but compares two commits.

@@ -81,6 +81,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - 크레딧 허용 정책 키는 기존 JSON을 읽을 때 무시하고 다음 설정 저장에서 제외한다. 과금 상태 관찰과 과거 실행 기록은 유지하며 SQLite 스키마는 바꾸지 않는다.
 - `crates/app-desktop/src/cli_checks.rs`는 앱을 열 때 한 번 계정 연결의 메타데이터를 검사하고 결과 순서를 관리한다. CLI 업데이트 분류·설치 안내와 사용하지 않는 Home 상태는 제공하지 않는다.
 - 화면 응답에서 제외한 모델 가용성 정보·작업 폴더 기준값·프롬프트 측정값은 코어 판단과 저장 이력에 남긴다. 역할 편집은 화면에 보이지 않는 실행 속성도 왕복 보존하며 저장 형식은 바꾸지 않는다.
+- `apps/macos/AttemptFiles.swift`는 열린 역할 호출의 스냅숏·변경 파일과 스레드 끝의 복원 상태를 표시하며 기존 파일 diff 화면을 재사용한다. 복원 상태와 이후 역할 호출 수는 코어가 저장 기록에서 읽어 Native 작업 응답으로 전달한다.
 - Diff의 동시 변경 검사는 `crates/app-core/src/presentation/workspace_read.rs`에 둔다. 비교 뒤 작업 활동이 바뀌면 파일 목록 대신 `updating`을 반환하며, 표시에서 쓰지 않는 파일별 작성자 계산은 하지 않는다.
 - 화면 담당자는 승인 선택지·요청 역할과 대기 수·Plan 출처·멈춤 사유·Chat 설정·역할 중단과 복원·실행 시간·서버 목록과 중단을 연결한다. 코어 구현과 화면 연결·실구독 검증은 별도로 확인한다.
 - `scripts/check-native-core.sh`는 화면과 독립적으로 Native 응답을 디코딩하고 Swift 요청을 Rust로 되돌려 확인한다. 검사 코드는 `apps/macos/Bridge/CoreContractCheck.swift`에 둔다.

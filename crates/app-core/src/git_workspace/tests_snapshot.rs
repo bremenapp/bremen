@@ -537,6 +537,19 @@ fn an_interrupted_restore_keeps_its_backup_and_excludes_admission_until_undo() {
     // The backup was already durable; even a matching fingerprint cannot admit.
     p.store.db.execute("UPDATE checkpoints SET data=json_set(data,'$.workspace_snapshot.restore.pending',json('true'),'$.workspace_snapshot.restore.applied',json('false')) WHERE id=?1", [restored.id]).unwrap();
     p.reopen();
+    let footer = p.store.workspace_restore_status(task.id).unwrap().unwrap();
+    assert!(!footer.execution_started);
+    assert!(
+        footer
+            .checkpoint
+            .workspace_snapshot
+            .as_ref()
+            .unwrap()
+            .restore
+            .as_ref()
+            .unwrap()
+            .pending
+    );
     assert!(try_start(&mut p, &task, true).is_err());
     assert!(try_start(&mut p, &task, false).is_err());
     assert!(p
@@ -855,6 +868,19 @@ fn restore_interrupted_before_backup_can_retry_without_touching_files() {
     fs::write(task.workspace.join("tracked.txt"), "after\n").unwrap();
     p.store.db.execute("UPDATE checkpoints SET data=json_set(data,'$.workspace_snapshot.commit',NULL,'$.workspace_snapshot.restore.pending',json('true'),'$.workspace_snapshot.restore.applied',json('false')) WHERE id=?1", [restored.id]).unwrap();
     p.reopen();
+    let footer = p.store.workspace_restore_status(task.id).unwrap().unwrap();
+    assert!(!footer.execution_started);
+    assert!(
+        footer
+            .checkpoint
+            .workspace_snapshot
+            .as_ref()
+            .unwrap()
+            .restore
+            .as_ref()
+            .unwrap()
+            .pending
+    );
     assert!(try_start(&mut p, &task, true).is_err());
     assert!(p.store.trash_task(task.id).is_err());
     assert!(p
@@ -873,4 +899,65 @@ fn restore_interrupted_before_backup_can_retry_without_touching_files() {
         fs::read(task.workspace.join("tracked.txt")).unwrap(),
         b"after\n"
     );
+}
+
+#[test]
+fn restore_footer_counts_saved_role_calls_and_expires_undo_on_admission() {
+    let mut p = Project::new();
+    let task = p.create();
+    let original = start(&mut p, &task, true);
+    finish(&mut p, &original);
+    // A later writer and read-only role both count; a Lead turn does not.
+    for writes in [true, false, false] {
+        let call = start(&mut p, &task, writes);
+        finish(&mut p, &call);
+        if call.id <= original.id + 2 {
+            p.store
+                .db
+                .execute(
+                    "UPDATE attempts SET data=json_set(data,'$.parent_attempt',?2) WHERE id=?1",
+                    rusqlite::params![call.id, original.id],
+                )
+                .unwrap();
+        }
+    }
+    let expected = checkpoint(&p, &task);
+    let restored = p
+        .store
+        .restore_attempt(task.id, original.id, expected)
+        .unwrap();
+    let status = p.store.workspace_restore_status(task.id).unwrap().unwrap();
+    assert_eq!(status.later_calls, 2);
+    assert_eq!(status.role, "Coding");
+    assert_eq!(status.checkpoint_id, restored.id);
+    assert!(!status.execution_started);
+    p.reopen();
+    assert!(
+        !p.store
+            .workspace_restore_status(task.id)
+            .unwrap()
+            .unwrap()
+            .execution_started
+    );
+    let next = start(&mut p, &task, false);
+    // Timestamp ordering must not be needed, even within the same millisecond.
+    p.store
+        .db
+        .execute(
+            "UPDATE attempts SET data=json_set(data,'$.started_ms',0) WHERE id=?1",
+            [next.id],
+        )
+        .unwrap();
+    assert!(
+        p.store
+            .workspace_restore_status(task.id)
+            .unwrap()
+            .unwrap()
+            .execution_started
+    );
+    finish(&mut p, &next);
+    p.reopen();
+    let status = p.store.workspace_restore_status(task.id).unwrap().unwrap();
+    assert!(status.execution_started);
+    assert_eq!(status.later_calls, 2);
 }

@@ -64,7 +64,7 @@ struct ChangesPane: View {
 }
 
 // The letter is the file's Git status.
-private struct FileRow: View {
+struct FileRow: View {
   let file: FileChange
   let open: () -> Void
   private var name: String { (file.display_path as NSString).lastPathComponent }
