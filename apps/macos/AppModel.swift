@@ -189,12 +189,14 @@ final class AppModel {
   // Snapshots retain earlier accounts. Provider summaries show only accounts
   // in the connected catalog; task questions can still read their own account.
   var activeUsage: [ProviderUsage] {
-    (home?.usage ?? []).filter { usage in
+    let now = Int64(Date().timeIntervalSince1970 * 1000)
+    return (home?.usage ?? []).filter { usage in
       catalog.contains {
         $0["model"]["provider"].text == usage.provider
           && $0["model"]["account"].text == usage.account
       }
     }
+    .map { $0.restarted(at: now) }
   }
 
   // Accounts whose usage the core is reading, and ones asked for but not yet listed.
@@ -1454,3 +1456,14 @@ private extension Result {
   var isSuccess: Bool { if case .success = self { return true }; return false }
 }
 
+extension ProviderUsage {
+  // A window past its reset time has started over: until the next read, the
+  // figure saved before the reset would overstate it, so it reads as empty.
+  func restarted(at now: Int64) -> ProviderUsage {
+    ProviderUsage(provider: provider, account: account, plan: plan, windows: windows.map { window in
+      guard let resets = window.resets_ms, resets <= now, window.used_percent != nil else { return window }
+      return ProviderUsage.Window(product: window.product, window: window.window, duration_minutes: window.duration_minutes,
+        used_percent: 0, resets_ms: nil, observed_ms: window.observed_ms, scope: window.scope)
+    })
+  }
+}

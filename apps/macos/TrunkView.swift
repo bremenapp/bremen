@@ -361,12 +361,19 @@ struct TrunkRow: View, @MainActor Equatable {
 struct AuthorRow<Name: View, Content: View>: View {
   @ViewBuilder let tile: Name
   let name: String
+  // A short line beside the name, such as how long the author thought: on a line
+  // of its own it would leave the rest of that line empty.
+  var accessory: AnyView? = nil
   @ViewBuilder let content: Content
   var body: some View {
     HStack(alignment: .top, spacing: 12) {
       tile.frame(width: 28, height: 28)
       VStack(alignment: .leading, spacing: 0) {
-        Text(name).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.ink).frame(height: 28)
+        HStack(spacing: 10) {
+          Text(name).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.ink)
+          accessory
+        }
+        .frame(height: 28)
         content.padding(.top, -1).padding(.bottom, 1).frame(maxWidth: .infinity, alignment: .leading)
       }
     }
@@ -386,8 +393,8 @@ extension TrunkItem {
   }
 }
 extension AuthorRow where Name == RoleTile {
-  init(symbol: RoleSymbol, name: String, @ViewBuilder content: () -> Content) {
-    self.init(tile: { RoleTile(symbol: symbol, size: 28) }, name: name, content: content)
+  init(symbol: RoleSymbol, name: String, accessory: AnyView? = nil, @ViewBuilder content: () -> Content) {
+    self.init(tile: { RoleTile(symbol: symbol, size: 28) }, name: name, accessory: accessory, content: content)
   }
 }
 
@@ -398,47 +405,64 @@ private struct LeadView: View {
   @Environment(\.threadChat) private var chat
   var body: some View {
     if continues {
-      blocks.continuing()
+      list(.all).continuing()
     } else if chat {
-      AuthorRow(tile: { ProviderMark(provider: lead.provider, size: 7) }, name: ModelIdentity.title(lead.model)) { blocks }
+      AuthorRow(tile: { ProviderMark(provider: lead.provider, size: 7) }, name: ModelIdentity.title(lead.model), accessory: leadIn) {
+        list(leadIn == nil ? .all : .afterLeadIn)
+      }
     } else {
-      AuthorRow(symbol: .compass, name: "Lead") { blocks }
+      AuthorRow(symbol: .compass, name: "Lead", accessory: leadIn) { list(leadIn == nil ? .all : .afterLeadIn) }
     }
   }
-  private var blocks: some View { BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live, liveLabel: lead.liveLabel) }
+  // Thinking or work before the first words folds onto the name line.
+  private var leadIn: AnyView? { BlockList.leadsIn(lead.blocks) ? AnyView(list(.leadIn)) : nil }
+  private func list(_ part: BlockList.Part) -> BlockList {
+    BlockList(blocks: lead.blocks, inspect: inspect, live: lead.live, liveLabel: lead.liveLabel, part: part)
+  }
 }
 
 // Work the Lead handed to a role, under the Lead's words and one step below
-// them: the role and what it was asked on one line, then what it is doing or
-// its report. The line opens the role's conversation.
-// Product decision: the report folds after two lines and opens in place.
+// them: the role's name runs into what it was asked, wrapping rather than cut,
+// then what it is doing or its report. The name opens the role's conversation.
+// Product decision: the request shows its first line, up to three lines wrapped;
+// the report folds after two lines and opens in place.
 struct BranchView: View {
+  static let askLines = 3
   static let reportLines = 2
   let id: String
   let branch: TrunkBranch
   let summary: AttributedString?
   @Environment(\.openRole) private var open
+  @Environment(\.threadRender) private var render
   private var failed: Bool { branch.endReason == .error }
   // The Lead's instructions; the core falls back to the role's name without them.
   private var ask: String? {
     let first = branch.title.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init)
     return first == branch.role ? nil : first
   }
+  // What the role is doing: its running tool, else its latest step, so a role
+  // that edits in an instant still says what it did last.
+  private var doing: String {
+    if let label = branch.liveLabel { return label }
+    guard let line = render.activity.last(where: { !["Thought", "Wrote", "Output"].contains($0.verb) }) else { return "Working" }
+    if line.verb == "Thinking" { return "Thinking" }
+    return "\(line.verb) \(line.verb == "Edited" ? (line.text as NSString).lastPathComponent : line.text)"
+  }
   var body: some View {
-    VStack(alignment: .leading, spacing: 3) {
-      Button { open(id) } label: {
-        HStack(spacing: 10) {
-          RoleTile(symbol: branch.symbol, size: 22)
-          HStack(spacing: 8) {
-            Text(branch.role).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.ink)
-            if let ask { Text(ask).font(Typeface.text(13)).foregroundStyle(Palette.fog).lineLimit(1) }
-          }
+    HStack(alignment: .top, spacing: 10) {
+      RoleTile(symbol: branch.symbol, size: 22)
+        .onTapGesture { open(id) }.accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 3) {
+        Button { open(id) } label: {
+          Text("\(Text(branch.role).font(Typeface.text(13, .semibold)).foregroundColor(Palette.ink))\(Text(ask.map { "  " + $0 } ?? "").font(Typeface.text(13)).foregroundColor(Palette.fog))")
+            .lineSpacing(3).lineLimit(Self.askLines).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
-        .frame(height: 22).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens \(branch.role)'s conversation")
+        progress
       }
-      .buttonStyle(.plain)
-      .accessibilityHint("Opens \(branch.role)'s conversation")
-      progress.padding(.leading, 32)
+      .padding(.top, 2)
     }
     .continuing()
   }
@@ -446,7 +470,7 @@ struct BranchView: View {
     if branch.state == .now {
       HStack(spacing: 8) {
         Spinner(size: 10, color: Palette.fog)
-        Text(branch.liveLabel ?? "Working").font(Typeface.text(13)).foregroundStyle(Palette.quiet).lineLimit(1)
+        Text(doing).font(Typeface.text(13)).foregroundStyle(Palette.quiet).lineLimit(1).truncationMode(.middle)
         if let started = branch.startedMs {
           TimelineView(.periodic(from: .now, by: 1)) { context in
             Text(Clock.format(Int64(context.date.timeIntervalSince1970 * 1000) - started))
@@ -503,6 +527,16 @@ private struct BlockList: View {
   let live: Bool
   // What the running attempt is doing now, for its latest work line.
   var liveLabel: String? = nil
+  // The lead-in is the first block when it is thinking or work: its toggle sits
+  // on the name line (.leadIn) and its opened detail tops the rest (.afterLeadIn).
+  enum Part { case all, leadIn, afterLeadIn }
+  var part = Part.all
+  static func leadsIn(_ blocks: [TrunkBlock]) -> Bool {
+    switch blocks.first {
+    case .thinking, .work: true
+    default: false
+    }
+  }
   // Folded blocks the user opened: thinking and command output.
   @Environment(\.trunkRowState) private var state
   @Environment(\.trunkMarkdown) private var markdown
@@ -514,15 +548,34 @@ private struct BlockList: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      ForEach(blocks) { block in
-        view(block).frame(maxWidth: .infinity, alignment: .leading)
+    if part == .leadIn, let first = blocks.first {
+      toggle(first).tint(Palette.ink)
+    } else {
+      VStack(alignment: .leading, spacing: 12) {
+        ForEach(shownBlocks) { block in
+          Group {
+            if part == .afterLeadIn && block.id == blocks.first?.id { detail(block) } else { view(block) }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
           .transition(.opacity.combined(with: .offset(y: 6)))
+        }
       }
+      .tint(Palette.ink)
+      // Blocks that arrive while a role works ease in; history does not move.
+      .animation(live && !reduceMotion ? Motion.ease : nil, value: blocks.map(\.id))
     }
-    .tint(Palette.ink)
-    // Blocks that arrive while a role works ease in; history does not move.
-    .animation(live && !reduceMotion ? Motion.ease : nil, value: blocks.map(\.id))
+  }
+  // A lead-in with nothing open below the name line takes no room.
+  private var shownBlocks: [TrunkBlock] {
+    guard part == .afterLeadIn, let first = blocks.first, !hasDetail(first) else { return blocks }
+    return Array(blocks.dropFirst())
+  }
+  private func hasDetail(_ block: TrunkBlock) -> Bool {
+    switch block {
+    case .thinking(let id, _, _, let streaming): opened.contains(id) || (streaming && live)
+    case .work(let id, _): opened.contains(id) || !(render.work[id]?.commands ?? []).isEmpty
+    default: true
+    }
   }
 
   private func lineCount(_ text: String) -> String {
@@ -541,22 +594,10 @@ private struct BlockList: View {
         if let author { AuthorLine(author: author) }
         if interrupted { CutTag(text: "Cut off") }
       }
-    case .thinking(let id, let seconds, let text, let streaming):
+    case .thinking:
       VStack(alignment: .leading, spacing: 6) {
-        Button {
-          scroll?.hold()
-          if opened.contains(id) { opened.remove(id) } else { opened.insert(id) }
-        } label: {
-          HStack(spacing: 6) {
-            Chevron(open: opened.contains(id) || (streaming && live))
-            Text(streaming && live ? "Thinking" : seconds.map { "Thought for \(WorkLine.duration($0))" } ?? "Thought")
-              .monospacedDigit()
-          }.font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
-        }.buttonStyle(.tactile)
-        if opened.contains(id) || (streaming && live) {
-          Text(text).font(Typeface.text(12.5)).lineSpacing(3).foregroundStyle(Palette.fog)
-            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-        }
+        toggle(block)
+        detail(block)
       }
     case .tools(let id, let tally):
       CommandTools(id: id, tally: tally)
@@ -624,35 +665,69 @@ private struct BlockList: View {
       // The role's chip carries the instructions, in its tip and when opened.
       EmptyView()
 
-    case .work(let id, let steps):
-      let open = opened.contains(id)
+    case .work:
       VStack(alignment: .leading, spacing: 8) {
-        Button {
-          scroll?.hold()
-          if open { opened.remove(id) } else { opened.insert(id) }
-        } label: {
-          WorkLine(summary: render.work[id] ?? ThreadWorkSummary(), open: open, live: live && block.id == blocks.last?.id, label: liveLabel)
-        }.buttonStyle(.tactile)
-        // Reading folds away; the commands it ran stay in sight, the latest three.
-        if !open {
-          let commands = render.work[id]?.commands ?? []
-          if !commands.isEmpty {
-            VStack(alignment: .leading, spacing: 3) {
-              ForEach(Array(commands)) { record in
-                Text(record.command ?? "a command").font(Typeface.mono(11.5)).lineLimit(1).truncationMode(.middle)
-                  .foregroundStyle(record.failed ? Palette.red : Palette.fog)
-              }
-            }
-            .padding(.leading, 15).padding(.top, -4)
-          }
-        }
-        if open {
-          VStack(alignment: .leading, spacing: 8) {
-            ForEach(steps) { step in AnyView(view(step)) }
-          }
-          .padding(.leading, 14)
-        }
+        toggle(block)
+        detail(block)
       }
+    }
+  }
+
+  // The one line that folds a step: how long it thought, or what the work did.
+  @ViewBuilder private func toggle(_ block: TrunkBlock) -> some View {
+    switch block {
+    case .thinking(let id, let seconds, _, let streaming):
+      Button {
+        scroll?.hold()
+        if opened.contains(id) { opened.remove(id) } else { opened.insert(id) }
+      } label: {
+        HStack(spacing: 6) {
+          Chevron(open: opened.contains(id) || (streaming && live))
+          Text(streaming && live ? "Thinking" : seconds.map { "Thought for \(WorkLine.duration($0))" } ?? "Thought")
+            .monospacedDigit()
+        }.font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(minHeight: 24)
+      }.buttonStyle(.tactile)
+    case .work(let id, _):
+      Button {
+        scroll?.hold()
+        if opened.contains(id) { opened.remove(id) } else { opened.insert(id) }
+      } label: {
+        WorkLine(summary: render.work[id] ?? ThreadWorkSummary(), open: opened.contains(id), live: live && block.id == blocks.last?.id, label: liveLabel)
+      }.buttonStyle(.tactile)
+    default:
+      EmptyView()
+    }
+  }
+
+  // What a step's toggle opens; work keeps its latest commands in sight while folded.
+  @ViewBuilder private func detail(_ block: TrunkBlock) -> some View {
+    switch block {
+    case .thinking(let id, _, let text, let streaming):
+      if opened.contains(id) || (streaming && live) {
+        Text(text).font(Typeface.text(12.5)).lineSpacing(3).foregroundStyle(Palette.fog)
+          .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+      }
+    case .work(let id, let steps):
+      // Reading folds away; the commands it ran stay in sight, the latest three.
+      if !opened.contains(id) {
+        let commands = render.work[id]?.commands ?? []
+        if !commands.isEmpty {
+          VStack(alignment: .leading, spacing: 3) {
+            ForEach(Array(commands)) { record in
+              Text(record.command ?? "a command").font(Typeface.mono(11.5)).lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(record.failed ? Palette.red : Palette.fog)
+            }
+          }
+          .padding(.leading, 15).padding(.top, -4)
+        }
+      } else {
+        VStack(alignment: .leading, spacing: 8) {
+          ForEach(steps) { step in AnyView(view(step)) }
+        }
+        .padding(.leading, 14)
+      }
+    default:
+      EmptyView()
     }
   }
 }
@@ -834,7 +909,7 @@ struct UserBubble: View {
       VStack(alignment: .leading, spacing: 8) {
         ForEach(message.files, id: \.path) { AttachedPreview(file: $0) }
         if !message.body.isEmpty {
-          Folded(lines: Self.foldLines) {
+          Folded(lines: Self.foldLines, ground: Palette.soft) {
             Text(message.body).font(Typeface.text(13.5)).lineSpacing(3).foregroundStyle(Palette.ink).textSelection(.enabled)
           }
         }
@@ -856,32 +931,46 @@ struct UserBubble: View {
   }
 }
 
-// Text folded to a number of lines, with Show more and Show less when it runs
-// longer. An unfolded copy, measured at the same width, tells whether anything
-// is folded.
+// Text folded to a number of lines when it runs longer. Folded, Show more sits
+// at the end of the last line over a fade, so the toggle costs no line of its
+// own; opened, Show less follows the text. An unfolded copy, measured at the
+// same width, tells whether anything is folded.
 struct Folded<Content: View>: View {
   let lines: Int
+  // What the text sits on, for the fade under Show more.
+  var ground = Palette.sheet
   @ViewBuilder let content: Content
   @State private var open = false
   @State private var shown: CGFloat = 0
   @State private var whole: CGFloat = 0
   @Environment(\.threadScroll) private var scroll
+  private var folded: Bool { !open && whole > shown + 1 }
   var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
+    VStack(alignment: .leading, spacing: 4) {
       content.lineLimit(open ? nil : lines)
         .onGeometryChange(for: CGFloat.self, of: \.size.height) { shown = $0 }
         .background(alignment: .topLeading) {
           content.fixedSize(horizontal: false, vertical: true).hidden()
             .onGeometryChange(for: CGFloat.self, of: \.size.height) { whole = $0 }
         }
-      if open || whole > shown + 1 {
-        Button(open ? "Show less" : "Show more") {
-          scroll?.hold()
-          open.toggle()
+        .overlay(alignment: .bottomTrailing) {
+          if folded {
+            HStack(spacing: 0) {
+              LinearGradient(colors: [ground.opacity(0), ground], startPoint: .leading, endPoint: .trailing).frame(width: 28)
+              toggle.padding(.leading, 2).background(ground)
+            }
+            .fixedSize()
+          }
         }
-        .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .medium)).foregroundStyle(Palette.fog)
-      }
+      if open { toggle }
     }
+  }
+  private var toggle: some View {
+    Button(open ? "Show less" : "Show more") {
+      scroll?.hold()
+      open.toggle()
+    }
+    .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .medium)).foregroundStyle(Palette.fog)
   }
 }
 
@@ -1058,12 +1147,22 @@ struct RoleConversationView: View {
     .background(Palette.sheet)
   }
   private var commands: [CommandRecord] { render.work["all"]?.commands ?? [] }
+  // A finished role runs nothing, whatever a command's last record says.
+  private func verb(_ line: ThreadActivityLine) -> String {
+    line.verb == "Running" && branch.state == .done ? "Ran" : line.verb
+  }
+  // Paths read from the task's folder, and a reply's first line reads as words, not markdown.
+  private func shown(_ line: ThreadActivityLine) -> String {
+    var text = line.mono ? line.text : String(ParsedMarkdown.inline(line.text).characters)
+    if let root = model.workspace?.path, !root.isEmpty { text = text.replacingOccurrences(of: root.hasSuffix("/") ? root : root + "/", with: "") }
+    return text
+  }
   private var list: some View {
     VStack(alignment: .leading, spacing: 9) {
       ForEach(render.activity) { line in
         HStack(spacing: 12) {
           Image(systemName: "checkmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.quiet).frame(width: 12)
-          Text("\(Text(line.verb).font(Typeface.text(13)).foregroundColor(line.failed ? Palette.red : Palette.ink)) \(Text(line.text).font(line.mono ? Typeface.mono(12.5) : Typeface.text(13)))")
+          Text("\(Text(verb(line)).font(Typeface.text(13)).foregroundColor(line.failed ? Palette.red : Palette.ink)) \(Text(shown(line)).font(line.mono ? Typeface.mono(12.5) : Typeface.text(13)))")
             .foregroundStyle(Palette.ink).lineLimit(2)
         }
       }

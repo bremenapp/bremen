@@ -608,14 +608,27 @@ struct UsageRefreshButton: View {
 // Model replies keep their line breaks; documents join wrapped lines.
 extension AttributedString {
   // Markdown bold asks the font for a bold trait, which drops the Hangul cascade;
-  // an explicit weight keeps Korean bold too.
+  // an explicit weight keeps Korean bold too. Inline code sits on a tint. Its
+  // monospaced face would set Hangul with Latin-width spaces that pull the words
+  // apart, so code with Hangul or CJK keeps the text face.
   func weighted(_ size: CGFloat) -> AttributedString {
     var out = self
     for run in out.runs {
-      guard var intent = run.inlinePresentationIntent, intent.contains(.stronglyEmphasized) else { continue }
-      intent.remove(.stronglyEmphasized)
+      guard var intent = run.inlinePresentationIntent else { continue }
+      if intent.contains(.stronglyEmphasized) {
+        intent.remove(.stronglyEmphasized)
+        out[run.range].font = Typeface.text(size, .semibold)
+      }
+      if intent.contains(.code) {
+        intent.remove(.code)
+        let wide = out[run.range].unicodeScalars.contains { scalar in
+          scalar.properties.isIdeographic || (0x1100...0x11FF).contains(scalar.value)
+            || (0x3130...0x318F).contains(scalar.value) || (0xAC00...0xD7AF).contains(scalar.value)
+        }
+        out[run.range].font = wide ? Typeface.text(size) : Typeface.mono(size - 1)
+        out[run.range].backgroundColor = Palette.soft
+      }
       out[run.range].inlinePresentationIntent = intent
-      out[run.range].font = Typeface.text(size, .semibold)
     }
     return out
   }
