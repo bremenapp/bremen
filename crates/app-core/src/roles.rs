@@ -138,7 +138,7 @@ pub struct RoleRevision {
 
 /// Shared with execution admission; null only means no known tool blocker.
 pub(crate) fn role_tool_unavailability(requires_computer_use: bool) -> Option<&'static str> {
-    requires_computer_use.then_some("Computer Use is unavailable. Current Codex, Claude and Antigravity connections have no screen tools that support per-call approval and termination confirmation. Perform the screen task yourself and share the result.")
+    requires_computer_use.then_some("Computer Use is unavailable. Current Codex and Claude connections have no screen tools that support per-call approval and termination confirmation. Perform the screen task yourself and share the result.")
 }
 
 impl Serialize for RoleRevision {
@@ -1017,7 +1017,8 @@ impl Store {
     }
 
     /// Refresh untouched automatic choices. Older assignments without recorded
-    /// provenance are preserved; equality to a recommendation proves no intent.
+    /// provenance and unsupported saved models are preserved; equality to a
+    /// recommendation proves no intent.
     #[cfg(target_os = "macos")]
     pub fn fill_recommended_roles(
         &mut self,
@@ -1026,7 +1027,12 @@ impl Store {
     ) -> Result<()> {
         for role in self.roles()? {
             let automatic: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM automatic_role_models WHERE role_id=?1 AND revision=?2)",params![role.reference.id,role.reference.revision],|r|r.get(0))?;
-            if (role.definition.model.is_some() && !automatic)
+            if role
+                .definition
+                .model
+                .as_ref()
+                .is_some_and(|model| crate::providers::Provider::for_model(model).is_none())
+                || (role.definition.model.is_some() && !automatic)
                 || role.definition.requires_computer_use
             {
                 continue;

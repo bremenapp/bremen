@@ -1,7 +1,7 @@
 //! Saved adapter data projected at the adapter boundary, without rewriting history.
 use super::{
-    AntigravityState, ClaudeState, CodexState, Deserialize, Provider, ProviderUsage,
-    QuotaObservation, Result, Serialize, TurnStatus, UsageWindow,
+    ClaudeState, CodexState, Deserialize, Provider, ProviderUsage, QuotaObservation, Result,
+    Serialize, TurnStatus, UsageWindow,
 };
 use serde::de::DeserializeOwned;
 
@@ -115,18 +115,6 @@ impl State for ClaudeState {
         }
     }
 }
-impl State for AntigravityState {
-    fn transition(&self) -> Transition {
-        Transition {
-            conversation_id: Some(self.session_id.clone()),
-            turn_id: self.turn_id.clone(),
-            turn_status: self.turn_status,
-            protocol_failed: self.protocol_failed,
-            external_writers_possible: None,
-        }
-    }
-}
-
 pub(crate) fn saved_usage(key: &str, account: String, raw: &str) -> Result<Option<ProviderUsage>> {
     // All supported quota snapshots expose these display fields. Keep the
     // historical fallback here; enforcement reads each adapter's full quota.
@@ -199,13 +187,6 @@ mod tests {
             ("openai", "codex", "custom", Some(300), "custom"),
             ("openai", "other", "primary", Some(300), "primary"),
             ("anthropic", "claude-code", "primary", Some(300), "primary"),
-            (
-                "google:antigravity-cli",
-                "antigravity-cli",
-                "3p-weekly",
-                Some(10080),
-                "3p-weekly",
-            ),
         ] {
             let original = UsageWindow::observed(product, window.into(), minutes, None, None, 123);
             let raw = serde_json::json!({"observations":[], "display_windows":[original]});

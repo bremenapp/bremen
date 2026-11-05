@@ -864,7 +864,7 @@ impl Store {
         raw.map(decode).transpose()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn provider_snapshot<T: DeserializeOwned>(
         &self,
         provider: &str,

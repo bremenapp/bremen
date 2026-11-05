@@ -48,10 +48,6 @@ fn signal_name(signal: i32) -> &'static str {
 
 /// Constructed by trusted execution code, not deserialized from a model response.
 /// The supervisor owns cwd, stdio and pre-exec setup. No shell is added implicitly.
-/// Seatbelt rules that let a provider run signal only the processes it
-/// started. A role's `pkill -f` once stopped the user's other apps.
-pub(crate) const SIGNALS: &str = "(deny signal)(allow signal (target same-sandbox))";
-
 #[derive(Clone, Debug)]
 pub struct ProcessCommand {
     pub program: PathBuf,
@@ -771,11 +767,6 @@ impl RunningProcess {
             ProcessOwner::Attempt { attempt_id } => Ok(attempt_id),
             ProcessOwner::Command { .. } => bail!("local commands require command cleanup"),
         }
-    }
-    /// Persist cancellation before asking a provider with a signal-based protocol to stop.
-    pub(crate) fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
-        store.request_stop(self.attempt_id()?, outcome)?;
-        signal_group(&self.record, libc::SIGINT, self.child.as_ref())
     }
     pub fn spawn(store: &mut Store, id: i64, spec: ProcessCommand) -> Result<Self> {
         Self::spawn_at_gate(store, id, spec, |_| {})

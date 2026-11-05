@@ -45,15 +45,6 @@ fn git(workspace: &Path, args: &[&str]) -> Result<String> {
 fn shell(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
-fn quoted(path: &Path) -> Result<String> {
-    let value = path.to_str().context("Git permission path must be UTF-8")?;
-    ensure!(
-        !value.chars().any(char::is_control),
-        "Invalid Git permission path"
-    );
-    Ok(serde_json::to_string(value)?)
-}
-
 impl GitProtection {
     pub fn prepare(store: &Store, task_id: i64) -> Result<Option<Self>> {
         let metadata = store.git_write_directories(task_id)?;
@@ -318,79 +309,6 @@ fi
                 .into(),
         );
         Ok(())
-    }
-
-    pub fn seatbelt(&self) -> Result<String> {
-        use std::fmt::Write as _;
-
-        let mut rules = format!("(deny file-write* (subpath {}))", quoted(&self.hooks)?);
-        if !self.managed {
-            return Ok(rules);
-        }
-        let common = &self.metadata[1];
-        for workspace in &self.other_workspaces {
-            write!(rules, "(deny file-write* (require-all (subpath {}) (require-not (subpath {})) (require-not (subpath {}))))",
-                quoted(workspace)?,
-                quoted(common)?,
-                quoted(&self.workspace)?).expect("Writing to a String cannot fail");
-        }
-        write!(
-            rules,
-            "(deny file-write* (require-all (subpath {})",
-            quoted(common)?
-        )
-        .expect("Writing to a String cannot fail");
-        for (path, subtree) in &self.allowed {
-            write!(
-                rules,
-                " (require-not ({} {}))",
-                if *subtree { "subpath" } else { "literal" },
-                quoted(path)?
-            )
-            .expect("Writing to a String cannot fail");
-        }
-        rules.push_str("))");
-        for path in &self.protected {
-            write!(rules, "(deny file-write* (subpath {}))", quoted(path)?)
-                .expect("Writing to a String cannot fail");
-        }
-        // Object content is immutable: Git writes tmp_obj_* then links/renames
-        // it to its hash. Keep that path, but deny overwrites and cleanup.
-        let objects = common.join("objects");
-        let mut escaped = String::new();
-        for c in objects
-            .to_str()
-            .context("Invalid object directory")?
-            .chars()
-        {
-            if r#"\.^$|?*+()[]{}""#.contains(c) {
-                escaped.push('\\');
-            }
-            escaped.push(c);
-        }
-        write!(rules, r#"(deny file-write-data file-write-unlink (regex #"^{escaped}/[0-9a-f][0-9a-f]/[0-9a-f]+$") (regex #"^{escaped}/pack/pack-[0-9a-f]+[.](pack|idx|rev|bitmap|promisor)$"))"#).expect("Writing to a String cannot fail");
-        write!(rules, r#"(deny file-write-unlink (literal {}) (literal {}) (regex #"^{escaped}/[0-9a-f][0-9a-f]$"))
-(deny file-write* (require-all (vnode-type SYMLINK) (subpath {})))"#, quoted(&objects)?, quoted(&objects.join("pack"))?, quoted(&objects)?).expect("Writing to a String cannot fail");
-        // A writable alias must not turn a later task's grant into another ref.
-        for (path, _) in &self.allowed {
-            for parent in path.ancestors().take_while(|p| *p != common.as_path()) {
-                write!(
-                    rules,
-                    "(deny file-write* (require-all (literal {}) (vnode-type SYMLINK)))",
-                    quoted(parent)?
-                )
-                .expect("Writing to a String cannot fail");
-                if parent != path {
-                    write!(
-                        rules,
-                        "(deny file-write-unlink (literal {}))",
-                        quoted(parent)?
-                    )
-                    .expect("Writing to a String cannot fail");
-                }
-            }
-        }
-        Ok(rules)
     }
 
     pub fn filesystem(&self) -> BTreeMap<PathBuf, &'static str> {

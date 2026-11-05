@@ -6,7 +6,6 @@ pub(crate) mod codex_runtime;
 pub(crate) mod conformance;
 pub(crate) mod fixture_cache;
 use anyhow::{ensure, Context, Result};
-use app_core::antigravity::{AntigravityAttempt, AntigravityDiscovery, AntigravityEvent};
 use app_core::claude::{ClaudeAttempt, ClaudeDiscovery, ClaudeEvent};
 use app_core::codex::{ApprovalDecision, CodexApproval, CodexAttempt, CodexDiscovery, CodexEvent};
 use app_core::{
@@ -22,34 +21,23 @@ use tempfile::TempDir;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Provider {
     Codex,
-    Antigravity,
     Claude,
 }
-pub const PROVIDERS: [Provider; 3] = [Provider::Codex, Provider::Antigravity, Provider::Claude];
+pub const PROVIDERS: [Provider; 2] = [Provider::Codex, Provider::Claude];
 // Allow discovery and native connection checks to finish before quota evidence expires.
 pub const QUOTA_MAX_AGE: Duration = Duration::from_secs(60);
-// Two opposite cycles share the middle Codex attempt: all six directed edges.
-pub const ROUTE: [Provider; 7] = [
-    Provider::Codex,
-    Provider::Antigravity,
-    Provider::Claude,
-    Provider::Codex,
-    Provider::Claude,
-    Provider::Antigravity,
-    Provider::Codex,
-];
+// Cross both directed provider edges.
+pub const ROUTE: [Provider; 3] = [Provider::Codex, Provider::Claude, Provider::Codex];
 impl Provider {
     pub fn name(self) -> &'static str {
         match self {
             Self::Codex => "codex",
-            Self::Antigravity => "antigravity",
             Self::Claude => "claude",
         }
     }
     pub fn identity(self) -> (&'static str, &'static str) {
         match self {
             Self::Codex => ("openai", "codex"),
-            Self::Antigravity => ("google", "antigravity-cli"),
             Self::Claude => ("anthropic", "claude-code"),
         }
     }
@@ -79,7 +67,6 @@ impl Client {
         let provider = match self.provider {
             Provider::Codex => app_core::providers::Provider::Codex,
             Provider::Claude => app_core::providers::Provider::Claude,
-            Provider::Antigravity => app_core::providers::Provider::Antigravity,
         };
         let mut client = app_core::providers::Client::new(provider, self.executable.clone());
         client.profile = self.profile.clone();
@@ -89,9 +76,6 @@ impl Client {
         match self.provider {
             Provider::Codex => {
                 CodexDiscovery::read(store, &self.executable, workspace).map(Discovery::Codex)
-            }
-            Provider::Antigravity => {
-                AntigravityDiscovery::read(store, &self.executable).map(Discovery::Antigravity)
             }
             Provider::Claude => match self.configured().discover(store, workspace)? {
                 app_core::providers::Discovery::Claude(discovery) => {
@@ -105,21 +89,18 @@ impl Client {
 
 pub enum Discovery {
     Codex(CodexDiscovery),
-    Antigravity(AntigravityDiscovery),
     Claude(ClaudeDiscovery),
 }
 impl Discovery {
     fn account(&self) -> &str {
         match self {
             Self::Codex(d) => &d.account,
-            Self::Antigravity(d) => &d.account,
             Self::Claude(d) => &d.account,
         }
     }
     pub fn observations(&self) -> &[QuotaObservation] {
         match self {
             Self::Codex(d) => &d.quota.observations,
-            Self::Antigravity(d) => &d.quota.observations,
             Self::Claude(d) => &d.quota.observations,
         }
     }
@@ -137,17 +118,9 @@ impl Discovery {
                 preferences: ExecutionPreferences {
                     speed: Default::default(),
                     model: Preference::Auto,
-                    effort: if client.provider == Provider::Antigravity {
-                        Preference::Auto
-                    } else {
-                        Preference::Fixed("low".into())
-                    },
+                    effort: Preference::Fixed("low".into()),
                 },
-                effort: if client.provider == Provider::Antigravity {
-                    Effort::ModelDefined
-                } else {
-                    Effort::Level("low".into())
-                },
+                effort: Effort::Level("low".into()),
                 reason: "handoff fixture selects an explicit route".into(),
             }),
             role: "implementation".into(),
@@ -188,7 +161,6 @@ impl Discovery {
         match self {
             Self::Codex(d) => d.quota.authorize(&assignment, &policy, now),
             Self::Claude(d) => d.quota.authorize(&assignment, &policy, now),
-            Self::Antigravity(d) => d.quota.authorize(&assignment, &policy, now),
         }
     }
     pub fn admit(&self, store: &mut Store, task: i64, client: &Client) -> Result<Attempt> {
@@ -206,8 +178,6 @@ impl Discovery {
             Self::Codex(d) => {
                 CodexAttempt::connect_native(store, attempt, d).map(|s| Session::Codex(Box::new(s)))
             }
-            Self::Antigravity(d) => AntigravityAttempt::connect_native(store, attempt, d)
-                .map(|s| Session::Antigravity(Box::new(s))),
             Self::Claude(d) => ClaudeAttempt::connect_native(store, attempt, d)
                 .map(|s| Session::Claude(Box::new(s))),
         }
@@ -218,7 +188,6 @@ impl Discovery {
 // merely to prove that its existing adapters share the handoff contract.
 pub enum Session {
     Codex(Box<CodexAttempt>),
-    Antigravity(Box<AntigravityAttempt>),
     Claude(Box<ClaudeAttempt>),
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -232,7 +201,6 @@ impl Session {
         match self {
             Self::Codex(s) => (s.state().attempt_id, s.state().turn_id.clone()),
             Self::Claude(s) => (s.state().attempt_id, s.state().turn_id.clone()),
-            Self::Antigravity(s) => (s.state().attempt_id, s.state().turn_id.clone()),
         }
     }
     fn settle(&mut self, store: &mut Store) -> Result<()> {
@@ -242,7 +210,6 @@ impl Session {
         let tools = match self {
             Self::Codex(s) => s.settle_native(store)?,
             Self::Claude(s) => s.settle_native(store)?,
-            Self::Antigravity(s) => s.settle_native(store)?,
         };
         ensure!(
             tools.iter().all(|r| r.status == AgentToolStatus::Declined
@@ -254,7 +221,6 @@ impl Session {
         match self {
             Self::Codex(s) => s.confirm_native_stop(store, &receipt),
             Self::Claude(s) => s.confirm_native_stop(store, &receipt),
-            Self::Antigravity(s) => s.confirm_native_stop(store, &receipt),
         }
     }
     pub fn start(&mut self, store: &mut Store, prompt: &str) -> Result<()> {
@@ -271,7 +237,6 @@ impl Session {
         }
         match self {
             Self::Codex(s) => s.start_turn(store, prompt).map(drop),
-            Self::Antigravity(s) => s.start_turn(store, prompt).map(drop),
             Self::Claude(s) => s.start_turn(store, prompt).map(drop),
         }
     }
@@ -296,16 +261,7 @@ impl Session {
                 Self::Claude(s) => match s.next_event(store, wait)? {
                     Some(ClaudeEvent::Turn { status, .. }) => Some(status),
                     Some(ClaudeEvent::Approval(r)) => {
-                        let decision = file_permission(store, r.attempt_id, &r.params, false)?;
-                        s.answer_approval(store, &r, decision)?;
-                        None
-                    }
-                    _ => None,
-                },
-                Self::Antigravity(s) => match s.next_event(store, wait)? {
-                    Some(AntigravityEvent::Turn { status, .. }) => Some(status),
-                    Some(AntigravityEvent::Approval(r)) => {
-                        let decision = file_permission(store, r.attempt_id, &r.params, true)?;
+                        let decision = file_permission(store, r.attempt_id, &r.params)?;
                         s.answer_approval(store, &r, decision)?;
                         None
                     }
@@ -325,7 +281,6 @@ impl Session {
     pub fn interrupt(&mut self, store: &mut Store, outcome: Outcome) -> Result<()> {
         match self {
             Self::Codex(s) => s.interrupt(store, outcome),
-            Self::Antigravity(s) => s.interrupt(store, outcome),
             Self::Claude(s) => s.interrupt(store, outcome),
         }
     }
@@ -335,14 +290,12 @@ impl Session {
         let _ = self.settle(store);
         match self {
             Self::Codex(s) => s.close(store),
-            Self::Antigravity(s) => s.close(store),
             Self::Claude(s) => s.close(store),
         }
     }
     pub fn abort(&mut self, store: &mut Store) -> Result<StopEvidence> {
         match self {
             Self::Codex(s) => s.abort(store, Outcome::Failed),
-            Self::Antigravity(s) => s.abort(store, Outcome::Failed),
             Self::Claude(s) => s.abort(store, Outcome::Failed),
         }
     }
@@ -375,23 +328,14 @@ fn codex_file_permission(store: &Store, request: &CodexApproval) -> Result<Appro
     })
 }
 
-fn file_permission(
-    store: &Store,
-    id: i64,
-    params: &serde_json::Value,
-    gemini: bool,
-) -> Result<ApprovalDecision> {
+fn file_permission(store: &Store, id: i64, params: &serde_json::Value) -> Result<ApprovalDecision> {
     let attempt = store.attempt(id)?;
     if attempt.stop_requested.is_some() {
         return Ok(ApprovalDecision::Cancel);
     }
     let name = params["tool_name"].as_str().unwrap_or_default();
-    let key = match (gemini, name) {
-        (false, "Read" | "Write" | "Edit") => "file_path",
-        (true, "view_file") => "AbsolutePath",
-        (true, "write_to_file" | "replace_file_content" | "multi_replace_file_content") => {
-            "TargetFile"
-        }
+    let key = match name {
+        "Read" | "Write" | "Edit" => "file_path",
         _ => return Ok(ApprovalDecision::Decline),
     };
     let workspace = store.task(attempt.task_id)?.workspace;
@@ -482,21 +426,11 @@ impl Project {
                         codex_runtime::install(&root)?;
                     }
                 }
-                Provider::Antigravity => {
-                    fs::write(
-                        root.join("antigravity_native.py"),
-                        include_str!("antigravity_native.py"),
-                    )?;
-                    fixture_cache::compiled(&executable, include_str!("antigravity.c"))?;
-                }
             }
             fs::write(
                 root.join("crew_fixture.py"),
                 include_str!("crew_fixture.py"),
             )?;
-            if provider == Provider::Antigravity {
-                std::os::unix::fs::symlink(&self.db, root.join("tasks.sqlite"))?;
-            }
             fs::write(root.join("cli_update.py"), include_str!("cli_update.py"))?;
             fs::write(root.join("mode"), "handoff")?;
         }
@@ -504,12 +438,7 @@ impl Project {
             profile: (provider == Provider::Claude).then(|| root.clone()),
             provider,
             executable,
-            model: if provider == Provider::Antigravity {
-                "gemini-fixture"
-            } else {
-                "fixture-model"
-            }
-            .into(),
+            model: "fixture-model".into(),
         })
     }
     pub fn mode(&self, provider: Provider, value: &str) -> Result<()> {

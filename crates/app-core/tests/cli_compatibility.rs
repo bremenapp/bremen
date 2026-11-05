@@ -78,34 +78,6 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
                 ("missing-skills", "inherited skill catalog"),
             ],
         ),
-        (
-            Provider::Antigravity,
-            support::Provider::Antigravity,
-            "1.4.0",
-            vec![
-                ("credits-mismatch", "billing and settings isolation"),
-                ("api-auth", "subscription account identity"),
-                (
-                    "wrong-stream-model",
-                    "stream initialization and process exit",
-                ),
-                (
-                    "metadata-exit-fails",
-                    "stream initialization and process exit",
-                ),
-                (
-                    "missing-hook-PreToolUse",
-                    "approval, completion and Stop hooks",
-                ),
-                (
-                    "missing-hook-PostToolUse",
-                    "approval, completion and Stop hooks",
-                ),
-                ("missing-hook-Stop", "approval, completion and Stop hooks"),
-                ("native-bad-hooks", "approval, completion and Stop hooks"),
-            ],
-            vec![],
-        ),
     ] {
         let mut project = support::Project::try_new()?;
         let fixture_client = project.fixture(fixture)?;
@@ -183,7 +155,6 @@ fn catalog_exclusions_preserve_valid_models_and_connection_evidence() -> Result<
     for (provider, fixture, expected) in [
         (Provider::Codex, support::Provider::Codex, 1),
         (Provider::Claude, support::Provider::Claude, 2),
-        (Provider::Antigravity, support::Provider::Antigravity, 1),
     ] {
         let mut project = support::Project::try_new()?;
         let fixture_client = project.fixture(fixture)?;
@@ -257,7 +228,7 @@ fn codex_catalog_rejects_invalid_pagination_and_preserves_diagnostics() -> Resul
 
 /// Explicit opt-in smoke check of installed CLIs; never sends a prompt or tools.
 #[test]
-#[ignore = "requires at least one of APP_CODEX_BIN, APP_CLAUDE_BIN or APP_GEMINI_BIN; metadata only"]
+#[ignore = "requires at least one of APP_CODEX_BIN or APP_CLAUDE_BIN; metadata only"]
 fn installed_cli_compatibility_without_model_calls() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut store = app_core::Store::open(&root.path().join("metadata.sqlite"))?;
@@ -265,7 +236,6 @@ fn installed_cli_compatibility_without_model_calls() -> Result<()> {
     for (provider, variable) in [
         (Provider::Codex, "APP_CODEX_BIN"),
         (Provider::Claude, "APP_CLAUDE_BIN"),
-        (Provider::Antigravity, "APP_GEMINI_BIN"),
     ] {
         let Some(executable) = std::env::var_os(variable) else {
             continue;

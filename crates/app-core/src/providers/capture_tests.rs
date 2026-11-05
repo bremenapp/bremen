@@ -2,7 +2,6 @@
 //! final answers and stream endings that capture writes for it.
 #![cfg(target_os = "macos")]
 use super::{ApprovalDecision, ProviderEvent};
-use crate::antigravity::{AntigravityApproval, AntigravityEvent};
 use crate::claude::{ClaudeApproval, ClaudeEvent};
 use crate::codex::{CodexApproval, CodexEvent};
 use crate::content::{ContentEvent, ContentKind, ContentOperation, ContentStatus};
@@ -151,43 +150,14 @@ fn approval_events_keep_their_titles_and_details() {
             params.to_string().as_str()
         )]
     );
-    let agy = AntigravityApproval {
-        attempt_id: 42,
-        turn_id: "t".into(),
-        params: params.clone(),
-    };
-    let entries = c.send(ProviderEvent::Antigravity(&AntigravityEvent::Approval(
-        agy.clone(),
-    )));
-    assert_eq!(
-        titles(&entries),
-        [(
-            TimelineKind::Approval,
-            "Awaiting Antigravity tool approval",
-            params.to_string().as_str()
-        )]
-    );
-    for (decision, claude_title, agy_title) in [
-        (
-            Some(ApprovalDecision::Approve),
-            "Claude approval sent",
-            "Antigravity approval sent",
-        ),
-        (
-            Some(ApprovalDecision::Decline),
-            "Claude denial sent",
-            "Antigravity denial sent",
-        ),
+    for (decision, claude_title) in [
+        (Some(ApprovalDecision::Approve), "Claude approval sent"),
+        (Some(ApprovalDecision::Decline), "Claude denial sent"),
         (
             Some(ApprovalDecision::Cancel),
             "Claude approval request cancelled",
-            "Antigravity approval request cancelled",
         ),
-        (
-            None,
-            "Claude approval request cancelled",
-            "Antigravity approval request cancelled",
-        ),
+        (None, "Claude approval request cancelled"),
     ] {
         let event = ClaudeEvent::ApprovalResolved {
             request: claude.clone(),
@@ -196,14 +166,6 @@ fn approval_events_keep_their_titles_and_details() {
         assert_eq!(
             titles(&c.send(ProviderEvent::Claude(&event))),
             [(TimelineKind::Approval, claude_title, "")]
-        );
-        let event = AntigravityEvent::ApprovalResolved {
-            request: agy.clone(),
-            decision,
-        };
-        assert_eq!(
-            titles(&c.send(ProviderEvent::Antigravity(&event))),
-            [(TimelineKind::Approval, agy_title, "")]
         );
     }
 }
@@ -236,8 +198,8 @@ fn plans_and_subagent_progress_become_their_own_entries() {
 }
 
 #[test]
-fn turns_end_open_streams_except_antigravity_which_reports_its_answer() {
-    use crate::{antigravity, claude, codex};
+fn turns_end_open_streams() {
+    use crate::{claude, codex};
     let mut c = Capture::new();
     c.stream();
     let running = CodexEvent::Turn {
@@ -268,24 +230,6 @@ fn turns_end_open_streams_except_antigravity_which_reports_its_answer() {
         ended(&c.send(ProviderEvent::Claude(&stopped))),
         Some(ContentStatus::Interrupted)
     );
-
-    c.stream();
-    let failed = AntigravityEvent::Turn {
-        number: 2,
-        status: antigravity::TurnStatus::Failed,
-        summary: "unused".into(),
-    };
-    assert!(c.send(ProviderEvent::Antigravity(&failed)).is_empty());
-    let done = AntigravityEvent::Turn {
-        number: 2,
-        status: antigravity::TurnStatus::Completed,
-        summary: "Antigravity answer".into(),
-    };
-    let entries = c.send(ProviderEvent::Antigravity(&done));
-    assert_eq!(ended(&entries), None);
-    assert!(entries
-        .iter()
-        .any(|e| e.kind == TimelineKind::Explanation && e.text == "Antigravity answer"));
 }
 
 #[test]
@@ -329,32 +273,24 @@ fn final_answers_are_kept_and_partial_text_is_skipped() {
     let claude_text = ClaudeEvent::Message {
         text: "partial".into(),
     };
-    let agy_text = AntigravityEvent::Text("partial".into());
     for event in [
         ProviderEvent::Codex(&partial),
         ProviderEvent::Codex(&summary),
         ProviderEvent::Codex(&output),
         ProviderEvent::Claude(&claude_text),
-        ProviderEvent::Antigravity(&agy_text),
     ] {
         assert!(c.send(event).is_empty());
     }
     let claude_output = ClaudeEvent::Content(content(ContentOperation::Replace, "claude out"));
-    let agy_output = AntigravityEvent::Content(content(ContentOperation::Replace, "agy out"));
-    for (event, text) in [
-        (ProviderEvent::Claude(&claude_output), "claude out"),
-        (ProviderEvent::Antigravity(&agy_output), "agy out"),
-    ] {
-        assert!(c
-            .send(event)
-            .iter()
-            .any(|e| e.kind == TimelineKind::Output && e.text == text));
-    }
+    let (event, text) = (ProviderEvent::Claude(&claude_output), "claude out");
+    assert!(c
+        .send(event)
+        .iter()
+        .any(|e| e.kind == TimelineKind::Output && e.text == text));
 }
 
 #[test]
 fn final_responses_are_prose_and_command_output_stays_output() {
-    use crate::antigravity::TurnStatus;
     let mut c = Capture::new();
     let codex = CodexEvent::Message {
         item_id: "final-message".into(),
@@ -364,11 +300,6 @@ fn final_responses_are_prose_and_command_output_stays_output() {
     };
     let claude = ClaudeEvent::FinalAnswer {
         text: "Claude role report".into(),
-    };
-    let agy = AntigravityEvent::Turn {
-        number: 1,
-        status: TurnStatus::Completed,
-        summary: "Antigravity final response".into(),
     };
     let output = CodexEvent::Content(ContentEvent::new(
         "turn".into(),
@@ -381,7 +312,6 @@ fn final_responses_are_prose_and_command_output_stays_output() {
     for event in [
         ProviderEvent::Codex(&codex),
         ProviderEvent::Claude(&claude),
-        ProviderEvent::Antigravity(&agy),
         ProviderEvent::Codex(&output),
     ] {
         entries.extend(c.send(event));
@@ -391,14 +321,7 @@ fn final_responses_are_prose_and_command_output_stays_output() {
         .filter(|e| e.kind == TimelineKind::Explanation)
         .map(|e| e.text.as_str())
         .collect();
-    assert_eq!(
-        prose,
-        [
-            "Codex final response",
-            "Claude role report",
-            "Antigravity final response"
-        ]
-    );
+    assert_eq!(prose, ["Codex final response", "Claude role report"]);
     assert!(entries
         .iter()
         .any(|e| e.kind == TimelineKind::Output && e.text == "command stdout"));

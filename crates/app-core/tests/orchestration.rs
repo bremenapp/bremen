@@ -3,8 +3,6 @@
     reason = "Test fixtures fail immediately when setup fails."
 )]
 #![cfg(target_os = "macos")]
-#[path = "support/antigravity_profile.rs"]
-mod antigravity_profile;
 #[allow(
     dead_code,
     reason = "Each test target uses only part of the shared fixtures."
@@ -75,10 +73,6 @@ impl flow::Host for Host {
                     || (self.allow_children
                         && matches!(r.params["tool_name"].as_str(), Some("Agent" | "Read")))
             }
-            NativeApproval::Antigravity(r) => matches!(
-                r.params["tool_name"].as_str(),
-                Some("write_to_file" | "view_file")
-            ),
         };
         Ok(Some(if approve {
             codex::ApprovalDecision::Approve
@@ -112,7 +106,6 @@ impl flow::Host for Host {
                     }) => format!("output:{text}"),
                     ProviderEvent::Codex(_) => "codex".into(),
                     ProviderEvent::Claude(_) => "claude".into(),
-                    ProviderEvent::Antigravity(_) => "antigravity".into(),
                 };
                 format!("provider:{}:{detail}", attempt.id)
             }
@@ -227,7 +220,7 @@ fn request(
     flow::ModelRequest {
     speed: Default::default(),
         role: role.into(), function: None, model: cap.model.clone(),
-        effort: if which == Provider::Antigravity { Effort::ModelDefined } else { Effort::Level("high".into()) },
+        effort: Effort::Level("high".into()),
         purpose, instructions: "Fix the API greeting so whitespace around a name is stripped, then verify independently.".into(), reason: "fixture model decision".into(),
     }
 }
@@ -493,27 +486,9 @@ fn script(p: &Project, which: Provider, rows: serde_json::Value) -> Result<()> {
     p.mode(which, "crew-tools")
 }
 fn evidence(p: &Project, which: Provider, name: &str) -> Result<String> {
-    if which != Provider::Antigravity {
-        return Ok(fs::read_to_string(
-            p.root.path().join(which.name()).join(name),
-        )?);
-    }
-    let mut paths = std::collections::BTreeSet::new();
-    let mut contents = String::new();
-    for attempt in p.store.report(p.task.id)?.attempts {
-        if attempt.attempt.assignment.model.provider != "google" {
-            continue;
-        }
-        if let Some(state) =
-            app_core::antigravity::AntigravityAttempt::saved(&p.store, attempt.attempt.id)?
-        {
-            let path = p.antigravity_profile(&state).join(name);
-            if path.exists() && paths.insert(path.clone()) {
-                contents.push_str(&fs::read_to_string(path)?);
-            }
-        }
-    }
-    Ok(contents)
+    Ok(fs::read_to_string(
+        p.root.path().join(which.name()).join(name),
+    )?)
 }
 fn results(p: &Project, which: Provider) -> Result<Vec<serde_json::Value>> {
     evidence(p, which, "crew-results")?
@@ -752,7 +727,6 @@ fn stale_capped_native_approval_reaches_the_limit_question_after_cleanup() -> Re
                     .lines()
                     .count(),
                 Provider::Claude => fs::read_to_string(self.peer.join("usage-reads"))?.parse()?,
-                Provider::Antigravity => unreachable!(),
             })
         }
     }
@@ -1039,7 +1013,7 @@ fn role_tools_preserve_lead_judgment_and_reuse_work_sessions() -> Result<()> {
 }
 
 #[test]
-fn only_antigravity_refuses_and_audits_role_calls_after_a_command_in_the_same_turn() -> Result<()> {
+fn role_calls_can_follow_a_command_in_the_same_turn() -> Result<()> {
     for which in PROVIDERS {
         let mut p = Project::try_new()?;
         let models = setup(&mut p, &[which])?;
@@ -1082,39 +1056,20 @@ fn only_antigravity_refuses_and_audits_role_calls_after_a_command_in_the_same_tu
         );
         let replies = results(&p, which)?;
         assert_eq!(replies.len(), 3, "{which:?}");
-        let refused = which == Provider::Antigravity;
         assert_eq!(
             replies
                 .iter()
                 .map(|r| succeeded(which, r))
                 .collect::<Vec<_>>(),
-            vec![!refused, !refused, true],
+            vec![true, true, true],
             "{which:?}: {replies:#?}"
         );
-        let events = p.store.events(p.task.id)?;
-        let refusals: Vec<_> = events
+        assert_eq!(report.attempts.len(), 3);
+        assert!(!p
+            .store
+            .events(p.task.id)?
             .iter()
-            .filter(|e| e.kind == "role_call_refused")
-            .collect();
-        assert_eq!(refusals.len(), if refused { 2 } else { 0 }, "{which:?}");
-        assert_eq!(
-            report.attempts.len(),
-            if refused { 1 } else { 3 },
-            "{which:?}"
-        );
-        for (reply, event) in replies.iter().zip(refusals) {
-            assert_eq!(reply["content"][0]["text"], "This role call was refused because a command you ran in this turn has no termination evidence yet. Call roles before running commands in a turn, or in a new turn.");
-            assert_eq!(event.attempt_id, Some(lead.attempt.id));
-            assert_eq!(event.data["provider"], "antigravity");
-            assert_eq!(event.data["reason"], "command_termination_unconfirmed");
-            assert!(event.data["turn_id"]
-                .as_str()
-                .is_some_and(|id| !id.is_empty()));
-            assert_eq!(
-                event.data["tool"],
-                call(&p, "implementation", "work")["name"]
-            );
-        }
+            .any(|e| e.kind == "role_call_refused"));
     }
     Ok(())
 }
@@ -1375,51 +1330,6 @@ fn stopping_claude_before_input_needs_no_recovery_or_error() -> Result<()> {
         .confirmed());
     assert!(!state.join("submitted").exists());
     runtime.shutdown()?;
-    Ok(())
-}
-
-#[test]
-fn the_leads_finish_judgment_survives_later_files_in_the_same_turn() -> Result<()> {
-    let which = Provider::Antigravity;
-    let mut p = Project::try_new()?;
-    let models = setup(&mut p, &[which])?;
-    let first = request(&models.catalog, which, "orchestrator", flow::Purpose::Work);
-    start(&mut p, first, &[])?;
-    let calls = json!([
-        call(&p, "verification", "review"),
-        {"name":"team_finish", "arguments":{}}
-    ]);
-    script(
-        &p,
-        which,
-        json!({
-            "orchestrator":[
-                {"calls":calls, "write":{"path":"late.txt", "content":"changed after finish"}, "text":"Premature final response"},
-                {"calls":calls, "text":"Reviewed the updated files"}
-            ],
-            "verification":[{"text":"Reviewed the current workspace"}]
-        }),
-    )?;
-    let status = models.advance(&mut p, &mut Host::new())?;
-    assert!(status == flow::Status::Completed, "{status:?}");
-    assert!(results(&p, which)?.iter().all(|r| succeeded(which, r)));
-    let saved = p.store.workflow(p.task.id)?.unwrap();
-    assert!(
-        saved.active.is_none(),
-        "A closed lead cannot require execution cleanup"
-    );
-    assert!(matches!(saved.action, flow::Action::Complete));
-    assert_eq!(p.store.task(p.task.id)?.state, TaskState::Completed);
-    assert!(p.store.report(p.task.id)?.attempts.iter().all(|a| a
-        .attempt
-        .stop
-        .as_ref()
-        .is_some_and(StopEvidence::confirmed)));
-    p.reopen()?;
-    assert_eq!(
-        models.advance(&mut p, &mut Host::new())?,
-        flow::Status::Completed
-    );
     Ok(())
 }
 

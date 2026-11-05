@@ -473,11 +473,7 @@ mod tests {
         let known = home.join(".local/bin");
         fs::create_dir(&bin)?;
         fs::create_dir_all(&known)?;
-        for (provider, name) in [
-            (Provider::Codex, "codex"),
-            (Provider::Claude, "claude"),
-            (Provider::Antigravity, "agy"),
-        ] {
+        for (provider, name) in [(Provider::Codex, "codex"), (Provider::Claude, "claude")] {
             for directory in [&bin, &known] {
                 fs::write(directory.join(name), "#!/bin/sh\nexit 0\n")?;
                 fs::set_permissions(directory.join(name), fs::Permissions::from_mode(0o700))?;

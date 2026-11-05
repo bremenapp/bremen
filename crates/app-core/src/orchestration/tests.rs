@@ -33,9 +33,9 @@ impl Fixture {
         std::fs::create_dir(&workspace)?;
         let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
         let model = ModelId {
-            provider: "google".into(),
+            provider: "fixture".into(),
             account: "local".into(),
-            product: "antigravity-cli".into(),
+            product: "fixture".into(),
             model: "fixture".into(),
         };
         let saved = store.default_crew()?;

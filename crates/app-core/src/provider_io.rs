@@ -3,15 +3,13 @@ use anyhow::{anyhow, ensure, Context, Result};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::AsRawFd;
 use std::process::{ChildStderr, ChildStdin, ChildStdout};
 use std::time::{Duration, Instant};
 
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 const MAX_QUEUED: usize = 1024;
 pub(crate) const RPC_WAIT: Duration = Duration::from_secs(20);
-
-type DiagnosticParser = fn(&[u8]) -> Result<Option<Value>>;
 
 /// Preserve a deadline failure for pre-submission recovery while keeping
 /// diagnostics and the existing bounded, static message.
@@ -32,10 +30,7 @@ pub(crate) struct JsonLines {
     bytes: Vec<u8>,
     frames: VecDeque<(Value, usize)>,
     queued_bytes: usize,
-    diagnostic_bytes: Vec<u8>,
-    diagnostic: Option<DiagnosticParser>,
     text_output: bool,
-    poll_fds: Vec<libc::pollfd>,
 }
 impl JsonLines {
     pub fn try_new(stdin: ChildStdin, stdout: ChildStdout, stderr: ChildStderr) -> Result<Self> {
@@ -58,24 +53,16 @@ impl JsonLines {
             bytes: Vec::new(),
             frames: VecDeque::new(),
             queued_bytes: 0,
-            diagnostic_bytes: Vec::new(),
-            diagnostic: None,
             text_output: false,
-            poll_fds: Vec::with_capacity(3),
         })
     }
 
-    pub(crate) fn observe_diagnostics(&mut self, parser: DiagnosticParser) {
-        self.diagnostic = Some(parser);
-    }
     pub(crate) fn read_text_lines(&mut self) {
         self.text_output = true;
     }
 
-    fn drain(&mut self, wait: Duration, writable: bool, external: &[RawFd]) -> Result<bool> {
-        let fds = &mut self.poll_fds;
-        fds.clear();
-        fds.extend([
+    fn drain(&mut self, wait: Duration, writable: bool) -> Result<()> {
+        let mut fds = [
             libc::pollfd {
                 fd: self.stdout.as_ref().map_or(-1, AsRawFd::as_raw_fd),
                 events: libc::POLLIN,
@@ -95,12 +82,7 @@ impl JsonLines {
                 events: libc::POLLOUT,
                 revents: 0,
             },
-        ]);
-        fds.extend(external.iter().map(|fd| libc::pollfd {
-            fd: *fd,
-            events: libc::POLLIN,
-            revents: 0,
-        }));
+        ];
         // SAFETY: the poll descriptor buffer is live and writable for the
         // reported element count. poll does not retain it; std has no pipe polling API.
         let ready = unsafe {
@@ -113,7 +95,7 @@ impl JsonLines {
         if ready < 0 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
-                return Ok(false);
+                return Ok(());
             }
             return Err(error).context("cannot wait for provider pipes");
         }
@@ -184,46 +166,9 @@ impl JsonLines {
                 match stderr.read(&mut buffer) {
                     Ok(0) => {
                         self.stderr.take();
-                        if !self.diagnostic_bytes.is_empty() {
-                            return Err(frame_failure(
-                                "truncated provider diagnostic line",
-                                self.diagnostic_bytes.len(),
-                            ));
-                        }
                     }
-                    Ok(n) => {
-                        // Only a provider-specific parser may retain a sanitized event.
-                        // Raw diagnostic lines are bounded, consumed, and never persisted.
-                        if let Some(parse) = self.diagnostic {
-                            for byte in &buffer[..n] {
-                                if *byte == b'\n' {
-                                    let event = parse(&self.diagnostic_bytes);
-                                    self.diagnostic_bytes.clear();
-                                    if let Some(value) = event? {
-                                        let len = serde_json::to_vec(&value)?.len();
-                                        if self.frames.len() >= MAX_QUEUED
-                                            || self.queued_bytes + len >= MAX_FRAME
-                                        {
-                                            return Err(frame_failure(
-                                                "provider diagnostic queue overflow",
-                                                self.queued_bytes + len,
-                                            ));
-                                        }
-                                        self.queued_bytes += len;
-                                        self.frames.push_back((value, len));
-                                    }
-                                } else {
-                                    if self.diagnostic_bytes.len() >= 64 * 1024 {
-                                        return Err(frame_failure(
-                                            "provider diagnostic line exceeds buffer limit",
-                                            self.diagnostic_bytes.len(),
-                                        ));
-                                    }
-                                    self.diagnostic_bytes.push(*byte);
-                                }
-                            }
-                        }
-                    }
+                    // Drain diagnostics without interpreting or retaining stderr.
+                    Ok(_) => {}
                     Err(e)
                         if matches!(
                             e.kind(),
@@ -233,12 +178,9 @@ impl JsonLines {
                 }
             }
         }
-        Ok(fds[3..].iter().any(|fd| fd.revents != 0))
+        Ok(())
     }
 
-    pub(crate) fn validate_request(value: &Value) -> Result<()> {
-        Self::request_bytes(value).map(|_| ())
-    }
     fn request_bytes(value: &Value) -> Result<Vec<u8>> {
         let bytes = serde_json::to_vec(value)?;
         ensure!(
@@ -278,11 +220,7 @@ impl JsonLines {
                         io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                     ) =>
                 {
-                    self.drain(
-                        deadline.saturating_duration_since(Instant::now()),
-                        true,
-                        &[],
-                    )?;
+                    self.drain(deadline.saturating_duration_since(Instant::now()), true)?;
                 }
                 // The CLI exited while this session waited, such as for a role.
                 Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
@@ -297,16 +235,6 @@ impl JsonLines {
     }
 
     pub fn next(&mut self, wait: Duration) -> Result<Option<Value>> {
-        self.next_with_fds(wait, &[])
-    }
-
-    /// Wake on host-owned hook sockets as well as provider output, without an
-    /// idle polling thread. The caller drains the external descriptors.
-    pub(crate) fn next_with_fds(
-        &mut self,
-        wait: Duration,
-        external: &[RawFd],
-    ) -> Result<Option<Value>> {
         let deadline = Instant::now() + wait;
         loop {
             if let Some((value, len)) = self.frames.pop_front() {
@@ -314,7 +242,7 @@ impl JsonLines {
                 return Ok(Some(value));
             }
             ensure!(
-                self.stdout.is_some() || (self.diagnostic.is_some() && self.stderr.is_some()),
+                self.stdout.is_some(),
                 anyhow::Error::new(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
                     "provider event stream closed"
@@ -323,26 +251,22 @@ impl JsonLines {
                     "provider event stream closed"
                 ))
             );
-            let ready = self.drain(
-                deadline.saturating_duration_since(Instant::now()),
-                false,
-                external,
-            )?;
-            if self.frames.is_empty() && (ready || Instant::now() >= deadline) {
+            self.drain(deadline.saturating_duration_since(Instant::now()), false)?;
+            if self.frames.is_empty() && Instant::now() >= deadline {
                 return Ok(None);
             }
         }
     }
 
     pub fn has_partial_frame(&self) -> bool {
-        !self.bytes.is_empty() || !self.diagnostic_bytes.is_empty()
+        !self.bytes.is_empty()
     }
 
     /// Metadata requests can bring new input after the caller's last idle poll.
     /// Preserve it for normal event delivery instead of consuming it here.
     pub(crate) fn ensure_input_idle(&mut self) -> Result<()> {
         if self.frames.is_empty() {
-            self.drain(Duration::ZERO, false, &[])?;
+            self.drain(Duration::ZERO, false)?;
         }
         ensure!(
             !self.output_closed(),
@@ -365,10 +289,6 @@ impl JsonLines {
         self.stdin.take();
     }
     pub fn output_closed(&self) -> bool {
-        self.stdout.is_none()
-            && self.frames.is_empty()
-            && self.bytes.is_empty()
-            && self.diagnostic_bytes.is_empty()
-            && (self.diagnostic.is_none() || self.stderr.is_none())
+        self.stdout.is_none() && self.frames.is_empty() && self.bytes.is_empty()
     }
 }

@@ -83,7 +83,7 @@ struct ModelCapability: Codable, Equatable, NativeValue {
   var account_label: String? = nil
 }
 
-// Only advertised and verified speeds are selectable; Antigravity has no picker.
+// Only advertised and verified speeds are selectable.
 enum Speed: String, Codable, CaseIterable, NativeValue {
   case standard, fast, ultrafast
   var label: String { rawValue == "ultrafast" ? "Ultrafast" : rawValue.capitalized }
@@ -732,8 +732,7 @@ struct RoleRecommendationCandidate: Decodable, NativeValue {
   let name: String
   // Default existing-login account, otherwise first registered connected account.
   let account: String?
-  // Save these actual values. Antigravity encodes effort in the concrete model ID,
-  // so its effort is model_defined.
+  // Save the recommended model and effort together.
   let model: ModelIdentity?
   let effort: Effort?
   let speed: Speed

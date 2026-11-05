@@ -1,7 +1,6 @@
 //! What timeline capture needs from one provider event, without its adapter
 //! type: each adapter's event shapes are read here and nowhere else.
 use super::{ApprovalDecision, Provider, ProviderEvent};
-use crate::antigravity::{self, AntigravityEvent};
 use crate::claude::{self, ClaudeEvent};
 use crate::codex::{self, CodexEvent};
 use crate::content::ContentEvent;
@@ -49,7 +48,6 @@ impl<'a> ProviderEvent<'a> {
         match *self {
             ProviderEvent::Codex(event) => codex_view(event),
             ProviderEvent::Claude(event) => claude_view(event),
-            ProviderEvent::Antigravity(event) => antigravity_view(event),
         }
     }
 }
@@ -136,34 +134,6 @@ fn claude_view(event: &ClaudeEvent) -> EventView<'_> {
     }
 }
 
-fn antigravity_view(event: &AntigravityEvent) -> EventView<'_> {
-    match event {
-        AntigravityEvent::Content(content) => EventView::Content(content),
-        AntigravityEvent::Approval(request) => EventView::ApprovalRequested {
-            title: "Awaiting Antigravity tool approval",
-            detail: request.params.to_string(),
-        },
-        AntigravityEvent::ApprovalResolved { decision, .. } => EventView::ApprovalResolved {
-            title: resolved_title(Provider::Antigravity, *decision),
-        },
-        // Its completed turn carries the answer; open streams stay open.
-        AntigravityEvent::Turn {
-            number,
-            status: antigravity::TurnStatus::Completed,
-            summary,
-        } => EventView::FinalAnswer {
-            turn_id: number.to_string(),
-            item_id: "final",
-            text: summary,
-        },
-        AntigravityEvent::Text(_) => EventView::Pending,
-        AntigravityEvent::Turn { .. }
-        | AntigravityEvent::Tool(_)
-        | AntigravityEvent::Quota(_)
-        | AntigravityEvent::Usage(_) => EventView::Other,
-    }
-}
-
 // What a resolved native request reads as in the timeline.
 fn resolved_title(provider: Provider, decision: Option<ApprovalDecision>) -> &'static str {
     use ApprovalDecision::{Approve, Decline};
@@ -174,8 +144,5 @@ fn resolved_title(provider: Provider, decision: Option<ApprovalDecision>) -> &'s
         (Provider::Claude, Some(Approve)) => "Claude approval sent",
         (Provider::Claude, Some(Decline)) => "Claude denial sent",
         (Provider::Claude, _) => "Claude approval request cancelled",
-        (Provider::Antigravity, Some(Approve)) => "Antigravity approval sent",
-        (Provider::Antigravity, Some(Decline)) => "Antigravity denial sent",
-        (Provider::Antigravity, _) => "Antigravity approval request cancelled",
     }
 }

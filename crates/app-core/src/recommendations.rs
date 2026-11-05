@@ -59,7 +59,7 @@ pub struct RecommendationCandidate {
     pub provider: Provider,
     pub name: String,
     pub account: Option<String>,
-    /// Concrete identity/effort to save. Antigravity's effort is encoded in model.model.
+    /// Concrete identity/effort to save.
     pub model: Option<ModelId>,
     pub effort: Option<Effort>,
     pub speed: Speed,
@@ -189,9 +189,7 @@ fn candidate(
             "Connect this provider to use this model.".into(),
         );
     };
-    let ids = if data.provider.properties().effort_in_model_id && spec.effort != "default" {
-        vec![format!("{}-{}", data.model, spec.effort)]
-    } else if !data.default_ids.is_empty() {
+    let ids = if !data.default_ids.is_empty() {
         data.default_ids.clone()
     } else {
         vec![data.model.clone()]
@@ -234,9 +232,7 @@ fn candidate(
         );
     };
     result.model = Some(cap.model.clone());
-    let effort = if data.provider.properties().effort_in_model_id {
-        Some(Effort::ModelDefined)
-    } else if supported(cap, &requested) {
+    let effort = if supported(cap, &requested) {
         Some(requested)
     } else if spec.effort == "default" {
         default_effort(cap)
@@ -378,11 +374,6 @@ mod tests {
             assert_eq!(choice.model.as_ref().unwrap().model, model);
             assert_eq!(choice.effort, Some(effort.into()));
         }
-        assert!(r
-            .roles
-            .iter()
-            .flat_map(|r| &r.candidates)
-            .all(|c| c.provider != Provider::Antigravity));
         assert!(calculate(&[], &[])
             .roles
             .iter()

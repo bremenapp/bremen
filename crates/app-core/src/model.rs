@@ -350,7 +350,7 @@ pub struct PromptInput {
     pub total_bytes: u64,
     /// Bytes of the rules the app handed to the CLI's session-level instructions
     /// when this attempt opened or resumed its conversation (the Claude system
-    /// prompt, the Codex developer instructions, the Antigravity rule file).
+    /// prompt, the Codex developer instructions).
     /// Recorded on the attempt's first turn only; later turns of the same
     /// process hand over nothing more.
     #[serde(default)]

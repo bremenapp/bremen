@@ -120,18 +120,7 @@ pub(crate) fn audit(
                 .into();
             e
         }
-        "admitted" => {
-            let mut e = super::entry(TimelineKind::Assignment, "Agent assigned".into());
-            if let Some(note) = attempt_id
-                .map(|id| super::source(db, id))
-                .transpose()?
-                .and_then(|s| crate::providers::Provider::for_usage_provider(&s.provider))
-                .and_then(|p| p.properties().admission_note)
-            {
-                e.detail = note.into();
-            }
-            e
-        }
+        "admitted" => super::entry(TimelineKind::Assignment, "Agent assigned".into()),
         "stop_requested" | "command_stop_requested" | "user_cancelled" => {
             super::entry(TimelineKind::Cleanup, "Stop request saved".into())
         }

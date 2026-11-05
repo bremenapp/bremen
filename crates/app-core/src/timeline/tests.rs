@@ -789,7 +789,7 @@ fn screen_thinking_boundaries_and_native_reads_never_invent_missing_facts() {
             .unwrap();
     }
     let event = crate::providers::Event::content(ContentEvent::new(
-        "gemini-turn".into(),
+        "fixture-turn".into(),
         "snapshot".into(),
         ContentKind::Thinking,
         ContentOperation::Replace,

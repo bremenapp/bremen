@@ -1,11 +1,9 @@
 //! Team tools transport plain instructions and reports. The CLI owns planning.
-pub(crate) mod http;
-use anyhow::{ensure, Result};
-use serde_json::{json, Value};
-use std::collections::VecDeque;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Result;
+    use serde_json::json;
 
     #[test]
     fn previews_must_be_files_inside_the_workspace() -> Result<()> {

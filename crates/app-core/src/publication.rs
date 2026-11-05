@@ -81,7 +81,7 @@ fn merge(list: &mut Vec<PullRequestObservation>, value: PullRequestObservation) 
 fn observation(attempt_id: i64, tool_id: i64, raw: &str) -> Result<PullRequestObservation> {
     // The rows come from this task's tool records from any role, since the role
     // that opened the PR usually checked it; never search prose or parse shell
-    // text. Claude/Antigravity may omit the exit code. A returned PR object is
+    // text. Claude may omit the exit code. A returned PR object is
     // display evidence only; accepting it never turns unknown exit status into success.
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
