@@ -315,7 +315,12 @@ impl Store {
             &start.commit,
             Some(control),
             Some(id),
-            |db| crate::crews::select(db, crew),
+            |db| {
+                Ok((
+                    crate::crews::select(db, crew)?,
+                    crate::TaskSettings::default(),
+                ))
+            },
         )?;
         let mut git = self
             .git_workspace(id)?
@@ -359,6 +364,7 @@ impl Store {
         source: &Path,
         start: &GitStart,
         crew: &CrewSelection,
+        settings: &crate::TaskSettings,
         control: &GitCreationControl,
     ) -> Result<Task> {
         let task = self.create_git_task_with_configuration(
@@ -367,7 +373,7 @@ impl Store {
             &start.commit,
             Some(control),
             None,
-            |db| crate::crews::select(db, crew),
+            |db| Ok((crate::crews::select(db, crew)?, settings.clone())),
         )?;
         let mut workspace = self
             .git_workspace(task.id)?

@@ -1,6 +1,6 @@
 //! One short-lived worker prepares files; the host alone starts model execution.
 use anyhow::{Context, Result};
-use app_core::{CrewSelection, GitCreationControl, GitStart, Store, Task};
+use app_core::{CrewSelection, GitCreationControl, GitStart, Store, Task, TaskSettings};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -28,6 +28,7 @@ impl Creation {
         base: String,
         request: String,
         crew: CrewSelection,
+        settings: TaskSettings,
     ) -> Result<Self> {
         let control = GitCreationControl::new(crate::bridge::changed);
         let copy = control.clone();
@@ -54,6 +55,7 @@ impl Creation {
                         let task = store.create_chat_task_notified(
                             &worker_request,
                             &worker_crew,
+                            &settings,
                             |id| copy.record_task(id),
                         )?;
                         return Ok((task, None));
@@ -66,6 +68,7 @@ impl Creation {
                             &worker_project,
                             start,
                             &worker_crew,
+                            &settings,
                             &copy,
                         )?,
                         // Retained for older headless requests. NewTask rejects
@@ -74,6 +77,7 @@ impl Creation {
                             &worker_request,
                             &worker_project,
                             &worker_crew,
+                            &settings,
                             |id| copy.record_task(id),
                         )?,
                     };

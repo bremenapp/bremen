@@ -825,6 +825,7 @@ impl Store {
         &mut self,
         request: &str,
         crew: &CrewSelection,
+        settings: &crate::TaskSettings,
         mut created: impl FnMut(Option<i64>),
     ) -> Result<Task> {
         let parent = self
@@ -859,6 +860,7 @@ impl Store {
             "INSERT INTO task_details(task_id,chat) VALUES(?1,?2)",
             params![task.id, matches!(crew, CrewSelection::Role { .. })],
         )?;
+        crate::task_settings::pin(&tx, task.id, settings)?;
         created(Some(task.id));
         if let Err(error) = tx.commit() {
             created(None);
@@ -946,7 +948,13 @@ impl Store {
         workspace: &Path,
         crew: &CrewSelection,
     ) -> Result<Task> {
-        self.create_task_with_crew_notified(request, workspace, crew, |_| {})
+        self.create_task_with_crew_notified(
+            request,
+            workspace,
+            crew,
+            &crate::TaskSettings::default(),
+            |_| {},
+        )
     }
 
     /// Notify the creation owner before the saved task becomes visible to other
@@ -957,6 +965,7 @@ impl Store {
         request: &str,
         workspace: &Path,
         crew: &CrewSelection,
+        settings: &crate::TaskSettings,
         mut created: impl FnMut(Option<i64>),
     ) -> Result<Task> {
         let tx = self
@@ -964,6 +973,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let reference = select(&tx, crew)?;
         let task = crate::store::create_task_in(&tx, &self.path, request, workspace, reference)?;
+        crate::task_settings::pin(&tx, task.id, settings)?;
         created(Some(task.id));
         if let Err(error) = tx.commit() {
             created(None);
@@ -990,8 +1000,18 @@ mod tests {
             crew: store.default_crew()?.reference,
         };
         let mut receipt = None;
-        let one = store.create_chat_task_notified("One", &crew, |id| receipt = id)?;
-        let two = store.create_chat_task_notified("Two", &crew, |_| {})?;
+        let one = store.create_chat_task_notified(
+            "One",
+            &crew,
+            &crate::TaskSettings::default(),
+            |id| receipt = id,
+        )?;
+        let two = store.create_chat_task_notified(
+            "Two",
+            &crew,
+            &crate::TaskSettings::default(),
+            |_| {},
+        )?;
         assert_eq!(receipt, Some(one.id));
         assert_ne!(one.workspace, two.workspace);
         assert!(one

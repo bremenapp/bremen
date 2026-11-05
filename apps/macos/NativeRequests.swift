@@ -66,6 +66,13 @@ nonisolated enum NativeRequests {
     typealias Reply = HomeReply
     var before: Int64? = nil
   }
+  // Saves extension inheritance for newly created tasks and returns fresh Home.
+  // Existing task snapshots and running executions keep their original value.
+  struct SetTaskExtensions: NativeRequest {
+    static let operation = "set_task_extensions"
+    typealias Reply = HomeReply
+    let enabled: Bool
+  }
   struct Storage: NativeRequest {
     static let operation = "storage"
     typealias Reply = StorageStatus

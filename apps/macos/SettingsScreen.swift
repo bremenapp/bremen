@@ -14,6 +14,13 @@ struct SettingsScreen: View {
         Text("Accounts").font(Typeface.text(13, .semibold)).foregroundStyle(Palette.ink).padding(.bottom, 6)
         AccountRow(model: model, provider: "claude")
         AccountRow(model: model, provider: "codex")
+        // Product decision: one switch below Accounts, without a description.
+        Toggle("Use my Claude Code plugins, skills, and MCP servers for tasks", isOn: Binding(
+          get: { model.home?.task_execution.inherit_cli_extensions ?? true },
+          set: { model.setTaskExtensions($0) }
+        ))
+        .toggleStyle(.switch).font(Typeface.text(13)).foregroundStyle(Palette.ink)
+        .padding(.top, 14).disabled(model.busy || model.home == nil)
         HStack {
           SlidingSegments(options: [(List.archive, "Archive"), (List.trash, "Trash")], selection: $list).frame(width: 126)
           Spacer()

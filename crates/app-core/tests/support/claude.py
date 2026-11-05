@@ -11,6 +11,10 @@ fixture_mode=(root/'mode').read_text() if (root/'mode').exists() else ''
 fixture_version=fixture_mode.removeprefix('version-') if fixture_mode.startswith('version-') else '2.1.286'
 if sys.argv[1:] == ['update']:
  os.execv('/usr/bin/python3', ['/usr/bin/python3', str(root/'cli_update.py')])
+if sys.argv[1:] == ['plugin','list','--json']:
+ assert profile is not None
+ (root/'plugin-list-cwd').write_text(os.getcwd())
+ print((root/'plugin-inventory.json').read_text() if (root/'plugin-inventory.json').exists() else '[{"id":"fixture@marketplace","enabled":true}]');sys.exit(0)
 if '--version' in sys.argv:
  with (root/'version-reads').open('a') as log: log.write('version\n')
  print(fixture_version+' (Claude Code)');sys.exit(0)
@@ -47,7 +51,9 @@ if resumed and not saved.exists():sys.exit(1)
 if session!='metadata':
  with (state/'session-launches').open('a') as log:log.write(json.dumps({'session':session,'resume':resumed,'persist':persistent,'pid':os.getpid()})+'\n')
 effort=sys.argv[sys.argv.index('--effort')+1] if '--effort' in sys.argv else None
-if session!='metadata':(state/'launch-effort').write_text(effort or '')
+if session!='metadata':
+ (state/'launch-effort').write_text(effort or '')
+ (state/'launch-args').write_text(json.dumps(sys.argv[1:]))
 native='--permission-prompt-tool' in sys.argv
 permission_mode = sys.argv[len(sys.argv)-1-list(reversed(sys.argv)).index('--permission-mode')+1] if '--permission-mode' in sys.argv else 'default'
 native_tools=['Read','Write','Edit','Glob','Grep','Bash','Agent','Skill']
@@ -56,7 +62,7 @@ model='fixture-model';turn=int(saved.read_text()) if resumed else 0;local_turn=0
 def workflow():
  plan=json.loads((root/'workflow.json').read_text()) if (root/'workflow.json').exists() else {}
  return plan[min(local_turn-1,len(plan)-1)] if isinstance(plan,list) else plan
-settings=json.loads((root/'user-settings.json').read_text()) if (root/'user-settings.json').exists() else {}
+settings=json.loads((root/'user-settings.json').read_text()) if (root/'user-settings.json').exists() and '--setting-sources' not in sys.argv else {}
 settings.update(json.loads(sys.argv[sys.argv.index('--settings')+1]) if '--settings' in sys.argv else {})
 if session!='metadata':(state/'launch-settings').write_text(json.dumps(settings))
 def mode():return (profile/'fixture-mode' if profile and (profile/'fixture-mode').exists() else root/'mode').read_text()
@@ -325,7 +331,7 @@ for line in sys.stdin:
  elif name=='list_permission_rules':
   forced=[{'behavior':b,'source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-sandbox-rule'} for b,l in settings.get('permissions',{}).items() if b in ['ask','deny','allow'] for t in l]
   reply(i,{} if mode()=='missing-permission-metadata' else {'state':{'managedOnly':mode()=='managed-rules-only','rules':forced+[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
- elif name=='mcp_status':reply(i,{'mcpServers':([{'name':'app_team','source':'sdk','status':'failed' if mode()=='no-crew-tools' else 'connected'}] if 'app_team' in sdk_servers else []) + ([{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'app','source':'sdk','status':'connected','tools':[{'name':'app_read_file'},{'name':'app_write_file'}]}])})
+ elif name=='mcp_status':reply(i,{'mcpServers':([{'name':'app_team','source':'sdk','config':{'type':'sdk','name':'app_team'},'status':'failed' if mode()=='no-crew-tools' else 'connected'}] if 'app_team' in sdk_servers else []) + ([{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'app','source':'sdk','status':'connected','tools':[{'name':'app_read_file'},{'name':'app_write_file'}]}])})
  elif name=='stop_task':
   (state/'child-stop-request').write_text(json.dumps(r));reply(i,{})
   if mode()=='native-child-background-late-tool':

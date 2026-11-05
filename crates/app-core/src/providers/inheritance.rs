@@ -19,13 +19,18 @@ pub struct InheritanceItem {
 
 impl Provider {
     #[must_use]
-    pub fn inheritance(self) -> Vec<InheritanceItem> {
+    pub fn inheritance(self, inherit_extensions: bool) -> Vec<InheritanceItem> {
         ["user_instructions", "project_instructions", "skills", "plugins", "mcp", "hooks"]
             .into_iter()
             .map(|item| InheritanceItem {
                 item: item.into(),
-                state: InheritanceState::Inherited,
+                state: if self == Provider::Claude && !inherit_extensions && matches!(item, "skills" | "plugins" | "mcp") {
+                    InheritanceState::Isolated
+                } else {
+                    InheritanceState::Inherited
+                },
                 reason: match item {
+                    "skills" | "plugins" | "mcp" if self == Provider::Claude && !inherit_extensions => Some("Disabled for new tasks in Settings. User instructions, settings and their hooks still load."),
                     "mcp" | "plugins" => Some("Uses configured platform integrations. External service charges are outside the app's model usage caps and are unreported unless the service provides them."),
                     _ => None,
                 }.map(str::to_owned),
@@ -37,9 +42,21 @@ impl Provider {
 mod tests {
     use super::*;
     #[test]
+    fn disabled_extensions_keep_instructions_hooks_and_codex_inherited() {
+        for provider in Provider::ALL {
+            for item in provider.inheritance(false) {
+                let isolated = provider == Provider::Claude
+                    && matches!(item.item.as_str(), "skills" | "plugins" | "mcp");
+                assert_eq!(item.state == InheritanceState::Isolated, isolated);
+                assert!(!isolated || item.reason.is_some());
+            }
+        }
+    }
+
+    #[test]
     fn native_connections_preserve_platform_customizations_and_explain_cost_scope() {
         for provider in Provider::ALL {
-            let items = provider.inheritance();
+            let items = provider.inheritance(true);
             assert_eq!(items.len(), 6);
             assert!(items
                 .iter()

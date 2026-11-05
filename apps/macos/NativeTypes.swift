@@ -624,6 +624,8 @@ struct AccountRemovalReply: Decodable, NativeValue {
 // Adapter behavior for each source (user_instructions, project_instructions,
 // skills, plugins, mcp, hooks). inherited allows the CLI's own loader; it does
 // not prove that a particular file was read. isolated always includes a reason.
+// Home reflects the setting for new tasks; existing tasks keep their snapshot.
+// User/project instructions and settings hooks stay inherited in either mode.
 struct CLIInheritance: Decodable, NativeValue {
   enum State: String, Decodable, Sendable { case inherited, isolated }
   let item: String
@@ -745,7 +747,14 @@ struct RecommendationUnavailable: Decodable, NativeValue {
   let message: String
 }
 
+// Desktop preference copied when a task is created. Missing saved preferences
+// default to true in the host. This currently controls Claude extensions only.
+struct TaskExecutionSettings: Decodable, Sendable {
+  let inherit_cli_extensions: Bool
+}
+
 struct HomeReply: Decodable, NativeValue {
+  let task_execution: TaskExecutionSettings
   struct NewTaskDefaults: Decodable, Sendable {
     // nil selects Let Lead choose or no folder, respectively.
     let team_id: Int64?

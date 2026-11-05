@@ -370,7 +370,7 @@ mod tests {
             crew: store.default_crew().unwrap().reference,
         };
         store
-            .create_chat_task_notified("chat", &crew, |_| {})
+            .create_chat_task_notified("chat", &crew, &crate::TaskSettings::default(), |_| {})
             .unwrap()
     }
 

@@ -681,6 +681,7 @@ impl Store {
             );
         }
         crate::task_plan::install(&db)?;
+        crate::task_settings::install(&db)?;
         crate::roles::install_recommendations(&db)?;
         crate::role_stop::install(&db)?;
         crate::lead_stop_reason::install(&db)?;

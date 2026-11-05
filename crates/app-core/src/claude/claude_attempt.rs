@@ -1038,6 +1038,7 @@ pub struct ClaudeAttempt {
     pub(super) last_prompt: Option<(String, i64)>,
     pub(super) session_instruction_bytes: u64,
     pub(crate) tools: crate::role_tools::Tools,
+    inherit_extensions: bool,
     pub(super) _runtime: tempfile::TempDir,
 }
 impl ClaudeAttempt {
@@ -1127,6 +1128,10 @@ impl ClaudeAttempt {
             store, &attempt,
         )?);
         native::configure(&mut spec, &addition)?;
+        let inherit_extensions = store.task_settings(attempt.task_id)?.inherit_cli_extensions;
+        if !inherit_extensions {
+            native::isolate_extensions(&mut spec, &store.task(attempt.task_id)?.workspace)?;
+        }
         let git = crate::git_protection::GitProtection::prepare(store, attempt.task_id)?;
         if let Some(git) = &git {
             git.environment(&mut spec)?;
@@ -1207,6 +1212,7 @@ impl ClaudeAttempt {
             requests: Default::default(),
             last_prompt: None,
             session_instruction_bytes: addition.len() as u64,
+            inherit_extensions,
             tools,
         };
         store.save_provider_state(id, &this.state)?;
@@ -1247,7 +1253,7 @@ impl ClaudeAttempt {
                 return Err(error);
             }
             let m = this.rpc(store, "mcp_status", json!({}))?;
-            native::validate_mcp(&m)?;
+            native::validate_mcp(&m, inherit_extensions)?;
             let dialog = this.rpc(store, "get_sandbox_dialog", json!({}))?;
             let rules = this.rpc(store, "list_permission_rules", json!({}))?;
             sandbox::verify(
@@ -1359,6 +1365,9 @@ impl ClaudeAttempt {
             .as_ref()
             .is_some_and(|s| s.preferences.speed == Speed::Fast);
         validate_native_settings(&settings, selected, fast)?;
+        if !self.inherit_extensions {
+            native::validate_extension_settings(&settings)?;
+        }
         self.refresh_quota_observation(store)
     }
     pub(super) fn refresh_quota_observation(&mut self, store: &mut Store) -> Result<()> {

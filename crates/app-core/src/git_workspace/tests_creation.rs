@@ -15,8 +15,14 @@ fn create(p: &mut Project, start: &GitStart, control: &GitCreationControl) -> Re
     let crew = CrewSelection::Saved {
         crew: p.store.default_crew()?.reference,
     };
-    p.store
-        .create_git_task_controlled("separate work", &p.source, start, &crew, control)
+    p.store.create_git_task_controlled(
+        "separate work",
+        &p.source,
+        start,
+        &crew,
+        &crate::TaskSettings::default(),
+        control,
+    )
 }
 
 #[test]
@@ -292,12 +298,26 @@ fn cancellation_before_creation_and_during_checkout_never_activates_or_touches_s
     }
     let control = GitCreationControl::new(notify);
     CANCEL_CHECKOUT.with_borrow_mut(|c| *c = Some(control.clone()));
-    assert!(create(&mut p, &start, &control).is_err());
+    let crew = CrewSelection::Saved {
+        crew: p.store.default_crew().unwrap().reference,
+    };
+    let settings = crate::TaskSettings {
+        inherit_cli_extensions: false,
+    };
+    assert!(p
+        .store
+        .create_git_task_controlled("interrupted", &p.source, &start, &crew, &settings, &control)
+        .is_err());
     CANCEL_CHECKOUT.with_borrow_mut(|c| *c = None);
     let snapshot = control.snapshot();
     assert_eq!(snapshot.phase, GitCreationPhase::CheckingOut);
     let id = snapshot.task_id.unwrap();
     assert_eq!(p.store.task(id).unwrap().state, TaskState::Blocked);
+    assert!(!p.store.task_settings(id).unwrap().inherit_cli_extensions);
+    assert!(p
+        .store
+        .pin_task_settings(id, &crate::TaskSettings::default())
+        .is_err());
     assert!(p.store.workflow(id).unwrap().is_none());
     assert_eq!(
         fs::read_to_string(p.source.join("tracked.txt")).unwrap(),

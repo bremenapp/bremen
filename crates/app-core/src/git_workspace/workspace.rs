@@ -1131,7 +1131,10 @@ impl Store {
         crew: Option<i64>,
     ) -> Result<Task> {
         self.create_git_task_with_configuration(request, source, base, None, None, |db| {
-            crate::crews::choose(db, crew)
+            Ok((
+                crate::crews::choose(db, crew)?,
+                crate::TaskSettings::default(),
+            ))
         })
     }
 
@@ -1145,7 +1148,10 @@ impl Store {
         planner: Option<i64>,
     ) -> Result<Task> {
         self.create_git_task_with_configuration(request, source, base, None, None, |db| {
-            crate::roles::snapshot(db, roles, planner)
+            Ok((
+                crate::roles::snapshot(db, roles, planner)?,
+                crate::TaskSettings::default(),
+            ))
         })
     }
 
@@ -1158,7 +1164,10 @@ impl Store {
         crew: &CrewSelection,
     ) -> Result<Task> {
         self.create_git_task_with_configuration(request, source, base, None, None, |db| {
-            crate::crews::select(db, crew)
+            Ok((
+                crate::crews::select(db, crew)?,
+                crate::TaskSettings::default(),
+            ))
         })
     }
 
@@ -1169,7 +1178,7 @@ impl Store {
         base: &str,
         control: Option<&GitCreationControl>,
         existing_task: Option<i64>,
-        select: impl FnOnce(&Connection) -> Result<CrewRef>,
+        select: impl FnOnce(&Connection) -> Result<(CrewRef, crate::TaskSettings)>,
     ) -> Result<Task> {
         ensure!(!request.trim().is_empty(), "request is required");
         if let Some(control) = control {
@@ -1259,7 +1268,7 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::trash::ensure_workspace_available(&tx, &source)?;
-        let reference = select(&tx)?;
+        let (reference, settings) = select(&tx)?;
         let pending_directory = tempfile::Builder::new()
             .prefix("task-")
             .tempdir_in(&manager)?;
@@ -1294,7 +1303,9 @@ impl Store {
                 "INSERT INTO tasks(id,request,workspace,state,initial_delivery) VALUES((SELECT value+1 FROM task_sequence),?1,?2,?3,'{\"state\":\"pending\"}')",
                 params![request, directory.to_str(), store::encode(&TaskState::Blocked)?],
             )?;
-            tx.last_insert_rowid()
+            let id = tx.last_insert_rowid();
+            crate::task_settings::pin(&tx, id, &settings)?;
+            id
         };
         crate::crews::attach(&tx, id, reference)?;
         crate::accounts::capture_labels(&tx, id, &crate::crews::revision(&tx, reference)?.config)?;

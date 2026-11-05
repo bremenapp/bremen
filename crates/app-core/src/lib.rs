@@ -86,6 +86,8 @@ mod store;
 mod task_chat;
 #[cfg(target_os = "macos")]
 pub use task_chat::ChatSettings;
+mod task_settings;
+pub use task_settings::TaskSettings;
 mod task_plan;
 pub use task_plan::{TaskPlan, TaskPlanDecision, TaskPlanItem};
 #[cfg(target_os = "macos")]

@@ -136,10 +136,88 @@ pub(super) fn configure(spec: &mut ProcessCommand, addition: &str) -> Result<()>
     Ok(())
 }
 
-pub(super) fn validate_mcp(value: &Value) -> Result<()> {
+/// Exclude user extensions without removing settings sources, instruction files,
+/// or hooks registered in settings. Plugin-owned hooks leave with their plugin.
+/// The SDK team server is registered separately by `initialize`.
+pub(super) fn isolate_extensions(
+    spec: &mut ProcessCommand,
+    workspace: &std::path::Path,
+) -> Result<()> {
+    let mut list = spec.clone();
+    list.args = ["plugin", "list", "--json"].map(Into::into).to_vec();
+    let inventory: Value =
+        serde_json::from_str(&crate::providers::compatibility::output(list, workspace)?)?;
+    let disabled = disabled_plugins(&inventory)?;
+    let index = spec
+        .args
+        .iter()
+        .position(|arg| arg == "--settings")
+        .context("missing Claude settings")?
+        + 1;
+    let mut settings: Value = serde_json::from_str(
+        spec.args[index]
+            .to_str()
+            .context("invalid Claude settings")?,
+    )?;
+    settings["enabledPlugins"] = disabled;
+    spec.args[index] = serde_json::to_string(&settings)?.into();
+    spec.args.extend([
+        "--disable-slash-commands".into(),
+        "--strict-mcp-config".into(),
+        "--mcp-config".into(),
+        r#"{"mcpServers":{}}"#.into(),
+    ]);
+    Ok(())
+}
+
+fn disabled_plugins(inventory: &Value) -> Result<Value> {
+    let mut disabled = serde_json::Map::new();
+    for plugin in inventory
+        .as_array()
+        .context("Claude plugin inventory is unavailable")?
+    {
+        let id = plugin
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .context("Claude plugin identity is missing")?;
+        // Built-in instruction support is not a user plugin.
+        if !id.ends_with("@builtin") {
+            disabled.insert(id.into(), Value::Bool(false));
+        }
+    }
+    Ok(Value::Object(disabled))
+}
+
+pub(super) fn validate_extension_settings(settings: &Value) -> Result<()> {
+    let plugins = settings
+        .pointer("/effective/enabledPlugins")
+        .and_then(Value::as_object)
+        .context("Claude plugin settings are unavailable")?;
     ensure!(
-        value.get("mcpServers").and_then(Value::as_array).is_some(),
-        "Claude MCP status is unavailable"
+        plugins
+            .iter()
+            .all(|(id, enabled)| id.ends_with("@builtin") || enabled == &Value::Bool(false)),
+        "Claude kept a user plugin enabled while task extensions are disabled"
+    );
+    Ok(())
+}
+
+pub(super) fn validate_mcp(value: &Value, inherit_extensions: bool) -> Result<()> {
+    let servers = value
+        .get("mcpServers")
+        .and_then(Value::as_array)
+        .context("Claude MCP status is unavailable")?;
+    ensure!(
+        inherit_extensions
+            || servers
+                .iter()
+                .all(|server| server["name"] == crate::role_tools::SERVER
+                    && server
+                        .get("config")
+                        .filter(|config| !config.is_null())
+                        .is_none_or(|config| config["type"] == "sdk")),
+        "Claude loaded an external MCP server while task extensions are disabled"
     );
     Ok(())
 }
@@ -921,5 +999,58 @@ impl ClaudeAttempt {
         self.state.settled_turn = self.state.turn_id.clone();
         self.state.deferred_turns.clear();
         store.save_provider_state(self.state.attempt_id, &self.state)
+    }
+}
+
+#[cfg(test)]
+mod extension_tests {
+    use super::*;
+
+    #[test]
+    fn plugin_inventory_disables_each_user_plugin_without_a_wildcard_or_builtin_override() {
+        let disabled = disabled_plugins(&json!([
+            {"id":"enabled@user","enabled":true},
+            {"id":"disabled@project","enabled":false},
+            {"id":"instructions@builtin","enabled":true},
+            {"id":"personal@skills-dir","enabled":true}
+        ]))
+        .unwrap();
+        assert_eq!(
+            disabled,
+            json!({"enabled@user":false,"disabled@project":false,"personal@skills-dir":false})
+        );
+        assert!(disabled_plugins(&json!({})).is_err());
+        assert!(disabled_plugins(&json!([{"enabled":true}])).is_err());
+    }
+
+    #[test]
+    fn enabled_plugins_from_higher_priority_settings_cannot_silently_restore_inheritance() {
+        assert!(validate_extension_settings(&json!({"effective":{"enabledPlugins":{"user@market":false,"instructions@builtin":true}}})).is_ok());
+        assert!(validate_extension_settings(
+            &json!({"effective":{"enabledPlugins":{"user@market":true}}})
+        )
+        .is_err());
+        assert!(validate_extension_settings(&json!({"effective":{}})).is_err());
+    }
+
+    #[test]
+    fn isolated_mcp_accepts_only_the_bremen_sdk_server() {
+        let own = json!({"mcpServers":[{"name":"app_team","config":{"type":"sdk"}}]});
+        assert!(validate_mcp(&own, false).is_ok());
+        // The SDK status contract makes config optional, including while connecting.
+        assert!(validate_mcp(
+            &json!({"mcpServers":[{"name":"app_team","status":"pending"}]}),
+            false
+        )
+        .is_ok());
+        assert!(validate_mcp(&json!({"mcpServers":[]}), false).is_ok());
+        for external in [
+            json!({"name":"user-server"}),
+            json!({"name":"app_team","config":{"type":"stdio"}}),
+        ] {
+            let status = json!({"mcpServers":[external]});
+            assert!(validate_mcp(&status, false).is_err());
+            assert!(validate_mcp(&status, true).is_ok());
+        }
     }
 }
