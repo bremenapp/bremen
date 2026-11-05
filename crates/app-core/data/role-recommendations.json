@@ -163,15 +163,15 @@
       "candidates": [
         {
           "model": "astra",
-          "effort": "max"
+          "effort": "high"
         },
         {
           "model": "opus",
-          "effort": "max"
+          "effort": "high"
         },
         {
           "model": "sol",
-          "effort": "max"
+          "effort": "high"
         }
       ]
     }
