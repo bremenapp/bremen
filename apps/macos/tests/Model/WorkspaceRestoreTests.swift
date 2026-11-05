@@ -22,10 +22,10 @@ private func boundary(_ phase: String, commit: Bool = true, error: String? = nil
   ])
 }
 private func receipt(_ phase: String = "restore", commit: Bool = true, error: String? = nil,
-  pending: Bool = false, applied: Bool = true, started: Bool = false) -> JSON {
+  pending: Bool = false, applied: Bool = true, started: Bool = false, laterCalls: Int64 = 2) -> JSON {
   .object([
     "checkpoint_id": .integer(20), "checkpoint": boundary(phase, commit: commit, error: error, pending: pending, applied: applied),
-    "role": .string("Coding"), "later_calls": .integer(2), "execution_started": .bool(started),
+    "role": .string("Coding"), "later_calls": .integer(laterCalls), "execution_started": .bool(started),
   ])
 }
 private func callSnapshots(writes: Bool = true, start: JSON = boundary("start"), end: JSON = boundary("end")) -> JSON {
@@ -50,9 +50,10 @@ func checkWorkspaceRestore() {
   precondition(model.canRestoreFiles)
   let files = model.attemptFiles
   files.load(model: model, attempt: 2)
+  precondition(!files.showsChanges, "Do not show loading text before a writing boundary is known")
   native.reply("attempt_snapshots", callSnapshots())
   native.reply("attempt_diff", fixtureJSON(#"{"attempt_id":2,"start_commit":"snapshot","end_commit":"snapshot","files":[{"path":[97],"display_path":"a","status":"added","additions":1,"deletions":0,"patch":"@@ -0,0 +1 @@\n+new\n","patch_omitted":false}],"patch":[],"total_bytes":0,"truncated":false}"#))
-  precondition(files.canRewind && files.diff?.files.count == 1 && files.reason == nil)
+  precondition(files.showsChanges && files.canRewind && files.diff?.files.count == 1 && files.reason == nil)
   precondition(model.changes == nil, "Call patches must not replace task changes")
   let reads = native.sentCount("attempt_diff")
   files.load(model: model, attempt: 2)
@@ -65,11 +66,22 @@ func checkWorkspaceRestore() {
   ] {
     files.load(model: model, attempt: 2)
     native.reply("attempt_snapshots", callSnapshots(start: start, end: end))
-    precondition(files.reason != nil && files.diff == nil && files.canRewind == canRewind)
+    precondition(files.showsChanges && files.reason != nil && files.diff == nil && files.canRewind == canRewind)
   }
   files.load(model: model, attempt: 2)
   native.reply("attempt_snapshots", callSnapshots(writes: false, start: .null, end: .null))
-  precondition(files.reason == "This call was read-only." && !files.canRewind)
+  precondition(!files.showsChanges && files.reason == nil && files.diff == nil && !files.canRewind)
+  let diffReads = native.sentCount("attempt_diff")
+  // A writing attempt without boundaries is either unmanaged or older history;
+  // neither is a failed capture, including when opening a different call.
+  for worktree in [false, true] {
+    model.poll(); native.reply("poll", restoreView(worktree: worktree))
+    files.load(model: model, attempt: 3)
+    precondition(!files.showsChanges)
+    native.reply("attempt_snapshots", replacing(callSnapshots(start: .null, end: .null), ["attempt_id": .integer(3)]))
+    precondition(!files.showsChanges && files.reason == nil && files.diff == nil && !files.canRewind)
+  }
+  precondition(native.sentCount("attempt_diff") == diffReads, "Calls without snapshots must not request a diff")
   model.poll(); native.reply("poll", restoreView(running: true))
   precondition(!model.canRestoreFiles)
   model.poll(); native.reply("poll", restoreView(worktree: false))
@@ -81,16 +93,28 @@ func checkWorkspaceRestore() {
   native.reply("action", .object(["control": fixtureControl("rewind")]))
   native.reply("poll", restoreView(receipt()))
   precondition(model.workspaceRestore?.action == "Undo")
-  precondition(model.workspaceRestore?.text == "Files rewound before Coding's call · 2 later calls")
+  precondition(model.workspaceRestoreNotice?.text == "Files rewound before Coding's call · 2 later calls also rewound")
+  // The host counts only writing calls. Read-only-only history supplies zero;
+  // mixed history supplies the writer count, and the line describes what rewound.
+  model.poll(); native.reply("poll", restoreView(receipt(laterCalls: 0)))
+  precondition(model.workspaceRestoreNotice?.text == "Files rewound before Coding's call")
+  model.poll(); native.reply("poll", restoreView(receipt(laterCalls: 1)))
+  precondition(model.workspaceRestoreNotice?.text == "Files rewound before Coding's call · 1 later call also rewound")
   model.recoverFiles()
   precondition(native.request("action")["action"]["action"].text == "undo_workspace_restore")
   precondition(native.request("action")["action"]["restore_checkpoint"].int == 20)
   native.reply("action", .object(["control": fixtureControl("rewind")]))
   native.reply("poll", restoreView(receipt("undo")))
   precondition(model.workspaceRestore?.action == nil)
-  model.poll(); native.reply("poll", restoreView(receipt(started: true), running: true))
-  model.poll(); native.reply("poll", restoreView(receipt(started: true)))
-  precondition(model.workspaceRestore?.action == nil, "Undo must stay gone when the next execution stops")
+  precondition(model.workspaceRestoreNotice != nil)
+  for phase in ["restore", "undo"] {
+    model.poll(); native.reply("poll", restoreView(receipt(phase), running: true))
+    precondition(model.workspaceRestoreNotice == nil, "Hide the successful line as soon as control reports execution")
+    model.poll(); native.reply("poll", restoreView(receipt(phase, started: true)))
+    precondition(model.workspaceRestoreNotice == nil, "The whole line stays hidden when execution stops")
+    model.openTask(1); native.reply("open_task", restoreView(receipt(phase, started: true)))
+    precondition(model.workspaceRestoreNotice == nil, "Reopening must not bring back a successful line")
+  }
 
   // Reopening has no local action history, but retains interrupted recovery.
   for backup in [false, true] {
@@ -106,6 +130,16 @@ func checkWorkspaceRestore() {
     model.recoverFiles()
     precondition(native.sentCount("action") == sent)
     native.reply("poll", restoreView(receipt(commit: backup, error: "Restore failed", applied: false)))
+    for running in [true, false] {
+      model.poll(); native.reply("poll", restoreView(receipt(commit: backup, error: "Restore failed", applied: false, started: true), running: running))
+      precondition(model.workspaceRestoreNotice?.failed == true, "Failed lines persist until recovery")
+      precondition(model.workspaceRestoreNotice?.action == (backup ? "Undo" : "Try again"))
+    }
+    model.recoverFiles()
+    precondition(native.request("action")["action"]["action"].text == (backup ? "undo_workspace_restore" : "restore_attempt"))
+    native.reply("action", .object(["control": fixtureControl("rewind")]))
+    native.reply("poll", restoreView(receipt(backup ? "undo" : "restore")))
+    precondition(model.workspaceRestoreNotice?.failed == false)
   }
   // A failure before creating a receipt stays on the footer and retries with a
   // fresh checkpoint. Selecting another task cannot reuse its files or actions.
@@ -114,6 +148,9 @@ func checkWorkspaceRestore() {
   native.reply("action", error: "The task changed")
   native.reply("poll", restoreView())
   precondition(model.rewindFailure != nil && model.error == nil)
+  model.poll(); native.reply("poll", restoreView(running: true))
+  precondition(model.rewindFailure != nil, "A failure before a receipt also remains until recovery")
+  model.poll(); native.reply("poll", restoreView())
   model.recoverFiles()
   native.reply("attempt_snapshots", callSnapshots())
   precondition(native.request("action")["action"]["checkpoint"].int == 10)

@@ -643,7 +643,6 @@ final class AppModel {
     // Keep recovery actions unavailable until the post-action read has told us
     // whether a backup was saved, including after a failed native action.
     if !busy { restoringFiles = false }
-    if value.control.running { rewindFailure = nil }
     if let saved = value.workspace_restore, saved.failed || saved.checkpoint.id != rewindFailureCheckpoint {
       rewindFailure = nil
     }
@@ -734,6 +733,11 @@ final class AppModel {
   var canRestoreFiles: Bool {
     canAct && !restoringFiles && control?.running == false && control?.recovery == nil
       && workspace?.mode == .gitWorktree && workspace?.retired != true
+  }
+  var workspaceRestoreNotice: WorkspaceRestoreStatus? {
+    guard let status = workspaceRestore,
+      status.failed || (!status.execution_started && control?.running != true) else { return nil }
+    return status
   }
   func rewindFiles(attempt: Int64, role: String, checkpoint: Int64) {
     restoreFiles(attempt: attempt, role: role, checkpoint: checkpoint, undo: nil)

@@ -1169,7 +1169,7 @@ fn native_rewind_role_footer_survives_reopen() -> Result<()> {
     )?;
     let status = host.current(None, None)?["workspace_restore"].clone();
     assert_eq!(status["role"], "Coding");
-    assert_eq!(status["later_calls"], 1);
+    assert_eq!(status["later_calls"], 0);
     assert_eq!(status["execution_started"], false);
     assert!(!task.workspace.join("result.txt").exists());
     host.dispatch(Request::Shutdown {})?;

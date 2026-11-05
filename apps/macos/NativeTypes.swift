@@ -1147,6 +1147,9 @@ struct WorkspaceSnapshotCheckpoint: Codable, Equatable, NativeValue {
   let workspace_snapshot: Snapshot?
 }
 struct AttemptSnapshotsReply: Codable, Equatable, NativeValue {
+  // Show call changes only for a writing attempt with a saved boundary, including
+  // a failed capture. No boundaries means read-only, unmanaged or older history;
+  // it must not appear as an unrecorded change.
   let attempt_id: Int64
   let writes_workspace: Bool
   // Echo with the current control and workflow revisions for restore/undo.
@@ -1167,10 +1170,12 @@ struct AttemptDiffReply: Codable, Equatable, NativeValue {
   let truncated: Bool
 }
 // Task-wide durable footer, present even when its role call is outside the loaded
-// history page. later_calls counts saved role attempts (including read-only),
-// excluding Lead turns, after the target and before the original rewind.
+// history page. later_calls counts saved workspace-writing role attempts after
+// the target and before the original rewind; read-only calls and Lead turns do
+// not count. It describes later writing calls also rewound, not all later calls.
 // execution_started uses admission's input checkpoint, never wall-clock order;
-// once true, Undo stays hidden even after that execution finishes or the app reopens.
+// once true, a successful footer stays hidden even after execution finishes or
+// the app reopens. A failed footer and its recovery action persist until recovery.
 struct WorkspaceRestoreStatus: Codable, Equatable, NativeValue {
   let checkpoint_id: Int64
   let checkpoint: WorkspaceSnapshotCheckpoint
@@ -1180,16 +1185,16 @@ struct WorkspaceRestoreStatus: Codable, Equatable, NativeValue {
   var snapshot: WorkspaceSnapshotCheckpoint.Snapshot? { checkpoint.workspace_snapshot }
   var failed: Bool { snapshot?.restore?.applied != true }
   var action: String? {
-    guard !execution_started else { return nil }
     if failed { return snapshot?.commit == nil ? "Try again" : "Undo" }
+    guard !execution_started else { return nil }
     return snapshot?.phase == .restore ? "Undo" : nil
   }
   var text: String {
     let point = "before \(role)'s call"
-    let calls = "\(later_calls) later \(later_calls == 1 ? "call" : "calls")"
-    if failed { return "Rewind \(point) unfinished · \(calls)" }
+    let calls = later_calls == 0 ? "" : " · \(later_calls) later \(later_calls == 1 ? "call" : "calls") also rewound"
+    if failed { return "Rewind \(point) unfinished" }
     if snapshot?.phase == .undo { return "Rewind \(point) undone" }
-    return "Files rewound \(point) · \(calls)"
+    return "Files rewound \(point)\(calls)"
   }
 }
 struct WorkspaceChanges: Codable, Equatable, NativeValue {

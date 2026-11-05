@@ -907,7 +907,7 @@ fn restore_footer_counts_saved_role_calls_and_expires_undo_on_admission() {
     let task = p.create();
     let original = start(&mut p, &task, true);
     finish(&mut p, &original);
-    // A later writer and read-only role both count; a Lead turn does not.
+    // Only the later writer counts; a read-only role and Lead turn do not.
     for writes in [true, false, false] {
         let call = start(&mut p, &task, writes);
         finish(&mut p, &call);
@@ -927,7 +927,7 @@ fn restore_footer_counts_saved_role_calls_and_expires_undo_on_admission() {
         .restore_attempt(task.id, original.id, expected)
         .unwrap();
     let status = p.store.workspace_restore_status(task.id).unwrap().unwrap();
-    assert_eq!(status.later_calls, 2);
+    assert_eq!(status.later_calls, 1);
     assert_eq!(status.role, "Coding");
     assert_eq!(status.checkpoint_id, restored.id);
     assert!(!status.execution_started);
@@ -959,5 +959,5 @@ fn restore_footer_counts_saved_role_calls_and_expires_undo_on_admission() {
     p.reopen();
     let status = p.store.workspace_restore_status(task.id).unwrap().unwrap();
     assert!(status.execution_started);
-    assert_eq!(status.later_calls, 2);
+    assert_eq!(status.later_calls, 1);
 }

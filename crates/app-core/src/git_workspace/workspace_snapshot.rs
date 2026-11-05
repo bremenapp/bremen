@@ -434,7 +434,7 @@ impl Store {
             "SELECT EXISTS(SELECT 1 FROM attempts WHERE task_id=?1 AND json_extract(data,'$.input_checkpoint')>=?2)",
             params![task_id, checkpoint.id], |r| r.get(0),
         )?;
-        // Count saved role attempts, including read-only calls, not Lead turns or
+        // Count saved writing role attempts, not read-only calls, Lead turns or
         // loaded thread rows. Undo retains the original rewind's call boundary.
         let mut boundary = checkpoint.clone();
         while let Some(id) = boundary
@@ -446,7 +446,7 @@ impl Store {
             boundary = self.checkpoint(id)?;
         }
         let later_calls: i64 = self.db.query_row(
-            "SELECT count(*) FROM attempts WHERE task_id=?1 AND id>?2 AND json_extract(data,'$.parent_attempt') IS NOT NULL AND coalesce(json_extract(data,'$.input_checkpoint'),0)<?3",
+            "SELECT count(*) FROM attempts WHERE task_id=?1 AND id>?2 AND json_extract(data,'$.parent_attempt') IS NOT NULL AND json_extract(data,'$.assignment.writes_workspace')=1 AND coalesce(json_extract(data,'$.input_checkpoint'),0)<?3",
             params![task_id, original.id, boundary.id], |r| r.get(0),
         )?;
         Ok(Some(WorkspaceRestoreStatus {
