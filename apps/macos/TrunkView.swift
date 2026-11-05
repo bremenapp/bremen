@@ -1158,10 +1158,6 @@ struct RoleConversationView: View {
     .background(Palette.sheet)
   }
   private var commands: [CommandRecord] { render.work["all"]?.commands ?? [] }
-  // A finished role runs nothing, whatever a command's last record says.
-  private func verb(_ line: ThreadActivityLine) -> String {
-    line.verb == "Running" && branch.state == .done ? "Ran" : line.verb
-  }
   // Paths read from the task's folder, and a reply's first line reads as words, not markdown.
   private func shown(_ line: ThreadActivityLine) -> String {
     var text = line.mono ? line.text : String(ParsedMarkdown.inline(line.text).characters)
@@ -1173,7 +1169,7 @@ struct RoleConversationView: View {
       ForEach(render.activity) { line in
         HStack(spacing: 12) {
           Image(systemName: "checkmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.quiet).frame(width: 12)
-          Text("\(Text(verb(line)).font(Typeface.text(13)).foregroundColor(line.failed ? Palette.red : Palette.ink)) \(Text(shown(line)).font(line.mono ? Typeface.mono(12.5) : Typeface.text(13)))")
+          Text("\(Text(line.verb).font(Typeface.text(13)).foregroundColor(line.failed ? Palette.red : Palette.ink)) \(Text(shown(line)).font(line.mono ? Typeface.mono(12.5) : Typeface.text(13)))")
             .foregroundStyle(Palette.ink).lineLimit(2)
         }
       }
