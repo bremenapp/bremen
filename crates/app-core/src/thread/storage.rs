@@ -839,6 +839,65 @@ fn refresh_cancelled_receipts(db: &Connection, task: i64) -> Result<()> {
     )
 }
 
+// Old projections keyed tool observations by journal sequence, so output or
+// commentary between start and completion left two command records. Reassemble
+// only those cached tool rows, preserving the journal and thread revisions.
+fn restore_tool_rows(db: &Connection, task: i64) -> Result<()> {
+    let legacy = db.prepare(
+        "SELECT id,ordinal,segment,data FROM thread_rows WHERE task_id=?1 AND id LIKE 'event-%' AND json_extract(data,'$.payload.kind')='tool' ORDER BY ordinal",
+    )?
+        .query_map([task], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if legacy.is_empty() {
+        return Ok(());
+    }
+    let mut dirty = BTreeSet::new();
+    for (old_id, ordinal, segment, raw) in legacy {
+        let mut value: Row = store::decode(raw)?;
+        let Some(TimelinePayload::Tool { activity }) = &value.payload else {
+            continue;
+        };
+        let id = Row::tool_key(value.attempt_id, activity);
+        dirty.extend(value.attempt_id);
+        if let Some(mut previous) = row(db, task, &id)? {
+            if let (
+                Some(TimelinePayload::Tool { activity: before }),
+                Some(TimelinePayload::Tool { activity: after }),
+            ) = (&mut previous.payload, &mut value.payload)
+            {
+                let started = before.started_ms.or(after.started_ms);
+                before.started_ms = started;
+                after.started_ms = started;
+            }
+            if previous.last_sequence > value.last_sequence {
+                value = previous;
+            }
+            value.id = id.clone();
+            db.execute(
+                "UPDATE thread_rows SET data=?3,segment=CASE WHEN ordinal>?4 THEN ?5 ELSE segment END,ordinal=min(ordinal,?4) WHERE task_id=?1 AND id=?2",
+                params![task, id, store::encode(&value)?, ordinal, segment],
+            )?;
+            db.execute(
+                "DELETE FROM thread_rows WHERE task_id=?1 AND id=?2",
+                params![task, old_id],
+            )?;
+        } else {
+            value.id = id.clone();
+            db.execute(
+                "UPDATE thread_rows SET id=?3,data=?4 WHERE task_id=?1 AND id=?2",
+                params![task, old_id, id, store::encode(&value)?],
+            )?;
+        }
+    }
+    let context = saved_context(db, task)?.context("missing thread context")?;
+    let input = input(db, task, &context)?;
+    let mut update = Update::try_new(db, task)?;
+    for attempt in dirty {
+        project_chapter(&mut update, &input, attempt)?;
+    }
+    update.finish(&context, false)
+}
+
 // Older projections dropped the original Files block when a direct question
 // added another segment. Repair only finished, questioned branches whose saved
 // tool rows prove that a file block is missing; leave the journal untouched.
@@ -959,6 +1018,7 @@ impl Store {
         }
         self.settle_thread_streams(task_id)?;
         let tx = self.db.unchecked_transaction()?;
+        restore_tool_rows(&tx, task_id)?;
         refresh_cancelled_receipts(&tx, task_id)?;
         restore_role_files(&tx, task_id)?;
         restore_question_identity(&tx, task_id)?;

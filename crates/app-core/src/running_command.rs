@@ -88,3 +88,97 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+    use crate::{AgentToolStatus, Outcome, StopEvidence, StopScope};
+
+    #[test]
+    fn attempt_end_and_recovery_interrupt_only_unobserved_commands() -> Result<()> {
+        for (outcome, recover, confirmed) in [
+            (Outcome::Succeeded, false, true),
+            (Outcome::Failed, false, true),
+            (Outcome::Cancelled, false, true),
+            (Outcome::Fallback, false, true),
+            (Outcome::Failed, true, true),
+            (Outcome::Failed, false, false),
+        ] {
+            let mut p = crate::supervisor::tests::Project::new();
+            let mut expected = vec![];
+            for (item, status, exit_code) in [
+                ("unknown", AgentToolStatus::Running, None),
+                ("success", AgentToolStatus::Completed, Some(0)),
+                ("failure", AgentToolStatus::Failed, Some(7)),
+                ("denied", AgentToolStatus::Declined, None),
+            ] {
+                let mut run = p.store.record_agent_tool(AgentToolRun {
+                    started_ms: None,
+                    display: None,
+                    id: 0,
+                    attempt_id: p.attempt.id,
+                    turn_id: "turn".into(),
+                    item_id: item.into(),
+                    status: AgentToolStatus::Running,
+                    tool: AgentTool::Command {
+                        command: "fixture".into(),
+                        directory: ".".into(),
+                        exit_code: None,
+                        output: Some("partial output".into()),
+                        output_truncated: true,
+                    },
+                })?;
+                if status != AgentToolStatus::Running {
+                    run.status = status;
+                    if let AgentTool::Command {
+                        exit_code: code, ..
+                    } = &mut run.tool
+                    {
+                        *code = exit_code;
+                    }
+                    run = p.store.record_agent_tool(run)?;
+                } else {
+                    run.status = AgentToolStatus::Interrupted;
+                }
+                expected.push(run);
+            }
+            let evidence = StopEvidence {
+                scope: StopScope::OwnedProcesses,
+                provider_finished: true,
+                owned_processes_stopped: confirmed,
+                external_writers_stopped: false,
+                confirmed_by: None,
+                detail: "fixture stop observation".into(),
+            };
+            if outcome == Outcome::Succeeded {
+                let before = p.store.thread_open(p.task.id, 40)?;
+                p.store.db.execute_batch("CREATE TRIGGER fail_command_end BEFORE INSERT ON timeline_entries WHEN json_extract(NEW.data,'$.text')='Command · Result unobserved' BEGIN SELECT RAISE(FAIL,'fixture command persistence failure'); END;")?;
+                assert!(p
+                    .store
+                    .finish_attempt(p.attempt.id, outcome, evidence.clone())
+                    .is_err());
+                assert!(p.store.attempt(p.attempt.id)?.ended_ms.is_none());
+                assert_eq!(
+                    p.store.agent_tools(p.task.id, 0, 100)?[0].status,
+                    AgentToolStatus::Running
+                );
+                assert!(p
+                    .store
+                    .thread_changes(p.task.id, before.head_revision)?
+                    .items
+                    .is_empty());
+                p.store.db.execute_batch("DROP TRIGGER fail_command_end")?;
+            }
+            if recover {
+                p.store.reconcile_stop(p.attempt.id, evidence)?;
+            } else {
+                p.store.finish_attempt(p.attempt.id, outcome, evidence)?;
+            }
+            assert_eq!(p.store.agent_tools(p.task.id, 0, 100)?, expected);
+            assert!(p.store.running_commands(p.task.id)?.is_empty());
+            let reopened = Store::open(&p.root.path().join("tasks.sqlite"))?;
+            assert_eq!(reopened.agent_tools(p.task.id, 0, 100)?, expected);
+        }
+        Ok(())
+    }
+}

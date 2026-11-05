@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 pub enum AgentToolStatus {
     Running,
     Completed,
+    /// The owning attempt ended without an observed tool result.
+    Interrupted,
     Failed,
     Declined,
 }
@@ -97,6 +99,34 @@ pub(crate) fn observe_files(root: &std::path::Path, paths: &[String]) -> Vec<Obs
             Some(ObservedFile { path, state })
         })
         .collect()
+}
+
+/// End unobserved commands in the same transaction as their owning attempt.
+/// Preserve outputs and exit codes; attempt success is not command success.
+pub(crate) fn interrupt_commands(db: &rusqlite::Connection, attempt: i64) -> Result<()> {
+    let mut query = db.prepare(
+        "SELECT id,task_id,data FROM agent_tools WHERE attempt_id=?1 AND json_extract(data,'$.status')='Running' AND json_type(data,'$.tool.Command')='object' ORDER BY id",
+    )?;
+    let commands = query
+        .query_map([attempt], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, task, raw) in commands {
+        let mut run: AgentToolRun = store::decode(raw)?;
+        run.id = id;
+        run.status = AgentToolStatus::Interrupted;
+        db.execute(
+            "UPDATE agent_tools SET data=json_set(data,'$.status','Interrupted') WHERE id=?1",
+            [id],
+        )?;
+        crate::timeline::audit(db, task, Some(attempt), "agent_tool", &run)?;
+    }
+    Ok(())
 }
 
 impl Store {
