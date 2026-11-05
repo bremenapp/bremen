@@ -21,4 +21,6 @@ pub(crate) use workspace::{
     current_paths, current_status, ensure_no_nested_git, for_workspace, revision, validate_managed,
     GitWorkspaceBusy, Lock,
 };
-pub(crate) use workspace_snapshot::{ensure_no_workspace_restore, save_attempt_snapshot};
+pub(crate) use workspace_snapshot::{
+    capture_attempt_snapshot, ensure_no_workspace_restore, save_attempt_snapshot,
+};

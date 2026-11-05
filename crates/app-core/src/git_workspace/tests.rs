@@ -39,7 +39,7 @@ use tempfile::TempDir;
 #[path = "tests_creation.rs"]
 mod creation;
 #[path = "tests_snapshot.rs"]
-mod snapshots;
+pub(super) mod snapshots;
 
 thread_local! {
     static DIFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };

@@ -1390,15 +1390,28 @@ impl Store {
             "admitted",
             &(policy, observations),
         )?;
+        tx.commit()?;
+        drop(live);
         #[cfg(target_os = "macos")]
-        crate::git_workspace::save_attempt_snapshot(
-            &tx,
+        if let Some(snapshot) = crate::git_workspace::capture_attempt_snapshot(
+            &self.db,
             &self.path,
             &value,
             crate::SnapshotPhase::Start,
-            input.workspace_revision,
-        )?;
-        tx.commit()?;
+        )? {
+            let tx = self
+                .db
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let current = attempt(&tx, value.id)?;
+            ensure!(current.ended_ms.is_none(), "attempt already ended");
+            crate::git_workspace::save_attempt_snapshot(
+                &tx,
+                &current,
+                snapshot,
+                input.workspace_revision,
+            )?;
+            tx.commit()?;
+        }
         Ok(value)
     }
 
@@ -1630,6 +1643,17 @@ impl Store {
                 })
             })
             .transpose()?;
+        #[cfg(target_os = "macos")]
+        let snapshot = if observed.is_some() {
+            crate::git_workspace::capture_attempt_snapshot(
+                &self.db,
+                &self.path,
+                &attempt(&self.db, id)?,
+                crate::SnapshotPhase::End,
+            )?
+        } else {
+            None
+        };
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1652,12 +1676,11 @@ impl Store {
             #[cfg(target_os = "macos")]
             let revision = {
                 let revision = observed.map(|o| o.revision);
-                if let Some(revision) = &revision {
+                if let (Some(revision), Some(snapshot)) = (&revision, snapshot) {
                     crate::git_workspace::save_attempt_snapshot(
                         &tx,
-                        &self.path,
                         &value,
-                        crate::SnapshotPhase::End,
+                        snapshot,
                         revision.clone(),
                     )?;
                 }

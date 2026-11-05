@@ -1,6 +1,6 @@
 use super::workspace::{
     args, diff_trees, entry, git, identity, load, metadata, oid, paths, relative, tree, validate,
-    without_filters, Lock,
+    without_filters, GitFiles, Lock,
 };
 use crate::{
     store, Attempt, AttemptDiff, AttemptSnapshots, Checkpoint, GitWorkspace, SnapshotPhase, Store,
@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// A pending backup is the restore lease. It survives host death and keeps
+/// A pending restore checkpoint is the restore lease. It survives host death and keeps
 /// admission/cleanup out until explicit recovery obtains the inherited Git lock.
 pub(crate) fn ensure_no_workspace_restore(
     db: &Connection,
@@ -58,6 +58,8 @@ fn capture(lock: &Lock, workspace: &GitWorkspace, reference: &str) -> Result<Str
     ensure!(!workspace.retired, "Restore the managed worktree first");
     let root = &workspace.directory;
     let head = oid(&metadata(lock, root, true, &["rev-parse", "HEAD"])?)?;
+    #[cfg(test)]
+    super::tests::snapshots::during_capture();
     let mut selected = paths(lock, root, true)?;
     selected.include_baseline = false;
     let temporary = tempfile::Builder::new().prefix("snapshot-").tempdir()?;
@@ -107,56 +109,71 @@ fn capture(lock: &Lock, workspace: &GitWorkspace, reference: &str) -> Result<Str
     Ok(commit)
 }
 
-pub(crate) fn save_attempt_snapshot(
-    db: &Connection,
-    database: &Path,
-    attempt: &Attempt,
-    phase: SnapshotPhase,
-    revision: String,
-) -> Result<()> {
-    if !attempt.assignment.writes_workspace {
-        return Ok(());
-    }
-    let Some(workspace) = load(db, attempt.task_id)?.filter(|g| g.worktree.is_some()) else {
-        return Ok(());
-    };
-    let phase_name = match phase {
+fn has_snapshot(db: &Connection, attempt: &Attempt, phase: SnapshotPhase) -> Result<bool> {
+    let phase = match phase {
         SnapshotPhase::Start => "start",
         SnapshotPhase::End => "end",
         _ => anyhow::bail!("Invalid attempt snapshot phase"),
     };
-    let exists: bool = db.query_row(
+    Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM checkpoints WHERE task_id=?1 AND json_extract(data,'$.attempt_id')=?2 AND json_extract(data,'$.workspace_snapshot.phase')=?3)",
-        params![attempt.task_id, attempt.id, phase_name], |r| r.get(0),
-    )?;
-    if exists {
-        return Ok(());
+        params![attempt.task_id, attempt.id, phase], |r| r.get(0),
+    )?)
+}
+
+/// Capture while the durable execution lease excludes other workspace writers,
+/// without holding SQLite's writer. The caller persists this result only after
+/// rechecking the lease in its short transaction; CLI launch waits for that save.
+pub(crate) fn capture_attempt_snapshot(
+    db: &Connection,
+    database: &Path,
+    attempt: &Attempt,
+    phase: SnapshotPhase,
+) -> Result<Option<WorkspaceSnapshot>> {
+    if !attempt.assignment.writes_workspace || has_snapshot(db, attempt, phase)? {
+        return Ok(None);
     }
+    let Some(workspace) = load(db, attempt.task_id)?.filter(|g| g.worktree.is_some()) else {
+        return Ok(None);
+    };
     store::owns_lease(db, attempt)?;
-    let task = store::task(db, attempt.task_id)?;
-    let progress = store::latest_checkpoint(db, task.id)?
-        .map(|c| c.progress)
-        .unwrap_or_default();
-    let mut checkpoint =
-        store::save_checkpoint_record(db, &task, Some(attempt), progress, revision)?;
     let result = (|| {
         let lock = Lock::at(&database.with_extension("git-lock"))?;
         capture(
             &lock,
             &workspace,
-            &format!("{}{}", prefix(db, task.id)?, checkpoint.id),
+            &format!("{}attempt-{}", prefix(db, attempt.task_id)?, attempt.id),
         )
     })();
     let (commit, error) = match result {
         Ok(commit) => (Some(commit), None),
         Err(error) => (None, Some(format!("{error:#}"))),
     };
-    checkpoint.workspace_snapshot = Some(WorkspaceSnapshot {
+    Ok(Some(WorkspaceSnapshot {
         phase,
         commit,
         error,
         restore: None,
-    });
+    }))
+}
+
+pub(crate) fn save_attempt_snapshot(
+    db: &Connection,
+    attempt: &Attempt,
+    snapshot: WorkspaceSnapshot,
+    revision: String,
+) -> Result<()> {
+    store::owns_lease(db, attempt)?;
+    if has_snapshot(db, attempt, snapshot.phase)? {
+        return Ok(());
+    }
+    let task = store::task(db, attempt.task_id)?;
+    let progress = store::latest_checkpoint(db, task.id)?
+        .map(|c| c.progress)
+        .unwrap_or_default();
+    let mut checkpoint =
+        store::save_checkpoint_record(db, &task, Some(attempt), progress, revision)?;
+    checkpoint.workspace_snapshot = Some(snapshot);
     put(db, &checkpoint)
 }
 
@@ -244,9 +261,30 @@ fn compare(
 
 /// Check every obstructing file before mutation. Git checkout/reset can delete
 /// ignored obstructions, so those paths are explicitly protected here.
-fn restore_files(lock: &Lock, workspace: &GitWorkspace, commit: &str) -> Result<()> {
+fn restore_files(lock: &Lock, workspace: &GitWorkspace, backup: &str, commit: &str) -> Result<()> {
     validate(workspace)?;
     let root = &workspace.directory;
+    let changed = metadata(
+        lock,
+        root,
+        true,
+        &[
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "--no-renames",
+            "-r",
+            "-z",
+            backup,
+            commit,
+            "--",
+        ],
+    )?;
+    let changed: BTreeSet<_> = changed
+        .split(|c| *c == 0)
+        .filter(|p| !p.is_empty())
+        .map(relative)
+        .collect::<Result<_>>()?;
     let current = paths(lock, root, true)?.selected;
     let target = metadata(
         lock,
@@ -258,7 +296,10 @@ fn restore_files(lock: &Lock, workspace: &GitWorkspace, commit: &str) -> Result<
         .split(|c| *c == 0)
         .filter(|p| !p.is_empty())
         .map(relative)
-        .collect::<Result<_>>()?;
+        .collect::<Result<BTreeSet<_>>>()?
+        .intersection(&changed)
+        .cloned()
+        .collect();
     let ignored = metadata(
         lock,
         root,
@@ -304,7 +345,7 @@ fn restore_files(lock: &Lock, workspace: &GitWorkspace, commit: &str) -> Result<
         }
     }
     let mut remove = Vec::new();
-    for path in &current {
+    for path in current.intersection(&changed) {
         if let Some((absolute, info)) = entry(root, path)? {
             ensure!(
                 info.is_file() || info.is_symlink(),
@@ -334,11 +375,30 @@ fn restore_files(lock: &Lock, workspace: &GitWorkspace, commit: &str) -> Result<
                 .with_context(|| format!("A directory blocks restoring {}", path.display()))?;
         }
     }
-    let mut values = without_filters(lock, root, true)?;
-    values.extend(args(&["read-tree", "--reset", commit]));
-    git(lock, root, true, &values, None, None, 1024)?;
-    let mut values = without_filters(lock, root, true)?;
-    values.extend(args(&["checkout-index", "--all", "--force"]));
+    // Only changed target paths are materialized through a private index. The
+    // real index follows HEAD so snapshot-only files remain untracked.
+    let temporary = tempfile::tempdir()?;
+    let index = temporary.path().join("index");
+    let files = Some(GitFiles {
+        index: &index,
+        objects: None,
+    });
+    let overrides = without_filters(lock, root, true)?;
+    if !target.is_empty() {
+        let mut values = overrides.clone();
+        values.extend(args(&["read-tree", commit]));
+        git(lock, root, true, &values, None, files, 1024)?;
+        let mut records = Vec::new();
+        for path in &target {
+            records.extend_from_slice(path.as_os_str().as_encoded_bytes());
+            records.push(0);
+        }
+        let mut values = overrides.clone();
+        values.extend(args(&["checkout-index", "--force", "-z", "--stdin"]));
+        git(lock, root, true, &values, Some(&records), files, 1024)?;
+    }
+    let mut values = overrides;
+    values.extend(args(&["read-tree", "--reset", "HEAD"]));
     git(lock, root, true, &values, None, None, 1024)?;
     Ok(())
 }
@@ -366,9 +426,9 @@ impl Store {
         )
     }
 
-    /// The durable backup holds a restore lease from before file mutation until
+    /// The durable restore checkpoint holds a lease from before backup capture until
     /// the resulting fingerprint is committed. Branch refs and HEAD stay put;
-    /// the real index becomes the snapshot tree.
+    /// only changed files are written and the real index follows HEAD.
     pub fn restore_attempt(
         &mut self,
         task_id: i64,
@@ -456,14 +516,14 @@ impl Store {
                 "Stop the task before restoring files"
             );
         }
-        let revision = store::task_workspace_revision(&tx, &task.workspace)?;
-        let mut saved =
-            store::save_checkpoint_record(&tx, &task, None, previous.progress, revision)?;
-        // If backup fails, nothing in the workspace or index has changed.
-        let backup = capture(
-            &lock,
-            &workspace,
-            &format!("{}{}", prefix(&tx, task_id)?, saved.id),
+        // Reserve the folder before the backup, so Git and fingerprint reads
+        // need no SQLite writer. Until the backup is durable no files may change.
+        let mut saved = store::save_checkpoint_record(
+            &tx,
+            &task,
+            None,
+            previous.progress,
+            previous.workspace_revision,
         )?;
         saved.workspace_snapshot = Some(WorkspaceSnapshot {
             phase: if undo_of.is_some() {
@@ -471,7 +531,7 @@ impl Store {
             } else {
                 SnapshotPhase::Restore
             },
-            commit: Some(backup),
+            commit: None,
             error: None,
             restore: Some(WorkspaceRestore {
                 attempt_id,
@@ -486,8 +546,31 @@ impl Store {
         tx.execute("UPDATE checkpoints SET data=json_set(data,'$.workspace_snapshot.restore.pending',json('false')) WHERE task_id=?1 AND json_extract(data,'$.workspace_snapshot.restore.pending')=1", [task_id])?;
         put(&tx, &saved)?;
         tx.commit()?;
-        let result = restore_files(&lock, &workspace, &target)
-            .and_then(|()| store::task_workspace_revision(&self.db, &task.workspace));
+        let result = (|| {
+            let revision = store::task_workspace_revision(&self.db, &task.workspace)?;
+            let backup = capture(
+                &lock,
+                &workspace,
+                &format!("{}{}", prefix(&self.db, task_id)?, saved.id),
+            )?;
+            let tx = self
+                .db
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            ensure!(
+                store::latest_checkpoint(&tx, task_id)?.map(|c| c.id) == Some(saved.id),
+                "The restore checkpoint changed"
+            );
+            saved.workspace_revision = revision;
+            saved
+                .workspace_snapshot
+                .as_mut()
+                .context("Missing restore record")?
+                .commit = Some(backup.clone());
+            put(&tx, &saved)?;
+            tx.commit()?;
+            restore_files(&lock, &workspace, &backup, &target)?;
+            store::task_workspace_revision(&self.db, &task.workspace)
+        })();
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -529,12 +612,15 @@ impl Store {
                     .as_mut()
                     .context("Missing restore record")?
                     .pending = lock.child_running.get();
+                let backup_saved = snapshot.commit.is_some();
                 put(&tx, &saved)?;
                 tx.commit()?;
-                Err(error.context(format!(
-                    "Restore failed; undo backup is checkpoint {}",
-                    saved.id
-                )))
+                Err(error.context(if backup_saved {
+                    format!("Restore failed; undo backup is checkpoint {}", saved.id)
+                } else {
+                    "Snapshot backup failed; no workspace files were changed. Retry the restore."
+                        .into()
+                }))
             }
         }
     }
@@ -644,6 +730,7 @@ mod tests {
     /// same managed worktree; alternating order reduces warm-cache bias. No
     /// timing threshold: this checks snapshot stability and prints measurements.
     #[test]
+    #[ignore = "clones Bremen and measures 20 snapshot/fingerprint pairs; run explicitly"]
     fn bremen_snapshot_and_fingerprint_measurement() -> Result<()> {
         let temporary = tempfile::tempdir()?;
         let source = temporary.path().join("bremen");

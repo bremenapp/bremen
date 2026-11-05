@@ -1113,8 +1113,10 @@ struct FileChange: Codable, Equatable, NativeValue {
 // Call boundaries exist only for workspace-writing attempts in managed Git
 // worktrees. A missing end is not an empty diff. A boundary with a null commit
 // and an error cannot be restored; old checkpoints omit workspace_snapshot.
-// Restore and undo require an idle task. They change the worktree and index,
-// keep HEAD and branch positions, and checkpoint the result before admission.
+// Restore and undo require an idle task. They write only paths changed between
+// the backup and target snapshots, reset the index to HEAD, and keep snapshot-only
+// files untracked. HEAD and branch positions stay put; admission waits for the
+// resulting checkpoint.
 // Lead and resumed writing sessions receive a Bremen notice on their next input;
 // model conversations retain their existing messages. These contracts are not
 // connected to Swift views yet.
@@ -1125,7 +1127,8 @@ struct WorkspaceSnapshotCheckpoint: Codable, Equatable, NativeValue {
       let attempt_id: Int64
       let target_commit: String
       let undo_of: Int64?
-      // An interrupted restore retains its lease. Undo its backup to recover.
+      // An interrupted restore retains its lease. Undo its backup to recover;
+      // if capture never saved a backup, retry the restore.
       let pending: Bool
       let applied: Bool
     }

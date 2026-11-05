@@ -4,6 +4,30 @@ use crate::{
     ModelPolicy, Policy, Preference, Purpose, QuotaLimit, QuotaObservation, SnapshotPhase,
 };
 
+thread_local! {
+    static CAPTURE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+pub(in crate::git_workspace) fn during_capture() {
+    if let Some(hook) = CAPTURE.with_borrow_mut(Option::take) {
+        hook();
+    }
+}
+struct CaptureHook;
+impl CaptureHook {
+    fn install(hook: impl FnOnce() + 'static) -> Self {
+        CAPTURE.with_borrow_mut(|slot| {
+            assert!(slot.is_none());
+            *slot = Some(Box::new(hook));
+        });
+        Self
+    }
+}
+impl Drop for CaptureHook {
+    fn drop(&mut self) {
+        CAPTURE.with_borrow_mut(|slot| *slot = None);
+    }
+}
+
 fn assignment(writes: bool) -> Assignment {
     Assignment {
         purpose: Some(if writes {
@@ -211,12 +235,6 @@ fn restore_and_undo_preserve_exact_trees_and_do_not_move_head() {
         .reconcile_workspace(task.id, Progress::default())
         .unwrap();
     let a = start(&mut p, &task, true);
-    let start_snapshot = p
-        .store
-        .attempt_snapshots(task.id, a.id)
-        .unwrap()
-        .start
-        .unwrap();
     fs::remove_file(task.workspace.join("untracked")).unwrap();
     fs::remove_file(task.workspace.join("tracked.txt")).unwrap();
     fs::create_dir(task.workspace.join("tracked.txt")).unwrap();
@@ -240,10 +258,14 @@ fn restore_and_undo_preserve_exact_trees_and_do_not_move_head() {
     let head = git(&p, &task, &["rev-parse", "HEAD"]);
     let expected = checkpoint(&p, &task);
     let restored = p.store.restore_attempt(task.id, a.id, expected).unwrap();
-    assert_eq!(
-        git(&p, &task, &["write-tree"]),
-        tree_id(&p, &task, commit(&start_snapshot))
-    );
+    assert_eq!(git(&p, &task, &["write-tree"]), tree_id(&p, &task, "HEAD"));
+    assert!(String::from_utf8_lossy(&git(
+        &p,
+        &task,
+        &["ls-files", "--others", "--exclude-standard"]
+    ))
+    .lines()
+    .any(|p| p == "untracked"));
     assert_eq!(
         fs::read(task.workspace.join("tracked.txt")).unwrap(),
         b"base\n"
@@ -260,10 +282,14 @@ fn restore_and_undo_preserve_exact_trees_and_do_not_move_head() {
         .store
         .undo_workspace_restore(task.id, restored.id, restored.id)
         .unwrap();
-    assert_eq!(
-        git(&p, &task, &["write-tree"]),
-        tree_id(&p, &task, commit(&restored))
-    );
+    assert_eq!(git(&p, &task, &["write-tree"]), tree_id(&p, &task, "HEAD"));
+    assert!(String::from_utf8_lossy(&git(
+        &p,
+        &task,
+        &["ls-files", "--others", "--exclude-standard"]
+    ))
+    .lines()
+    .any(|p| p == "user-after-call"));
     assert_eq!(
         fs::read(task.workspace.join("user-after-call")).unwrap(),
         b"user edit after the end snapshot\n"
@@ -387,14 +413,14 @@ fn failed_start_is_recorded_once_and_does_not_block_execution() {
     assert!(before.workspace_snapshot.as_ref().unwrap().commit.is_none());
     assert!(before.workspace_snapshot.as_ref().unwrap().error.is_some());
     drop(lock);
-    super::super::save_attempt_snapshot(
+    assert!(super::super::capture_attempt_snapshot(
         &p.store.db,
         &p.store.path,
         &a,
         SnapshotPhase::Start,
-        before.workspace_revision.clone(),
     )
-    .unwrap();
+    .unwrap()
+    .is_none());
     let after = p
         .store
         .attempt_snapshots(task.id, a.id)
@@ -541,4 +567,310 @@ fn an_interrupted_restore_keeps_its_backup_and_excludes_admission_until_undo() {
     );
     let next = start(&mut p, &task, true);
     finish(&mut p, &next);
+}
+
+#[test]
+fn restore_and_undo_leave_unchanged_files_and_untracked_status_intact() {
+    use std::os::unix::fs::MetadataExt;
+    use std::time::SystemTime;
+
+    let mut p = Project::new();
+    fs::write(p.source.join("stable"), "unchanged tracked file\n").unwrap();
+    fs::write(p.source.join("mode-only"), "unchanged bytes\n").unwrap();
+    std::os::unix::fs::symlink("stable", p.source.join("stable-link")).unwrap();
+    p.git(&["add", "stable", "mode-only", "stable-link"]);
+    p.git(&["commit", "-m", "stable file"]);
+    let task = p.create();
+    fs::write(
+        task.workspace.join("untracked-stable"),
+        "unchanged untracked file\n",
+    )
+    .unwrap();
+    fs::write(task.workspace.join("-odd\nname"), "before\n").unwrap();
+    let stable = ["stable", "untracked-stable", "stable-link"];
+    for name in stable {
+        fs::File::options()
+            .write(true)
+            .open(task.workspace.join(name))
+            .unwrap()
+            .set_times(
+                fs::FileTimes::new()
+                    .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)),
+            )
+            .unwrap();
+    }
+    let identity = |name: &str| {
+        let meta = fs::symlink_metadata(task.workspace.join(name)).unwrap();
+        (meta.ino(), meta.modified().unwrap())
+    };
+    let before = stable.map(identity);
+    p.store
+        .reconcile_workspace(task.id, Progress::default())
+        .unwrap();
+    let a = start(&mut p, &task, true);
+    fs::set_permissions(
+        task.workspace.join("mode-only"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    fs::write(task.workspace.join("tracked.txt"), "changed\n").unwrap();
+    fs::write(task.workspace.join("-odd\nname"), "after\n").unwrap();
+    finish(&mut p, &a);
+    // Also clear a user's staged entry without rewriting the unchanged file.
+    git(&p, &task, &["add", "untracked-stable"]);
+    let expected = checkpoint(&p, &task);
+    let restored = p.store.restore_attempt(task.id, a.id, expected).unwrap();
+    assert_eq!(stable.map(identity), before);
+    assert_eq!(
+        fs::metadata(task.workspace.join("mode-only"))
+            .unwrap()
+            .mode()
+            & 0o111,
+        0
+    );
+    assert_eq!(
+        fs::read(task.workspace.join("tracked.txt")).unwrap(),
+        b"base\n"
+    );
+    assert_eq!(
+        fs::read(task.workspace.join("-odd\nname")).unwrap(),
+        b"before\n"
+    );
+    assert_eq!(git(&p, &task, &["write-tree"]), tree_id(&p, &task, "HEAD"));
+    let untracked = git(
+        &p,
+        &task,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    );
+    for path in ["untracked-stable", "-odd\nname"] {
+        assert!(untracked.split(|b| *b == 0).any(|p| p == path.as_bytes()));
+    }
+    let undone = p
+        .store
+        .undo_workspace_restore(task.id, restored.id, restored.id)
+        .unwrap();
+    assert_eq!(stable.map(identity), before);
+    assert_eq!(
+        fs::metadata(task.workspace.join("mode-only"))
+            .unwrap()
+            .mode()
+            & 0o111,
+        0o111
+    );
+    assert_eq!(
+        fs::read(task.workspace.join("-odd\nname")).unwrap(),
+        b"after\n"
+    );
+    assert_eq!(git(&p, &task, &["write-tree"]), tree_id(&p, &task, "HEAD"));
+    assert_eq!(
+        git(
+            &p,
+            &task,
+            &["ls-files", "--others", "--exclude-standard", "-z"]
+        ),
+        untracked
+    );
+    // An already matching tree performs no worktree writes either.
+    let restored = p.store.restore_attempt(task.id, a.id, undone.id).unwrap();
+    let same = fs::symlink_metadata(task.workspace.join("tracked.txt")).unwrap();
+    p.store.restore_attempt(task.id, a.id, restored.id).unwrap();
+    let after = fs::symlink_metadata(task.workspace.join("tracked.txt")).unwrap();
+    assert_eq!(
+        (same.ino(), same.modified().unwrap()),
+        (after.ino(), after.modified().unwrap())
+    );
+}
+
+#[test]
+fn start_and_end_capture_allow_other_connections_to_write_while_retaining_the_lease() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let mut p = Project::new();
+    let task = p.create();
+    let other = p.create();
+    let other_attempt = start(&mut p, &other, false);
+    let (during_start, started) = {
+        let mut writer = Store::open(&p.store.path).unwrap();
+        writer.db.busy_timeout(Duration::ZERO).unwrap();
+        let workspace = task.workspace.clone();
+        let other_id = other_attempt.id;
+        let ran = Rc::new(Cell::new(false));
+        let completed = ran.clone();
+        let hook = CaptureHook::install(move || {
+            // The real capture has already run Git and still holds its Git lock.
+            // A zero timeout makes this fail immediately if it owns SQLite's writer.
+            writer.request_stop(other_id, Outcome::Cancelled).unwrap();
+            assert!(crate::store::workspace_free(&writer.db, &workspace).is_err());
+            completed.set(true);
+        });
+        (hook, ran)
+    };
+    let a = start(&mut p, &task, true);
+    assert!(started.get());
+    drop(during_start);
+    assert!(p
+        .store
+        .attempt_snapshots(task.id, a.id)
+        .unwrap()
+        .start
+        .unwrap()
+        .workspace_snapshot
+        .unwrap()
+        .commit
+        .is_some());
+    // No provider is launched by this fixture; admission returns only after capture.
+    assert_eq!(
+        p.store
+            .db
+            .query_row(
+                "SELECT count(*) FROM processes WHERE attempt_id=?1",
+                [a.id],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    let mut writer = Store::open(&p.store.path).unwrap();
+    writer.db.busy_timeout(Duration::ZERO).unwrap();
+    let workspace = task.workspace.clone();
+    let ended = Rc::new(Cell::new(false));
+    let completed = ended.clone();
+    let _during_end = CaptureHook::install(move || {
+        writer
+            .request_stop(other_attempt.id, Outcome::Cancelled)
+            .unwrap();
+        writer.request_stop(a.id, Outcome::Cancelled).unwrap();
+        assert!(crate::store::workspace_free(&writer.db, &workspace).is_err());
+        completed.set(true);
+    });
+    finish(&mut p, &a);
+    assert!(ended.get());
+    assert_eq!(
+        p.store.attempt(a.id).unwrap().outcome,
+        Some(Outcome::Cancelled)
+    );
+    assert!(p
+        .store
+        .attempt_snapshots(task.id, a.id)
+        .unwrap()
+        .end
+        .unwrap()
+        .workspace_snapshot
+        .unwrap()
+        .commit
+        .is_some());
+    assert!(crate::store::workspace_free(&p.store.db, &task.workspace).is_ok());
+}
+
+#[test]
+fn capture_cannot_save_after_losing_its_execution_lease() {
+    for end in [false, true] {
+        let mut p = Project::new();
+        let task = p.create();
+        let a = end.then(|| start(&mut p, &task, true));
+        let writer = Store::open(&p.store.path).unwrap();
+        writer.db.busy_timeout(Duration::ZERO).unwrap();
+        let _hook = CaptureHook::install(move || {
+            writer
+                .db
+                .execute("DELETE FROM leases WHERE task_id=?1", [task.id])
+                .unwrap();
+        });
+        if let Some(a) = a {
+            assert!(p
+                .store
+                .finish_attempt(a.id, Outcome::Succeeded, evidence())
+                .is_err());
+            assert!(p
+                .store
+                .attempt_snapshots(task.id, a.id)
+                .unwrap()
+                .end
+                .is_none());
+            assert!(p.store.attempt(a.id).unwrap().ended_ms.is_none());
+        } else {
+            assert!(try_start(&mut p, &task, true).is_err());
+            let a = &p.store.report(task.id).unwrap().attempts[0].attempt;
+            assert!(p
+                .store
+                .attempt_snapshots(task.id, a.id)
+                .unwrap()
+                .start
+                .is_none());
+        }
+    }
+}
+
+#[test]
+fn restore_backup_capture_allows_database_writes_and_reserves_the_workspace() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let mut p = Project::new();
+    let task = p.create();
+    let a = start(&mut p, &task, true);
+    fs::write(task.workspace.join("tracked.txt"), "after\n").unwrap();
+    finish(&mut p, &a);
+    let expected = checkpoint(&p, &task);
+    let writer = Store::open(&p.store.path).unwrap();
+    writer.db.busy_timeout(Duration::ZERO).unwrap();
+    let workspace = task.workspace.clone();
+    let ran = Rc::new(Cell::new(false));
+    let completed = ran.clone();
+    let _hook = CaptureHook::install(move || {
+        // A separate writer commits while the backup's Git capture is in progress.
+        writer
+            .rename_task(task.id, "Renamed during backup")
+            .unwrap();
+        assert!(crate::store::workspace_free(&writer.db, &workspace).is_err());
+        completed.set(true);
+    });
+    let restored = p.store.restore_attempt(task.id, a.id, expected).unwrap();
+    assert!(ran.get());
+    assert_eq!(
+        fs::read(task.workspace.join("tracked.txt")).unwrap(),
+        b"base\n"
+    );
+    assert_eq!(
+        git(
+            &p,
+            &task,
+            &["show", &format!("{}:tracked.txt", commit(&restored))]
+        ),
+        b"after\n"
+    );
+}
+
+#[test]
+fn restore_interrupted_before_backup_can_retry_without_touching_files() {
+    let mut p = Project::new();
+    let task = p.create();
+    let a = start(&mut p, &task, true);
+    fs::write(task.workspace.join("tracked.txt"), "after\n").unwrap();
+    finish(&mut p, &a);
+    let expected = checkpoint(&p, &task);
+    let restored = p.store.restore_attempt(task.id, a.id, expected).unwrap();
+    // Simulate the durable reservation before any backup or checkout was saved.
+    fs::write(task.workspace.join("tracked.txt"), "after\n").unwrap();
+    p.store.db.execute("UPDATE checkpoints SET data=json_set(data,'$.workspace_snapshot.commit',NULL,'$.workspace_snapshot.restore.pending',json('true'),'$.workspace_snapshot.restore.applied',json('false')) WHERE id=?1", [restored.id]).unwrap();
+    p.reopen();
+    assert!(try_start(&mut p, &task, true).is_err());
+    assert!(p.store.trash_task(task.id).is_err());
+    assert!(p
+        .store
+        .undo_workspace_restore(task.id, restored.id, restored.id)
+        .is_err());
+    let retried = p.store.restore_attempt(task.id, a.id, restored.id).unwrap();
+    assert_eq!(
+        fs::read(task.workspace.join("tracked.txt")).unwrap(),
+        b"base\n"
+    );
+    p.store
+        .undo_workspace_restore(task.id, retried.id, retried.id)
+        .unwrap();
+    assert_eq!(
+        fs::read(task.workspace.join("tracked.txt")).unwrap(),
+        b"after\n"
+    );
 }
