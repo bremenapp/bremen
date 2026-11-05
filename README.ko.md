@@ -36,4 +36,4 @@ open target/macos/release/Bremen.app
 
 작업 중에는 `./scripts/check.sh`를 실행한다. `./scripts/check-native-core.sh`는 코어와 Native 데이터 계약을 오프라인으로 확인한다.
 
-PR을 열기 전에는 `./scripts/check.sh --all`을 실행한다. Rust 테스트에는 Node.js와 npm도 필요하며, 스크립트가 로컬과 CI 모두 [테스트 의존성 잠금 파일](tools/test-cli/package-lock.json)의 CLI를 설치한다. 이 테스트는 별도 CLI 홈과 로컬 모의 서버를 사용하며 로그인이나 실구독 호출이 필요하지 않다.
+PR을 열기 전에는 `./scripts/check.sh --all`을 실행한다. 일반 검사는 모의 CLI를 사용하며, 전체 검사는 Codex·Claude의 CLI 호환성 단계를 별도로 실행한다. 이 단계에는 Node.js와 npm이 필요하고 [테스트 의존성 잠금 파일](tools/test-cli/package-lock.json)의 두 CLI를 설치한다. `./scripts/check-cli.sh`로 이 단계만 실행할 수도 있다. 두 제공사 모두 별도 CLI 홈과 로컬 모의 서버를 사용하며 로그인이나 실구독 호출이 필요하지 않다.

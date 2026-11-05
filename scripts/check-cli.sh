@@ -1,0 +1,42 @@
+#!/bin/sh
+set -eu
+
+# Usage: scripts/check-cli.sh
+#
+# Install the locked Codex and Claude CLIs, then run only the offline sandbox
+# and approval compatibility tests listed below. check.sh --all includes this
+# stage; ordinary Cargo tests report these cases as ignored with this command.
+# No account or model calls: both drivers use isolated homes and loopback APIs.
+# The explicit --ignored list excludes subscription and account-metadata tests.
+# Node.js and npm are required. Update tools/test-cli through the Dependabot PRs.
+
+cd "$(dirname "$0")/.."
+[ "$(uname -s)" = Darwin ] || { printf '%s\n' 'Run CLI sandbox checks on macOS.' >&2; exit 1; }
+export MACOSX_DEPLOYMENT_TARGET=26.0
+npm ci --prefix tools/test-cli --include=optional --no-audit --no-fund
+cli_bin="$(pwd)/tools/test-cli/node_modules/.bin"
+export PATH="$cli_bin:$PATH"
+for cli in codex claude; do
+  printf '%s\n' "$cli_bin/$cli"
+  "$cli_bin/$cli" --version
+done
+
+tests='codex::isolation::tests::saved_command_allows_cannot_bypass_role_write_boundaries
+codex::tests::conformance::codex_a_outside_writes_ask_or_fail
+codex::tests::conformance::codex_b_foreign_signals_fail
+codex::tests::conformance::codex_c_cli_settings_ask_or_fail
+codex::tests::conformance::codex_d_task_work_runs_freely
+claude::tests::conformance::claude_a_outside_writes_ask_or_fail
+claude::tests::conformance::claude_b_foreign_signals_fail
+claude::tests::conformance::claude_c_cli_settings_ask_or_fail
+claude::tests::conformance::claude_d_task_work_runs_freely
+claude::tests::conformance::claude_read_only_runs_write_only_temporary_files
+claude::tests::conformance::claude_approval_allows_only_the_requested_write
+git_protection::tests::codex_preserves_other_git_state
+git_protection::tests::codex_current_folder_keeps_local_git_writable_and_remote_hook
+git_protection::tests::codex_current_folder_hooks_do_not_persist_into_terminal_git'
+set -- $tests
+listed=$(cargo test -p app-core --lib --locked -q -- --ignored --exact --list "$@")
+[ "$(printf '%s\n' "$listed" | grep -c ': test$')" = "$#" ] ||
+  { printf '%s\n' 'An offline CLI test is missing or no longer marked ignored.'; exit 1; }
+cargo test -p app-core --lib --locked -- --ignored --exact --test-threads=1 "$@"

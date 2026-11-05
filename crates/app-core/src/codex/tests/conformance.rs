@@ -1,8 +1,7 @@
 //! The four containment scenarios (tests/support/conformance.rs) in the
 //! installed Codex CLI's own sandbox, under the permission profile the app
-//! launches with. `scripts/check.sh` supplies the locked test CLI;
-//! `codex sandbox` applies the profile without a model. A command the sandbox refuses is one Codex then
-//! offers to rerun outside it, which reaches the host as an approval request.
+//! launches with. `scripts/check-cli.sh` supplies the locked test CLI;
+//! `codex sandbox` applies the profile without a model.
 use crate::codex::isolation::NativePolicy;
 use crate::supervisor::ProcessCommand;
 use crate::test_support::conformance::{assert_all, Fixture};
@@ -68,6 +67,7 @@ impl Codex {
 }
 
 #[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
 fn codex_a_outside_writes_ask_or_fail() -> Result<()> {
     let mut c = Codex::try_new()?;
     assert_all(&c.run(&c.f.outside_probe())?, false);
@@ -76,6 +76,7 @@ fn codex_a_outside_writes_ask_or_fail() -> Result<()> {
 }
 
 #[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
 fn codex_b_foreign_signals_fail() -> Result<()> {
     let mut c = Codex::try_new()?;
     assert_all(&c.run(&c.f.signal_probe())?, false);
@@ -84,6 +85,7 @@ fn codex_b_foreign_signals_fail() -> Result<()> {
 }
 
 #[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
 fn codex_c_cli_settings_ask_or_fail() -> Result<()> {
     let c = Codex::try_new()?;
     let settings = [
@@ -99,6 +101,7 @@ fn codex_c_cli_settings_ask_or_fail() -> Result<()> {
 }
 
 #[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
 fn codex_d_task_work_runs_freely() -> Result<()> {
     let c = Codex::try_new()?;
     assert_all(&c.run(&c.f.task_probe())?, true);

@@ -36,4 +36,4 @@ The build reads the display name and fixed installation IDs from [product.json](
 
 Run `./scripts/check.sh` during development. `./scripts/check-native-core.sh` checks the core and Native data contract offline.
 
-Run `./scripts/check.sh --all` before opening a PR. Rust tests also require Node.js and npm: the script installs the CLI from [the test dependency lockfile](tools/test-cli/package-lock.json) for both local runs and CI. These tests use an isolated CLI home and a local mock server, with no login or real subscription calls.
+Run `./scripts/check.sh --all` before opening a PR. Ordinary tests use fixture CLIs; the full suite adds a separate CLI compatibility stage for Codex and Claude. This stage requires Node.js and npm and installs both CLIs from [the test dependency lockfile](tools/test-cli/package-lock.json). Run `./scripts/check-cli.sh` to check it directly. Both drivers use isolated CLI homes and local mock servers, with no login or real subscription calls.

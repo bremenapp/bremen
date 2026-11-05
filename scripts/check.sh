@@ -12,11 +12,10 @@ set -eu
 # cases run separately; concurrent CLI and Git checks inside each case stay enabled.
 # It waits while another checkout on this Mac runs --all so the full runs do
 # not compete for resources used by timing-sensitive process tests.
-# Before Rust tests, npm ci installs tools/test-cli/package-lock.json and puts
-# that CLI first on PATH in this process. Node.js and npm are required; the
-# test-cli log records the executable and version. Local runs and CI use the
-# same lockfile, which Dependabot updates through PRs running these checks.
-# Sandbox tests use a loopback fixture and isolated home, without a subscription.
+# Ordinary Rust tests use fixture CLIs. --all also runs scripts/check-cli.sh
+# as a separate cli-compatibility stage with the locked Codex and Claude CLIs.
+# That stage needs Node.js and npm; it records versions and uses only isolated
+# homes and loopback APIs. Run it directly when editing provider boundaries.
 #
 # Each step prints one line; a failed step prints its log tail locally and its
 # full log in GitHub Actions, including failures before later test binaries.
@@ -56,14 +55,6 @@ step() {
     fi
     exit 1
   fi
-}
-
-test_cli() {
-  npm ci --prefix tools/test-cli --ignore-scripts --no-audit --no-fund || return $?
-  cli_bin="$(pwd)/tools/test-cli/node_modules/.bin"
-  export PATH="$cli_bin:$PATH"
-  printf '%s\n' "$cli_bin/codex"
-  "$cli_bin/codex" --version
 }
 
 # Keep short fixture startup/cleanup checks in a separate serial pass.
@@ -123,9 +114,9 @@ if [ -n "$all" ]; then
   step fmt cargo fmt --all --check
   step rust-style cargo run -p rust-style --locked --quiet
   step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
-  step test-cli test_cli
   step rust-tests rust_tests
   step serial-tests serial_tests
+  step cli-compatibility ./scripts/check-cli.sh
   step macos ./scripts/test-macos.sh
   exit 0
 fi
@@ -175,9 +166,6 @@ if [ -n "$rust" ]; then
   step rust-style cargo run -p rust-style --locked --quiet
   step style-tests cargo test -p rust-style --locked
   step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
-fi
-if [ -n "$core_lib$core_tests$desktop" ]; then
-  step test-cli test_cli
 fi
 if [ "$core_lib" = all ]; then
   step core-unit cargo test -p app-core --lib --locked -- $skip

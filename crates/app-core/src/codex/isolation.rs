@@ -186,6 +186,7 @@ mod tests {
     use std::process::Stdio;
 
     #[test]
+    #[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
     fn saved_command_allows_cannot_bypass_role_write_boundaries() -> Result<()> {
         for writes in [true, false] {
             check_native_write_boundary(writes)?;
@@ -203,10 +204,6 @@ mod tests {
         let store = Store::open(&root.join("control.db"))?;
         let mut spec = ProcessCommand::new("codex".into());
         let policy = NativePolicy::apply(&mut spec, &store, &workspace, &home, writes, None)?;
-        let mut config = json!({"permissions":{&policy.name:policy.profile},"features":{"exec_permission_approvals":false,"request_permissions_tool":true}});
-        policy.verify(&config)?;
-        config["features"]["exec_permission_approvals"] = json!(true);
-        assert!(policy.verify(&config).is_err());
         let mut child = Command::new("/usr/bin/python3")
             .args([
                 "-B",
@@ -314,7 +311,10 @@ mod tests {
         let store = Store::open(&root.join("control.db"))?;
         let mut spec = ProcessCommand::new("/usr/bin/python3".into());
         let policy = NativePolicy::apply(&mut spec, &store, &workspace, &root, false, None)?;
-        policy.verify(&json!({"permissions":{&policy.name:policy.profile},"features":{"exec_permission_approvals":false,"request_permissions_tool":true}}))?;
+        let mut config = json!({"permissions":{&policy.name:policy.profile},"features":{"exec_permission_approvals":false,"request_permissions_tool":true}});
+        policy.verify(&config)?;
+        config["features"]["exec_permission_approvals"] = json!(true);
+        assert!(policy.verify(&config).is_err());
         let output = Command::new(&spec.program)
             .args(["-c", r#"
 import pathlib, subprocess, sys

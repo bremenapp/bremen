@@ -3,12 +3,14 @@ Messages API, so its real sandbox and permission handling execute tool calls
 without a subscription or model.
 
 stdin: {"program", "args", "env", "remove", "cwd", "config", "calls": [tool_use input...]}
-stdout: {"dialog", "permissions", "results"}; every permission request is denied.
+stdout: {"dialog", "permissions", "results"}; only Write requests for paths in
+"approve" receive an approval. Every other request is denied.
 """
-import http.server, json, os, socketserver, subprocess, sys, threading, uuid
+import http.server, json, os, signal, socketserver, subprocess, sys, tempfile, threading, uuid
 
 job = json.load(sys.stdin)
 calls = list(job["calls"])
+expected_results = {call["id"] for call in calls}
 lock = threading.Lock()
 results = {}
 
@@ -67,7 +69,8 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 env = {k: v for k, v in os.environ.items() if k not in job["remove"]}
 env.update(job["env"])
 env.update({"ANTHROPIC_API_KEY": "sk-ant-fixture", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_address[1]}", "CLAUDE_CONFIG_DIR": job["config"], "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
-cli = subprocess.Popen([job["program"]] + job["args"], cwd=job["cwd"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+stderr = tempfile.TemporaryFile(mode="w+t")
+cli = subprocess.Popen([job["program"]] + job["args"], cwd=job["cwd"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True, start_new_session=True)
 replies, permissions, finished = {}, [], threading.Event()
 
 
@@ -91,8 +94,11 @@ def read():
             request = m["request"]
             answer = {}
             if request.get("subtype") == "can_use_tool":
-                permissions.append({"tool": request.get("tool_name"), "input": request.get("input")})
-                answer = {"behavior": "deny", "message": "Denied by fixture"}
+                allowed = (request.get("tool_name") == "Write" and
+                    request.get("input", {}).get("file_path") in job.get("approve", []))
+                permissions.append({"tool": request.get("tool_name"), "input": request.get("input"), "allowed": allowed})
+                answer = ({"behavior": "allow", "updatedInput": request["input"]} if allowed
+                    else {"behavior": "deny", "message": "Denied by fixture"})
             send({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": answer}})
         elif m.get("type") == "result":
             finished.set()
@@ -103,19 +109,31 @@ def control(subtype):
     rid = uuid.uuid4().hex
     replies[rid] = [threading.Event(), None]
     send({"type": "control_request", "request_id": rid, "request": {"subtype": subtype}})
-    replies[rid][0].wait(30)
+    assert replies[rid][0].wait(30), f"No response to {subtype}"
+    assert replies[rid][1] is not None, f"Missing response to {subtype}"
     return replies[rid][1]
 
 
-threading.Thread(target=read, daemon=True).start()
-control("initialize")
-dialog = control("get_sandbox_dialog")
-rules = control("list_permission_rules")
-send({"type": "user", "message": {"role": "user", "content": "run the fixture calls"}})
-finished.wait(120)
-cli.stdin.close()
 try:
-    cli.wait(15)
-except subprocess.TimeoutExpired:
-    cli.kill()
-json.dump({"dialog": (dialog or {}).get("response"), "rules": (rules or {}).get("response"), "permissions": permissions, "results": results}, sys.stdout)
+    threading.Thread(target=read, daemon=True).start()
+    control("initialize")
+    dialog = control("get_sandbox_dialog")
+    rules = control("list_permission_rules")
+    send({"type": "user", "message": {"role": "user", "content": "run the fixture calls"}})
+    assert finished.wait(120), 'The offline Claude turn did not finish'
+    assert not calls and set(results) == expected_results, {"unsubmitted": calls, "results": results}
+    json.dump({"dialog": (dialog or {}).get("response"), "rules": (rules or {}).get("response"), "permissions": permissions, "results": results}, sys.stdout)
+except BaseException:
+    stderr.seek(0)
+    sys.stderr.write(stderr.read())
+    raise
+finally:
+    cli.stdin.close()
+    try:
+        cli.wait(15)
+    except subprocess.TimeoutExpired:
+        os.killpg(cli.pid, signal.SIGKILL)
+        cli.wait()
+    cli.stdout.close()
+    stderr.close()
+    server.shutdown()
