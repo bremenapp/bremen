@@ -291,22 +291,14 @@ fn claude_managed_worktree_keeps_the_remote_guard_and_gc_settings() -> Result<()
     Ok(())
 }
 
-// Codex itself is exercised when installed; CI keeps the configuration contract
-// tests and runs this CLI check only on hosts that have the supported executable.
 #[test]
 fn codex_preserves_other_git_state() -> Result<()> {
-    if Command::new("codex").arg("--version").output().is_err() {
-        return Ok(());
-    }
     managed("codex")
 }
 
 #[test]
 fn current_folder_keeps_local_git_writable_and_remote_hook() -> Result<()> {
     for provider in ["claude", "codex"] {
-        if provider == "codex" && Command::new("codex").arg("--version").output().is_err() {
-            continue;
-        }
         let f = Fixture::try_new(false, false)?;
         git(&f.source, &["branch", "current-folder-local"])?;
         f.succeeds(provider, &["branch", "-D", "current-folder-local"])?;
@@ -321,9 +313,6 @@ fn hook_bypass_has_explicit_limits() -> Result<()> {
     // The supported Claude/Codex command sandboxes do not bind remote Git
     // updates to a commit receipt. Exercise real Git against disposable remotes.
     for provider in ["claude", "codex"] {
-        if provider == "codex" && Command::new("codex").arg("--version").output().is_err() {
-            continue;
-        }
         let remote = Fixture::try_new(true, true)?;
         remote.succeeds(
             provider,
@@ -337,9 +326,6 @@ fn hook_bypass_has_explicit_limits() -> Result<()> {
 #[test]
 fn current_folder_hooks_do_not_persist_into_terminal_git() -> Result<()> {
     for provider in ["claude", "codex"] {
-        if provider == "codex" && Command::new("codex").arg("--version").output().is_err() {
-            continue;
-        }
         for config in [None, Some("[gc]\n\tauto = 17\n")] {
             let f = Fixture::with_worktree_config(false, true, config)?;
             let common = f.source.join(".git/config");

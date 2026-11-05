@@ -20,7 +20,7 @@ import time
 fixture = json.loads(sys.stdin.readline())
 codex = shutil.which('codex')
 if codex is None:
-    sys.exit('Offline permission tests require codex on PATH (CI uses @openai/codex@0.164.0); no login or subscription is needed.')
+    sys.exit('Offline permission tests require the test CLI; run ./scripts/check.sh to install it. No login or subscription is needed.')
 root = Path(fixture['root'])
 workspace = root / 'workspace'
 home = root / 'codex-home'

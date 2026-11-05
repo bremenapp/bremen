@@ -73,6 +73,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - Diff의 동시 변경 검사는 `crates/app-core/src/presentation/workspace_read.rs`에 둔다. 비교 뒤 작업 활동이 바뀌면 파일 목록 대신 `updating`을 반환하며, 표시에서 쓰지 않는 파일별 작성자 계산은 하지 않는다.
 - 화면 담당자는 승인 선택지·요청 역할과 대기 수·Plan 출처·멈춤 사유·Chat 설정·역할 중단과 복원·실행 시간·서버 목록과 중단을 연결한다. 코어 구현과 화면 연결·실구독 검증은 별도로 확인한다.
 - `scripts/check-native-core.sh`는 화면과 독립적으로 Native 응답을 디코딩하고 Swift 요청을 Rust로 되돌려 확인한다. 검사 코드는 `apps/macos/Bridge/CoreContractCheck.swift`에 둔다.
+- `tools/test-cli`는 실제 샌드박스 검사에 쓰는 CLI의 npm 의존성과 잠금 파일을 둔다. `scripts/check.sh`가 로컬과 CI에서 같은 의존성을 준비하며, `.github/dependabot.yml`의 업데이트 PR도 전체 검사를 거친다.
 
 ## 저장 이력 호환
 
