@@ -30,6 +30,15 @@ import Foundation
         precondition(fields["unavailable_efforts"] == nil && fields["unavailable_speeds"] == nil)
       }
     }
+    let snapshots = try decode(AttemptSnapshotsReply.self, "call_snapshots")
+    let callDiff = try decode(AttemptDiffReply.self, "call_diff")
+    precondition(snapshots.start?.workspace_snapshot?.phase == .start)
+    precondition(snapshots.end?.workspace_snapshot?.phase == .end)
+    precondition(snapshots.start?.workspace_snapshot?.commit == callDiff.start_commit)
+    precondition(snapshots.end?.workspace_snapshot?.commit == callDiff.end_commit)
+    precondition(snapshots.latest_restore?.workspace_snapshot?.restore?.applied == true)
+    precondition(snapshots.latest_restore?.workspace_snapshot?.commit != nil)
+    precondition(callDiff.files.contains { $0.display_path == "result.txt" })
     let changes = try decode(WorkspaceChanges.self, "changes")
     precondition(changes.updating == true && changes.files.isEmpty)
     precondition(home.chats.contains { $0.id == chatID })
@@ -81,6 +90,14 @@ import Foundation
     try append(NativeRequests.WorkspaceRetryInfo(task_id: taskID))
     try append(NativeRequests.RetryWorkspace(task_id: taskID, token: workspaceRetry.retry!.token))
     try append(NativeRequests.SetTaskExtensions(enabled: false))
+    try append(NativeRequests.AttemptSnapshots(task_id: taskID, session: running.session, attempt_id: snapshots.attempt_id))
+    try append(NativeRequests.AttemptDiff(task_id: taskID, session: running.session, attempt_id: snapshots.attempt_id))
+    try append(NativeRequests.Action(task_id: taskID, action: .restoreAttempt(
+      session: running.session, revision: running.revision, workflow: running.workflow_revision,
+      checkpoint: snapshots.checkpoint_id!, attempt: snapshots.attempt_id)))
+    try append(NativeRequests.Action(task_id: taskID, action: .undoWorkspaceRestore(
+      session: running.session, revision: running.revision, workflow: running.workflow_revision,
+      checkpoint: snapshots.checkpoint_id!, restore: snapshots.latest_restore!.id)))
     let reasons = try decode([LeadStopReason].self, "reasons")
     precondition(reasons == [.signedOut, .disconnected, .other])
     FileHandle.standardOutput.write(try JSONEncoder().encode(requests))

@@ -135,6 +135,50 @@ pub(super) fn attach_patches(files: &mut [FileChange], bytes: &[u8], truncated: 
     }
 }
 
+/// Both task previews and saved call comparisons use these exact flags and
+/// limits. The optional index/object storage belongs only to live previews.
+pub(super) fn diff_trees(
+    lock: &Lock,
+    root: &Path,
+    own: bool,
+    commits: (&str, &str),
+    storage: Option<GitFiles<'_>>,
+    overrides: &[OsString],
+) -> Result<(Vec<FileChange>, Capture)> {
+    let mut flags = overrides.to_vec();
+    flags.extend(args(&[
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+    ]));
+    let mut summary = flags.clone();
+    summary.extend(args(&[
+        "--raw",
+        "--no-abbrev",
+        "--numstat",
+        "-z",
+        commits.0,
+        commits.1,
+        "--",
+    ]));
+    let summary = git(lock, root, own, &summary, None, storage, METADATA_LIMIT)?;
+    ensure!(
+        summary.total == summary.bytes.len() as u64,
+        "The change list exceeds the display limit"
+    );
+    let mut files = diff_files(&summary.bytes)?;
+    flags.extend(args(&["--binary", commits.0, commits.1, "--"]));
+    let patch = git(lock, root, own, &flags, None, storage, DIFF_LIMIT)?;
+    attach_patches(
+        &mut files,
+        &patch.bytes,
+        patch.total > patch.bytes.len() as u64,
+    );
+    Ok((files, patch))
+}
+
 pub(crate) struct Lock {
     pub(super) file: File,
     pub(super) child_running: Cell<bool>,
@@ -1741,55 +1785,14 @@ impl Store {
                     &reference,
                 ],
             )?)?;
-            let flags = [
-                "--git-dir",
-                directory,
-                "diff",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
-            ];
-            let mut summary = args(&flags);
-            summary.extend(args(&[
-                "--raw",
-                "--no-abbrev",
-                "--numstat",
-                "-z",
-                &value.source_head,
-                &current,
-                "--",
-            ]));
-            let summary = git(
+            let (files, patch) = diff_trees(
                 &lock,
                 &tree.common_directory,
                 false,
-                &summary,
+                (&value.source_head, &current),
                 None,
-                None,
-                METADATA_LIMIT,
+                &args(&["--git-dir", directory]),
             )?;
-            ensure!(
-                summary.total == summary.bytes.len() as u64,
-                "The saved change list exceeds the display limit"
-            );
-            let mut files = diff_files(&summary.bytes)?;
-            let mut patch = args(&flags);
-            patch.extend(args(&["--binary", &value.source_head, &current, "--"]));
-            let patch = git(
-                &lock,
-                &tree.common_directory,
-                false,
-                &patch,
-                None,
-                None,
-                DIFF_LIMIT,
-            )?;
-            attach_patches(
-                &mut files,
-                &patch.bytes,
-                patch.total > patch.bytes.len() as u64,
-            );
             return Ok(GitDiff {
                 files,
                 baseline_commit: value.source_head,
@@ -1836,63 +1839,17 @@ impl Store {
             &overrides,
         )?;
         let baseline = value.source_head.clone();
-        let mut summary = overrides.clone();
-        summary.extend(args(&[
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--raw",
-            "--no-abbrev",
-            "--numstat",
-            "-z",
-            &baseline,
-            &current,
-            "--",
-        ]));
-        let summary = git(
+        let (files, out) = diff_trees(
             &lock,
             &value.directory,
             true,
-            &summary,
-            None,
+            (&baseline, &current),
             Some(GitFiles {
                 index: &index,
                 objects: Some((objects.path(), &repository_objects)),
             }),
-            METADATA_LIMIT,
+            &overrides,
         )?;
-        ensure!(
-            summary.total == summary.bytes.len() as u64,
-            "workspace change list exceeds display limit"
-        );
-        let mut files = diff_files(&summary.bytes)?;
-        let mut diff = overrides;
-        diff.extend(args(&[
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--binary",
-            &baseline,
-            &current,
-            "--",
-        ]));
-        let out = git(
-            &lock,
-            &value.directory,
-            true,
-            &diff,
-            None,
-            Some(GitFiles {
-                index: &index,
-                objects: Some((objects.path(), &repository_objects)),
-            }),
-            DIFF_LIMIT,
-        )?;
-        attach_patches(&mut files, &out.bytes, out.total > out.bytes.len() as u64);
         ensure!(
             crate::workspace::revision_with_baseline(&value.directory, Some(&value.source_head))?
                 == revision,

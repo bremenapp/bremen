@@ -168,6 +168,20 @@ pub enum Action {
         workflow_revision: i64,
         owner: ProcessOwner,
     },
+    RestoreAttempt {
+        session: String,
+        revision: u64,
+        workflow_revision: i64,
+        checkpoint: i64,
+        attempt_id: i64,
+    },
+    UndoWorkspaceRestore {
+        session: String,
+        revision: u64,
+        workflow_revision: i64,
+        checkpoint: i64,
+        restore_checkpoint: i64,
+    },
     ReconcileWorkspace {
         session: String,
         revision: u64,
@@ -231,6 +245,8 @@ impl Action {
             | Self::Answer { session, .. }
             | Self::AnswerLimit { session, .. }
             | Self::Recover { session, .. }
+            | Self::RestoreAttempt { session, .. }
+            | Self::UndoWorkspaceRestore { session, .. }
             | Self::ReconcileWorkspace { session, .. }
             | Self::Cancel { session, .. }
             | Self::RespondNative { session, .. }
@@ -249,6 +265,8 @@ impl Action {
             | Self::Answer { revision, .. }
             | Self::AnswerLimit { revision, .. }
             | Self::Recover { revision, .. }
+            | Self::RestoreAttempt { revision, .. }
+            | Self::UndoWorkspaceRestore { revision, .. }
             | Self::ReconcileWorkspace { revision, .. }
             | Self::Cancel { revision, .. }
             | Self::RespondNative { revision, .. }
@@ -802,6 +820,41 @@ impl TaskController {
         let mut saved = store
             .workflow(self.task_id)?
             .context("The task execution record was not found")?;
+        match &action {
+            Action::RestoreAttempt {
+                workflow_revision,
+                checkpoint,
+                attempt_id,
+                ..
+            } => {
+                ensure!(
+                    saved.revision == *workflow_revision,
+                    "The task changed. Reload it before restoring files"
+                );
+                store.restore_attempt(self.task_id, *attempt_id, *checkpoint)?;
+                state.status = None;
+                state.result_reason = None;
+                state.changed();
+                return Ok(());
+            }
+            Action::UndoWorkspaceRestore {
+                workflow_revision,
+                checkpoint,
+                restore_checkpoint,
+                ..
+            } => {
+                ensure!(
+                    saved.revision == *workflow_revision,
+                    "The task changed. Reload it before restoring files"
+                );
+                store.undo_workspace_restore(self.task_id, *restore_checkpoint, *checkpoint)?;
+                state.status = None;
+                state.result_reason = None;
+                state.changed();
+                return Ok(());
+            }
+            _ => {}
+        }
         if let Action::ReconcileWorkspace {
             workflow_revision,
             checkpoint,

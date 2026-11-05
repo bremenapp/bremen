@@ -1,0 +1,544 @@
+use super::*;
+use crate::{
+    Assignment, Billing, Bucket, Checkpoint, Effort, ExecutionPreferences, ExecutionSelection,
+    ModelPolicy, Policy, Preference, Purpose, QuotaLimit, QuotaObservation, SnapshotPhase,
+};
+
+fn assignment(writes: bool) -> Assignment {
+    Assignment {
+        purpose: Some(if writes {
+            Purpose::Work
+        } else {
+            Purpose::ReadOnly
+        }),
+        model: ModelId {
+            provider: "fixture".into(),
+            account: "local".into(),
+            product: "fixture".into(),
+            model: "fixture".into(),
+        },
+        selection: Some(ExecutionSelection {
+            preferences: ExecutionPreferences {
+                speed: Default::default(),
+                model: Preference::Auto,
+                effort: Preference::Auto,
+            },
+            effort: Effort::ModelDefined,
+            reason: "Snapshot fixture".into(),
+        }),
+        role: if writes {
+            "implementation"
+        } else {
+            "orchestrator"
+        }
+        .into(),
+        crew: None,
+        billing: Billing::Subscription,
+        writes_workspace: writes,
+    }
+}
+fn start(p: &mut Project, task: &Task, writes: bool) -> crate::Attempt {
+    try_start(p, task, writes).unwrap()
+}
+fn try_start(p: &mut Project, task: &Task, writes: bool) -> Result<crate::Attempt> {
+    let assignment = assignment(writes);
+    let model = &assignment.model;
+    let now = crate::store::now().unwrap();
+    let policy = Policy {
+        revision: "snapshot-test".into(),
+        models: vec![ModelPolicy {
+            model: model.clone(),
+            allow_workspace_write: true,
+            limits: vec![QuotaLimit {
+                continue_until_reset: None,
+                window: "fixture".into(),
+                max_percent: 80.,
+                max_age_ms: 60_000,
+            }],
+        }],
+    };
+    let quota = [QuotaObservation {
+        bucket: Bucket {
+            provider: model.provider.clone(),
+            account: model.account.clone(),
+            product: model.product.clone(),
+            window: "fixture".into(),
+        },
+        used_percent: 1.,
+        observed_ms: now,
+        resets_ms: now + 60_000,
+        window_not_started: false,
+    }];
+    p.store
+        .start_attempt(task.id, assignment, &policy, &quota, "Snapshot fixture")
+}
+fn evidence() -> StopEvidence {
+    StopEvidence {
+        scope: crate::StopScope::AllWriters,
+        provider_finished: true,
+        owned_processes_stopped: true,
+        external_writers_stopped: true,
+        detail: "Offline fixture has no child process".into(),
+        confirmed_by: None,
+    }
+}
+fn finish(p: &mut Project, attempt: &crate::Attempt) {
+    p.store
+        .finish_attempt(attempt.id, Outcome::Succeeded, evidence())
+        .unwrap();
+}
+fn git(p: &Project, task: &Task, command: &[&str]) -> Vec<u8> {
+    let mut values = vec!["-C", task.workspace.to_str().unwrap()];
+    values.extend_from_slice(command);
+    p.git(&values)
+}
+fn commit(checkpoint: &Checkpoint) -> &str {
+    let snapshot = checkpoint.workspace_snapshot.as_ref().unwrap();
+    assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
+    snapshot.commit.as_deref().unwrap()
+}
+fn checkpoint(p: &Project, task: &Task) -> i64 {
+    p.store.handoff(task.id).unwrap().checkpoint.unwrap().id
+}
+fn tree_id(p: &Project, task: &Task, commit: &str) -> Vec<u8> {
+    git(p, task, &["rev-parse", &format!("{commit}^{{tree}}")])
+}
+fn refs(p: &Project) -> Vec<u8> {
+    p.git(&[
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        "refs/bremen/",
+    ])
+}
+
+#[test]
+fn boundaries_capture_untracked_skip_ignored_and_leave_user_git_state_unchanged() {
+    let mut p = Project::new();
+    fs::write(p.source.join("tracked.txt"), "stash me\n").unwrap();
+    p.git(&["stash", "push", "-m", "user"]);
+    let task = p.create();
+    fs::write(task.workspace.join(".gitignore"), "ignored/\n").unwrap();
+    fs::create_dir(task.workspace.join("ignored")).unwrap();
+    fs::write(task.workspace.join("ignored/secret"), "private").unwrap();
+    fs::write(task.workspace.join("tracked.txt"), "staged\n").unwrap();
+    git(&p, &task, &["add", "tracked.txt"]);
+    fs::write(task.workspace.join("tracked.txt"), "unstaged\n").unwrap();
+    fs::write(task.workspace.join("untracked.txt"), "before\n").unwrap();
+    p.store
+        .reconcile_workspace(task.id, Progress::default())
+        .unwrap();
+    let head = git(&p, &task, &["rev-parse", "HEAD"]);
+    let branch = git(&p, &task, &["symbolic-ref", "HEAD"]);
+    let index = fs::read(p.worktree(task.id).git_directory.join("index")).unwrap();
+    let source_index = fs::read(p.source.join(".git/index")).unwrap();
+    let user_refs = p.git(&["show-ref"]);
+    let a = start(&mut p, &task, true);
+    let snapshots = p.store.attempt_snapshots(task.id, a.id).unwrap();
+    assert!(snapshots.end.is_none());
+    let start = snapshots.start.unwrap();
+    let names = git(&p, &task, &["ls-tree", "-r", "--name-only", commit(&start)]);
+    assert!(String::from_utf8_lossy(&names).contains("untracked.txt"));
+    assert!(!String::from_utf8_lossy(&names).contains("ignored/secret"));
+    assert_eq!(
+        git(
+            &p,
+            &task,
+            &["show", &format!("{}:tracked.txt", commit(&start))]
+        ),
+        b"unstaged\n"
+    );
+    assert_eq!(
+        git(&p, &task, &["rev-parse", &format!("{}^", commit(&start))]),
+        head
+    );
+    assert_eq!(git(&p, &task, &["symbolic-ref", "HEAD"]), branch);
+    assert_eq!(
+        fs::read(p.worktree(task.id).git_directory.join("index")).unwrap(),
+        index
+    );
+    assert_eq!(fs::read(p.source.join(".git/index")).unwrap(), source_index);
+    for reference in String::from_utf8(user_refs).unwrap().lines() {
+        assert!(String::from_utf8_lossy(&p.git(&["show-ref"]))
+            .lines()
+            .any(|r| r == reference));
+    }
+    fs::write(task.workspace.join("untracked.txt"), "after\n").unwrap();
+    finish(&mut p, &a);
+    let diff = p.store.attempt_diff(task.id, a.id).unwrap();
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].display_path, "untracked.txt");
+    assert!(diff.files[0].patch.as_ref().unwrap().contains("+after"));
+    assert_eq!(git(&p, &task, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        fs::read(p.worktree(task.id).git_directory.join("index")).unwrap(),
+        index
+    );
+    assert_eq!(fs::read(p.source.join(".git/index")).unwrap(), source_index);
+}
+
+#[test]
+fn edits_between_calls_do_not_enter_the_next_calls_diff() {
+    let mut p = Project::new();
+    let task = p.create();
+    let a = start(&mut p, &task, true);
+    fs::write(task.workspace.join("first"), "first call\n").unwrap();
+    finish(&mut p, &a);
+    fs::write(task.workspace.join("tracked.txt"), "user edit\n").unwrap();
+    fs::write(task.workspace.join("user.txt"), "between calls\n").unwrap();
+    p.store
+        .reconcile_workspace(task.id, Progress::default())
+        .unwrap();
+    let b = start(&mut p, &task, true);
+    fs::write(task.workspace.join("second"), "second call\n").unwrap();
+    finish(&mut p, &b);
+    let diff = p.store.attempt_diff(task.id, b.id).unwrap();
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].display_path, "second");
+    assert_eq!(
+        p.store.attempt_diff(task.id, a.id).unwrap().files[0].display_path,
+        "first"
+    );
+}
+
+#[test]
+fn restore_and_undo_preserve_exact_trees_and_do_not_move_head() {
+    let mut p = Project::new();
+    let task = p.create();
+    fs::write(task.workspace.join(".gitignore"), "ignored\n").unwrap();
+    fs::write(task.workspace.join("ignored"), "keep\n").unwrap();
+    fs::write(task.workspace.join("untracked"), "before\n").unwrap();
+    p.store
+        .reconcile_workspace(task.id, Progress::default())
+        .unwrap();
+    let a = start(&mut p, &task, true);
+    let start_snapshot = p
+        .store
+        .attempt_snapshots(task.id, a.id)
+        .unwrap()
+        .start
+        .unwrap();
+    fs::remove_file(task.workspace.join("untracked")).unwrap();
+    fs::remove_file(task.workspace.join("tracked.txt")).unwrap();
+    fs::create_dir(task.workspace.join("tracked.txt")).unwrap();
+    fs::write(task.workspace.join("tracked.txt/child"), b"\0\x01\x02").unwrap();
+    fs::write(task.workspace.join("executable"), "echo ok\n").unwrap();
+    fs::set_permissions(
+        task.workspace.join("executable"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("executable", task.workspace.join("link")).unwrap();
+    git(&p, &task, &["add", "."]);
+    git(&p, &task, &["commit", "-m", "call commit"]);
+    fs::write(task.workspace.join("later"), "not committed\n").unwrap();
+    finish(&mut p, &a);
+    fs::write(
+        task.workspace.join("user-after-call"),
+        "user edit after the end snapshot\n",
+    )
+    .unwrap();
+    let head = git(&p, &task, &["rev-parse", "HEAD"]);
+    let expected = checkpoint(&p, &task);
+    let restored = p.store.restore_attempt(task.id, a.id, expected).unwrap();
+    assert_eq!(
+        git(&p, &task, &["write-tree"]),
+        tree_id(&p, &task, commit(&start_snapshot))
+    );
+    assert_eq!(
+        fs::read(task.workspace.join("tracked.txt")).unwrap(),
+        b"base\n"
+    );
+    assert_eq!(
+        fs::read(task.workspace.join("untracked")).unwrap(),
+        b"before\n"
+    );
+    assert!(!task.workspace.join("later").exists());
+    assert!(!task.workspace.join("user-after-call").exists());
+    assert_eq!(fs::read(task.workspace.join("ignored")).unwrap(), b"keep\n");
+    assert_eq!(git(&p, &task, &["rev-parse", "HEAD"]), head);
+    let undone = p
+        .store
+        .undo_workspace_restore(task.id, restored.id, restored.id)
+        .unwrap();
+    assert_eq!(
+        git(&p, &task, &["write-tree"]),
+        tree_id(&p, &task, commit(&restored))
+    );
+    assert_eq!(
+        fs::read(task.workspace.join("user-after-call")).unwrap(),
+        b"user edit after the end snapshot\n"
+    );
+    assert_eq!(
+        fs::read_link(task.workspace.join("link")).unwrap(),
+        PathBuf::from("executable")
+    );
+    assert_eq!(
+        fs::read(task.workspace.join("tracked.txt/child")).unwrap(),
+        b"\0\x01\x02"
+    );
+    assert_eq!(git(&p, &task, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        undone.workspace_revision,
+        crate::store::task_workspace_revision(&p.store.db, &task.workspace).unwrap()
+    );
+    let next = start(&mut p, &task, true);
+    finish(&mut p, &next);
+    let after = p
+        .store
+        .attempt_snapshots(task.id, next.id)
+        .unwrap()
+        .start
+        .unwrap();
+    assert_eq!(
+        tree_id(&p, &task, commit(&after)),
+        tree_id(&p, &task, commit(&restored))
+    );
+}
+
+#[test]
+fn running_restore_and_undo_are_rejected_without_touching_files() {
+    let mut p = Project::new();
+    let task = p.create();
+    let a = start(&mut p, &task, true);
+    fs::write(task.workspace.join("tracked.txt"), "call\n").unwrap();
+    let expected = checkpoint(&p, &task);
+    assert!(p.store.restore_attempt(task.id, a.id, expected).is_err());
+    assert_eq!(
+        fs::read(task.workspace.join("tracked.txt")).unwrap(),
+        b"call\n"
+    );
+    finish(&mut p, &a);
+    let expected = checkpoint(&p, &task);
+    let restored = p.store.restore_attempt(task.id, a.id, expected).unwrap();
+    let b = start(&mut p, &task, true);
+    let expected = checkpoint(&p, &task);
+    assert!(p
+        .store
+        .undo_workspace_restore(task.id, restored.id, expected)
+        .is_err());
+    finish(&mut p, &b);
+}
+
+#[test]
+fn ignored_obstructions_are_never_overwritten_or_removed() {
+    let mut p = Project::new();
+    let task = p.create();
+    fs::write(task.workspace.join("future-secret"), "snapshot\n").unwrap();
+    p.store
+        .reconcile_workspace(task.id, Progress::default())
+        .unwrap();
+    let a = start(&mut p, &task, true);
+    fs::write(task.workspace.join(".gitignore"), "future-secret\n").unwrap();
+    fs::write(task.workspace.join("future-secret"), "private\n").unwrap();
+    fs::write(task.workspace.join("tracked.txt"), "keep after rejection\n").unwrap();
+    finish(&mut p, &a);
+    let index = fs::read(p.worktree(task.id).git_directory.join("index")).unwrap();
+    let expected = checkpoint(&p, &task);
+    assert!(p.store.restore_attempt(task.id, a.id, expected).is_err());
+    assert_eq!(
+        fs::read(task.workspace.join("future-secret")).unwrap(),
+        b"private\n"
+    );
+    assert_eq!(
+        fs::read(task.workspace.join("tracked.txt")).unwrap(),
+        b"keep after rejection\n"
+    );
+    assert_eq!(
+        fs::read(p.worktree(task.id).git_directory.join("index")).unwrap(),
+        index
+    );
+    let backup = p
+        .store
+        .attempt_snapshots(task.id, a.id)
+        .unwrap()
+        .latest_restore
+        .unwrap();
+    assert!(
+        !backup
+            .workspace_snapshot
+            .as_ref()
+            .unwrap()
+            .restore
+            .as_ref()
+            .unwrap()
+            .applied
+    );
+    p.store
+        .undo_workspace_restore(task.id, backup.id, backup.id)
+        .unwrap();
+    assert_eq!(
+        fs::read(task.workspace.join("future-secret")).unwrap(),
+        b"private\n"
+    );
+}
+
+#[test]
+fn failed_start_is_recorded_once_and_does_not_block_execution() {
+    let mut p = Project::new();
+    let task = p.create();
+    let lock = Lock::at(&p.store.path.with_extension("git-lock")).unwrap();
+    let a = start(&mut p, &task, true);
+    let before = p
+        .store
+        .attempt_snapshots(task.id, a.id)
+        .unwrap()
+        .start
+        .unwrap();
+    assert!(before.workspace_snapshot.as_ref().unwrap().commit.is_none());
+    assert!(before.workspace_snapshot.as_ref().unwrap().error.is_some());
+    drop(lock);
+    super::super::save_attempt_snapshot(
+        &p.store.db,
+        &p.store.path,
+        &a,
+        SnapshotPhase::Start,
+        before.workspace_revision.clone(),
+    )
+    .unwrap();
+    let after = p
+        .store
+        .attempt_snapshots(task.id, a.id)
+        .unwrap()
+        .start
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(before).unwrap(),
+        serde_json::to_value(after).unwrap()
+    );
+    finish(&mut p, &a);
+    assert!(p
+        .store
+        .attempt_snapshots(task.id, a.id)
+        .unwrap()
+        .end
+        .unwrap()
+        .workspace_snapshot
+        .unwrap()
+        .commit
+        .is_some());
+    assert!(p.store.attempt_diff(task.id, a.id).is_err());
+}
+
+#[test]
+fn read_only_unmanaged_and_recovered_calls_do_not_gain_snapshots() {
+    let mut p = Project::new();
+    let task = p.create();
+    let a = start(&mut p, &task, false);
+    finish(&mut p, &a);
+    let read_only = p.store.attempt_snapshots(task.id, a.id).unwrap();
+    assert!(read_only.start.is_none() && read_only.end.is_none());
+    let unmanaged = p.store.create_task("Current folder", &p.source).unwrap();
+    let a = start(&mut p, &unmanaged, true);
+    finish(&mut p, &a);
+    let no_worktree = p.store.attempt_snapshots(unmanaged.id, a.id).unwrap();
+    assert!(no_worktree.start.is_none() && no_worktree.end.is_none());
+    let a = start(&mut p, &task, true);
+    fs::write(task.workspace.join("interrupted"), "partial\n").unwrap();
+    p.reopen();
+    p.store.reconcile_stop(a.id, evidence()).unwrap();
+    let interrupted = p.store.attempt_snapshots(task.id, a.id).unwrap();
+    assert!(interrupted.start.is_some() && interrupted.end.is_none());
+    assert!(p.store.attempt_diff(task.id, a.id).is_err());
+}
+
+#[test]
+fn old_checkpoint_json_opens_without_schema_change() {
+    let mut p = Project::new();
+    let task = p.create();
+    p.store
+        .db
+        .execute(
+            "UPDATE checkpoints SET data=json_remove(data,'$.workspace_snapshot')",
+            [],
+        )
+        .unwrap();
+    p.reopen();
+    let checkpoint = p.store.handoff(task.id).unwrap().checkpoint.unwrap();
+    assert!(checkpoint.workspace_snapshot.is_none());
+    let version: i64 = p
+        .store
+        .db
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, crate::store::SCHEMA_VERSION);
+}
+
+#[test]
+fn archive_and_trash_keep_refs_delete_and_empty_trash_remove_only_their_tasks() {
+    let mut p = Project::new();
+    let first = p.create();
+    let second = p.create();
+    for task in [&first, &second] {
+        let a = start(&mut p, task, true);
+        finish(&mut p, &a);
+    }
+    let before = refs(&p);
+    assert_eq!(
+        before
+            .split(|c| *c == b'\n')
+            .filter(|s| !s.is_empty())
+            .count(),
+        4
+    );
+    p.store.set_task_archived(first.id, true).unwrap();
+    assert_eq!(refs(&p), before);
+    p.store.trash_task(first.id).unwrap();
+    assert_eq!(refs(&p), before);
+    p.store.expire_trashed(Some(first.id)).unwrap();
+    assert!(p.store.purge_expired_tasks().unwrap().is_empty());
+    let remaining = String::from_utf8(refs(&p)).unwrap();
+    assert_eq!(remaining.lines().count(), 2);
+    assert!(remaining
+        .lines()
+        .all(|r| r.split('/').nth(3) == Some(&second.id.to_string())));
+    p.store.trash_task(second.id).unwrap();
+    assert_eq!(String::from_utf8(refs(&p)).unwrap(), remaining);
+    p.store.expire_trashed(None).unwrap();
+    assert!(p.store.purge_expired_tasks().unwrap().is_empty());
+    assert!(refs(&p).is_empty());
+}
+
+#[test]
+fn an_interrupted_restore_keeps_its_backup_and_excludes_admission_until_undo() {
+    let mut p = Project::new();
+    let task = p.create();
+    let a = start(&mut p, &task, true);
+    fs::write(task.workspace.join("tracked.txt"), "before restore\n").unwrap();
+    finish(&mut p, &a);
+    let expected = checkpoint(&p, &task);
+    let restored = p.store.restore_attempt(task.id, a.id, expected).unwrap();
+    // Crash after checkout, before its resulting fingerprint and lease release.
+    // The backup was already durable; even a matching fingerprint cannot admit.
+    p.store.db.execute("UPDATE checkpoints SET data=json_set(data,'$.workspace_snapshot.restore.pending',json('true'),'$.workspace_snapshot.restore.applied',json('false')) WHERE id=?1", [restored.id]).unwrap();
+    p.reopen();
+    assert!(try_start(&mut p, &task, true).is_err());
+    assert!(try_start(&mut p, &task, false).is_err());
+    assert!(p
+        .store
+        .reconcile_workspace(task.id, Progress::default())
+        .is_err());
+    assert!(p.store.trash_task(task.id).is_err());
+    let state = p.store.attempt_snapshots(task.id, a.id).unwrap();
+    assert!(
+        state
+            .latest_restore
+            .as_ref()
+            .unwrap()
+            .workspace_snapshot
+            .as_ref()
+            .unwrap()
+            .restore
+            .as_ref()
+            .unwrap()
+            .pending
+    );
+    p.store
+        .undo_workspace_restore(task.id, restored.id, restored.id)
+        .unwrap();
+    assert_eq!(
+        fs::read(task.workspace.join("tracked.txt")).unwrap(),
+        b"before restore\n"
+    );
+    let next = start(&mut p, &task, true);
+    finish(&mut p, &next);
+}

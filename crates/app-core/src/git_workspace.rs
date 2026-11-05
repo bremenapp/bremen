@@ -15,8 +15,10 @@ pub use workspace_retry::{WorkspaceRetry, WorkspaceRetryInfo};
 #[cfg(test)]
 mod tests;
 mod workspace;
+mod workspace_snapshot;
 use workspace::{args, git_in, metadata, oid, save, GitContext};
 pub(crate) use workspace::{
     current_paths, current_status, ensure_no_nested_git, for_workspace, revision, validate_managed,
     GitWorkspaceBusy, Lock,
 };
+pub(crate) use workspace_snapshot::{ensure_no_workspace_restore, save_attempt_snapshot};

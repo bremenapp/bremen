@@ -388,6 +388,7 @@ fn removed_screen_requests_are_rejected_at_the_host_boundary() {
 #[test]
 #[ignore = "requires APP_NATIVE_CONTRACT_CHECK; offline Native DTO contract only"]
 fn native_contract_matches_swift() -> Result<()> {
+    let (call_snapshots, call_diff) = snapshot_native_replies()?;
     let checker =
         std::env::var_os("APP_NATIVE_CONTRACT_CHECK").context("missing Native contract checker")?;
     let (p, mut host) = fixture()?;
@@ -460,7 +461,7 @@ fn native_contract_matches_swift() -> Result<()> {
         serde_json::to_vec(&json!({
             "task_id":p.task.id,"chat_id":chat.id,"pending":pending,"home":home,
             "isolated_home":isolated_home,
-            "changes":changes,
+            "changes":changes, "call_snapshots":call_snapshots, "call_diff":call_diff,
             "plan":host.store.task_plan(p.task.id)?,"running":running,"servers":servers,
             "reconnecting":reconnecting,"workspace_retry":workspace_retry,
             "role":role,"chat":host.store.chat_settings(chat.id)?,"report":host.store.report(p.task.id)?,
@@ -474,7 +475,23 @@ fn native_contract_matches_swift() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 10);
+    assert_eq!(requests.len(), 14);
+    assert!(matches!(&requests[10], Request::AttemptSnapshots { .. }));
+    assert!(matches!(&requests[11], Request::AttemptDiff { .. }));
+    assert!(matches!(
+        &requests[12],
+        Request::Action {
+            action: Action::RestoreAttempt { .. },
+            ..
+        }
+    ));
+    assert!(matches!(
+        &requests[13],
+        Request::Action {
+            action: Action::UndoWorkspaceRestore { .. },
+            ..
+        }
+    ));
     assert!(matches!(
         &requests[9],
         Request::SetTaskExtensions { enabled: false }
@@ -866,4 +883,204 @@ fn extension_setting_defaults_persists_and_is_pinned_at_creation() -> Result<()>
     assert!(!host.store.task_settings(id)?.inherit_cli_extensions);
     assert!(host.store.task_settings(p.task.id)?.inherit_cli_extensions);
     Ok(())
+}
+
+fn managed_snapshot_chat() -> Result<(Project, AppHost, app_core::Task)> {
+    let (p, mut host) = fixture()?;
+    init_creation_project(&p)?;
+    let lead = host
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Lead")
+        .unwrap()
+        .reference;
+    let task = host.store.create_git_task_with_roles(
+        "Snapshot Chat",
+        &p.workspace,
+        "HEAD",
+        &[lead],
+        Some(lead.id),
+    )?;
+    // Existing managed chats use the same writing permission as standalone Chat.
+    rusqlite::Connection::open(&p.db)?.execute(
+        "INSERT INTO task_details(task_id,chat) VALUES(?1,1)",
+        [task.id],
+    )?;
+    host.dispatch(Request::PrepareTask { task_id: task.id })?;
+    p.mode(FixtureProvider::Codex, "workflow")?;
+    fs::write(
+        p.root.path().join("codex/workflow.json"),
+        serde_json::to_vec(&json!({
+            "text":"Saved the file", "write":{"path":"result.txt","content":"call result"},
+            "approval":true, "finish":false
+        }))?,
+    )?;
+    Ok((p, host, task))
+}
+
+#[test]
+fn native_call_snapshots_restore_undo_and_next_chat_input() -> Result<()> {
+    let (p, mut host, task) = managed_snapshot_chat()?;
+    run(&mut host)?;
+    let pending = wait(&host, |s| s.pending.is_some() || !s.running)?;
+    ensure!(
+        pending.pending.is_some(),
+        "Expected a fixture file approval: {pending:?}"
+    );
+    let attempt = host
+        .store
+        .report(task.id)?
+        .attempts
+        .last()
+        .unwrap()
+        .attempt
+        .clone();
+    assert!(attempt.assignment.writes_workspace);
+    let snapshots = host.dispatch(Request::AttemptSnapshots {
+        task_id: task.id,
+        session: pending.session.clone(),
+        attempt_id: attempt.id,
+    })?;
+    assert!(snapshots["start"]["workspace_snapshot"]["commit"].is_string());
+    assert!(snapshots["end"].is_null());
+    assert!(apply(
+        &mut host,
+        Action::RestoreAttempt {
+            session: pending.session.clone(),
+            revision: pending.revision,
+            workflow_revision: pending.workflow_revision,
+            checkpoint: snapshots["checkpoint_id"].as_i64().unwrap(),
+            attempt_id: attempt.id,
+        }
+    )
+    .is_err());
+    respond(&mut host, &pending)?;
+    approve_fixture_file(&mut host)?;
+    let idle = wait(&host, |s| !s.running)?;
+    let diff = host.dispatch(Request::AttemptDiff {
+        task_id: task.id,
+        session: idle.session.clone(),
+        attempt_id: attempt.id,
+    })?;
+    assert!(diff["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["display_path"] == "result.txt"));
+    let snapshots = host.dispatch(Request::AttemptSnapshots {
+        task_id: task.id,
+        session: idle.session.clone(),
+        attempt_id: attempt.id,
+    })?;
+    apply(
+        &mut host,
+        Action::RestoreAttempt {
+            session: idle.session,
+            revision: idle.revision,
+            workflow_revision: idle.workflow_revision,
+            checkpoint: snapshots["checkpoint_id"].as_i64().unwrap(),
+            attempt_id: attempt.id,
+        },
+    )?;
+    assert!(!task.workspace.join("result.txt").exists());
+    let restored = snapshot(&host)?;
+    let snapshots = host.dispatch(Request::AttemptSnapshots {
+        task_id: task.id,
+        session: restored.session.clone(),
+        attempt_id: attempt.id,
+    })?;
+    let restore_checkpoint = snapshots["latest_restore"]["id"].as_i64().unwrap();
+    // Restoration neither starts the worker nor rewinds the model messages.
+    assert!(!restored.running && restored.workspace_conflict.is_none());
+    apply(
+        &mut host,
+        Action::Message {
+            session: restored.session,
+            message_id: "after-restore".into(),
+            text: "Continue".into(),
+            reply_to: None,
+        },
+    )?;
+    approve_fixture_file(&mut host)?;
+    let resumed = wait(&host, |s| !s.running)?;
+    assert!(resumed.workspace_conflict.is_none());
+    assert!(
+        fs::read_to_string(p.root.path().join("codex/native-turns"))?.contains(
+            "[Bremen workspace restore] Restored files to the state before the Lead call"
+        )
+    );
+    let snapshots = host.dispatch(Request::AttemptSnapshots {
+        task_id: task.id,
+        session: resumed.session.clone(),
+        attempt_id: attempt.id,
+    })?;
+    let expected = snapshots["checkpoint_id"].as_i64().unwrap();
+    assert!(apply(
+        &mut host,
+        Action::UndoWorkspaceRestore {
+            session: resumed.session.clone(),
+            revision: resumed.revision,
+            workflow_revision: resumed.workflow_revision - 1,
+            checkpoint: expected,
+            restore_checkpoint,
+        }
+    )
+    .is_err());
+    apply(
+        &mut host,
+        Action::UndoWorkspaceRestore {
+            session: resumed.session,
+            revision: resumed.revision,
+            workflow_revision: resumed.workflow_revision,
+            checkpoint: expected,
+            restore_checkpoint,
+        },
+    )?;
+    assert!(task.workspace.join("result.txt").exists());
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+fn snapshot_native_replies() -> Result<(Value, Value)> {
+    let (_p, mut host, task) = managed_snapshot_chat()?;
+    run(&mut host)?;
+    approve_fixture_file(&mut host)?;
+    let idle = wait(&host, |s| !s.running)?;
+    let attempt = host
+        .store
+        .report(task.id)?
+        .attempts
+        .last()
+        .unwrap()
+        .attempt
+        .id;
+    let diff = host.dispatch(Request::AttemptDiff {
+        task_id: task.id,
+        session: idle.session.clone(),
+        attempt_id: attempt,
+    })?;
+    let checkpoint = host
+        .store
+        .attempt_snapshots(task.id, attempt)?
+        .checkpoint_id
+        .unwrap();
+    apply(
+        &mut host,
+        Action::RestoreAttempt {
+            session: idle.session,
+            revision: idle.revision,
+            workflow_revision: idle.workflow_revision,
+            checkpoint,
+            attempt_id: attempt,
+        },
+    )?;
+    let idle = snapshot(&host)?;
+    let snapshots = host.dispatch(Request::AttemptSnapshots {
+        task_id: task.id,
+        session: idle.session,
+        attempt_id: attempt,
+    })?;
+    host.dispatch(Request::Shutdown {})?;
+    Ok((snapshots, diff))
 }

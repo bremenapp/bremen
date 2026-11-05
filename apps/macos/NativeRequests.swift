@@ -250,6 +250,20 @@ nonisolated enum NativeRequests {
     let session: String
     let reference: TimelineReference
   }
+  struct AttemptSnapshots: NativeRequest {
+    static let operation = "attempt_snapshots"
+    typealias Reply = AttemptSnapshotsReply
+    let task_id: Int64
+    let session: String
+    let attempt_id: Int64
+  }
+  struct AttemptDiff: NativeRequest {
+    static let operation = "attempt_diff"
+    typealias Reply = AttemptDiffReply
+    let task_id: Int64
+    let session: String
+    let attempt_id: Int64
+  }
   struct Diff: NativeRequest {
     static let operation = "diff"
     typealias Reply = WorkspaceChanges
@@ -275,6 +289,8 @@ nonisolated enum TaskAction: Encodable, Sendable {
   case cancel(session: String, revision: UInt64, workflow: Int64? = nil, owner: ProcessOwner? = nil)
   case answerLimit(session: String, revision: UInt64, workflow: Int64, choice: LimitChoice)
   case recover(session: String, revision: UInt64, workflow: Int64, owner: ProcessOwner)
+  case restoreAttempt(session: String, revision: UInt64, workflow: Int64, checkpoint: Int64, attempt: Int64)
+  case undoWorkspaceRestore(session: String, revision: UInt64, workflow: Int64, checkpoint: Int64, restore: Int64)
   case reconcileWorkspace(session: String, revision: UInt64, workflow: Int64, checkpoint: Int64)
   // Echo a NativeApprovalChoice.response; this never accepts an inferred grant.
   // instructions is accepted only with a platform decline choice, saved as a
@@ -288,7 +304,7 @@ nonisolated enum TaskAction: Encodable, Sendable {
   case message(session: String, id: String, text: String, reply: Int64?)
   private enum Key: String, CodingKey {
     case action, session, revision, workflow_revision, owner, request_id, accept, message_id, text, checkpoint,
-      reply_to, choice, expected_text, decision, content, attempt_id, response, instructions
+      reply_to, choice, expected_text, decision, content, attempt_id, response, instructions, restore_checkpoint
   }
   func encode(to encoder: Encoder) throws {
     var fields = encoder.container(keyedBy: Key.self)
@@ -314,6 +330,20 @@ nonisolated enum TaskAction: Encodable, Sendable {
       try fields.encode(revision, forKey: .revision)
       try fields.encode(workflow, forKey: .workflow_revision)
       try fields.encode(choice, forKey: .choice)
+    case .restoreAttempt(let session, let revision, let workflow, let checkpoint, let attempt):
+      try fields.encode("restore_attempt", forKey: .action)
+      try fields.encode(session, forKey: .session)
+      try fields.encode(revision, forKey: .revision)
+      try fields.encode(workflow, forKey: .workflow_revision)
+      try fields.encode(checkpoint, forKey: .checkpoint)
+      try fields.encode(attempt, forKey: .attempt_id)
+    case .undoWorkspaceRestore(let session, let revision, let workflow, let checkpoint, let restore):
+      try fields.encode("undo_workspace_restore", forKey: .action)
+      try fields.encode(session, forKey: .session)
+      try fields.encode(revision, forKey: .revision)
+      try fields.encode(workflow, forKey: .workflow_revision)
+      try fields.encode(checkpoint, forKey: .checkpoint)
+      try fields.encode(restore, forKey: .restore_checkpoint)
     case .reconcileWorkspace(let session, let revision, let workflow, let checkpoint):
       try fields.encode("reconcile_workspace", forKey: .action)
       try fields.encode(session, forKey: .session)

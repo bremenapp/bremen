@@ -225,6 +225,16 @@ pub(crate) enum Request {
         session: String,
         reference: TimelineReference,
     },
+    AttemptSnapshots {
+        task_id: i64,
+        session: String,
+        attempt_id: i64,
+    },
+    AttemptDiff {
+        task_id: i64,
+        session: String,
+        attempt_id: i64,
+    },
     Diff {
         task_id: i64,
         session: String,
@@ -1941,6 +1951,26 @@ impl AppHost {
                 self.check_view(task_id, &session)?;
                 Ok(serde_json::to_value(
                     self.reader.reference(task_id, &reference)?,
+                )?)
+            }
+            Request::AttemptSnapshots {
+                task_id,
+                session,
+                attempt_id,
+            } => {
+                self.check_view(task_id, &session)?;
+                Ok(serde_json::to_value(
+                    self.store.attempt_snapshots(task_id, attempt_id)?,
+                )?)
+            }
+            Request::AttemptDiff {
+                task_id,
+                session,
+                attempt_id,
+            } => {
+                self.check_view(task_id, &session)?;
+                Ok(serde_json::to_value(
+                    self.store.attempt_diff(task_id, attempt_id)?,
                 )?)
             }
             Request::Diff { task_id, session } => {

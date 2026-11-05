@@ -190,6 +190,17 @@ pub(super) fn build(
             push("completion", "Complete this turn's requested work, then call team_finish before the final report. Use team_ask only if a user decision blocks the work.".into());
         }
     }
+    let mut workspace_restore_checkpoint = None;
+    if lead || (resumed && request.purpose == Purpose::Work) {
+        if let Some(super::ActiveStep::Model(attempt_id)) = flow.active {
+            if let Some((receipt, notice)) =
+                store.workspace_restore_notice(flow.task_id, attempt_id)?
+            {
+                push("workspace_restore", notice);
+                workspace_restore_checkpoint = Some(receipt);
+            }
+        }
+    }
     if parts.is_empty() {
         parts.push("Continue from the saved conversation and current task.".into());
     }
@@ -206,6 +217,7 @@ pub(super) fn build(
         pieces,
         omitted: vec![],
         held: Default::default(),
+        workspace_restore_checkpoint,
         resumed,
         lead,
         purpose: Some(request.purpose),

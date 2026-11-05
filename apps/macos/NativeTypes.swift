@@ -1110,6 +1110,58 @@ struct FileChange: Codable, Equatable, NativeValue {
   let patch: String?
   let patch_omitted: Bool
 }
+// Call boundaries exist only for workspace-writing attempts in managed Git
+// worktrees. A missing end is not an empty diff. A boundary with a null commit
+// and an error cannot be restored; old checkpoints omit workspace_snapshot.
+// Restore and undo require an idle task. They change the worktree and index,
+// keep HEAD and branch positions, and checkpoint the result before admission.
+// Lead and resumed writing sessions receive a Bremen notice on their next input;
+// model conversations retain their existing messages. These contracts are not
+// connected to Swift views yet.
+struct WorkspaceSnapshotCheckpoint: Codable, Equatable, NativeValue {
+  struct Snapshot: Codable, Equatable, Sendable {
+    enum Phase: String, Codable, Sendable { case start, end, restore, undo }
+    struct Restore: Codable, Equatable, Sendable {
+      let attempt_id: Int64
+      let target_commit: String
+      let undo_of: Int64?
+      // An interrupted restore retains its lease. Undo its backup to recover.
+      let pending: Bool
+      let applied: Bool
+    }
+    let phase: Phase
+    // For restore/undo this is the backup taken before changing files.
+    let commit: String?
+    let error: String?
+    let restore: Restore?
+  }
+  let id: Int64
+  let task_id: Int64
+  let attempt_id: Int64?
+  let created_ms: Int64
+  // SHA-256 workspace fingerprint; never a Git tree or commit id.
+  let workspace_revision: String
+  let workspace_snapshot: Snapshot?
+}
+struct AttemptSnapshotsReply: Codable, Equatable, NativeValue {
+  let attempt_id: Int64
+  // Echo with the current control and workflow revisions for restore/undo.
+  let checkpoint_id: Int64?
+  let start: WorkspaceSnapshotCheckpoint?
+  let end: WorkspaceSnapshotCheckpoint?
+  // Includes incomplete restores so their backup can be used to recover.
+  let latest_restore: WorkspaceSnapshotCheckpoint?
+}
+struct AttemptDiffReply: Codable, Equatable, NativeValue {
+  let attempt_id: Int64
+  let start_commit: String
+  let end_commit: String
+  let files: [FileChange]
+  // Same limits and binary/omitted patch semantics as the task Git diff.
+  let patch: [UInt8]
+  let total_bytes: UInt64
+  let truncated: Bool
+}
 struct WorkspaceChanges: Codable, Equatable, NativeValue {
   // true is an expected writer/read race or held Git operation lock.
   // It is not an empty comparison or a failure.

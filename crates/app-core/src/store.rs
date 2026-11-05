@@ -294,6 +294,7 @@ pub(crate) fn save_checkpoint_record(
         seq: run.map(|a| a.last_seq),
         created_ms: now()?,
         workspace_revision: revision,
+        workspace_snapshot: None,
         progress,
         crew: task.crew,
     };
@@ -317,6 +318,14 @@ pub(crate) fn workspace_free(db: &Connection, workspace: &Path) -> Result<()> {
 /// Lease-only exclusion also works for retired or trashed workspaces. Their
 /// own cleanup paths separately validate the saved directory and Git identities.
 pub(crate) fn workspace_writers_free(db: &Connection, workspace: &Path) -> Result<()> {
+    workspace_executions_free(db, workspace)?;
+    #[cfg(target_os = "macos")]
+    crate::git_workspace::ensure_no_workspace_restore(db, workspace, None)?;
+    Ok(())
+}
+
+/// Only restore recovery may separately exclude its own durable restore lease.
+pub(crate) fn workspace_executions_free(db: &Connection, workspace: &Path) -> Result<()> {
     let mut query =
         db.prepare("SELECT t.workspace FROM leases l JOIN tasks t ON t.id=l.task_id UNION ALL SELECT workspace FROM command_leases")?;
     let paths = query.query_map([], |r| r.get::<_, String>(0))?;
@@ -1381,6 +1390,14 @@ impl Store {
             "admitted",
             &(policy, observations),
         )?;
+        #[cfg(target_os = "macos")]
+        crate::git_workspace::save_attempt_snapshot(
+            &tx,
+            &self.path,
+            &value,
+            crate::SnapshotPhase::Start,
+            input.workspace_revision,
+        )?;
         tx.commit()?;
         Ok(value)
     }
@@ -1633,7 +1650,19 @@ impl Store {
         audit(&tx, task.id, Some(id), "ended", &(outcome, &evidence))?;
         if evidence.confirmed() {
             #[cfg(target_os = "macos")]
-            let revision = observed.map(|o| o.revision);
+            let revision = {
+                let revision = observed.map(|o| o.revision);
+                if let Some(revision) = &revision {
+                    crate::git_workspace::save_attempt_snapshot(
+                        &tx,
+                        &self.path,
+                        &value,
+                        crate::SnapshotPhase::End,
+                        revision.clone(),
+                    )?;
+                }
+                revision
+            };
             #[cfg(not(target_os = "macos"))]
             let revision = None;
             release(&tx, &value, &task, revision)?;

@@ -1,0 +1,736 @@
+use super::workspace::{
+    args, diff_trees, entry, git, identity, load, metadata, oid, paths, relative, tree, validate,
+    without_filters, Lock,
+};
+use crate::{
+    store, Attempt, AttemptDiff, AttemptSnapshots, Checkpoint, GitWorkspace, SnapshotPhase, Store,
+    TaskState, WorkspaceRestore, WorkspaceSnapshot,
+};
+use anyhow::{ensure, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// A pending backup is the restore lease. It survives host death and keeps
+/// admission/cleanup out until explicit recovery obtains the inherited Git lock.
+pub(crate) fn ensure_no_workspace_restore(
+    db: &Connection,
+    workspace: &Path,
+    recovering: Option<i64>,
+) -> Result<()> {
+    let mut query = db.prepare(
+        "SELECT t.workspace FROM tasks t JOIN checkpoints c ON c.id=(SELECT max(id) FROM checkpoints WHERE task_id=t.id) WHERE json_extract(c.data,'$.workspace_snapshot.restore.pending')=1 AND (?1 IS NULL OR t.id!=?1)",
+    )?;
+    for path in query.query_map([recovering], |r| r.get::<_, String>(0))? {
+        let path = PathBuf::from(path?);
+        ensure!(
+            !path.starts_with(workspace) && !workspace.starts_with(&path),
+            anyhow::Error::new(store::WorkspaceBusy)
+                .context("A workspace restore is unfinished; undo it before continuing")
+        );
+    }
+    Ok(())
+}
+
+fn prefix(db: &Connection, task_id: i64) -> Result<String> {
+    let identity: String = db.query_row("SELECT identity FROM timeline_meta", [], |r| r.get(0))?;
+    ensure!(
+        !identity.is_empty() && identity.bytes().all(|c| c.is_ascii_hexdigit()),
+        "Invalid snapshot storage identity"
+    );
+    Ok(format!("refs/bremen/{identity}/{task_id}/"))
+}
+
+fn put(db: &Connection, checkpoint: &Checkpoint) -> Result<()> {
+    db.execute(
+        "UPDATE checkpoints SET data=?2 WHERE id=?1",
+        params![checkpoint.id, store::encode(checkpoint)?],
+    )?;
+    Ok(())
+}
+
+/// Reuse preview staging with an empty baseline and the repository's object
+/// store. Only the private index and the new hidden ref are changed. The parent
+/// commit records HEAD at capture time without moving it or the task branch.
+fn capture(lock: &Lock, workspace: &GitWorkspace, reference: &str) -> Result<String> {
+    validate(workspace)?;
+    ensure!(!workspace.retired, "Restore the managed worktree first");
+    let root = &workspace.directory;
+    let head = oid(&metadata(lock, root, true, &["rev-parse", "HEAD"])?)?;
+    let mut selected = paths(lock, root, true)?;
+    selected.include_baseline = false;
+    let temporary = tempfile::Builder::new().prefix("snapshot-").tempdir()?;
+    // SQLite may reuse an id after a rolled-back transaction. An orphaned ref
+    // must remain recoverable without blocking or replacing a later boundary.
+    let reference = format!(
+        "{reference}/{}",
+        temporary
+            .path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("Invalid snapshot reference")?
+    );
+    let overrides = without_filters(lock, root, true)?;
+    let snapshot_tree = tree(
+        lock,
+        workspace,
+        selected,
+        &temporary.path().join("index"),
+        None,
+        &overrides,
+    )?;
+    let commit = oid(&metadata(
+        lock,
+        root,
+        true,
+        &[
+            "-c",
+            "user.name=Bremen",
+            "-c",
+            "user.email=snapshots@bremen.local",
+            "commit-tree",
+            &snapshot_tree,
+            "-p",
+            &head,
+            "-m",
+            "Bremen workspace snapshot",
+        ],
+    )?)?;
+    // Zero old-id makes every boundary immutable, including a repeated start.
+    metadata(
+        lock,
+        root,
+        true,
+        &["update-ref", &reference, &commit, &"0".repeat(commit.len())],
+    )?;
+    Ok(commit)
+}
+
+pub(crate) fn save_attempt_snapshot(
+    db: &Connection,
+    database: &Path,
+    attempt: &Attempt,
+    phase: SnapshotPhase,
+    revision: String,
+) -> Result<()> {
+    if !attempt.assignment.writes_workspace {
+        return Ok(());
+    }
+    let Some(workspace) = load(db, attempt.task_id)?.filter(|g| g.worktree.is_some()) else {
+        return Ok(());
+    };
+    let phase_name = match phase {
+        SnapshotPhase::Start => "start",
+        SnapshotPhase::End => "end",
+        _ => anyhow::bail!("Invalid attempt snapshot phase"),
+    };
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM checkpoints WHERE task_id=?1 AND json_extract(data,'$.attempt_id')=?2 AND json_extract(data,'$.workspace_snapshot.phase')=?3)",
+        params![attempt.task_id, attempt.id, phase_name], |r| r.get(0),
+    )?;
+    if exists {
+        return Ok(());
+    }
+    store::owns_lease(db, attempt)?;
+    let task = store::task(db, attempt.task_id)?;
+    let progress = store::latest_checkpoint(db, task.id)?
+        .map(|c| c.progress)
+        .unwrap_or_default();
+    let mut checkpoint =
+        store::save_checkpoint_record(db, &task, Some(attempt), progress, revision)?;
+    let result = (|| {
+        let lock = Lock::at(&database.with_extension("git-lock"))?;
+        capture(
+            &lock,
+            &workspace,
+            &format!("{}{}", prefix(db, task.id)?, checkpoint.id),
+        )
+    })();
+    let (commit, error) = match result {
+        Ok(commit) => (Some(commit), None),
+        Err(error) => (None, Some(format!("{error:#}"))),
+    };
+    checkpoint.workspace_snapshot = Some(WorkspaceSnapshot {
+        phase,
+        commit,
+        error,
+        restore: None,
+    });
+    put(db, &checkpoint)
+}
+
+fn commits(db: &Connection, task_id: i64, attempt_id: i64) -> Result<AttemptSnapshots> {
+    let attempt = store::attempt(db, attempt_id)?;
+    ensure!(
+        attempt.task_id == task_id,
+        "The call belongs to another task"
+    );
+    let latest_restore = db.query_row(
+        "SELECT data FROM checkpoints WHERE task_id=?1 AND json_extract(data,'$.workspace_snapshot.restore') IS NOT NULL ORDER BY id DESC LIMIT 1",
+        [task_id], |r| r.get::<_, String>(0),
+    ).optional()?.map(store::decode).transpose()?;
+    let mut result = AttemptSnapshots {
+        attempt_id,
+        checkpoint_id: store::latest_checkpoint(db, task_id)?.map(|c| c.id),
+        latest_restore,
+        start: None,
+        end: None,
+    };
+    let mut query = db.prepare(
+        "SELECT data FROM checkpoints WHERE task_id=?1 AND json_extract(data,'$.attempt_id')=?2 AND json_extract(data,'$.workspace_snapshot.phase') IN ('start','end') ORDER BY id",
+    )?;
+    for row in query.query_map(params![task_id, attempt_id], |r| r.get::<_, String>(0))? {
+        let checkpoint: Checkpoint = store::decode(row?)?;
+        match checkpoint.workspace_snapshot.as_ref().map(|s| s.phase) {
+            Some(SnapshotPhase::Start) if result.start.is_none() => result.start = Some(checkpoint),
+            Some(SnapshotPhase::End) if result.end.is_none() => result.end = Some(checkpoint),
+            _ => {}
+        }
+    }
+    Ok(result)
+}
+
+fn snapshot_commit(checkpoint: &Checkpoint) -> Result<&str> {
+    checkpoint
+        .workspace_snapshot
+        .as_ref()
+        .and_then(|s| s.commit.as_deref())
+        .context("This boundary has no restorable snapshot")
+}
+
+// Read immutable commits from the common directory, including after a checkout
+// is retired. Never trust a caller-supplied object id or ref for restore/diff.
+fn repository(workspace: &GitWorkspace) -> Result<&Path> {
+    let worktree = workspace
+        .worktree
+        .as_ref()
+        .context("The managed Git repository is missing")?;
+    ensure!(
+        identity(&worktree.common_directory)? == worktree.common_identity,
+        "The source Git repository changed"
+    );
+    Ok(&worktree.common_directory)
+}
+
+fn compare(
+    lock: &Lock,
+    workspace: &GitWorkspace,
+    attempt_id: i64,
+    start: &str,
+    end: &str,
+) -> Result<AttemptDiff> {
+    let repository = repository(workspace)?;
+    let directory = repository.to_str().context("Invalid Git directory path")?;
+    let (files, patch) = diff_trees(
+        lock,
+        repository,
+        false,
+        (start, end),
+        None,
+        &args(&["--git-dir", directory]),
+    )?;
+    let truncated = patch.total > patch.bytes.len() as u64;
+    Ok(AttemptDiff {
+        attempt_id,
+        start_commit: start.into(),
+        end_commit: end.into(),
+        files,
+        patch: patch.bytes,
+        total_bytes: patch.total,
+        truncated,
+    })
+}
+
+/// Check every obstructing file before mutation. Git checkout/reset can delete
+/// ignored obstructions, so those paths are explicitly protected here.
+fn restore_files(lock: &Lock, workspace: &GitWorkspace, commit: &str) -> Result<()> {
+    validate(workspace)?;
+    let root = &workspace.directory;
+    let current = paths(lock, root, true)?.selected;
+    let target = metadata(
+        lock,
+        root,
+        true,
+        &["ls-tree", "-r", "--name-only", "-z", commit],
+    )?;
+    let target: BTreeSet<_> = target
+        .split(|c| *c == 0)
+        .filter(|p| !p.is_empty())
+        .map(relative)
+        .collect::<Result<_>>()?;
+    let ignored = metadata(
+        lock,
+        root,
+        true,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+    )?;
+    for ignored in ignored.split(|c| *c == 0).filter(|p| !p.is_empty()) {
+        let ignored = relative(ignored.strip_suffix(b"/").unwrap_or(ignored))?;
+        ensure!(
+            !target
+                .iter()
+                .any(|p| p.starts_with(&ignored) || ignored.starts_with(p)),
+            "An ignored path blocks restoring this snapshot: {}",
+            ignored.display()
+        );
+    }
+    // Check parent links without following them. A selected file/link may be
+    // replaced by a directory, but an unselected obstruction must survive.
+    for path in &target {
+        let mut part = PathBuf::new();
+        for component in path.components() {
+            part.push(component);
+            match fs::symlink_metadata(root.join(&part)) {
+                Ok(info) if !info.is_dir() => {
+                    ensure!(
+                        current.contains(&part),
+                        "An untracked path blocks restoring this snapshot: {}",
+                        part.display()
+                    );
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    let mut remove = Vec::new();
+    for path in &current {
+        if let Some((absolute, info)) = entry(root, path)? {
+            ensure!(
+                info.is_file() || info.is_symlink(),
+                "Unsupported workspace entry: {}",
+                path.display()
+            );
+            remove.push(absolute);
+        }
+    }
+    // No recursive removal: ignored contents and nested repositories survive.
+    // Empty directories obstructing a target are removed only after selected
+    // files have gone. Remaining contents cause restore to fail safely.
+    for path in remove {
+        fs::remove_file(&path)?;
+        let mut parent = path.parent();
+        while let Some(directory) = parent.filter(|p| *p != root) {
+            if fs::remove_dir(directory).is_err() {
+                break;
+            }
+            parent = directory.parent();
+        }
+    }
+    for path in &target {
+        let absolute = root.join(path);
+        if fs::symlink_metadata(&absolute).is_ok_and(|m| m.is_dir()) {
+            fs::remove_dir(&absolute)
+                .with_context(|| format!("A directory blocks restoring {}", path.display()))?;
+        }
+    }
+    let mut values = without_filters(lock, root, true)?;
+    values.extend(args(&["read-tree", "--reset", commit]));
+    git(lock, root, true, &values, None, None, 1024)?;
+    let mut values = without_filters(lock, root, true)?;
+    values.extend(args(&["checkout-index", "--all", "--force"]));
+    git(lock, root, true, &values, None, None, 1024)?;
+    Ok(())
+}
+
+impl Store {
+    pub fn attempt_snapshots(&self, task_id: i64, attempt_id: i64) -> Result<AttemptSnapshots> {
+        self.task(task_id)?;
+        commits(&self.db, task_id, attempt_id)
+    }
+
+    pub fn attempt_diff(&self, task_id: i64, attempt_id: i64) -> Result<AttemptDiff> {
+        self.task(task_id)?;
+        let snapshots = commits(&self.db, task_id, attempt_id)?;
+        let start = snapshots.start.context("The call has no start snapshot")?;
+        let end = snapshots.end.context("The call has no end snapshot")?;
+        let workspace =
+            load(&self.db, task_id)?.context("The task has no managed Git workspace")?;
+        let lock = Lock::acquire(self)?;
+        compare(
+            &lock,
+            &workspace,
+            attempt_id,
+            snapshot_commit(&start)?,
+            snapshot_commit(&end)?,
+        )
+    }
+
+    /// The durable backup holds a restore lease from before file mutation until
+    /// the resulting fingerprint is committed. Branch refs and HEAD stay put;
+    /// the real index becomes the snapshot tree.
+    pub fn restore_attempt(
+        &mut self,
+        task_id: i64,
+        attempt_id: i64,
+        expected_checkpoint: i64,
+    ) -> Result<Checkpoint> {
+        let snapshots = self.attempt_snapshots(task_id, attempt_id)?;
+        let start = snapshots.start.context("The call has no start snapshot")?;
+        self.restore_snapshot(
+            task_id,
+            attempt_id,
+            snapshot_commit(&start)?.to_owned(),
+            None,
+            expected_checkpoint,
+        )
+    }
+
+    pub fn undo_workspace_restore(
+        &mut self,
+        task_id: i64,
+        restore_checkpoint: i64,
+        expected_checkpoint: i64,
+    ) -> Result<Checkpoint> {
+        let checkpoint = self.checkpoint(restore_checkpoint)?;
+        ensure!(
+            checkpoint.task_id == task_id,
+            "The restore belongs to another task"
+        );
+        let restore = checkpoint
+            .workspace_snapshot
+            .as_ref()
+            .and_then(|s| s.restore.as_ref())
+            .context("This checkpoint is not a workspace restore")?;
+        self.restore_snapshot(
+            task_id,
+            restore.attempt_id,
+            snapshot_commit(&checkpoint)?.to_owned(),
+            Some(restore_checkpoint),
+            expected_checkpoint,
+        )
+    }
+
+    fn restore_snapshot(
+        &mut self,
+        task_id: i64,
+        attempt_id: i64,
+        target: String,
+        undo_of: Option<i64>,
+        expected_checkpoint: i64,
+    ) -> Result<Checkpoint> {
+        let lock = Lock::acquire(self)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = store::task(&tx, task_id)?;
+        ensure!(
+            matches!(
+                task.state,
+                TaskState::Ready
+                    | TaskState::Waiting
+                    | TaskState::Interrupted
+                    | TaskState::Completed
+            ),
+            "Stop the task before restoring files"
+        );
+        crate::trash::ensure_workspace_available(&tx, &task.workspace)?;
+        store::workspace_executions_free(&tx, &task.workspace)?;
+        ensure_no_workspace_restore(&tx, &task.workspace, Some(task_id))?;
+        let previous =
+            store::latest_checkpoint(&tx, task_id)?.context("The task checkpoint is missing")?;
+        ensure!(
+            previous.id == expected_checkpoint,
+            "The task changed. Reload it before restoring files"
+        );
+        let workspace = load(&tx, task_id)?.context("The task has no managed Git workspace")?;
+        validate(&workspace)?;
+        ensure!(!workspace.retired, "Restore the managed worktree first");
+        if let Some(flow) = crate::orchestration::storage::read(&tx, task_id)? {
+            ensure!(
+                flow.active.is_none()
+                    || matches!(
+                        flow.active,
+                        Some(crate::orchestration::ActiveStep::Cancelled)
+                    ),
+                "Stop the task before restoring files"
+            );
+        }
+        let revision = store::task_workspace_revision(&tx, &task.workspace)?;
+        let mut saved =
+            store::save_checkpoint_record(&tx, &task, None, previous.progress, revision)?;
+        // If backup fails, nothing in the workspace or index has changed.
+        let backup = capture(
+            &lock,
+            &workspace,
+            &format!("{}{}", prefix(&tx, task_id)?, saved.id),
+        )?;
+        saved.workspace_snapshot = Some(WorkspaceSnapshot {
+            phase: if undo_of.is_some() {
+                SnapshotPhase::Undo
+            } else {
+                SnapshotPhase::Restore
+            },
+            commit: Some(backup),
+            error: None,
+            restore: Some(WorkspaceRestore {
+                attempt_id,
+                target_commit: target.clone(),
+                undo_of,
+                pending: true,
+                applied: false,
+            }),
+        });
+        // Replacing our own pending lease is explicit recovery. The inherited
+        // Git lock above proves no earlier Git child can still write the folder.
+        tx.execute("UPDATE checkpoints SET data=json_set(data,'$.workspace_snapshot.restore.pending',json('false')) WHERE task_id=?1 AND json_extract(data,'$.workspace_snapshot.restore.pending')=1", [task_id])?;
+        put(&tx, &saved)?;
+        tx.commit()?;
+        let result = restore_files(&lock, &workspace, &target)
+            .and_then(|()| store::task_workspace_revision(&self.db, &task.workspace));
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(
+            store::latest_checkpoint(&tx, task_id)?.map(|c| c.id) == Some(saved.id),
+            "The restore checkpoint changed"
+        );
+        match result {
+            Ok(revision) => {
+                saved.workspace_revision = revision;
+                let restore = saved
+                    .workspace_snapshot
+                    .as_mut()
+                    .and_then(|s| s.restore.as_mut())
+                    .context("Missing restore record")?;
+                restore.applied = true;
+                restore.pending = false;
+                if let Some(mut flow) = crate::orchestration::storage::read(&tx, task_id)? {
+                    flow.checkpoint = Some(saved.id);
+                    flow.workspace_conflict = None;
+                    crate::orchestration::storage::update(&tx, &mut flow)?;
+                }
+                put(&tx, &saved)?;
+                tx.commit()?;
+                Ok(saved)
+            }
+            Err(error) => {
+                // Preserve the undo backup even if checkout or fingerprinting
+                // failed partway. The old fingerprint forces reconciliation.
+                let snapshot = saved
+                    .workspace_snapshot
+                    .as_mut()
+                    .context("Missing restore record")?;
+                snapshot.error = Some(format!("{error:#}"));
+                // A Git child with unconfirmed termination retains both its OS
+                // lock and the durable lease. Recovery may retry only after it stops.
+                snapshot
+                    .restore
+                    .as_mut()
+                    .context("Missing restore record")?
+                    .pending = lock.child_running.get();
+                put(&tx, &saved)?;
+                tx.commit()?;
+                Err(error.context(format!(
+                    "Restore failed; undo backup is checkpoint {}",
+                    saved.id
+                )))
+            }
+        }
+    }
+
+    /// A receipt is saved with the accepted prompt, scoped to the provider's
+    /// actual conversation. Other resumed roles still receive their own notice.
+    pub(crate) fn workspace_restore_notice(
+        &self,
+        task_id: i64,
+        attempt_id: i64,
+    ) -> Result<Option<(i64, String)>> {
+        let raw: Option<String> = self.db.query_row(
+            "SELECT data FROM checkpoints WHERE task_id=?1 AND json_extract(data,'$.workspace_snapshot.restore.applied')=1 ORDER BY id DESC LIMIT 1",
+            [task_id], |r| r.get(0),
+        ).optional()?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let checkpoint: Checkpoint = store::decode(raw)?;
+        let receipt = checkpoint.id;
+        if let Some(conversation) = crate::providers::conversation_identity(self, attempt_id)? {
+            let mut query = self.db.prepare(
+                "SELECT DISTINCT p.attempt_id FROM prompt_inputs p JOIN attempts a ON a.id=p.attempt_id WHERE a.task_id=?1 AND json_extract(p.data,'$.workspace_restore_checkpoint')=?2",
+            )?;
+            for id in query.query_map(params![task_id, receipt], |r| r.get::<_, i64>(0))? {
+                if crate::providers::conversation_identity(self, id?)?.as_ref()
+                    == Some(&conversation)
+                {
+                    return Ok(None);
+                }
+            }
+        }
+        let restore = checkpoint
+            .workspace_snapshot
+            .and_then(|s| s.restore)
+            .context("Missing workspace restore")?;
+        let original = self.attempt(restore.attempt_id)?;
+        let role = if let Some(binding) = &original.assignment.crew {
+            self.crew_revision(binding.crew)?
+                .config
+                .role(&original.assignment.role)?
+                .name
+                .clone()
+        } else {
+            original.assignment.role
+        };
+        let action = if restore.undo_of.is_some() {
+            format!("Undid the file restore for the {role} call (attempt {}); restored the files saved immediately before that restore.", original.id)
+        } else {
+            format!(
+                "Restored files to the state before the {role} call (attempt {}).",
+                original.id
+            )
+        };
+        Ok(Some((
+            receipt,
+            format!("[Bremen workspace restore] {action} The model conversation was not rewound."),
+        )))
+    }
+
+    pub(crate) fn remove_workspace_snapshots(&self, task_id: i64) -> Result<()> {
+        let Some(workspace) = load(&self.db, task_id)? else {
+            return Ok(());
+        };
+        if workspace.worktree.is_none() {
+            return Ok(());
+        }
+        let repository = repository(&workspace)?;
+        let directory = repository.to_str().context("Invalid Git directory path")?;
+        let lock = Lock::acquire(self)?;
+        let prefix = prefix(&self.db, task_id)?;
+        let refs = metadata(
+            &lock,
+            repository,
+            false,
+            &[
+                "--git-dir",
+                directory,
+                "for-each-ref",
+                "--format=%(refname)",
+                &prefix,
+            ],
+        )?;
+        for reference in std::str::from_utf8(&refs)?.lines() {
+            ensure!(
+                reference.starts_with(&prefix),
+                "Unexpected snapshot reference"
+            );
+            metadata(
+                &lock,
+                repository,
+                false,
+                &["--git-dir", directory, "update-ref", "-d", reference],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use std::time::Instant;
+
+    /// Offline comparison on a clean Bremen checkout. Each pair observes the
+    /// same managed worktree; alternating order reduces warm-cache bias. No
+    /// timing threshold: this checks snapshot stability and prints measurements.
+    #[test]
+    fn bremen_snapshot_and_fingerprint_measurement() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let source = temporary.path().join("bremen");
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let clone = Command::new("/usr/bin/git")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "clone",
+                "--quiet",
+                "--no-hardlinks",
+            ])
+            .arg(&repository)
+            .arg(&source)
+            .output()?;
+        ensure!(
+            clone.status.success(),
+            "Could not clone the measurement fixture: {}",
+            String::from_utf8_lossy(&clone.stderr)
+        );
+        // The measurement is local; task creation need not contact any remote.
+        ensure!(
+            Command::new("/usr/bin/git")
+                .arg("-C")
+                .arg(&source)
+                .args(["remote", "remove", "origin"])
+                .status()?
+                .success(),
+            "Could not prepare the measurement fixture"
+        );
+        let mut store = Store::open(&temporary.path().join("measurement.sqlite"))?;
+        let task = store.create_git_task("Snapshot measurement", &source)?;
+        let workspace = store
+            .git_workspace(task.id)?
+            .context("Missing measurement worktree")?;
+        let lock = Lock::acquire(&store)?;
+        let expected = store::task_workspace_revision(&store.db, &task.workspace)?;
+        let initial = capture(&lock, &workspace, "refs/bremen/measurement/warmup")?;
+        let expected_tree = metadata(
+            &lock,
+            &task.workspace,
+            true,
+            &["rev-parse", &format!("{initial}^{{tree}}")],
+        )?;
+        let files = paths(&lock, &task.workspace, true)?.selected.len();
+        let mut snapshot_ms = Vec::new();
+        let mut fingerprint_ms = Vec::new();
+        for pass in 0..20 {
+            for snapshot in if pass % 2 == 0 {
+                [true, false]
+            } else {
+                [false, true]
+            } {
+                let started = Instant::now();
+                if snapshot {
+                    let commit = capture(
+                        &lock,
+                        &workspace,
+                        &format!("refs/bremen/measurement/{pass}"),
+                    )?;
+                    snapshot_ms.push(started.elapsed().as_secs_f64() * 1000.);
+                    assert_eq!(
+                        metadata(
+                            &lock,
+                            &task.workspace,
+                            true,
+                            &["rev-parse", &format!("{commit}^{{tree}}")]
+                        )?,
+                        expected_tree
+                    );
+                } else {
+                    let revision = store::task_workspace_revision(&store.db, &task.workspace)?;
+                    fingerprint_ms.push(started.elapsed().as_secs_f64() * 1000.);
+                    assert_eq!(revision, expected);
+                }
+            }
+        }
+        snapshot_ms.sort_by(f64::total_cmp);
+        fingerprint_ms.sort_by(f64::total_cmp);
+        println!("Bremen {}: {files} files; warmup + 20 alternating pairs; snapshot capture median {:.3} ms (min {:.3}, max {:.3}); fingerprint median {:.3} ms (min {:.3}, max {:.3})",
+            workspace.source_head,
+            (snapshot_ms[9] + snapshot_ms[10]) / 2., snapshot_ms[0], snapshot_ms[19],
+            (fingerprint_ms[9] + fingerprint_ms[10]) / 2., fingerprint_ms[0], fingerprint_ms[19]);
+        Ok(())
+    }
+}

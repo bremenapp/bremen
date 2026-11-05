@@ -115,6 +115,30 @@ impl State for ClaudeState {
         }
     }
 }
+/// Stable identity of the actual CLI conversation, including its account.
+pub(crate) fn conversation_identity(store: &crate::Store, id: i64) -> Result<Option<String>> {
+    let attempt = store.attempt(id)?;
+    let conversation = match attempt.assignment.model.provider.as_str() {
+        "openai" => store
+            .provider_state::<CodexState>(id)?
+            .and_then(|s| s.transition().conversation_id),
+        "anthropic" => store
+            .provider_state::<ClaudeState>(id)?
+            .and_then(|s| s.transition().conversation_id),
+        _ => None,
+    };
+    conversation
+        .map(|id| {
+            serde_json::to_string(&(
+                &attempt.assignment.model.provider,
+                &attempt.assignment.model.account,
+                id,
+            ))
+            .map_err(Into::into)
+        })
+        .transpose()
+}
+
 pub(crate) fn saved_usage(key: &str, account: String, raw: &str) -> Result<Option<ProviderUsage>> {
     // All supported quota snapshots expose these display fields. Keep the
     // historical fallback here; enforcement reads each adapter's full quota.
