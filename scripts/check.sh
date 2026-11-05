@@ -12,10 +12,15 @@ set -eu
 # cases run separately; concurrent CLI and Git checks inside each case stay enabled.
 # It waits while another checkout on this Mac runs --all so the full runs do
 # not compete for resources used by timing-sensitive process tests.
+# Ordinary Rust tests use fixture CLIs. --all also runs scripts/check-cli.sh
+# as a separate cli-compatibility stage with the locked Codex and Claude CLIs.
+# That stage needs Node.js and npm; it records versions and uses only isolated
+# homes and loopback APIs. Run it directly when editing provider boundaries.
 #
-# Each step prints one line; a failed step prints its log tail. Full logs are
-# in target/check/, one file per step. Tests that use a real subscription are
-# ignored by default; their annotations name the environment they need.
+# Each step prints one line; a failed step prints its log tail locally and its
+# full log in GitHub Actions, including failures before later test binaries.
+# Full logs are in target/check/, one file per step. Tests that use a real
+# subscription are ignored by default; their annotations name the environment they need.
 
 cd "$(dirname "$0")/.."
 
@@ -43,7 +48,11 @@ step() {
     printf 'ok   %4ss  %s\n' $(($(date +%s) - start)) "$name"
   else
     printf 'FAIL %4ss  %s  (%s)\n' $(($(date +%s) - start)) "$name" "$log"
-    tail -n 60 "$log"
+    if [ "${GITHUB_ACTIONS-}" = true ]; then
+      cat "$log"
+    else
+      tail -n 60 "$log"
+    fi
     exit 1
   fi
 }
@@ -107,6 +116,7 @@ if [ -n "$all" ]; then
   step clippy cargo clippy --workspace --all-targets --locked -- -D warnings
   step rust-tests rust_tests
   step serial-tests serial_tests
+  step cli-compatibility ./scripts/check-cli.sh
   step macos ./scripts/test-macos.sh
   exit 0
 fi

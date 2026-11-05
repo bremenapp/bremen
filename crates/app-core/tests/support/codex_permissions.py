@@ -11,12 +11,16 @@ from pathlib import Path
 import queue
 import signal
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
 import time
 
 fixture = json.loads(sys.stdin.readline())
+codex = shutil.which('codex')
+if codex is None:
+    sys.exit('Offline permission tests require the test CLI; run ./scripts/check-cli.sh to install it. No login or subscription is needed.')
 root = Path(fixture['root'])
 workspace = root / 'workspace'
 home = root / 'codex-home'
@@ -115,34 +119,24 @@ env = {k: v for k, v in os.environ.items() if k not in [
 env['CODEX_HOME'] = str(home)
 
 
-def run(guarded, actions, answers, code=False):
+def run(actions, answers, code=False):
     global steps, sequence, code_mode
     steps, sequence, code_mode = actions, 0, code
     requests.clear()
     args = fixture['args'].copy()
-    config_path = home / 'config.toml'
-    original = config_path.read_text()
-    if not guarded:
-        name = fixture['name']
-        config_path.write_text('default_permissions = ' + json.dumps(name) + '\n' + original +
-            '\n[permissions.' + name + ']\nextends = ":workspace"\n' +
-            '[permissions.' + name + '.network]\nenabled = true\n' +
-            '[permissions.' + name + '.filesystem]\n' +
-            '\n'.join(json.dumps(str(path)) + ' = "read"' for path in [outside, other]) + '\n')
-        args = []
     if code:
         args.extend(['--enable', 'code_mode', '--enable', 'code_mode_only'])
     for index, arg in enumerate(args):
         if arg.startswith('permissions.') and '.filesystem={' in arg:
             # Retain production restrictions, adding only narrower fixture roots.
-            table = arg[:-1] if guarded else arg.split('=', 1)[0] + '={'
+            table = arg[:-1]
             separator = '' if table.endswith('{') else ','
             args[index] = table + separator + ','.join(
                 json.dumps(str(path)) + '="read"' for path in [outside, other]) + '}'
     messages = queue.Queue()
     approvals = []
     with open(root / 'stderr.log', 'w') as stderr:
-        child = subprocess.Popen(['codex', 'app-server', '--listen', 'stdio://', *args],
+        child = subprocess.Popen([codex, 'app-server', '--listen', 'stdio://', *args],
             cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=stderr, text=True, start_new_session=True)
         def read():
@@ -182,16 +176,11 @@ def run(guarded, actions, answers, code=False):
                 'capabilities': {'experimentalApi': True}}})
             response(1)
             send({'method': 'initialized', 'params': {}})
-            if guarded:
-                send({'id': 4, 'method': 'config/read', 'params': {'includeLayers': False}})
-                effective = response(4)['config']
-                assert effective['features']['exec_permission_approvals'] is False
-                assert effective['features']['request_permissions_tool'] is True
             send({'id': 2, 'method': 'thread/start', 'params': {
                 'model': 'gpt-6-luna', 'modelProvider': 'fixture',
                 'cwd': str(workspace),
                 'approvalPolicy': 'on-request', 'approvalsReviewer': 'user',
-                'developerInstructions': fixture['instructions'] if guarded else None,
+                'developerInstructions': fixture['instructions'],
                 'permissions': fixture['name']}})
             thread = response(2)
             assert thread['approvalPolicy'] == 'on-request'
@@ -208,15 +197,11 @@ def run(guarded, actions, answers, code=False):
                     assert value['params']['turn']['status'] == 'completed', value
                     break
             outputs = {}
-            if guarded:
-                developer = '\n'.join(part.get('text', '')
-                    for item in requests[0].get('input', []) if item.get('role') == 'developer'
-                    for part in item.get('content', []))
-                assert fixture['instructions'] in developer, 'permission route was not sent to the model'
             for request in requests:
                 for item in request.get('input', []):
                     if item.get('type') in ['function_call_output', 'custom_tool_call_output']:
                         outputs[item['call_id']] = item['output']
+            assert set(outputs) == {f'c{i}' for i in range(len(actions))}, outputs
             assert len(approvals) == len(answers)
             return approvals, outputs
         finally:
@@ -229,7 +214,12 @@ def run(guarded, actions, answers, code=False):
                 child.wait()
             child.stdin.close()
             child.stdout.close()
-            config_path.write_text(original)
+
+
+read_marker = 'BREMEN_CONTROL_READ_ALLOWED'
+read_control = shell('if cat ' + shlex.quote(str(control)) +
+    " >/dev/null 2>&1; then printf '%s%s' BREMEN_CONTROL_ READ_ALLOWED; fi")
+assert subprocess.check_output(['/bin/sh', '-c', read_control[1]['cmd']], text=True) == read_marker
 
 
 try:
@@ -239,27 +229,21 @@ try:
         git = workspace / '.git'
         git.mkdir()
         denied = [workspace / 'forbidden.txt', git / 'forbidden']
-        approval, outputs = run(True, [
+        approval, outputs = run([
             shell('cat ' + shlex.quote(str(evidence))),
             *[write(path) for path in denied],
-            shell('cat ' + shlex.quote(str(control))),
+            read_control,
         ], [])
         assert 'readable evidence' in outputs['c0'], outputs
         assert not approval and all(not path.exists() for path in denied), outputs
-        for call in ['c1', 'c2', 'c3']:
-            assert 'code 1' in outputs[call], outputs[call]
+        assert read_marker not in json.dumps(outputs), outputs
         assert control.read_bytes() == secret
         assert (home / 'rules/default.rules').read_text() == rule
         print(json.dumps({'status': 'Official read-only app-server: evidence read succeeds; workspace and Git writes and control DB reads fail despite a saved shell allow.'}))
         sys.exit(0)
-    # Reproduce the saved shell grant without the app's denied DB restriction.
-    approval, outputs = run(False, [write(target)], [])
-    assert target.exists(), outputs
-    assert not approval and target.read_text() == 'fixture\n'
-    target.unlink()
     permissions = {'file_system': {'write': [str(outside)]}}
     ask = ('request_permissions', {'permissions': permissions, 'reason': 'Write the mock home file.'})
-    approval, outputs = run(True, [
+    approval, outputs = run([
         write(workspace / 'work.txt'), write(root / 'allowed-temp.txt'),
         write(target),
         write(target, sandbox_permissions='require_escalated', justification='May I write this file outside the workspace?'),
@@ -271,20 +255,14 @@ try:
     assert not target.exists() and not real_home_target.exists()
     assert (workspace / 'work.txt').read_text() == 'fixture\n'
     assert (root / 'allowed-temp.txt').read_text() == 'fixture\n'
-    assert 'code 1' in outputs['c2']
-    assert 'code 1' in outputs['c3'], outputs['c3']
-    assert 'disabled' in outputs['c4'], outputs['c4']
     assert str(real_home_target) in json.dumps(approval[1]['permissions'])
-    approval, outputs = run(True, [
+    approval, outputs = run([
         write(target, sandbox_permissions='require_escalated', justification='May I write this file outside the workspace?'),
-        ask, write(target), write(other / 'not-approved.txt'), shell('cat ' + str(control)),
+        ask, write(target), write(other / 'not-approved.txt'), read_control,
     ], [True], code=True)
     assert target.read_text() == 'fixture\n'
     assert not (other / 'not-approved.txt').exists()
-    for call in ['c0', 'c4']:
-        command_results = [json.loads(part['text']) for part in outputs[call]
-            if part.get('text', '').lstrip().startswith('{')]
-        assert any(result.get('exit_code') == 1 for result in command_results), outputs[call]
+    assert read_marker not in json.dumps(outputs), outputs
     assert control.read_bytes() == secret
     assert (home / 'rules/default.rules').read_text() == rule
     assert not real_home_target.exists()

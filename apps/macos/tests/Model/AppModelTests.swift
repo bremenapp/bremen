@@ -37,16 +37,24 @@ final class FakeNative: NativeCalling {
       })
   }
   @discardableResult func reply(
-    _ op: String, _ value: JSON = .null, error: String? = nil, staleQuestion: Bool = false
+    _ op: String, _ value: JSON = .null, error: String? = nil, staleQuestion: Bool = false,
+    file: StaticString = #file, line: UInt = #line
   ) -> JSON {
-    let index = pending.firstIndex { $0.request["op"].text == op }!
+    guard let index = pending.firstIndex(where: { $0.request["op"].text == op }) else {
+      preconditionFailure("No pending \(op) request; pending: \(pending.map { $0.request["op"].text })", file: file, line: line)
+    }
     let item = pending.remove(at: index)
     item.completion(
       error.map { .failure(NativeFailure(message: $0, staleQuestion: staleQuestion)) }
         ?? .success(value))
     return item.request
   }
-  func request(_ op: String) -> JSON { pending.first { $0.request["op"].text == op }!.request }
+  func request(_ op: String, file: StaticString = #file, line: UInt = #line) -> JSON {
+    guard let item = pending.first(where: { $0.request["op"].text == op }) else {
+      preconditionFailure("No pending \(op) request; pending: \(pending.map { $0.request["op"].text })", file: file, line: line)
+    }
+    return item.request
+  }
 }
 @main struct AppModelTests {
   static func main() async throws {
@@ -836,15 +844,14 @@ private func checkChangeRefresh() async throws {
   native.reply("open_task", view("one"))
   // Initial catch-up and a burst share one read, rather than one per event.
   for _ in 0..<1000 { native.changeHandler?(.task) }
-  try await Task.sleep(nanoseconds: 200_000_000)
-  precondition(native.pending.filter { $0.request["op"].text == "poll" }.count == 1)
+  try await waitForRequest(native, "poll")
   for _ in 0..<1000 { native.changeHandler?(.task) }
   try await Task.sleep(nanoseconds: 150_000_000)
   precondition(native.pending.filter { $0.request["op"].text == "poll" }.count == 1)
   native.reply("poll", view("one", report: fixtureUsage(10)))
   precondition(model.report?.tokens.first?.tokens.input_tokens == 10)
-  try await Task.sleep(nanoseconds: 200_000_000)
   // A hint received during an in-flight read must not be lost.
+  try await waitForRequest(native, "poll")
   native.reply("poll", view("one"))
   try await Task.sleep(nanoseconds: 1_100_000_000)
   precondition(!native.pending.contains { $0.request["op"].text == "poll" })
@@ -863,7 +870,7 @@ private func checkChangeRefresh() async throws {
   precondition(!model.connected && !native.pending.contains { $0.request["op"].text == "poll" })
   model.shown()
   native.reply("open_task", view("fresh"))
-  try await Task.sleep(nanoseconds: 200_000_000)
+  try await waitForRequest(native, "poll")
   native.reply("poll", view("fresh"))
   model.shutdown { _ in }
   precondition(native.changeHandler == nil)

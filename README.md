@@ -35,3 +35,5 @@ open target/macos/release/Bremen.app
 The build reads the display name and fixed installation IDs from [product.json](product.json). To run with separate test data, set `DESKTOP_APP_DATA` to an absolute directory path.
 
 Run `./scripts/check.sh` during development. `./scripts/check-native-core.sh` checks the core and Native data contract offline.
+
+Run `./scripts/check.sh --all` before opening a PR. Ordinary tests use fixture CLIs; the full suite adds a separate CLI compatibility stage for Codex and Claude. This stage requires Node.js and npm and installs both CLIs from [the test dependency lockfile](tools/test-cli/package-lock.json). Run `./scripts/check-cli.sh` to check it directly. Both drivers use isolated CLI homes and local mock servers, with no login or real subscription calls.

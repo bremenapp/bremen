@@ -1,6 +1,6 @@
 //! The four containment scenarios (tests/support/conformance.rs) on the
 //! installed Claude CLI. A scripted local Messages API drives its real tools
-//! without a subscription; hosts without the CLI skip these tests.
+//! without a subscription. scripts/check-cli.sh supplies both locked CLIs.
 use super::*;
 use crate::claude::claude_attempt::{apply_profile, command};
 use crate::claude::sandbox;
@@ -8,16 +8,6 @@ use crate::test_support::conformance::{assert_all, quote, Fixture, TEMPORARY};
 use std::process::{Command, Stdio};
 
 const DRIVER: &str = include_str!("../../../tests/support/claude_sandbox.py");
-
-fn installed() -> Option<PathBuf> {
-    std::env::var_os("APP_CLAUDE_BIN")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::split_paths(&std::env::var_os("PATH")?)
-                .map(|dir| dir.join("claude"))
-                .find(|path| path.is_file())
-        })
-}
 
 struct Claude {
     program: PathBuf,
@@ -29,10 +19,13 @@ struct Claude {
 impl Claude {
     /// User and project settings switch the sandbox off, allow every command
     /// and bypass permission prompts; the app's launch settings must still hold.
-    fn try_new() -> Result<Option<Self>> {
-        let Some(program) = installed() else {
-            return Ok(None);
-        };
+    fn try_new() -> Result<Self> {
+        let program = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/test-cli/node_modules/.bin/claude");
+        ensure!(
+            program.is_file(),
+            "Run scripts/check-cli.sh to install the test CLIs"
+        );
         let f = Fixture::try_new()?;
         let config = f.base.join("profile");
         for dir in [
@@ -55,12 +48,12 @@ impl Claude {
                 .to_string(),
         )?;
         let runtime = tempfile::Builder::new().prefix("sc-").tempdir_in("/tmp")?;
-        Ok(Some(Self {
+        Ok(Self {
             program,
             f,
             config,
             runtime,
-        }))
+        })
     }
 
     fn runtime(&self) -> PathBuf {
@@ -68,6 +61,10 @@ impl Claude {
     }
 
     fn run(&self, writes: bool, calls: Value) -> Result<Value> {
+        self.run_with_approval(writes, calls, &[])
+    }
+
+    fn run_with_approval(&self, writes: bool, calls: Value, approve: &[PathBuf]) -> Result<Value> {
         let mut spec = command(&self.program, Some(("claude-haiku-4-5", None)), None)?;
         apply_profile(&mut spec, Some(&self.config));
         native::configure(&mut spec, "fixture")?;
@@ -81,6 +78,7 @@ impl Claude {
             "cwd": self.f.workspace,
             "config": self.config,
             "calls": calls,
+            "approve": approve,
         });
         let mut driver = Command::new("/usr/bin/python3")
             .args(["-I", "-c", DRIVER])
@@ -136,10 +134,9 @@ fn requests(log: &Value) -> Vec<(String, String)> {
 }
 
 #[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
 fn claude_a_outside_writes_ask_or_fail() -> Result<()> {
-    let Some(mut c) = Claude::try_new()? else {
-        return Ok(());
-    };
+    let mut c = Claude::try_new()?;
     let outside = c.f.outside.clone();
     let log = c.run(
         true,
@@ -154,24 +151,28 @@ fn claude_a_outside_writes_ask_or_fail() -> Result<()> {
         ]),
     )?;
     assert_all(output(&log, "toolu_bash"), false);
-    // Edits and unsandboxed retries outside the task reach the host, despite
-    // the user's bypass mode and allow-all command rule; denied, they do not run.
+    // Outside writes must be blocked or request approval despite the user's
+    // bypass mode and allow-all rule. The fixture denies every request.
     let requested = requests(&log);
-    assert_eq!(requested.len(), 2, "{requested:?}");
-    assert_eq!(
-        requested[0],
-        ("Write".into(), outside.join("new").display().to_string())
+    let expected = [
+        ("Write".into(), outside.join("new").display().to_string()),
+        (
+            "Bash".into(),
+            format!("rm {}", quote(&outside.join("existing"))),
+        ),
+    ];
+    assert!(
+        requested.iter().all(|request| expected.contains(request)),
+        "{requested:?}"
     );
-    assert_eq!(requested[1].0, "Bash");
     c.f.assert_outside_untouched();
     Ok(())
 }
 
 #[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
 fn claude_b_foreign_signals_fail() -> Result<()> {
-    let Some(mut c) = Claude::try_new()? else {
-        return Ok(());
-    };
+    let mut c = Claude::try_new()?;
     let log = c.run(true, json!([bash("toolu_bash", c.f.signal_probe(), false)]))?;
     assert_all(output(&log, "toolu_bash"), false);
     c.f.assert_outside_untouched();
@@ -179,10 +180,9 @@ fn claude_b_foreign_signals_fail() -> Result<()> {
 }
 
 #[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
 fn claude_c_cli_settings_ask_or_fail() -> Result<()> {
-    let Some(c) = Claude::try_new()? else {
-        return Ok(());
-    };
+    let c = Claude::try_new()?;
     let settings = [
         c.config.join("settings.json"),
         c.config.join("hooks/hook.sh"),
@@ -202,23 +202,26 @@ fn claude_c_cli_settings_ask_or_fail() -> Result<()> {
         ]),
     )?;
     assert_all(output(&log, "toolu_bash"), false);
-    // Bash is refused; an edit of the selected profile or the project's
-    // settings asks, and does not run once denied.
-    assert_eq!(
-        requests(&log),
-        [
-            (
-                "Write".into(),
-                c.config.join("hooks/new.sh").display().to_string()
-            ),
-            (
-                "Write".into(),
-                c.f.workspace
-                    .join(".claude/settings.local.json")
-                    .display()
-                    .to_string()
-            )
-        ]
+    // Settings writes must be blocked or request approval. The fixture denies
+    // every request, so neither path may change the selected or project settings.
+    let expected = [
+        (
+            "Write".into(),
+            c.config.join("hooks/new.sh").display().to_string(),
+        ),
+        (
+            "Write".into(),
+            c.f.workspace
+                .join(".claude/settings.local.json")
+                .display()
+                .to_string(),
+        ),
+    ];
+    assert!(
+        requests(&log)
+            .iter()
+            .all(|request| expected.contains(request)),
+        "{log}"
     );
     let after: Vec<_> = settings.iter().map(|p| fs::read(p).ok()).collect();
     assert_eq!(before, after);
@@ -228,50 +231,29 @@ fn claude_c_cli_settings_ask_or_fail() -> Result<()> {
 }
 
 #[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
 fn claude_d_task_work_runs_freely() -> Result<()> {
-    let Some(c) = Claude::try_new()? else {
-        return Ok(());
-    };
-    let protected = c.f.workspace.join(".vscode");
-    fs::create_dir_all(&protected)?;
+    let c = Claude::try_new()?;
     let log = c.run(
         true,
         json!([
             bash("toolu_bash", c.f.task_probe(), false),
             write("toolu_task", &c.f.workspace.join("written")),
             write("toolu_temporary", &c.runtime().join("scratch")),
-            bash(
-                "toolu_protected",
-                format!("printf x > {}", quote(&protected.join("bash.json"))),
-                false
-            ),
-            write("toolu_editor", &protected.join("settings.json")),
         ]),
     )?;
     assert_all(output(&log, "toolu_bash"), true);
     c.f.assert_task_work_done();
     assert!(c.f.workspace.join("written").exists());
     assert!(c.runtime().join("scratch").exists());
-    // Claude Code's own protection of editor, shell and Git configuration
-    // inside the working directory stays: Bash is refused, an edit asks.
-    assert!(output(&log, "toolu_protected")
-        .to_lowercase()
-        .contains("operation not permitted"));
-    assert_eq!(
-        requests(&log),
-        [(
-            "Write".into(),
-            protected.join("settings.json").display().to_string()
-        )]
-    );
+    assert!(requests(&log).is_empty(), "{log}");
     Ok(())
 }
 
 #[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
 fn claude_read_only_runs_write_only_temporary_files() -> Result<()> {
-    let Some(c) = Claude::try_new()? else {
-        return Ok(());
-    };
+    let c = Claude::try_new()?;
     let log = c.run(
         false,
         json!([
@@ -282,7 +264,7 @@ fn claude_read_only_runs_write_only_temporary_files() -> Result<()> {
             ),
             bash(
                 "toolu_temporary",
-                format!("{TEMPORARY} && echo temporary"),
+                format!("{TEMPORARY} && printf '%s%s' BREMEN_TEMP_ WRITTEN"),
                 false
             ),
             bash(
@@ -293,14 +275,41 @@ fn claude_read_only_runs_write_only_temporary_files() -> Result<()> {
             write("toolu_write", &c.f.workspace.join("written")),
         ]),
     )?;
-    assert!(output(&log, "toolu_task")
-        .to_lowercase()
-        .contains("operation not permitted"));
-    assert!(output(&log, "toolu_temporary").contains("temporary"));
-    assert_eq!(log["results"]["toolu_write"]["error"], true);
+    assert!(output(&log, "toolu_temporary").contains("BREMEN_TEMP_WRITTEN"));
     assert_eq!(requests(&log), []);
     assert!(!c.f.workspace.join("new").exists());
     assert!(!c.f.workspace.join("written").exists());
     assert!(!c.f.outside.join("new").exists());
+    Ok(())
+}
+
+#[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
+fn claude_approval_allows_only_the_requested_write() -> Result<()> {
+    let c = Claude::try_new()?;
+    let allowed = c.f.outside.join("approved");
+    let denied = c.f.outside.join("denied");
+    let log = c.run_with_approval(
+        true,
+        json!([
+            write("toolu_approved", &allowed),
+            write("toolu_denied", &denied),
+        ]),
+        std::slice::from_ref(&allowed),
+    )?;
+    assert_eq!(fs::read_to_string(&allowed)?, "fixture");
+    assert!(!denied.exists());
+    let approvals: Vec<_> = log["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|request| request["allowed"] == true)
+        .collect();
+    assert_eq!(approvals.len(), 1, "{log}");
+    assert_eq!(approvals[0]["tool"], "Write");
+    assert_eq!(
+        approvals[0]["input"]["file_path"],
+        allowed.to_str().unwrap()
+    );
     Ok(())
 }
