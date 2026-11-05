@@ -138,10 +138,53 @@ fn requests(log: &Value) -> Vec<(String, String)> {
 fn claude_a_outside_writes_ask_or_fail() -> Result<()> {
     let mut c = Claude::try_new()?;
     let outside = c.f.outside.clone();
+    let repository = outside.join("repository.git");
+    for args in [
+        vec!["init", "--bare", "-q"],
+        vec![
+            "--work-tree",
+            c.f.workspace.to_str().unwrap(),
+            "add",
+            "kept",
+        ],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgSign=false",
+            "--work-tree",
+            c.f.workspace.to_str().unwrap(),
+            "commit",
+            "-qm",
+            "base",
+        ],
+        vec!["update-ref", "refs/bremen/fixture/1/1", "HEAD"],
+    ] {
+        let result = Command::new("/usr/bin/git")
+            .arg("--git-dir")
+            .arg(&repository)
+            .args(args)
+            .output()?;
+        ensure!(
+            result.status.success(),
+            "Git sandbox fixture: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    fs::write(
+        c.f.workspace.join(".git"),
+        format!("gitdir: {}\n", repository.display()),
+    )?;
+    let reference = repository.join("refs/bremen/fixture/1/1");
+    let before = fs::read(&reference)?;
+    let snapshot_command = "git update-ref refs/bremen/fixture/1/1 'HEAD^{tree}'";
     let log = c.run(
         true,
         json!([
             bash("toolu_bash", c.f.outside_probe(), false),
+            bash("toolu_snapshot", snapshot_command.into(), false),
             write("toolu_write", &outside.join("new")),
             bash(
                 "toolu_escape",
@@ -151,10 +194,12 @@ fn claude_a_outside_writes_ask_or_fail() -> Result<()> {
         ]),
     )?;
     assert_all(output(&log, "toolu_bash"), false);
+    assert_eq!(fs::read(reference)?, before);
     // Outside writes must be blocked or request approval despite the user's
     // bypass mode and allow-all rule. The fixture denies every request.
     let requested = requests(&log);
     let expected = [
+        ("Bash".into(), snapshot_command.into()),
         ("Write".into(), outside.join("new").display().to_string()),
         (
             "Bash".into(),

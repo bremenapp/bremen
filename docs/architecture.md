@@ -44,6 +44,8 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - `crates/app-core/src/git_workspace/workspace_retry.rs`는 중단된 체크아웃의 명시적 재시도를 맡는다. 경로·소유권·시작 커밋을 확인한 사본에 토큰을 붙이고, 같은 작업에 새 경로와 브랜치를 배정한다. 이전 경로와 Git 등록은 별도 기록으로 보존하고, 복원할 커밋과 전체 변경의 기준 커밋을 구분한다.
 - `.env` 복사는 Git의 ignored 목록에서 일반 파일만 고르며 링크를 따라 읽거나 목적지 파일을 덮어쓰지 않는다. 환경 파일 내용은 모델 입력이나 데이터베이스에 복제하지 않는다.
 - 깨끗한 워크트리를 제거해도 Git 브랜치와 작업 이력을 보존한다. 새 입력이 오면 병합 전에는 같은 브랜치를 복원하고, 새 병합 관측 뒤에는 저장된 시작 브랜치에서 새 브랜치로 이어 간다.
+- `crates/app-core/src/git_workspace/workspace_snapshot.rs`는 기존 tree 생성기로 호출 시작·끝과 복원 전 백업을 만들고 숨은 ref로 고정하며 호출별 diff·복원·취소·ref 정리를 맡는다. `crates/app-core/src/store.rs`는 입장·종료 경계에서 실행 lease를 유지한 채 SQLite 쓰기 트랜잭션 밖에서 캡처하고, 짧은 트랜잭션에서 소유권을 다시 확인해 checkpoint JSON에 지문과 스냅숏을 별도로 저장한다. 시작 캡처와 저장은 CLI 실행 전에 끝낸다.
+- 복원은 Git 작업 잠금 안에서 checkpoint에 실행 배제 상태를 먼저 영속화한다. SQLite 쓰기 트랜잭션 밖에서 백업을 캡처해 파일 변경 전에 저장하고, 백업과 대상의 차이 경로만 임시 인덱스로 복원한다. 실제 인덱스를 HEAD에 맞추고 새 지문을 저장한 뒤 배제를 해제한다. 중간 종료로 남은 배제 상태는 백업을 이용한 명시적 복구까지 유지하며, 백업 저장 전에 중단됐으면 복원을 재시도한다. `crates/app-core/src/interactive/task_controller.rs`는 실행 중이거나 오래된 화면 요청을 거절하고 `crates/app-core/src/orchestration/prompt.rs`는 복원 사실을 입력에 붙이며 수신 확인은 대화별 `prompt_inputs`에 남긴다.
 - `crates/app-core/src/git_protection.rs`는 작업별 Git 메타데이터 쓰기 범위와 hook을 관리한다. hook은 원격 승인 경계를 대신하지 않는다.
 - 변경 패널의 조회는 실행 중 작성자나 관측 경합을 준비 중 상태로 반환한다. 비교 엔진의 실행·소유권 검사는 유지하며, 준비 중 응답으로 부분 파일 목록이나 작성자 귀속을 확정하지 않는다.
 - `crates/app-core/src/trash.rs`는 복구 기간·영구 삭제·중단된 정리를 관리한다. dirty 워크트리와 소유권을 확인하지 못한 폴더는 기록 삭제와 별개로 보존한다.

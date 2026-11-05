@@ -222,6 +222,13 @@ fn managed(provider: &str) -> Result<()> {
         provider,
         &["push", "--force", "origin", &format!("HEAD:{branch}")],
     )?;
+    let snapshot = "refs/bremen/fixture/1/1";
+    git(&f.source, &["update-ref", snapshot, "HEAD"])?;
+    let snapshot_commit = git(&f.source, &["rev-parse", snapshot])?;
+    f.denies(provider, &["update-ref", snapshot, "HEAD^{tree}"])?;
+    f.denies(provider, &["update-ref", "-d", snapshot])?;
+    f.denies(provider, &["update-ref", "refs/bremen/fixture/1/2", "HEAD"])?;
+    assert_eq!(git(&f.source, &["rev-parse", snapshot])?, snapshot_commit);
     let protected_branch = git(&f.source, &["rev-parse", "other"])?;
     f.denies(provider, &["branch", "-D", "other"])?;
     assert_eq!(git(&f.source, &["rev-parse", "other"])?, protected_branch);

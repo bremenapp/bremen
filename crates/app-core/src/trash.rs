@@ -48,16 +48,7 @@ fn stopped(db: &Connection, id: i64, workspace: &Path) -> Result<()> {
         !leased,
         "Confirm execution has stopped before moving the task to Trash"
     );
-    let mut q =
-        db.prepare("SELECT t.workspace FROM leases l JOIN tasks t ON t.id=l.task_id UNION ALL SELECT workspace FROM command_leases")?;
-    for path in q.query_map([], |r| r.get::<_, String>(0))? {
-        let path = std::path::PathBuf::from(path?);
-        ensure!(
-            !path.starts_with(workspace) && !workspace.starts_with(path),
-            "An execution can still write to this workspace"
-        );
-    }
-    Ok(())
+    store::workspace_writers_free(db, workspace)
 }
 
 impl Store {
@@ -255,6 +246,7 @@ impl Store {
         // provider cleanup succeeds. A retry can safely repeat partial work.
         crate::providers::conversations::purge(self, id, &task.workspace, clients)?;
         self.purge_task_attachments(id)?;
+        self.remove_workspace_snapshots(id)?;
         self.remove_trashed_git_workspace(id)?;
         self.remove_trashed_chat_workspace(id)?;
         crate::providers::conversations::remove_profiles(self, id)?;

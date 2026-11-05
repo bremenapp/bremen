@@ -283,9 +283,63 @@ pub struct Checkpoint {
     pub seq: Option<i64>,
     pub created_ms: i64,
     pub workspace_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_snapshot: Option<WorkspaceSnapshot>,
     pub progress: Progress,
     #[serde(default, rename = "team")]
     pub crew: Option<crate::CrewRef>,
+}
+
+/// A Git commit pinned independently of the workspace content fingerprint.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkspaceSnapshot {
+    pub phase: SnapshotPhase,
+    pub commit: Option<String>,
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<WorkspaceRestore>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SnapshotPhase {
+    Start,
+    End,
+    Restore,
+    Undo,
+}
+
+/// The snapshot commit is the undo backup; `target_commit` is what was restored.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkspaceRestore {
+    pub attempt_id: i64,
+    pub target_commit: String,
+    pub undo_of: Option<i64>,
+    /// Durable workspace exclusion until checkout and checkpointing finish.
+    #[serde(default)]
+    pub pending: bool,
+    pub applied: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AttemptSnapshots {
+    pub attempt_id: i64,
+    pub checkpoint_id: Option<i64>,
+    pub latest_restore: Option<Checkpoint>,
+    pub start: Option<Checkpoint>,
+    pub end: Option<Checkpoint>,
+}
+
+/// Uses the same file and patch limits as the task diff, but compares two commits.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AttemptDiff {
+    pub attempt_id: i64,
+    pub start_commit: String,
+    pub end_commit: String,
+    pub files: Vec<crate::FileChange>,
+    pub patch: Vec<u8>,
+    pub total_bytes: u64,
+    pub truncated: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -364,6 +418,9 @@ pub struct PromptInput {
     /// turn, whether sent now or earlier. Later resumed turns compare against it.
     #[serde(default)]
     pub held: BTreeMap<String, String>,
+    /// Restore notice accepted by this provider conversation with this input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_restore_checkpoint: Option<i64>,
     /// The provider resumed an earlier attempt's conversation of this execution.
     pub resumed: bool,
     /// The call went to the configured orchestrator role.

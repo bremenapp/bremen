@@ -23,7 +23,9 @@ use anyhow::Result;
 pub use inheritance::{InheritanceItem, InheritanceState};
 pub use properties::ProviderProperties;
 use serde::{Deserialize, Serialize};
-pub(crate) use state::{conversation_matches, conversation_target, saved_usage, State};
+pub(crate) use state::{
+    conversation_identity, conversation_matches, conversation_target, saved_usage, State,
+};
 mod client;
 pub(crate) mod elicitation;
 mod event_view;

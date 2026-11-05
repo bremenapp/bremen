@@ -987,3 +987,173 @@ fn queued_input_finish_rejection_preserves_input_and_explains_automatic_delivery
     assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Completed);
     Ok(())
 }
+
+#[test]
+fn restored_files_continue_with_a_notice_once_per_lead_and_writer_conversation() -> Result<()> {
+    use std::fs;
+    use std::process::Command;
+
+    let mut f = Fixture::try_new()?;
+    let source = f._root.path().join("git-source");
+    fs::create_dir(&source)?;
+    fs::write(source.join("file"), "before\n")?;
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    ] {
+        ensure!(
+            Command::new("/usr/bin/git")
+                .current_dir(&source)
+                .args(args)
+                .status()?
+                .success(),
+            "Git fixture failed"
+        );
+    }
+    let mut crew = f.store.default_crew()?;
+    let mut model = f.policy.models[0].model.clone();
+    model.provider = "openai".into();
+    model.product = "codex".into();
+    crew.config.preferences.model = Preference::Fixed(model.clone());
+    crew.config.preferences.effort = Preference::Fixed(Effort::ModelDefined);
+    for role in &mut crew.config.roles {
+        role.definition = None;
+        role.execution = ExecutionOverrides::default();
+    }
+    crew = f.store.update_crew(crew.reference, crew.config)?;
+    f.policy.models[0].model = model.clone();
+    f.quota[0].bucket.provider = model.provider;
+    f.quota[0].bucket.product = model.product;
+    let task = f.store.create_git_task_with_saved_crew(
+        "Restore calls",
+        &source,
+        "HEAD",
+        Some(crew.reference.id),
+    )?;
+    let request = ModelRequest::configured(
+        &crew,
+        "orchestrator",
+        None,
+        "Continue".into(),
+        "Fixture".into(),
+    )?;
+    f.flow = f.store.start_workflow(task.id, request)?;
+    let parent = f.parent()?;
+    let writer = f.child(parent.id)?;
+    fs::write(task.workspace.join("file"), "after\n")?;
+    f.store
+        .finish_attempt(writer.id, Outcome::Succeeded, stopped())?;
+    f.store
+        .finish_attempt(parent.id, Outcome::Succeeded, stopped())?;
+    f.flow.active = None;
+    f.store.save_workflow(&mut f.flow)?;
+    let restored = f
+        .store
+        .restore_attempt(task.id, writer.id, f.flow.checkpoint.unwrap())?;
+    assert_eq!(fs::read(task.workspace.join("file"))?, b"before\n");
+    f.flow = f.store.workflow(task.id)?.unwrap();
+    assert_eq!(f.flow.checkpoint, Some(restored.id));
+    assert!(f.flow.workspace_conflict.is_none());
+
+    // Save provider-shaped fixture state at the boundary where connection has
+    // opened the actual conversation but the next input has not been submitted.
+    let session = |store: &Store, attempt: i64, thread: &str| -> Result<()> {
+        store.db.execute("INSERT INTO provider_states(attempt_id,data) VALUES(?1,?2)", rusqlite::params![attempt, json!({
+            "attempt_id":attempt,"cli_version":"fixture","account":"local","thread_id":thread,
+            "turn_id":null,"turn_status":null,"plan":[],"usage":null,"usage_turn_id":null,
+            "quota":{"observations":[],"blocked_products":[]},"protocol_failed":false,
+            "external_writers_possible":false,"background_cleaned":true,"turns_started":0,"isolation_verified":true
+        }).to_string()])?;
+        Ok(())
+    };
+    let parent = f.parent()?; // admission must accept the restored fingerprint
+    f.flow.active = Some(ActiveStep::Model(parent.id));
+    f.store.save_workflow(&mut f.flow)?;
+    session(&f.store, parent.id, "lead-conversation")?;
+    let (mut prompt, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, true)?;
+    assert!(prompt
+        .text
+        .contains("[Bremen workspace restore] Restored files to the state before the Coding call"));
+    assert_eq!(prompt.text.matches("[Bremen workspace restore]").count(), 1);
+    assert_eq!(prompt.input.workspace_restore_checkpoint, Some(restored.id));
+    // Building a prompt is not a delivery receipt.
+    assert!(
+        prompt::build(&f.store, &f.flow, &f.flow.source, true, true)?
+            .0
+            .text
+            .contains("[Bremen workspace restore]")
+    );
+    prompt.input.turn = 1;
+    f.store.record_prompt_input(parent.id, &prompt.input)?;
+    assert!(
+        !prompt::build(&f.store, &f.flow, &f.flow.source, true, true)?
+            .0
+            .text
+            .contains("[Bremen workspace restore]")
+    );
+    let next_writer = f.child(parent.id)?;
+    f.flow.active = Some(ActiveStep::Model(next_writer.id));
+    session(&f.store, next_writer.id, "writer-conversation")?;
+    let request = ModelRequest::configured(
+        &crew,
+        "implementation",
+        None,
+        "Continue the edits".into(),
+        "Fixture".into(),
+    )?;
+    let (mut prompt, _) = prompt::build(&f.store, &f.flow, &request, false, true)?;
+    assert!(prompt.text.contains("[Bremen workspace restore]"));
+    assert!(prompt
+        .text
+        .contains("The model conversation was not rewound."));
+    prompt.input.turn = 1;
+    f.store.record_prompt_input(next_writer.id, &prompt.input)?;
+    assert!(!prompt::build(&f.store, &f.flow, &request, false, true)?
+        .0
+        .text
+        .contains("[Bremen workspace restore]"));
+    f.store
+        .finish_attempt(next_writer.id, Outcome::Succeeded, stopped())?;
+    f.store
+        .finish_attempt(parent.id, Outcome::Succeeded, stopped())?;
+    f.flow.active = None;
+    f.store.save_workflow(&mut f.flow)?;
+    let next_parent = f.parent()?;
+    f.flow.active = Some(ActiveStep::Model(next_parent.id));
+    session(&f.store, next_parent.id, "lead-conversation")?;
+    assert!(
+        !prompt::build(&f.store, &f.flow, &f.flow.source, true, true)?
+            .0
+            .text
+            .contains("[Bremen workspace restore]")
+    );
+    f.store
+        .finish_attempt(next_parent.id, Outcome::Succeeded, stopped())?;
+    f.flow.active = None;
+    f.store.save_workflow(&mut f.flow)?;
+    let undo = f
+        .store
+        .undo_workspace_restore(task.id, restored.id, f.flow.checkpoint.unwrap())?;
+    f.flow = f.store.workflow(task.id)?.unwrap();
+    let after_undo = f.parent()?;
+    f.flow.active = Some(ActiveStep::Model(after_undo.id));
+    session(&f.store, after_undo.id, "lead-conversation")?;
+    let (prompt, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, true)?;
+    assert!(prompt
+        .text
+        .contains("[Bremen workspace restore] Undid the file restore"));
+    assert_eq!(prompt.input.workspace_restore_checkpoint, Some(undo.id));
+    assert_eq!(fs::read(task.workspace.join("file"))?, b"after\n");
+    Ok(())
+}
