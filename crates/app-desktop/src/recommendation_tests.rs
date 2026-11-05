@@ -175,7 +175,7 @@ fn connection_and_first_open_fill_only_empty_roles_without_model_turns() -> Resu
             .unwrap()
             .definition
             .effort,
-        Some("max".into())
+        Some("high".into())
     );
     assert_eq!(
         filled

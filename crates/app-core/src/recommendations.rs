@@ -324,7 +324,7 @@ mod tests {
         }
     }
     #[test]
-    fn requested_defaults_and_review_max_use_only_claude_and_codex() {
+    fn requested_defaults_and_review_high_use_only_claude_and_codex() {
         let clients = [client(Provider::Codex, "a"), client(Provider::Claude, "b")];
         let catalog = [
             cap(
@@ -372,7 +372,7 @@ mod tests {
             ("Quick", "gpt-6.1-terra", "low"),
             ("Research", "gpt-6-astra", "medium"),
             ("Coding", "gpt-6.1-sol", "low"),
-            ("Review", "gpt-6-astra", "max"),
+            ("Review", "gpt-6-astra", "high"),
         ] {
             let choice = r.for_role(role).unwrap();
             assert_eq!(choice.model.as_ref().unwrap().model, model);
@@ -390,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn a_single_provider_uses_supported_fallbacks_without_lowering_review_max() {
+    fn a_single_provider_uses_supported_fallbacks_without_lowering_review_high() {
         for provider in [Provider::Claude, Provider::Codex] {
             let clients = [client(provider, "a")];
             let models = if provider == Provider::Claude {
@@ -412,10 +412,10 @@ mod tests {
                 .collect::<Vec<_>>();
             let r = calculate(&clients, &catalog);
             assert!(r.roles.iter().all(|role| role.selected.is_some()));
-            assert_eq!(r.for_role("Review").unwrap().effort, Some("max".into()));
+            assert_eq!(r.for_role("Review").unwrap().effort, Some("high".into()));
             let mut limited = catalog;
             for c in &mut limited {
-                c.effort = EffortSupport::Levels(vec!["medium".into(), "high".into()]);
+                c.effort = EffortSupport::Levels(vec!["low".into(), "medium".into()]);
             }
             assert!(calculate(&clients, &limited).for_role("Review").is_none());
         }
