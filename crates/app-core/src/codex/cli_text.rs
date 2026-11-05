@@ -93,9 +93,11 @@ mod tests {
             json!(super::super::CLI_VERSIONS),
             sources["codex"]["tested_versions"]
         );
+        let captured_version = sources["codex"]["captured_version"].as_str().unwrap();
+        assert!(super::super::CLI_VERSIONS.contains(&captured_version));
         assert_eq!(
             CliText::version(capture["codex"]["version"].as_str().unwrap()),
-            sources["codex"]["captured_version"].as_str()
+            Some(captured_version)
         );
         let schema: Value = serde_json::from_str(include_str!(
             "../../tests/cli_contracts/JSONRPCErrorError.json"
