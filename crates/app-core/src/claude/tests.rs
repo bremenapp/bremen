@@ -69,6 +69,17 @@ impl Project {
         allow_credits: bool,
         mode: &str,
     ) -> Self {
+        Self::with_options(effort, writes_workspace, speed, allow_credits, mode, None)
+    }
+    fn with_options(
+        effort: impl Into<Effort>,
+        writes_workspace: bool,
+        speed: Speed,
+        allow_credits: bool,
+        mode: &str,
+        task_lead: Option<bool>,
+    ) -> Self {
+        let effort = effort.into();
         let root = tempfile::tempdir().unwrap();
         let exe = root.path().join("claude");
         install(root.path(), &exe, SERVER).unwrap();
@@ -88,10 +99,21 @@ impl Project {
             &mut |_| {},
         )
         .unwrap();
+        let model = ModelId {
+            provider: "anthropic".into(),
+            account: discovery.account.clone(),
+            product: "claude-code".into(),
+            model: "fixture-model".into(),
+        };
         let crew = store.default_crew().unwrap();
         let mut config = crew.config;
         for role in &mut config.roles {
             role.execution.speed = Some(speed);
+            if task_lead.is_some() {
+                role.definition = None;
+                role.execution.model = Some(crate::Preference::Fixed(model.clone()));
+                role.execution.effort = Some(crate::Preference::Fixed(effort.clone()));
+            }
         }
         store
             .db
@@ -105,12 +127,6 @@ impl Project {
             )
             .unwrap();
         let task = store.create_task("fixture", &workspace).unwrap();
-        let model = ModelId {
-            provider: "anthropic".into(),
-            account: discovery.account.clone(),
-            product: "claude-code".into(),
-            model: "fixture-model".into(),
-        };
         let policy = Policy {
             revision: "fixture".into(),
             models: vec![ModelPolicy {
@@ -127,6 +143,38 @@ impl Project {
                     .collect(),
             }],
         };
+        let role = if let Some(chat) = task_lead {
+            let role = store
+                .task_crew_revision(task.id)
+                .unwrap()
+                .config
+                .orchestrator
+                .unwrap();
+            store
+                .start_workflow(
+                    task.id,
+                    crate::orchestration::ModelRequest {
+                        role: role.clone(),
+                        function: None,
+                        model: model.clone(),
+                        effort: effort.clone(),
+                        speed,
+                        purpose: crate::Purpose::Work,
+                        instructions: "Inspect the task".into(),
+                        reason: "fixture".into(),
+                    },
+                )
+                .unwrap();
+            if chat {
+                store.db.execute(
+                    "INSERT INTO task_details(task_id,chat) VALUES(?1,1) ON CONFLICT(task_id) DO UPDATE SET chat=1",
+                    [task.id],
+                ).unwrap();
+            }
+            role
+        } else {
+            "implementation".into()
+        };
         let attempt = store
             .start_attempt(
                 task.id,
@@ -138,10 +186,10 @@ impl Project {
                             speed,
                             ..ExecutionPreferences::default()
                         },
-                        effort: effort.into(),
+                        effort,
                         reason: "fixture execution selection".into(),
                     }),
-                    role: "implementation".into(),
+                    role,
                     crew: None,
                     billing: Billing::Subscription,
                     writes_workspace,

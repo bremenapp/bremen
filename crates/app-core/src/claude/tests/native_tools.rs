@@ -17,6 +17,183 @@ use std::time::Duration;
 fn connect(p: &mut Project) -> ClaudeAttempt {
     ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).unwrap()
 }
+
+fn task_lead(chat: bool) -> Project {
+    Project::with_options("low", chat, Speed::Standard, false, "", Some(chat))
+}
+
+fn launch_args(p: &Project) -> Vec<String> {
+    serde_json::from_slice(&fs::read(p.root.path().join("launch-args")).unwrap()).unwrap()
+}
+
+#[test]
+fn only_task_lead_excludes_overlapping_builtin_tools() {
+    for inherit in [true, false] {
+        for (mut p, restricted) in [
+            (task_lead(false), true),
+            (task_lead(true), false),
+            (Project::with_access("low", false), false),
+            (Project::with_access("low", true), false),
+        ] {
+            crate::task_settings::pin(
+                &p.store.db,
+                p.task.id,
+                &crate::TaskSettings {
+                    inherit_cli_extensions: inherit,
+                },
+            )
+            .unwrap();
+            let mut session = connect(&mut p);
+            let args = launch_args(&p);
+            let denied = args
+                .windows(2)
+                .find(|pair| pair[0] == "--disallowedTools")
+                .map(|pair| pair[1].as_str());
+            assert_eq!(
+                denied,
+                restricted.then_some("Artifact,ArtifactCheck,ArtifactComments,ArtifactData,Workflow,ScheduleWakeup,Agent,ListAgents,ReportFindings")
+            );
+            assert!(!args
+                .iter()
+                .any(|arg| matches!(arg.as_str(), "--tools" | "--allowedTools")));
+            let prompt = &args[args
+                .iter()
+                .position(|arg| arg == "--append-system-prompt")
+                .unwrap()
+                + 1];
+            assert_eq!(prompt.contains("internal delegation"), !restricted);
+            assert_eq!(prompt.contains("Use Bremen's role tools"), restricted);
+            assert_eq!(session.state.lead_tools_restricted, restricted);
+            assert!(!p.root.path().join("submitted").exists());
+            // Other roles and Chat still accept an init containing these
+            // built-ins; the fixture reports the inherited set in full.
+            finish_native_turn(&mut p, &mut session);
+            assert!(!session.state.protocol_failed);
+            assert!(session.close(&mut p.store).unwrap().confirmed());
+        }
+    }
+}
+
+fn task_lead_attempt(resumed: bool) -> Project {
+    let mut p = task_lead(false);
+    if resumed {
+        let mut first = connect(&mut p);
+        finish_native_turn(&mut p, &mut first);
+        assert!(first.close(&mut p.store).unwrap().confirmed());
+        let assignment = p.attempt.assignment.clone();
+        next_attempt(&mut p, assignment);
+        fs::remove_file(p.root.path().join("submitted")).unwrap();
+    }
+    p
+}
+
+#[test]
+fn task_lead_rejects_unapplied_tool_rules_before_input_including_on_resume() {
+    for resumed in [false, true] {
+        for mode in [
+            "missing-lead-tool-rule",
+            "inactive-lead-tool-rule",
+            "allowed-lead-tool-rule",
+            "wrong-lead-tool-rule-source",
+        ] {
+            let mut p = task_lead_attempt(resumed);
+            p.mode(mode);
+            let error = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)
+                .err()
+                .expect("The CLI must apply every exclusion before accepting input");
+            assert!(
+                error
+                    .to_string()
+                    .contains("does not apply the Task Lead tool exclusion"),
+                "{mode}, resumed={resumed}: {error:#}"
+            );
+            assert!(!p.root.path().join("submitted").exists());
+            let saved = ClaudeAttempt::saved(&p.store, p.attempt.id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.resumed, resumed);
+            assert!(!saved.isolation_verified);
+            assert_eq!(saved.turns_started, 0);
+        }
+    }
+}
+
+#[test]
+fn task_lead_init_tool_mismatch_fails_the_protocol_including_on_resume() {
+    for resumed in [false, true] {
+        for name in ["Workflow", "Task"] {
+            let mut p = task_lead_attempt(resumed);
+            p.mode(&format!("exposed-lead-tool-{name}"));
+            let mut session = connect(&mut p);
+            assert_eq!(session.state.resumed, resumed);
+            session
+                .start_turn(&mut p.store, "Inspect the task")
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let error = loop {
+                assert!(Instant::now() < deadline, "The init must fail");
+                match session.next_event(&mut p.store, Duration::from_millis(10)) {
+                    Err(error) => break error,
+                    Ok(event) => assert!(event.is_none(), "An invalid init must not yield work"),
+                }
+            };
+            assert!(error
+                .to_string()
+                .contains(&format!("excluded Task Lead tool {name}")));
+            let saved = ClaudeAttempt::saved(&p.store, p.attempt.id)
+                .unwrap()
+                .unwrap();
+            assert!(saved.protocol_failed);
+            assert!(session.start_turn(&mut p.store, "Do not continue").is_err());
+            session.abort(&mut p.store, Outcome::Failed).unwrap();
+            assert_eq!(
+                p.store.attempt(p.attempt.id).unwrap().outcome,
+                Some(Outcome::Failed)
+            );
+            assert!(!p.task.workspace.join("result.txt").exists());
+        }
+    }
+}
+
+#[test]
+fn task_lead_tool_inventory_rejects_each_excluded_name_and_malformed_lists() {
+    use crate::claude::native::verify_lead_tools;
+
+    for name in crate::claude::native::LEAD_DISALLOWED_TOOLS
+        .iter()
+        .copied()
+        .chain(["Task"])
+    {
+        assert!(
+            verify_lead_tools(&json!(["Read", name, "mcp__app_team__team_finish"])).is_err(),
+            "{name}"
+        );
+    }
+    for malformed in [
+        Value::Null,
+        json!({"Read": true}),
+        json!(["Read", null]),
+        json!([{"name":"Agent"}]),
+    ] {
+        assert!(verify_lead_tools(&malformed).is_err());
+    }
+    assert!(verify_lead_tools(&json!([
+        "Bash",
+        "Read",
+        "Grep",
+        "Glob",
+        "Skill",
+        "ToolSearch",
+        "AskUserQuestion",
+        "WebFetch",
+        "WebSearch",
+        "mcp__app_team__team_role_1",
+        "mcp__plugin__Agent",
+        "FutureBuiltin"
+    ]))
+    .is_ok());
+}
+
 fn approval(s: &mut ClaudeAttempt, store: &mut Store) -> ClaudeApproval {
     let end = Instant::now() + Duration::from_secs(5);
     loop {
@@ -794,7 +971,7 @@ fn native_launch_preserves_platform_tools_permissions_and_background_settings() 
         crate::claude::claude_attempt::command(Path::new("/fixture/claude"), None, None).unwrap();
     spec.env_remove
         .push("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into());
-    let addition = super::super::native::system_prompt_addition("Execute the app task.");
+    let addition = super::super::native::system_prompt_addition("Execute the app task.", false);
     super::super::native::configure(&mut spec, &addition).unwrap();
     for flag in [
         "--tools",
@@ -852,6 +1029,37 @@ fn finish_native_turn(p: &mut Project, s: &mut ClaudeAttempt) -> ClaudeApproval 
         .save_checkpoint(s.state.attempt_id, seq, Progress::default())
         .unwrap();
     request
+}
+
+#[test]
+fn resumed_task_lead_keeps_its_original_tool_policy() {
+    for legacy in [false, true] {
+        let mut p = task_lead(false);
+        let mut first = connect(&mut p);
+        finish_native_turn(&mut p, &mut first);
+        if legacy {
+            // An older session has no saved exclusion policy. Resuming must
+            // not replace the tool context it started with.
+            let mut saved = serde_json::to_value(&first.state).unwrap();
+            saved
+                .as_object_mut()
+                .unwrap()
+                .remove("lead_tools_restricted");
+            first.state = serde_json::from_value(saved).unwrap();
+        }
+        assert!(first.close(&mut p.store).unwrap().confirmed());
+        let assignment = p.attempt.assignment.clone();
+        next_attempt(&mut p, assignment);
+        let mut resumed = connect(&mut p);
+        assert!(resumed.state.resumed);
+        assert_eq!(resumed.state.session_id, first.state.session_id);
+        assert_eq!(resumed.state.lead_tools_restricted, !legacy);
+        assert_eq!(
+            launch_args(&p).iter().any(|arg| arg == "--disallowedTools"),
+            !legacy
+        );
+        resumed.abort(&mut p.store, Outcome::Cancelled).unwrap();
+    }
 }
 
 #[test]

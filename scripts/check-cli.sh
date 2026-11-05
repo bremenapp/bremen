@@ -32,6 +32,7 @@ claude::tests::conformance::claude_c_cli_settings_ask_or_fail
 claude::tests::conformance::claude_d_task_work_runs_freely
 claude::tests::conformance::claude_read_only_runs_write_only_temporary_files
 claude::tests::conformance::claude_approval_allows_only_the_requested_write
+claude::tests::conformance::claude_task_lead_excludes_tools_from_init_and_api_context
 git_protection::tests::codex_preserves_other_git_state
 git_protection::tests::codex_current_folder_keeps_local_git_writable_and_remote_hook
 git_protection::tests::codex_current_folder_hooks_do_not_persist_into_terminal_git'

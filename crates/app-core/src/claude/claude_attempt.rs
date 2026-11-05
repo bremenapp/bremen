@@ -1123,10 +1123,18 @@ impl ClaudeAttempt {
         )?;
         apply_profile(&mut spec, d.profile.as_deref());
         configure_speed(&mut spec, fast)?;
-        let addition = native::system_prompt_addition(&crate::orchestration::session_instructions(
-            store, &attempt,
-        )?);
+        let lead_tools_restricted = previous.as_ref().map_or_else(
+            || tools.enabled() && !a.writes_workspace,
+            |state| state.lead_tools_restricted,
+        );
+        let addition = native::system_prompt_addition(
+            &crate::orchestration::session_instructions(store, &attempt)?,
+            lead_tools_restricted,
+        );
         native::configure(&mut spec, &addition)?;
+        if lead_tools_restricted {
+            native::restrict_lead_tools(&mut spec);
+        }
         let inherit_extensions = store.task_settings(attempt.task_id)?.inherit_cli_extensions;
         if !inherit_extensions {
             native::isolate_extensions(&mut spec, &store.task(attempt.task_id)?.workspace)?;
@@ -1196,6 +1204,7 @@ impl ClaudeAttempt {
                 session_persisted,
                 conversation_usage: Vec::new(),
                 resumed: previous.is_some(),
+                lead_tools_restricted,
             },
             assignment: attempt.assignment,
             policy,
@@ -1262,6 +1271,9 @@ impl ClaudeAttempt {
                 &workspace,
                 this.assignment.writes_workspace,
             )?;
+            if this.state.lead_tools_restricted {
+                native::verify_lead_tool_rules(&rules)?;
+            }
             if this.tools.enabled() {
                 wire::wait_tools(&m, || this.rpc(store, "mcp_status", json!({})))?;
             }
@@ -1676,6 +1688,14 @@ impl ClaudeAttempt {
                     v.get("tools").and_then(Value::as_array).is_some(),
                     "The Claude tool list is unavailable"
                 );
+                if self.state.lead_tools_restricted {
+                    // The first model request may precede this init check, but
+                    // the read-only sandbox and edit denials verified before
+                    // input already protect the workspace and Git metadata.
+                    // An unexpected tool is a protocol error, so the normal
+                    // failure path stops the execution, including on resume.
+                    native::verify_lead_tools(&v["tools"])?;
+                }
                 ensure!(
                     v.get("capabilities")
                         .and_then(Value::as_array)

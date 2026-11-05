@@ -3,7 +3,7 @@ Messages API, so its real sandbox and permission handling execute tool calls
 without a subscription or model.
 
 stdin: {"program", "args", "env", "remove", "cwd", "config", "calls": [tool_use input...]}
-stdout: {"dialog", "permissions", "results"}; only Write requests for paths in
+stdout: {"dialog", "rules", "permissions", "results", "init_tools", "api_tools"}; only Write requests for paths in
 "approve" receive an approval. Every other request is denied.
 """
 import http.server, json, os, signal, socketserver, subprocess, sys, tempfile, threading, uuid
@@ -13,6 +13,8 @@ calls = list(job["calls"])
 expected_results = {call["id"] for call in calls}
 lock = threading.Lock()
 results = {}
+init_tools = []
+api_tools = set()
 
 
 def events(blocks, stop):
@@ -42,6 +44,8 @@ class Api(http.server.BaseHTTPRequestHandler):
                         content = c["content"] if isinstance(c["content"], str) else " ".join(x.get("text", "") for x in c["content"])
                         results[c["tool_use_id"]] = {"error": bool(c.get("is_error")), "content": content}
             main = any(t.get("name") == "Bash" for t in body.get("tools") or [])
+            if main:
+                api_tools.update(t["name"] for t in body["tools"] if "name" in t)
             if main and calls:
                 call = calls.pop(0)
                 blocks, stop = [{"type": "tool_use", "id": call["id"], "name": call["name"], "input": call["input"]}], "tool_use"
@@ -102,6 +106,8 @@ def read():
             send({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": answer}})
         elif m.get("type") == "result":
             finished.set()
+        elif m.get("type") == "system" and m.get("subtype") == "init":
+            init_tools.extend(m["tools"])
     finished.set()
 
 
@@ -122,7 +128,7 @@ try:
     send({"type": "user", "message": {"role": "user", "content": "run the fixture calls"}})
     assert finished.wait(120), 'The offline Claude turn did not finish'
     assert not calls and set(results) == expected_results, {"unsubmitted": calls, "results": results}
-    json.dump({"dialog": (dialog or {}).get("response"), "rules": (rules or {}).get("response"), "permissions": permissions, "results": results}, sys.stdout)
+    json.dump({"dialog": (dialog or {}).get("response"), "rules": (rules or {}).get("response"), "permissions": permissions, "results": results, "init_tools": init_tools, "api_tools": sorted(api_tools)}, sys.stdout)
 except BaseException:
     stderr.seek(0)
     sys.stderr.write(stderr.read())

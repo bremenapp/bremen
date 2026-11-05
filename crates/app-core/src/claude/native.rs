@@ -61,8 +61,68 @@ pub(super) struct Tool {
 /// prompt is the layer Claude Code caches ahead of the project context and
 /// the conversation, and a resumed conversation keeps the prompt it started
 /// with until compaction.
-pub(super) fn system_prompt_addition(rules: &str) -> String {
-    format!("The host coordinates this task's team, usage and handoffs. Use the platform's tools, skills, integrations and internal delegation within the assigned role and user authorization. Follow existing permission settings and approval requests. Report actual results separately from your assessment. A review or read-only role must remain read-only.\n\n{rules}")
+pub(super) fn system_prompt_addition(rules: &str, lead_tools_restricted: bool) -> String {
+    let tools = if lead_tools_restricted {
+        "Use Bremen's role tools for delegation, questions, plans and completion. Use the platform's reading tools, skills and integrations within the assigned role and user authorization."
+    } else {
+        "Use the platform's tools, skills, integrations and internal delegation within the assigned role and user authorization."
+    };
+    format!("The host coordinates this task's team, usage and handoffs. {tools} Follow existing permission settings and approval requests. Report actual results separately from your assessment. A review or read-only role must remain read-only.\n\n{rules}")
+}
+
+// These built-ins overlap Bremen's Task Lead responsibilities. Keep this a
+// denylist so new built-ins and user extensions remain available by default.
+pub(super) const LEAD_DISALLOWED_TOOLS: &[&str] = &[
+    "Artifact",
+    "ArtifactCheck",
+    "ArtifactComments",
+    "ArtifactData",
+    "Workflow",
+    "ScheduleWakeup",
+    "Agent",
+    "ListAgents",
+    "ReportFindings",
+];
+
+pub(super) fn restrict_lead_tools(spec: &mut ProcessCommand) {
+    // Bare names remove definitions from Claude's context. --allowedTools
+    // would grant permissions, and --tools would replace the inherited set.
+    spec.args.extend([
+        "--disallowedTools".into(),
+        LEAD_DISALLOWED_TOOLS.join(",").into(),
+    ]);
+}
+
+pub(super) fn verify_lead_tool_rules(value: &Value) -> Result<()> {
+    let rules = value
+        .pointer("/state/rules")
+        .and_then(Value::as_array)
+        .context("Claude Code's permission rules are unavailable")?;
+    for name in LEAD_DISALLOWED_TOOLS {
+        ensure!(
+            rules.iter().any(|rule| rule["behavior"] == "deny"
+                && rule["source"] == "cliArg"
+                && rule["rule"] == *name
+                && rule.get("notInEffect").is_none_or(|value| value == false)),
+            "Claude Code does not apply the Task Lead tool exclusion for {name}"
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn verify_lead_tools(value: &Value) -> Result<()> {
+    let tools = value
+        .as_array()
+        .context("The Claude tool list is unavailable")?;
+    for tool in tools {
+        let name = tool.as_str().context("Invalid Claude tool name")?;
+        // system/init uses the compatibility name Task for Agent.
+        ensure!(
+            name != "Task" && !LEAD_DISALLOWED_TOOLS.contains(&name),
+            "Claude Code exposed the excluded Task Lead tool {name}"
+        );
+    }
+    Ok(())
 }
 
 /// `addition` is the whole text appended to the system prompt.

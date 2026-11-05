@@ -65,9 +65,22 @@ impl Claude {
     }
 
     fn run_with_approval(&self, writes: bool, calls: Value, approve: &[PathBuf]) -> Result<Value> {
+        self.run_with_policy(writes, calls, approve, false)
+    }
+
+    fn run_with_policy(
+        &self,
+        writes: bool,
+        calls: Value,
+        approve: &[PathBuf],
+        lead_tools_restricted: bool,
+    ) -> Result<Value> {
         let mut spec = command(&self.program, Some(("claude-haiku-4-5", None)), None)?;
         apply_profile(&mut spec, Some(&self.config));
         native::configure(&mut spec, "fixture")?;
+        if lead_tools_restricted {
+            native::restrict_lead_tools(&mut spec);
+        }
         let forced = sandbox::apply(&mut spec, &self.f.workspace, &[], &self.runtime(), writes)?;
         let text = |v: &std::ffi::OsStr| v.to_str().map(str::to_owned).context("non-UTF-8 fixture");
         let job = json!({
@@ -96,8 +109,50 @@ impl Claude {
             &self.f.workspace,
             writes,
         )?;
+        if lead_tools_restricted {
+            native::verify_lead_tool_rules(&log["rules"])?;
+            native::verify_lead_tools(&log["init_tools"])?;
+        }
         Ok(log)
     }
+}
+
+#[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
+fn claude_task_lead_excludes_tools_from_init_and_api_context() -> Result<()> {
+    let c = Claude::try_new()?;
+    let inherited = c.run(false, json!([]))?;
+    let lead = c.run_with_policy(false, json!([]), &[], true)?;
+    for key in ["init_tools", "api_tools"] {
+        let names = |log: &Value| -> Vec<String> {
+            log[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|name| name.as_str().unwrap().to_owned())
+                .collect()
+        };
+        let before = names(&inherited);
+        let after = names(&lead);
+        assert!(!before.is_empty(), "{key}");
+        for name in native::LEAD_DISALLOWED_TOOLS
+            .iter()
+            .copied()
+            .chain(["Task"])
+        {
+            assert!(!after.iter().any(|tool| tool == name), "{key}: {name}");
+        }
+        // Keep every unrelated tool the CLI actually advertised, including
+        // built-ins added after this test was written.
+        for name in before {
+            if name != "Task" && !native::LEAD_DISALLOWED_TOOLS.contains(&name.as_str()) {
+                assert!(after.contains(&name), "{key}: lost {name}");
+            }
+        }
+        assert!(after.contains(&"Bash".into()), "{key}");
+        assert!(after.contains(&"Read".into()), "{key}");
+    }
+    Ok(())
 }
 
 fn bash(id: &str, command: String, escape: bool) -> Value {
