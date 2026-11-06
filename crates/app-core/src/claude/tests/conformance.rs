@@ -65,7 +65,7 @@ impl Claude {
     }
 
     fn run_with_approval(&self, writes: bool, calls: Value, approve: &[PathBuf]) -> Result<Value> {
-        self.run_with_policy(writes, calls, approve, false)
+        self.run_with_policy(writes, calls, approve, &[])
     }
 
     fn run_with_policy(
@@ -73,13 +73,13 @@ impl Claude {
         writes: bool,
         calls: Value,
         approve: &[PathBuf],
-        lead_tools_restricted: bool,
+        disallowed: &[&str],
     ) -> Result<Value> {
         let mut spec = command(&self.program, Some(("claude-haiku-4-5", None)), None)?;
         apply_profile(&mut spec, Some(&self.config));
         native::configure(&mut spec, "fixture")?;
-        if lead_tools_restricted {
-            native::restrict_lead_tools(&mut spec);
+        if !disallowed.is_empty() {
+            native::restrict_tools(&mut spec, disallowed);
         }
         let forced = sandbox::apply(&mut spec, &self.f.workspace, &[], &self.runtime(), writes)?;
         let text = |v: &std::ffi::OsStr| v.to_str().map(str::to_owned).context("non-UTF-8 fixture");
@@ -109,9 +109,9 @@ impl Claude {
             &self.f.workspace,
             writes,
         )?;
-        if lead_tools_restricted {
-            native::verify_lead_tool_rules(&log["rules"])?;
-            native::verify_lead_tools(&log["init_tools"])?;
+        if !disallowed.is_empty() {
+            native::verify_tool_rules(&log["rules"], disallowed)?;
+            native::verify_tools(&log["init_tools"], disallowed)?;
         }
         Ok(log)
     }
@@ -122,7 +122,7 @@ impl Claude {
 fn claude_task_lead_excludes_tools_from_init_and_api_context() -> Result<()> {
     let c = Claude::try_new()?;
     let inherited = c.run(false, json!([]))?;
-    let lead = c.run_with_policy(false, json!([]), &[], true)?;
+    let lead = c.run_with_policy(false, json!([]), &[], native::LEAD_DISALLOWED_TOOLS)?;
     for key in ["init_tools", "api_tools"] {
         let names = |log: &Value| -> Vec<String> {
             log[key]
@@ -151,6 +151,33 @@ fn claude_task_lead_excludes_tools_from_init_and_api_context() -> Result<()> {
         }
         assert!(after.contains(&"Bash".into()), "{key}");
         assert!(after.contains(&"Read".into()), "{key}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
+fn claude_task_roles_exclude_tools_and_preserve_subagents_in_api_context() -> Result<()> {
+    let c = Claude::try_new()?;
+    for writes in [false, true] {
+        let inherited = c.run(writes, json!([]))?;
+        let role = c.run_with_policy(writes, json!([]), &[], native::ROLE_DISALLOWED_TOOLS)?;
+        for key in ["init_tools", "api_tools"] {
+            let before = inherited[key].as_array().unwrap();
+            let after = role[key].as_array().unwrap();
+            assert!(
+                before.iter().any(|name| name == "Agent" || name == "Task"),
+                "{key}"
+            );
+            for name in native::ROLE_DISALLOWED_TOOLS {
+                assert!(!after.contains(&json!(name)), "{key}: {name}");
+            }
+            for name in before {
+                if !native::ROLE_DISALLOWED_TOOLS.contains(&name.as_str().unwrap()) {
+                    assert!(after.contains(name), "{key}: lost {name}");
+                }
+            }
+        }
     }
     Ok(())
 }

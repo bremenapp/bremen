@@ -1025,6 +1025,9 @@ pub struct ClaudeState {
     /// created before Task Lead tool exclusions were introduced.
     #[serde(default)]
     pub lead_tools_restricted: bool,
+    /// Missing in older role sessions, which retain their inherited tool set.
+    #[serde(default)]
+    pub role_tools_restricted: bool,
 }
 #[derive(Clone, Debug)]
 pub enum ClaudeEvent {

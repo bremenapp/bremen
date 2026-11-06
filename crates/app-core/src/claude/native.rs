@@ -62,9 +62,11 @@ pub(super) struct Tool {
 /// prompt is the layer Claude Code caches ahead of the project context and
 /// the conversation, and a resumed conversation keeps the prompt it started
 /// with until compaction.
-pub(super) fn system_prompt_addition(rules: &str, lead_tools_restricted: bool) -> String {
-    let tools = if lead_tools_restricted {
+pub(super) fn system_prompt_addition(rules: &str, disallowed: &[&str]) -> String {
+    let tools = if disallowed.contains(&"Agent") {
         "Use Bremen's role tools for delegation, questions, plans and completion. Use the platform's reading tools, skills and integrations within the assigned role and user authorization."
+    } else if !disallowed.is_empty() {
+        "Use the platform's tools, skills, integrations and internal delegation within the assigned role and user authorization, and report the results to Bremen."
     } else {
         "Use the platform's tools, skills, integrations and internal delegation within the assigned role and user authorization."
     };
@@ -85,42 +87,71 @@ pub(super) const LEAD_DISALLOWED_TOOLS: &[&str] = &[
     "ReportFindings",
 ];
 
-pub(super) fn restrict_lead_tools(spec: &mut ProcessCommand) {
-    // Bare names remove definitions from Claude's context. --allowedTools
-    // would grant permissions, and --tools would replace the inherited set.
-    spec.args.extend([
-        "--disallowedTools".into(),
-        LEAD_DISALLOWED_TOOLS.join(",").into(),
-    ]);
+// Roles keep platform subagents for delegation within their assigned work.
+pub(super) const ROLE_DISALLOWED_TOOLS: &[&str] = &[
+    "Artifact",
+    "ArtifactCheck",
+    "ArtifactComments",
+    "ArtifactData",
+    "Workflow",
+    "ScheduleWakeup",
+    "ReportFindings",
+];
+
+pub(super) fn disallowed_tools(lead: bool, role: bool) -> &'static [&'static str] {
+    if lead {
+        LEAD_DISALLOWED_TOOLS
+    } else if role {
+        ROLE_DISALLOWED_TOOLS
+    } else {
+        &[]
+    }
 }
 
-pub(super) fn verify_lead_tool_rules(value: &Value) -> Result<()> {
+fn tool_scope(disallowed: &[&str]) -> &'static str {
+    if disallowed.contains(&"Agent") {
+        "Task Lead"
+    } else {
+        "Task role"
+    }
+}
+
+pub(super) fn restrict_tools(spec: &mut ProcessCommand, disallowed: &[&str]) {
+    // Bare names remove definitions from Claude's context. --allowedTools
+    // would grant permissions, and --tools would replace the inherited set.
+    spec.args
+        .extend(["--disallowedTools".into(), disallowed.join(",").into()]);
+}
+
+pub(super) fn verify_tool_rules(value: &Value, disallowed: &[&str]) -> Result<()> {
     let rules = value
         .pointer("/state/rules")
         .and_then(Value::as_array)
         .context("Claude Code's permission rules are unavailable")?;
-    for name in LEAD_DISALLOWED_TOOLS {
+    let scope = tool_scope(disallowed);
+    for name in disallowed {
         ensure!(
             rules.iter().any(|rule| rule["behavior"] == "deny"
                 && rule["source"] == "cliArg"
                 && rule["rule"] == *name
                 && rule.get("notInEffect").is_none_or(|value| value == false)),
-            "Claude Code does not apply the Task Lead tool exclusion for {name}"
+            "Claude Code does not apply the {scope} tool exclusion for {name}"
         );
     }
     Ok(())
 }
 
-pub(super) fn verify_lead_tools(value: &Value) -> Result<()> {
+pub(super) fn verify_tools(value: &Value, disallowed: &[&str]) -> Result<()> {
     let tools = value
         .as_array()
         .context("The Claude tool list is unavailable")?;
+    let scope = tool_scope(disallowed);
     for tool in tools {
         let name = tool.as_str().context("Invalid Claude tool name")?;
         // system/init uses the compatibility name Task for Agent.
         ensure!(
-            name != "Task" && !LEAD_DISALLOWED_TOOLS.contains(&name),
-            "Claude Code exposed the excluded Task Lead tool {name}"
+            !(name == "Task" && disallowed.contains(&"Agent")) && !disallowed.contains(&name),
+            "Claude Code exposed the excluded {scope} tool {name}"
         );
     }
     Ok(())

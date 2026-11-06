@@ -337,7 +337,7 @@ for line in sys.stdin:
  elif name=='list_permission_rules':
   forced=[{'behavior':b,'source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-sandbox-rule'} for b,l in settings.get('permissions',{}).items() if b in ['ask','deny','allow'] for t in l]
   for t in disallowed_tools:
-   if mode()=='missing-lead-tool-rule' and t=='Agent':continue
+   if (mode()=='missing-lead-tool-rule' and t=='Agent') or (mode()=='missing-role-tool-rule' and t=='ReportFindings'):continue
    forced.append({'behavior':'allow' if mode()=='allowed-lead-tool-rule' else 'deny','source':'userSettings' if mode()=='wrong-lead-tool-rule-source' else 'cliArg','rule':t,'notInEffect':mode()=='inactive-lead-tool-rule'})
   reply(i,{} if mode()=='missing-permission-metadata' else {'state':{'managedOnly':mode()=='managed-rules-only','rules':forced+[{'behavior':'ask','source':'flagSettings','rule':t,'notInEffect':mode()=='inactive-native-rule'} for t in native_tools if not (mode()=='missing-native-rule' and t=='Bash')]}})
  elif name=='mcp_status':reply(i,{'mcpServers':([{'name':'app_team','source':'sdk','config':{'type':'sdk','name':'app_team'},'status':'failed' if mode()=='no-crew-tools' else 'connected'}] if 'app_team' in sdk_servers else []) + ([{'name':'foreign'}] if mode()=='foreign-mcp' else [] if native else [{'name':'app','source':'sdk','status':'connected','tools':[{'name':'app_read_file'},{'name':'app_write_file'}]}])})

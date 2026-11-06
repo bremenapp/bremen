@@ -27,13 +27,14 @@ fn launch_args(p: &Project) -> Vec<String> {
 }
 
 #[test]
-fn only_task_lead_excludes_overlapping_builtin_tools() {
+fn task_lead_and_roles_exclude_their_overlapping_builtin_tools() {
     for inherit in [true, false] {
-        for (mut p, restricted) in [
-            (task_lead(false), true),
-            (task_lead(true), false),
-            (Project::with_access("low", false), false),
-            (Project::with_access("low", true), false),
+        for (mut p, lead, role) in [
+            (task_lead(false), true, false),
+            (task_lead(true), false, false),
+            (task_role(crate::Purpose::ReadOnly), false, true),
+            (task_role(crate::Purpose::Work), false, true),
+            (task_role(crate::Purpose::Review), false, true),
         ] {
             crate::task_settings::pin(
                 &p.store.db,
@@ -51,7 +52,13 @@ fn only_task_lead_excludes_overlapping_builtin_tools() {
                 .map(|pair| pair[1].as_str());
             assert_eq!(
                 denied,
-                restricted.then_some("Artifact,ArtifactCheck,ArtifactComments,ArtifactData,Workflow,ScheduleWakeup,Agent,ListAgents,ReportFindings")
+                if lead {
+                    Some("Artifact,ArtifactCheck,ArtifactComments,ArtifactData,Workflow,ScheduleWakeup,Agent,ListAgents,ReportFindings")
+                } else if role {
+                    Some("Artifact,ArtifactCheck,ArtifactComments,ArtifactData,Workflow,ScheduleWakeup,ReportFindings")
+                } else {
+                    None
+                }
             );
             assert!(!args
                 .iter()
@@ -61,12 +68,14 @@ fn only_task_lead_excludes_overlapping_builtin_tools() {
                 .position(|arg| arg == "--append-system-prompt")
                 .unwrap()
                 + 1];
-            assert_eq!(prompt.contains("internal delegation"), !restricted);
-            assert_eq!(prompt.contains("Use Bremen's role tools"), restricted);
-            assert_eq!(session.state.lead_tools_restricted, restricted);
+            assert_eq!(prompt.contains("internal delegation"), !lead);
+            assert_eq!(prompt.contains("Use Bremen's role tools"), lead);
+            assert_eq!(prompt.contains("report the results to Bremen"), role);
+            assert_eq!(session.state.lead_tools_restricted, lead);
+            assert_eq!(session.state.role_tools_restricted, role);
             assert!(!p.root.path().join("submitted").exists());
-            // Other roles and Chat still accept an init containing these
-            // built-ins; the fixture reports the inherited set in full.
+            // Roles retain Agent and ListAgents; Chat retains every built-in.
+            // The fixture removes only names passed via --disallowedTools.
             finish_native_turn(&mut p, &mut session);
             assert!(!session.state.protocol_failed);
             assert!(session.close(&mut p.store).unwrap().confirmed());
@@ -74,8 +83,24 @@ fn only_task_lead_excludes_overlapping_builtin_tools() {
     }
 }
 
-fn task_lead_attempt(resumed: bool) -> Project {
-    let mut p = task_lead(false);
+fn task_role(purpose: crate::Purpose) -> Project {
+    let mut p = Project::with_access("low", purpose == crate::Purpose::Work);
+    p.attempt.assignment.purpose = Some(purpose);
+    p.store
+        .db
+        .execute(
+            "UPDATE attempts SET data=?1 WHERE id=?2",
+            rusqlite::params![serde_json::to_string(&p.attempt).unwrap(), p.attempt.id],
+        )
+        .unwrap();
+    p
+}
+
+fn role_attempt(resumed: bool) -> Project {
+    prepare_resume(task_role(crate::Purpose::Work), resumed)
+}
+
+fn prepare_resume(mut p: Project, resumed: bool) -> Project {
     if resumed {
         let mut first = connect(&mut p);
         finish_native_turn(&mut p, &mut first);
@@ -85,6 +110,107 @@ fn task_lead_attempt(resumed: bool) -> Project {
         fs::remove_file(p.root.path().join("submitted")).unwrap();
     }
     p
+}
+
+#[test]
+fn task_roles_reject_unapplied_tool_rules_before_input_including_on_resume() {
+    for resumed in [false, true] {
+        for mode in [
+            "missing-role-tool-rule",
+            "inactive-lead-tool-rule",
+            "allowed-lead-tool-rule",
+            "wrong-lead-tool-rule-source",
+        ] {
+            let mut p = role_attempt(resumed);
+            p.mode(mode);
+            let error = ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)
+                .err()
+                .expect("The CLI must apply every role exclusion before accepting input");
+            assert!(
+                error
+                    .to_string()
+                    .contains("does not apply the Task role tool exclusion"),
+                "{mode}, resumed={resumed}: {error:#}"
+            );
+            assert!(!p.root.path().join("submitted").exists());
+            let saved = ClaudeAttempt::saved(&p.store, p.attempt.id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.resumed, resumed);
+            assert!(!saved.isolation_verified);
+            assert_eq!(saved.turns_started, 0);
+        }
+    }
+}
+
+#[test]
+fn task_roles_init_tool_mismatch_fails_the_protocol_including_on_resume() {
+    for resumed in [false, true] {
+        for name in crate::claude::native::ROLE_DISALLOWED_TOOLS {
+            let mut p = role_attempt(resumed);
+            let result_before = fs::read(p.task.workspace.join("result.txt")).ok();
+            p.mode(&format!("exposed-lead-tool-{name}"));
+            let mut session = connect(&mut p);
+            assert_eq!(session.state.resumed, resumed);
+            session
+                .start_turn(&mut p.store, "Inspect the task")
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let error = loop {
+                assert!(Instant::now() < deadline, "The init must fail");
+                match session.next_event(&mut p.store, Duration::from_millis(10)) {
+                    Err(error) => break error,
+                    Ok(event) => assert!(event.is_none(), "An invalid init must not yield work"),
+                }
+            };
+            assert!(error
+                .to_string()
+                .contains(&format!("excluded Task role tool {name}")));
+            let saved = ClaudeAttempt::saved(&p.store, p.attempt.id)
+                .unwrap()
+                .unwrap();
+            assert!(saved.protocol_failed);
+            assert!(session.start_turn(&mut p.store, "Do not continue").is_err());
+            session.abort(&mut p.store, Outcome::Failed).unwrap();
+            assert_eq!(
+                p.store.attempt(p.attempt.id).unwrap().outcome,
+                Some(Outcome::Failed)
+            );
+            assert_eq!(
+                fs::read(p.task.workspace.join("result.txt")).ok(),
+                result_before
+            );
+        }
+    }
+}
+
+#[test]
+fn task_role_inventory_keeps_subagents_and_rejects_malformed_lists() {
+    use crate::claude::native::{verify_tools, ROLE_DISALLOWED_TOOLS};
+
+    assert!(verify_tools(
+        &json!([
+            "Agent",
+            "ListAgents",
+            "Task",
+            "Read",
+            "Write",
+            "Bash",
+            "Skill",
+            "ToolSearch",
+            "mcp__plugin__Artifact",
+            "FutureBuiltin"
+        ]),
+        ROLE_DISALLOWED_TOOLS
+    )
+    .is_ok());
+    for malformed in [Value::Null, json!({"Read": true}), json!(["Read", null])] {
+        assert!(verify_tools(&malformed, ROLE_DISALLOWED_TOOLS).is_err());
+    }
+}
+
+fn task_lead_attempt(resumed: bool) -> Project {
+    prepare_resume(task_lead(false), resumed)
 }
 
 #[test]
@@ -157,7 +283,9 @@ fn task_lead_init_tool_mismatch_fails_the_protocol_including_on_resume() {
 
 #[test]
 fn task_lead_tool_inventory_rejects_each_excluded_name_and_malformed_lists() {
-    use crate::claude::native::verify_lead_tools;
+    use crate::claude::native::{verify_tools, LEAD_DISALLOWED_TOOLS};
+
+    let verify_lead_tools = |value: &Value| verify_tools(value, LEAD_DISALLOWED_TOOLS);
 
     for name in crate::claude::native::LEAD_DISALLOWED_TOOLS
         .iter()
@@ -977,7 +1105,7 @@ fn native_launch_preserves_platform_tools_permissions_and_background_settings() 
         crate::claude::claude_attempt::command(Path::new("/fixture/claude"), None, None).unwrap();
     spec.env_remove
         .push("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into());
-    let addition = super::super::native::system_prompt_addition("Execute the app task.", false);
+    let addition = super::super::native::system_prompt_addition("Execute the app task.", &[]);
     super::super::native::configure(&mut spec, &addition).unwrap();
     for flag in [
         "--tools",
@@ -1065,6 +1193,38 @@ fn resumed_task_lead_keeps_its_original_tool_policy() {
             !legacy
         );
         resumed.abort(&mut p.store, Outcome::Cancelled).unwrap();
+    }
+}
+
+#[test]
+fn resumed_task_role_keeps_its_original_tool_policy() {
+    for legacy in [false, true] {
+        let mut p = task_role(crate::Purpose::Work);
+        let mut first = connect(&mut p);
+        finish_native_turn(&mut p, &mut first);
+        if legacy {
+            let mut saved = serde_json::to_value(&first.state).unwrap();
+            saved
+                .as_object_mut()
+                .unwrap()
+                .remove("role_tools_restricted");
+            first.state = serde_json::from_value(saved).unwrap();
+        }
+        assert!(first.close(&mut p.store).unwrap().confirmed());
+        let assignment = p.attempt.assignment.clone();
+        next_attempt(&mut p, assignment);
+        let mut resumed = connect(&mut p);
+        assert!(resumed.state.resumed);
+        assert_eq!(resumed.state.session_id, first.state.session_id);
+        assert!(!resumed.state.lead_tools_restricted);
+        assert_eq!(resumed.state.role_tools_restricted, !legacy);
+        let args = launch_args(&p);
+        assert_eq!(args.windows(2).find(|pair| pair[0] == "--disallowedTools")
+            .map(|pair| pair[1].as_str()),
+            (!legacy).then_some("Artifact,ArtifactCheck,ArtifactComments,ArtifactData,Workflow,ScheduleWakeup,ReportFindings"));
+        // A legacy init may still expose all seven tools.
+        finish_native_turn(&mut p, &mut resumed);
+        assert!(resumed.close(&mut p.store).unwrap().confirmed());
     }
 }
 
