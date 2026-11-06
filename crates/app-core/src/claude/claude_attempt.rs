@@ -379,7 +379,6 @@ pub(super) fn merge_quota(
 ) -> Result<ClaudeQuota> {
     let at = now()?;
     store.merge_provider_snapshot("anthropic", account, |old| {
-        let credits_enabled = quota.credits_enabled;
         let reported: Vec<_> = quota
             .observations
             .iter()
@@ -391,9 +390,6 @@ pub(super) fn merge_quota(
                 reported.contains(&o.bucket)
                     || (merged.blocked && merged.exhaustion_only && o.used_percent == 100.0)
             });
-            // A fresh unknown billing setting replaces the previous CLI observation.
-            // Only sparse rate events may retain the previous setting.
-            merged.credits_enabled = credits_enabled;
         }
         Ok(merged)
     })
@@ -1047,9 +1043,21 @@ impl ClaudeAttempt {
             &mut self.policy,
         )?;
         self.refresh_quota_observation(store)?;
-        self.state
+        match self
+            .state
             .quota
             .authorize(&self.assignment, &self.policy, now()?)
+        {
+            // The running Lead may have waited on a role longer than the usage
+            // freshness window. Its next poll retries incomplete metadata.
+            Err(error)
+                if !self.state.quota.blocked
+                    && error.is::<crate::policy::QuotaRefreshRequired>() =>
+            {
+                Ok(())
+            }
+            result => result,
+        }
     }
 
     pub(crate) fn tool_result(&mut self, receipt: &Value, text: &str, success: bool) -> Result<()> {
@@ -1484,7 +1492,13 @@ impl ClaudeAttempt {
         wait: Duration,
         draining: bool,
     ) -> Result<(Option<ClaudeEvent>, bool)> {
-        let wait = if draining && !self.wire.has_partial_frame() {
+        // An accepted approval may be waiting for a metadata retry. Use the
+        // caller's normal event wait then, rather than spinning on idle input.
+        let waiting_for_quota = self
+            .native
+            .quota_retry_after
+            .is_some_and(|at| Instant::now() < at);
+        let wait = if draining && !self.wire.has_partial_frame() && !waiting_for_quota {
             Duration::ZERO
         } else {
             wait
@@ -1561,21 +1575,7 @@ impl ClaudeAttempt {
                 )?;
                 store.save_provider_state(self.state.attempt_id, &self.state)?;
                 self.emit(ClaudeEvent::Quota(self.state.quota.clone()));
-                if self.state.turn_status == Some(TurnStatus::Running)
-                    && !self
-                        .state
-                        .quota
-                        .refresh_required(&self.assignment, &self.policy, now()?)
-                {
-                    if let Err(error) =
-                        self.state
-                            .quota
-                            .authorize(&self.assignment, &self.policy, now()?)
-                    {
-                        store.record_quota_stop(self.state.attempt_id, &error)?;
-                        self.interrupt(store, Outcome::Fallback)?;
-                    }
-                }
+                self.enforce_native_quota(store)?;
             }
             "system" => self.system(store, &value)?,
             "assistant" => {

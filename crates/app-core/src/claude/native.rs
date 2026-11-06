@@ -34,6 +34,7 @@ impl ClaudeApproval {
 #[derive(Default)]
 pub(super) struct NativeState {
     approvals: Vec<ClaudeApproval>,
+    pub(super) quota_retry_after: Option<Instant>,
     pub(super) tools: BTreeMap<String, Tool>,
     pub(super) children: BTreeMap<String, String>,
     // The CLI can publish its task inventory before task_started. Preserve
@@ -318,6 +319,10 @@ impl ClaudeAttempt {
     pub(super) fn refresh_native_quota(&mut self, store: &mut Store) -> Result<bool> {
         if self.state.turn_status != Some(TurnStatus::Running)
             || self.state.protocol_failed
+            || self
+                .native
+                .quota_retry_after
+                .is_some_and(|at| Instant::now() < at)
             || !self
                 .state
                 .quota
@@ -335,17 +340,36 @@ impl ClaudeAttempt {
             return Err(error);
         }
         self.emit(ClaudeEvent::Quota(self.state.quota.clone()));
+        self.enforce_native_quota(store)?;
+        // Product decision: incomplete cached metadata retries at the ordinary
+        // usage freshness interval, without spinning or cancelling approvals.
+        self.native.quota_retry_after = self
+            .state
+            .quota
+            .refresh_required(&self.assignment, &self.policy, super::now()?)
+            .then(|| {
+                Instant::now()
+                    + std::time::Duration::from_millis(
+                        crate::policy::DEFAULT_QUOTA_MAX_AGE_MS as u64,
+                    )
+            });
+        Ok(true)
+    }
+
+    pub(super) fn enforce_native_quota(&mut self, store: &mut Store) -> Result<()> {
         if self.state.turn_status == Some(TurnStatus::Running) {
             if let Err(error) =
                 self.state
                     .quota
                     .authorize(&self.assignment, &self.policy, super::now()?)
             {
-                store.record_quota_stop(self.state.attempt_id, &error)?;
-                self.interrupt(store, Outcome::Fallback)?;
+                if self.state.quota.blocked || !error.is::<crate::policy::QuotaRefreshRequired>() {
+                    store.record_quota_stop(self.state.attempt_id, &error)?;
+                    self.interrupt(store, Outcome::Fallback)?;
+                }
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     pub(crate) fn message_boundary_ready(&self, _store: &Store) -> Result<bool> {
@@ -672,20 +696,32 @@ impl ClaudeAttempt {
             json!({"behavior":"deny","message":denial,"interrupt":decision == ApprovalDecision::Cancel,"toolUseID":key})
         };
         if allow {
-            self.state
-                .quota
-                .authorize(&self.assignment, &self.policy, super::now()?)?;
-            let state = self.state.clone();
-            store.activate_provider_turn(
-                state.attempt_id,
-                &state,
-                &self.policy,
-                &state.quota.observations,
-                || {
-                    self.wire.ensure_input_idle()?;
-                    self.wire.reply(&request.request_id, response)
-                },
-            )?;
+            let result = (|| {
+                self.state
+                    .quota
+                    .authorize(&self.assignment, &self.policy, super::now()?)?;
+                let state = self.state.clone();
+                store.activate_provider_turn(
+                    state.attempt_id,
+                    &state,
+                    &self.policy,
+                    &state.quota.observations,
+                    || {
+                        self.wire.ensure_input_idle()?;
+                        self.wire.reply(&request.request_id, response)
+                    },
+                )
+            })();
+            result.map_err(|error| {
+                if !self.state.quota.blocked && error.is::<crate::policy::QuotaRefreshRequired>() {
+                    // Keep the accepted response attached to this request while
+                    // metadata is refreshed, including expiry at the store's
+                    // final admission check. No denial was sent.
+                    crate::providers::ApprovalPendingInput.into()
+                } else {
+                    error
+                }
+            })?;
         } else {
             self.wire.reply(&request.request_id, response)?;
         }

@@ -8,6 +8,35 @@ use anyhow::Result;
 use app_core::providers::{Client, CompatibilityError, CompatibilityStatus, Provider};
 
 #[test]
+fn claude_cached_usage_requires_previous_billing_evidence() -> Result<()> {
+    let mut project = support::Project::try_new()?;
+    let fixture = project.fixture(support::Provider::Claude)?;
+    let client = Client::new(Provider::Claude, fixture.executable);
+    project.mode(support::Provider::Claude, "missing-extra")?;
+    let error = client
+        .discover(&mut project.store, &project.workspace)
+        .err()
+        .expect("A new account needs explicit billing evidence");
+    assert!(error.is::<CompatibilityError>());
+    assert!(format!("{error:#}").contains("additional-billing status"));
+    project.mode(support::Provider::Claude, "")?;
+    client.discover(&mut project.store, &project.workspace)?;
+    project.mode(support::Provider::Claude, "missing-extra")?;
+    let discovery = client.discover(&mut project.store, &project.workspace)?;
+    assert_eq!(
+        discovery.compatibility().status,
+        CompatibilityStatus::TestedVersion
+    );
+    assert!(!client
+        .executable
+        .parent()
+        .unwrap()
+        .join("submitted")
+        .exists());
+    Ok(())
+}
+
+#[test]
 fn connection_checks_capabilities_without_model_turns() -> Result<()> {
     for (provider, fixture, version, failures, optional) in [
         (
@@ -69,7 +98,6 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
                     "missing-cancel-receipt",
                     "queued-input cancellation receipt",
                 ),
-                ("missing-extra", "additional-billing status"),
             ],
             vec![
                 ("hooks", "hook isolation"),
