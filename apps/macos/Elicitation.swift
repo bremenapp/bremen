@@ -41,11 +41,11 @@ struct ElicitationCard: View {
     VStack(alignment: .leading, spacing: 0) {
       let message = params["message"].text
       Text(verbatim: message.isEmpty ? (link == nil ? "Input requested" : "Link requested") : message)
-        .font(Typeface.text(15, .medium)).foregroundStyle(Palette.ink).lineLimit(4).textSelection(.enabled)
+        .font(Typeface.text(16, .medium)).foregroundStyle(Palette.ink).lineLimit(4).textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
         .padding(EdgeInsets(top: 10, leading: 10, bottom: 12, trailing: 10))
       if !server.isEmpty {
-        Text("From the \(server) MCP server").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet).lineLimit(1)
+        Text("From the \(server) MCP server").font(Typeface.text(12)).foregroundStyle(Palette.quiet).lineLimit(1)
           .padding(EdgeInsets(top: -6, leading: 10, bottom: 12, trailing: 10))
       }
       if let link {
@@ -174,11 +174,11 @@ private struct ElicitationFieldView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 5) {
       HStack(spacing: 6) {
-        Text(verbatim: field.title).font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.ink)
-        if !field.required { Text("Optional").font(Typeface.text(11.5)).foregroundStyle(Palette.fog) }
+        Text(verbatim: field.title).font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink)
+        if !field.required { Text("Optional").font(Typeface.text(12)).foregroundStyle(Palette.fog) }
       }
       if !field.note.isEmpty {
-        Text(verbatim: field.note).font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+        Text(verbatim: field.note).font(Typeface.text(12)).foregroundStyle(Palette.fog)
           .fixedSize(horizontal: false, vertical: true)
       }
       control
@@ -188,7 +188,7 @@ private struct ElicitationFieldView: View {
   @ViewBuilder private var control: some View {
     switch field.kind {
     case .text, .number:
-      TextField(field.hint, text: textBinding).textFieldStyle(.plain).font(Typeface.text(13))
+      TextField(field.hint, text: textBinding).textFieldStyle(.plain).font(Typeface.text(14))
         .padding(.horizontal, 10).frame(height: 30)
         .background(RoundedRectangle(cornerRadius: 7).fill(Palette.sheet))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(focused ? Palette.brand : Palette.rule))
@@ -229,7 +229,7 @@ private struct ElicitationFieldView: View {
         if check { Image(systemName: on ? "checkmark.square.fill" : "square").font(.system(size: 11)) }
         Text(verbatim: title)
       }
-      .font(Typeface.text(12.5, on ? .medium : .regular))
+      .font(Typeface.text(12, on ? .medium : .regular))
       .foregroundStyle(on && !check ? Palette.onBrand : Palette.ink)
       .padding(.horizontal, 10).frame(height: 28)
       .background(RoundedRectangle(cornerRadius: 7).fill(on && !check ? Palette.brand : Palette.sheet))

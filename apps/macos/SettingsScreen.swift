@@ -11,7 +11,7 @@ struct SettingsScreen: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
         Text("Settings").font(Typeface.text(20, .semibold)).foregroundStyle(Palette.ink).padding(.bottom, 29)
-        Text("Accounts").font(Typeface.text(13, .semibold)).foregroundStyle(Palette.ink).padding(.bottom, 6)
+        Text("Accounts").font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink).padding(.bottom, 6)
         AccountRow(model: model, provider: "claude")
         AccountRow(model: model, provider: "codex")
         // Product decision: one switch below Accounts, without a description.
@@ -19,7 +19,7 @@ struct SettingsScreen: View {
           get: { model.home?.task_execution.inherit_cli_extensions ?? true },
           set: { model.setTaskExtensions($0) }
         ))
-        .toggleStyle(.switch).font(Typeface.text(13)).foregroundStyle(Palette.ink)
+        .toggleStyle(.switch).font(Typeface.text(14)).foregroundStyle(Palette.ink)
         .padding(.top, 14).disabled(model.busy || model.home == nil)
         HStack {
           SlidingSegments(options: [(List.archive, "Archive"), (List.trash, "Trash")], selection: $list).frame(width: 126)
@@ -30,7 +30,7 @@ struct SettingsScreen: View {
                 model.deleteTrashed()
               }
             }
-            .buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+            .buttonStyle(.tactile(.ghost)).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
           }
         }
         .padding(.top, 26).padding(.bottom, 8)
@@ -48,17 +48,17 @@ struct SettingsScreen: View {
       Text("Task").font(Typeface.text(12)).foregroundStyle(Palette.fog).frame(height: 24)
       ForEach(tasks) { task in
         HStack(spacing: 16) {
-          Text(task.title ?? task.request.taskTitle).font(Typeface.text(13)).foregroundStyle(Palette.ink).lineLimit(1)
+          Text(task.title ?? task.request.taskTitle).font(Typeface.text(14)).foregroundStyle(Palette.ink).lineLimit(1)
           Spacer()
           Button("Restore") { model.archiveTask(task.id, archived: false) }
-            .font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
-          Button("Move to Trash") { model.trashTask(task.id) }.font(Typeface.text(13)).foregroundStyle(Palette.fog)
+            .font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
+          Button("Move to Trash") { model.trashTask(task.id) }.font(Typeface.text(14)).foregroundStyle(Palette.fog)
         }
         .buttonStyle(.tactile(.ghost)).frame(height: 40)
         .overlay(alignment: .bottom) { Rectangle().fill(Palette.rule).frame(height: 1) }
       }
     } else {
-      Text("Archive is empty").font(Typeface.text(13)).foregroundStyle(Palette.fog).frame(height: 44)
+      Text("Archive is empty").font(Typeface.text(14)).foregroundStyle(Palette.fog).frame(height: 44)
     }
   }
 }
@@ -73,22 +73,22 @@ private struct AccountRow: View {
   var body: some View {
     HStack(spacing: 10) {
       ProviderMark(provider: ProviderDirectory.usage(provider), size: 7).padding(.trailing, 7)
-      Text(ProviderDirectory.name(ProviderDirectory.usage(provider))).font(Typeface.text(13.5)).foregroundStyle(Palette.ink)
-      if let email = client?.account_email { Text(email).font(Typeface.text(12.5)).foregroundStyle(Palette.quiet).lineLimit(1) }
-      if let plan = usage?.plan { Text(plan.capitalized).font(Typeface.text(12.5)).foregroundStyle(Palette.fog) }
+      Text(ProviderDirectory.name(ProviderDirectory.usage(provider))).font(Typeface.text(14)).foregroundStyle(Palette.ink)
+      if let email = client?.account_email { Text(email).font(Typeface.text(12)).foregroundStyle(Palette.quiet).lineLimit(1) }
+      if let plan = usage?.plan { Text(plan.capitalized).font(Typeface.text(12)).foregroundStyle(Palette.fog) }
       Spacer()
       if connecting {
         Spinner(size: 11)
-        Text("Connecting").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet)
+        Text("Connecting").font(Typeface.text(12)).foregroundStyle(Palette.quiet)
       } else if let client, client.account != nil {
-        Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.brass)
-        Text("Connected").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet)
+        Image(systemName: "checkmark").font(.system(size: 10, weight: .regular)).foregroundStyle(Palette.brass)
+        Text("Connected").font(Typeface.text(12)).foregroundStyle(Palette.quiet)
         Button("Disconnect") { disconnect(client) }
-          .buttonStyle(.tactile(.ghost)).font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+          .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
           .padding(.leading, 6).disabled(model.busy)
       } else {
         Button(client == nil ? "Connect" : "Reconnect") { model.beginConnection(provider) }
-          .buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+          .buttonStyle(.tactile(.ghost)).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
           .disabled(model.busy || model.home?.connection?.running == true)
       }
     }

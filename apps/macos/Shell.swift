@@ -110,9 +110,9 @@ private struct NavRow: View {
     Button(action: action) {
       HStack(spacing: 9) {
         Glyph(kind: glyph).foregroundStyle(Palette.quiet)
-        Text(title).font(Typeface.text(13, selected ? .medium : .regular)).foregroundStyle(Palette.ink)
+        Text(title).font(Typeface.text(14, selected ? .medium : .regular)).foregroundStyle(Palette.ink)
         Spacer()
-        if let key { Text(key).font(Typeface.text(11.5)).foregroundStyle(Palette.fog) }
+        if let key { Text(key).font(Typeface.text(12)).foregroundStyle(Palette.fog) }
       }
       .padding(.horizontal, 10).frame(height: 30)
       .background { if selected { RoundedRectangle(cornerRadius: 7).fill(Palette.selection) } }
@@ -135,7 +135,7 @@ private struct GroupHeader: View {
     HStack(spacing: 5) {
       Button(action: fold) {
         HStack(spacing: 5) {
-          Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Palette.fog)
+          Image(systemName: "chevron.down").font(.system(size: 8, weight: .regular)).foregroundStyle(Palette.fog)
             .rotationEffect(.degrees(folded ? -90 : 0))
           Text(name).font(Typeface.text(12, .medium)).foregroundStyle(Palette.quiet).lineLimit(1)
           Spacer(minLength: 0)
@@ -173,7 +173,7 @@ struct TaskRowView: View {
       HStack(spacing: 8) {
         StatusIcon(status: task.status).frame(width: 12, height: 12)
         // A request line stands in, faded, until Lead names the task.
-        Text(Self.title(task)).font(Typeface.text(13, unread ? .semibold : selected ? .medium : .regular))
+        Text(Self.title(task)).font(Typeface.text(14, unread ? .semibold : selected ? .medium : .regular))
           .foregroundStyle(task.title == nil ? Palette.fog : Palette.ink)
           .lineLimit(1).truncationMode(.tail)
         Spacer(minLength: 0)
@@ -425,7 +425,7 @@ private struct UsageMeters: View {
         VStack(alignment: .leading, spacing: 2) {
           HStack(spacing: 7) {
             ProviderMark(provider: usage.provider, size: 7)
-            Text(model.usageName(usage)).font(Typeface.text(13)).foregroundStyle(Palette.ink).lineLimit(1)
+            Text(model.usageName(usage)).font(Typeface.text(14)).foregroundStyle(Palette.ink).lineLimit(1)
             Spacer(minLength: 4)
             figure(usage, shared)
           }
@@ -433,7 +433,7 @@ private struct UsageMeters: View {
           if !shared.isEmpty { strands(usage, shared) }
           ForEach(own, id: \.window) { window in
             HStack(spacing: 7) {
-              Text(window.scope ?? "").font(Typeface.text(13)).foregroundStyle(Palette.quiet).lineLimit(1)
+              Text(window.scope ?? "").font(Typeface.text(14)).foregroundStyle(Palette.quiet).lineLimit(1)
               Spacer(minLength: 4)
               figure(usage, [window])
             }
@@ -562,16 +562,16 @@ private struct UsagePopover: View {
           ? " · " + model.accountLabel(provider: usage.provider, account: usage.account) : "")
           .foregroundColor(Palette.fog).fontWeight(.regular)
         Text("\(ProviderDirectory.name(usage.provider))\(account)")
-          .font(Typeface.text(12.5, .semibold))
+          .font(Typeface.text(12, .medium))
           .foregroundStyle(Palette.ink)
         if let plan = usage.plan {
-          Text(plan.capitalized).font(Typeface.text(10.5, .semibold)).foregroundStyle(Palette.ink)
+          Text(plan.capitalized).font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink)
             .padding(.horizontal, 5).padding(.vertical, 1)
             .background(RoundedRectangle(cornerRadius: 4).fill(Palette.soft))
         }
         Spacer()
         if let seen = usage.observedMS {
-          Text(UsageAge.text(seen)).font(Typeface.text(11)).foregroundStyle(Palette.fog)
+          Text(UsageAge.text(seen)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
             .help(model.usageReadHelp(usage))
         }
         UsageRefreshButton(model: model, usages: [usage])
@@ -580,7 +580,7 @@ private struct UsagePopover: View {
       ForEach(usage.windows.filter { $0.used_percent != nil }, id: \.window) { window in
         let over = model.over(usage, window)
         HStack(spacing: 10) {
-          Text(UsageWindowLabel.text(window)).font(Typeface.text(11.5)).foregroundStyle(Palette.ink)
+          Text(UsageWindowLabel.text(window)).font(Typeface.text(12)).foregroundStyle(Palette.ink)
             .lineLimit(1).frame(width: 52, alignment: .leading)
           UsageGauge(
             strands: [
@@ -591,10 +591,10 @@ private struct UsagePopover: View {
             ],
             tint: Palette.provider(usage.provider), cells: 16, height: 6)
           Text(window.used_percent.map { "\(Int($0.rounded()))%" } ?? "–")
-            .font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(over ? Palette.red : Palette.ink)
+            .font(Typeface.text(12)).monospacedDigit().foregroundStyle(over ? Palette.red : Palette.ink)
             .rolling(window.used_percent).frame(width: 36, alignment: .trailing)
           Text(window.resets_ms.map { "Resets in \(Countdown.text($0, now: now))" } ?? "")
-            .font(Typeface.text(11)).monospacedDigit().foregroundStyle(Palette.fog)
+            .font(Typeface.text(12)).monospacedDigit().foregroundStyle(Palette.fog)
             .frame(width: 104, alignment: .trailing)
             .tip(window.resets_ms.map { "Resets \(Stamp.time($0))" } ?? "")
         }
@@ -683,7 +683,7 @@ struct TaskHeader<Actions: View>: View {
   @State private var left: CGFloat = 0
   var body: some View {
     ScreenBar {
-      Text(title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.tail)
+      Text(title).font(Typeface.text(16, .medium)).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.tail)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { left = $0 }
         .frame(maxWidth: max(0, islandEdge - left), alignment: .leading)
       Spacer(minLength: 8)
@@ -722,15 +722,15 @@ struct Composer: View {
               Text("Tab").font(Typeface.mono(10.5)).padding(.horizontal, 4)
                 .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.rule))
             }
-            .font(Typeface.text(13.5)).foregroundStyle(Palette.fog)
+            .font(Typeface.text(14)).foregroundStyle(Palette.fog)
             .padding(.leading, EditorInset.leading).allowsHitTesting(false)
           } else if model.draft.isEmpty {
-            Text(placeholder).font(Typeface.text(13.5)).foregroundStyle(Palette.fog)
+            Text(placeholder).font(Typeface.text(14)).foregroundStyle(Palette.fog)
               .padding(.leading, EditorInset.leading).allowsHitTesting(false)
           }
           TextEditor(text: $model.draft)
             .editorFind()
-            .font(Typeface.text(13.5)).scrollContentBackground(.hidden).scrollIndicators(.never)
+            .font(Typeface.text(14)).scrollContentBackground(.hidden).scrollIndicators(.never)
             .frame(minHeight: 20, maxHeight: 160).fixedSize(horizontal: false, vertical: true)
             .focused($focused)
             .acceptsAttachments(model)
@@ -777,6 +777,7 @@ struct Composer: View {
 }
 
 // The square button at the end of a message box.
+// Product decision: only Send is solid ink. Stop is a soft button with an ink square.
 struct SendButton: View {
   // Otherwise it sends.
   var stops = false
@@ -786,11 +787,11 @@ struct SendButton: View {
       if stops {
         RoundedRectangle(cornerRadius: 2).frame(width: 10, height: 10)
       } else {
-        Image(systemName: "arrow.up").font(.system(size: 12, weight: .bold))
+        Image(systemName: "arrow.up").font(.system(size: 12, weight: .regular))
       }
     }
-    .foregroundStyle(on ? Palette.onBrand : Palette.fog).frame(width: 28, height: 28)
-    .background(RoundedRectangle(cornerRadius: 8).fill(on ? Palette.brand : Palette.soft))
+    .foregroundStyle(stops ? Palette.ink : on ? Palette.onBrand : Palette.fog).frame(width: 28, height: 28)
+    .background(RoundedRectangle(cornerRadius: 8).fill(on && !stops ? Palette.brand : Palette.soft))
   }
 }
 
@@ -809,7 +810,7 @@ private struct QueueTray: View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 6) {
         Image(systemName: "clock").font(.system(size: 10))
-        Text("Queued \(model.queued.count)").font(Typeface.text(11.5, .medium)).monospacedDigit()
+        Text("Queued \(model.queued.count)").font(Typeface.text(12, .medium)).monospacedDigit()
           .contentTransition(.numericText())
       }
       .foregroundStyle(Palette.fog)
@@ -840,7 +841,7 @@ private struct QueueTray: View {
 
   private func line(_ item: AppModel.QueuedMessage) -> some View {
     HStack(alignment: .top, spacing: 6) {
-      Text(item.text).font(Typeface.text(13)).foregroundStyle(Palette.ink).lineLimit(2)
+      Text(item.text).font(Typeface.text(14)).foregroundStyle(Palette.ink).lineLimit(2)
         .frame(maxWidth: .infinity, alignment: .leading)
       if item.editable {
         HStack(spacing: 0) {
@@ -873,7 +874,7 @@ private struct QueueTray: View {
   private func field(_ item: AppModel.QueuedMessage) -> some View {
     HStack(alignment: .center, spacing: 6) {
       TextField("Message", text: $text, axis: .vertical)
-        .textFieldStyle(.plain).font(Typeface.text(13)).foregroundStyle(Palette.ink)
+        .textFieldStyle(.plain).font(Typeface.text(14)).foregroundStyle(Palette.ink)
         .lineLimit(1...6).focused($focused)
         .onSubmit { save(item) }
         .onExitCommand { editing = nil }
@@ -883,7 +884,7 @@ private struct QueueTray: View {
       Button("Cancel") { editing = nil }
         .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
       Button("Save") { save(item) }
-        .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.ink)
+        .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink)
         .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
   }
@@ -899,7 +900,7 @@ struct CardButton: ButtonStyle {
   let primary: Bool
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .font(Typeface.text(12.5, .semibold))
+      .font(Typeface.text(12, .medium))
       .foregroundStyle(primary ? Palette.onBrand : Palette.ink)
       .padding(.horizontal, 14).frame(height: 30)
       .background(RoundedRectangle(cornerRadius: 8).fill(primary ? Palette.brand : Palette.sheet))

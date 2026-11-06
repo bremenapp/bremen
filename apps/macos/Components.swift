@@ -118,9 +118,9 @@ struct DialogCard<Buttons: View, Extra: View>: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       ProductBadge(size: 32)
-      Text(title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.ink)
+      Text(title).font(Typeface.text(16, .medium)).foregroundStyle(Palette.ink)
         .fixedSize(horizontal: false, vertical: true)
-      Text(message).font(Typeface.text(12.5)).foregroundStyle(Palette.ink).lineSpacing(2)
+      Text(message).font(Typeface.text(12)).foregroundStyle(Palette.ink).lineSpacing(2)
         .fixedSize(horizontal: false, vertical: true)
       extra
       HStack(spacing: 8) {
@@ -141,7 +141,7 @@ struct DialogButton: ButtonStyle {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
-      .font(Typeface.text(12.5, .semibold))
+      .font(Typeface.text(12, .medium))
       .foregroundStyle(label)
       .padding(.horizontal, 12).frame(height: 30)
       .background(RoundedRectangle(cornerRadius: 7).fill(fill))
@@ -180,7 +180,7 @@ struct SlidingSegments<Value: Hashable>: View {
         Button {
           selection = option.value
         } label: {
-          Text(option.title).font(Typeface.text(12, on ? .semibold : .regular))
+          Text(option.title).font(Typeface.text(12, on ? .medium : .regular))
             .foregroundStyle(on ? Palette.ink : Palette.fog).lineLimit(1)
             .padding(.horizontal, 8).frame(maxWidth: .infinity).frame(height: 26)
             .background {
@@ -485,13 +485,13 @@ struct DetailCard: View {
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 8) {
-        Text(title).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.ink)
+        Text(title).font(Typeface.text(16, .medium)).foregroundStyle(Palette.ink)
         if let changes {
           Text("\(changes.files.count) files").font(Typeface.text(12)).foregroundStyle(Palette.fog)
         }
         Spacer()
         Button(action: close) {
-          Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.ink)
+          Image(systemName: "xmark").font(.system(size: 11, weight: .regular)).foregroundStyle(Palette.ink)
         }
         .buttonStyle(.tactile(.ghost)).keyboardShortcut(.cancelAction).tip("Close")
       }
@@ -501,7 +501,7 @@ struct DetailCard: View {
         VStack(alignment: .leading, spacing: 18) {
           if let changes {
             if changes.files.isEmpty {
-              Text("No changed files").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+              Text("No changed files").font(Typeface.text(12)).foregroundStyle(Palette.fog)
             }
             ForEach(changes.files, id: \.display_path) { file in
               VStack(alignment: .leading, spacing: 8) {
@@ -852,6 +852,6 @@ struct FolderAccessButton: View {
         NSWorkspace.shared.open(url)
       }
     }
-    .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .semibold)).foregroundStyle(Palette.ink)
+    .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink)
   }
 }

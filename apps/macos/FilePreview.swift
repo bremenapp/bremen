@@ -45,7 +45,7 @@ struct FilePreview: View {
               markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
               ?? AttributedString(text)
           )
-          .font(Typeface.text(13)).foregroundStyle(Palette.ink).textSelection(.enabled)
+          .font(Typeface.text(14)).foregroundStyle(Palette.ink).textSelection(.enabled)
           .frame(maxWidth: .infinity, alignment: .leading).padding(14)
         }
       } else {

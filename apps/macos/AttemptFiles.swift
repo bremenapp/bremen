@@ -62,14 +62,14 @@ struct AttemptFilesView: View {
       VStack(alignment: .leading, spacing: 0) {
         if let reason = files.reason {
           Text(files.error == nil ? "Changes not recorded" : "Couldn't load changes")
-            .font(Typeface.text(12.5)).foregroundStyle(Palette.fog).tip(reason)
+            .font(Typeface.text(12)).foregroundStyle(Palette.fog).tip(reason)
         } else if let diff = files.diff {
           if diff.files.isEmpty {
-            Text("No changed files").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+            Text("No changed files").font(Typeface.text(12)).foregroundStyle(Palette.fog)
           }
           ForEach(diff.files, id: \.path) { file in FileRow(file: file) { open(file) } }
         } else if files.loading {
-          Text("Loading changes…").font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+          Text("Loading changes…").font(Typeface.text(12)).foregroundStyle(Palette.fog)
         }
       }
     }
@@ -94,7 +94,7 @@ struct WorkspaceRestoreLine: View {
           }
         }
       }
-      .font(Typeface.text(12.5)).foregroundStyle(Palette.quiet).buttonStyle(.plain)
+      .font(Typeface.text(12)).foregroundStyle(Palette.quiet).buttonStyle(.plain)
       .frame(maxWidth: .infinity, alignment: .leading)
     }
   }

@@ -58,7 +58,7 @@ struct LimitCard: View {
         }
         if !waitingNow {
           option(.wait, "Wait for reset", detail: "Resets at \(Stamp.time(question.resets_ms))") {
-            Text(Stamp.time(question.resets_ms)).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
+            Text(Stamp.time(question.resets_ms)).font(Typeface.text(12)).monospacedDigit().foregroundStyle(Palette.fog)
           }
         }
         if !others.isEmpty { otherModels }
@@ -79,10 +79,10 @@ struct LimitCard: View {
         Image(systemName: "clock").font(.system(size: 12)).foregroundStyle(Palette.fog)
           .accessibilityHidden(true)
         Text("Waiting for the reset at \(Text(Stamp.time(question.resets_ms)).monospacedDigit())")
-          .font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
-        Text("Continues on its own").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+          .font(Typeface.text(12)).foregroundStyle(Palette.ink)
+        Text("Continues on its own").font(Typeface.text(12)).foregroundStyle(Palette.fog)
       } else {
-        Text("Paused at the limit").font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+        Text("Paused at the limit").font(Typeface.text(12)).foregroundStyle(Palette.ink)
       }
       Spacer(minLength: 4)
       if let usage { UsageRefreshButton(model: model, usages: [usage]) }
@@ -96,9 +96,9 @@ struct LimitCard: View {
         Image(systemName: "gauge.with.dots.needle.67percent").font(.system(size: 13))
           .foregroundStyle(Palette.ink)
         if let symbol = role.symbol { RoleMark(symbol: symbol, size: 15) }
-        Text(role.name).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.ink)
+        Text(role.name).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
         ProviderMark(provider: question.model.provider, size: 6)
-        Text(question.model.title).font(Typeface.text(11.5)).monospacedDigit().foregroundStyle(Palette.fog)
+        Text(question.model.title).font(Typeface.text(12)).monospacedDigit().foregroundStyle(Palette.fog)
         Spacer()
         if let window = question.window, let cap = model.cap(provider: question.model.provider, account: question.model.account, window: window) {
           // Red only when this window passed the saved cap; a provider-side limit
@@ -158,7 +158,7 @@ struct LimitCard: View {
     } label: {
       HStack(spacing: 12) {
         Radio(on: on)
-        Text(title).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.ink)
+        Text(title).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
         Spacer()
         trailing()
       }
@@ -180,7 +180,7 @@ struct LimitCard: View {
     return VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 12) {
         Radio(on: on)
-        Text(otherAccounts ? "Switch account or model" : "Switch model").font(Typeface.text(13, .semibold))
+        Text(otherAccounts ? "Switch account or model" : "Switch model").font(Typeface.text(14, .medium))
           .foregroundStyle(Palette.ink)
       }
       ForEach(others, id: \.model) { capability in
@@ -197,7 +197,7 @@ struct LimitCard: View {
             }
             Spacer()
             if let hot = hottest(capability.model) {
-              Text(hot).font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+              Text(hot).font(Typeface.text(12)).foregroundStyle(Palette.fog)
             }
           }
           .padding(.horizontal, 8).frame(height: 26)
@@ -217,7 +217,7 @@ struct LimitCard: View {
       .padding(.leading, 30)
       if let chosen = chosenOther, case .levels(let values) = chosen.effort {
         HStack(spacing: 8) {
-          Text("effort").font(Typeface.text(11.5, .semibold)).foregroundStyle(Palette.ink)
+          Text("effort").font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink)
           Chooser(width: 180) {
             [ChoiceSection(choices: values.map { value in
               Choice(id: value, title: value, selected: effort == .level(value)) { effort = .level(value) }
@@ -226,7 +226,7 @@ struct LimitCard: View {
             HStack(spacing: 6) {
               Text(EffortText.text(effort) ?? "Choose").font(Typeface.text(12)).monospacedDigit()
                 .foregroundStyle(effort == nil ? Palette.fog : Palette.ink)
-              Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
+              Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .regular))
                 .foregroundStyle(Palette.fog)
             }
             .padding(.horizontal, 9).frame(height: 26)
@@ -235,7 +235,7 @@ struct LimitCard: View {
           }
           .fixedSize()
           if effort == nil {
-            Text("Choose an effort this model supports").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+            Text("Choose an effort this model supports").font(Typeface.text(12)).foregroundStyle(Palette.fog)
           }
         }
         .padding(.leading, 38).padding(.top, 2)
@@ -248,10 +248,10 @@ struct LimitCard: View {
 
   private var footer: some View {
     HStack(spacing: 8) {
-      Text("Your saved cap stays the same").font(Typeface.text(11.5)).foregroundStyle(Palette.fog)
+      Text("Your saved cap stays the same").font(Typeface.text(12)).foregroundStyle(Palette.fog)
       Spacer()
       Button(action: answer) {
-        Text(actionTitle).font(Typeface.text(12.5, .semibold)).foregroundStyle(Palette.onBrand)
+        Text(actionTitle).font(Typeface.text(12, .medium)).foregroundStyle(Palette.onBrand)
           .padding(.horizontal, 12).frame(height: 30)
           .background(RoundedRectangle(cornerRadius: 6).fill(Palette.brand))
           .opacity(ready ? 1 : 0.35)

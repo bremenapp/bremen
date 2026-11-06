@@ -62,7 +62,7 @@ struct TeamsScreen: View {
     Button(action: action) {
       HStack(spacing: 8) {
         if let symbol { RoleTile(symbol: symbol, size: 18) }
-        Text(name).font(Typeface.text(13, on ? .medium : .regular)).foregroundStyle(Palette.ink).lineLimit(1)
+        Text(name).font(Typeface.text(14, on ? .medium : .regular)).foregroundStyle(Palette.ink).lineLimit(1)
         Spacer(minLength: 0)
       }
       .padding(.horizontal, 10).frame(height: 30)
@@ -72,7 +72,7 @@ struct TeamsScreen: View {
     .buttonStyle(.tactile(.row, radius: 7))
   }
   private func add(_ title: String, action: @escaping () -> Void) -> some View {
-    Button(title, action: action).buttonStyle(.tactile(.ghost)).font(Typeface.text(13)).foregroundStyle(Palette.fog)
+    Button(title, action: action).buttonStyle(.tactile(.ghost)).font(Typeface.text(14)).foregroundStyle(Palette.fog)
       .padding(.horizontal, 10).padding(.top, 12)
   }
   private func newRole() {
@@ -105,7 +105,7 @@ private struct TeamDetail: View {
           Text(team.config.name).font(Typeface.text(20, .semibold)).foregroundStyle(Palette.ink)
           Spacer()
           if model.savedTeams.count > 1 {
-            Button("Delete") { delete(team) }.buttonStyle(.tactile(.ghost)).font(Typeface.text(13)).foregroundStyle(Palette.fog)
+            Button("Delete") { delete(team) }.buttonStyle(.tactile(.ghost)).font(Typeface.text(14)).foregroundStyle(Palette.fog)
           }
         }
         .padding(.bottom, 29)
@@ -129,7 +129,7 @@ private struct TeamDetail: View {
               }
             })]
           }) {
-            Text("Add role").font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+            Text("Add role").font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
           }
           .padding(.top, 18)
         }
@@ -147,13 +147,13 @@ private struct TeamRole: View {
   var body: some View {
     HStack(spacing: 0) {
       RoleTile(symbol: role.definition.symbol, size: 28).padding(.trailing, 30)
-      Text(role.definition.name).font(Typeface.text(14, .semibold)).foregroundStyle(Palette.ink)
+      Text(role.definition.name).font(Typeface.text(16, .medium)).foregroundStyle(Palette.ink)
       Spacer()
       HStack {
         ModelName(model: role.definition.model)
         Spacer()
         if removable {
-          Button("Remove", action: remove).buttonStyle(.tactile(.ghost)).font(Typeface.text(13)).foregroundStyle(Palette.fog)
+          Button("Remove", action: remove).buttonStyle(.tactile(.ghost)).font(Typeface.text(14)).foregroundStyle(Palette.fog)
             .opacity(hovering ? 1 : 0)
         }
       }
@@ -174,9 +174,9 @@ struct ModelName: View {
     HStack(spacing: 7) {
       if let model {
         ProviderMark(provider: model.provider, size: 6)
-        Text(model.title).font(Typeface.text(13)).foregroundStyle(Palette.ink).lineLimit(1)
+        Text(model.title).font(Typeface.text(14)).foregroundStyle(Palette.ink).lineLimit(1)
       } else {
-        Text("Choose a model").font(Typeface.text(13)).foregroundStyle(Palette.red)
+        Text("Choose a model").font(Typeface.text(14)).foregroundStyle(Palette.red)
       }
     }
   }
@@ -219,7 +219,7 @@ private struct RoleDetail: View {
           Spacer()
           if builtIn {
             Button("Reset") { model.resetRole(role) { draft = $0.definition } }
-              .buttonStyle(.tactile(.ghost)).font(Typeface.text(13)).foregroundStyle(Palette.quiet).padding(.trailing, 8)
+              .buttonStyle(.tactile(.ghost)).font(Typeface.text(14)).foregroundStyle(Palette.quiet).padding(.trailing, 8)
           }
           if !lead {
             Button("Delete") {
@@ -227,15 +227,15 @@ private struct RoleDetail: View {
                 model.deleteRole(role)
               }
             }
-            .buttonStyle(.tactile(.ghost)).font(Typeface.text(13)).foregroundStyle(Palette.quiet)
+            .buttonStyle(.tactile(.ghost)).font(Typeface.text(14)).foregroundStyle(Palette.quiet)
           }
         }
         if !usedIn.isEmpty {
-          Text("Used in " + ListFormatter.localizedString(byJoining: usedIn)).font(Typeface.text(12.5)).foregroundStyle(Palette.fog)
+          Text("Used in " + ListFormatter.localizedString(byJoining: usedIn)).font(Typeface.text(12)).foregroundStyle(Palette.fog)
             .padding(.leading, 40).padding(.top, 8)
         }
         field("Instructions", top: true) {
-          TextEditor(text: $draft.instructions).font(Typeface.text(13)).lineSpacing(3).scrollContentBackground(.hidden)
+          TextEditor(text: $draft.instructions).font(Typeface.text(14)).lineSpacing(3).scrollContentBackground(.hidden)
             .padding(.leading, 7).padding(.trailing, 3).padding(.vertical, 12).frame(height: 104)
             .background(RoundedRectangle(cornerRadius: 10).fill(Palette.card))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.rule))
@@ -251,7 +251,7 @@ private struct RoleDetail: View {
           }) {
             HStack(spacing: 7) {
               ModelName(model: draft.model)
-              Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Palette.quiet)
+              Image(systemName: "chevron.down").font(.system(size: 8, weight: .regular)).foregroundStyle(Palette.quiet)
             }
           }
         }
@@ -276,7 +276,7 @@ private struct RoleDetail: View {
   }
   private func field<Content: View>(_ title: String, top: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
     HStack(alignment: top ? .top : .center, spacing: 0) {
-      Text(title).font(Typeface.text(13)).foregroundStyle(Palette.quiet).frame(width: 144, alignment: .leading).padding(.top, top ? 3 : 0)
+      Text(title).font(Typeface.text(14)).foregroundStyle(Palette.quiet).frame(width: 144, alignment: .leading).padding(.top, top ? 3 : 0)
       content()
       Spacer(minLength: 0)
     }
@@ -315,7 +315,7 @@ struct EffortRail: View {
     .overlay(alignment: .topLeading) {
       if dragging {
         ForEach(levels.indices, id: \.self) { stop in
-          Text(levels[stop].capitalized).font(Typeface.text(11.5, stop == index ? .semibold : .regular))
+          Text(levels[stop].capitalized).font(Typeface.text(12, stop == index ? .semibold : .regular))
             .foregroundStyle(stop == index ? Palette.ink : Palette.fog).fixedSize()
             .position(x: min(max(x(stop), 18), Self.width - 18), y: 34)
         }

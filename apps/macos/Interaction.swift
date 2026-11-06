@@ -263,7 +263,7 @@ private final class TipPanel {
 private struct TipLabel: View {
   let text: String
   var body: some View {
-    Text(text).font(Typeface.text(11.5)).foregroundStyle(Palette.onBrand)
+    Text(text).font(Typeface.text(12)).foregroundStyle(Palette.onBrand)
       .multilineTextAlignment(.leading).frame(maxWidth: 280, alignment: .leading)
       .fixedSize(horizontal: false, vertical: true)
       .padding(.horizontal, 9).padding(.vertical, 5)

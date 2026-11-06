@@ -70,18 +70,18 @@ struct NewTaskScreen: View {
                 send()
               }
             }
-            .buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium))
+            .buttonStyle(.tactile(.ghost)).font(Typeface.text(14, .medium))
           }
-          .font(Typeface.text(13)).foregroundStyle(Palette.ink).padding(.horizontal, 14).frame(minHeight: 44).inputCard()
+          .font(Typeface.text(14)).foregroundStyle(Palette.ink).padding(.horizontal, 14).frame(minHeight: 44).inputCard()
           .task(id: creation.retained_task_id) { if let id = creation.retained_task_id { model.loadWorkspaceRetry(id) } }
         } else {
           card
         }
         if model.home?.clients.isEmpty == true {
           Button("Connect Claude or Codex", action: connect)
-            .buttonStyle(.tactile(.ghost)).font(Typeface.text(12.5)).foregroundStyle(Palette.quiet)
+            .buttonStyle(.tactile(.ghost)).font(Typeface.text(12)).foregroundStyle(Palette.quiet)
         } else if !model.project.isEmpty, model.projectInfo != nil, model.projectInfo?.git == nil {
-          Text("Choose a folder that is a Git repository.").font(Typeface.text(12.5)).foregroundStyle(Palette.red)
+          Text("Choose a folder that is a Git repository.").font(Typeface.text(12)).foregroundStyle(Palette.red)
         }
       }
       .frame(maxWidth: 680).padding(.horizontal, 28)
@@ -112,12 +112,12 @@ struct NewTaskScreen: View {
           .focused($focused).acceptsAttachments(model, newTask: true).accessibilityLabel("Describe the goal")
           .sendsOnReturn($model.newRequest) { if sendable { send() } }
       }
-      .font(Typeface.text(15)).padding(.leading, -2.5).padding(.top, 4)
+      .font(Typeface.text(16)).padding(.leading, -2.5).padding(.top, 4)
       HStack(spacing: 14) {
         Chooser(width: 372, sections: { teamChoices }) {
           HStack(spacing: 7) {
-            Text(teamName).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
-            Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Palette.quiet)
+            Text(teamName).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
+            Image(systemName: "chevron.down").font(.system(size: 8, weight: .regular)).foregroundStyle(Palette.quiet)
           }
           .padding(.horizontal, 11).frame(height: 30).background(RoundedRectangle(cornerRadius: 8).fill(Palette.soft))
         }
@@ -126,7 +126,7 @@ struct NewTaskScreen: View {
           Chooser(width: 300, sections: { folderChoices }) {
             HStack(spacing: 7) {
               Glyph(kind: .folder, size: 13)
-              Text(model.project.isEmpty ? "No folder" : model.projectName(model.project)).font(Typeface.text(13)).lineLimit(1)
+              Text(model.project.isEmpty ? "No folder" : model.projectName(model.project)).font(Typeface.text(14)).lineLimit(1)
             }
             .foregroundStyle(Palette.quiet)
           }
@@ -134,8 +134,8 @@ struct NewTaskScreen: View {
           if model.projectInfo?.git != nil {
             Chooser(width: 300, filterPrompt: "Filter branches", sections: { branchChoices }) {
               HStack(spacing: 6) {
-                Text(branchName).font(Typeface.text(13)).foregroundStyle(Palette.fog).lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Palette.quiet)
+                Text(branchName).font(Typeface.text(14)).foregroundStyle(Palette.fog).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .regular)).foregroundStyle(Palette.quiet)
               }
             }
             .accessibilityLabel("Starting branch")

@@ -34,12 +34,12 @@ struct WaitSheet: View {
       } label: {
         HStack(spacing: 9) {
           RoleTile(symbol: who.symbol, size: 22)
-          Text(who.name).font(Typeface.text(13, .semibold)).foregroundStyle(Palette.ink)
+          Text(who.name).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
           if let more = model.control?.queued_requests, more > 0 {
-            Text("+\(more)").font(Typeface.text(13)).foregroundStyle(Palette.fog)
+            Text("+\(more)").font(Typeface.text(14)).foregroundStyle(Palette.fog)
           }
           Spacer()
-          Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.fog)
+          Image(systemName: "chevron.down").font(.system(size: 9, weight: .regular)).foregroundStyle(Palette.fog)
             .rotationEffect(.degrees(collapsed ? 180 : 0)).frame(width: 24, height: 24)
         }
         .padding(.horizontal, 10).contentShape(Rectangle())
@@ -86,7 +86,7 @@ struct WaitSheet: View {
 struct SheetQuestion: View {
   let text: String
   private var words: some View {
-    Text(verbatim: text).font(Typeface.text(15, .medium)).foregroundStyle(Palette.ink)
+    Text(verbatim: text).font(Typeface.text(16, .medium)).foregroundStyle(Palette.ink)
       .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
       .padding(EdgeInsets(top: 10, leading: 10, bottom: 12, trailing: 10))
   }
@@ -114,8 +114,8 @@ struct ChoiceRow: View {
       HStack(spacing: 12) {
         ChoiceKey(index: index, selected: selected)
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-          Text(verbatim: title).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.ink)
-          if !note.isEmpty { Text(verbatim: note).font(Typeface.text(13)).foregroundStyle(Palette.quiet).lineLimit(2) }
+          Text(verbatim: title).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
+          if !note.isEmpty { Text(verbatim: note).font(Typeface.text(14)).foregroundStyle(Palette.quiet).lineLimit(2) }
         }
         Spacer(minLength: 8)
         if recommended { Text("Recommended").font(Typeface.text(12)).foregroundStyle(Palette.quiet) }
@@ -133,7 +133,7 @@ private struct ChoiceKey: View {
   let index: Int
   let selected: Bool
   var body: some View {
-    Text(String(index)).font(Typeface.text(11.5)).foregroundStyle(selected ? Palette.onBrand : Palette.quiet)
+    Text(String(index)).font(Typeface.text(12)).foregroundStyle(selected ? Palette.onBrand : Palette.quiet)
       .frame(width: 20, height: 20)
       .background(RoundedRectangle(cornerRadius: 5).fill(selected ? Palette.brand : .clear))
       .overlay { if !selected { RoundedRectangle(cornerRadius: 5).strokeBorder(Palette.rule) } }
@@ -160,7 +160,7 @@ struct OwnAnswerRow: View {
           TextField("", text: $text, prompt: placeholder, axis: .vertical).lineLimit(1...5)
         }
       }
-      .textFieldStyle(.plain).font(Typeface.text(13.5)).focused($focused).onSubmit(submit)
+      .textFieldStyle(.plain).font(Typeface.text(14)).focused($focused).onSubmit(submit)
     }
     .padding(.horizontal, 10).frame(minHeight: 40)
     .background(RoundedRectangle(cornerRadius: 8).fill(focused ? Palette.card : .clear))
@@ -178,12 +178,12 @@ struct SheetFooter: View {
   var body: some View {
     HStack(spacing: 14) {
       if let skip {
-        Button(skipTitle, action: skip).buttonStyle(.tactile(.ghost)).font(Typeface.text(13)).foregroundStyle(Palette.quiet)
+        Button(skipTitle, action: skip).buttonStyle(.tactile(.ghost)).font(Typeface.text(14)).foregroundStyle(Palette.quiet)
       }
       Spacer()
       Button(action: answer) {
         HStack(spacing: 8) {
-          Text(title).font(Typeface.text(13, .medium))
+          Text(title).font(Typeface.text(14, .medium))
           Image(systemName: "return").font(.system(size: 10)).opacity(0.6)
         }
         .foregroundStyle(enabled ? Palette.onBrand : Palette.ink.opacity(0.4))
@@ -286,10 +286,10 @@ private struct ApprovalChoices: View {
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text(title).font(Typeface.text(15, .medium)).foregroundStyle(Palette.ink).frame(height: 22)
+      Text(title).font(Typeface.text(16, .medium)).foregroundStyle(Palette.ink).frame(height: 22)
         .padding(EdgeInsets(top: 10, leading: 10, bottom: 12, trailing: 10))
       if let reason = ApprovalPrompt.reason(prompt.detail) {
-        Text(verbatim: reason).font(Typeface.text(13)).foregroundStyle(Palette.quiet)
+        Text(verbatim: reason).font(Typeface.text(14)).foregroundStyle(Palette.quiet)
           .fixedSize(horizontal: false, vertical: true).padding(EdgeInsets(top: 0, leading: 10, bottom: 10, trailing: 10))
       }
       block.padding(.horizontal, 10).padding(.bottom, 10)
@@ -351,7 +351,7 @@ private struct StopChoices: View {
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text(title).font(Typeface.text(15, .medium)).foregroundStyle(Palette.ink).frame(height: 22)
+      Text(title).font(Typeface.text(16, .medium)).foregroundStyle(Palette.ink).frame(height: 22)
         .padding(EdgeInsets(top: 10, leading: 10, bottom: 12, trailing: 10))
         .tip("Files a run still writes could mix with the next one.")
       // Product decision: up to two records show whole; more scroll within 150pt,
@@ -383,7 +383,7 @@ private struct StopChoices: View {
           reference: ApprovalPrompt.cleanupReferences(.array([target])).first)
       }
       if detail["targets_omitted"].flag {
-        Text("More commands aren't shown. See the task history.").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet)
+        Text("More commands aren't shown. See the task history.").font(Typeface.text(12)).foregroundStyle(Palette.quiet)
       }
     }
   }
@@ -417,7 +417,7 @@ private struct OutsideChangesChoices: View {
   @State private var chosen: Int?
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text("Files changed outside this task").font(Typeface.text(15, .medium)).foregroundStyle(Palette.ink).frame(height: 22)
+      Text("Files changed outside this task").font(Typeface.text(16, .medium)).foregroundStyle(Palette.ink).frame(height: 22)
         .padding(EdgeInsets(top: 10, leading: 10, bottom: 12, trailing: 10))
         .tip("Queued messages stay; Resume sends them when you're ready.")
       ChoiceRow(index: 1, title: "Use current files", selected: chosen == 0) { chosen = 0 }
@@ -460,7 +460,7 @@ struct LeadStopRow: View {
         Spinner(size: 10.5, color: Palette.quiet)
         Text("Creating a worktree")
       } action: {
-        Button("Stop", action: model.cancelCreation).buttonStyle(.tactile(.ghost)).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.ink)
+        Button("Stop", action: model.cancelCreation).buttonStyle(.tactile(.ghost)).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
       }
     } else if let retry = model.workspaceRetry, retry.task == model.selected {
       row {
@@ -470,7 +470,7 @@ struct LeadStopRow: View {
           WorkspaceRetryNote(retry: retry.info)
         }
       } action: {
-        Button("Try again", action: model.retryWorkspace).buttonStyle(.tactile(.ghost)).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.ink)
+        Button("Try again", action: model.retryWorkspace).buttonStyle(.tactile(.ghost)).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
           .disabled(model.busy)
       }
     } else if model.control?.retrying_connection == true {
@@ -479,7 +479,7 @@ struct LeadStopRow: View {
         Text("Connection lost")
       } action: {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-          Text(retryText(context.date)).font(Typeface.text(13.5)).monospacedDigit().foregroundStyle(Palette.quiet)
+          Text(retryText(context.date)).font(Typeface.text(14)).monospacedDigit().foregroundStyle(Palette.quiet)
         }
       }
     } else if let until = waitingUntil {
@@ -492,7 +492,7 @@ struct LeadStopRow: View {
             Glyph(kind: .clock, size: 12)
             Text(Countdown.text(until, now: context.date))
           }
-          .font(Typeface.text(13.5)).monospacedDigit().foregroundStyle(Palette.quiet)
+          .font(Typeface.text(14)).monospacedDigit().foregroundStyle(Palette.quiet)
         }
       }
     } else if model.control?.running == true || model.waitsForUser {
@@ -504,7 +504,7 @@ struct LeadStopRow: View {
         Text(providerName + " signed out")
       } action: {
         Button("Reconnect") { if let provider { model.beginConnection(ProviderDirectory.info(provider)?.provider ?? provider) } }
-          .buttonStyle(.tactile(.ghost)).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.ink)
+          .buttonStyle(.tactile(.ghost)).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
       }
     } else if model.control?.lead_stop_reason == .disconnected {
       row {
@@ -529,12 +529,12 @@ struct LeadStopRow: View {
   }
   private func button(_ title: String) -> some View {
     Button(title) { model.action(model.control?.can_resume == true ? .resume : .run) }.buttonStyle(.tactile(.ghost))
-      .font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.ink).disabled(!model.canAct)
+      .font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink).disabled(!model.canAct)
   }
   private func row<Line: View, Action: View>(@ViewBuilder _ line: () -> Line, @ViewBuilder action: () -> Action) -> some View {
     HStack(spacing: 14) {
       RoleTile(symbol: .compass, size: 28)
-      HStack(spacing: 8) { line() }.font(Typeface.text(13.5)).foregroundStyle(Palette.ink)
+      HStack(spacing: 8) { line() }.font(Typeface.text(14)).foregroundStyle(Palette.ink)
       Spacer(minLength: 8)
       action()
     }
@@ -561,11 +561,11 @@ struct ServerStrip: View {
       ForEach(Array(model.servers.enumerated()), id: \.offset) { _, server in
         HStack(spacing: 10) {
           RoleTile(symbol: server.role?.symbol ?? .code, size: 22)
-          Text(server.role?.name ?? "Server").font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink).frame(width: 92, alignment: .leading)
+          Text(server.role?.name ?? "Server").font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink).frame(width: 92, alignment: .leading)
           Text(server.endpoints.map { "\($0.address):\($0.port)" }.joined(separator: ", "))
-            .font(Typeface.text(13)).foregroundStyle(Palette.quiet).lineLimit(1).textSelection(.enabled)
+            .font(Typeface.text(14)).foregroundStyle(Palette.quiet).lineLimit(1).textSelection(.enabled)
           Spacer()
-          Button("Stop") { model.stopServer(server) }.buttonStyle(.tactile(.ghost)).font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.ink)
+          Button("Stop") { model.stopServer(server) }.buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink)
         }
         .frame(height: 30)
       }
