@@ -68,15 +68,16 @@ struct FilePreview: View {
   }
 }
 
-// A draft on the question sheet. Product decision: it is 260pt tall and as wide
-// as the sheet; Open shows the file full size in the Mac's own app for it.
+// A draft on the question sheet. Product decision: it is at most 260pt tall and
+// shrinks before the question, down to 40pt for Open and its padding. Open shows
+// the full file in the Mac's own app.
 struct DraftPreview: View {
   let root: String
   let path: String
   private var url: URL { URL(fileURLWithPath: root, isDirectory: true).appending(path: path) }
   var body: some View {
     FilePreview(root: root, path: path)
-      .frame(maxWidth: .infinity).frame(height: 260)
+      .frame(maxWidth: .infinity).frame(minHeight: 40, idealHeight: 260, maxHeight: 260)
       .background(Palette.paper)
       .clipShape(RoundedRectangle(cornerRadius: 8))
       .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.rule))

@@ -36,7 +36,7 @@ import Foundation
     precondition(restore.checkpoint.id == snapshots.latest_restore?.id)
     precondition(restore.role == "Lead" && restore.later_calls == 0)
     precondition(restore.action == "Undo" && !restore.execution_started)
-    precondition(snapshots.writes_workspace)
+    precondition(snapshots.writes_workspace && !snapshots.running)
     precondition(snapshots.start?.workspace_snapshot?.phase == .start)
     precondition(snapshots.end?.workspace_snapshot?.phase == .end)
     precondition(snapshots.start?.workspace_snapshot?.commit == callDiff.start_commit)

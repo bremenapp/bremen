@@ -81,8 +81,8 @@ struct WaitSheet: View {
   }
 }
 
-// Product decision: a question takes at most 180pt of the sheet and scrolls past
-// that, so its choices stay in view.
+// Product decision: reserve at least one 22pt line plus 22pt padding for the
+// question, up to 180pt with scrolling. Give it space before the preview.
 struct SheetQuestion: View {
   let text: String
   private var words: some View {
@@ -95,7 +95,9 @@ struct SheetQuestion: View {
       words
       ScrollView { words }
     }
-    .frame(maxHeight: 180)
+    .frame(minHeight: 44, maxHeight: 180)
+    .fixedSize(horizontal: false, vertical: true)
+    .layoutPriority(1)
   }
 }
 

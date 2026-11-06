@@ -28,8 +28,8 @@ private func receipt(_ phase: String = "restore", commit: Bool = true, error: St
     "role": .string("Coding"), "later_calls": .integer(laterCalls), "execution_started": .bool(started),
   ])
 }
-private func callSnapshots(writes: Bool = true, start: JSON = boundary("start"), end: JSON = boundary("end")) -> JSON {
-  .object(["attempt_id": .integer(2), "writes_workspace": .bool(writes), "checkpoint_id": .integer(10),
+private func callSnapshots(running: Bool = false, writes: Bool = true, start: JSON = boundary("start"), end: JSON = boundary("end")) -> JSON {
+  .object(["attempt_id": .integer(2), "writes_workspace": .bool(writes), "running": .bool(running), "checkpoint_id": .integer(10),
     "start": start, "end": end, "latest_restore": .null])
 }
 private func restoreView(_ status: JSON = .null, running: Bool = false, worktree: Bool = true) -> JSON {
@@ -43,6 +43,7 @@ private func restoreView(_ status: JSON = .null, running: Bool = false, worktree
 }
 
 func checkWorkspaceRestore() {
+  checkRunningCallChanges()
   let native = FakeNative()
   let model = AppModel(native: native)
   model.shown(); model.open(); native.reply("open", fixtureHome())
@@ -51,6 +52,13 @@ func checkWorkspaceRestore() {
   let files = model.attemptFiles
   files.load(model: model, attempt: 2)
   precondition(!files.showsChanges, "Do not show loading text before a writing boundary is known")
+  native.reply("attempt_snapshots", callSnapshots(running: true, end: .null))
+  precondition(!files.showsChanges && files.reason == nil && files.diff == nil)
+  precondition(native.sentCount("attempt_diff") == 0, "Running calls must not read a patch")
+  files.load(model: model, attempt: 2)
+  native.reply("attempt_snapshots", callSnapshots(running: true, start: boundary("start", commit: false, error: "Capture failed"), end: .null))
+  precondition(!files.showsChanges && files.reason == nil, "Even failed captures stay hidden until the call ends")
+  files.load(model: model, attempt: 2)
   native.reply("attempt_snapshots", callSnapshots())
   native.reply("attempt_diff", fixtureJSON(#"{"attempt_id":2,"start_commit":"snapshot","end_commit":"snapshot","files":[{"path":[97],"display_path":"a","status":"added","additions":1,"deletions":0,"patch":"@@ -0,0 +1 @@\n+new\n","patch_omitted":false}],"patch":[],"total_bytes":0,"truncated":false}"#))
   precondition(files.showsChanges && files.canRewind && files.diff?.files.count == 1 && files.reason == nil)
@@ -172,4 +180,38 @@ private func renderRestoreLine(_ model: AppModel) {
   if let directory = ProcessInfo.processInfo.environment["BREMEN_REWIND_RENDER"] {
     try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: directory).appendingPathComponent("restore-footer.png"))
   }
+}
+
+// Mount the real conversation so this checks its reload trigger, not just load().
+private func checkRunningCallChanges() {
+  let native = FakeNative()
+  let model = AppModel(native: native)
+  model.shown(); model.open(); native.reply("open", fixtureHome())
+  model.openTask(1)
+  native.reply("open_task", restoreView(running: true))
+  let branch = TrunkBranch(attemptID: 2, title: "Make a draft", role: "Coding", symbol: .compass,
+    model: "fixture", provider: "codex", state: .now, startedMs: 100, endedMs: nil,
+    endReason: nil, summary: nil, blocks: [])
+  let host = NSHostingView(rootView: RoleConversationView(model: model, branch: branch, render: ThreadRender(), back: {}))
+  host.frame = NSRect(x: 0, y: 0, width: 720, height: 600)
+  func layout() {
+    host.layoutSubtreeIfNeeded()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    host.layoutSubtreeIfNeeded()
+  }
+  layout()
+  native.reply("attempt_snapshots", callSnapshots(running: true, end: .null))
+  precondition(!model.attemptFiles.showsChanges && model.attemptFiles.reason == nil)
+  // The Lead is still running. A saved workflow update must reload the role call.
+  model.poll()
+  native.reply("poll", replacing(restoreView(running: true), [
+    "control": replacing(fixtureControl("rewind"), ["running": .bool(true), "workflow_revision": .integer(4)]),
+  ]))
+  layout()
+  native.reply("attempt_snapshots", callSnapshots())
+  native.reply("attempt_diff", fixtureJSON(#"{"attempt_id":2,"start_commit":"snapshot","end_commit":"snapshot","files":[{"path":[97],"display_path":"a","status":"added","additions":1,"deletions":0,"patch":"+new","patch_omitted":false}],"patch":[],"total_bytes":0,"truncated":false}"#))
+  precondition(model.control?.running == true && model.attemptFiles.showsChanges)
+  precondition(model.attemptFiles.diff?.files.first?.display_path == "a" && model.attemptFiles.reason == nil)
+  withExtendedLifetime(host) {}
+  model.detached()
 }

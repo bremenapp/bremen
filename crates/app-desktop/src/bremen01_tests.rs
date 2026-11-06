@@ -944,6 +944,7 @@ fn native_call_snapshots_restore_undo_and_next_chat_input() -> Result<()> {
     })?;
     assert!(snapshots["start"]["workspace_snapshot"]["commit"].is_string());
     assert!(snapshots["end"].is_null());
+    assert_eq!(snapshots["running"], true);
     assert!(apply(
         &mut host,
         Action::RestoreAttempt {
@@ -973,6 +974,7 @@ fn native_call_snapshots_restore_undo_and_next_chat_input() -> Result<()> {
         session: idle.session.clone(),
         attempt_id: attempt.id,
     })?;
+    assert_eq!(snapshots["running"], false);
     apply(
         &mut host,
         Action::RestoreAttempt {

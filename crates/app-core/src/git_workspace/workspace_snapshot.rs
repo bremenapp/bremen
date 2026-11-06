@@ -189,6 +189,7 @@ fn commits(db: &Connection, task_id: i64, attempt_id: i64) -> Result<AttemptSnap
     ).optional()?.map(store::decode).transpose()?;
     let mut result = AttemptSnapshots {
         attempt_id,
+        running: attempt.ended_ms.is_none(),
         writes_workspace: attempt.assignment.writes_workspace,
         checkpoint_id: store::latest_checkpoint(db, task_id)?.map(|c| c.id),
         latest_restore,
