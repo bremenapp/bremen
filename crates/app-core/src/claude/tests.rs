@@ -608,18 +608,22 @@ fn cancellation_during_refresh_prevents_submission() {
     );
 }
 #[test]
-fn missing_extra_usage_expires_instead_of_becoming_disabled() {
+fn missing_extra_usage_preserves_billing_evidence() {
     let mut p = Project::new();
     let mut s = p.connect();
     p.mode("missing-extra");
-    let old = s.state.quota.overage.as_ref().unwrap().observed_ms;
+    let old = super::now().unwrap() - 60_134;
+    s.state.quota.overage.as_mut().unwrap().observed_ms = old;
+    p.store
+        .merge_provider_snapshot("anthropic", &s.state.account, |_| Ok(s.state.quota.clone()))
+        .unwrap();
     s.refresh(&mut p.store).unwrap();
     assert_eq!(s.state.quota.overage.as_ref().unwrap().observed_ms, old);
-    assert!(s
-        .state
+    assert_eq!(s.state.quota.credits_enabled, Some(false));
+    s.state
         .quota
-        .authorize(&p.attempt.assignment, &p.policy, old + 60_001)
-        .is_err());
+        .authorize(&p.attempt.assignment, &p.policy, super::now().unwrap())
+        .unwrap();
     s.abort(&mut p.store, Outcome::Failed).unwrap();
 }
 
@@ -654,15 +658,23 @@ fn subscription_rate_update_preserves_but_does_not_refresh_overage_evidence() {
     let expired = protocol::rate_event(&p.discovery.account, &update, at + 60_001)
         .unwrap()
         .merge(Some(old.clone()), at + 60_001);
-    assert!(expired
+    expired
         .authorize(&p.attempt.assignment, &p.policy, at + 60_001)
-        .is_err());
+        .unwrap();
+    assert!(!expired.refresh_required(&p.attempt.assignment, &p.policy, at + 60_001));
+    let mut sparse = update.clone();
+    sparse["isUsingOverage"] = Value::Null;
+    let sparse = protocol::rate_event(&p.discovery.account, &sparse, at + 60_001)
+        .unwrap()
+        .merge(Some(old.clone()), at + 60_001);
+    sparse
+        .authorize(&p.attempt.assignment, &p.policy, at + 60_001)
+        .unwrap();
     for change in [
         json!({"isUsingOverage":true}),
         json!({"overageInUse":true}),
         json!({"overageStatus":"allowed"}),
         json!({"overageStatus":"rejected","overageDisabledReason":"out_of_credits"}),
-        json!({"isUsingOverage":null}),
     ] {
         let mut rejected = update.clone();
         rejected
@@ -2597,4 +2609,63 @@ fn unconfigured_account_meters_are_display_only_for_opus_and_fable() {
     assert!(only_extra
         .authorize(&p.attempt.assignment, &p.policy, at)
         .is_err());
+}
+
+#[test]
+fn recorded_approval_wait_snapshot_keeps_disabled_billing_after_cached_usage() {
+    let p = Project::new();
+    let account = &p.discovery.account;
+    // Task 13, attempt 27: billing/Fable evidence preceded the rate event by 60,134 ms.
+    let billing_at = 1_793_888_159_337;
+    let event_at = 1_793_888_219_471;
+    let initial = protocol::quota(account, &fable_quota_reply(0.0), billing_at).unwrap();
+    let event = json!({"status":"allowed","rateLimitType":"five_hour","isUsingOverage":false,
+    "unifiedWindows":{
+        "five_hour":{"utilization":0.01,"resetsAt":4070908800_i64},
+        "seven_day":{"utilization":0.08,"resetsAt":4070908800_i64}
+    }});
+    let merged = protocol::rate_event(account, &event, event_at)
+        .unwrap()
+        .merge(Some(initial), event_at);
+    // Exercise the same serialized shape as provider_snapshots/provider_states.
+    let snapshot: ClaudeQuota =
+        serde_json::from_value(serde_json::to_value(merged).unwrap()).unwrap();
+    assert_eq!(snapshot.overage.as_ref().unwrap().observed_ms, billing_at);
+    assert_eq!(
+        snapshot.fable_weekly.as_ref().unwrap().observed_ms,
+        billing_at
+    );
+    assert!(snapshot
+        .observations
+        .iter()
+        .all(|o| o.observed_ms == event_at));
+    assert_eq!(
+        snapshot
+            .observations
+            .iter()
+            .map(|o| o.used_percent)
+            .collect::<Vec<_>>(),
+        vec![1.0, 8.0]
+    );
+    snapshot
+        .authorize(&p.attempt.assignment, &p.policy, event_at)
+        .unwrap();
+    assert!(!snapshot.refresh_required(&p.attempt.assignment, &p.policy, event_at));
+    let mut cached = quota_reply(1.0, 8.0);
+    cached["subscription_type"] = json!("max");
+    let windows = cached["rate_limits"].as_object_mut().unwrap();
+    windows.remove("extra_usage");
+    windows.remove("limits");
+    let cached = protocol::quota(account, &cached, event_at + 22)
+        .unwrap()
+        .merge(Some(snapshot), event_at + 22);
+    assert_eq!(cached.credits_enabled, Some(false));
+    assert_eq!(cached.overage.as_ref().unwrap().observed_ms, billing_at);
+    assert_eq!(
+        cached.fable_weekly.as_ref().unwrap().observed_ms,
+        billing_at
+    );
+    cached
+        .authorize(&p.attempt.assignment, &p.policy, event_at + 22)
+        .unwrap();
 }

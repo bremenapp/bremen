@@ -172,13 +172,14 @@ pub(super) fn model_catalog(
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OverageEvidence {
     pub disabled: bool,
+    /// Provenance only; billing configuration does not expire with usage windows.
     pub observed_ms: i64,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ClaudeQuota {
     #[serde(default)]
     pub plan: Option<String>,
-    /// Explicit `get_usage` configuration, not inferred from non-use or a switch.
+    /// Explicit usage metadata or overage event evidence, never inferred from non-use.
     #[serde(default)]
     pub credits_enabled: Option<bool>,
     /// Display-only meters; never consulted by authorization.
@@ -211,49 +212,10 @@ impl ClaudeQuota {
     }
     /// Refresh expired observations even above a cap; provider and billing denials do not retry.
     pub(super) fn refresh_required(&self, a: &Assignment, p: &Policy, now: i64) -> bool {
-        let Some(rule) = p.models.iter().find(|m| m.model == a.model) else {
-            return false;
-        };
-        let Some(extra) = &self.overage else {
-            return false;
-        };
-        if self.blocked || !self.unsupported.is_empty() || !extra.disabled {
-            return false;
-        }
-        let mut stale = false;
-        for observation in &self.observations {
-            let bucket = &observation.bucket;
-            if bucket.provider != a.model.provider
-                || bucket.account != a.model.account
-                || bucket.product != a.model.product
-            {
-                continue;
-            }
-            let Some(limit) = rule
-                .limits
-                .iter()
-                .find(|limit| limit.window == bucket.window)
-            else {
-                continue;
-            };
-            stale |= (observation.observed_ms >= 0
-                && observation.observed_ms <= now
-                && now - observation.observed_ms > limit.max_age_ms)
-                || (observation.resets_ms > 0 && observation.resets_ms <= now)
-                || (extra.observed_ms >= 0
-                    && extra.observed_ms <= now
-                    && now - extra.observed_ms > limit.max_age_ms);
-        }
-        if a.model.model.starts_with("claude-fable-") && self.plan.as_deref() == Some("max") {
-            let Some(scoped) = &self.fable_weekly else {
-                return true;
-            };
-            stale |= scoped.resets_ms <= now
-                || rule.limits.iter().any(|limit| {
-                    limit.window == "10080m" && now - scoped.observed_ms > limit.max_age_ms
-                });
-        }
-        stale
+        !self.blocked
+            && self
+                .authorize(a, p, now)
+                .is_err_and(|error| error.is::<policy::QuotaRefreshRequired>())
     }
 
     /// Check billing, mapping and rejection evidence, then configured windows.
@@ -274,11 +236,6 @@ impl ClaudeQuota {
                 .as_deref()
                 .unwrap_or("reason not recorded")
         );
-        let rule = p
-            .models
-            .iter()
-            .find(|m| m.model == a.model)
-            .context("The Claude model policy is missing")?;
         ensure!(
             self.observations
                 .iter()
@@ -295,19 +252,13 @@ impl ClaudeQuota {
                 "Claude Fast uses credits outside the plan, which Bremen 0.1 does not support"
             );
         }
-        let extra = self
-            .overage
-            .as_ref()
-            .context("Could not verify Claude additional billing status")?;
+        let extra = self.overage.as_ref().ok_or_else(|| {
+            policy::QuotaRefreshRequired("Could not verify Claude additional billing status".into())
+        })?;
+        ensure!(extra.disabled, "Claude additional billing is enabled");
         ensure!(
-            extra.disabled
-                && extra.observed_ms <= now
-                && extra.observed_ms >= 0
-                && rule
-                    .limits
-                    .iter()
-                    .all(|l| now - extra.observed_ms <= l.max_age_ms),
-            "Claude additional billing is enabled or its status needs refreshing"
+            extra.observed_ms >= 0 && extra.observed_ms <= now,
+            "The Claude additional billing observation time is invalid"
         );
         let mut scoped_observations;
         let observations = if a.model.model.starts_with("claude-fable-") {
@@ -316,15 +267,18 @@ impl ClaudeQuota {
                 "Fable is not included in this plan; Bremen 0.1 does not use additional credits"
             );
             if self.plan.as_deref() == Some("max") {
-                let scoped = self
-                    .fable_weekly
-                    .as_ref()
-                    .context("The Fable weekly allowance is unavailable")?;
+                let scoped = self.fable_weekly.as_ref().ok_or_else(|| {
+                    policy::QuotaRefreshRequired("The Fable weekly allowance is unavailable".into())
+                })?;
                 scoped_observations = self.observations.clone();
                 let weekly = scoped_observations
                     .iter_mut()
                     .find(|o| o.bucket.window == "10080m")
-                    .context("The Claude weekly allowance is unavailable")?;
+                    .ok_or_else(|| {
+                        policy::QuotaRefreshRequired(
+                            "The Claude weekly allowance is unavailable".into(),
+                        )
+                    })?;
                 ensure!(
                     scoped.bucket == weekly.bucket
                         && scoped.resets_ms.abs_diff(weekly.resets_ms) <= 1000,
@@ -375,8 +329,8 @@ impl ClaudeQuota {
         })?
     }
     /// The latest read is the account's usage. A window the read leaves out
-    /// keeps its last value until it resets. The only thing carried across
-    /// reads is an exhaustion Claude reported: it holds until its reset, so a
+    /// keeps its last value until it resets. Billing configuration persists
+    /// until new evidence replaces it. Exhaustion holds until its reset, so a
     /// cached read cannot restart work Claude just refused, unless the read
     /// shows that window replaced by a new one (a plan change resets usage).
     pub(super) fn merge(mut self, previous: Option<Self>, now: i64) -> Self {
@@ -449,7 +403,7 @@ impl ClaudeQuota {
                     self.observations.push(missing);
                 }
             }
-            // Missing is not fresh disabled evidence; the old reading ages out.
+            // Missing configuration preserves the last explicit billing evidence.
             if self.overage.is_none() {
                 self.overage = old.overage;
             }
@@ -672,6 +626,12 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
             _ => result.unsupported.push(name.clone()),
         }
     }
+    if q.get("extra_usage").is_none_or(Value::is_null) {
+        crate::diagnostic!(
+            "quota",
+            "Claude get_usage omitted extra_usage; retaining previous billing evidence"
+        );
+    }
     if let Some(extra) = q.get("extra_usage").filter(|v| !v.is_null()) {
         result.credits_enabled = extra.get("is_enabled").and_then(Value::as_bool);
         result.overage = Some(OverageEvidence {
@@ -684,6 +644,7 @@ pub(super) fn quota(account: &str, v: &Value, now: i64) -> Result<ClaudeQuota> {
         .and_then(Value::as_bool)
         == Some(true)
     {
+        result.credits_enabled = Some(true);
         result.overage = Some(OverageEvidence {
             disabled: false,
             observed_ms: now,
@@ -951,9 +912,11 @@ pub(super) fn rate_event(account: &str, v: &Value, now: i64) -> Result<ClaudeQuo
         && v.get("overageInUse")
             .is_none_or(|v| v.as_bool() == Some(false));
     // Ordinary subscription updates can omit the overage configuration. Keep
-    // the previous evidence and its original expiry; non-use alone cannot
-    // establish that overage is disabled or refresh that authorization.
-    if not_using && v.get("overageStatus").is_none() && v.get("overageDisabledReason").is_none() {
+    // the previous evidence and its observation time; non-use alone cannot
+    // establish that overage is disabled.
+    let using = v.get("isUsingOverage").and_then(Value::as_bool) == Some(true)
+        || v.get("overageInUse").and_then(Value::as_bool) == Some(true);
+    if !using && v.get("overageStatus").is_none() && v.get("overageDisabledReason").is_none() {
         return Ok(result);
     }
     // Out-of-credit and temporary rejections are not proof that overage is off.
@@ -963,9 +926,7 @@ pub(super) fn rate_event(account: &str, v: &Value, now: i64) -> Result<ClaudeQuo
             v.get("overageDisabledReason").and_then(Value::as_str),
             Some("org_level_disabled" | "member_level_disabled" | "overage_not_provisioned")
         );
-    if disabled || (!not_using && v.get("isUsingOverage").and_then(Value::as_bool) != Some(true)) {
-        result.credits_enabled = Some(false);
-    }
+    result.credits_enabled = Some(!disabled);
     result.overage = Some(OverageEvidence {
         disabled,
         observed_ms: now,

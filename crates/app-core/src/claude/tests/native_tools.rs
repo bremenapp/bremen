@@ -778,7 +778,7 @@ fn native_refresh_reply_cannot_overtake_a_queued_permission_cancellation() {
 
 #[test]
 fn native_quota_refresh_never_revives_cancelled_or_newly_denied_approval() {
-    for mode in ["native-refresh-cancel", "high", "paid", "missing-extra"] {
+    for mode in ["native-refresh-cancel", "high", "paid"] {
         let mut p = Project::new();
         let mut s = connect(&mut p);
         s.start_turn(&mut p.store, "write").unwrap();
@@ -1512,7 +1512,7 @@ fn quota_refresh_and_events_keep_unknown_meters_and_record_other_failures() {
                     .to_string();
                 assert!(reason.starts_with("Quota authorization failed: "));
                 let original = if source == "refresh" {
-                    "Claude additional billing is enabled or its status needs refreshing"
+                    "Claude additional billing is enabled"
                 } else {
                     "Claude usage is blocked or a usage window could not be interpreted"
                 };
@@ -1543,5 +1543,124 @@ fn quota_refresh_and_events_keep_unknown_meters_and_record_other_failures() {
                 assert!(session.close(&mut p.store).unwrap().confirmed());
             }
         }
+    }
+}
+
+#[test]
+fn cached_usage_keeps_delayed_approval_and_retries_incomplete_metadata() {
+    let log = crate::diagnostics::install_for_tests();
+    for incomplete in [false, true] {
+        let mut p = Project::new();
+        let mut s = connect(&mut p);
+        s.start_turn(&mut p.store, "write").unwrap();
+        let request = approval(&mut s, &mut p.store);
+        let old = claude::now().unwrap() - 60_134;
+        s.state.quota.overage.as_mut().unwrap().observed_ms = old;
+        p.store
+            .merge_provider_snapshot("anthropic", &s.state.account, |_| Ok(s.state.quota.clone()))
+            .unwrap();
+        let event = json!({"type":"rate_limit_event","rate_limit_info":{
+        "status":"allowed","rateLimitType":"five_hour","isUsingOverage":false,
+        "unifiedWindows":{
+            "five_hour":{"utilization":0.01,"resetsAt":4070908800_i64},
+            "seven_day":{"utilization":0.08,"resetsAt":4070908800_i64}
+        }}});
+        s.handle(&mut p.store, event).unwrap();
+        assert_eq!(s.pending_approval(), Some(&request));
+        assert_eq!(p.store.attempt(p.attempt.id).unwrap().stop_requested, None);
+        let mut cached = super::quota_reply(1.0, 8.0);
+        let windows = cached["rate_limits"].as_object_mut().unwrap();
+        windows.remove("extra_usage");
+        windows.remove("limits");
+        if incomplete {
+            windows.clear();
+        }
+        fs::write(
+            p.root.path().join("quota.json"),
+            serde_json::to_vec(&cached).unwrap(),
+        )
+        .unwrap();
+        expire_native_quota(&mut s);
+        assert!(s.refresh_native_quota(&mut p.store).unwrap());
+        assert_eq!(s.state.quota.overage.as_ref().unwrap().observed_ms, old);
+        assert_eq!(s.state.quota.credits_enabled, Some(false));
+        assert_eq!(s.pending_approval(), Some(&request));
+        assert_eq!(s.state.turn_status, Some(TurnStatus::Running));
+        assert_eq!(p.store.attempt(p.attempt.id).unwrap().stop_requested, None);
+        assert!(p.store.quota_stop_error(p.attempt.id).unwrap().is_none());
+        assert!(!p.root.path().join("native-reply").exists());
+        let reads = fs::read_to_string(p.root.path().join("usage-reads")).unwrap();
+        assert!(!s.refresh_native_quota(&mut p.store).unwrap());
+        assert_eq!(
+            fs::read_to_string(p.root.path().join("usage-reads")).unwrap(),
+            reads
+        );
+        if incomplete {
+            assert!(s.native.quota_retry_after.is_some());
+            let error = s
+                .answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+                .unwrap_err();
+            assert!(error.is::<crate::providers::ApprovalPendingInput>());
+            assert_eq!(s.pending_approval(), Some(&request));
+            assert!(!p.root.path().join("native-reply").exists());
+            s.before_role_result(&mut p.store).unwrap();
+            assert_eq!(p.store.attempt(p.attempt.id).unwrap().stop_requested, None);
+            fs::remove_file(p.root.path().join("quota.json")).unwrap();
+            // Advance the retry deadline without making the test wait a minute.
+            s.native.quota_retry_after = Some(Instant::now());
+            assert!(s.refresh_native_quota(&mut p.store).unwrap());
+            assert!(s.native.quota_retry_after.is_none());
+        }
+        s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+            .unwrap();
+        super::completed(&mut s, &mut p.store);
+        let response: Value =
+            serde_json::from_slice(&fs::read(p.root.path().join("native-reply")).unwrap()).unwrap();
+        assert_eq!(response["response"]["response"]["behavior"], "allow");
+        settle(&mut s, &mut p.store);
+        assert!(s.close(&mut p.store).unwrap().confirmed());
+    }
+    crate::diagnostics::flush(Duration::from_secs(2));
+    assert!(fs::read_to_string(log)
+        .unwrap()
+        .contains("Claude get_usage omitted extra_usage; retaining previous billing evidence"));
+}
+
+#[test]
+fn overage_use_and_rejection_stop_even_during_metadata_retry() {
+    for change in [
+        json!({"isUsingOverage":true}),
+        json!({"overageInUse":true}),
+        json!({"status":"rejected"}),
+        json!({"status":"blocked"}),
+    ] {
+        let mut p = Project::new();
+        let mut s = connect(&mut p);
+        s.start_turn(&mut p.store, "write").unwrap();
+        let request = approval(&mut s, &mut p.store);
+        s.native.quota_retry_after = Some(Instant::now() + Duration::from_secs(60));
+        let mut info = json!({"status":"allowed","rateLimitType":"five_hour","isUsingOverage":false,
+        "unifiedWindows":{
+            "five_hour":{"utilization":0.01,"resetsAt":4070908800_i64},
+            "seven_day":{"utilization":0.08,"resetsAt":4070908800_i64}
+        }});
+        info.as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        s.handle(
+            &mut p.store,
+            json!({"type":"rate_limit_event","rate_limit_info":info}),
+        )
+        .unwrap();
+        assert_eq!(
+            p.store.attempt(p.attempt.id).unwrap().stop_requested,
+            Some(Outcome::Fallback)
+        );
+        assert!(p.store.quota_stop_error(p.attempt.id).unwrap().is_some());
+        s.answer_approval(&mut p.store, &request, ApprovalDecision::Approve)
+            .unwrap();
+        super::completed(&mut s, &mut p.store);
+        settle(&mut s, &mut p.store);
+        assert!(s.close(&mut p.store).unwrap().confirmed());
     }
 }

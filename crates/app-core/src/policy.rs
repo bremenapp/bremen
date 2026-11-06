@@ -131,6 +131,16 @@ impl std::fmt::Display for QuotaLimitReached {
 }
 impl std::error::Error for QuotaLimitReached {}
 
+/// Metadata must be read again; this is not evidence of a provider denial.
+#[derive(Debug)]
+pub(crate) struct QuotaRefreshRequired(pub String);
+impl std::fmt::Display for QuotaRefreshRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for QuotaRefreshRequired {}
+
 pub fn authorize(
     policy: &Policy,
     assignment: &Assignment,
@@ -254,8 +264,7 @@ pub fn authorize(
                 } else {
                     value.resets_ms > now_ms
                 },
-            "{}: refresh required",
-            bucket.window
+            QuotaRefreshRequired(format!("{}: refresh required", bucket.window))
         );
         if value.used_percent >= ceiling {
             let limit = QuotaLimitReached {
@@ -275,7 +284,7 @@ pub fn authorize(
     }
     ensure!(
         !observed_names.is_empty(),
-        "quota observations are unavailable"
+        QuotaRefreshRequired("quota observations are unavailable".into())
     );
     if let Some(limit) = reached {
         return Err(limit.into());

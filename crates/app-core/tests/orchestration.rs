@@ -2160,7 +2160,7 @@ fn quota_authorization_fallback_reaches_the_lead_and_saved_role_report() -> Resu
                         event["status"] = json!("allowed");
                         event["rateLimitType"] = json!("five_hour");
                         event["isUsingOverage"] = json!(true);
-                        "Claude additional billing is enabled or its status needs refreshing"
+                        "Claude additional billing is enabled"
                     } else {
                         "Claude usage is blocked or a usage window could not be interpreted"
                     };
