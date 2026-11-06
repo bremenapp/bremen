@@ -1128,12 +1128,12 @@ fn native_rewind_role_footer_survives_reopen() -> Result<()> {
         p.root.path().join("codex/workflow.json"),
         serde_json::to_vec(&json!([
             {"text":"I'll ask Coding to update the file, then Review to inspect it.", "calls":[
-                {"name":tool("Coding"),"arguments":{"instructions":"Write result.txt for the rewind check.","purpose":"work"}},
+                {"name":tool("Coding"),"arguments":{"instructions":"Write result.html for the rewind check.","purpose":"work"}},
                 {"name":tool("Review"),"arguments":{"instructions":"Read the change without editing files.","purpose":"read_only"}},
                 {"name":"team_finish","arguments":{}}
             ]},
-            {"text":"Added result.txt with the offline fixture content.", "write":{"path":"result.txt","content":"offline rewind check\n"},"preapproved":true},
-            {"text":"result.txt contains the expected content. No files changed."}
+            {"text":"Added result.html with the offline fixture content.", "write":{"path":"result.html","content":"<!doctype html><title>Offline draft</title><h1>Offline rewind check</h1>\n"},"preapproved":true},
+            {"text":"result.html contains the expected content. No files changed."}
         ]))?,
     )?;
     host.dispatch(Request::PrepareTask { task_id: task.id })?;
@@ -1141,7 +1141,7 @@ fn native_rewind_role_footer_survives_reopen() -> Result<()> {
     approve_fixture_file(&mut host)?;
     let idle = wait(&host, |s| !s.running)?;
     ensure!(
-        task.workspace.join("result.txt").exists(),
+        task.workspace.join("result.html").exists(),
         "Fixture role did not write its file: {idle:?}"
     );
     let attempt = host
@@ -1171,7 +1171,7 @@ fn native_rewind_role_footer_survives_reopen() -> Result<()> {
     assert_eq!(status["role"], "Coding");
     assert_eq!(status["later_calls"], 0);
     assert_eq!(status["execution_started"], false);
-    assert!(!task.workspace.join("result.txt").exists());
+    assert!(!task.workspace.join("result.html").exists());
     host.dispatch(Request::Shutdown {})?;
     drop(host);
     let mut host = AppHost::open(p.root.path())?;
@@ -1189,8 +1189,8 @@ fn native_rewind_role_footer_survives_reopen() -> Result<()> {
         },
     )?;
     assert_eq!(
-        fs::read_to_string(task.workspace.join("result.txt"))?,
-        "offline rewind check\n"
+        fs::read_to_string(task.workspace.join("result.html"))?,
+        "<!doctype html><title>Offline draft</title><h1>Offline rewind check</h1>\n"
     );
     host.dispatch(Request::Shutdown {})?;
     drop(host);

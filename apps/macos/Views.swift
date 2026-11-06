@@ -320,6 +320,7 @@ private struct TaskPanel: View {
       case .plan: PlanPanel(model: model)
       case .changes:
         if let callFile {
+          // The call patch is historical; a live workspace preview could show later edits.
           FileDiff(file: callFile, root: nil, context: "Call changes") { select(nil) }
         } else if let open = files.first(where: { $0.display_path == file }) {
           FileDiff(file: open, root: model.workspace?.retired == true ? nil : model.workspace?.path) { select(nil) }
