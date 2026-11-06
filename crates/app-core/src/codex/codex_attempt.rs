@@ -73,7 +73,7 @@ pub(crate) fn read_usage(
     Ok(crate::providers::account_email(&value))
 }
 
-pub(crate) const CLI_VERSIONS: &[&str] = &["0.159.0", "0.159.2"];
+pub(crate) const CLI_VERSIONS: &[&str] = &["0.164.0"];
 // A best-effort desktop hint, not a visibility or access-control guarantee.
 pub(super) const HIDDEN_THREAD_SOURCE: &str = "chatgpt_hidden";
 pub(super) const DISABLED: &[&str] = &[
