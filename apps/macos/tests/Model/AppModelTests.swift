@@ -1403,7 +1403,7 @@ private func checkNativeBridge() async throws {
   pathlib.Path(__file__).with_suffix('.pid').write_text(str(os.getpid()))
   os.close(0)
   print(json.dumps({'id': message['id'], 'result': {
-      'userAgent': 'Codex Desktop/0.159.2 (fixture)', 'codexHome': '/tmp'
+      'userAgent': 'Codex Desktop/0.164.0 (fixture)', 'codexHome': '/tmp'
   }}), flush=True)
   time.sleep(60)
   """.write(to: peer, atomically: true, encoding: .utf8)
@@ -1413,7 +1413,7 @@ private func checkNativeBridge() async throws {
       client: .init(provider: "codex", executable: peer.path), workspace: directory.path,
       max_percent: 90))
   if case .failure(let failure) = closedInput {
-    precondition(failure.message == "Codex 0.159.2 cannot connect because app-server initialization with app isolation settings could not be verified; tested versions: 0.159.0, 0.159.2.")
+    precondition(failure.message == "Codex 0.164.0 cannot connect because app-server initialization with app isolation settings could not be verified; tested versions: 0.164.0.")
   } else {
     preconditionFailure("Closed provider input did not return an error")
   }

@@ -3,8 +3,9 @@ set -eu
 
 # Usage: scripts/check-cli.sh
 #
-# Install the locked Codex and Claude CLIs, then run only the offline sandbox
-# and approval compatibility tests listed below. check.sh --all includes this
+# Install the locked Codex and Claude CLIs, compare their text with the
+# committed CLI contract, then run only the offline sandbox and approval
+# compatibility tests listed below. check.sh --all includes this
 # stage; ordinary Cargo tests report these cases as ignored with this command.
 # No account or model calls: both drivers use isolated homes and loopback APIs.
 # The explicit --ignored list excludes subscription and account-metadata tests.
@@ -20,6 +21,12 @@ for cli in codex claude; do
   printf '%s\n' "$cli_bin/$cli"
   "$cli_bin/$cli" --version
 done
+# The committed CLI text contract and tested versions must match the locked
+# releases. When the lock moves, recapture with capture.py --write and review.
+for codex_native in tools/test-cli/node_modules/@openai/codex-darwin-*/vendor/*/bin/codex; do break; done
+[ -x "$codex_native" ] || { printf '%s\n' 'The locked native Codex binary is missing.' >&2; exit 1; }
+python3 crates/app-core/tests/cli_contracts/capture.py --codex "$(pwd)/$codex_native" \
+  --claude "$(pwd)/tools/test-cli/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
 
 tests='codex::isolation::tests::saved_command_allows_cannot_bypass_role_write_boundaries
 codex::tests::conformance::codex_a_outside_writes_ask_or_fail
