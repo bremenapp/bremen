@@ -67,6 +67,7 @@ final class FakeNative: NativeCalling {
     precondition(ApprovalPrompt.reason(fixtureJSON(#"{"input":{"description":"List files"}}"#)) == "List files")
 
     checkWorkspaceRestore()
+    try checkQuestionSheet()
     checkProviderMetadata()
     checkReportRevisions()
     let native = FakeNative()

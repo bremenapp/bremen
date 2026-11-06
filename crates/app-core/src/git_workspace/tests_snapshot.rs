@@ -158,6 +158,7 @@ fn boundaries_capture_untracked_skip_ignored_and_leave_user_git_state_unchanged(
     let user_refs = p.git(&["show-ref"]);
     let a = start(&mut p, &task, true);
     let snapshots = p.store.attempt_snapshots(task.id, a.id).unwrap();
+    assert!(snapshots.running);
     assert!(snapshots.end.is_none());
     let start = snapshots.start.unwrap();
     let names = git(&p, &task, &["ls-tree", "-r", "--name-only", commit(&start)]);
@@ -188,6 +189,7 @@ fn boundaries_capture_untracked_skip_ignored_and_leave_user_git_state_unchanged(
     }
     fs::write(task.workspace.join("untracked.txt"), "after\n").unwrap();
     finish(&mut p, &a);
+    assert!(!p.store.attempt_snapshots(task.id, a.id).unwrap().running);
     let diff = p.store.attempt_diff(task.id, a.id).unwrap();
     assert_eq!(diff.files.len(), 1);
     assert_eq!(diff.files[0].display_path, "untracked.txt");
@@ -463,6 +465,7 @@ fn read_only_unmanaged_and_recovered_calls_do_not_gain_snapshots() {
     p.reopen();
     p.store.reconcile_stop(a.id, evidence()).unwrap();
     let interrupted = p.store.attempt_snapshots(task.id, a.id).unwrap();
+    assert!(!interrupted.running);
     assert!(interrupted.start.is_some() && interrupted.end.is_none());
     assert!(p.store.attempt_diff(task.id, a.id).is_err());
 }

@@ -1147,10 +1147,13 @@ struct WorkspaceSnapshotCheckpoint: Codable, Equatable, NativeValue {
   let workspace_snapshot: Snapshot?
 }
 struct AttemptSnapshotsReply: Codable, Equatable, NativeValue {
-  // Show call changes only for a writing attempt with a saved boundary, including
-  // a failed capture. No boundaries means read-only, unmanaged or older history;
-  // it must not appear as an unrecorded change.
+  // Show call changes only after a writing attempt ends, with a saved boundary
+  // including a failed capture. No boundaries means read-only, unmanaged or older
+  // history; it must not appear as an unrecorded change.
   let attempt_id: Int64
+  // Core reads the call's saved end state. Never infer this from missing snapshots
+  // or task-wide running: the Lead can keep working after this call ends.
+  let running: Bool
   let writes_workspace: Bool
   // Echo with the current control and workflow revisions for restore/undo.
   let checkpoint_id: Int64?

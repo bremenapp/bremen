@@ -11,7 +11,7 @@ import SwiftUI
   private var request = UUID()
 
   var showsChanges: Bool {
-    guard let snapshots, snapshots.writes_workspace else { return false }
+    guard let snapshots, !snapshots.running, snapshots.writes_workspace else { return false }
     return snapshots.start?.workspace_snapshot != nil || snapshots.end?.workspace_snapshot != nil
   }
   var canRewind: Bool { snapshots?.start?.workspace_snapshot?.commit != nil }

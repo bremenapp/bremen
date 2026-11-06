@@ -324,6 +324,8 @@ pub struct WorkspaceRestore {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AttemptSnapshots {
     pub attempt_id: i64,
+    /// The call has not recorded its end; missing boundaries are not failures yet.
+    pub running: bool,
     pub writes_workspace: bool,
     pub checkpoint_id: Option<i64>,
     pub latest_restore: Option<Checkpoint>,
