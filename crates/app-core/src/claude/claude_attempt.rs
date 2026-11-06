@@ -1123,17 +1123,21 @@ impl ClaudeAttempt {
         )?;
         apply_profile(&mut spec, d.profile.as_deref());
         configure_speed(&mut spec, fast)?;
-        let lead_tools_restricted = previous.as_ref().map_or_else(
-            || tools.enabled() && !a.writes_workspace,
-            |state| state.lead_tools_restricted,
-        );
+        let lead_tools_restricted = previous
+            .as_ref()
+            .map_or_else(|| tools.enabled(), |state| state.lead_tools_restricted);
+        let role_tools_restricted = match &previous {
+            Some(state) => state.role_tools_restricted,
+            None => !tools.enabled() && !store.is_standalone_chat(attempt.task_id)?,
+        };
+        let disallowed = native::disallowed_tools(lead_tools_restricted, role_tools_restricted);
         let addition = native::system_prompt_addition(
             &crate::orchestration::session_instructions(store, &attempt)?,
-            lead_tools_restricted,
+            disallowed,
         );
         native::configure(&mut spec, &addition)?;
-        if lead_tools_restricted {
-            native::restrict_lead_tools(&mut spec);
+        if !disallowed.is_empty() {
+            native::restrict_tools(&mut spec, disallowed);
         }
         let inherit_extensions = store.task_settings(attempt.task_id)?.inherit_cli_extensions;
         if !inherit_extensions {
@@ -1205,6 +1209,7 @@ impl ClaudeAttempt {
                 conversation_usage: Vec::new(),
                 resumed: previous.is_some(),
                 lead_tools_restricted,
+                role_tools_restricted,
             },
             assignment: attempt.assignment,
             policy,
@@ -1271,8 +1276,8 @@ impl ClaudeAttempt {
                 &workspace,
                 this.assignment.writes_workspace,
             )?;
-            if this.state.lead_tools_restricted {
-                native::verify_lead_tool_rules(&rules)?;
+            if !disallowed.is_empty() {
+                native::verify_tool_rules(&rules, disallowed)?;
             }
             if this.tools.enabled() {
                 wire::wait_tools(&m, || this.rpc(store, "mcp_status", json!({})))?;
@@ -1688,13 +1693,16 @@ impl ClaudeAttempt {
                     v.get("tools").and_then(Value::as_array).is_some(),
                     "The Claude tool list is unavailable"
                 );
-                if self.state.lead_tools_restricted {
-                    // The first model request may precede this init check, but
-                    // the read-only sandbox and edit denials verified before
-                    // input already protect the workspace and Git metadata.
-                    // An unexpected tool is a protocol error, so the normal
-                    // failure path stops the execution, including on resume.
-                    native::verify_lead_tools(&v["tools"])?;
+                let disallowed = native::disallowed_tools(
+                    self.state.lead_tools_restricted,
+                    self.state.role_tools_restricted,
+                );
+                if !disallowed.is_empty() {
+                    // The first model request may precede this init check.
+                    // Permission rules and the role's sandbox are verified
+                    // before input. An unexpected tool is a protocol error,
+                    // stopping the execution, including on resume.
+                    native::verify_tools(&v["tools"], disallowed)?;
                 }
                 ensure!(
                     v.get("capabilities")
