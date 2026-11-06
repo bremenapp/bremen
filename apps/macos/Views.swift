@@ -312,7 +312,8 @@ private struct TaskPanel: View {
       case .plan: PlanPanel(model: model)
       case .changes:
         if let open = files.first(where: { $0.display_path == file }) {
-          FileDiff(file: open) { select(nil) }
+          FileDiff(file: open, root: model.workspace?.retired == true ? nil : model.workspace?.path) { select(nil) }
+            .id(open.display_path)
         } else {
           ChangesList(model: model) { select($0.display_path) }
         }
@@ -424,30 +425,54 @@ private struct ChangesList: View {
   }
 }
 
+// A page, image, Markdown or patch still in the workspace opens as itself, with
+// its diff one word away; everything else opens as its diff.
 private struct FileDiff: View {
   let file: FileChange
+  let root: String?
   let back: () -> Void
+  @State private var previewing: Bool
+  init(file: FileChange, root: String?, back: @escaping () -> Void) {
+    self.file = file
+    self.root = root
+    self.back = back
+    _previewing = State(initialValue: Self.previewable(file, root: root))
+  }
+  private static func previewable(_ file: FileChange, root: String?) -> Bool {
+    root != nil && file.status != .deleted && PreviewKind.of(file.display_path) != .none
+  }
   private var name: String { (file.display_path as NSString).lastPathComponent }
   private var folder: String { (file.display_path as NSString).deletingLastPathComponent }
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Button(action: back) {
-        HStack(spacing: 8) {
-          Image(systemName: "chevron.left").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.fog)
-          Text(name).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
-          Text(folder).font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1)
-          Spacer()
-          FileCounts(file: file)
+      HStack(spacing: 8) {
+        Button(action: back) {
+          HStack(spacing: 8) {
+            Image(systemName: "chevron.left").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.fog)
+            Text(name).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+            Text(folder).font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1)
+          }
+          .frame(height: 44).contentShape(Rectangle())
         }
-        .padding(.horizontal, 22).frame(height: 44).contentShape(Rectangle())
+        .buttonStyle(.plain).accessibilityLabel("Back to changes")
+        Spacer()
+        if Self.previewable(file, root: root) {
+          Button(previewing ? "Diff" : "Preview") { withAnimation(Motion.ease) { previewing.toggle() } }
+            .buttonStyle(.tactile(.ghost)).font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.ink)
+        }
+        FileCounts(file: file)
       }
-      .buttonStyle(.plain).accessibilityLabel("Back to changes")
-      ScrollView {
-        if let patch = file.patch, !file.patch_omitted {
-          DiffView(patch: patch)
-        } else {
-          Text("No preview. The file is binary or too large.").font(Typeface.text(12)).foregroundStyle(Palette.fog)
-            .padding(.horizontal, 22).frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 22).frame(height: 44)
+      if previewing, let root {
+        FilePreview(root: root, path: file.display_path).frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        ScrollView {
+          if let patch = file.patch, !file.patch_omitted {
+            DiffView(patch: patch)
+          } else {
+            Text("No preview. The file is binary or too large.").font(Typeface.text(12)).foregroundStyle(Palette.fog)
+              .padding(.horizontal, 22).frame(maxWidth: .infinity, alignment: .leading)
+          }
         }
       }
     }

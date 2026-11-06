@@ -220,10 +220,18 @@ private struct QuestionChoices: View {
   @State private var typed = ""
   private var own: String { typed.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var ready: Bool { model.canAct && (chosen != nil || !own.isEmpty) }
+  // The draft behind the chosen option; before a choice, the first one offered.
+  private var draft: String? {
+    if let chosen, let file = options[chosen].preview { return file }
+    return options.first { $0.preview != nil }?.preview
+  }
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       // Without choices this is the Lead's reply, already in the thread above.
       if !options.isEmpty { SheetQuestion(text: question) } else { Spacer().frame(height: 10) }
+      if let draft, let root = model.workspace?.path {
+        DraftPreview(root: root, path: draft).padding(.horizontal, 10).padding(.bottom, 10)
+      }
       ForEach(Array(options.enumerated()), id: \.offset) { index, option in
         ChoiceRow(index: index + 1, title: option.label, note: option.description, recommended: option.recommended,
           selected: chosen == index) { chosen = index; typed = "" }
