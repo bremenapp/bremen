@@ -87,9 +87,11 @@ private struct TaskScreen: View {
   @Binding var roleOpen: String?
   // The changed file whose diff the panel shows.
   @State private var file: String?
+  @State private var callFile: FileChange?
   private var role: TrunkEntry? { model.trunk.first { $0.id == roleOpen } }
   private func open(_ path: String?) {
     withAnimation(Motion.ease) {
+      callFile = nil
       file = path
       reading = path != nil
       paneOpen = true
@@ -104,7 +106,9 @@ private struct TaskScreen: View {
             if chat { ChatActions(model: model) }
           }
           if let role, case .branch(let branch) = role.value {
-            RoleConversationView(model: model, branch: branch, render: role.render) { roleOpen = nil }
+            RoleConversationView(model: model, branch: branch, render: role.render, openFile: { selected in
+              withAnimation(Motion.ease) { callFile = selected; file = nil; reading = true; paneOpen = true }
+            }) { roleOpen = nil }
           } else {
             TaskThread(model: model, chat: chat, openFile: open) { roleOpen = $0 }
           }
@@ -114,13 +118,13 @@ private struct TaskScreen: View {
       }
       .frame(minWidth: 380).onPaper(clip: false)
       if paneOpen && !chat {
-        TaskPanel(model: model, reading: $reading, file: $file, close: { withAnimation(Motion.ease) { paneOpen = false } })
+        TaskPanel(model: model, reading: $reading, file: $file, callFile: $callFile, close: { withAnimation(Motion.ease) { paneOpen = false } })
           .frame(width: reading ? ReviewPane.readingWidth : ReviewPane.defaultWidth).onPaper()
       }
     }
     // A diff belongs to its task and closes with the panel, however it closes.
-    .onChange(of: id) { _, _ in file = nil }
-    .onChange(of: paneOpen) { _, open in if !open { file = nil } }
+    .onChange(of: id) { _, _ in file = nil; callFile = nil }
+    .onChange(of: paneOpen) { _, open in if !open { file = nil; callFile = nil } }
   }
 }
 
@@ -175,7 +179,10 @@ struct TaskThread: View {
     TrunkView(items: model.trunk, state: model.thread, inspect: model.inspect,
       earlier: model.thread.hasEarlier ? { model.earlier(count: $0) } : nil,
       initialLoading: !model.thread.opened, historyLoading: model.historyLoading,
-      waiting: model.waitsForUser, result: AnyView(ResultChips(model: model, openFile: openFile)))
+      waiting: model.waitsForUser, result: AnyView(VStack(alignment: .leading, spacing: 12) {
+        ResultChips(model: model, openFile: openFile)
+        WorkspaceRestoreLine(model: model)
+      }))
       .environment(\.openRole, openRole).environment(\.threadChat, chat).environment(\.doneShown, model.showsChangedFiles)
       .id(model.selected)
   }
@@ -294,6 +301,7 @@ private struct TaskPanel: View {
   let model: AppModel
   @Binding var reading: Bool
   @Binding var file: String?
+  @Binding var callFile: FileChange?
   let close: () -> Void
   @State private var tab = Tab.changes
   private var files: [FileChange] { model.changes?.files ?? [] }
@@ -311,7 +319,10 @@ private struct TaskPanel: View {
       switch tab {
       case .plan: PlanPanel(model: model)
       case .changes:
-        if let open = files.first(where: { $0.display_path == file }) {
+        if let callFile {
+          // The call patch is historical; a live workspace preview could show later edits.
+          FileDiff(file: callFile, root: nil, context: "Call changes") { select(nil) }
+        } else if let open = files.first(where: { $0.display_path == file }) {
           FileDiff(file: open, root: model.workspace?.retired == true ? nil : model.workspace?.path) { select(nil) }
             .id(open.display_path)
         } else {
@@ -322,14 +333,16 @@ private struct TaskPanel: View {
     .background(Palette.sheet)
     .onChange(of: tab) { _, tab in if tab == .plan { select(nil) } }
     .onChange(of: file, initial: true) { _, file in if file != nil { tab = .changes } }
+    .onChange(of: callFile) { _, file in if file != nil { tab = .changes } }
   }
   private func select(_ path: String?) {
+    callFile = nil
     file = path
     withAnimation(Motion.ease) { reading = path != nil }
   }
   private func tabButton(_ title: String, _ value: Tab, count: Int = 0) -> some View {
     let on = tab == value
-    return Button { tab = value } label: {
+    return Button { tab = value; select(nil) } label: {
       HStack(spacing: 6) {
         Text(title).font(Typeface.text(13, on ? .semibold : .regular)).foregroundStyle(on ? Palette.ink : Palette.fog)
         if count > 0 { Text("\(count)").font(Typeface.text(12)).foregroundStyle(Palette.fog) }
@@ -430,11 +443,13 @@ private struct ChangesList: View {
 private struct FileDiff: View {
   let file: FileChange
   let root: String?
+  let context: String?
   let back: () -> Void
   @State private var previewing: Bool
-  init(file: FileChange, root: String?, back: @escaping () -> Void) {
+  init(file: FileChange, root: String?, context: String? = nil, back: @escaping () -> Void) {
     self.file = file
     self.root = root
+    self.context = context
     self.back = back
     _previewing = State(initialValue: Self.previewable(file, root: root))
   }
@@ -449,6 +464,7 @@ private struct FileDiff: View {
         Button(action: back) {
           HStack(spacing: 8) {
             Image(systemName: "chevron.left").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.fog)
+            if let context { Text(context).font(Typeface.text(12)).foregroundStyle(Palette.fog) }
             Text(name).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
             Text(folder).font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1)
           }

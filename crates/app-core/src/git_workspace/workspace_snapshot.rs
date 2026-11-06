@@ -4,7 +4,7 @@ use super::workspace::{
 };
 use crate::{
     store, Attempt, AttemptDiff, AttemptSnapshots, Checkpoint, GitWorkspace, SnapshotPhase, Store,
-    TaskState, WorkspaceRestore, WorkspaceSnapshot,
+    TaskState, WorkspaceRestore, WorkspaceRestoreStatus, WorkspaceSnapshot,
 };
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -189,6 +189,7 @@ fn commits(db: &Connection, task_id: i64, attempt_id: i64) -> Result<AttemptSnap
     ).optional()?.map(store::decode).transpose()?;
     let mut result = AttemptSnapshots {
         attempt_id,
+        writes_workspace: attempt.assignment.writes_workspace,
         checkpoint_id: store::latest_checkpoint(db, task_id)?.map(|c| c.id),
         latest_restore,
         start: None,
@@ -404,6 +405,61 @@ fn restore_files(lock: &Lock, workspace: &GitWorkspace, backup: &str, commit: &s
 }
 
 impl Store {
+    pub fn workspace_restore_status(&self, task_id: i64) -> Result<Option<WorkspaceRestoreStatus>> {
+        self.task(task_id)?;
+        let raw: Option<String> = self.db.query_row(
+            "SELECT data FROM checkpoints WHERE task_id=?1 AND json_extract(data,'$.workspace_snapshot.restore') IS NOT NULL ORDER BY id DESC LIMIT 1",
+            [task_id], |r| r.get(0),
+        ).optional()?;
+        let Some(raw) = raw else { return Ok(None) };
+        let checkpoint: Checkpoint = store::decode(raw)?;
+        let restore = checkpoint
+            .workspace_snapshot
+            .as_ref()
+            .and_then(|s| s.restore.as_ref())
+            .context("Missing workspace restore")?;
+        let original = self.attempt(restore.attempt_id)?;
+        let role = if let Some(binding) = &original.assignment.crew {
+            self.crew_revision(binding.crew)?
+                .config
+                .role(&original.assignment.role)?
+                .name
+                .clone()
+        } else {
+            original.assignment.role.clone()
+        };
+        // Admission records its input checkpoint transactionally. Unlike wall-clock
+        // timestamps this also orders a new execution in the same millisecond.
+        let execution_started = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM attempts WHERE task_id=?1 AND json_extract(data,'$.input_checkpoint')>=?2)",
+            params![task_id, checkpoint.id], |r| r.get(0),
+        )?;
+        // Count saved writing role attempts, not read-only calls, Lead turns or
+        // loaded thread rows. Undo retains the original rewind's call boundary.
+        let mut boundary = checkpoint.clone();
+        while let Some(id) = boundary
+            .workspace_snapshot
+            .as_ref()
+            .and_then(|s| s.restore.as_ref())
+            .and_then(|r| r.undo_of)
+        {
+            boundary = self.checkpoint(id)?;
+        }
+        let later_calls: i64 = self.db.query_row(
+            "SELECT count(*) FROM attempts WHERE task_id=?1 AND id>?2 AND json_extract(data,'$.parent_attempt') IS NOT NULL AND json_extract(data,'$.assignment.writes_workspace')=1 AND coalesce(json_extract(data,'$.input_checkpoint'),0)<?3",
+            params![task_id, original.id, boundary.id], |r| r.get(0),
+        )?;
+        Ok(Some(WorkspaceRestoreStatus {
+            checkpoint_id: store::latest_checkpoint(&self.db, task_id)?
+                .context("Missing task checkpoint")?
+                .id,
+            checkpoint,
+            role,
+            later_calls: later_calls.try_into()?,
+            execution_started,
+        }))
+    }
+
     pub fn attempt_snapshots(&self, task_id: i64, attempt_id: i64) -> Result<AttemptSnapshots> {
         self.task(task_id)?;
         commits(&self.db, task_id, attempt_id)

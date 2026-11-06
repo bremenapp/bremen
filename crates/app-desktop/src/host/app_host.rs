@@ -1424,6 +1424,7 @@ impl AppHost {
         Ok(
             json!({ "control": control, "report": report, "report_revision": report_revision,
             "workspace": self.store.workspace_location(*task_id)?,
+            "workspace_restore": self.store.workspace_restore_status(*task_id)?,
             "storage": self.maintenance.as_ref().map(|m|m.status()), "thread": thread }),
         )
     }

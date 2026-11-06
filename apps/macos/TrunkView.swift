@@ -1100,6 +1100,7 @@ struct RoleConversationView: View {
   let model: AppModel
   let branch: TrunkBranch
   let render: ThreadRender
+  var openFile: (FileChange) -> Void = { _ in }
   let back: () -> Void
   @State private var actions = true
   @Environment(\.trunkColumn) private var column
@@ -1121,6 +1122,16 @@ struct RoleConversationView: View {
           ProviderMark(provider: branch.provider, size: 6).padding(.leading, 6)
           Text(branch.model).font(Typeface.text(12.5)).foregroundStyle(Palette.quiet).padding(.leading, -4)
           Spacer()
+          if model.canRestoreFiles && model.attemptFiles.canRewind,
+            model.attemptFiles.snapshots?.attempt_id == branch.attemptID,
+            let checkpoint = model.attemptFiles.snapshots?.checkpoint_id {
+            Button("Rewind files") {
+              model.rewindFiles(attempt: branch.attemptID, role: branch.role, checkpoint: checkpoint)
+              back()
+            }
+            .buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+            .tip("Restore files to before this call, including later calls and your edits.")
+          }
           if model.control?.running_role?.attempt_id == branch.attemptID {
             Button("Stop") { model.action(.stopRole(branch.attemptID)) }
               .buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
@@ -1150,12 +1161,16 @@ struct RoleConversationView: View {
             BlockList(blocks: words, inspect: model.inspect, live: branch.state == .now)
           }
         }
+        AttemptFilesView(files: model.attemptFiles, open: openFile).padding(.leading, 40)
       }
       .frame(maxWidth: column.width, alignment: .leading)
       .padding(EdgeInsets(top: 29, leading: column.margin, bottom: 16, trailing: column.margin))
       .frame(maxWidth: .infinity, alignment: .leading)
     }
     .background(Palette.sheet)
+    .task(id: "\(branch.attemptID):\(model.control?.session ?? ""):\(model.control?.running == true):\(model.control?.workflow_revision ?? 0)") {
+      model.attemptFiles.load(model: model, attempt: branch.attemptID)
+    }
   }
   private var commands: [CommandRecord] { render.work["all"]?.commands ?? [] }
   // Paths read from the task's folder, and a reply's first line reads as words, not markdown.
