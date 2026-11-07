@@ -32,3 +32,6 @@
 .md-code { position: relative; }
 .md-copy { position: absolute; top: 4px; right: 4px; opacity: 0; transition: opacity 120ms; background: var(--paper); border-radius: 6px; }
 .md-code:hover .md-copy, .md-copy:focus-visible { opacity: 1; }
+/* A workspace file named in the text opens in the app. */
+.md .path-link { cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 2px; }
+.md .path-link:hover { text-decoration-color: currentColor; }

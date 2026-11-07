@@ -5,6 +5,7 @@ import { native, on, type MenuItem } from "../native/host";
 export interface MenuAction {
   readonly title: string;
   readonly run: () => void;
+  readonly app?: MenuItem["app"];
 }
 type Entry = MenuAction | "separator";
 
@@ -26,7 +27,7 @@ export function showMenu(event: MouseEvent, entries: readonly Entry[]): void {
   const items: MenuItem[] = entries.map((entry, index) => {
     if (entry === "separator") return { id: `${token}:${index}`, title: "", separator: true };
     actions.set(String(index), entry.run);
-    return { id: `${token}:${index}`, title: entry.title };
+    return { id: `${token}:${index}`, title: entry.title, app: entry.app };
   });
   open = { token, actions };
   const target = event.currentTarget as Element | null;

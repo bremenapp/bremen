@@ -22,6 +22,9 @@ import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
 import { memo } from "preact/compat";
+import { useLayoutEffect, useRef } from "preact/hooks";
+import type { PathMatcher, PathTarget } from "../app/paths";
+import { Store, useStore } from "../app/store";
 import { native } from "../native/host";
 
 for (const [name, language] of Object.entries({
@@ -78,10 +81,56 @@ function renderMarkdown(text: string, keepLines: boolean, streaming: boolean): s
   return html;
 }
 
+// Workspace file paths in rendered text become links once the open task's
+// files are known (app/paths.ts). The task screen sets these when its file
+// list changes, so text already drawn looks again only then.
+export interface PathLinks {
+  readonly match: PathMatcher;
+  readonly open: (target: PathTarget) => void;
+}
+export const pathLinks = new Store<{ links: PathLinks | null }>({ links: null });
+
+// Marks inline code that names a file, and wraps file paths in plain text.
+// Code blocks and web links stay as they are.
+function linkPaths(element: HTMLElement, links: PathLinks): void {
+  const mark = (node: HTMLElement, target: PathTarget) => {
+    node.classList.add("path-link");
+    node.dataset.path = target.path;
+    if (target.line !== null) node.dataset.line = String(target.line);
+  };
+  for (const code of element.querySelectorAll<HTMLElement>("code:not(pre code):not(.path-link)")) {
+    const target = links.match.target(code.textContent ?? "");
+    if (target) mark(code, target);
+  }
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) => node.parentElement?.closest("code, pre, a, .path-link") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+  });
+  const texts: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) texts.push(node as Text);
+  for (const node of texts) {
+    const found = links.match.find(node.data);
+    for (const { start, end, target } of found.reverse()) {
+      const after = node.splitText(start);
+      after.splitText(end - start);
+      const span = document.createElement("span");
+      span.textContent = after.data;
+      mark(span, target);
+      after.replaceWith(span);
+    }
+  }
+}
+
 // Links in rendered text open in the browser; nothing navigates the window.
-// A code block's button copies its code.
+// A code block's button copies its code, and a file path opens in the app.
 export function openLinks(event: MouseEvent): void {
   const target = event.target as Element | null;
+  const path = target?.closest?.<HTMLElement>(".path-link");
+  const links = pathLinks.state.links;
+  if (path?.dataset.path && links) {
+    event.preventDefault();
+    links.open({ path: path.dataset.path, line: path.dataset.line ? Number(path.dataset.line) : null });
+    return;
+  }
   const copy = target?.closest?.("[data-copy-code]");
   if (copy) {
     const code = copy.parentElement?.querySelector("pre code")?.textContent ?? "";
@@ -99,11 +148,18 @@ export function openLinks(event: MouseEvent): void {
 export const Markdown = memo(function Markdown({ text, keepLines = true, streaming = false, class: extra }: {
   text: string; keepLines?: boolean; streaming?: boolean; class?: string;
 }) {
+  const box = useRef<HTMLDivElement>(null);
+  const links = useStore(pathLinks, (p) => p.links);
+  const html = renderMarkdown(text, keepLines, streaming);
+  useLayoutEffect(() => {
+    if (box.current && links && !streaming) linkPaths(box.current, links);
+  }, [html, links, streaming]);
   return (
     <div
+      ref={box}
       class={`md selectable${extra ? ` ${extra}` : ""}`}
       onClick={openLinks}
-      dangerouslySetInnerHTML={{ __html: renderMarkdown(text, keepLines, streaming) }}
+      dangerouslySetInnerHTML={{ __html: html }}
     />
   );
 });

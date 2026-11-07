@@ -119,6 +119,67 @@ pub mod pasteboard {
     }
 }
 
+/// The app the page names "finder", "editor" or "terminal", as an app path:
+/// what Open uses and whose icon its menu shows.
+pub fn named_app(which: &str) -> Option<String> {
+    match which {
+        "finder" => Some("/System/Library/CoreServices/Finder.app".to_owned()),
+        "terminal" => Some("/System/Applications/Utilities/Terminal.app".to_owned()),
+        "editor" => source_editor(),
+        _ => None,
+    }
+}
+
+/// An app's own icon for a menu item, by the name the page uses for it. Each
+/// app path is drawn once; the default editor can change, so the key is the path.
+pub fn app_icon(which: &str) -> Option<tauri::image::Image<'static>> {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    type Icons = Mutex<HashMap<String, Option<tauri::image::Image<'static>>>>;
+    static ICONS: OnceLock<Icons> = OnceLock::new();
+    let path = named_app(which)?;
+    let icons = ICONS.get_or_init(Icons::default);
+    if let Some(icon) = icons.lock().ok()?.get(&path) {
+        return icon.clone();
+    }
+    let icon = draw_icon(&path);
+    icons.lock().ok()?.insert(path, icon.clone());
+    icon
+}
+
+fn draw_icon(path: &str) -> Option<tauri::image::Image<'static>> {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSWorkspace};
+    use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize};
+    let image = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path));
+    // Product decision: menu icons are 16pt, drawn from the 32px representation.
+    let mut rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(32.0, 32.0));
+    // SAFETY: the rect lives for the call; no context or hints are passed.
+    let picture = unsafe { image.CGImageForProposedRect_context_hints(&mut rect, None, None) }?;
+    let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &picture);
+    // SAFETY: PNG with no properties is a valid representation request.
+    let png = unsafe {
+        bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+    }?
+    .to_vec();
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
+    decoder.set_transformations(
+        png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
+    );
+    let mut reader = decoder.read_info().ok()?;
+    let mut rgba = vec![0; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut rgba).ok()?;
+    if frame.color_type != png::ColorType::Rgba {
+        return None;
+    }
+    rgba.truncate(frame.buffer_size());
+    Some(tauri::image::Image::new_owned(
+        rgba,
+        frame.width,
+        frame.height,
+    ))
+}
+
 /// The Mac's default source code editor, as an app path.
 pub fn source_editor() -> Option<String> {
     use objc2_app_kit::NSWorkspace;

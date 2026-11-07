@@ -62,6 +62,8 @@ export interface MenuItem {
   readonly id: string;
   readonly title: string;
   readonly separator?: boolean;
+  // An app whose own icon the shell puts before the title.
+  readonly app?: "finder" | "editor" | "terminal";
 }
 
 // Commands outside the app (tests, a plain browser) resolve to nothing.

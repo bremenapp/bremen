@@ -86,3 +86,14 @@
 .detail-text { margin: 0; font: 11.5px/1.5 var(--mono); white-space: pre; }
 .detail-file { display: flex; flex-direction: column; gap: 8px; }
 .detail-file-head { display: flex; gap: 8px; font-size: 12px; font-weight: 600; }
+
+/* The Viewed box and the bar that sends diff comments. */
+.viewed-toggle { display: inline-flex; align-items: center; gap: 5px; margin-left: 4px; font-size: 12px; color: var(--quiet); }
+.viewed-toggle input { margin: 0; accent-color: var(--ink); }
+.review-bar { flex: none; display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 14px 0 22px; border-top: 1px solid var(--rule); font-size: 12px; color: var(--quiet); }
+/* A file's text: a column of line numbers and the text, one row height for both. */
+.text-view { --text-row: 17.4px; position: relative; display: flex; gap: 12px; padding-bottom: 16px; font: 12px/var(--text-row) var(--mono); }
+.text-view pre { margin: 0; font: inherit; }
+.text-numbers { flex: none; width: 32px; text-align: right; color: var(--fog); }
+.text-body { flex: 1; min-width: 0; padding-right: 16px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
+.text-line { position: absolute; left: 0; right: 0; height: var(--text-row); box-shadow: inset 2px 0 var(--ink); background: color-mix(in srgb, var(--ink) 6%, transparent); pointer-events: none; }

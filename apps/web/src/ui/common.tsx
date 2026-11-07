@@ -61,6 +61,8 @@ const ICONS = {
   checkSquare: "M3.5 3.5h9v9h-9zM5.6 8.1l1.7 1.7 3.1-3.3",
   minusCircle: "M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2zM5 8h6",
   copy: "M5.5 5.5h7.2v8.2H5.5zM3.3 10.5V2.3h7.2",
+  // Opens outside Bremen, in another app.
+  external: "M9.2 2.5h4.3v4.3M13.5 2.5 7.6 8.4M11.5 9.6v3.9h-9v-9h3.9",
   play: "",
   stop: "",
   // A meter with its needle two thirds up: a usage limit.

@@ -1,11 +1,13 @@
 // A task: its header, the conversation or a role's, what sits under it, and
 // the panel beside it.
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { AppModel } from "../app/model";
 import { pane } from "../app/pane";
+import { pathMatcher } from "../app/paths";
 import { useStore } from "../app/store";
 import { rowTitle } from "../app/text";
 import { Button, Glyph } from "../ui/common";
+import { pathLinks } from "../ui/Markdown";
 import { ErrorLine } from "../ui/messageBox";
 import { Composer, LeadStopRow, ServerStrip, UsageStrip } from "./Composer";
 import { useDetailCard } from "./DetailCard";
@@ -34,6 +36,7 @@ export function TaskScreen({ model, id }: { model: AppModel; id: number }) {
     setFile(next);
     pane.set({ open: true });
   };
+  usePathLinks(model, chat ? null : show);
   return (
     <div class="task-screen">
       <div class="task-center sheet-screen">
@@ -51,7 +54,7 @@ export function TaskScreen({ model, id }: { model: AppModel; id: number }) {
           {!chat && !open ? <PaneButton open={false} /> : null}
         </header>
         {role !== null ? (
-          <RoleConversation model={model} entryID={role} openFile={(call) => show({ call })} back={() => setRole(null)} />
+          <RoleConversation model={model} entryID={role} openFile={(call, basis) => show({ call, basis })} back={() => setRole(null)} />
         ) : (
           <Thread model={model} chat={chat} openRole={setRole}
             result={<Result model={model} openFile={(path) => show(path === null ? null : { path })} />} />
@@ -82,4 +85,36 @@ function TaskBottom({ model, strip }: { model: AppModel; strip: boolean }) {
       </div>
     </div>
   );
+}
+
+// File paths in this task's conversation open in the panel: a changed file as
+// its diff, another workspace file as itself. Known files are the work
+// folder's files (as @ lists them) and the changed ones, deleted included.
+// Links are set again only when that list changes, not on every refresh.
+function usePathLinks(model: AppModel, show: ((file: PanelFile) => void) | null): void {
+  const root = useStore(model.store, (s) => model.openWorkspacePath(s));
+  const changed = useStore(model.store, (s) => (s.changes?.files ?? []).map((f) => f.display_path).join("\n"));
+  const [files, setFiles] = useState<ReadonlySet<string>>(new Set());
+  const open = useRef(show);
+  open.current = show;
+  const on = show !== null;
+  useEffect(() => {
+    if (!root || !on) return;
+    let current = true;
+    void model.mentionFiles(root).then((entries) => {
+      if (current) setFiles(new Set(entries.filter((e) => !e.folder).map((e) => e.path)));
+    });
+    return () => { current = false; };
+  }, [root, on]);
+  useEffect(() => {
+    if (!on) return;
+    const changes = new Set(changed === "" ? [] : changed.split("\n"));
+    pathLinks.set({
+      links: {
+        match: pathMatcher(root, (path) => changes.has(path) || files.has(path)),
+        open: ({ path, line }) => open.current?.(changes.has(path) ? { path, line } : { view: path, line }),
+      },
+    });
+  }, [root, changed, files, on]);
+  useEffect(() => () => pathLinks.set({ links: null }), []);
 }

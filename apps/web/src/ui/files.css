@@ -36,8 +36,11 @@
   position: absolute;
   top: 8px;
   right: 8px;
+  width: 24px;
   height: 24px;
-  padding: 0 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 6px;
   border: 1px solid var(--rule);
   background: var(--card);
@@ -64,3 +67,17 @@
 .file-folder { font-size: 12px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 17.5px; }
 .file-counts { flex: none; display: inline-flex; gap: 6px; font-size: 12px; }
 .file-counts .quiet { color: var(--quiet); }
+
+/* Diff comments: the line's number starts one, and the rows chosen are tinted. */
+.reviewable .diff-number { all: unset; flex: none; width: 32px; text-align: right; color: var(--fog); cursor: pointer; border-radius: 3px; }
+.reviewable .diff-number:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 8%, transparent); }
+.diff-line.chosen { box-shadow: inset 2px 0 var(--ink); background-image: linear-gradient(color-mix(in srgb, var(--ink) 6%, transparent) 0 0); }
+.diff-comment { margin: 6px 16px 8px 44px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--rule); background: var(--card); font: 14px/1.45 var(--text); display: flex; flex-direction: column; gap: 6px; }
+.diff-comment-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fog); }
+.diff-comment-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-comment-action { all: unset; font-size: 12px; color: var(--quiet); }
+.diff-comment-action:hover { color: var(--ink); }
+.diff-comment-field { height: auto; min-height: 44px; padding: 6px 8px; resize: vertical; line-height: 1.45; }
+.diff-comment .dialog-buttons { padding-top: 0; }
+.file-row.viewed .file-name { color: var(--fog); font-weight: 400; }
+.file-row.viewed .file-letter { color: var(--quiet); display: flex; }
