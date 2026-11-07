@@ -222,9 +222,10 @@ private struct QuestionChoices: View {
   @State private var typed = ""
   private var own: String { typed.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var ready: Bool { model.canAct && (chosen != nil || !own.isEmpty) }
-  // The draft behind the chosen option; before a choice, the first one offered.
+  // Use only the selected option's draft. With no selection, including while
+  // typing an answer, show the first draft offered.
   private var draft: String? {
-    if let chosen, let file = options[chosen].preview { return file }
+    if let chosen { return options[chosen].preview }
     return options.first { $0.preview != nil }?.preview
   }
   var body: some View {
