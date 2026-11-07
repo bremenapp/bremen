@@ -1097,8 +1097,7 @@ impl ClaudeAttempt {
     /// inside its sandbox, run without a host permission reply.
     pub fn connect_native(store: &mut Store, id: i64, d: &ClaudeDiscovery) -> Result<Self> {
         let attempt = store.attempt(id)?;
-        let mut tools = crate::role_tools::Tools::for_attempt(store, &attempt)?;
-        tools.require_host_tools(d.role_tools)?;
+        let tools = crate::role_tools::Tools::for_attempt(store, &attempt, d.role_tools)?;
         let previous = session::previous(store, &attempt, &d.cli_version)?;
         let a = &attempt.assignment;
         ensure!(

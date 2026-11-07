@@ -1,4 +1,8 @@
 //! A scripted Lead and its roles through each provider's host-tool protocol.
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test fixtures fail immediately when setup fails."
+)]
 use super::{Project, Provider};
 use anyhow::{ensure, Result};
 use app_core::providers::NativeApproval;
@@ -29,6 +33,8 @@ pub struct Host {
     pub allow_children: bool,
     pub native_command: Option<String>,
     pub cancel: bool,
+    /// Reports the user's Stop once set, from another thread.
+    pub stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub calls: usize,
     pub cleanup_requests: usize,
     pub command: CommandRequest,
@@ -42,6 +48,7 @@ impl Host {
             allow_children: false,
             native_command: None,
             cancel: false,
+            stop: None,
             calls: 0,
             cleanup_requests: 0,
             command: check(),
@@ -139,7 +146,11 @@ impl flow::Host for Host {
             detail: "this protocol peer runs only the fixture's fixed local subprocesses, which create no detached or remote work".into() }))
     }
     fn cancelled(&mut self, active: flow::Active) -> Result<bool> {
-        Ok(self.cancel && !matches!(active, flow::Active::Task(_)))
+        let stopped = self
+            .stop
+            .as_ref()
+            .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::SeqCst));
+        Ok((self.cancel || stopped) && !matches!(active, flow::Active::Task(_)))
     }
 }
 pub struct Models {

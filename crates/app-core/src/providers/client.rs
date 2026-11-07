@@ -825,12 +825,6 @@ impl NativeSession {
         }
     }
 
-    pub(crate) fn tools(&self) -> &crate::role_tools::Tools {
-        match self {
-            Self::Codex(run, _) => &run.tools,
-            Self::Claude(run, _) => &run.tools,
-        }
-    }
     pub(crate) fn image_result(
         &mut self,
         receipt: &serde_json::Value,

@@ -52,16 +52,15 @@ pub enum Direction {
 
 /// What the host's driver receives. `project` names the browser profile:
 /// the project folder, not the task's worktree, so logins outlive tasks.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Request {
     pub project: PathBuf,
-    pub task_id: i64,
     /// The role's name, shown in the window while it acts.
     pub actor: String,
     pub action: Action,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Reply {
     /// The page's address after the step.
     pub url: String,
@@ -146,12 +145,14 @@ pub fn allowed_url(url: &str) -> Result<()> {
 
 /// Whether the window may load an address, in any frame. A page's own
 /// srcdoc frames load; other schemes, file: included, do not.
+#[must_use]
 pub fn loads(url: &str) -> bool {
     url == "about:srcdoc" || allowed_url(url).is_ok()
 }
 
 /// The browser profile of a project folder: the same folder always opens the
 /// same logins and cookies, and no two folders share them.
+#[must_use]
 pub fn profile(project: &Path) -> [u8; 16] {
     let project = project.canonicalize().unwrap_or_else(|_| project.into());
     let digest = Sha256::digest(format!("bremen-browser\0{}", project.display()));
@@ -165,6 +166,7 @@ pub fn profile(project: &Path) -> [u8; 16] {
 
 /// Where a download lands: inside `folder` under the page's file name, never
 /// replacing a file that is there. The name cannot lead out of the folder.
+#[must_use]
 pub fn download_path(folder: &Path, suggested: &str) -> PathBuf {
     let name: String = suggested
         .rsplit(['/', '\\'])
@@ -194,12 +196,18 @@ pub(crate) struct Output {
     pub success: bool,
 }
 
+impl Output {
+    pub(crate) fn failed(text: String) -> Self {
+        Self {
+            text,
+            image: None,
+            success: false,
+        }
+    }
+}
+
 pub(crate) fn run(request: Request, stopped: &mut dyn FnMut() -> bool) -> Output {
-    let failed = |text: String| Output {
-        text,
-        image: None,
-        success: false,
-    };
+    let failed = Output::failed;
     if let Action::Open { url } = &request.action {
         if let Err(error) = allowed_url(url) {
             return failed(error.to_string());
@@ -222,7 +230,7 @@ pub(crate) fn run(request: Request, stopped: &mut dyn FnMut() -> bool) -> Output
     }
 }
 
-pub(crate) const STOPPED: &str = "The user stopped this run. Do not continue or finish it.";
+pub const STOPPED: &str = "The user stopped this run. Do not continue or finish it.";
 
 /// Everything the page produced sits inside one marked block, which the page
 /// cannot close early.

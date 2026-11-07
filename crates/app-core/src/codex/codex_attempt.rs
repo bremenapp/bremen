@@ -787,8 +787,7 @@ impl CodexAttempt {
     /// a fresh `AgentStop` receipt before another writer can own the workspace.
     pub fn connect_native(store: &mut Store, id: i64, discovery: &CodexDiscovery) -> Result<Self> {
         let attempt = store.attempt(id)?;
-        let mut tools = crate::role_tools::Tools::for_attempt(store, &attempt)?;
-        tools.require_host_tools(discovery.role_tools)?;
+        let tools = crate::role_tools::Tools::for_attempt(store, &attempt, discovery.role_tools)?;
         let mut previous_thread = native::previous_thread(store, &attempt)?;
         ensure!(
             attempt.assignment.model.provider == "openai"

@@ -64,6 +64,14 @@ async function bremen(step) {
       (el.tagName === "INPUT" ? "" : el.innerText),
     ).slice(0, 120);
   };
+  // A same-site link shows its path; long addresses are cut, as they cost a
+  // role's context without helping it act.
+  const href = (a) => {
+    const url = new URL(a.href);
+    const shown = url.origin === location.origin ? url.pathname + url.search + url.hash : url.href;
+    // Product decision: link targets show at most 120 characters.
+    return shown.length > 120 ? `${shown.slice(0, 119)}…` : shown;
+  };
   const describe = (el) => `${role(el) ?? el.tagName.toLowerCase()} "${name(el)}"`;
 
   const read = () => {
@@ -94,7 +102,7 @@ async function bremen(step) {
         if ("value" in node && r !== "button" && node.value) line += ` value="${String(node.value).slice(0, 200)}"`;
         if (node.checked) line += " checked";
         if (node.disabled) line += " disabled";
-        if (r === "link") line += ` -> ${node.getAttribute("href")}`;
+        if (r === "link" && node.href) line += ` -> ${href(node)}`;
         push(line);
         // A button or link's text is its name; a container role still has parts.
         if (!["tab", "option", "menuitem", "treeitem"].includes(r) && !node.querySelector("input,select,textarea,button,a[href]")) return;

@@ -35,10 +35,6 @@ impl Session {
     ) -> Result<()> {
         self.run.role_result(receipt, text, success)
     }
-    /// Only the Lead's session carries the team tools besides the browser.
-    pub fn lead(&self) -> bool {
-        self.run.tools().lead
-    }
     pub fn browser_result(
         &mut self,
         receipt: &serde_json::Value,

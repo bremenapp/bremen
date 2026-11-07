@@ -741,17 +741,9 @@ impl<H: Host> Runner<'_, H> {
                         Ok(request) => crate::browser::run(request, &mut || {
                             self.host.cancelled(Active::Model(id)).unwrap_or(true)
                         }),
-                        Err(error) => crate::browser::Output {
-                            text: error.to_string(),
-                            image: None,
-                            success: false,
-                        },
+                        Err(error) => crate::browser::Output::failed(error.to_string()),
                     };
                     session.browser_result(&call.receipt, output)?;
-                    continue;
-                }
-                if !session.lead() {
-                    session.role_result(&call.receipt, "This tool is unavailable", false)?;
                     continue;
                 }
                 if call.name == crate::role_tools::TITLE {
@@ -910,17 +902,11 @@ fn browser_request(
     let project = store
         .git_workspace(task.id)?
         .map_or(task.workspace, |git| git.source);
-    let role = &attempt.assignment.role;
     let actor = store
-        .task_crew_revision(task.id)?
-        .config
-        .roles
-        .into_iter()
-        .find(|r| &r.id == role)
-        .map_or_else(|| role.clone(), |r| r.name);
+        .attempt_role_identity(attempt.id)?
+        .map_or_else(|| attempt.assignment.role.clone(), |r| r.name);
     Ok(crate::browser::Request {
         project,
-        task_id: task.id,
         actor,
         action: crate::browser::action(arguments)?,
     })

@@ -18,7 +18,9 @@ use app_core::{
 use serde_json::json;
 use std::fs;
 use std::process::Command;
-use support::team::*;
+use support::team::{
+    call, evidence, git, request, results, script, setup, start, succeeded, Host, BAD, GOOD,
+};
 use support::{Project, Provider, PROVIDERS};
 
 #[test]

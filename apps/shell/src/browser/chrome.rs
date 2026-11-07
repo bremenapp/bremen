@@ -1,4 +1,4 @@
-//! The window's own controls, drawn by AppKit under the title bar: the
+//! The window's own controls, drawn by `AppKit` under the title bar: the
 //! address, Pause Roles and Clear Data. Pages cannot reach them; the window's
 //! subtitle says which role acts.
 use super::tab;
@@ -8,9 +8,8 @@ use objc2::runtime::{AnyObject, NSObject};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSButton, NSLayoutAttribute,
-    NSLayoutConstraintOrientation,
-    NSLayoutPriorityDefaultLow, NSStackView, NSTextField, NSTitlebarAccessoryViewController,
-    NSUserInterfaceLayoutOrientation, NSWindow,
+    NSLayoutConstraintOrientation, NSLayoutPriorityDefaultLow, NSStackView, NSTextField,
+    NSTitlebarAccessoryViewController, NSUserInterfaceLayoutOrientation, NSWindow,
 };
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSString};
 use std::cell::RefCell;
@@ -52,8 +51,9 @@ define_class!(
             let (Some(typed), Some(window)) = (typed, window(label)) else {
                 return;
             };
-            match address(&typed).parse() {
-                Ok(url) if browser::allowed_url(&address(&typed)).is_ok() => {
+            let typed = address(&typed);
+            match typed.parse() {
+                Ok(url) if browser::allowed_url(&typed).is_ok() => {
                     let _ = window.navigate(url);
                 }
                 _ => subtitle(&window, "Only http and https pages open"),
@@ -72,7 +72,7 @@ define_class!(
                 }
             });
             if let Some(window) = window(label) {
-                subtitle(&window, if paused { "Roles paused" } else { "" });
+                subtitle(&window, idle(paused));
             }
         }
 
@@ -189,10 +189,10 @@ pub fn forget(label: &str) {
     }
 }
 
-/// A page finished loading: show its address and title. WebKit may name the
+/// A page finished loading: show its address and title. `WebKit` may name the
 /// page a moment after it finishes, so an untitled page is read again.
-pub fn loaded(window: &WebviewWindow, label: &str) {
-    shown(window, label.to_owned(), 5);
+pub fn loaded(window: &WebviewWindow) {
+    shown(window, window.label().to_owned(), 5);
 }
 
 fn shown(window: &WebviewWindow, label: String, tries: u8) {
@@ -219,11 +219,24 @@ fn shown(window: &WebviewWindow, label: String, tries: u8) {
         }
         VIEWS.with_borrow(|views| {
             if let Some(views) = views.get(&label) {
-                let shown = if url == "about:blank" { "" } else { url.as_str() };
+                let shown = if url == "about:blank" {
+                    ""
+                } else {
+                    url.as_str()
+                };
                 views.address.setStringValue(&NSString::from_str(shown));
             }
         });
     });
+}
+
+/// The subtitle while no role acts.
+pub fn idle(paused: bool) -> &'static str {
+    if paused {
+        "Roles paused"
+    } else {
+        ""
+    }
 }
 
 /// Says which role acts, or clears it.
@@ -267,7 +280,11 @@ fn clear(label: &str) {
         // WebKit refuses while the closing web view still holds the store.
         for _ in 0..20 {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            if app.remove_data_store(browser::profile(&project)).await.is_ok() {
+            if app
+                .remove_data_store(browser::profile(&project))
+                .await
+                .is_ok()
+            {
                 return;
             }
         }

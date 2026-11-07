@@ -13,15 +13,11 @@
 mod support;
 use anyhow::{bail, Result};
 use app_core::browser::{self, Action, Driver, Image, Reply, Request};
-use app_core::providers::NativeApproval;
-use app_core::{
-    codex, orchestration as flow, AgentStop, AgentToolRun, Attempt, CommandPermission,
-    CommandRequest, CommandRun, CommandStop,
-};
+use app_core::orchestration as flow;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use support::team::*;
+use support::team::{call, request, results, script, setup, start, succeeded, Host};
 use support::{Project, Provider, PROVIDERS};
 
 /// One driver for the whole binary, as the app has one.
@@ -96,7 +92,7 @@ fn text(which: Provider, result: &Value) -> String {
 
 #[test]
 fn roles_drive_the_shared_browser_and_receive_marked_page_data() -> Result<()> {
-    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = SERIAL.lock().unwrap();
     let driver = recorder();
     for which in PROVIDERS {
         driver.seen.lock().unwrap().clear();
@@ -157,7 +153,7 @@ fn roles_drive_the_shared_browser_and_receive_marked_page_data() -> Result<()> {
         let project = p.workspace.canonicalize()?;
         assert!(seen
             .iter()
-            .all(|r| r.project.canonicalize().unwrap() == project && r.task_id == p.task.id));
+            .all(|r| r.project.canonicalize().unwrap() == project));
         assert!(seen.iter().all(|r| r.actor == "Coding"), "{seen:?}");
 
         let replies = results(&p, which)?;
@@ -210,40 +206,9 @@ fn roles_drive_the_shared_browser_and_receive_marked_page_data() -> Result<()> {
     Ok(())
 }
 
-/// The scripted host, which reports the user's Stop once a slow step began.
-struct Stopping(Host, Arc<AtomicBool>);
-impl flow::Host for Stopping {
-    fn approval(&mut self, request: &NativeApproval) -> Result<Option<codex::ApprovalDecision>> {
-        self.0.approval(request)
-    }
-    fn activity(&mut self, activity: flow::Activity<'_>) {
-        self.0.activity(activity);
-    }
-    fn command_permission(
-        &mut self,
-        request: &CommandRequest,
-    ) -> Result<Option<CommandPermission>> {
-        self.0.command_permission(request)
-    }
-    fn command_stop(&mut self, command: &CommandRun) -> Result<CommandStop> {
-        self.0.command_stop(command)
-    }
-    fn agent_stop(
-        &mut self,
-        attempt: &Attempt,
-        turn_id: &str,
-        tools: &[AgentToolRun],
-    ) -> Result<Option<AgentStop>> {
-        self.0.agent_stop(attempt, turn_id, tools)
-    }
-    fn cancelled(&mut self, active: flow::Active) -> Result<bool> {
-        Ok(self.1.load(Ordering::SeqCst) && !matches!(active, flow::Active::Task(_)))
-    }
-}
-
 #[test]
 fn stop_ends_a_browser_step_in_progress() -> Result<()> {
-    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = SERIAL.lock().unwrap();
     let driver = recorder();
     for which in PROVIDERS {
         driver.stop.store(false, Ordering::SeqCst);
@@ -261,7 +226,8 @@ fn stop_ends_a_browser_step_in_progress() -> Result<()> {
             ],"text":"Should not finish"}]}),
         )?;
         driver.seen.lock().unwrap().clear();
-        let mut host = Stopping(Host::new(), driver.stop.clone());
+        let mut host = Host::new();
+        host.stop = Some(driver.stop.clone());
         let status = models.advance(&mut p, &mut host);
         assert!(
             driver.returned_on_stop.load(Ordering::SeqCst),

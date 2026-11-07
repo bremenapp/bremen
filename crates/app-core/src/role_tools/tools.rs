@@ -42,17 +42,20 @@ pub(crate) fn name(index: usize) -> String {
 }
 
 impl Tools {
-    pub fn for_attempt(store: &Store, attempt: &Attempt) -> Result<Self> {
+    /// `host_tools`: the CLI takes tools from the app. A Lead needs them; a
+    /// role without them runs without the browser.
+    pub fn for_attempt(store: &Store, attempt: &Attempt, host_tools: bool) -> Result<Self> {
         if store.is_standalone_chat(attempt.task_id)? {
             return Ok(Self::default());
         }
         let lead = is_lead(store, attempt)?;
+        ensure!(host_tools || !lead, "This CLI cannot lead");
         let mut specs = if lead {
             specs(&store.task_crew_revision(attempt.task_id)?.config)
         } else {
             Vec::new()
         };
-        if crate::browser::available() {
+        if host_tools && crate::browser::available() {
             specs.push(crate::browser::spec());
         }
         Ok(Self {
@@ -60,14 +63,6 @@ impl Tools {
             pending: VecDeque::new(),
             lead,
         })
-    }
-    /// A role's CLI without host tools runs without the browser; a Lead's fails.
-    pub fn require_host_tools(&mut self, supported: bool) -> Result<()> {
-        ensure!(supported || !self.lead, "This CLI cannot lead");
-        if !supported {
-            self.specs.clear();
-        }
-        Ok(())
     }
     /// Team tools run inside the app and stay out of the conversation's tool
     /// steps; the browser acts where the user watches, so its steps show.
