@@ -9,7 +9,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - `apps/macos/NativeRequests.swift`는 호스트 요청을, `apps/macos/NativeTypes.swift`는 응답과 화면 데이터의 의미를 정의한다. `apps/macos/NativeClient.swift`와 `apps/macos/Bridge`가 Swift와 C 경계를 연결하며, C 경계와 Tauri 명령은 `crates/app-desktop/src/bridge.rs`의 같은 `request`를 부른다.
 - 나머지 `apps/macos`는 화면·알림·창·절전 처리를 맡는다. 실행 사실은 Native 응답에서 읽고 화면 문자열로 실행 여부를 판단하지 않는다.
 - 화면과 앱 껍데기는 SwiftUI에서 Tauri 껍데기와 웹 페이지로 옮기는 중이다. 옮기는 동안 `scripts/build-macos.sh`의 기본 빌드는 Swift 앱이고, `--tauri`가 새 앱을 같은 번들 ID와 서명으로 만든다.
-- `apps/web`은 TypeScript와 Preact로 쓴 페이지다. `scripts/build-web.sh`가 esbuild로 `target/web`에 묶고, `apps/shell`이 빌드할 때 그 결과를 실행 파일에 넣는다. 페이지가 화면 상태를 가지며, `apps/web/src/native/types.ts`의 스키마 하나가 Native 응답의 타입과 런타임 검사를 함께 정의한다.
+- `apps/web`은 TypeScript와 Preact로 쓴 페이지다. `scripts/build-web.sh`가 esbuild로 페이지를 묶고, `apps/shell`이 빌드할 때 묶인 페이지를 실행 파일에 넣는다. 페이지가 화면 상태를 가지며, `apps/web/src/native/types.ts`의 스키마 하나가 Native 응답의 타입과 런타임 검사를 함께 정의한다.
 - `apps/shell`은 Tauri 껍데기다. 창 하나에 웹뷰 하나를 앱이 끝날 때까지 두고, 페이지의 `core` 요청을 전용 스레드에서 `app-desktop`의 `request`로 그대로 넘기며, 변경 알림은 `observe`로 받아 이벤트로 전한다. 메인 창의 권한(`apps/shell/capabilities/main.json`)은 Bremen 명령과 이벤트 수신뿐이고, 플러그인은 Rust에서만 부른다.
 - 껍데기에는 창·메뉴·종료 확인·절전·Dock 배지·파일 선택·클립보드·알림·외부 링크와 경로 열기만 남긴다. tao가 처리하지 않는 `applicationShouldTerminate:`는 `apps/shell/src/native.rs`가 앱 델리게이트에 더해, Dock이나 로그아웃의 종료도 페이지의 확인을 거친다. 어떤 경로로 끝나든 종료 이벤트에서 코어 종료를 끝까지 부른다.
 
