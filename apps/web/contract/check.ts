@@ -125,7 +125,6 @@ const built = [
   requests.workspaceRetryInfo(taskID),
   requests.retryWorkspace(taskID, retry.token),
   requests.setTaskExtensions(false),
-  requests.workspaceFiles("/tmp/offline-contract"),
   requests.attemptSnapshots(taskID, running.session, snapshots.attempt_id),
   requests.attemptDiff(taskID, running.session, snapshots.attempt_id),
   requests.action(taskID, actions.restoreAttempt({
@@ -136,5 +135,7 @@ const built = [
     session: running.session, revision: running.revision, workflow: running.workflow_revision,
     checkpoint, restore: latest.id,
   })),
+  // Only the web page lists files for @; it comes after the requests both apps make.
+  requests.workspaceFiles("/tmp/offline-contract"),
 ];
 process.stdout.write(JSON.stringify(built.map((r) => r.body)));
