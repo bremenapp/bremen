@@ -1,0 +1,126 @@
+// The page's link to the Tauri shell (apps/shell). `core` relays a host request
+// to the Rust core unchanged; the other commands ask the shell for what only
+// macOS can do. The shell talks back through events.
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { ContractError, validate } from "./schema";
+import type { NativeRequest } from "./requests";
+
+declare const __VALIDATE__: boolean;
+
+export class NativeFailure extends Error {
+  constructor(
+    message: string,
+    readonly detail: { invalidResponse?: boolean; staleQuestion?: boolean; folderAccess?: "pending" | "denied" } = {},
+  ) {
+    super(message);
+  }
+}
+
+// Sends one JSON request and resolves with the core's parsed JSON reply.
+export type Transport = (request: string) => Promise<unknown>;
+let transport: Transport = (input) => invoke<unknown>("core", { input });
+export function setTransport(next: Transport): void {
+  transport = next;
+}
+
+const invalid = "The app received an invalid response. Reconnect the task view.";
+
+export async function call<Reply>(request: NativeRequest<Reply>): Promise<Reply> {
+  let value: unknown;
+  try {
+    value = await transport(JSON.stringify(request.body));
+  } catch (error) {
+    throw new NativeFailure(error instanceof Error ? error.message : String(error));
+  }
+  if (typeof value !== "object" || value === null) throw new NativeFailure(invalid, { invalidResponse: true });
+  const reply = value as { ok?: unknown; data?: unknown; error?: unknown; stale_question?: unknown; folder_access?: unknown };
+  if (reply.ok === true) {
+    if (!__VALIDATE__) return reply.data as Reply;
+    try {
+      return validate(request.reply, reply.data);
+    } catch (error) {
+      if (error instanceof ContractError) console.error(`${request.body.op}: ${error.message}`);
+      throw new NativeFailure(invalid, { invalidResponse: true });
+    }
+  }
+  if (typeof reply.error !== "string" || reply.error === "") throw new NativeFailure(invalid, { invalidResponse: true });
+  const access = reply.folder_access;
+  throw new NativeFailure(reply.error, {
+    staleQuestion: reply.stale_question === true,
+    folderAccess: access === "pending" || access === "denied" ? access : undefined,
+  });
+}
+
+export interface Bootstrap {
+  // Where the core keeps its data: DESKTOP_APP_DATA, else Application Support.
+  readonly dataDirectory: string;
+}
+// Screen choices kept in user defaults under the native app's keys.
+export type DefaultsKey = "seenActivity" | "foldedGroups";
+export interface MenuItem {
+  readonly id: string;
+  readonly title: string;
+  readonly separator?: boolean;
+}
+
+// Commands outside the app (tests, a plain browser) resolve to nothing.
+const inShell = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+async function command<T>(name: string, args?: Record<string, unknown>): Promise<T | undefined> {
+  if (!inShell()) return undefined;
+  return invoke<T>(name, args);
+}
+
+export const native = {
+  bootstrap: () => command<Bootstrap>("bootstrap"),
+  // The page drew its first frame; the window shows now, so it never opens blank.
+  ready: () => command<void>("ready"),
+  // The Dock badge counts tasks waiting for the user; running work keeps the Mac awake.
+  setStatus: (badge: number, active: boolean) => command<void>("set_status", { badge, active }),
+  // Links from the page open in the browser; nothing else is opened from text.
+  openURL: (url: string) => command<void>("open_url", { url }),
+  // Opens a file or folder in Finder, the default source editor, Terminal or its default app.
+  openPath: (path: string, using?: "finder" | "editor" | "terminal") => command<void>("open_path", { path, with: using }),
+  copy: (text: string) => command<void>("copy_text", { text }),
+  // The window only hides; remember marks the first close's notice as seen.
+  hideWindow: (remember: boolean) => command<void>("hide_window", { remember }),
+  exit: () => command<void>("exit_app"),
+  pickFolder: async () => (await command<string | null>("pick_folder")) ?? null,
+  pickFiles: async () => (await command<string[]>("pick_files")) ?? [],
+  // A native menu at a point; the pick arrives through onContextMenu.
+  menu: (items: readonly MenuItem[], x: number, y: number) => command<void>("show_menu", { items, x, y }),
+  notify: (task: number, title: string, body: string, sound: boolean) => command<void>("notify", { task, title, body, sound }),
+  // The task shown to an active app clears its notification; ask requests
+  // permission once there is work to hear about.
+  notificationsSeen: (task: number | null, ask: boolean) => command<void>("notifications_seen", { task, ask }),
+  // Copied files or a copied picture to attach; null means paste as usual.
+  pasteAttachments: () => command<{ paths: string[]; temporary: boolean } | null>("paste_attachments").then((v) => v ?? null),
+  defaultsGet: async (key: DefaultsKey) => (await command<string | null>("defaults_get", { key })) ?? null,
+  defaultsSet: (key: DefaultsKey, value: string) => command<void>("defaults_set", { key, value }),
+  openPrivacySettings: () => command<void>("open_privacy_settings"),
+  log: (text: string) => command<void>("log", { text }),
+};
+
+// What the shell tells the page.
+export interface ShellEvents {
+  // Change scopes from the core, as bits of Scope in app/model.ts.
+  "core-changed": number;
+  // The window was shown or hidden, or the app changed activity.
+  visibility: { visible: boolean; active: boolean };
+  // Menu commands.
+  command: "newTask" | "togglePane" | "openSettings" | "quit";
+  // Edit > Find.
+  find: "show" | "next" | "previous" | "selection";
+  // The first close of the window, before its notice was seen.
+  "close-requested": null;
+  // A notification was clicked.
+  "open-task": number;
+  // Files dropped at a point in the page.
+  attach: { paths: string[]; x: number; y: number };
+  // A context menu item was picked.
+  "context-menu": string;
+}
+export function on<K extends keyof ShellEvents>(name: K, handle: (payload: ShellEvents[K]) => void): void {
+  if (!inShell()) return;
+  void listen<ShellEvents[K]>(name, (event) => handle(event.payload));
+}

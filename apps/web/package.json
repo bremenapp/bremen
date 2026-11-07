@@ -1,0 +1,23 @@
+{
+  "name": "bremen-web",
+  "private": true,
+  "type": "module",
+  "description": "Bremen's screens, drawn by the macOS app's one web view.",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node build.mjs --tests && node --test ../../target/web-tests/*.mjs"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.12.4",
+    "highlight.js": "11.12.0",
+    "markdown-it": "14.3.3",
+    "preact": "10.29.8"
+  },
+  "devDependencies": {
+    "@types/markdown-it": "14.2.0",
+    "@types/node": "24.19.2",
+    "esbuild": "0.28.2",
+    "typescript": "6.0.3"
+  }
+}

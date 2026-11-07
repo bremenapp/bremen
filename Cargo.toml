@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/app-core", "crates/app-desktop", "tools/rust-style"]
+members = ["crates/app-core", "crates/app-desktop", "apps/shell", "tools/rust-style"]
 resolver = "2"
 
 [workspace.lints.rust]

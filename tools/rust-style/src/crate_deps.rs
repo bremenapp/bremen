@@ -1,10 +1,12 @@
-//! Keeps the layers' dependency direction (docs/architecture.md): the host
-//! depends on the core alone among the workspace crates, and the core on none.
+//! Keeps the layers' dependency direction (docs/architecture.md): the shell
+//! depends on the host alone among the workspace crates, the host on the core
+//! alone, and the core on none.
 
 /// Each app crate's manifest and the workspace crates it may depend on by path.
 pub const LAYERS: &[(&str, &[&str])] = &[
     ("crates/app-core/Cargo.toml", &[]),
     ("crates/app-desktop/Cargo.toml", &["../app-core"]),
+    ("apps/shell/Cargo.toml", &["../../crates/app-desktop"]),
 ];
 
 /// The `path` of every dependency in a manifest's dependency tables, with its line.

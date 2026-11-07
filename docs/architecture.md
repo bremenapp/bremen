@@ -6,10 +6,12 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 
 - `crates/app-core`는 SQLite 기록·팀 설정 사본·입력 전달·공식 CLI 연결·프로세스 소유권·워크트리를 관리한다.
 - `crates/app-desktop`은 로컬 호스트 요청, 백그라운드 생성·메타데이터 조회, C 브리지와 앱 종료를 관리하며 코어를 호출한다.
-- `apps/macos/NativeRequests.swift`는 호스트 요청을, `apps/macos/NativeTypes.swift`는 응답과 화면 데이터의 의미를 정의한다. `apps/macos/NativeClient.swift`와 `apps/macos/Bridge`가 Swift와 C 경계를 연결한다.
+- `apps/macos/NativeRequests.swift`는 호스트 요청을, `apps/macos/NativeTypes.swift`는 응답과 화면 데이터의 의미를 정의한다. `apps/macos/NativeClient.swift`와 `apps/macos/Bridge`가 Swift와 C 경계를 연결하며, C 경계와 Tauri 명령은 `crates/app-desktop/src/bridge.rs`의 같은 `request`를 부른다.
 - 나머지 `apps/macos`는 화면·알림·창·절전 처리를 맡는다. 실행 사실은 Native 응답에서 읽고 화면 문자열로 실행 여부를 판단하지 않는다.
-- 코어의 제공사별 처리는 `crates/app-core/src/providers` 경계를 거쳐 `crates/app-core/src/codex`와 `crates/app-core/src/claude`에 둔다.
-- 기존 응답에 같은 판단을 위한 구조화 신호가 없는 CLI 오류·도움말·버전 문구는 `crates/app-core/src/codex/cli_text.rs`와 `crates/app-core/src/claude/cli_text.rs`에서만 해석한다. 오류는 RPC 메서드·코드도 확인하며, `crates/app-core/tests/cli_contracts`의 오프라인 실제 출력 계약을 시험 버전과 묶어 검증한다. 알 수 없는 출력은 오류로 남기고 문구만으로 종료나 재시도를 확정하지 않는다.
+- 화면과 앱 껍데기는 SwiftUI에서 Tauri 껍데기와 웹 페이지로 옮기는 중이다. 옮기는 동안 `scripts/build-macos.sh`의 기본 빌드는 Swift 앱이고, `--tauri`가 새 앱을 같은 번들 ID와 서명으로 만든다.
+- `apps/web`은 TypeScript와 Preact로 쓴 페이지다. `scripts/build-web.sh`가 esbuild로 페이지를 묶고, `apps/shell`이 빌드할 때 묶인 페이지를 실행 파일에 넣는다. 페이지가 화면 상태를 가지며, `apps/web/src/native/types.ts`의 스키마 하나가 Native 응답의 타입과 런타임 검사를 함께 정의한다.
+- `apps/shell`은 Tauri 껍데기다. 창 하나에 웹뷰 하나를 앱이 끝날 때까지 두고, 페이지의 `core` 요청을 전용 스레드에서 `app-desktop`의 `request`로 그대로 넘기며, 변경 알림은 `observe`로 받아 이벤트로 전한다. 메인 창의 권한(`apps/shell/capabilities/main.json`)은 Bremen 명령과 이벤트 수신뿐이고, 플러그인은 Rust에서만 부른다.
+- 껍데기에는 창·메뉴·종료 확인·절전·Dock 배지·파일 선택·클립보드·알림·외부 링크와 경로 열기만 남긴다. tao가 처리하지 않는 `applicationShouldTerminate:`는 `apps/shell/src/native.rs`가 앱 델리게이트에 더해, Dock이나 로그아웃의 종료도 페이지의 확인을 거친다. 어떤 경로로 끝나든 종료 이벤트에서 코어 종료를 끝까지 부른다.
 
 ## Task와 Chat
 
@@ -84,7 +86,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - `apps/macos/AttemptFiles.swift`는 열린 역할 호출의 스냅숏·변경 파일과 스레드 끝의 복원 상태를 표시하며 기존 파일 diff 화면을 재사용한다. 복원 상태와 이후 역할 호출 수는 코어가 저장 기록에서 읽어 Native 작업 응답으로 전달한다.
 - Diff의 동시 변경 검사는 `crates/app-core/src/presentation/workspace_read.rs`에 둔다. 비교 뒤 작업 활동이 바뀌면 파일 목록 대신 `updating`을 반환하며, 표시에서 쓰지 않는 파일별 작성자 계산은 하지 않는다.
 - 화면 담당자는 승인 선택지·요청 역할과 대기 수·Plan 출처·멈춤 사유·Chat 설정·역할 중단과 복원·실행 시간·서버 목록과 중단을 연결한다. 코어 구현과 화면 연결·실구독 검증은 별도로 확인한다.
-- `scripts/check-native-core.sh`는 화면과 독립적으로 Native 응답을 디코딩하고 Swift 요청을 Rust로 되돌려 확인한다. 검사 코드는 `apps/macos/Bridge/CoreContractCheck.swift`에 둔다.
+- `scripts/check-native-core.sh`는 화면과 독립적으로 Native 응답을 디코딩하고 Swift와 웹 페이지가 만든 요청을 Rust로 되돌려 확인한다. 검사 코드는 `apps/macos/Bridge/CoreContractCheck.swift`와 `apps/web/contract/check.ts`에 둔다.
 - `tools/test-cli`는 실제 샌드박스 검사에 쓰는 Codex·Claude의 npm 의존성과 잠금 파일을 둔다. 일반 검사는 모의 CLI를 사용하고, `scripts/check.sh`의 전체 검사는 `scripts/check-cli.sh`를 별도 단계로 실행해 파일·프로세스 보호와 승인 범위를 확인하며, `.github/dependabot.yml`의 업데이트 PR도 같은 전체 검사를 거친다.
 
 ## 저장 이력 호환
