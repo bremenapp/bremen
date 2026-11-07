@@ -151,7 +151,7 @@ struct TrunkView: View {
     // (docs/product-contract.md#화면).
     // Product decision: spacing moves in 4pt steps and is wider between pieces
     // than inside them: entries 24pt apart, a Lead's blocks 16pt, a name and its
-    // text 4pt.
+    // text 4pt. A relay under a Lead turn with no words sits at that 4pt.
     let rows = VStack(alignment: .leading, spacing: 24) {
       // Long tasks open on their latest page; scrolling near the top loads
       // the page before it, which joins above what is shown.
@@ -161,8 +161,14 @@ struct TrunkView: View {
       let visible = shown.filter { !unshown($0) }
       // A Lead entry right after another keeps the one name above both.
       let continuing = Set(zip(visible, visible.dropFirst()).compactMap { $0.value.byLead && $1.value.byLead ? $1.id : nil })
+      // A Lead entry followed by a relay or more of its words.
+      let joined = Set(zip(visible, visible.dropFirst()).compactMap { pair -> String? in
+        guard case .lead = pair.0.value else { return nil }
+        if case .branch = pair.1.value { return pair.0.id }
+        return pair.1.value.byLead ? pair.0.id : nil
+      })
       ForEach(visible) { item in
-        row(item, lastUser: lastUser, continues: continuing.contains(item.id))
+        row(item, lastUser: lastUser, continues: continuing.contains(item.id), joined: joined.contains(item.id))
           .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(coordinateSpace)).minY } action: { y in
             if item.id == shown.first?.id { memory.firstRow = (item.id, y) }
             guard var anchor = memory.prepend, anchor.id == item.id else { return }
@@ -242,8 +248,10 @@ struct TrunkView: View {
     .background(Palette.sheet)
   }
 
-  private func row(_ entry: TrunkEntry, lastUser: String?, continues: Bool) -> some View {
-    TrunkRow(entry: entry, state: state.row(entry.id), inspect: inspect, lastUser: lastUser == entry.id, continues: continues)
+  private func row(_ entry: TrunkEntry, lastUser: String?, continues: Bool, joined: Bool) -> some View {
+    TrunkRow(
+      entry: entry, state: state.row(entry.id), inspect: inspect, lastUser: lastUser == entry.id, continues: continues,
+      joined: joined)
       .equatable()
   }
 }
@@ -334,8 +342,10 @@ struct TrunkRow: View, @MainActor Equatable {
   let inspect: (TimelineReference) -> Void
   let lastUser: Bool
   let continues: Bool
+  let joined: Bool
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.entry == rhs.entry && lhs.state === rhs.state && lhs.lastUser == rhs.lastUser && lhs.continues == rhs.continues
+      && lhs.joined == rhs.joined
   }
   var body: some View {
     row.environment(\.trunkRowState, state).environment(\.trunkMarkdown, entry.markdown).environment(\.threadRender, entry.render)
@@ -358,7 +368,7 @@ struct TrunkRow: View, @MainActor Equatable {
       let words = MarkdownText(text: text, size: 13.5, lineSpacing: 4, parsed: entry.markdown[text]).textSelection(.enabled)
       if continues { words.continuing() } else { AuthorRow(symbol: .compass, name: "Lead") { words } }
     case .lead(let lead):
-      LeadView(lead: lead, inspect: inspect, continues: continues)
+      LeadView(lead: lead, inspect: inspect, continues: continues, joined: joined)
     case .branch(let branch):
       BranchView(id: entry.id, branch: branch, summary: entry.summary)
     }
@@ -410,17 +420,32 @@ private struct LeadView: View {
   let lead: TrunkLead
   let inspect: (TimelineReference) -> Void
   let continues: Bool
+  // The next entry is a relay or more of the Lead's words, which join this turn.
+  let joined: Bool
   @Environment(\.threadChat) private var chat
+  @Environment(\.trunkRowState) private var state
+  @Environment(\.threadRender) private var render
+  @Environment(\.doneShown) private var doneShown
   var body: some View {
     if continues {
       list(.all).continuing()
     } else if chat {
       AuthorRow(tile: { ProviderMark(provider: lead.provider, size: 7) }, name: ModelIdentity.title(lead.model), accessory: leadIn) {
-        list(leadIn == nil ? .all : .afterLeadIn)
+        list(below)
       }
+      .padding(.bottom, pulled)
     } else {
-      AuthorRow(symbol: .compass, name: "Lead", accessory: leadIn) { list(leadIn == nil ? .all : .afterLeadIn) }
+      AuthorRow(symbol: .compass, name: "Lead", accessory: leadIn) { list(below) }.padding(.bottom, pulled)
     }
+  }
+  private var below: BlockList.Part { leadIn == nil ? .all : .afterLeadIn }
+  // A turn with no words under its name keeps what joins it at the name-to-text
+  // gap rather than an entry apart.
+  private var pulled: CGFloat {
+    guard joined else { return 0 }
+    let shown = BlockList.shown(
+      lead.blocks, part: below, live: lead.live, opened: state?.opened ?? [], render: render, doneShown: doneShown)
+    return shown.isEmpty ? -16 : 0
   }
   // Thinking or work before the first words folds onto the name line.
   private var leadIn: AnyView? { BlockList.leadsIn(lead.blocks) ? AnyView(list(.leadIn)) : nil }
@@ -579,12 +604,22 @@ private struct BlockList: View {
   // A lead-in with nothing open below the name line takes no room, and the
   // closing line moves into the file card's header when the card shows.
   private var shownBlocks: [TrunkBlock] {
-    var shown = blocks
-    if part == .afterLeadIn, let first = shown.first, !hasDetail(first) { shown.removeFirst() }
+    Self.shown(blocks, part: part, live: live, opened: opened, render: render, doneShown: doneShown)
+  }
+  // The blocks drawn below the name line; LeadView asks too, to know when
+  // nothing is.
+  static func shown(
+    _ blocks: [TrunkBlock], part: Part, live: Bool, opened: Set<String>, render: ThreadRender, doneShown: Bool
+  ) -> [TrunkBlock] {
+    // A role call draws nothing here: the relay below carries it.
+    var shown = blocks.filter { if case .roleCall = $0 { false } else { true } }
+    if part == .afterLeadIn, let first = shown.first, !hasDetail(first, live: live, opened: opened, render: render) {
+      shown.removeFirst()
+    }
     if doneShown, case .prose(_, Self.doneLine, _, _, _)? = shown.last { shown.removeLast() }
     return shown
   }
-  private func hasDetail(_ block: TrunkBlock) -> Bool {
+  private static func hasDetail(_ block: TrunkBlock, live: Bool, opened: Set<String>, render: ThreadRender) -> Bool {
     switch block {
     case .thinking(let id, _, _, let streaming): opened.contains(id) || (streaming && live)
     case .work(let id, _): opened.contains(id) || !(render.work[id]?.commands ?? []).isEmpty
