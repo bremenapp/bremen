@@ -6,6 +6,7 @@ import { basename } from "../app/format";
 import { previewKind, previewURL } from "../app/preview";
 import { native } from "../native/host";
 import { DiffView } from "./DiffView";
+import { Icon } from "./common";
 import { Markdown } from "./Markdown";
 
 // The workspace, and the file as the role named it, relative to the workspace.
@@ -114,9 +115,9 @@ export function DraftPreview({ root, path }: { root: string; path: string }) {
     <div class="draft-preview">
       <FilePreview key={path} root={root} path={path} />
       {/* On its own card, so it reads over whatever the page puts in that corner. */}
-      <button type="button" class="tactile row draft-open" aria-label={`Open ${name}`}
+      <button type="button" class="tactile row draft-open" aria-label={`Open ${name}`} data-tip={`Open ${name} in its app`}
         onClick={() => void native.openPath(`${root.replace(/\/$/, "")}/${path}`)}>
-        Open
+        <Icon name="external" size={12} weight={1.3} />
       </button>
     </div>
   );

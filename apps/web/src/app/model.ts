@@ -1100,7 +1100,15 @@ export class AppModel {
   answerText(text: string): void {
     this.send(text);
   }
-  private send(text: string, composedDraft?: string): void {
+  // Diff comments go as an ordinary message: the core queues it while the task
+  // runs and starts a turn when it is idle. Never as an answer to a question.
+  canSendReview(state = this.s): boolean {
+    return this.canAct(state) && state.control !== null && !this.waitsForUser(state);
+  }
+  sendReview(text: string, sent: () => void): void {
+    if (this.canSendReview()) this.send(text, undefined, sent);
+  }
+  private send(text: string, composedDraft?: string, sent?: () => void): void {
     const { selected, control } = this.s;
     if (!this.canAct() || selected === null || !control || text.trim() === "") return;
     const reply = control.question === null && control.limit_question === null ? null : control.workflow_revision;
@@ -1118,6 +1126,7 @@ export class AppModel {
       (value) => {
         this.finishedRequest();
         this.messageReceipts.delete(selected);
+        sent?.();
         const draftText = composedDraft ?? text;
         if (this.drafts.get(selected) === draftText) this.drafts.set(selected, "");
         if (this.s.selected === selected && this.s.draft === draftText) {

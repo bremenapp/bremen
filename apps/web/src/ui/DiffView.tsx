@@ -1,27 +1,135 @@
 // A unified diff, one column: the line's number and its text on the added or
 // removed tint. The first hunk starts the list; a later one marks the lines
-// skipped with its context, or ⋯.
+// skipped with its context, or ⋯. With `review`, a press on a line's number
+// starts a comment on that line, and a Shift-press extends it to a range.
+import { Fragment } from "preact";
 import { memo } from "preact/compat";
-import { useMemo } from "preact/hooks";
-import { diffLines } from "../app/diff";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { diffLines, type DiffLine } from "../app/diff";
+import { addComment, editComment, lineRange, removeComments, reviews, type ReviewBasis, type ReviewComment } from "../app/review";
+import { useStore } from "../app/store";
+import { sendsOnReturn } from "./sendsOnReturn";
 
-export const DiffView = memo(function DiffView({ patch }: { patch: string }) {
+export interface DiffReview {
+  readonly task: number;
+  readonly path: string;
+  readonly basis: ReviewBasis;
+}
+
+// The same row in another read of the patch: its kind, numbers and text.
+const sameLine = (a: DiffLine, b: DiffLine) => a.kind === b.kind && a.old === b.old && a.new === b.new && a.text === b.text;
+const sameBasis = (a: ReviewBasis, b: ReviewBasis) => a.kind === "call"
+  ? b.kind === "call" && a.attempt === b.attempt && a.start === b.start && a.end === b.end
+  : b.kind === "task" && a.baseline === b.baseline && a.baseBranch === b.baseBranch;
+
+export const DiffView = memo(function DiffView({ patch, review, line }: { patch: string; review?: DiffReview; line?: number }) {
   const lines = useMemo(() => diffLines(patch), [patch]);
   const first = lines[0]?.id ?? 0;
+  const all = useStore(reviews, (s) => s.comments);
+  // This file's comments by the index of the row they end on; one whose rows
+  // left the diff goes first.
+  const { placed, loose } = useMemo(() => {
+    const placed = new Map<number, ReviewComment[]>();
+    const loose: ReviewComment[] = [];
+    if (!review) return { placed, loose };
+    for (const comment of all) {
+      if (comment.task !== review.task || comment.path !== review.path || !sameBasis(comment.basis, review.basis)) continue;
+      const last = comment.lines[comment.lines.length - 1];
+      const index = last ? lines.findIndex((l) => sameLine(l, last)) : -1;
+      if (index < 0) loose.push(comment);
+      else placed.set(index, [...(placed.get(index) ?? []), comment]);
+    }
+    return { placed, loose };
+  }, [all, review, lines]);
+  // The comment being written: the rows chosen, by index into `lines`.
+  const [range, setRange] = useState<{ from: number; to: number } | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const picked = range ? lines.slice(range.from, range.to + 1).filter((l) => l.kind !== "hunk") : [];
+  const target = useRef<HTMLDivElement>(null);
+  useEffect(() => target.current?.scrollIntoView({ block: "center" }), [line, patch]);
+  const press = (index: number, extend: boolean) => {
+    setEditing(null);
+    setRange(extend && range ? { from: Math.min(range.from, index), to: Math.max(range.from, index) } : { from: index, to: index });
+  };
+  const chosen = (index: number) => range !== null && index >= range.from && index <= range.to;
+  const card = (comment: ReviewComment) => editing === comment.id
+    ? <CommentEditor key={comment.id} initial={comment.text} lines={comment.lines} cancel={() => setEditing(null)}
+        save={(text) => { editComment(comment.id, text); setEditing(null); }} />
+    : <CommentCard key={comment.id} comment={comment} edit={() => { setRange(null); setEditing(comment.id); }} />;
   return (
-    <div class="diff selectable">
-      {lines.map((line) => {
-        if (line.kind === "hunk") {
-          if (line.id <= first + 3 && line.text === "") return null;
-          return <div key={line.id} class="diff-hunk">{line.text === "" ? "⋯" : line.text}</div>;
+    <div class={`diff selectable${review ? " reviewable" : ""}`}>
+      {loose.map(card)}
+      {lines.map((row, index) => {
+        if (row.kind === "hunk") {
+          if (row.id <= first + 3 && row.text === "") return null;
+          return <div key={row.id} class="diff-hunk">{row.text === "" ? "⋯" : row.text}</div>;
         }
+        const here = line !== undefined && (row.new ?? row.old) === line && (row.new !== null || row.kind === "removed");
         return (
-          <div key={line.id} class={`diff-line ${line.kind}`}>
-            <span class="diff-number">{line.new ?? line.old}</span>
-            <span class="diff-text">{line.text === "" ? " " : line.text}</span>
-          </div>
+          <Fragment key={row.id}>
+            <div class={`diff-line ${row.kind}${chosen(index) ? " chosen" : ""}`} ref={here ? target : undefined}>
+              {review ? (
+                <button type="button" class="diff-number" aria-label={`Comment on line ${row.new ?? row.old}`}
+                  onClick={(event) => press(index, event.shiftKey)}>{row.new ?? row.old}</button>
+              ) : <span class="diff-number">{row.new ?? row.old}</span>}
+              <span class="diff-text">{row.text === "" ? " " : row.text}</span>
+            </div>
+            {placed.get(index)?.map(card)}
+            {review && range && range.to === index ? (
+              <CommentEditor lines={picked} cancel={() => setRange(null)}
+                save={(text) => { addComment({ ...review, lines: picked, text }); setRange(null); }} />
+            ) : null}
+          </Fragment>
         );
       })}
     </div>
   );
 });
+
+function CommentCard({ comment, edit }: { comment: ReviewComment; edit: () => void }) {
+  return (
+    <div class="diff-comment">
+      <div class="diff-comment-head">
+        <span>{lineRange(comment.lines)}</span>
+        <span class="spacer" />
+        <button type="button" class="diff-comment-action" onClick={edit}>Edit</button>
+        <button type="button" class="diff-comment-action" onClick={() => removeComments([comment.id])}>Delete</button>
+      </div>
+      <div class="diff-comment-text">{comment.text}</div>
+    </div>
+  );
+}
+
+// Return adds the comment, Shift-Return starts a new line and Escape cancels.
+function CommentEditor({ initial = "", lines, save, cancel }: {
+  initial?: string; lines: readonly DiffLine[]; save: (text: string) => void; cancel: () => void;
+}) {
+  const [text, setText] = useState(initial);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const ready = text.trim() !== "";
+  // Reads the field itself: a Hangul syllable committed by Return is not in `text` yet.
+  const submit = () => {
+    const value = field.current?.value.trim() ?? "";
+    if (value) save(value);
+  };
+  const latest = useRef(submit);
+  latest.current = submit;
+  useEffect(() => {
+    const element = field.current;
+    if (!element) return;
+    element.focus();
+    return sendsOnReturn(element, () => latest.current());
+  }, []);
+  return (
+    <div class="diff-comment editing">
+      <div class="diff-comment-head"><span>{lineRange(lines)}</span></div>
+      <textarea ref={field} class="text-field diff-comment-field" rows={2} value={text} placeholder="Comment for the Lead"
+        onInput={(event) => setText(event.currentTarget.value)}
+        onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); cancel(); } }} />
+      <div class="dialog-buttons">
+        <button type="button" class="dialog-button secondary" onClick={cancel}>Cancel</button>
+        <button type="button" class="dialog-button primary" disabled={!ready} onClick={submit}>{initial ? "Save" : "Add Comment"}</button>
+      </div>
+    </div>
+  );
+}

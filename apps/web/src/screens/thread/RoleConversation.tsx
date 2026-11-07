@@ -8,17 +8,17 @@ import { clock } from "../../app/format";
 import type { AppModel } from "../../app/model";
 import { useStore, useStoreKeys } from "../../app/store";
 import { steps } from "../../app/thread";
+import type { ReviewBasis } from "../../app/review";
 import type { CommandRecord, FileChange, RunningCommandData as RunningCommand, ThreadRender, TrunkBranch } from "../../native/types";
-
 import { RoleTile } from "../../ui/RoleTile";
-import { Button, Icon, ProviderMark, Spinner, useNow } from "../../ui/common";
+import { Button, Icon, IconAction, ProviderMark, Spinner, useNow } from "../../ui/common";
 import { FileRow } from "../../ui/FileRow";
 import { BlockList } from "./blocks";
 import { RowContext, type RowState } from "./context";
 import { AuthorRow } from "./rows";
 
 export function RoleConversation({ model, entryID, openFile, back }: {
-  model: AppModel; entryID: string; openFile: (file: FileChange) => void; back: () => void;
+  model: AppModel; entryID: string; openFile: (file: FileChange, basis: ReviewBasis) => void; back: () => void;
 }) {
   useStore(model.store, (s) => s.threadVersion);
   const entry = model.thread.items.find((e) => e.id === entryID);
@@ -28,7 +28,7 @@ export function RoleConversation({ model, entryID, openFile, back }: {
 }
 
 function Conversation({ model, branch, render, openFile, back }: {
-  model: AppModel; branch: TrunkBranch; render: ThreadRender; openFile: (file: FileChange) => void; back: () => void;
+  model: AppModel; branch: TrunkBranch; render: ThreadRender; openFile: (file: FileChange, basis: ReviewBasis) => void; back: () => void;
 }) {
   const s = useStoreKeys(model.store, ["control", "selected", "connected", "busy", "closing", "workspace", "workspaceRestore"]);
   const control = s.control;
@@ -64,7 +64,7 @@ function Conversation({ model, branch, render, openFile, back }: {
               </Button>
             ) : null}
             {control?.running_role?.attempt_id === branch.attemptID ? (
-              <Button tactile="ghost" class="role-action" onClick={() => model.action({ kind: "stopRole", attempt: branch.attemptID })}>Stop</Button>
+              <IconAction icon="stop" title={`Stop ${branch.role}`} onClick={() => model.action({ kind: "stopRole", attempt: branch.attemptID })} />
             ) : null}
           </div>
           <AuthorRow symbol="compass" name="Lead">
@@ -87,7 +87,10 @@ function Conversation({ model, branch, render, openFile, back }: {
               </RowContext.Provider>
             </AuthorRow>
           ) : null}
-          <AttemptFilesView files={files} open={openFile} />
+          <AttemptFilesView files={files} open={(file) => {
+            const diff = files.diff;
+            if (diff) openFile(file, { kind: "call", attempt: diff.attempt_id, role: branch.role, start: diff.start_commit, end: diff.end_commit });
+          }} />
         </div>
       </div>
     </div>

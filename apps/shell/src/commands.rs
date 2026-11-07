@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use tauri::async_runtime::{channel, Sender};
 use tauri::ipc::Response;
-use tauri::menu::{ContextMenu, Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{ContextMenu, IconMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::{AppHandle, LogicalPosition, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -110,11 +110,10 @@ pub fn open_path(app: AppHandle, path: String, with: Option<String>) -> Result<(
     let opener = app.opener();
     match with.as_deref() {
         Some("finder") => opener.reveal_item_in_dir(&path).map_err(text),
-        Some("editor") => {
-            let editor = native::source_editor().ok_or("No source code editor")?;
-            opener.open_path(&path, Some(editor)).map_err(text)
+        Some(name @ ("editor" | "terminal")) => {
+            let app = native::named_app(name).ok_or("No source code editor")?;
+            opener.open_path(&path, Some(app)).map_err(text)
         }
-        Some("terminal") => opener.open_path(&path, Some("Terminal")).map_err(text),
         _ => opener.open_path(&path, None::<&str>).map_err(text),
     }
 }
@@ -176,6 +175,9 @@ pub struct MenuEntry {
     title: String,
     #[serde(default)]
     separator: bool,
+    /// An app whose own icon leads the item: "finder", "editor" or "terminal".
+    #[serde(default)]
+    app: Option<String>,
 }
 
 /// A native menu at a point in the page. Action menus (…) and right-click
@@ -195,8 +197,14 @@ pub fn show_menu(
             PredefinedMenuItem::separator(app).and_then(|item| menu.append(&item))
         } else {
             let id = format!("context:{}", entry.id);
-            MenuItem::with_id(app, id, &entry.title, true, None::<&str>)
-                .and_then(|item| menu.append(&item))
+            match entry.app.as_deref().and_then(native::app_icon) {
+                Some(icon) => {
+                    IconMenuItem::with_id(app, id, &entry.title, true, Some(icon), None::<&str>)
+                        .and_then(|item| menu.append(&item))
+                }
+                None => MenuItem::with_id(app, id, &entry.title, true, None::<&str>)
+                    .and_then(|item| menu.append(&item)),
+            }
         };
         added.map_err(text)?;
     }

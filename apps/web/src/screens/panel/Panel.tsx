@@ -1,11 +1,14 @@
 // The panel on the right: the plan and what changed. A changed file opens its
 // diff, or the file itself when it is a page, picture, Markdown or patch.
-import { useEffect, useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { basename, dirname } from "../../app/format";
 import type { AppModel } from "../../app/model";
 import { togglePane } from "../../app/pane";
-import { previewKind } from "../../app/preview";
+import { previewKind, previewURL } from "../../app/preview";
+import { removeComments, reviewMessage, reviews, type ReviewBasis } from "../../app/review";
 import { useStore } from "../../app/store";
+import { isViewed, marksFor, setViewed, viewed } from "../../app/viewed";
 import { native } from "../../native/host";
 import type { FileChange, TaskPlanData } from "../../native/types";
 import { DiffView } from "../../ui/DiffView";
@@ -17,8 +20,14 @@ import { showMenu } from "../../ui/menu";
 
 const NO_FILES: readonly FileChange[] = [];
 
-// What the panel's Changes tab shows: the list, a task file, or a role call's file.
-export type PanelFile = { readonly path: string } | { readonly call: FileChange } | null;
+// What the panel's Changes tab shows: the list, a changed file, a role call's
+// file, or another workspace file named in the conversation. A line, from a
+// path such as main.rs:42, is where the diff or file opens.
+export type PanelFile =
+  | { readonly path: string; readonly line?: number | null }
+  | { readonly call: FileChange; readonly basis: ReviewBasis }
+  | { readonly view: string; readonly line?: number | null }
+  | null;
 
 // The button at the right end of the header opens and closes the panel: on the
 // task's header while the panel is closed, on the panel's while it is open, so it
@@ -39,6 +48,15 @@ export function TaskPanel({ model, file, select }: {
 }) {
   const files = useStore(model.store, (s) => s.changes?.files) ?? NO_FILES;
   const root = useStore(model.store, (s) => model.openWorkspacePath(s));
+  const baseline = useStore(model.store, (s) => s.workspace?.baseline_commit ?? null);
+  const baseBranch = useStore(model.store, (s) => s.workspace?.base_branch ?? null);
+  const task = useStore(model.store, (s) => s.selected) ?? 0;
+  // Kept while the file is, so its diff is not drawn again on unrelated updates.
+  const review = useMemo(() => {
+    if (file && "call" in file) return { task, path: file.call.display_path, basis: file.basis };
+    if (file && "path" in file) return { task, path: file.path, basis: { kind: "task", baseline, baseBranch } as const };
+    return undefined;
+  }, [file, task, baseline, baseBranch]);
   const [chosen, setChosen] = useState<Tab>("changes");
   // An open file shows Changes.
   const tab = file ? "changes" : chosen;
@@ -48,11 +66,15 @@ export function TaskPanel({ model, file, select }: {
     body = <PlanPanel model={model} />;
   } else if (file && "call" in file) {
     // The call patch is historical; a live workspace preview could show later edits.
-    body = <FileDiff file={file.call} root={null} context="Call changes" back={() => select(null)} />;
-  } else if (open) {
-    body = <FileDiff key={open.display_path} file={open} root={root} back={() => select(null)} />;
+    body = <FileDiff file={file.call} root={null} context="Call changes" back={() => select(null)}
+      review={review} />;
+  } else if (open && file && "path" in file) {
+    body = <FileDiff key={`${open.display_path}:${file.line ?? ""}`} file={open} root={root} back={() => select(null)}
+      line={file.line ?? undefined} review={review} marks />;
+  } else if (file && "view" in file && root !== null) {
+    body = <FileView key={`${file.view}:${file.line ?? ""}`} root={root} path={file.view} line={file.line ?? null} back={() => select(null)} />;
   } else {
-    body = <ChangesList model={model} root={root} open={(f) => select({ path: f.display_path })} />;
+    body = <ChangesList model={model} root={root} task={task} open={(f) => select({ path: f.display_path })} />;
   }
   const tabButton = (title: string, value: Tab, count = 0) => (
     <button type="button" class={`panel-tab${tab === value ? " on" : ""}`} aria-selected={tab === value} role="tab"
@@ -70,6 +92,7 @@ export function TaskPanel({ model, file, select }: {
         <PaneButton open />
       </header>
       {body}
+      {tab === "changes" ? <ReviewBar model={model} task={task} /> : null}
     </aside>
   );
 }
@@ -118,7 +141,8 @@ function PlanItem({ item }: { item: TaskPlanData["items"][number] }) {
   );
 }
 
-function ChangesList({ model, root, open }: { model: AppModel; root: string | null; open: (file: FileChange) => void }) {
+function ChangesList({ model, root, task, open }: { model: AppModel; root: string | null; task: number; open: (file: FileChange) => void }) {
+  const marks = useStore(viewed, (v) => marksFor(task, v.marks));
   const branch = useStore(model.store, (s) => s.workspace?.branch ?? "");
   const changes = useStore(model.store, (s) => s.changes);
   const error = useStore(model.store, (s) => s.changesError);
@@ -135,7 +159,9 @@ function ChangesList({ model, root, open }: { model: AppModel; root: string | nu
         {error ? <div class="changes-note" data-tip={error}><Icon name="triangle" size={11} /> Couldn't refresh</div> : null}
         {changes && !changes.baseline_available ? <div class="changes-note">No saved starting point to compare against.</div> : null}
         {changes && changes.files.length === 0 ? <div class="changes-note">No changed files</div> : null}
-        {changes?.files.map((file) => <FileRow key={file.display_path} file={file} open={() => open(file)} />)}
+        {changes?.files.map((file) => (
+          <FileRow key={file.display_path} file={file} open={() => open(file)} viewed={isViewed(marks, file)} />
+        ))}
       </div>
     </div>
   );
@@ -143,29 +169,36 @@ function ChangesList({ model, root, open }: { model: AppModel; root: string | nu
 
 // A page, image, Markdown or patch still in the workspace opens as itself, with
 // its diff one word away; everything else opens as its diff.
-function FileDiff({ file, root, context, back }: { file: FileChange; root: string | null; context?: string; back: () => void }) {
+function FileDiff({ file, root, context, back, line, review, marks }: {
+  file: FileChange; root: string | null; context?: string; back: () => void; line?: number;
+  review?: { task: number; path: string; basis: ReviewBasis };
+  // Whether the file takes a viewed mark; a call's file does not.
+  marks?: boolean;
+}) {
   const previewable = root !== null && file.status !== "deleted" && previewKind(file.display_path) !== null;
-  const [previewing, setPreviewing] = useState(previewable);
+  // A path with a line opens on that line of the diff.
+  const [previewing, setPreviewing] = useState(previewable && line === undefined);
+  const task = review?.task ?? 0;
+  const seen = useStore(viewed, (v) => marks === true && isViewed(marksFor(task, v.marks), file));
   return (
     <div class="file-diff">
-      <div class="file-diff-bar">
-        <button type="button" class="file-back" onClick={back} aria-label="Back to changes">
-          <Icon name="chevronLeft" size={9} weight={1.2} />
-          {context ? <span class="fog small">{context}</span> : null}
-          <span class="file-name">{basename(file.display_path)}</span>
-          <span class="file-folder">{dirname(file.display_path)}</span>
-        </button>
-        <span class="spacer" />
+      <FileBar path={file.display_path} context={context} back={back}>
         {previewable ? (
           <Button tactile="ghost" class="file-mode" onClick={() => setPreviewing(!previewing)}>{previewing ? "Diff" : "Preview"}</Button>
         ) : null}
         <FileCounts file={file} />
-      </div>
+        {marks ? (
+          <label class="viewed-toggle" data-tip="Clears when the file changes again">
+            <input type="checkbox" checked={seen} onChange={(event) => setViewed(task, file, event.currentTarget.checked)} />
+            <span>Viewed</span>
+          </label>
+        ) : null}
+      </FileBar>
       {previewing && root !== null ? (
         <div class="file-preview"><FilePreview root={root} path={file.display_path} /></div>
       ) : (
         <div class="panel-scroll diff-scroll">
-          {file.patch != null && !file.patch_omitted ? <DiffView patch={file.patch} />
+          {file.patch != null && !file.patch_omitted ? <DiffView patch={file.patch} review={review} line={line} />
             : <div class="changes-note padded">No preview. The file is binary or too large.</div>}
         </div>
       )}
@@ -173,16 +206,106 @@ function FileDiff({ file, root, context, back }: { file: FileChange; root: strin
   );
 }
 
+// Opens the work folder in another app: each item carries that app's own icon,
+// and the button the open-outside icon every Open uses.
 function WorkspaceOpenMenu({ path }: { path: string | null }) {
   const open = (using: "finder" | "editor" | "terminal") => { if (path) void native.openPath(path, using); };
   return (
-    <Button tactile="ghost" class="open-menu" disabled={path === null} onClick={(event) => showMenu(event, [
-      { title: "Finder", run: () => open("finder") },
-      { title: "Editor", run: () => open("editor") },
-      { title: "Terminal", run: () => open("terminal") },
-    ])}>
-      <span>Open</span>
+    <Button tactile="ghost" class="open-menu" disabled={path === null} tip="Open the work folder" aria-label="Open the work folder in"
+      onClick={(event) => showMenu(event, [
+        { title: "Finder", app: "finder", run: () => open("finder") },
+        { title: "Editor", app: "editor", run: () => open("editor") },
+        { title: "Terminal", app: "terminal", run: () => open("terminal") },
+      ])}>
+      <Icon name="external" size={12} weight={1.3} />
       <Icon name="chevronDown" size={7} weight={1.2} />
     </Button>
+  );
+}
+
+// A file's header: back to the list, then the file's name and folder, then its controls.
+function FileBar({ path, context, back, children }: { path: string; context?: string; back: () => void; children?: ComponentChildren }) {
+  return (
+    <div class="file-diff-bar">
+      <button type="button" class="file-back" onClick={back} aria-label="Back to changes">
+        <Icon name="chevronLeft" size={9} weight={1.2} />
+        {context ? <span class="fog small">{context}</span> : null}
+        <span class="file-name">{basename(path)}</span>
+        <span class="file-folder">{dirname(path)}</span>
+      </button>
+      <span class="spacer" />
+      {children}
+    </div>
+  );
+}
+
+// A workspace file the conversation named that this task did not change: as
+// itself when it is a page, picture, Markdown or patch, otherwise its text with
+// line numbers, opened at the line the path named.
+function FileView({ root, path, line, back }: { root: string; path: string; line: number | null; back: () => void }) {
+  return (
+    <div class="file-diff">
+      <FileBar path={path} back={back} />
+      {previewKind(path) !== null && line === null
+        ? <div class="file-preview"><FilePreview root={root} path={path} /></div>
+        : <TextView root={root} path={path} line={line} />}
+    </div>
+  );
+}
+
+// Product decision: a file shows up to 2 MB of text; past that, it opens in the editor.
+const TEXT_LIMIT = 2 * 1024 * 1024;
+function TextView({ root, path, line }: { root: string; path: string; line: number | null }) {
+  const [text, setText] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    let current = true;
+    void previewURL(root, path).then(async (url) => {
+      try {
+        const response = url ? await fetch(url) : null;
+        const blob = response?.ok ? await response.blob() : null;
+        const body = blob && blob.size <= TEXT_LIMIT ? await blob.text() : null;
+        if (current) setText(body);
+      } catch {
+        if (current) setText(null);
+      }
+    });
+    return () => { current = false; };
+  }, [root, path]);
+  const target = useRef<HTMLDivElement>(null);
+  useEffect(() => target.current?.scrollIntoView({ block: "center" }), [text]);
+  if (text === undefined) return <div class="panel-scroll" />;
+  if (text === null) return <div class="changes-note padded">No preview. The file is missing, binary or too large.</div>;
+  // Two columns of one text each, so a long file stays a few nodes; the line
+  // named is marked by a band at its row.
+  const count = text.replace(/\n$/, "").split("\n").length;
+  return (
+    <div class="panel-scroll diff-scroll">
+      <div class="text-view">
+        {line !== null && line <= count ? <div class="text-line" ref={target} style={{ top: `calc(${line - 1} * var(--text-row))` }} /> : null}
+        <pre class="text-numbers">{Array.from({ length: count }, (_, i) => i + 1).join("\n")}</pre>
+        <pre class="text-body selectable">{text}</pre>
+      </div>
+    </div>
+  );
+}
+
+// The task's unsent diff comments, sent together to the Lead as one message.
+// While the Lead waits on a question, the answer comes first.
+function ReviewBar({ model, task }: { model: AppModel; task: number }) {
+  const all = useStore(reviews, (r) => r.comments);
+  const comments = all.filter((c) => c.task === task);
+  const ids = comments.map((c) => c.id);
+  const ready = useStore(model.store, (s) => model.canSendReview(s));
+  const waits = useStore(model.store, (s) => model.waitsForUser(s));
+  if (comments.length === 0) return null;
+  const send = () => model.sendReview(reviewMessage(comments), () => removeComments(ids));
+  return (
+    <div class="review-bar">
+      <span>{comments.length === 1 ? "1 comment" : `${comments.length} comments`}</span>
+      <span class="spacer" />
+      <Button tactile="ghost" class="file-mode" onClick={() => removeComments(ids)}>Discard</Button>
+      <Button tactile="plain" class="dialog-button primary" disabled={!ready} onClick={send}
+        tip={waits ? "Answer the Lead first" : undefined}>Send to Lead</Button>
+    </div>
   );
 }

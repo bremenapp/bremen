@@ -1,0 +1,64 @@
+// Changed files the user marked as viewed. A mark holds the file's diff as it
+// was then, so a later change to the file clears it without anyone clearing
+// it. Marks are a reading aid for this Mac: they live in the page's storage,
+// by task, and nothing else reads them.
+import type { FileChange } from "../native/types";
+import { Store } from "./store";
+
+export type Marks = Readonly<Record<string, string>>;
+// Marks changed in this session, by task; others are read from storage.
+export const viewed = new Store<{ marks: Readonly<Record<number, Marks>> }>({ marks: {} });
+
+// What a mark compares. A file without a patch (binary or too large) has only
+// its status and line counts, so a change that keeps those keeps the mark.
+const signatures = new WeakMap<FileChange, string>();
+export function fileSignature(file: FileChange): string {
+  let signature = signatures.get(file);
+  if (signature === undefined) {
+    signature = file.patch != null && !file.patch_omitted
+      ? `p${hash(file.patch)}`
+      : `s${file.status}:${file.additions ?? "?"}:${file.deletions ?? "?"}`;
+    signatures.set(file, signature);
+  }
+  return signature;
+}
+// FNV-1a over the UTF-16 units: a fingerprint, not a security check.
+function hash(text: string): string {
+  let value = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    value ^= text.charCodeAt(i);
+    value = Math.imul(value, 0x01000193);
+  }
+  return (value >>> 0).toString(16) + text.length.toString(16);
+}
+
+const key = (task: number) => `viewed:${task}`;
+const stored = new Map<number, Marks>();
+// A task's marks: this session's, else the saved ones, read once.
+export function marksFor(task: number, session = viewed.state.marks): Marks {
+  const known = session[task] ?? stored.get(task);
+  if (known) return known;
+  let marks: Marks = {};
+  try {
+    marks = JSON.parse(localStorage.getItem(key(task)) ?? "{}") as Marks;
+  } catch {
+    // No storage or a damaged entry: start with no marks.
+  }
+  stored.set(task, marks);
+  return marks;
+}
+
+export function isViewed(marks: Marks, file: FileChange): boolean {
+  return marks[file.display_path] === fileSignature(file);
+}
+export function setViewed(task: number, file: FileChange, on: boolean): void {
+  const marks = { ...marksFor(task) };
+  if (on) marks[file.display_path] = fileSignature(file);
+  else delete marks[file.display_path];
+  viewed.set((s) => ({ marks: { ...s.marks, [task]: marks } }));
+  try {
+    localStorage.setItem(key(task), JSON.stringify(marks));
+  } catch {
+    // The mark still holds for this session.
+  }
+}
