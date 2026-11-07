@@ -19,6 +19,11 @@ set -eu
 # That stage needs Node.js and npm; it records versions and uses only isolated
 # homes and loopback APIs. Run it directly when editing provider boundaries.
 #
+# A passing --all on a clean working tree records its tree and toolchain in
+# the Git common directory, shared by every checkout. A later --all on the same
+# clean tree and toolchain, such as after a rebase that changed no file, prints
+# "already passed" and stops. CHECK_AGAIN=1 runs it anyway.
+#
 # Each step prints one line; a failed step prints its log tail locally and its
 # full log in GitHub Actions, including failures before later test binaries.
 # Full logs are in target/check/, one file per step. Tests that use a real
@@ -35,6 +40,29 @@ case "${1-}" in
   --all) all=1 ;;
   *) printf '%s\n' 'Usage: scripts/check.sh [--all]' >&2; exit 1 ;;
 esac
+
+# The tree fixes every file, lock files included. Outside it, these tools
+# change results: the OS and Xcode run the native checks, Node.js the page and
+# the locked CLIs, both Pythons the scripts and fixtures, rustc the Rust checks.
+pass_key() {
+  [ -z "$(git status --porcelain)" ] || return 0
+  printf '%s %s\n' "$(git rev-parse 'HEAD^{tree}')" "$(
+    {
+      sw_vers -buildVersion; xcrun swift --version 2>&1; node --version
+      python3 --version; /usr/bin/python3 --version; rustc -V
+    } | shasum | cut -c1-16
+  )"
+}
+passed() {
+  [ -z "${CHECK_AGAIN-}" ] && [ -n "$key" ] && grep -qxF "$key" "$passes" 2> /dev/null
+}
+
+key=
+if [ -n "$all" ]; then
+  passes="$(git rev-parse --git-common-dir)/app-check-passed"
+  key=$(pass_key)
+  if passed; then printf '%s\n' "already passed: $key"; exit 0; fi
+fi
 
 export MACOSX_DEPLOYMENT_TARGET=26.0
 logs=target/check
@@ -110,6 +138,8 @@ if [ -n "$all" ]; then
   pwd > "$lock/dir"
   trap 'stop_tests; rm -rf "$lock"' EXIT
   trap 'exit 130' INT TERM
+  # Another checkout may have passed the same tree while this one waited.
+  if passed; then printf '%s\n' "already passed: $key"; exit 0; fi
 
   step docs ./scripts/check-docs.sh
   step context-report python3 scripts/analyze-claude-context.py --self-test
@@ -121,6 +151,11 @@ if [ -n "$all" ]; then
   step cli-compatibility ./scripts/check-cli.sh
   step web ./scripts/build-web.sh --check
   step macos ./scripts/test-macos.sh
+  # Record the pass only if no file changed during the run.
+  if [ -n "$key" ] && [ "$(pass_key)" = "$key" ]; then
+    { tail -n 99 "$passes" 2> /dev/null || :; printf '%s\n' "$key"; } > "$passes.new"
+    mv "$passes.new" "$passes"
+  fi
   exit 0
 fi
 

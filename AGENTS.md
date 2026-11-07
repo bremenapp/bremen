@@ -41,6 +41,8 @@ Bremen 실험 작업이 연 PR은 Bremen이 기록·rebase·리뷰·병합까지
 DESKTOP_APP_DATA=/absolute/test/directory target/macos/debug/Bremen.app/Contents/MacOS/DesktopApp
 ```
 
+깨끗한 작업 트리에서 `--all`을 통과한 커밋은 다시 돌리지 않는다. 다른 PR이 먼저 병합돼 뒤처진 PR은 main을 합친 뒤 인자 없는 `./scripts/check.sh`로 확인한다.
+
 사용자의 Bremen과 디버그 빌드는 번들 ID가 같아서, 화면 조작 도구가 사용자의 창을 잡을 수 있다. 실제 앱은 `.app`을 복사해 `CFBundleIdentifier`를 바꾸고 `codesign --force --deep -s -`로 다시 서명한 사본을 별도 데이터로 띄워 점검한다. 실구독을 쓰는 실행은 테스트가 아니어도 승인받았을 때만 한다.
 
 ## 변경 검토
