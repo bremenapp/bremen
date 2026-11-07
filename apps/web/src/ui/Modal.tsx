@@ -3,7 +3,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect } from "preact/hooks";
 import { Store, useStore } from "../app/store";
-import type { DialogSpec } from "../native/host";
 import { ProductBadge } from "./ProductMark";
 
 interface ModalState {
@@ -20,6 +19,17 @@ export function dismiss(): void {
   const done = modal.state.onDismiss;
   modal.set({ card: null, onDismiss: null });
   done?.();
+}
+
+export interface DialogSpec {
+  readonly title: string;
+  readonly message: string;
+  readonly buttons: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly kind: "primary" | "secondary" | "destructive";
+    readonly role?: "default" | "cancel";
+  }[];
 }
 
 // The canvas dialog: the Bremen badge, a question, what happens, and buttons.

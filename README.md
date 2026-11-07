@@ -34,7 +34,7 @@ open target/macos/release/Bremen.app
 
 The build reads the display name and fixed installation IDs from [product.json](product.json). To run with separate test data, set `DESKTOP_APP_DATA` to an absolute directory path.
 
-The screens are moving from SwiftUI to a web page drawn in one web view. Until the move is finished, SwiftUI stays the default; run `defaults write io.github.bremenapp.desktop WebUI -bool YES` to use the web screens, or set `BREMEN_WEB_UI=1` for one launch.
+The app is moving from SwiftUI to a Tauri shell (`apps/shell`) that draws every screen from a web page (`apps/web`). Until the move is finished, the script builds the Swift app; `./scripts/build-macos.sh --tauri` builds the Tauri app with the same bundle ID and signing identity.
 
 Run `./scripts/check.sh` during development. `./scripts/check-native-core.sh` checks the core and Native data contract offline against both the Swift types and the web page's schemas. `./scripts/build-web.sh --check` type-checks and tests the web page.
 

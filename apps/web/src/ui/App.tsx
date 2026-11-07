@@ -3,7 +3,10 @@
 import type { AppModel } from "../app/model";
 import { useStore } from "../app/store";
 import { taskTitle } from "../app/text";
+import { ImeProbe } from "./ImeProbe";
 import { ModalHost } from "./Modal";
+
+declare const __VALIDATE__: boolean;
 
 export function App({ model }: { model: AppModel }) {
   const home = useStore(model.store, (s) => s.home);
@@ -12,13 +15,14 @@ export function App({ model }: { model: AppModel }) {
   return (
     <div class="window">
       <nav class="sidebar">
-        <div class="titlebar-space drag-region" />
+        <div class="titlebar-space" data-tauri-drag-region />
         {rows.map((row) => (
           <div key={row.id} class="sidebar-row">{row.title ?? taskTitle(row.request)}</div>
         ))}
       </nav>
       <main class="sheet">
         {failure ? <div class="startup-failure">{failure}</div> : null}
+        {__VALIDATE__ ? <ImeProbe /> : null}
       </main>
       <ModalHost />
     </div>

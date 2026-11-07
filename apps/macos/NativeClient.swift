@@ -74,18 +74,4 @@ final class NativeClient: NativeCalling {
       Task { @MainActor in completion(result) }
     }
   }
-  // The web page's requests: JSON in, the host's JSON reply out, unchanged and
-  // on the same serial queue as typed calls.
-  func callRaw(_ input: String, completion: @escaping @MainActor @Sendable (String) -> Void) {
-    queue.async {
-      let output = input.withCString { pointer -> String in
-        guard let output = app_desktop_request(pointer) else {
-          return #"{"ok":false,"error":"The app host didn't respond"}"#
-        }
-        defer { app_desktop_free(output) }
-        return String(cString: output)
-      }
-      Task { @MainActor in completion(output) }
-    }
-  }
 }

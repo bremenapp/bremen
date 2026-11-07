@@ -1,7 +1,7 @@
 // The page's app state and its link to the core. The shell keeps only the
 // window and macOS services; what the screens show and when they read the core
 // is decided here.
-import { call, NativeFailure, shell, type Bootstrap } from "../native/host";
+import { call, native } from "../native/host";
 import { requests } from "../native/requests";
 import type { HomeReply, ShutdownStatus } from "../native/types";
 import { Store } from "./store";
@@ -30,7 +30,7 @@ export class AppModel {
   private homeAgain = false;
 
   async open(): Promise<void> {
-    const boot = (await shell({ kind: "bootstrap" })) as Bootstrap | undefined;
+    const boot = await native.bootstrap();
     if (!boot) {
       this.store.set({ startupFailure: "The app host isn't available" });
       return;
@@ -82,7 +82,7 @@ export class AppModel {
   private updateHome(home: HomeReply): void {
     this.store.set({ home });
     // The Dock badge counts tasks waiting for the user; running work keeps the Mac awake.
-    void shell({ kind: "status", badge: home.response_needed, active: (home.active_tasks ?? 0) > 0 });
+    void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0);
   }
 
   // Runs a state-changing request, so quitting waits for it to finish.
@@ -127,6 +127,6 @@ export class AppModel {
 }
 
 export function message(error: unknown): string {
-  if (error instanceof NativeFailure || error instanceof Error) return error.message;
+  if (error instanceof Error) return error.message;
   return String(error);
 }

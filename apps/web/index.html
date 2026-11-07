@@ -2,10 +2,6 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<!-- Model output is untrusted: nothing loads from the network, only the bundled
-     script runs, and file previews load in sandboxed frames. The shell also sends
-     this policy as a header. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'none'; frame-src bremen-preview:; base-uri 'none'; form-action 'none'">
 <meta name="color-scheme" content="light dark">
 <title>Bremen</title>
 <link rel="stylesheet" href="app.css">

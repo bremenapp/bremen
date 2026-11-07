@@ -34,7 +34,7 @@ open target/macos/release/Bremen.app
 
 빌드는 [product.json](product.json)에서 표시명과 고정 설치 식별자를 읽는다. 별도 테스트 데이터로 실행하려면 `DESKTOP_APP_DATA`에 절대 경로를 지정한다.
 
-화면은 SwiftUI에서 웹뷰 하나에 그리는 웹 페이지로 옮기는 중이다. 옮기기를 마칠 때까지는 SwiftUI가 기본이다. 웹 화면을 쓰려면 `defaults write io.github.bremenapp.desktop WebUI -bool YES`를 실행하고, 한 번만 쓰려면 `BREMEN_WEB_UI=1`을 지정한다.
+앱은 SwiftUI에서, 모든 화면을 웹 페이지(`apps/web`)로 그리는 Tauri 껍데기(`apps/shell`)로 옮기는 중이다. 옮기기를 마칠 때까지 스크립트는 Swift 앱을 빌드하고, `./scripts/build-macos.sh --tauri`는 같은 번들 ID와 서명 정체성으로 Tauri 앱을 빌드한다.
 
 작업 중에는 `./scripts/check.sh`를 실행한다. `./scripts/check-native-core.sh`는 코어와 Native 데이터 계약을 Swift 타입과 웹 페이지의 스키마 양쪽에서 오프라인으로 확인한다. `./scripts/build-web.sh --check`는 웹 페이지의 타입을 검사하고 테스트를 실행한다.
 

@@ -2,7 +2,7 @@ use crate::host::{AppHost, Request};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::ffi::{c_char, CStr, CString};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 static APP: OnceLock<Mutex<Option<AppHost>>> = OnceLock::new();
 
@@ -15,14 +15,18 @@ pub extern "C" fn app_desktop_product() -> *const c_char {
         .cast()
 }
 
+/// Receives change scopes from any writer thread. It must only schedule a
+/// refresh and never call back into the host.
+pub type ChangeCallback = Arc<dyn Fn(u32) + Send + Sync>;
+
 #[derive(Default)]
 struct Observer {
-    callback: Option<extern "C" fn(u32)>,
+    callback: Option<ChangeCallback>,
     pending: u32,
 }
 impl Observer {
-    fn queue(&mut self, scopes: u32) -> Option<(extern "C" fn(u32), u32)> {
-        let callback = self.callback?;
+    fn queue(&mut self, scopes: u32) -> Option<(ChangeCallback, u32)> {
+        let callback = self.callback.clone()?;
         let fresh = scopes & !self.pending;
         if fresh == 0 {
             return None;
@@ -64,11 +68,11 @@ pub(crate) fn store_changed(kind: app_core::changes::ChangeKind) {
     });
 }
 
-/// Register a process-lifetime function that only schedules a native refresh.
-/// Passing None detaches it. An already dispatched hint may still arrive; it
-/// carries no state or authority. At most one hint per scope waits for the next request.
-#[no_mangle]
-pub extern "C" fn app_desktop_observe(callback: Option<extern "C" fn(u32)>) {
+/// Register a function that only schedules a screen refresh. Passing None
+/// detaches it. An already dispatched hint may still arrive; it carries no state
+/// or authority. At most one hint per scope waits for the next request.
+pub fn observe(callback: Option<ChangeCallback>) {
+    let attached = callback.is_some();
     {
         let Ok(mut observer) = OBSERVER.lock() else {
             return;
@@ -76,9 +80,15 @@ pub extern "C" fn app_desktop_observe(callback: Option<extern "C" fn(u32)>) {
         observer.callback = callback;
         observer.pending = 0;
     }
-    if callback.is_some() {
+    if attached {
         notify(TASK | HOME | STORAGE);
     }
+}
+
+/// The same registration for the C ABI.
+#[no_mangle]
+pub extern "C" fn app_desktop_observe(callback: Option<extern "C" fn(u32)>) {
+    observe(callback.map(|callback| Arc::new(move |scopes| callback(scopes)) as ChangeCallback));
 }
 
 // libdispatch workers block signals. Threads and provider subprocesses created
@@ -169,17 +179,6 @@ fn dispatch(input: &[u8]) -> Result<Value> {
 
 /// The op alone names a failed request in the diagnostics log; the rest of
 /// the body is task text, paths and settings that stay out of it.
-///
-/// # Safety
-/// `input` is null or points to a NUL-terminated string for this call.
-unsafe fn request_op(input: *const c_char) -> String {
-    if input.is_null() {
-        return "empty".into();
-    }
-    // SAFETY: the caller guarantees the string's validity and lifetime; null
-    // input was handled above.
-    request_op_of(unsafe { CStr::from_ptr(input) }.to_bytes())
-}
 fn request_op_of(input: &[u8]) -> String {
     #[derive(serde::Deserialize)]
     struct Op {
@@ -197,14 +196,11 @@ pub(crate) fn failure_response(error: &anyhow::Error) -> Value {
         "stale_question": error.is::<app_core::StaleMessageQuestion>() })
 }
 
-/// The native app serializes calls off its UI thread. Returned JSON must be freed
-/// with `app_desktop_free`. Model/project content never calls this native bridge.
-///
-/// # Safety
-/// `input` is null or points to a NUL-terminated string readable for this call.
-/// Null and invalid UTF-8 inputs return an error response.
-#[no_mangle]
-pub unsafe extern "C" fn app_desktop_request(input: *const c_char) -> *mut c_char {
+/// One host request: JSON in, the `{ok, data | error}` reply out. Callers
+/// serialize calls off their UI thread; model and project content never reach
+/// this path. Both app boundaries, the shell's IPC command and the C ABI, call it.
+#[must_use]
+pub fn request(input: &[u8]) -> String {
     // Acknowledge before reading. A write during this request must produce the
     // next hint, even if this request's snapshot does not include that write.
     // A damaged hint queue must not prevent request handling or owned-child cleanup.
@@ -213,32 +209,41 @@ pub unsafe extern "C" fn app_desktop_request(input: *const c_char) -> *mut c_cha
     }
     #[expect(
         clippy::disallowed_methods,
-        reason = "Rust panics must not cross the C ABI."
+        reason = "Rust panics must not cross the app boundary into the shell or the C ABI."
     )]
     let result = std::panic::catch_unwind(|| {
-        anyhow::ensure!(!input.is_null(), "The app request is empty");
         let _signals = ThreadSignals::unblocked()?;
-        // SAFETY: the FFI caller keeps the NUL-terminated input alive for this
-        // request, and null was rejected above. Parsing validates the contents.
-        dispatch(unsafe { CStr::from_ptr(input) }.to_bytes())
+        dispatch(input)
     });
     let response = match result {
         Ok(Ok(data)) => json!({ "ok": true, "data": data }),
         Ok(Err(error)) => {
-            // SAFETY: request_op accepts null and otherwise uses the same
-            // caller-owned string whose lifetime covers this request.
-            app_core::diagnostic!("host", "request {} failed: {error:#}", unsafe {
-                request_op(input)
-            });
+            app_core::diagnostic!("host", "request {} failed: {error:#}", request_op_of(input));
             failure_response(&error)
         }
         Err(_) => {
-            // SAFETY: input remains owned by the FFI caller after unwinding.
-            app_core::diagnostic!("host", "request {} panicked", unsafe { request_op(input) });
+            app_core::diagnostic!("host", "request {} panicked", request_op_of(input));
             json!({ "ok": false, "error": "The app runtime stopped unexpectedly. Check the task state, then restart the app." })
         }
     };
-    CString::new(response.to_string())
+    response.to_string()
+}
+
+/// The C ABI over `request`. Returned JSON must be freed with `app_desktop_free`.
+///
+/// # Safety
+/// `input` is null or points to a NUL-terminated string readable for this call.
+/// Null and invalid UTF-8 inputs return an error response.
+#[no_mangle]
+pub unsafe extern "C" fn app_desktop_request(input: *const c_char) -> *mut c_char {
+    let response = if input.is_null() {
+        failure_response(&anyhow::anyhow!("The app request is empty")).to_string()
+    } else {
+        // SAFETY: the FFI caller keeps the NUL-terminated input alive for this
+        // request, and null was handled above. Parsing validates the contents.
+        request(unsafe { CStr::from_ptr(input) }.to_bytes())
+    };
+    CString::new(response)
         .expect("JSON serialization escapes all NUL characters")
         .into_raw()
 }
@@ -260,9 +265,8 @@ mod tests {
 
     #[test]
     fn independent_scopes_survive_coalescing_and_request_acknowledgement() {
-        extern "C" fn callback(_: u32) {}
         let mut observer = Observer {
-            callback: Some(callback),
+            callback: Some(Arc::new(|_| {})),
             pending: 0,
         };
         let (_, task) = observer.queue(TASK).unwrap();

@@ -1,7 +1,8 @@
-// The page's two links to the Swift shell, both script message handlers with
-// replies: "core" relays a host request to the Rust core unchanged, and "shell"
-// asks the shell for what only macOS can do (windows, files, the Dock, the
-// clipboard, notifications). The shell calls back through window.bremen.
+// The page's link to the Tauri shell (apps/shell). `core` relays a host request
+// to the Rust core unchanged; the other commands ask the shell for what only
+// macOS can do. The shell talks back through events.
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { ContractError, validate } from "./schema";
 import type { NativeRequest } from "./requests";
 
@@ -16,23 +17,9 @@ export class NativeFailure extends Error {
   }
 }
 
-interface Handler {
-  postMessage(message: unknown): Promise<unknown>;
-}
-declare global {
-  interface Window {
-    webkit?: { messageHandlers?: { core?: Handler; shell?: Handler } };
-    bremen?: Partial<ShellEvents>;
-  }
-}
-
 // Sends one JSON request and resolves with the core's JSON response text.
 export type Transport = (request: string) => Promise<string>;
-let transport: Transport = async (request) => {
-  const core = window.webkit?.messageHandlers?.core;
-  if (!core) throw new NativeFailure("The app host isn't available");
-  return String(await core.postMessage(request));
-};
+let transport: Transport = (input) => invoke<string>("core", { input });
 export function setTransport(next: Transport): void {
   transport = next;
 }
@@ -44,7 +31,12 @@ export function setValidation(on: boolean): void {
 }
 
 export async function call<Reply>(request: NativeRequest<Reply>): Promise<Reply> {
-  const text = await transport(JSON.stringify(request.body));
+  let text: string;
+  try {
+    text = await transport(JSON.stringify(request.body));
+  } catch (error) {
+    throw new NativeFailure(error instanceof Error ? error.message : String(error));
+  }
   let reply: { ok?: unknown; data?: unknown; error?: unknown; stale_question?: unknown; folder_access?: unknown };
   try {
     reply = JSON.parse(text);
@@ -68,53 +60,75 @@ export async function call<Reply>(request: NativeRequest<Reply>): Promise<Reply>
   });
 }
 
-// What the page asks of the shell. Every message has a kind; the reply depends on it.
-export type ShellMessage =
-  | { kind: "ready" }
-  | { kind: "bootstrap" }
-  | { kind: "status"; badge: number; active: boolean }
-  | { kind: "openURL"; url: string }
-  | { kind: "copy"; text: string }
-  | { kind: "closeWindow" }
-  | { kind: "dragRegions"; regions: number[][]; exclusions: number[][] }
-  | { kind: "log"; text: string };
-
 export interface Bootstrap {
   // Where the core keeps its data: DESKTOP_APP_DATA, else Application Support.
   readonly dataDirectory: string;
   readonly productName: string;
 }
-
-export async function shell(message: ShellMessage): Promise<unknown> {
-  const handler = window.webkit?.messageHandlers?.shell;
-  if (!handler) return undefined;
-  return handler.postMessage(message);
-}
-
-// What the shell calls on the page. The page sets these once it starts.
-export interface ShellEvents {
-  // Change scopes from the core, coalesced by the shell: 1 task, 2 home, 4 storage.
-  changed(scopes: number): void;
-  // The window was shown, hidden or the app changed activity.
-  visibility(state: { visible: boolean; active: boolean }): void;
-  // Menu commands.
-  command(name: string): void;
-  // Edit > Find: show, next, previous or selection.
-  find(action: string): void;
-  // Quit: freeze new work and read what is running, without changing it.
-  checkShutdown(): Promise<string>;
-  cancelShutdownCheck(): void;
-  // Quit confirmed: stop everything. Resolves null once the core stopped, or
-  // with what went wrong.
-  shutdown(): Promise<string | null>;
-  // A dialog; resolves with the chosen button's id.
-  dialog(spec: DialogSpec): Promise<string>;
-}
-export interface DialogSpec {
+export interface MenuItem {
+  readonly id: string;
   readonly title: string;
-  readonly message: string;
-  readonly buttons: readonly { readonly id: string; readonly label: string; readonly kind: "primary" | "secondary" | "destructive"; readonly role?: "default" | "cancel" }[];
+  readonly separator?: boolean;
 }
-export function listen(events: Partial<ShellEvents>): void {
-  window.bremen = { ...window.bremen, ...events };
+
+// Commands outside the app (tests, a plain browser) resolve to nothing.
+const inShell = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+async function command<T>(name: string, args?: Record<string, unknown>): Promise<T | undefined> {
+  if (!inShell()) return undefined;
+  return invoke<T>(name, args);
+}
+
+export const native = {
+  bootstrap: () => command<Bootstrap>("bootstrap"),
+  // The page drew its first frame; the window shows now, so it never opens blank.
+  ready: () => command<void>("ready"),
+  // The Dock badge counts tasks waiting for the user; running work keeps the Mac awake.
+  setStatus: (badge: number, active: boolean) => command<void>("set_status", { badge, active }),
+  // Links from the page open in the browser; nothing else is opened from text.
+  openURL: (url: string) => command<void>("open_url", { url }),
+  // Opens a file or folder in Finder, the default source editor, Terminal or its default app.
+  openPath: (path: string, using?: "finder" | "editor" | "terminal") => command<void>("open_path", { path, with: using }),
+  copy: (text: string) => command<void>("copy_text", { text }),
+  // The window only hides; remember marks the first close's notice as seen.
+  hideWindow: (remember: boolean) => command<void>("hide_window", { remember }),
+  exit: () => command<void>("exit_app"),
+  pickFolder: async () => (await command<string | null>("pick_folder")) ?? null,
+  pickFiles: async () => (await command<string[]>("pick_files")) ?? [],
+  // A native menu at a point; the pick arrives through onContextMenu.
+  menu: (items: readonly MenuItem[], x: number, y: number) => command<void>("show_menu", { items, x, y }),
+  notify: (task: number, title: string, body: string, sound: boolean) => command<void>("notify", { task, title, body, sound }),
+  // The task shown to an active app clears its notification; ask requests
+  // permission once there is work to hear about.
+  notificationsSeen: (task: number | null, ask: boolean) => command<void>("notifications_seen", { task, ask }),
+  // Copied files or a copied picture to attach; null means paste as usual.
+  pasteAttachments: () => command<{ paths: string[]; temporary: boolean } | null>("paste_attachments").then((v) => v ?? null),
+  // Screen choices kept in user defaults under the native app's keys.
+  defaultsGet: async (key: "seenActivity" | "foldedGroups") => (await command<string | null>("defaults_get", { key })) ?? null,
+  defaultsSet: (key: "seenActivity" | "foldedGroups", value: string) => command<void>("defaults_set", { key, value }),
+  openPrivacySettings: () => command<void>("open_privacy_settings"),
+  log: (text: string) => command<void>("log", { text }),
+};
+
+// What the shell tells the page.
+export interface ShellEvents {
+  // Change scopes from the core: 1 task, 2 home, 4 storage.
+  "core-changed": number;
+  // The window was shown or hidden, or the app changed activity.
+  visibility: { visible: boolean; active: boolean };
+  // Menu commands: newTask, togglePane, openSettings, quit.
+  command: string;
+  // Edit > Find: show, next, previous or selection.
+  find: string;
+  // The first close of the window, before its notice was seen.
+  "close-requested": null;
+  // A notification was clicked.
+  "open-task": number;
+  // Files dropped at a point in the page.
+  attach: { paths: string[]; x: number; y: number };
+  // A context menu item was picked.
+  "context-menu": string;
+}
+export function on<K extends keyof ShellEvents>(name: K, handle: (payload: ShellEvents[K]) => void): void {
+  if (!inShell()) return;
+  void listen<ShellEvents[K]>(name, (event) => handle(event.payload));
 }
