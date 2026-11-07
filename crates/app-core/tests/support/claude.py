@@ -3,6 +3,8 @@ import json,sys,time,sqlite3,hashlib,os
 from pathlib import Path
 from datetime import datetime,timezone
 root=Path(__file__).parent
+if os.environ.get('BREMEN_PORT'):
+ with (root/'ports').open('a') as log: log.write(os.environ['BREMEN_PORT']+'\n')
 if (root/"trace-metadata").exists():
  with (root/"processes").open("a") as log: log.write("process\n")
 state=root

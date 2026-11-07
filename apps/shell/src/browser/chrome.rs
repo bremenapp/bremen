@@ -1,27 +1,32 @@
-//! The window's own controls, drawn by `AppKit` under the title bar: the
-//! address, Pause Roles and Clear Data. Pages cannot reach them; the window's
+//! The window's own controls, drawn by `AppKit` under the title bar: back,
+//! forward, reload, the address, open in the default browser, stop roles and a
+//! menu with Clear Browsing Data. Pages cannot reach them; the window's
 //! subtitle says which role acts.
 use super::tab;
 use app_desktop::browser;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject};
+use objc2::runtime::{AnyObject, NSObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSButton, NSLayoutAttribute,
-    NSLayoutConstraintOrientation, NSLayoutPriorityDefaultLow, NSStackView, NSTextField,
-    NSTitlebarAccessoryViewController, NSUserInterfaceLayoutOrientation, NSWindow,
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSBezelStyle, NSButton,
+    NSImage, NSLayoutAttribute, NSLayoutConstraintOrientation, NSLayoutPriorityDefaultLow, NSMenu,
+    NSStackView, NSTextField, NSTitlebarAccessoryViewController, NSUserInterfaceLayoutOrientation,
+    NSWindow,
 };
-use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSString};
+use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSPoint, NSString};
+use objc2_web_kit::WKWebView;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use tauri::{Manager, WebviewWindow};
+use tauri_plugin_opener::OpenerExt;
 
 struct Views {
     address: Retained<NSTextField>,
     pause: Retained<NSButton>,
-    _target: Retained<Target>,
+    more: Retained<NSButton>,
+    target: Retained<Target>,
     project: PathBuf,
 }
 
@@ -42,6 +47,8 @@ define_class!(
     struct Target;
 
     impl Target {
+        /// Return in the address field. An empty field opens the task's own
+        /// development server.
         #[unsafe(method(navigate:))]
         fn navigate(&self, _sender: &AnyObject) {
             let label = &self.ivars().label;
@@ -51,12 +58,52 @@ define_class!(
             let (Some(typed), Some(window)) = (typed, window(label)) else {
                 return;
             };
-            let typed = address(&typed);
+            let typed = if typed.trim().is_empty() {
+                tab::find(label).map(|tab| tab.home()).unwrap_or_default()
+            } else {
+                address(&typed)
+            };
             match typed.parse() {
                 Ok(url) if browser::allowed_url(&typed).is_ok() => {
                     let _ = window.navigate(url);
                 }
                 _ => subtitle(&window, "Only http and https pages open"),
+            }
+        }
+
+        #[unsafe(method(goBack:))]
+        fn go_back(&self, _sender: &AnyObject) {
+            // SAFETY: plain WebKit navigation on the main thread.
+            web(&self.ivars().label, |view| unsafe {
+                view.goBack();
+            });
+        }
+
+        #[unsafe(method(goForward:))]
+        fn go_forward(&self, _sender: &AnyObject) {
+            // SAFETY: as above.
+            web(&self.ivars().label, |view| unsafe {
+                view.goForward();
+            });
+        }
+
+        #[unsafe(method(reload:))]
+        fn reload(&self, _sender: &AnyObject) {
+            // SAFETY: as above.
+            web(&self.ivars().label, |view| unsafe {
+                view.reload();
+            });
+        }
+
+        #[unsafe(method(openOutside:))]
+        fn open_outside(&self, _sender: &AnyObject) {
+            let Some(window) = window(&self.ivars().label) else {
+                return;
+            };
+            if let Ok(url) = window.url() {
+                if matches!(url.scheme(), "http" | "https") {
+                    let _ = window.opener().open_url(url.as_str(), None::<&str>);
+                }
             }
         }
 
@@ -67,13 +114,34 @@ define_class!(
             let paused = !tab.paused.fetch_xor(true, Ordering::SeqCst);
             VIEWS.with_borrow(|views| {
                 if let Some(views) = views.get(label) {
-                    let title = if paused { "Resume Roles" } else { "Pause Roles" };
-                    views.pause.setTitle(&NSString::from_str(title));
+                    pause_look(&views.pause, paused);
                 }
             });
             if let Some(window) = window(label) {
                 subtitle(&window, idle(paused));
             }
+        }
+
+        #[unsafe(method(showMore:))]
+        fn show_more(&self, _sender: &AnyObject) {
+            let Some(main) = MainThreadMarker::new() else { return };
+            VIEWS.with_borrow(|views| {
+                let Some(views) = views.get(&self.ivars().label) else {
+                    return;
+                };
+                let menu = NSMenu::new(main);
+                // SAFETY: the item targets this object, which outlives the menu.
+                unsafe {
+                    let item = menu.addItemWithTitle_action_keyEquivalent(
+                        &NSString::from_str("Clear Browsing Data…"),
+                        Some(sel!(clearData:)),
+                        &NSString::new(),
+                    );
+                    item.setTarget(Some(&views.target));
+                }
+                let below = NSPoint::new(0.0, views.more.bounds().size.height + 4.0);
+                menu.popUpMenuPositioningItem_atLocation_inView(None, below, Some(&views.more));
+            });
         }
 
         #[unsafe(method(clearData:))]
@@ -85,6 +153,16 @@ define_class!(
 
 fn window(label: &str) -> Option<WebviewWindow> {
     crate::window::APP.get()?.get_webview_window(label)
+}
+
+fn web(label: &str, act: impl FnOnce(&WKWebView) + Send + 'static) {
+    if let Some(window) = window(label) {
+        let _ = window.with_webview(move |webview| {
+            // SAFETY: on macOS the platform web view is Tauri's WKWebView,
+            // used here on the main thread where with_webview runs.
+            act(unsafe { &*webview.inner().cast::<WKWebView>() });
+        });
+    }
 }
 
 /// What the user typed, as an address: a bare host gets a scheme, http for
@@ -114,6 +192,47 @@ fn subtitle(window: &WebviewWindow, text: &str) {
     }
 }
 
+/// An icon button with its words as tooltip and accessibility name.
+fn icon(
+    main: MainThreadMarker,
+    target: &Target,
+    symbol: &str,
+    words: &str,
+    action: Sel,
+) -> Retained<NSButton> {
+    let button = NSButton::new(main);
+    button.setBezelStyle(NSBezelStyle::Toolbar);
+    look(&button, symbol, words);
+    // SAFETY: the target outlives the button; VIEWS keeps both.
+    unsafe {
+        button.setTarget(Some(target));
+        button.setAction(Some(action));
+    }
+    button
+}
+
+fn look(button: &NSButton, symbol: &str, words: &str) {
+    let words = NSString::from_str(words);
+    button.setImage(
+        NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str(symbol),
+            Some(&words),
+        )
+        .as_deref(),
+    );
+    button.setToolTip(Some(&words));
+    button.setAccessibilityLabel(Some(&words));
+}
+
+// Stop has the task Stop's square; while stopped, play lets roles back in.
+fn pause_look(button: &NSButton, paused: bool) {
+    if paused {
+        look(button, "play.circle", "Let Roles Use the Browser");
+    } else {
+        look(button, "stop.circle", "Stop Roles in the Browser");
+    }
+}
+
 /// Adds the controls to a new window.
 pub fn install(window: &WebviewWindow, project: &Path) {
     let window = window.clone();
@@ -130,23 +249,24 @@ pub fn install(window: &WebviewWindow, project: &Path) {
         let target: Retained<Target> = unsafe { msg_send![super(target), init] };
         let address = NSTextField::new(main);
         address.setPlaceholderString(Some(&NSString::from_str("Enter an address")));
-        let button = |title: &str, action| {
-            let button = NSButton::new(main);
-            button.setTitle(&NSString::from_str(title));
-            // SAFETY: the target outlives the button; it is kept in VIEWS with it.
-            unsafe {
-                button.setTarget(Some(&target));
-                button.setAction(Some(action));
-            }
-            button
-        };
-        let pause = button("Pause Roles", sel!(togglePause:));
-        let clear = button("Clear Data…", sel!(clearData:));
-        // SAFETY: as above, for the address field's Return.
+        // SAFETY: the target outlives the field; VIEWS keeps both.
         unsafe {
             address.setTarget(Some(&target));
             address.setAction(Some(sel!(navigate:)));
         }
+        let back = icon(main, &target, "chevron.left", "Back", sel!(goBack:));
+        let forward = icon(main, &target, "chevron.right", "Forward", sel!(goForward:));
+        let reload = icon(main, &target, "arrow.clockwise", "Reload", sel!(reload:));
+        let outside = icon(
+            main,
+            &target,
+            "arrow.up.forward.square",
+            "Open in Default Browser",
+            sel!(openOutside:),
+        );
+        let pause = icon(main, &target, "stop.circle", "", sel!(togglePause:));
+        pause_look(&pause, false);
+        let more = icon(main, &target, "ellipsis.circle", "More", sel!(showMore:));
         let row = NSStackView::new(main);
         row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
         // Product decision: the controls sit 10 points in from the window's sides.
@@ -156,10 +276,14 @@ pub fn install(window: &WebviewWindow, project: &Path) {
             bottom: 8.0,
             right: 10.0,
         });
-        row.setSpacing(8.0);
+        row.setSpacing(6.0);
+        for view in [&back, &forward, &reload] {
+            row.addArrangedSubview(view);
+        }
         row.addArrangedSubview(&address);
-        row.addArrangedSubview(&pause);
-        row.addArrangedSubview(&clear);
+        for view in [&outside, &pause, &more] {
+            row.addArrangedSubview(view);
+        }
         address.setContentHuggingPriority_forOrientation(
             NSLayoutPriorityDefaultLow - 1.0,
             NSLayoutConstraintOrientation::Horizontal,
@@ -174,10 +298,25 @@ pub fn install(window: &WebviewWindow, project: &Path) {
                 Views {
                     address,
                     pause,
-                    _target: target,
+                    more,
+                    target,
                     project,
                 },
             );
+        });
+    });
+}
+
+/// The task that last used the window: an empty address opens its server.
+pub fn home(window: &WebviewWindow, home: String) {
+    let label = window.label().to_owned();
+    let _ = window.run_on_main_thread(move || {
+        VIEWS.with_borrow(|views| {
+            if let Some(views) = views.get(&label) {
+                views
+                    .address
+                    .setPlaceholderString(Some(&NSString::from_str(&home)));
+            }
         });
     });
 }

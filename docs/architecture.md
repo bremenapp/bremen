@@ -91,10 +91,11 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 
 ## 앱 안 브라우저
 
+- `crates/app-core/src/task_port.rs`는 작업 ID에서 포트 블록을 계산한다. 저장하지 않고 같은 함수로 다시 구하며, Claude·Codex 연결이 CLI 프로세스 환경에 `BREMEN_PORT`를 넣고 `session_instructions`가 범위를 한 줄로 더한다. 브라우저 요청은 그 작업의 개발 서버 주소를 `home`으로 함께 넘긴다.
 - `crates/app-core/src/browser.rs`는 `team_browser` 도구의 명세·입력 해석과 코드 규칙을 둔다. 열 수 있는 주소(http·https·about:blank), 프레임이 불러올 수 있는 주소, 프로젝트 폴더에서 정하는 프로필 ID, 다운로드 경로를 결정적인 함수로 정하고, 드라이버가 돌려준 글과 오류를 하나의 표시된 블록에 넣어 신뢰하지 않는 데이터로 넘긴다. 코어는 창을 모르고 호스트가 `browser::attach`로 등록한 `Driver`만 부른다.
 - `crates/app-core/src/role_tools`는 드라이버가 등록된 동안 시작한 Task 실행에 브라우저 명세를 더한다. Lead는 팀 도구와 함께, 역할은 브라우저만 받으며 Claude의 도구 제외 목록은 도구 유무가 아니라 Lead 여부로 정한다. 호스트 도구를 지원하지 않는 CLI의 역할은 브라우저 없이 실행한다. 브라우저 호출은 다른 팀 도구와 달리 대화의 도구 단계로 기록하고, Codex에서도 역할 전환 경계를 기다리지 않는다.
 - `crates/app-core/src/orchestration/workflow.rs`는 Lead와 역할의 같은 턴 처리에서 브라우저 호출을 실행한다. 프로필은 작업 워크트리가 아닌 원본 프로젝트 폴더로 정하고, 드라이버는 대기 중에도 작업 취소를 확인한다. 스크린숏은 Claude MCP의 `image`, Codex 동적 도구의 `inputImage`로 전달하며 저장 기록에는 넣지 않는다.
-- `apps/shell/src/browser`는 Tauri 창 하나를 프로젝트마다 열고 capability를 주지 않는다. `tab.rs`는 프로필·내비게이션·새 창·다운로드 규칙을 WebKit에 적용하고, `chrome.rs`는 주소·Pause Roles·Clear Data를 AppKit 제목 표시줄 액세서리로 그려 페이지가 건드리지 못하게 하며 작업 중인 역할은 창 부제목에 보인다. `driver.rs`는 작업자 스레드의 요청을 메인 스레드의 WKWebView로 옮기고 Stop·Pause Roles·앱 종료를 50ms마다 확인하며, `page.js`는 WebKit의 client content world에서 읽기·클릭·입력·스크롤과 동작 위치 표시를, `console.js`는 페이지 world에서 콘솔 오류 수집을 맡는다. 앱 종료는 코어 종료 전에 드라이버를 닫고 등록을 해제한다.
+- `apps/shell/src/browser`는 Tauri 창 하나를 프로젝트마다 열고 capability를 주지 않는다. `tab.rs`는 프로필·내비게이션·새 창·다운로드 규칙을 WebKit에 적용하고, `chrome.rs`는 뒤로·앞으로·새로고침·주소·기본 브라우저에서 열기·역할 멈춤 버튼과 Clear Browsing Data 메뉴를 AppKit 제목 표시줄 액세서리로 그려 페이지가 건드리지 못하게 하며 작업 중인 역할은 창 부제목에 보인다. `driver.rs`는 작업자 스레드의 요청을 메인 스레드의 WKWebView로 옮기고 Stop·역할 멈춤·앱 종료를 50ms마다 확인하며, `page.js`는 WebKit의 client content world에서 읽기·클릭·입력·스크롤과 동작 위치 표시를, `console.js`는 페이지 world에서 콘솔 오류 수집을 맡는다. 앱 종료는 코어 종료 전에 드라이버를 닫고 등록을 해제한다.
 
 ## 저장 이력 호환
 

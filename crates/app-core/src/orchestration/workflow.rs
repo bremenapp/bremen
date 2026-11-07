@@ -905,10 +905,18 @@ fn browser_request(
     let actor = store
         .attempt_role_identity(attempt.id)?
         .map_or_else(|| attempt.assignment.role.clone(), |r| r.name);
+    let home = format!("http://localhost:{}", crate::task_port::port(task.id));
+    let mut action = crate::browser::action(arguments)?;
+    if let crate::browser::Action::Open { url } = &mut action {
+        if url.is_empty() {
+            url.clone_from(&home);
+        }
+    }
     Ok(crate::browser::Request {
         project,
         actor,
-        action: crate::browser::action(arguments)?,
+        home,
+        action,
     })
 }
 
@@ -951,9 +959,14 @@ pub(crate) struct Prompt {
     pub input: PromptInput,
 }
 pub(crate) fn session_instructions(store: &Store, attempt: &Attempt) -> Result<String> {
-    if store.is_standalone_chat(attempt.task_id)? {
-        return Ok("Respond to the user's messages in their language. Use the available CLI tools when needed for their request.".into());
-    }
-    let crew = store.task_crew_revision(attempt.task_id)?;
-    prompt::session_rules(&attempt.assignment, &crew.config)
+    let rules = if store.is_standalone_chat(attempt.task_id)? {
+        "Respond to the user's messages in their language. Use the available CLI tools when needed for their request.".into()
+    } else {
+        let crew = store.task_crew_revision(attempt.task_id)?;
+        prompt::session_rules(&attempt.assignment, &crew.config)?
+    };
+    Ok(format!(
+        "{rules}\n{}",
+        crate::task_port::instruction(attempt.task_id)
+    ))
 }

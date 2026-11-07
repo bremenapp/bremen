@@ -93,6 +93,8 @@ mod task_plan;
 pub use task_plan::{TaskPlan, TaskPlanDecision, TaskPlanItem};
 #[cfg(target_os = "macos")]
 pub mod supervisor;
+#[cfg(target_os = "macos")]
+pub mod task_port;
 pub mod thread;
 pub mod timeline;
 pub mod trash;

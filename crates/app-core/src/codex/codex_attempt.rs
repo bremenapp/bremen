@@ -812,6 +812,7 @@ impl CodexAttempt {
         if let Some(git) = &git {
             git.environment(&mut spec)?;
         }
+        crate::task_port::environment(&mut spec, attempt.task_id);
         let native_policy = Some(isolation::NativePolicy::apply(
             &mut spec,
             store,

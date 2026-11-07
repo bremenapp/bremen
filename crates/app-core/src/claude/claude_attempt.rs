@@ -1168,6 +1168,7 @@ impl ClaudeAttempt {
         if let Some(git) = &git {
             git.environment(&mut spec)?;
         }
+        crate::task_port::environment(&mut spec, attempt.task_id);
         let workspace = store.task(attempt.task_id)?.workspace;
         // A short path keeps Claude's socket below macOS's length limit.
         let runtime = tempfile::Builder::new().prefix("sc-").tempdir_in("/tmp")?;

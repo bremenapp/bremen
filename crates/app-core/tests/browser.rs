@@ -106,7 +106,7 @@ fn roles_drive_the_shared_browser_and_receive_marked_page_data() -> Result<()> {
             json!({
                 "orchestrator":[{"calls":[call(&p,"implementation","work"),{"name":"team_finish","arguments":{}}],"text":"Done"}],
                 "implementation":[{"calls":[
-                    browse(json!({"action":"open","url":"http://localhost:5173"})),
+                    browse(json!({"action":"open"})),
                     browse(json!({"action":"read"})),
                     browse(json!({"action":"click","ref":"e1"})),
                     browse(json!({"action":"type","ref":"e2","text":"Ada","submit":true})),
@@ -127,7 +127,7 @@ fn roles_drive_the_shared_browser_and_receive_marked_page_data() -> Result<()> {
             actions,
             [
                 Action::Open {
-                    url: "http://localhost:5173".into()
+                    url: format!("http://localhost:{}", app_core::task_port::port(p.task.id))
                 },
                 Action::Read,
                 Action::Click {
@@ -155,7 +155,16 @@ fn roles_drive_the_shared_browser_and_receive_marked_page_data() -> Result<()> {
             .iter()
             .all(|r| r.project.canonicalize().unwrap() == project));
         assert!(seen.iter().all(|r| r.actor == "Coding"), "{seen:?}");
+        // The window offers the task's own server as its address.
+        assert!(seen.iter().all(
+            |r| r.home == format!("http://localhost:{}", app_core::task_port::port(p.task.id))
+        ));
 
+        // Every CLI process of the task, Lead and role, gets the task's port.
+        let port = app_core::task_port::port(p.task.id).to_string();
+        let ports = std::fs::read_to_string(p.root.path().join(which.name()).join("ports"))?;
+        assert!(ports.lines().count() >= 2, "{which:?}: {ports}");
+        assert!(ports.lines().all(|line| line == port), "{which:?}: {ports}");
         let replies = results(&p, which)?;
         assert_eq!(replies.len(), 11, "{which:?}: {replies:#?}");
         let ok: Vec<_> = replies.iter().map(|r| succeeded(which, r)).collect();
