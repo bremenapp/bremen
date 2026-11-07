@@ -34,7 +34,12 @@ export function sendsOnReturn(field: HTMLTextAreaElement, target: ReturnTarget, 
     log?.(`beforeinput type=${event.inputType} data=${JSON.stringify(event.data)} composing=${event.isComposing}`);
     if (pending && (event.inputType === "insertLineBreak" || event.inputType === "insertParagraph")) event.preventDefault();
   };
+  // Whether an input method is composing, for code that sets the field's text.
+  const compositionstart = () => {
+    field.dataset.composing = "true";
+  };
   const compositionend = (event: CompositionEvent) => {
+    delete field.dataset.composing;
     log?.(`compositionend data=${JSON.stringify(event.data)}`);
     if (!pending) return;
     pending = false;
@@ -44,11 +49,13 @@ export function sendsOnReturn(field: HTMLTextAreaElement, target: ReturnTarget, 
   const other = (event: Event) => log?.(`${event.type}${"data" in event ? ` data=${JSON.stringify((event as CompositionEvent).data)}` : ""}`);
   field.addEventListener("keydown", keydown);
   field.addEventListener("beforeinput", beforeinput);
+  field.addEventListener("compositionstart", compositionstart);
   field.addEventListener("compositionend", compositionend);
   if (log) for (const name of traced) field.addEventListener(name, other);
   return () => {
     field.removeEventListener("keydown", keydown);
     field.removeEventListener("beforeinput", beforeinput);
+    field.removeEventListener("compositionstart", compositionstart);
     field.removeEventListener("compositionend", compositionend);
     if (log) for (const name of traced) field.removeEventListener(name, other);
   };

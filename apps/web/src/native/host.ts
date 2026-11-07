@@ -1,7 +1,7 @@
 // The page's link to the Tauri shell (apps/shell). `core` relays a host request
 // to the Rust core unchanged; the other commands ask the shell for what only
 // macOS can do. The shell talks back through events.
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ContractError, validate } from "./schema";
 import type { NativeRequest } from "./requests";
@@ -69,6 +69,12 @@ const inShell = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in 
 async function command<T>(name: string, args?: Record<string, unknown>): Promise<T | undefined> {
   if (!inShell()) return undefined;
   return invoke<T>(name, args);
+}
+
+// A saved local file the page may show, such as an attached picture. The shell
+// serves only Bremen's attachment folder this way.
+export function assetURL(path: string): string {
+  return inShell() ? convertFileSrc(path) : path;
 }
 
 export const native = {

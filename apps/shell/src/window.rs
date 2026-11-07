@@ -78,6 +78,13 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         // A hidden window still reads Home for the Dock badge, notifications
         // and the sleep assertion.
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
+        // BREMEN_APPEARANCE=light or dark pins one appearance, to check both
+        // without changing the Mac's setting; otherwise the window follows it.
+        .theme(match std::env::var("BREMEN_APPEARANCE").as_deref() {
+            Ok("dark") => Some(tauri::Theme::Dark),
+            Ok("light") => Some(tauri::Theme::Light),
+            _ => None,
+        })
         .center()
         .build()?;
     let events = window.clone();

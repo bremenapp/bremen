@@ -1,0 +1,88 @@
+// Model text as Markdown: headings, lists, quotes, code fences, tables and
+// paragraphs with inline styling. Model output is untrusted, so raw HTML stays
+// text; links open in the browser through the shell, never in the window.
+// Model replies keep their line breaks; documents join wrapped lines.
+import MarkdownIt from "markdown-it";
+import hljs from "highlight.js/lib/core";
+import bash from "highlight.js/lib/languages/bash";
+import css from "highlight.js/lib/languages/css";
+import diff from "highlight.js/lib/languages/diff";
+import go from "highlight.js/lib/languages/go";
+import java from "highlight.js/lib/languages/java";
+import javascript from "highlight.js/lib/languages/javascript";
+import json from "highlight.js/lib/languages/json";
+import kotlin from "highlight.js/lib/languages/kotlin";
+import markdown from "highlight.js/lib/languages/markdown";
+import python from "highlight.js/lib/languages/python";
+import rust from "highlight.js/lib/languages/rust";
+import shell from "highlight.js/lib/languages/shell";
+import sql from "highlight.js/lib/languages/sql";
+import swift from "highlight.js/lib/languages/swift";
+import typescript from "highlight.js/lib/languages/typescript";
+import xml from "highlight.js/lib/languages/xml";
+import yaml from "highlight.js/lib/languages/yaml";
+import { memo } from "preact/compat";
+import { native } from "../native/host";
+
+for (const [name, language] of Object.entries({
+  bash, css, diff, go, java, javascript, json, kotlin, markdown, python, rust, shell, sql, swift, typescript, xml, yaml,
+})) {
+  hljs.registerLanguage(name, language);
+}
+hljs.registerAliases(["sh", "zsh", "console"], { languageName: "bash" });
+hljs.registerAliases(["js", "jsx", "mjs"], { languageName: "javascript" });
+hljs.registerAliases(["ts", "tsx"], { languageName: "typescript" });
+hljs.registerAliases(["html", "svg"], { languageName: "xml" });
+hljs.registerAliases(["py"], { languageName: "python" });
+hljs.registerAliases(["rs"], { languageName: "rust" });
+hljs.registerAliases(["yml"], { languageName: "yaml" });
+
+const highlight = (code: string, language: string): string => {
+  if (!language || !hljs.getLanguage(language)) return "";
+  try {
+    return hljs.highlight(code, { language, ignoreIllegals: true }).value;
+  } catch {
+    return "";
+  }
+};
+const replies = new MarkdownIt({ html: false, linkify: true, breaks: true, highlight });
+const documents = new MarkdownIt({ html: false, linkify: true, breaks: false, highlight });
+// Wide tables scroll sideways instead of widening the column.
+for (const parser of [replies, documents]) {
+  parser.renderer.rules.table_open = () => '<div class="md-table"><table>';
+  parser.renderer.rules.table_close = () => "</table></div>";
+}
+
+// Rendered text is cached: a streaming reply re-renders only its last block's
+// text, and history renders once.
+const cache = new Map<string, string>();
+const CACHE_LIMIT = 400;
+export function renderMarkdown(text: string, keepLines = true): string {
+  const key = (keepLines ? "r" : "d") + text;
+  const hit = cache.get(key);
+  if (hit !== undefined) return hit;
+  const html = (keepLines ? replies : documents).render(text);
+  if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+  cache.set(key, html);
+  return html;
+}
+
+// Links in rendered text open in the browser; nothing navigates the window.
+export function openLinks(event: MouseEvent): void {
+  const link = (event.target as Element | null)?.closest?.("a[href]");
+  if (!link) return;
+  event.preventDefault();
+  void native.openURL((link as HTMLAnchorElement).href);
+}
+
+export const Markdown = memo(function Markdown({ text, keepLines = true, class: extra }: {
+  text: string; keepLines?: boolean; class?: string;
+}) {
+  return (
+    <div
+      class={`md selectable${extra ? ` ${extra}` : ""}`}
+      onClick={openLinks}
+      dangerouslySetInnerHTML={{ __html: renderMarkdown(text, keepLines) }}
+    />
+  );
+});

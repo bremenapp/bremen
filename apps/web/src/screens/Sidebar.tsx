@@ -1,0 +1,436 @@
+// Task window frame: the sidebar on the paper. New task and Teams, the task
+// list by project then Chats, and the usage gauges at the bottom.
+import { useEffect, useRef, useState } from "preact/hooks";
+import { countdown, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
+import { AppModel, providers } from "../app/model";
+import { Store, useStore } from "../app/store";
+import { taskTitle } from "../app/text";
+import { native } from "../native/host";
+import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
+import { Button, Glyph, Icon, ProviderMark, providerColors, Spinner, TurnDot, type GlyphKind } from "../ui/common";
+import { showMenu } from "../ui/menu";
+import { dismiss, present, showDialog } from "../ui/Modal";
+
+// The sidebar's remembered choices, kept in user defaults under the native
+// app's keys: when each finished task was last opened, and folded groups.
+const remembered = new Store<{ seen: Record<string, number>; folded: readonly string[] }>({ seen: {}, folded: [] });
+export async function loadSidebarChoices(): Promise<void> {
+  const parse = <T,>(text: string | null, fallback: T): T => {
+    try {
+      return text ? (JSON.parse(text) as T) : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  remembered.set({
+    seen: parse(await native.defaultsGet("seenActivity"), {}),
+    folded: parse(await native.defaultsGet("foldedGroups"), []),
+  });
+}
+function markSeen(task: TaskRow): void {
+  const seen = { ...remembered.state.seen, [String(task.id)]: task.last_activity_ms ?? 0 };
+  remembered.set({ seen });
+  void native.defaultsSet("seenActivity", JSON.stringify(seen));
+}
+function toggleFold(id: string): void {
+  const folded = remembered.state.folded.includes(id)
+    ? remembered.state.folded.filter((group) => group !== id)
+    : [...remembered.state.folded, id];
+  remembered.set({ folded });
+  void native.defaultsSet("foldedGroups", JSON.stringify(folded));
+}
+
+// Product decision: a fixed 232pt sidebar with 10pt sides; no collapse or search.
+export function Sidebar({ model }: { model: AppModel }) {
+  const s = useStore(model.store, (state) => state);
+  const { seen, folded } = useStore(remembered, (state) => state);
+  const rows = model.taskRows(s);
+  const projects: string[] = [];
+  for (const row of rows) if (!model.isChat(row.id, s) && !projects.includes(row.project)) projects.push(row.project);
+  const newTaskOpen = s.screen === "newTask" || (s.screen === "work" && s.selected === null);
+  const unread = (task: TaskRow) => s.selected !== task.id && task.status?.kind === "done"
+    && (task.last_activity_ms ?? 0) > (seen[String(task.id)] ?? 0);
+  const open = (task: TaskRow) => {
+    markSeen(task);
+    model.openTask(task.id, !task.prepared);
+  };
+  const group = (name: string, id: string, label: string, add: () => void, members: TaskRow[]) => {
+    const closed = folded.includes(id);
+    return (
+      <div key={id}>
+        <GroupHeader name={name} folded={closed} newLabel={label} add={add} fold={() => toggleFold(id)} />
+        {closed ? null : members.map((task) => (
+          <TaskRowView
+            key={task.id}
+            task={task}
+            selected={s.selected === task.id}
+            unread={unread(task)}
+            disabled={s.closing || s.busy}
+            open={() => open(task)}
+            rename={(title) => model.renameTask(task.id, title)}
+            archive={() => model.archiveTask(task.id)}
+            trash={() => confirmTrash(model, task.id)}
+          />
+        ))}
+      </div>
+    );
+  };
+  const usage = model.activeUsage(s);
+  return (
+    <nav class="sidebar">
+      <div class="sidebar-lights" data-tauri-drag-region>
+        <Button
+          tactile="ghost"
+          class={`sidebar-gear${s.screen === "settings" ? " on" : ""}`}
+          tip="Settings, ⌘,"
+          aria-label="Settings"
+          onClick={() => model.setScreen("settings")}
+        >
+          <Icon name="gear" size={13} weight={1.2} />
+        </Button>
+      </div>
+      <NavRow glyph="plus" title="New task" shortcut="⌘N" selected={newTaskOpen}
+        disabled={!s.opened || s.closing} action={() => model.startNewTask()} />
+      <NavRow glyph="people" title="Teams" selected={s.screen === "teams"} action={() => model.setScreen("teams")} />
+      <div class="sidebar-list">
+        {projects.map((project) => group(model.internalProjectName(project), project,
+          `New task in ${model.internalProjectName(project)}`,
+          () => { model.startNewTask(); model.selectProject(project); },
+          rows.filter((row) => !model.isChat(row.id, s) && row.project === project)))}
+        {group("Chats", "chats", "New chat", () => {
+          model.startNewTask();
+          model.selectNoFolder();
+          model.setNewChoice(null);
+        }, rows.filter((row) => model.isChat(row.id, s)))}
+        {/* Older tasks load once the end of the list comes into view. */}
+        {(s.older.pages === 0 && s.home?.next_before != null) || s.older.more
+          ? <OlderLoader key={s.older.pages} loading={s.older.loading} load={() => model.loadOlderTasks()} />
+          : null}
+      </div>
+      {usage.length > 0 ? <UsageMeters model={model} usage={usage} /> : null}
+    </nav>
+  );
+}
+
+function NavRow({ glyph, title, shortcut, selected, disabled, action }: {
+  glyph: GlyphKind; title: string; shortcut?: string; selected: boolean; disabled?: boolean; action: () => void;
+}) {
+  return (
+    <Button class={`nav-row${selected ? " selected" : ""}`} disabled={disabled} onClick={action} aria-pressed={selected}>
+      <span class="nav-glyph"><Glyph kind={glyph} /></span>
+      <span class="nav-title">{title}</span>
+      <span class="spacer" />
+      {shortcut ? <span class="nav-key">{shortcut}</span> : null}
+    </Button>
+  );
+}
+
+// A project or Chats: fold its rows, or start another one in it.
+function GroupHeader({ name, folded, newLabel, add, fold }: {
+  name: string; folded: boolean; newLabel: string; add: () => void; fold: () => void;
+}) {
+  return (
+    <div class="group-header">
+      <button type="button" class="group-fold" onClick={fold} aria-label={`${name}, ${folded ? "collapsed" : "expanded"}`}>
+        <span class={`group-chevron${folded ? " folded" : ""}`}><Icon name="chevronDown" size={8} weight={1.2} /></span>
+        <span class="group-name">{name}</span>
+      </button>
+      <Button tactile="ghost" class="group-add" tip={newLabel} aria-label={newLabel} onClick={add}>
+        <Icon name="plus" size={11} weight={1.4} />
+      </Button>
+    </div>
+  );
+}
+
+// One line: the task's name and its one mark. Bold means an unread finish.
+function TaskRowView({ task, selected, unread, disabled, open, rename, archive, trash }: {
+  task: TaskRow; selected: boolean; unread: boolean; disabled: boolean;
+  open: () => void; rename: (title: string) => void; archive: () => void; trash: () => void;
+}) {
+  const name = task.title ?? taskTitle(task.request);
+  // The row's actions, in one system menu on right-click or the end of the row.
+  const menu = (event: MouseEvent) => {
+    event.stopPropagation();
+    showMenu(event, [
+      { title: "Rename", run: () => askRename(name, rename) },
+      { title: "Archive", run: archive },
+      { title: "Move to Trash", run: trash },
+    ]);
+  };
+  return (
+    <div class="task-row-wrap" onContextMenu={menu}>
+      <Button
+        class={`task-row${selected ? " selected" : ""}${unread ? " unread" : ""}${task.title === null ? " provisional" : ""}`}
+        disabled={disabled}
+        onClick={open}
+        aria-label={`${name}, ${statusLabel(task.status)}${unread ? ", unread" : ""}`}
+      >
+        <span class="status-icon"><StatusIcon status={task.status} /></span>
+        {/* A request line stands in, faded, until Lead names the task. */}
+        <span class="task-name">{name}</span>
+      </Button>
+      <Button tactile="ghost" class="task-menu" aria-label={`${name} menu`} onClick={menu}>
+        <Icon name="ellipsis" size={11} />
+      </Button>
+    </div>
+  );
+}
+
+// Three states: an arc while work moves, one dot when the task needs the user,
+// whether a question, an approval, a failure or a stop, and nothing otherwise.
+// A state change swaps the mark with a short spring; the first render does not.
+export function StatusIcon({ status }: { status: TaskStatus | null }) {
+  switch (status?.kind) {
+    case "running":
+    case "stopping":
+      return <span class="mark-in" key="arc"><Spinner size={10.5} color="var(--quiet)" /></span>;
+    case "response_needed":
+    case "stopped":
+    case "waiting":
+      return <span class="mark-in" key="dot"><TurnDot /></span>;
+    default:
+      return null;
+  }
+}
+
+export function statusLabel(status: TaskStatus | null): string {
+  switch (status?.kind) {
+    case "running": return "Running";
+    case "stopping": return "Stopping";
+    case "response_needed":
+      switch (status.reason) {
+        case "question": return "Question";
+        case "limit": return "Limit choice";
+        case "workspace_changed": return "Files changed";
+        case "queued": return "Ready to run";
+        case "stop_confirmation": case "recovery": return "Stop check";
+        default: return "Needs response";
+      }
+    case "waiting": return "Waiting for reset";
+    case "stopped": return status.reason === "error" ? "Error" : "Stopped";
+    case "done": return status.reason === "pull_request_open" ? "Done, PR open" : "Done";
+    default: return "Unknown status";
+  }
+}
+
+function askRename(current: string, save: (title: string) => void): void {
+  let value = current;
+  present(
+    <div class="dialog" role="dialog" aria-label="Rename task">
+      <div class="dialog-title">Rename task</div>
+      <input
+        class="text-field"
+        aria-label="Name"
+        value={current}
+        ref={(field) => field?.select()}
+        onInput={(event) => { value = event.currentTarget.value; }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.isComposing) {
+            dismiss();
+            save(value);
+          }
+        }}
+      />
+      <div class="dialog-buttons">
+        <button type="button" class="dialog-button secondary" onClick={dismiss}>Cancel</button>
+        <button type="button" class="dialog-button primary" onClick={() => { dismiss(); save(value); }}>Save</button>
+      </div>
+    </div>,
+  );
+}
+
+// A yes/no question; the task header and the sidebar row both move a task here.
+export function confirmTrash(model: AppModel, id: number): void {
+  if (!model.taskRows().some((row) => row.id === id)) return;
+  void showDialog({
+    title: "Move the task to Trash?",
+    message: model.isChat(id)
+      ? "A running chat stops. It can be restored for 30 days."
+      : "A running task stops. History and Bremen's worktrees can be restored for 30 days; your project folder stays as it is.",
+    buttons: [
+      { id: "cancel", label: "Cancel", kind: "secondary", role: "cancel" },
+      { id: "trash", label: "Move to Trash", kind: "destructive", role: "default" },
+    ],
+  }).then((choice) => { if (choice === "trash") model.trashTask(id); });
+}
+
+function OlderLoader({ loading, load }: { loading: boolean; load: () => void }) {
+  const sentinel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = sentinel.current;
+    if (!element) return;
+    // Still in view after a page arrives, it asks for the next one.
+    const observer = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) load(); });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return <div ref={sentinel} class="older-loader">{loading ? <Spinner size={10} color="var(--fog)" /> : null}</div>;
+}
+
+// ---- Usage -----------------------------------------------------------------
+
+// Product decision: a figure appears only from 80% of a window, or over its cap.
+const FIGURE_FROM = 80;
+type Window = ProviderUsage["windows"][number];
+
+// Each provider's shared windows as strands of one gauge, 5h over 7d, and a
+// model's own window, such as Fable's weekly allowance, on a line below. The
+// gauges carry the reading; the popover names each window.
+function UsageMeters({ model, usage }: { model: AppModel; usage: ProviderUsage[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div class="usage">
+      <Button class="usage-button" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <div class="usage-title">Usage</div>
+        {usage.map((reading) => {
+          const shared = sharedWindows(model, reading);
+          const own = reading.windows.filter((w) => w.scope != null && w.used_percent != null);
+          return (
+            // An old read fades instead of passing for the current value.
+            <div key={`${reading.provider}/${reading.account}`} class="usage-provider"
+              style={{ opacity: usageStale(observed(reading)) ? 0.45 : 1 }}
+              aria-label={model.usageName(reading)}>
+              <div class="usage-line">
+                <ProviderMark provider={reading.provider} size={7} />
+                <span class="usage-name">{model.usageName(reading)}</span>
+                <span class="spacer" />
+                <Figure model={model} usage={reading} windows={shared} />
+              </div>
+              {shared.length > 0 ? <Gauge model={model} usage={reading} windows={shared} /> : null}
+              {own.map((window) => (
+                <div key={window.window}>
+                  <div class="usage-line own">
+                    <span class="usage-scope">{window.scope}</span>
+                    <span class="spacer" />
+                    <Figure model={model} usage={reading} windows={[window]} />
+                  </div>
+                  <Gauge model={model} usage={reading} windows={[window]} />
+                </div>
+              ))}
+            </div>
+          );
+        })}
+      </Button>
+      {open ? <UsagePopover model={model} usage={usage} close={() => setOpen(false)} /> : null}
+    </div>
+  );
+}
+
+function observed(usage: ProviderUsage): number | null {
+  return usage.windows.length ? Math.max(...usage.windows.map((w) => w.observed_ms)) : null;
+}
+// Known spans come first; a reported cap remains visible without a duration.
+// Uncapped, duration-free meters such as usage credits stay in the popover.
+function sharedWindows(model: AppModel, usage: ProviderUsage): Window[] {
+  return usage.windows
+    .filter((w) => w.scope == null && ((w.duration_minutes ?? 0) > 0 || model.cap(usage.provider, usage.account, w.window) !== null))
+    .sort((a, b) => (a.duration_minutes ?? Infinity) - (b.duration_minutes ?? Infinity));
+}
+// At its saved cap, or used up.
+function over(model: AppModel, usage: ProviderUsage, window: Window): boolean {
+  if (window.used_percent == null) return false;
+  return window.used_percent >= Math.min(100, model.cap(usage.provider, usage.account, window.window) ?? 100);
+}
+
+// The fullest window that is near its end, as "86%"; red over the cap. Below
+// that, nothing: the gauges already say how much is left.
+function Figure({ model, usage, windows }: { model: AppModel; usage: ProviderUsage; windows: Window[] }) {
+  const near = windows.filter((w) => (w.used_percent ?? 0) >= FIGURE_FROM || over(model, usage, w));
+  const window = near.sort((a, b) => (b.used_percent ?? 0) - (a.used_percent ?? 0))[0];
+  if (!window || window.used_percent == null) return null;
+  return <span class={`usage-figure${over(model, usage, window) ? " over" : ""}`}>{Math.round(window.used_percent)}%</span>;
+}
+
+// One gauge per provider: a row of cells per window, shortest first and
+// lighter. A lit cell touching the saved cap, or of a used-up window, is red.
+function Gauge({ model, usage, windows, cells = 20, height = 5 }: {
+  model: AppModel; usage: ProviderUsage; windows: Window[]; cells?: number; height?: number;
+}) {
+  const tint = providerColors(usage.provider)[0];
+  return (
+    <div class="gauge">
+      {windows.map((window, index) => {
+        const light = index < windows.length - 1;
+        const lit = cells * Math.min(1, Math.max(0, (window.used_percent ?? 0) / 100));
+        const cap = model.cap(usage.provider, usage.account, window.window);
+        const isOver = over(model, usage, window);
+        return (
+          <div key={window.window} class="gauge-row" style={{ height: light ? Math.max(3.5, height - 1.5) : height }}>
+            {Array.from({ length: cells }, (_, i) => {
+              // A cell partly reached lights dimly.
+              const amount = Math.min(1, Math.max(0, lit - i));
+              // Include the lit cell touching the cap, even when the cap falls inside the last cell.
+              const reachedCap = cap === null || i + amount >= cells * (cap / 100);
+              const red = isOver && ((window.used_percent ?? 0) >= 100 || reachedCap);
+              const fill = amount > 0 ? (red ? "var(--red)" : tint) : "var(--gauge)";
+              const opacity = amount > 0 ? (0.35 + 0.65 * amount) * (light && !red ? 0.5 : 1) : 1;
+              return <span key={i} class="gauge-cell" style={{ background: fill, opacity }} />;
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// Every observed window per provider, with the saved ceiling and time to reset.
+function UsagePopover({ model, usage, close }: { model: AppModel; usage: ProviderUsage[]; close: () => void }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => tick((n) => n + 1), 30_000);
+    const outside = (event: MouseEvent) => {
+      if (!(event.target as Element).closest(".usage")) close();
+    };
+    window.addEventListener("mousedown", outside);
+    return () => { clearInterval(timer); window.removeEventListener("mousedown", outside); };
+  }, []);
+  const refreshing = model.refreshingUsage();
+  return (
+    <div class="usage-popover">
+      {usage.map((reading) => {
+        const seenAt = observed(reading);
+        const reading_ = refreshing.has(`${reading.provider}/${reading.account}`);
+        return (
+          <div key={`${reading.provider}/${reading.account}`} class="usage-popover-provider">
+            <div class="usage-popover-head">
+              <ProviderMark provider={reading.provider} size={7} />
+              <span class="usage-popover-name">
+                {providers.name(reading.provider)}
+                {model.accounts(reading.provider).length > 1
+                  ? <span class="fog"> · {model.accountLabel(reading.provider, reading.account)}</span> : null}
+              </span>
+              {reading.plan ? <span class="usage-plan">{capitalize(reading.plan)}</span> : null}
+              <span class="spacer" />
+              {seenAt !== null ? <span class="usage-age" title={model.usageReadHelp(reading)}>{usageAge(seenAt)}</span> : null}
+              <Button tactile="ghost" class="usage-refresh" disabled={reading_} tip="Check usage now"
+                aria-label={reading_ ? "Checking usage" : "Check usage now"}
+                onClick={() => model.refreshUsage([reading], true)}>
+                {reading_ ? <Spinner size={10} color="var(--fog)" /> : <Icon name="refresh" size={10.5} weight={1.4} />}
+              </Button>
+            </div>
+            {/* A window without a reading, such as unused credits, says nothing here. */}
+            {reading.windows.filter((w) => w.used_percent != null).map((window) => {
+              const isOver = over(model, reading, window);
+              return (
+                <div key={window.window} class="usage-popover-window" style={{ opacity: usageStale(window.observed_ms) ? 0.45 : 1 }}>
+                  <span class="usage-popover-label">{usageWindowLabel(window)}</span>
+                  <Gauge model={model} usage={reading} windows={[window]} cells={16} height={6} />
+                  <span class={`usage-popover-percent${isOver ? " over" : ""}`}>
+                    {window.used_percent == null ? "–" : `${Math.round(window.used_percent)}%`}
+                  </span>
+                  <span class="usage-popover-reset" data-tip={window.resets_ms != null ? `Resets ${stamp(window.resets_ms)}` : undefined}>
+                    {window.resets_ms != null ? `Resets in ${countdown(window.resets_ms)}` : ""}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function capitalize(text: string): string {
+  return text.replace(/\b\w/g, (c) => c.toUpperCase());
+}

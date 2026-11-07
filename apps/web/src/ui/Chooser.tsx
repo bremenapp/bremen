@@ -1,0 +1,182 @@
+// Every pick opens this popover instead of a system menu: an optional filter,
+// sections of rows, and the current row on the selection fill with an ink
+// check. ↑↓ move, ↩ picks, esc closes. Action menus (…) and right-click menus
+// stay system menus (ui/menu.ts).
+import type { ComponentChildren } from "preact";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { Store, useStore } from "../app/store";
+import { Button, Icon, ProviderMark, type Tactile } from "./common";
+import { RoleTile } from "./RoleTile";
+
+export interface Choice {
+  readonly id: string;
+  readonly title: string;
+  // Quiet text at the end of the row: a commit age, a path, a reason.
+  readonly detail?: string;
+  // A small tag after the title, such as "default".
+  readonly tag?: string;
+  readonly mono?: boolean;
+  // A provider dot before the title.
+  readonly provider?: string;
+  readonly selected?: boolean;
+  // Bremen's recommendation is brass.
+  readonly recommended?: boolean;
+  // A row shown but not pickable; the detail says why.
+  readonly enabled?: boolean;
+  // A taller row in bold, for a short list of big choices such as teams.
+  readonly strong?: boolean;
+  // The Lead's tile before the title.
+  readonly lead?: boolean;
+  readonly pick: () => void;
+}
+export interface ChoiceSection {
+  readonly title?: string;
+  readonly choices: readonly Choice[];
+}
+
+interface Open {
+  readonly anchor: DOMRect;
+  readonly width: number;
+  readonly sections: readonly ChoiceSection[];
+  readonly filterPrompt: string;
+  readonly emptyMessage: string;
+}
+const popover = new Store<{ open: Open | null }>({ open: null });
+const close = () => popover.set({ open: null });
+
+// A button that opens the chooser under itself.
+export function Chooser(props: {
+  width?: number;
+  tactile?: Tactile;
+  // A filter field appears once the list is long enough to need one.
+  filterPrompt?: string;
+  emptyMessage?: string;
+  disabled?: boolean;
+  label?: string;
+  sections: () => readonly ChoiceSection[];
+  children: ComponentChildren;
+}) {
+  return (
+    <Button
+      tactile={props.tactile ?? "row"}
+      class="chooser-button"
+      disabled={props.disabled}
+      aria-label={props.label}
+      aria-haspopup="listbox"
+      onClick={(event) => {
+        const anchor = (event.currentTarget as HTMLElement).getBoundingClientRect();
+        popover.set({
+          open: {
+            anchor, width: props.width ?? 260, sections: props.sections(),
+            filterPrompt: props.filterPrompt ?? "Filter", emptyMessage: props.emptyMessage ?? "No options available",
+          },
+        });
+      }}
+    >
+      {props.children}
+    </Button>
+  );
+}
+
+const FILTER_FROM = 8;
+
+// Drawn once at the root of the window; shows the chooser that is open.
+export function ChooserHost() {
+  const open = useStore(popover, (s) => s.open);
+  if (!open) return null;
+  return (
+    <div class="popover-layer" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
+      <ChoiceList open={open} />
+    </div>
+  );
+}
+
+function ChoiceList({ open }: { open: Open }) {
+  const [query, setQuery] = useState("");
+  const filters = open.sections.reduce((n, s) => n + s.choices.length, 0) >= FILTER_FROM;
+  const shown = useMemo(() => {
+    const words = query.trim().toLowerCase();
+    if (!words) return open.sections;
+    return open.sections
+      .map((section) => ({ ...section, choices: section.choices.filter((c) => c.title.toLowerCase().includes(words)) }))
+      .filter((section) => section.choices.length > 0);
+  }, [open, query]);
+  const pickable = shown.flatMap((s) => s.choices).filter((c) => c.enabled !== false);
+  const [active, setActive] = useState<string | undefined>(
+    () => (pickable.find((c) => c.selected) ?? pickable[0])?.id,
+  );
+  const list = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  // Under the button, or above it when the window has no room below.
+  const [top, setTop] = useState(open.anchor.bottom + 6);
+  useLayoutEffect(() => {
+    const height = list.current?.getBoundingClientRect().height ?? 0;
+    if (open.anchor.bottom + 6 + height > window.innerHeight - 8) setTop(Math.max(8, open.anchor.top - 6 - height));
+    (field.current ?? list.current)?.focus();
+  }, []);
+  useEffect(() => {
+    if (query) setActive(pickable[0]?.id);
+  }, [query]);
+  const choose = (choice: Choice | undefined) => {
+    if (!choice) return;
+    close();
+    choice.pick();
+  };
+  const keys = (event: KeyboardEvent) => {
+    if (event.isComposing) return;
+    const ids = pickable.map((c) => c.id);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (ids.length === 0) return;
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      const index = active === undefined ? (step > 0 ? -1 : ids.length) : ids.indexOf(active);
+      setActive(ids[(index + step + ids.length) % ids.length]);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      choose(pickable.find((c) => c.id === active));
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      close();
+    }
+  };
+  // Centered on the button, kept inside the window.
+  const left = Math.min(Math.max(8, open.anchor.left + open.anchor.width / 2 - open.width / 2), window.innerWidth - open.width - 8);
+  return (
+    <div class="chooser" style={{ left, top, width: open.width }} onKeyDown={keys} ref={list} tabIndex={-1} role="listbox">
+      {filters ? (
+        <label class="chooser-filter">
+          <Icon name="magnifier" size={11} />
+          <input ref={field} value={query} placeholder={open.filterPrompt} onInput={(e) => setQuery(e.currentTarget.value)} />
+        </label>
+      ) : null}
+      <div class="chooser-rows" style={{ maxHeight: 360 }}>
+        {shown.map((section, index) => (
+          <div key={section.title ?? index}>
+            {section.title ? <div class="chooser-section">{section.title}</div> : index > 0 ? <div class="chooser-rule" /> : null}
+            {section.choices.map((choice) => (
+              <button
+                type="button"
+                key={choice.id}
+                role="option"
+                aria-selected={choice.selected === true}
+                disabled={choice.enabled === false}
+                class={`chooser-row${choice.id === active ? " active" : ""}${choice.strong || choice.lead ? " strong" : ""}`}
+                onMouseEnter={() => choice.enabled !== false && setActive(choice.id)}
+                onClick={() => choose(choice)}
+              >
+                {choice.lead ? <RoleTile symbol="compass" size={22} /> : null}
+                {choice.provider ? <ProviderMark provider={choice.provider} size={6} /> : null}
+                <span class={`chooser-title${choice.mono ? " mono" : ""}${choice.recommended ? " recommended" : ""}`}>{choice.title}</span>
+                {choice.tag ? <span class="chooser-tag">{choice.tag}</span> : null}
+                <span class="spacer" />
+                {choice.detail ? <span class="chooser-detail">{choice.detail}</span> : null}
+                <span class="chooser-check" style={{ opacity: choice.selected ? 1 : 0 }}><Icon name="checkmark" size={10} weight={1.2} /></span>
+              </button>
+            ))}
+          </div>
+        ))}
+        {shown.length === 0 ? <div class="chooser-empty">{query ? "No matches" : open.emptyMessage}</div> : null}
+      </div>
+    </div>
+  );
+}

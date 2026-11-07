@@ -71,6 +71,10 @@ pub fn bootstrap(app: AppHandle) -> Result<Bootstrap, String> {
             .map_err(text)?
             .join(&Product::current().storage_id),
     };
+    // Attached pictures show from Bremen's own copies, and from nowhere else.
+    app.asset_protocol_scope()
+        .allow_directory(data_directory.join("attachments"), true)
+        .map_err(text)?;
     Ok(Bootstrap { data_directory })
 }
 

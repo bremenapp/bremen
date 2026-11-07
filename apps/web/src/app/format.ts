@@ -1,0 +1,88 @@
+// How times, counts and names read on screen.
+import type { Effort, ModelIdentity, ProviderUsage } from "../native/types";
+
+// "3:07" for a running clock, "1h 4m" past an hour.
+export function clock(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
+}
+
+// "4d 13h", "1h 48m", "12m": how long until a window resets.
+export function countdown(ms: number, now = Date.now()): string {
+  const minutes = Math.max(0, Math.floor((ms - now) / 60000));
+  if (minutes >= 1440) return `${Math.floor(minutes / 1440)}d ${Math.floor((minutes % 1440) / 60)}h`;
+  if (minutes >= 60) return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  return minutes > 0 ? `${minutes}m` : "<1m";
+}
+
+export function seconds(value: number): string {
+  return value < 60 ? `${value}s` : `${Math.floor(value / 60)}m ${value % 60}s`;
+}
+
+export function tokenCount(count: number): string {
+  return count >= 1_000_000 ? `${(count / 1_000_000).toFixed(1)}M` : count >= 1000 ? `${Math.floor(count / 1000)}k` : `${count}`;
+}
+
+// The CLI's ID as people say it: claude-opus-5-5 is Opus 5.5, gpt-6.1-sol is GPT-6.1 Sol.
+export function modelTitle(id: string): string {
+  const parts = id.split("-").filter((part) => part !== "");
+  const capitalized = (word: string) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+  if (parts[0] === "claude" && parts.length > 2) return `${capitalized(parts[1]!)} ${parts.slice(2).join(".")}`;
+  if (parts[0] === "gpt" && parts.length > 2) return `GPT-${parts[1]} ${parts.slice(2).map(capitalized).join(" ")}`;
+  return id;
+}
+export function sameModel(a: ModelIdentity | null | undefined, b: ModelIdentity | null | undefined): boolean {
+  return !!a && !!b && a.provider === b.provider && a.account === b.account && a.product === b.product && a.model === b.model;
+}
+
+export function effortText(effort: Effort | null | undefined): string | null {
+  if (typeof effort === "string") return effort;
+  return effort?.kind === "level" ? effort.value : null;
+}
+
+// Short labels everywhere: 5h, 7d, and the model for a model's own window (Fable 7d).
+export function usageWindowLabel(window: ProviderUsage["windows"][number]): string {
+  const span = spanLabel(window.duration_minutes ?? null, window.window);
+  return window.scope ? `${window.scope} ${span}` : span;
+}
+export function spanLabel(minutes: number | null, fallback: string): string {
+  // Claude reports its usage credits as a window without a duration.
+  if (!minutes || minutes <= 0) return fallback === "extra_usage" ? "Credits" : fallback;
+  return minutes % 1440 === 0 ? `${minutes / 1440}d` : `${Math.max(1, Math.floor(minutes / 60))}h`;
+}
+
+// "14:05" today, "Tue 14:05" otherwise, as the native stamps.
+export function stamp(ms: number): string {
+  const date = new Date(ms);
+  const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  if (date.toDateString() === new Date().toDateString()) return time;
+  return `${date.toLocaleDateString("en-US", { weekday: "short" })} ${time}`;
+}
+
+// How old a usage reading may be before the active app reads it again.
+// Older readings are shown faded with their age; a run always reads fresh.
+// Product decision: 5 minutes.
+export const usageFresh = 5 * 60 * 1000;
+export function usageStale(observed: number | null | undefined): boolean {
+  return observed == null || Date.now() - observed > usageFresh;
+}
+export function usageAge(observed: number): string {
+  const delta = Date.now() - observed;
+  if (delta < 60_000) return "Read just now";
+  const minutes = Math.round(delta / 60_000);
+  if (minutes < 60) return `Read ${minutes} minute${minutes === 1 ? "" : "s"} ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `Read ${hours} hour${hours === 1 ? "" : "s"} ago`;
+  const days = Math.round(hours / 24);
+  return `Read ${days} day${days === 1 ? "" : "s"} ago`;
+}
+
+export function basename(path: string): string {
+  const trimmed = path.replace(/\/+$/, "");
+  return trimmed.slice(trimmed.lastIndexOf("/") + 1);
+}
+export function dirname(path: string): string {
+  const index = path.lastIndexOf("/");
+  return index <= 0 ? "" : path.slice(0, index);
+}

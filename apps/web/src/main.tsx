@@ -2,27 +2,44 @@
 import { render } from "preact";
 import { AppModel } from "./app/model";
 import { native, on } from "./native/host";
+import { loadSidebarChoices } from "./screens/Sidebar";
+import { find } from "./screens/thread/FindBar";
 import { App } from "./ui/App";
 import { showDialog } from "./ui/Modal";
+import { watchTips } from "./ui/tips";
 import "./ui/theme.css";
+import "./ui/common.css";
 import "./ui/modal.css";
-import "./ui/app.css";
+import "./ui/chooser.css";
+import "./ui/markdown.css";
+import "./screens/screens.css";
 
 declare const __VALIDATE__: boolean;
-// Debug builds report page errors to the shell's log.
+// Debug builds report page errors to the shell's log (BREMEN_WEB_LOG=1).
 if (__VALIDATE__) {
   window.addEventListener("error", (event) => void native.log(`error ${event.message}`));
   window.addEventListener("unhandledrejection", (event) => void native.log(`rejection ${String(event.reason)}`));
-  // A heartbeat shows whether a hidden window's page keeps running.
-  setInterval(() => void native.log(`tick ${document.visibilityState}`), 15000);
 }
 
 const model = new AppModel();
 on("core-changed", (scopes) => model.changed(scopes));
 on("visibility", ({ visible, active }) => model.visibility(visible, active));
+on("find", find);
+on("open-task", (id) => model.openNotificationTask(id));
 on("command", (name) => {
-  if (__VALIDATE__) void native.log(`command ${name}`);
-  if (name === "quit") void quit();
+  switch (name) {
+    case "quit": void quit(); break;
+    case "newTask": model.startNewTask(); break;
+    case "openSettings": model.setScreen("settings"); break;
+    // The right panel arrives with the panel screens.
+    case "togglePane": break;
+  }
+});
+// Files dropped on a message box attach to it.
+on("attach", ({ paths, x, y }) => {
+  const box = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-attach]");
+  if (!box) return;
+  for (const path of paths) model.attach(path, box.dataset.attach === "new");
 });
 
 // The first close says once that work keeps going without the window.
@@ -78,6 +95,8 @@ async function quit(): Promise<void> {
   }
 }
 
+watchTips();
+void loadSidebarChoices();
 const root = document.getElementById("app");
 if (root) render(<App model={model} />, root);
 // Tell the shell after the first frame, so the window shows drawn content.
