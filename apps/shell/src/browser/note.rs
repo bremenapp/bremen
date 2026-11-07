@@ -1,8 +1,9 @@
 //! The user's notes on a page. The user points at an element or drags over an
 //! area; `page.js` reports it through a handler that only `WebKit`'s client world
 //! can reach, so the page cannot point for the user. The note is written in an
-//! `AppKit` popover the page cannot touch, and goes to the main window's page,
-//! which sends it to the task's Lead through the ordinary user-message path.
+//! `AppKit` popover the page cannot touch, and goes to the task's composer in
+//! the main window with its picture attached; the user sends it to the Lead as
+//! any message.
 use super::{chrome, driver};
 use app_desktop::browser::{self, Target};
 use objc2::rc::Retained;
@@ -247,33 +248,23 @@ fn send(label: &str) {
         driver::snapshot(view, main, Some(rect), move |image| {
             let paths: Vec<String> = image
                 .ok()
-                .and_then(|image| save(&image.data))
+                .and_then(|image| {
+                    crate::commands::save_pasted("Browser note.jpg", &image.data).ok()
+                })
                 .into_iter()
                 .collect();
             if let Some(app) = crate::window::APP.get() {
+                // The note continues in the task's composer, in front.
+                crate::window::show(app);
                 let _ = app.emit_to(
                     crate::window::MAIN,
                     "browser-note",
-                    serde_json::json!({ "task_id": task, "text": text, "paths": paths, "temporary": true }),
+                    serde_json::json!({ "task_id": task, "text": text, "paths": paths }),
                 );
             }
-            chrome::say(&owner, "Note sent to Lead");
+            chrome::say(&owner, "Note added to your message to Lead");
         });
     });
-}
-
-// The picture goes to a temporary file, as a pasted image does; the page
-// imports it as an attachment and the file is removed after import.
-fn save(jpeg: &[u8]) -> Option<String> {
-    let folder = std::env::temp_dir().join(format!("bremen-note-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).ok()?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or_default();
-    let file = folder.join(format!("Note-{stamp}.jpg"));
-    std::fs::write(&file, jpeg).ok()?;
-    Some(file.display().to_string())
 }
 
 /// The window closed; an open note goes with it.

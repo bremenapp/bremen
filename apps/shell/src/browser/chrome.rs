@@ -85,7 +85,14 @@ define_class!(
             // The on-off button has already flipped its own state.
             let on = VIEWS.with_borrow(|views| views.get(label).is_some_and(|v| v.pick.state() != 0));
             if let Some(main) = MainThreadMarker::new() {
-                with_view(label, |view| note::pick(view, main, on));
+                with_view(label, |view| {
+                    // The page takes the keys and the first click; otherwise
+                    // the click only moves focus off the address field.
+                    if let Some(window) = view.window() {
+                        window.makeFirstResponder(Some(view));
+                    }
+                    note::pick(view, main, on);
+                });
             }
         }
 

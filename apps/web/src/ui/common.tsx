@@ -109,7 +109,7 @@ export function Icon({ name, size = 12, weight = 1.4, color = "currentColor" }: 
 }
 
 // The app's own line icons, on a 16 grid, so they keep one weight across screens.
-export type GlyphKind = "plus" | "people" | "clock" | "folder" | "branch" | "panel";
+export type GlyphKind = "plus" | "people" | "clock" | "folder" | "branch" | "panel" | "globe";
 const GLYPHS: Record<GlyphKind, { d: string; weight: number }> = {
   plus: { d: "M8 3v10M3 8h10", weight: 1.6 },
   people: {
@@ -123,6 +123,7 @@ const GLYPHS: Record<GlyphKind, { d: string; weight: number }> = {
     weight: 1.4,
   },
   panel: { d: "M4 3h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM10 3.4v9.2", weight: 1.3 },
+  globe: { d: "M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2zM2 8h12M8 2c-1.8 1.7-2.6 3.7-2.6 6s.8 4.3 2.6 6M8 2c1.8 1.7 2.6 3.7 2.6 6s-.8 4.3-2.6 6", weight: 1.3 },
 };
 export function Glyph({ kind, size = 14 }: { kind: GlyphKind; size?: number }) {
   const glyph = GLYPHS[kind];

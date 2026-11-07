@@ -90,7 +90,7 @@ fn summarize<'a>(steps: impl DoubleEndedIterator<Item = &'a Block>) -> WorkSumma
     let mut records = vec![];
     let mut read = BTreeSet::new();
     let mut modified = BTreeSet::new();
-    let (mut searches, mut commands, mut failed, mut declined) = (0, 0, 0, 0);
+    let (mut searches, mut commands, mut browses, mut failed, mut declined) = (0, 0, 0, 0, 0);
     let (mut thinking, mut seconds, mut last_thinking) = (false, 0, false);
     for block in steps {
         last_thinking = matches!(
@@ -113,6 +113,7 @@ fn summarize<'a>(steps: impl DoubleEndedIterator<Item = &'a Block>) -> WorkSumma
                 modified.extend(&tally.modified);
                 searches += tally.searches;
                 commands += tally.commands;
+                browses += tally.browses;
                 failed += tally.failed;
                 declined += tally.declined;
             }
@@ -130,6 +131,7 @@ fn summarize<'a>(steps: impl DoubleEndedIterator<Item = &'a Block>) -> WorkSumma
         ),
         (modified.len(), "Edited", "file", "files"),
         (commands, "Ran", "command", "commands"),
+        (browses, "Used the browser for", "step", "steps"),
     ] {
         if n > 0 {
             phrases.push(Phrase {
@@ -269,6 +271,13 @@ impl RenderFacts {
                             format!("{id}-search"),
                             "Searched",
                             count(tally.searches, "time"),
+                        ));
+                    }
+                    if tally.browses > 0 {
+                        facts.activity.push(ActivityLine::new(
+                            format!("{id}-browse"),
+                            "Browsed",
+                            count(tally.browses, "step"),
                         ));
                     }
                     if tally.failed > 0 {

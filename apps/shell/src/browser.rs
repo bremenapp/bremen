@@ -8,3 +8,4 @@ mod note;
 mod tab;
 
 pub use driver::ShellDriver;
+pub use tab::show;

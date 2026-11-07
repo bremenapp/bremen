@@ -264,6 +264,9 @@ pub struct ToolTally {
     pub searches: usize,
     pub modified: BTreeSet<String>,
     pub commands: usize,
+    /// Steps in the in-app browser; older saved tallies have none.
+    #[serde(default)]
+    pub browses: usize,
     pub failed: usize,
     pub declined: usize,
 }
@@ -272,7 +275,7 @@ impl ToolTally {
         self.records.is_empty()
             && self.read.is_empty()
             && self.modified.is_empty()
-            && self.searches + self.commands + self.failed + self.declined == 0
+            && self.searches + self.commands + self.browses + self.failed + self.declined == 0
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]

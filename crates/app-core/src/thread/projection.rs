@@ -560,6 +560,7 @@ impl Tools {
                     ToolKind::Search => tally.searches += 1,
                     ToolKind::Modify => tally.modified.extend(paths),
                     ToolKind::Command | ToolKind::Other => tally.commands += 1,
+                    ToolKind::Browse => tally.browses += 1,
                 },
             }
         }
@@ -805,6 +806,10 @@ fn live_label(rows: &[&Row]) -> Option<String> {
         }
         ToolKind::Read => name.map_or_else(|| "Reading a file".into(), |n| format!("Reading {n}")),
         ToolKind::Search => "Searching".into(),
+        ToolKind::Browse => name.map_or_else(
+            || "Using the browser".into(),
+            |_| format!("Opening {}", host(&activity.metadata.targets[0].path)),
+        ),
         ToolKind::Command | ToolKind::Other => match activity
             .metadata
             .command
@@ -822,4 +827,10 @@ fn live_label(rows: &[&Row]) -> Option<String> {
             None => "Running a command".into(),
         },
     })
+}
+
+/// An address as a person names it: its host and port, without the scheme.
+fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest)
 }

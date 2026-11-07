@@ -245,7 +245,7 @@ pub fn paste_attachments() -> Result<Option<Pasted>, String> {
 fn paste_root() -> PathBuf {
     std::env::temp_dir().join(format!("bremen-paste-{}", std::process::id()))
 }
-fn save_pasted(name: &str, data: &[u8]) -> std::io::Result<String> {
+pub(crate) fn save_pasted(name: &str, data: &[u8]) -> std::io::Result<String> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -263,6 +263,26 @@ pub fn paste_text(text: String) -> Result<String, String> {
     let lines = text.lines().count();
     save_pasted(&format!("Pasted text, {lines} lines.txt"), text.as_bytes())
         .map_err(|e| format!("Couldn't save the pasted text: {e}"))
+}
+
+/// The task's browser window, in front. Without an address it offers the
+/// task's own development server; with one it opens it, if it is a web page.
+#[tauri::command]
+pub fn open_browser(
+    app: AppHandle,
+    task: i64,
+    project: String,
+    url: Option<String>,
+) -> Result<(), String> {
+    let data = data_directory(&app).map_err(text)?;
+    crate::browser::show(
+        &app,
+        std::path::Path::new(&project),
+        &data,
+        task,
+        url.as_deref(),
+    )
+    .map_err(text)
 }
 
 /// Removes a pasted file's folder once it is imported. Only paste folders go.

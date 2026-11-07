@@ -5,7 +5,13 @@ use tauri::menu::{AboutMetadata, Menu, MenuEvent, MenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Wry};
 
 // Items whose id the page receives as a command.
-const PAGE_COMMANDS: &[&str] = &["newTask", "togglePane", "openSettings", "quit"];
+const PAGE_COMMANDS: &[&str] = &[
+    "newTask",
+    "togglePane",
+    "openSettings",
+    "openBrowser",
+    "quit",
+];
 
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let item =
@@ -57,6 +63,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .build()?;
     let view = SubmenuBuilder::new(app, "View")
         .item(&item("togglePane", "Right Panel", "CmdOrCtrl+Alt+0")?)
+        .item(&item("openBrowser", "Browser", "CmdOrCtrl+Shift+B")?)
         .build()?;
     // macOS lists open windows here and keeps Minimize and Zoom on their usual keys.
     let windows = SubmenuBuilder::new(app, "Window")
