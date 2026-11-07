@@ -14,7 +14,11 @@ set -eu
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] || { printf '%s\n' 'Run CLI sandbox checks on macOS.' >&2; exit 1; }
 export MACOSX_DEPLOYMENT_TARGET=26.0
-npm ci --prefix tools/test-cli --include=optional --no-audit --no-fund
+# Reinstall only when the lock changed since the last install.
+if [ ! -f tools/test-cli/node_modules/.package-lock.json ] ||
+  [ tools/test-cli/package-lock.json -nt tools/test-cli/node_modules/.package-lock.json ]; then
+  npm ci --prefix tools/test-cli --include=optional --no-audit --no-fund
+fi
 cli_bin="$(pwd)/tools/test-cli/node_modules/.bin"
 export PATH="$cli_bin:$PATH"
 for cli in codex claude; do
@@ -45,7 +49,9 @@ git_protection::tests::codex_preserves_other_git_state
 git_protection::tests::codex_current_folder_keeps_local_git_writable_and_remote_hook
 git_protection::tests::codex_current_folder_hooks_do_not_persist_into_terminal_git'
 set -- $tests
-listed=$(cargo test -p app-core --lib --locked -q -- --ignored --exact --list "$@")
+# Select the workspace, as check.sh does, so Cargo reuses its test binary
+# instead of building app-core again with fewer features.
+listed=$(cargo test --workspace --all-targets --locked -q -- --ignored --exact --list "$@")
 [ "$(printf '%s\n' "$listed" | grep -c ': test$')" = "$#" ] ||
   { printf '%s\n' 'An offline CLI test is missing or no longer marked ignored.'; exit 1; }
-cargo test -p app-core --lib --locked -- --ignored --exact --test-threads=1 "$@"
+cargo test --workspace --all-targets --locked -- --ignored --exact --test-threads=1 "$@"

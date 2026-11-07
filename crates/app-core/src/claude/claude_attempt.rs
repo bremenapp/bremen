@@ -56,11 +56,11 @@ pub(crate) fn read_usage(
     let usage = wire.call_with_timeout(
         "get_usage",
         json!({}),
-        if for_screen {
+        crate::provider_io::test_scaled(if for_screen {
             SCREEN_USAGE_WAIT
         } else {
             RPC_WAIT
-        },
+        }),
         wire::metadata,
     )?;
     // Screen read failures preserve the entire last snapshot, including display-only windows.

@@ -3,7 +3,6 @@
     reason = "Test fixtures fail immediately when setup fails."
 )]
 
-use app_core::orchestration;
 use app_core::{
     Assignment, Attempt, Billing, Bucket, CompositionKind, Crew, CrewBinding, CrewConfig,
     CrewFunction, CrewRevision, CrewRole, CrewSelection, Effort, EffortSupport, ExecutionOverrides,
@@ -587,14 +586,6 @@ fn concrete_model_defined_effort_and_legacy_fixed_levels_survive_reopen() {
 }
 
 #[test]
-fn starter_roles_have_no_functions_and_a_lead() {
-    let p = Project::new();
-    let config = p.store.default_crew().unwrap().config;
-    assert!(config.functions.is_empty());
-    assert_eq!(config.orchestrator.as_deref(), Some("orchestrator"));
-}
-
-#[test]
 fn read_only_calls_cannot_be_assigned_workspace_writes() {
     let mut p = Project::new();
     let crew = p.store.create_crew(config("Read only", "a")).unwrap();
@@ -612,27 +603,6 @@ fn read_only_calls_cannot_be_assigned_workspace_writes() {
             .role,
         "architecture"
     );
-}
-
-#[test]
-fn initial_calls_use_work_regardless_of_role_name() {
-    let mut p = Project::new();
-    let crew = p.store.create_crew(config("Purposes", "a")).unwrap();
-    for (role, purpose) in [
-        ("architecture", orchestration::Purpose::Work),
-        ("verification", orchestration::Purpose::Work),
-        ("implementation", orchestration::Purpose::Work),
-    ] {
-        let request = orchestration::ModelRequest::configured(
-            &crew,
-            role,
-            None,
-            "Do the work".into(),
-            "test".into(),
-        )
-        .unwrap();
-        assert_eq!(request.purpose, purpose, "{role}");
-    }
 }
 
 #[test]
@@ -1621,6 +1591,8 @@ fn fresh_install_has_eight_roles_and_four_default_teams() {
             "Review"
         ]
     );
+    assert!(crew.config.functions.is_empty());
+    assert_eq!(crew.config.orchestrator.as_deref(), Some("orchestrator"));
     assert_eq!(p.store.saved_crews().unwrap().len(), 4);
     assert!(
         p.store

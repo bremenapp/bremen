@@ -22,7 +22,7 @@ pub(super) const POLL: Duration = Duration::from_millis(50);
 /// How long a provider may take to end its turn after Stop. Past it the run
 /// fails, so its process group is stopped and the stop is checked as for any
 /// run that ended without the provider's report.
-const STOP_WAIT: Duration = Duration::from_secs(20);
+const STOP_WAIT: Duration = crate::provider_io::test_scaled(Duration::from_secs(20));
 
 pub(super) fn observe(
     store: &mut Store,

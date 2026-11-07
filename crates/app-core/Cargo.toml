@@ -8,6 +8,11 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# Shortens fixed waits that tests otherwise sit out in full. Only test builds
+# enable it, through app-desktop's dev-dependency; never enable it in a build.
+short-waits = []
+
 [dependencies]
 anyhow = "1"
 rusqlite = { version = "0.39", features = ["bundled"] }

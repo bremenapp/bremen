@@ -8,34 +8,42 @@ use std::os::unix::fs::PermissionsExt;
 
 #[test]
 fn verified_account_email_is_display_metadata_and_survives_serialization() -> Result<()> {
-    for provider in [Provider::Codex, Provider::Claude] {
-        let mut project = Project::try_new()?;
-        let fixture = project.fixture(provider)?;
-        let mut client = fixture.configured();
-        let discovery = client.discover(&mut project.store, &project.workspace)?;
-        client.accept_discovery(&discovery)?;
-        assert!(client
-            .account_email
-            .as_deref()
-            .is_some_and(|s| s.contains('@')));
-        assert_ne!(client.account_email, client.account);
-        let saved = serde_json::to_value(&client)?;
-        let restored: Client = serde_json::from_value(saved)?;
-        assert_eq!(restored.account_email, client.account_email);
-        let mut legacy = serde_json::to_value(&client)?;
-        legacy["connection_evidence"]["steering"] = serde_json::json!(true);
-        let restored: Client = serde_json::from_value(legacy)?;
-        assert!(restored.has_current_evidence());
-        assert_eq!(
-            serde_json::to_value(&restored)?,
-            serde_json::to_value(&client)?
-        );
-        let mut old = serde_json::to_value(&client)?;
-        old.as_object_mut().unwrap().remove("account_email");
-        assert!(serde_json::from_value::<Client>(old)?
-            .account_email
-            .is_none());
-    }
+    // Discovery fills these fields from the CLI; the desktop account tests
+    // read them from both fixture CLIs.
+    let root = tempfile::tempdir()?;
+    let executable = root.path().join("cli");
+    fs::write(&executable, "")?;
+    let mut client = Client::new(super::Provider::Codex, executable.clone());
+    client.account = Some("account-id".into());
+    client.account_email = Some("test@example.invalid".into());
+    client.cli_version = Some("1.0.0".into());
+    client.connection_evidence = Some(Box::new(crate::providers::ConnectionEvidence {
+        identity: crate::providers::Rehearsal::read("1.0.0", &[&executable])?,
+        models: serde_json::json!([]),
+        role_tools: true,
+        source_tag_supported: false,
+    }));
+    let saved = serde_json::to_value(&client)?;
+    let restored: Client = serde_json::from_value(saved)?;
+    assert_eq!(restored.account_email, client.account_email);
+    let mut legacy = serde_json::to_value(&client)?;
+    legacy["connection_evidence"]["steering"] = serde_json::json!(true);
+    let restored: Client = serde_json::from_value(legacy)?;
+    assert!(restored.has_current_evidence());
+    assert_eq!(
+        serde_json::to_value(&restored)?,
+        serde_json::to_value(&client)?
+    );
+    let mut old = serde_json::to_value(&client)?;
+    old.as_object_mut().unwrap().remove("account_email");
+    assert!(serde_json::from_value::<Client>(old)?
+        .account_email
+        .is_none());
+    assert_eq!(
+        super::account_email(&serde_json::json!({"account":{"email":"test@example.invalid"}}))
+            .as_deref(),
+        Some("test@example.invalid")
+    );
     for email in ["", "bad\nvalue"] {
         assert!(super::account_email(&serde_json::json!({"account":{"email":email}})).is_none());
     }
@@ -125,8 +133,10 @@ fn claude_screen_usage_has_its_own_budget_and_recovery_keeps_the_normal_deadline
     let root = fixture.executable.parent().unwrap();
     project.mode(Provider::Claude, "usage-slow")?;
     fs::write(root.join("trace-metadata"), "")?;
+    // Test builds cut the budgets to 9s on screen and 4s for recovery. The
+    // peer answers after 6s, past the recovery budget but within the screen one.
+    fs::write(root.join("usage-delay"), "6")?;
     let mut email = None;
-    // The peer waits 22s, deliberately beyond the ordinary 20s RPC budget.
     client.read_usage(&mut project.store, &project.workspace, |value| {
         email = Some(value)
     })?;

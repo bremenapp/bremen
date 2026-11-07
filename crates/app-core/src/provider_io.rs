@@ -11,6 +11,17 @@ const MAX_FRAME: usize = 4 * 1024 * 1024;
 const MAX_QUEUED: usize = 1024;
 pub(crate) const RPC_WAIT: Duration = Duration::from_secs(20);
 
+/// Cuts a deadline that tests sit out in full whenever a fixture never
+/// answers. Test builds use a fifth; fixtures that answer do so within
+/// milliseconds, so every deadline keeps its order and its outcome.
+pub(crate) const fn test_scaled(wait: Duration) -> Duration {
+    if cfg!(any(test, feature = "short-waits")) {
+        Duration::from_millis(wait.as_millis() as u64 / 5)
+    } else {
+        wait
+    }
+}
+
 /// Preserve a deadline failure for pre-submission recovery while keeping
 /// diagnostics and the existing bounded, static message.
 pub(crate) fn timeout(message: &'static str) -> anyhow::Error {
