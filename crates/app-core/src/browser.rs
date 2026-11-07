@@ -196,6 +196,12 @@ pub fn download_path(folder: &Path, suggested: &str) -> PathBuf {
         .expect("an unused name exists")
 }
 
+/// An address as a person names it: its host and port, without the scheme.
+pub(crate) fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+}
+
 pub(crate) struct Output {
     pub text: String,
     pub image: Option<Image>,

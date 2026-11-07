@@ -82,7 +82,7 @@ test("a browser note joins the task's draft with its picture, and the browser op
   assert.deepEqual(model.store.state.attachments.map((a) => a.name), ["Browser note.jpg"]);
   assert.deepEqual(shell.calls.find((c) => c.cmd === "discard_pasted")?.args, { path: "/tmp/bremen-paste-1/5/Browser note.jpg" });
 
-  model.openBrowser("http://localhost:20060");
+  model.openBrowser(20060);
   await settle();
   assert.deepEqual(shell.calls.find((c) => c.cmd === "open_browser")?.args,
     { task: 7, project: "/projects/demo", url: "http://localhost:20060" });

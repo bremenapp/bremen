@@ -1,6 +1,6 @@
 // The page's app state and its link to the core: what the screens show and
 // when they read the core. The shell keeps only the window and macOS services.
-import { call, native, NativeFailure } from "../native/host";
+import { call, native, NativeFailure, type ShellEvents } from "../native/host";
 import { actions, requests, type LimitChoice, type NativeRequest, type RoleBinding, type TaskAction } from "../native/requests";
 import type { JSONValue } from "../native/schema";
 import type {
@@ -1603,16 +1603,17 @@ export class AppModel {
       },
     );
   }
-  // Opens the in-app browser for the shown task, at an address or at the
-  // task's own development server.
-  openBrowser(url?: string): void {
+  // Opens the in-app browser for the shown task: at a server's port on this
+  // Mac, or with the task's own development server as its suggested address.
+  openBrowser(port?: number): void {
     const row = this.taskRows().find((r) => r.id === this.s.selected);
     if (!row || this.isChat(row.id)) return;
+    const url = port === undefined ? undefined : `http://localhost:${port}`;
     native.openBrowser(row.id, row.project, url).catch((error) => this.failed(error));
   }
   // A note the user wrote in the browser: its text joins the task's draft and
   // its picture is attached, and the user sends it to the Lead as any message.
-  browserNote(note: { task_id: number; text: string; paths: string[] }): void {
+  browserNote(note: ShellEvents["browser-note"]): void {
     if (this.s.closing) return;
     const task = note.task_id;
     const add = (draft: string) => (draft.trim() ? `${draft}\n\n${note.text}` : note.text);

@@ -641,7 +641,7 @@ fn browser_steps_read_as_browser_use_not_commands() {
         .iter()
         .map(|p| (p.verb.as_str(), p.count, p.noun.as_str()))
         .collect();
-    assert_eq!(phrases, [("Used the browser for", 2, "steps")]);
+    assert_eq!(phrases, [("Browsed", 2, "steps")]);
     let line = render.activity.last().unwrap();
     assert_eq!(
         (line.verb.as_str(), line.text.as_str()),

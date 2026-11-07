@@ -73,14 +73,20 @@ pub fn show(
     task: i64,
     url: Option<&str>,
 ) -> Result<()> {
+    let url = url
+        .map(|url| {
+            browser::allowed_url(url)?;
+            url.parse::<tauri::Url>()
+                .context("The address is not a URL")
+        })
+        .transpose()?;
     let tab = open(app, project, data)?;
     let window = app
         .get_webview_window(&tab.label)
         .context("The browser window closed")?;
     chrome::home(&window, app_desktop::task_port::home(task), task);
     if let Some(url) = url {
-        browser::allowed_url(url)?;
-        window.navigate(url.parse().context("The address is not a URL")?)?;
+        window.navigate(url)?;
     }
     window.show()?;
     window.set_focus()?;

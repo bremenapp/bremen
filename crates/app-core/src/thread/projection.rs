@@ -806,9 +806,9 @@ fn live_label(rows: &[&Row]) -> Option<String> {
         }
         ToolKind::Read => name.map_or_else(|| "Reading a file".into(), |n| format!("Reading {n}")),
         ToolKind::Search => "Searching".into(),
-        ToolKind::Browse => name.map_or_else(
+        ToolKind::Browse => activity.metadata.targets.first().map_or_else(
             || "Using the browser".into(),
-            |_| format!("Opening {}", host(&activity.metadata.targets[0].path)),
+            |t| format!("Opening {}", crate::browser::host(&t.path)),
         ),
         ToolKind::Command | ToolKind::Other => match activity
             .metadata
@@ -827,10 +827,4 @@ fn live_label(rows: &[&Row]) -> Option<String> {
             None => "Running a command".into(),
         },
     })
-}
-
-/// An address as a person names it: its host and port, without the scheme.
-fn host(url: &str) -> &str {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    rest.split(['/', '?', '#']).next().unwrap_or(rest)
 }

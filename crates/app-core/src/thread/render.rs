@@ -131,7 +131,7 @@ fn summarize<'a>(steps: impl DoubleEndedIterator<Item = &'a Block>) -> WorkSumma
         ),
         (modified.len(), "Edited", "file", "files"),
         (commands, "Ran", "command", "commands"),
-        (browses, "Used the browser for", "step", "steps"),
+        (browses, "Browsed", "step", "steps"),
     ] {
         if n > 0 {
             phrases.push(Phrase {
