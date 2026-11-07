@@ -1037,12 +1037,7 @@ impl ClaudeAttempt {
         self.interrupt_children()?;
         let reply = self.rpc(store, "interrupt", json!({"cancel_queued":true}))?;
         self.check_receipt(&reply)?;
-        let wait = RPC_WAIT;
-        // Tests wait this out whenever a fixture task never ends; fixtures
-        // that do end report it within milliseconds.
-        #[cfg(any(test, feature = "short-waits"))]
-        let wait = wait / 5;
-        let deadline = Instant::now() + wait;
+        let deadline = Instant::now() + provider_io::test_scaled(RPC_WAIT);
         while !self.native.children.is_empty()
             || !self.native.unlinked_tasks.is_empty()
             || !self.native.stop_requests.is_empty()

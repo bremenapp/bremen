@@ -133,8 +133,8 @@ fn claude_screen_usage_has_its_own_budget_and_recovery_keeps_the_normal_deadline
     let root = fixture.executable.parent().unwrap();
     project.mode(Provider::Claude, "usage-slow")?;
     fs::write(root.join("trace-metadata"), "")?;
-    // Test builds cut both budgets to a fifth: 9s on screen, 4s for recovery.
-    // The peer answers after 6s, past the recovery budget but within the screen one.
+    // Test builds cut the budgets to 9s on screen and 4s for recovery. The
+    // peer answers after 6s, past the recovery budget but within the screen one.
     fs::write(root.join("usage-delay"), "6")?;
     let mut email = None;
     client.read_usage(&mut project.store, &project.workspace, |value| {
