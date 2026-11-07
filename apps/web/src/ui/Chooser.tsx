@@ -4,7 +4,10 @@
 // stay system menus (ui/menu.ts).
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { modelTitle, sameModel } from "../app/format";
+import { providers } from "../app/model";
 import { Store, useStore } from "../app/store";
+import type { ModelCapability } from "../native/types";
 import { Button, Icon, ProviderMark, type Tactile } from "./common";
 import { RoleTile } from "./RoleTile";
 import { composingKey } from "./sendsOnReturn";
@@ -77,6 +80,33 @@ export function Chooser(props: {
       {props.children}
     </Button>
   );
+}
+
+// Models grouped by provider and account, in the order every model list uses.
+export function modelSections(
+  capabilities: readonly ModelCapability[], checked: ModelCapability["model"] | null | undefined,
+  choose: (capability: ModelCapability) => void,
+): ChoiceSection[] {
+  const keys: [string, string][] = [];
+  for (const c of capabilities) {
+    if (!keys.some(([p, a]) => p === c.model.provider && a === c.model.account)) keys.push([c.model.provider, c.model.account]);
+  }
+  keys.sort((x, y) => providers.order(x[0]) - providers.order(y[0]) || x[1].localeCompare(y[1]));
+  return keys.map(([provider, account]) => {
+    const items = capabilities.filter((c) => c.model.provider === provider && c.model.account === account);
+    const several = keys.filter(([p]) => p === provider).length > 1;
+    const name = providers.name(provider);
+    return {
+      title: several ? `${name} · ${items[0]?.account_label ?? "Default"}` : name,
+      choices: items.map((capability) => ({
+        id: `${provider}/${account}/${capability.model.model}`,
+        title: modelTitle(capability.model.model),
+        provider,
+        selected: sameModel(checked, capability.model),
+        pick: () => choose(capability),
+      })),
+    };
+  });
 }
 
 const FILTER_FROM = 8;

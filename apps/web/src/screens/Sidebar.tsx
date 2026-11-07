@@ -1,15 +1,15 @@
 // Task window frame: the sidebar on the paper. New task and Teams, the task
 // list by project then Chats, and the usage gauges at the bottom.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { countdown, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
+import { capitalized, countdown, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
 import { AppModel, providers } from "../app/model";
 import { Store, useStore, useStoreKeys } from "../app/store";
 import { rowTitle } from "../app/text";
 import { native } from "../native/host";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
-import { Button, Glyph, Icon, ProviderMark, providerColors, Spinner, TurnDot, useNow, type GlyphKind } from "../ui/common";
+import { Button, Glyph, Icon, ProviderMark, providerColors, Spinner, TurnDot, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
-import { dismiss, present, showDialog } from "../ui/Modal";
+import { confirm, dismiss, present } from "../ui/Modal";
 import { composingKey } from "../ui/sendsOnReturn";
 
 // The sidebar's remembered choices, kept in user defaults under the native
@@ -250,16 +250,10 @@ function askRename(current: string, save: (title: string) => void): void {
 // A yes/no question; the task header and the sidebar row both move a task here.
 export function confirmTrash(model: AppModel, id: number): void {
   if (!model.taskRows().some((row) => row.id === id)) return;
-  void showDialog({
-    title: "Move the task to Trash?",
-    message: model.isChat(id)
-      ? "A running chat stops. It can be restored for 30 days."
-      : "A running task stops. History and Bremen's worktrees can be restored for 30 days; your project folder stays as it is.",
-    buttons: [
-      { id: "cancel", label: "Cancel", kind: "secondary", role: "cancel" },
-      { id: "trash", label: "Move to Trash", kind: "destructive", role: "default" },
-    ],
-  }).then((choice) => { if (choice === "trash") model.trashTask(id); });
+  confirm("Move the task to Trash?", model.isChat(id)
+    ? "A running chat stops. It can be restored for 30 days."
+    : "A running task stops. History and Bremen's worktrees can be restored for 30 days; your project folder stays as it is.",
+  "Move to Trash", () => model.trashTask(id));
 }
 
 function OlderLoader({ loading, load }: { loading: boolean; load: () => void }) {
@@ -391,12 +385,10 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
     window.addEventListener("mousedown", outside);
     return () => window.removeEventListener("mousedown", outside);
   }, []);
-  const refreshing = model.refreshingUsage();
   return (
     <div class="usage-popover">
       {usage.map((reading) => {
         const seenAt = observed(reading);
-        const reading_ = refreshing.has(`${reading.provider}/${reading.account}`);
         return (
           <div key={`${reading.provider}/${reading.account}`} class="usage-popover-provider">
             <div class="usage-popover-head">
@@ -406,14 +398,10 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
                 {model.accounts(reading.provider).length > 1
                   ? <span class="fog"> · {model.accountLabel(reading.provider, reading.account)}</span> : null}
               </span>
-              {reading.plan ? <span class="usage-plan">{capitalize(reading.plan)}</span> : null}
+              {reading.plan ? <span class="usage-plan">{capitalized(reading.plan)}</span> : null}
               <span class="spacer" />
               {seenAt !== null ? <span class="usage-age" title={model.usageReadHelp(reading)}>{usageAge(seenAt)}</span> : null}
-              <Button tactile="ghost" class="usage-refresh" disabled={reading_} tip="Check usage now"
-                aria-label={reading_ ? "Checking usage" : "Check usage now"}
-                onClick={() => model.refreshUsage([reading], true)}>
-                {reading_ ? <Spinner size={10} color="var(--fog)" /> : <Icon name="refresh" size={10.5} weight={1.4} />}
-              </Button>
+              <UsageRefreshButton model={model} usages={[reading]} />
             </div>
             {/* A window without a reading, such as unused credits, says nothing here. */}
             {reading.windows.filter((w) => w.used_percent != null).map((window) => {
@@ -438,6 +426,3 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
   );
 }
 
-function capitalize(text: string): string {
-  return text.replace(/\b\w/g, (c) => c.toUpperCase());
-}

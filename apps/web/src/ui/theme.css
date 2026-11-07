@@ -74,6 +74,8 @@
   --elevation-sheet: 0 0.5px 1.5px rgba(0, 0, 0, 0.04), 0 1px 3px rgba(0, 0, 0, 0.03);
   --elevation-floating: 0 1px 1px rgba(0, 0, 0, 0.06), 0 8px 16px rgba(0, 0, 0, 0.1);
   --elevation-modal: 0 1px 1px rgba(0, 0, 0, 0.08), 0 14px 24px rgba(0, 0, 0, 0.18);
+  /* A slider's knob over its rail. */
+  --elevation-knob: 0 1px 3px rgba(0, 0, 0, 0.22);
   /* The paper margin around a sheet and the gap between two sheets. */
   --margin: 6px;
   --radius: 12px;
@@ -136,6 +138,7 @@
     --elevation-sheet: 0 0.5px 1.5px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4);
     --elevation-floating: 0 1px 1px rgba(0, 0, 0, 0.5), 0 8px 16px rgba(0, 0, 0, 0.45);
     --elevation-modal: 0 1px 1px rgba(0, 0, 0, 0.6), 0 14px 24px rgba(0, 0, 0, 0.55);
+    --elevation-knob: 0 1px 3px rgba(0, 0, 0, 0.5);
     --role-lead-mark: var(--brass-fill);
     --role-tile: var(--soft);
     --role-edge: transparent;

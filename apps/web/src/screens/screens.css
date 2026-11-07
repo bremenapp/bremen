@@ -50,6 +50,8 @@
 }
 .text-field:focus { border-color: var(--brand); }
 .fog { color: var(--fog); }
+.quiet { color: var(--quiet); }
+.red { color: var(--red); }
 .mono { font-family: var(--mono); }
 .tabular { font-variant-numeric: tabular-nums; }
 .clamp-2, .clamp-3, .clamp-4, .clamp-6 { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
@@ -455,3 +457,11 @@
 .attachment-chip { animation: chip-arrive 260ms cubic-bezier(0.2, 0.9, 0.3, 1.2); }
 @keyframes chip-arrive { from { opacity: 0; transform: translateY(6px) scale(0.92); } }
 @media (prefers-reduced-motion: reduce) { .attachment-chip { animation: none; } }
+
+/* Settings and Teams: pages without a header. The top 24pt of Settings and
+   the whole list column of Teams move the window, as the native title bar did. */
+.page-screen { position: relative; }
+.titlebar-strip { position: absolute; top: 0; left: 0; right: 0; height: 24px; z-index: 1; }
+.page-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.page-title { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.2; }
+

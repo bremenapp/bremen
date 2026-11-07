@@ -13,6 +13,9 @@ import "./ui/modal.css";
 import "./ui/chooser.css";
 import "./ui/markdown.css";
 import "./screens/screens.css";
+import "./screens/settings.css";
+import "./screens/teams.css";
+import "./screens/limit.css";
 
 declare const __VALIDATE__: boolean;
 // Debug builds report page errors to the shell's log (BREMEN_WEB_LOG=1).

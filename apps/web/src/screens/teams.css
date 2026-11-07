@@ -1,0 +1,96 @@
+/* ---- Teams: the list on the left, the team or role beside it. ---- */
+.teams-screen { flex-direction: row; }
+.teams-list {
+  width: 210px;
+  flex: none;
+  padding: 30px 12px 16px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  border-right: 1px solid var(--rule);
+}
+.teams-rows { display: flex; flex-direction: column; align-items: stretch; }
+.teams-row { height: 30px; padding: 0 10px; display: flex; align-items: center; gap: 8px; border-radius: 7px; font-size: 14px; }
+.teams-row.on { background-color: var(--sheet-selection); font-weight: 500; }
+.teams-row-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.teams-add { align-self: flex-start; margin: 12px 10px 0; font-size: 14px; color: var(--fog); }
+.team-page { max-width: 830px; padding: 34px 48px 32px; }
+.team-head { display: flex; align-items: baseline; margin-bottom: 29px; }
+.team-columns { display: flex; padding-bottom: 11px; border-bottom: 1px solid var(--rule); font-size: 12px; color: var(--fog); }
+.team-role-column { flex: 1; padding-left: 58px; }
+.team-model-column { width: 248px; flex: none; display: flex; align-items: center; }
+.team-role { height: 58px; display: flex; align-items: center; border-bottom: 1px solid var(--rule); }
+.team-role > .role-tile { margin-right: 30px; }
+.team-role-name { font-size: 16px; font-weight: 500; }
+/* Remove shows on hover; the keyboard reaches it as well. */
+.team-remove { opacity: 0; }
+.team-role:hover .team-remove, .team-remove:focus-visible { opacity: 1; }
+.team-add { margin-top: 18px; }
+.model-name { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; min-width: 0; }
+.model-name-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.model-choice { display: inline-flex; align-items: center; gap: 7px; }
+.role-page { max-width: 816px; padding: 34px 48px 32px; }
+.role-head { display: flex; align-items: center; gap: 12px; }
+.role-name {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--ink);
+  font: 600 20px/1.2 var(--text);
+}
+.role-head-action { font-size: 14px; color: var(--quiet); }
+.role-head-action.reset { margin-right: 8px; }
+.role-used { padding: 8px 0 0 40px; font-size: 12px; color: var(--fog); }
+.role-field { min-height: 48px; padding: 12px 0; display: flex; align-items: center; border-bottom: 1px solid var(--rule); }
+.role-field.top { align-items: flex-start; }
+.role-field.first { margin-top: 30px; }
+.role-label { width: 144px; flex: none; font-size: 14px; color: var(--quiet); }
+.role-field.top .role-label { padding-top: 3px; }
+.role-instructions {
+  flex: 1;
+  height: 104px;
+  padding: 12px 8px 12px 12px;
+  resize: none;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--ink);
+  font: 14px/1.6 var(--text);
+  outline: none;
+}
+.role-error { margin-top: 14px; }
+
+/* Product decision: effort is a 240pt rail with a stop per level. Names show
+   only while it is being changed; at rest it stays still and unlabeled. */
+.effort-rail { position: relative; height: 20px; flex: none; touch-action: none; outline: none; }
+.effort-track, .effort-fill {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  height: 4px;
+  border-radius: 4px;
+  transform: translateY(-50%);
+  transition: height var(--standard) var(--ease), width var(--standard) var(--ease);
+}
+.effort-track { width: 100%; background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.effort-rail.dragging .effort-track, .effort-rail.dragging .effort-fill { height: 8px; }
+.effort-stop { position: absolute; top: 8px; width: 4px; height: 4px; border-radius: 50%; background: color-mix(in srgb, var(--ink) 22%, transparent); }
+.effort-stop.passed { background: rgba(255, 255, 255, 0.9); }
+.effort-thumb {
+  position: absolute;
+  left: -8px;
+  top: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: var(--elevation-knob);
+  transition: transform var(--standard) var(--ease), width var(--standard) var(--ease), height var(--standard) var(--ease), left var(--standard) var(--ease), top var(--standard) var(--ease);
+}
+.effort-rail.dragging .effort-thumb { left: -10px; top: 0; width: 20px; height: 20px; }
+.effort-rail:focus-visible .effort-thumb { box-shadow: var(--elevation-knob), inset 0 0 0 1.5px var(--ink); }
+.effort-name { position: absolute; top: 34px; transform: translate(-50%, -50%); font-size: 12px; color: var(--fog); white-space: nowrap; }
+.effort-name.on { color: var(--ink); font-weight: 600; }

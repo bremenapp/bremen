@@ -4,8 +4,10 @@ import type { AppModel } from "../app/model";
 import { useStore } from "../app/store";
 import { Island } from "./Island";
 import { NewTaskScreen } from "./NewTask";
+import { SettingsScreen } from "./Settings";
 import { Sidebar } from "./Sidebar";
 import { TaskScreen } from "./TaskScreen";
+import { TeamsScreen } from "./Teams";
 import { ChooserHost } from "../ui/Chooser";
 import { ModalHost } from "../ui/Modal";
 
@@ -23,9 +25,10 @@ export function App({ model }: { model: AppModel }) {
         <button type="button" class="card-button primary" onClick={() => void model.open()}>Try again</button>
       </div>
     );
-  } else if (screen === "settings" || screen === "teams") {
-    // Settings and Teams arrive with the remaining screens.
-    content = <div class="sheet-screen"><header class="screen-bar" data-tauri-drag-region /></div>;
+  } else if (screen === "settings") {
+    content = <SettingsScreen model={model} />;
+  } else if (screen === "teams") {
+    content = <TeamsScreen model={model} />;
   } else if (screen === "newTask" || selected === null) {
     content = <NewTaskScreen model={model} connect={() => model.setScreen("settings")} />;
   } else {

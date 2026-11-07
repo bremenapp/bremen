@@ -1,7 +1,9 @@
 // Small pieces every screen shares: status marks, icons, buttons and tips.
 import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { providers } from "../app/model";
+import { type AppModel, providers } from "../app/model";
+import { useStore } from "../app/store";
+import type { ProviderUsage } from "../native/types";
 import { native } from "../native/host";
 
 // Status marks differ by shape, so they read in grayscale and with any color
@@ -38,6 +40,7 @@ const ICONS = {
   chevronRight: "M6 3.5 10.5 8 6 12.5",
   chevronDown: "M3.5 6 8 10.5 12.5 6",
   chevronLeft: "M10 3.5 5.5 8 10 12.5",
+  chevronUpDown: "M5 6 8 3l3 3M5 10l3 3 3-3",
   xmark: "M4 4l8 8M12 4l-8 8",
   checkmark: "M3 8.5 6.5 12 13 4.5",
   plus: "M8 3v10M3 8h10",
@@ -60,6 +63,8 @@ const ICONS = {
   copy: "M5.5 5.5h7.2v8.2H5.5zM3.3 10.5V2.3h7.2",
   play: "",
   stop: "",
+  // A meter with its needle two thirds up: a usage limit.
+  gauge: "M2.6 11.5a5.6 5.6 0 1 1 10.8 0M8 8.6l2.6-2.4",
 } as const;
 export type IconName = keyof typeof ICONS;
 
@@ -101,6 +106,9 @@ export function Icon({ name, size = 12, weight = 1.4, color = "currentColor" }: 
       break;
     case "pause":
       body = <g fill={color}><rect x="4" y="3" width="2.6" height="10" rx="0.6" /><rect x="9.4" y="3" width="2.6" height="10" rx="0.6" /></g>;
+      break;
+    case "gauge":
+      body = <g><path d={ICONS.gauge} {...stroke} /><circle cx="8" cy="8.6" r="1.1" fill={color} /></g>;
       break;
     default:
       body = <path d={ICONS[name]} {...stroke} />;
@@ -201,6 +209,21 @@ export function IconAction({ icon, title, disabled, onClick }: {
   return (
     <Button tactile="ghost" class="icon-action" tip={title} aria-label={title} disabled={disabled} onClick={onClick}>
       <Icon name={icon} size={icon === "refresh" ? 12 : 10} weight={1.4} />
+    </Button>
+  );
+}
+
+// Reads the shown accounts' usage again now. While any of them is being read
+// it turns into the progress arc.
+export function UsageRefreshButton({ model, usages }: { model: AppModel; usages: readonly ProviderUsage[] }) {
+  const reading = useStore(model.store, (s) => {
+    const refreshing = model.refreshingUsage(s);
+    return usages.some((u) => refreshing.has(`${u.provider}/${u.account}`));
+  });
+  return (
+    <Button tactile="ghost" class="usage-refresh" disabled={reading || usages.length === 0} tip="Check usage now"
+      aria-label={reading ? "Checking usage" : "Check usage now"} onClick={() => model.refreshUsage(usages, true)}>
+      {reading ? <Spinner size={10} color="var(--fog)" /> : <Icon name="refresh" size={10.5} weight={1.4} />}
     </Button>
   );
 }

@@ -14,6 +14,7 @@ import { RoleTile } from "../ui/RoleTile";
 import { composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { native } from "../native/host";
 import { autosize } from "../ui/messageBox";
+import { LimitCard } from "./LimitCard";
 
 type Loose = { readonly [key: string]: JSONValue } | undefined;
 const at = (value: JSONValue | undefined, key: string): JSONValue | undefined =>
@@ -63,8 +64,7 @@ function SheetContent({ model }: { model: AppModel }) {
   }
   if (prompt) return <ApprovalChoices model={model} prompt={prompt} />;
   if (control?.workspace_conflict != null) return <OutsideChangesChoices model={model} />;
-  // The limit card arrives with the remaining screens.
-  if (control?.limit_question) return null;
+  if (control?.limit_question) return <LimitCard key={JSON.stringify(control.limit_question)} model={model} question={control.limit_question} />;
   if (control?.question != null) return <QuestionChoices model={model} question={control.question} options={control.question_options} />;
   return null;
 }
