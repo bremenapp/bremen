@@ -102,9 +102,7 @@ private struct TaskScreen: View {
     HStack(spacing: Elevation.margin) {
       GeometryReader { proxy in
         VStack(spacing: 0) {
-          TaskHeader(paneOpen: chat ? .constant(true) : $paneOpen, title: model.taskRows.first { $0.id == id }?.name ?? "") {
-            if chat { ChatActions(model: model) }
-          }
+          TaskHeader(paneOpen: chat ? .constant(true) : $paneOpen, title: model.taskRows.first { $0.id == id }?.name ?? "") {}
           if let role, case .branch(let branch) = role.value {
             RoleConversationView(model: model, branch: branch, render: role.render, openFile: { selected in
               withAnimation(Motion.ease) { callFile = selected; file = nil; reading = true; paneOpen = true }
@@ -130,8 +128,10 @@ private struct TaskScreen: View {
   }
 }
 
-// A chat's header: its model, and moving it into a folder as a task.
-private struct ChatActions: View {
+// Product decision: a chat's model and Make a task sit in its message box, as the
+// New task card holds its team and folder, so the header keeps only the title and
+// nothing reaches under the island when the window narrows.
+struct ChatActions: View {
   let model: AppModel
   private var capabilities: [ModelCapability] {
     (model.crews?.models ?? []).filter { $0.model.provider != "antigravity" }
@@ -147,24 +147,28 @@ private struct ChatActions: View {
     ]
   }
   var body: some View {
-    HStack(spacing: 18) {
-      Chooser(width: 260, sections: { folders }) {
-        Text("Make a task").font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink)
-      }
+    HStack(spacing: 14) {
       Chooser(width: 260, filterPrompt: "Filter models", sections: {
         ModelChoices.sections(capabilities, checked: model.chatSettings?.model) { model.setChatModel($0.model) }
       }) {
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
           if let chosen = model.chatSettings?.model {
             ProviderMark(provider: chosen.provider, size: 6)
-            Text(chosen.title).font(Typeface.text(12)).foregroundStyle(Palette.ink)
+            Text(chosen.title).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink).lineLimit(1)
           }
-          Image(systemName: "chevron.down").font(.system(size: 7, weight: .regular)).foregroundStyle(Palette.ink)
+          Image(systemName: "chevron.down").font(.system(size: 8, weight: .regular)).foregroundStyle(Palette.quiet)
         }
+        .padding(.horizontal, 11).frame(height: 30).background(RoundedRectangle(cornerRadius: 8).fill(Palette.soft))
       }
       .disabled(model.control?.running == true)
+      .accessibilityLabel("Model, " + (model.chatSettings?.model.title ?? ""))
+      Chooser(width: 260, sections: { folders }) {
+        HStack(spacing: 6) {
+          Text("Make a task").font(Typeface.text(14)).foregroundStyle(Palette.quiet).lineLimit(1)
+          Image(systemName: "chevron.down").font(.system(size: 8, weight: .regular)).foregroundStyle(Palette.quiet)
+        }
+      }
     }
-    .padding(.trailing, 6)
     .task(id: model.selected) {
       model.loadCrews()
       model.loadChatSettings()

@@ -712,43 +712,17 @@ struct Composer: View {
   private var field: some View {
     VStack(alignment: .leading, spacing: 10) {
       AttachmentChips(items: model.attachments) { model.removeAttachment($0, newTask: false) }
-      HStack(alignment: .bottom, spacing: 10) {
-        ZStack(alignment: .topLeading) {
-          // The Lead's suggested next message takes the placeholder's place; Tab fills it in.
-          if let suggestion {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-              Text(suggestion).lineLimit(1).truncationMode(.tail)
-              Spacer(minLength: 4)
-              Text("Tab").font(Typeface.mono(10.5)).padding(.horizontal, 4)
-                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.rule))
-            }
-            .font(Typeface.text(14)).foregroundStyle(Palette.fog)
-            .padding(.leading, EditorInset.leading).allowsHitTesting(false)
-          } else if model.draft.isEmpty {
-            Text(placeholder).font(Typeface.text(14)).foregroundStyle(Palette.fog)
-              .padding(.leading, EditorInset.leading).allowsHitTesting(false)
-          }
-          TextEditor(text: $model.draft)
-            .editorFind()
-            .font(Typeface.text(14)).scrollContentBackground(.hidden).scrollIndicators(.never)
-            .frame(minHeight: 20, maxHeight: 160).fixedSize(horizontal: false, vertical: true)
-            .focused($focused)
-            .acceptsAttachments(model)
-            .sendsOnReturn($model.draft) { if sendable { model.sendMessage() } }
-            .acceptsSuggestion(model.canAct ? suggestion : nil, into: $model.draft)
-            .accessibilityLabel("Message")
-            .accessibilityHint(suggestion.map { "Suggested: \($0). Press Tab to fill it in." } ?? "")
+      if model.isChat(model.selected) {
+        editor
+        HStack(spacing: 10) {
+          ChatActions(model: model).padding(.leading, EditorInset.leading)
+          Spacer(minLength: 4)
+          button
         }
-        .padding(.vertical, 4)
-        // One button: it sends what is typed and otherwise stops what can be stopped.
-        if stoppable && !sendable {
-          Button { model.action(.cancel) } label: { SendButton(stops: true, on: true) }
-            .buttonStyle(.tactile(.solid, radius: 8)).keyboardShortcut(".", modifiers: .command)
-            .disabled(!model.canAct).tip("Stop, ⌘.").accessibilityLabel("Stop")
-        } else {
-          Button(action: model.sendMessage) { SendButton(on: sendable) }
-            .buttonStyle(.tactile(.solid, radius: 8)).keyboardShortcut(.return, modifiers: .command)
-            .disabled(!sendable).tip("↩ to send, ⇧↩ for a new line").accessibilityLabel("Send")
+      } else {
+        HStack(alignment: .bottom, spacing: 10) {
+          editor
+          button
         }
       }
     }
@@ -762,6 +736,47 @@ struct Composer: View {
       focused = true
     }
   }
+  private var editor: some View {
+    ZStack(alignment: .topLeading) {
+      // The Lead's suggested next message takes the placeholder's place; Tab fills it in.
+      if let suggestion {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Text(suggestion).lineLimit(1).truncationMode(.tail)
+          Spacer(minLength: 4)
+          Text("Tab").font(Typeface.mono(10.5)).padding(.horizontal, 4)
+            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.rule))
+        }
+        .font(Typeface.text(14)).foregroundStyle(Palette.fog)
+        .padding(.leading, EditorInset.leading).allowsHitTesting(false)
+      } else if model.draft.isEmpty {
+        Text(placeholder).font(Typeface.text(14)).foregroundStyle(Palette.fog)
+          .padding(.leading, EditorInset.leading).allowsHitTesting(false)
+      }
+      TextEditor(text: $model.draft)
+        .editorFind()
+        .font(Typeface.text(14)).scrollContentBackground(.hidden).scrollIndicators(.never)
+        .frame(minHeight: 20, maxHeight: 160).fixedSize(horizontal: false, vertical: true)
+        .focused($focused)
+        .acceptsAttachments(model)
+        .sendsOnReturn($model.draft) { if sendable { model.sendMessage() } }
+        .acceptsSuggestion(model.canAct ? suggestion : nil, into: $model.draft)
+        .accessibilityLabel("Message")
+        .accessibilityHint(suggestion.map { "Suggested: \($0). Press Tab to fill it in." } ?? "")
+    }
+    .padding(.vertical, 4)
+  }
+  // One button: it sends what is typed and otherwise stops what can be stopped.
+  @ViewBuilder private var button: some View {
+    if stoppable && !sendable {
+      Button { model.action(.cancel) } label: { SendButton(stops: true, on: true) }
+        .buttonStyle(.tactile(.solid, radius: 8)).keyboardShortcut(".", modifiers: .command)
+        .disabled(!model.canAct).tip("Stop, ⌘.").accessibilityLabel("Stop")
+    } else {
+      Button(action: model.sendMessage) { SendButton(on: sendable) }
+        .buttonStyle(.tactile(.solid, radius: 8)).keyboardShortcut(.return, modifiers: .command)
+        .disabled(!sendable).tip("↩ to send, ⇧↩ for a new line").accessibilityLabel("Send")
+    }
+  }
   private var sendable: Bool {
     model.canAct && (!model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !model.attachments.isEmpty)
   }
@@ -770,10 +785,8 @@ struct Composer: View {
     guard model.draft.isEmpty, let text = model.control?.next_instruction, !text.isEmpty else { return nil }
     return text
   }
-  private var placeholder: String {
-    if model.isChat(model.selected), let name = model.chatSettings?.model.model ?? model.chatModel?.model { return "Message " + ModelIdentity.title(name) }
-    return "Message Lead"
-  }
+  // A chat names its model on the chip below, so the box says only Message.
+  private var placeholder: String { model.isChat(model.selected) ? "Message" : "Message Lead" }
 }
 
 // The square button at the end of a message box.
