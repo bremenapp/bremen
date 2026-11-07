@@ -1,6 +1,6 @@
 // One task's received display items and view choices. No event assembly, chapter
 // projection, retention window or interpretation of provider text lives here.
-import type { ThreadBatch, ThreadItem, TrunkBlock, TrunkBranch, TrunkItem } from "../native/types";
+import type { FileTouch, ThreadBatch, ThreadItem, TrunkBlock, TrunkBranch, TrunkItem } from "../native/types";
 
 export interface TrunkEntry {
   readonly id: string;
@@ -133,3 +133,64 @@ export function byLead(item: TrunkItem): boolean {
 
 // Product decision: a question up to 120 characters is the card's title, a longer one a paragraph.
 export const questionHeadingLength = 120;
+
+// What sits under a finished Lead turn: how long it took, its words as
+// Markdown, and the files it changed. A turn runs from a user message to the
+// next. Only facts the core recorded are used: the time is null unless every
+// Lead and role run in the turn has both its start and its end.
+export interface TurnFacts {
+  readonly ms: number | null;
+  readonly markdown: string;
+  readonly files: readonly FileTouch[];
+}
+export function turnFacts(items: readonly TrunkEntry[], running: boolean): Map<string, TurnFacts> {
+  const facts = new Map<string, TurnFacts>();
+  let turn: TrunkEntry[] = [];
+  const close = (finished: boolean) => {
+    const last = turn[turn.length - 1];
+    const words: string[] = [];
+    let start = Infinity;
+    let end = -Infinity;
+    let timed = true;
+    let spoke = false;
+    const files = new Map<string, FileTouch>();
+    for (const entry of turn) {
+      const value = entry.value;
+      let run: { startedMs?: number | null; endedMs?: number | null } | null = null;
+      if ("lead" in value) {
+        spoke = true;
+        run = value.lead._0;
+        for (const block of value.lead._0.blocks) if ("prose" in block && block.prose.text.trim()) words.push(block.prose.text.trim());
+      } else if ("question" in value) {
+        spoke = true;
+        if (value.question.text.trim()) words.push(value.question.text.trim());
+      } else if ("branch" in value) {
+        run = value.branch._0;
+      }
+      if (run) {
+        if (run.startedMs == null || run.endedMs == null) timed = false;
+        else {
+          start = Math.min(start, run.startedMs);
+          end = Math.max(end, run.endedMs);
+        }
+      }
+      for (const file of entry.render.files) {
+        files.delete(file.path);
+        files.set(file.path, file);
+      }
+    }
+    if (finished && spoke && last) {
+      facts.set(last.id, { ms: timed && end >= start ? end - start : null, markdown: words.join("\n\n"), files: [...files.values()] });
+    }
+    turn = [];
+  };
+  for (const entry of items) {
+    if ("user" in entry.value) {
+      close(true);
+      continue;
+    }
+    turn.push(entry);
+  }
+  close(!running);
+  return facts;
+}

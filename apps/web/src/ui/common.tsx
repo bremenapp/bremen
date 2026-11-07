@@ -2,6 +2,7 @@
 import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { providers } from "../app/model";
+import { native } from "../native/host";
 
 // Status marks differ by shape, so they read in grayscale and with any color
 // blindness. Work in progress: an arc that turns while it is shown. CSS turns
@@ -56,6 +57,9 @@ const ICONS = {
   square: "M3.5 3.5h9v9h-9z",
   checkSquare: "M3.5 3.5h9v9h-9zM5.6 8.1l1.7 1.7 3.1-3.3",
   minusCircle: "M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2zM5 8h6",
+  copy: "M5.5 5.5h7.2v8.2H5.5zM3.3 10.5V2.3h7.2",
+  play: "",
+  stop: "",
 } as const;
 export type IconName = keyof typeof ICONS;
 
@@ -89,6 +93,12 @@ export function Icon({ name, size = 12, weight = 1.4, color = "currentColor" }: 
       );
       break;
     }
+    case "play":
+      body = <path d="M4.8 2.8v10.4L13 8z" fill={color} stroke={color} stroke-width="0.8" stroke-linejoin="round" />;
+      break;
+    case "stop":
+      body = <rect x="3.5" y="3.5" width="9" height="9" rx="1.6" fill={color} />;
+      break;
     case "pause":
       body = <g fill={color}><rect x="4" y="3" width="2.6" height="10" rx="0.6" /><rect x="9.4" y="3" width="2.6" height="10" rx="0.6" /></g>;
       break;
@@ -190,4 +200,20 @@ export function useNow(interval: number, on = true): number {
     return () => clearInterval(timer);
   }, [interval, on]);
   return now;
+}
+
+// Copies text and shows a check for a moment.
+export function CopyButton({ text, tip, label }: { text: () => string; tip: string; label: string }) {
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    if (!done) return;
+    const timer = setTimeout(() => setDone(false), 1500);
+    return () => clearTimeout(timer);
+  }, [done]);
+  return (
+    <Button tactile="ghost" class="copy-button" tip={done ? "Copied" : tip} aria-label={label}
+      onClick={() => { void native.copy(text()); setDone(true); }}>
+      <Icon name={done ? "checkmark" : "copy"} size={12} weight={1.2} />
+    </Button>
+  );
 }

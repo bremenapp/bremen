@@ -453,3 +453,9 @@
 .creation-action { font-size: 14px; font-weight: 500; }
 .connect-hint { align-self: flex-start; font-size: 12px; color: var(--quiet); }
 .folder-error { font-size: 12px; color: var(--red); }
+
+/* Under a finished Lead turn, aligned with its words. */
+.turn-footer { display: flex; align-items: center; gap: 8px; padding-left: 40px; margin-top: -10px; min-height: 22px;
+  font-size: 12px; color: var(--fog); font-variant-numeric: tabular-nums; }
+.turn-files { display: flex; gap: 6px; min-width: 0; }
+.turn-file-names { font: 11.5px var(--mono); color: var(--quiet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

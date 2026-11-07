@@ -1,15 +1,16 @@
 // Center panel: one flat conversation. The thread follows its end until the
 // reader scrolls away from it or opens part of a row, and again once they
 // scroll back or ask for the end. New rows and a resized window never decide that.
-import type { ComponentChildren } from "preact";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { Fragment, type ComponentChildren } from "preact";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { AppModel } from "../../app/model";
 import { useStore } from "../../app/store";
-import { byLead, replyAttempts, type TrunkEntry } from "../../app/thread";
+import { byLead, replyAttempts, turnFacts, type TrunkEntry } from "../../app/thread";
 import type { RoleSymbol } from "../../native/types";
 import { RoleTile } from "../../ui/RoleTile";
 import { Spinner } from "../../ui/common";
 import { FindBar } from "./FindBar";
+import { TurnFooter } from "./TurnFooter";
 import { Row } from "./rows";
 
 // Scrolling up within this distance of the start asks for the page before it.
@@ -24,9 +25,15 @@ export function Thread({ model, chat, openRole, result }: {
   const historyLoading = useStore(model.store, (s) => s.historyLoading);
   const doneShown = useStore(model.store, (s) => model.showsChangedFiles(s));
   const selected = useStore(model.store, (s) => s.selected);
+  const running = useStore(model.store, (s) => s.control?.running === true);
   const thread = model.thread;
   // A Lead run that ended before it wrote anything has only its name to show.
-  const items = thread.items.filter((e) => !("lead" in e.value && !e.value.lead._0.live && e.value.lead._0.blocks.length === 0));
+  const items = useMemo(
+    () => thread.items.filter((e) => !("lead" in e.value && !e.value.lead._0.live && e.value.lead._0.blocks.length === 0)),
+    [version],
+  );
+  const turns = useMemo(() => turnFacts(items, running), [items, running]);
+  const lastTurn = items[items.length - 1]?.id;
 
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -126,9 +133,18 @@ export function Thread({ model, chat, openRole, result }: {
             const next = items[index + 1];
             const continues = !!previous && byLead(previous.value) && byLead(entry.value);
             const joined = "lead" in entry.value && !!next && ("branch" in next.value || byLead(next.value));
-            return (
+            const facts = turns.get(entry.id);
+            const row = (
               <Row key={entry.id} entry={entry} opened={thread.opened_(entry.id)} continues={continues} joined={joined}
                 doneShown={doneShown} chat={chat} hold={hold} openRole={openRole} />
+            );
+            if (!facts) return row;
+            return (
+              <Fragment key={entry.id}>
+                {row}
+                {/* The finished task's own card lists its changed files; the last turn leaves them to it. */}
+                <TurnFooter facts={facts} files={!(doneShown && entry.id === lastTurn)} />
+              </Fragment>
             );
           })}
           {result}

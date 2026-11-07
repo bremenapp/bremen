@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ThreadStore } from "../src/app/thread";
+import { ThreadStore, turnFacts } from "../src/app/thread";
 import type { ThreadBatch } from "../src/native/types";
 import { userItem } from "./support/shell";
 
@@ -44,4 +44,32 @@ test("an earlier page joins above without moving the head revision", () => {
   assert.equal(store.headRevision, 5);
   assert.equal(store.firstOrdinal, 1);
   assert.equal(store.hasEarlier, false);
+});
+
+const lead = (id: string, ordinal: number, text: string, started: number | null, ended: number | null, files: string[] = []) => ({
+  id, ordinal, revision: 1, summary_text: null,
+  value: { lead: { _0: { attemptID: ordinal, model: "m", provider: "claude", kind: "conversation", startedMs: started,
+    endedMs: ended, segmentID: id, live: false, blocks: [{ prose: { id: `${id}p`, text, streaming: false, interrupted: false } }] } } },
+  render: { activity: [], work: {}, files: files.map((path) => ({ path })), streaming: false },
+});
+
+test("each finished turn gets its time, words and files; a running turn gets nothing yet", () => {
+  const store = new ThreadStore();
+  store.apply(batch([
+    userItem("u1", 1, "Fix it"),
+    lead("l1", 2, "Looking.", 1_000, 4_000, ["src/a.ts"]),
+    lead("l2", 3, "Fixed.", 4_000, 9_500, ["src/b.ts", "src/a.ts"]),
+    userItem("u2", 4, "Again"),
+    lead("l3", 5, "On it.", 10_000, null),
+  ]), "open");
+  const running = turnFacts(store.items, true);
+  assert.deepEqual([...running.keys()], ["l2"]);
+  const first = running.get("l2")!;
+  assert.equal(first.ms, 8_500);
+  assert.equal(first.markdown, "Looking.\n\nFixed.");
+  assert.deepEqual(first.files.map((f) => f.path), ["src/b.ts", "src/a.ts"]);
+  // Once stopped the last turn closes, but a run without an end has no time.
+  const stopped = turnFacts(store.items, false);
+  assert.equal(stopped.get("l3")?.ms, null);
+  assert.equal(stopped.get("l3")?.markdown, "On it.");
 });

@@ -48,9 +48,14 @@ const highlight = (code: string, language: string): string => {
 const replies = new MarkdownIt({ html: false, linkify: true, breaks: true, highlight });
 const documents = new MarkdownIt({ html: false, linkify: true, breaks: false, highlight });
 // Wide tables scroll sideways instead of widening the column.
+// Code blocks carry a copy button, the same copy icon as everywhere else.
+const COPY_ICON = '<svg class="icon" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5h7.2v8.2H5.5zM3.3 10.5V2.3h7.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 for (const parser of [replies, documents]) {
   parser.renderer.rules.table_open = () => '<div class="md-table"><table>';
   parser.renderer.rules.table_close = () => "</table></div>";
+  const fence = parser.renderer.rules.fence!;
+  parser.renderer.rules.fence = (...args) =>
+    `<div class="md-code"><button type="button" class="tactile ghost copy-button md-copy" data-copy-code data-tip="Copy" aria-label="Copy code">${COPY_ICON}</button>${fence(...args)}</div>`;
 }
 
 // Finished text is cached, the least recently shown leaving first, so history
@@ -74,8 +79,18 @@ function renderMarkdown(text: string, keepLines: boolean, streaming: boolean): s
 }
 
 // Links in rendered text open in the browser; nothing navigates the window.
+// A code block's button copies its code.
 export function openLinks(event: MouseEvent): void {
-  const link = (event.target as Element | null)?.closest?.("a[href]");
+  const target = event.target as Element | null;
+  const copy = target?.closest?.("[data-copy-code]");
+  if (copy) {
+    const code = copy.parentElement?.querySelector("pre code")?.textContent ?? "";
+    void native.copy(code.replace(/\n$/, ""));
+    copy.setAttribute("data-tip", "Copied");
+    setTimeout(() => copy.setAttribute("data-tip", "Copy"), 1500);
+    return;
+  }
+  const link = target?.closest?.("a[href]");
   if (!link) return;
   event.preventDefault();
   void native.openURL((link as HTMLAnchorElement).href);
