@@ -149,7 +149,10 @@ struct TrunkView: View {
     // re-placing themselves inside one SwiftUI update while an accessibility
     // client read the window, so the app never returned to its event loop
     // (docs/product-contract.md#화면).
-    let rows = VStack(alignment: .leading, spacing: 20) {
+    // Product decision: spacing moves in 4pt steps and is wider between pieces
+    // than inside them: entries 24pt apart, a Lead's blocks 16pt, a name and its
+    // text 4pt. A relay under a Lead turn with no words sits at that 4pt.
+    let rows = VStack(alignment: .leading, spacing: 24) {
       // Long tasks open on their latest page; scrolling near the top loads
       // the page before it, which joins above what is shown.
       if historyLoading && !filling {
@@ -158,8 +161,14 @@ struct TrunkView: View {
       let visible = shown.filter { !unshown($0) }
       // A Lead entry right after another keeps the one name above both.
       let continuing = Set(zip(visible, visible.dropFirst()).compactMap { $0.value.byLead && $1.value.byLead ? $1.id : nil })
+      // A Lead entry followed by a relay or more of its words.
+      let joined = Set(zip(visible, visible.dropFirst()).compactMap { pair -> String? in
+        guard case .lead = pair.0.value else { return nil }
+        if case .branch = pair.1.value { return pair.0.id }
+        return pair.1.value.byLead ? pair.0.id : nil
+      })
       ForEach(visible) { item in
-        row(item, lastUser: lastUser, continues: continuing.contains(item.id))
+        row(item, lastUser: lastUser, continues: continuing.contains(item.id), joined: joined.contains(item.id))
           .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(coordinateSpace)).minY } action: { y in
             if item.id == shown.first?.id { memory.firstRow = (item.id, y) }
             guard var anchor = memory.prepend, anchor.id == item.id else { return }
@@ -239,8 +248,10 @@ struct TrunkView: View {
     .background(Palette.sheet)
   }
 
-  private func row(_ entry: TrunkEntry, lastUser: String?, continues: Bool) -> some View {
-    TrunkRow(entry: entry, state: state.row(entry.id), inspect: inspect, lastUser: lastUser == entry.id, continues: continues)
+  private func row(_ entry: TrunkEntry, lastUser: String?, continues: Bool, joined: Bool) -> some View {
+    TrunkRow(
+      entry: entry, state: state.row(entry.id), inspect: inspect, lastUser: lastUser == entry.id, continues: continues,
+      joined: joined)
       .equatable()
   }
 }
@@ -331,8 +342,10 @@ struct TrunkRow: View, @MainActor Equatable {
   let inspect: (TimelineReference) -> Void
   let lastUser: Bool
   let continues: Bool
+  let joined: Bool
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.entry == rhs.entry && lhs.state === rhs.state && lhs.lastUser == rhs.lastUser && lhs.continues == rhs.continues
+      && lhs.joined == rhs.joined
   }
   var body: some View {
     row.environment(\.trunkRowState, state).environment(\.trunkMarkdown, entry.markdown).environment(\.threadRender, entry.render)
@@ -348,14 +361,14 @@ struct TrunkRow: View, @MainActor Equatable {
     case .user(let id, let text, let delivery):
       UserBubble(text: text, delivery: delivery, flight: lastUser ? UserBubble.flight(text) : "bubble-" + id)
     case .notice(_, let text):
-      Text(text).font(Typeface.text(12.5)).foregroundStyle(Palette.fog).padding(.leading, 40)
+      Text(text).font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.leading, 40)
     case .problem(_, let text):
-      Text(text).font(Typeface.text(12.5)).foregroundStyle(Palette.red).textSelection(.enabled).padding(.leading, 40)
+      Text(text).font(Typeface.text(12)).foregroundStyle(Palette.red).textSelection(.enabled).padding(.leading, 40)
     case .question(_, let text, _):
       let words = MarkdownText(text: text, size: 13.5, lineSpacing: 4, parsed: entry.markdown[text]).textSelection(.enabled)
       if continues { words.continuing() } else { AuthorRow(symbol: .compass, name: "Lead") { words } }
     case .lead(let lead):
-      LeadView(lead: lead, inspect: inspect, continues: continues)
+      LeadView(lead: lead, inspect: inspect, continues: continues, joined: joined)
     case .branch(let branch):
       BranchView(id: entry.id, branch: branch, summary: entry.summary)
     }
@@ -375,11 +388,11 @@ struct AuthorRow<Name: View, Content: View>: View {
       tile.frame(width: 28, height: 28)
       VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 10) {
-          Text(name).font(Typeface.text(13.5, .semibold)).foregroundStyle(Palette.ink)
+          Text(name).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
           accessory
         }
         .frame(height: 28)
-        content.padding(.top, -1).padding(.bottom, 1).frame(maxWidth: .infinity, alignment: .leading)
+        content.padding(.top, 3).padding(.bottom, 1).frame(maxWidth: .infinity, alignment: .leading)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -407,17 +420,32 @@ private struct LeadView: View {
   let lead: TrunkLead
   let inspect: (TimelineReference) -> Void
   let continues: Bool
+  // The next entry is a relay or more of the Lead's words, which join this turn.
+  let joined: Bool
   @Environment(\.threadChat) private var chat
+  @Environment(\.trunkRowState) private var state
+  @Environment(\.threadRender) private var render
+  @Environment(\.doneShown) private var doneShown
   var body: some View {
     if continues {
       list(.all).continuing()
     } else if chat {
       AuthorRow(tile: { ProviderMark(provider: lead.provider, size: 7) }, name: ModelIdentity.title(lead.model), accessory: leadIn) {
-        list(leadIn == nil ? .all : .afterLeadIn)
+        list(below)
       }
+      .padding(.bottom, pulled)
     } else {
-      AuthorRow(symbol: .compass, name: "Lead", accessory: leadIn) { list(leadIn == nil ? .all : .afterLeadIn) }
+      AuthorRow(symbol: .compass, name: "Lead", accessory: leadIn) { list(below) }.padding(.bottom, pulled)
     }
+  }
+  private var below: BlockList.Part { leadIn == nil ? .all : .afterLeadIn }
+  // A turn with no words under its name keeps what joins it at the name-to-text
+  // gap rather than an entry apart.
+  private var pulled: CGFloat {
+    guard joined else { return 0 }
+    let shown = BlockList.shown(
+      lead.blocks, part: below, live: lead.live, opened: state?.opened ?? [], render: render, doneShown: doneShown)
+    return shown.isEmpty ? -16 : 0
   }
   // Thinking or work before the first words folds onto the name line.
   private var leadIn: AnyView? { BlockList.leadsIn(lead.blocks) ? AnyView(list(.leadIn)) : nil }
@@ -457,9 +485,9 @@ struct BranchView: View {
     HStack(alignment: .top, spacing: 10) {
       RoleTile(symbol: branch.symbol, size: 22)
         .onTapGesture { open(id) }.accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 3) {
+      VStack(alignment: .leading, spacing: 4) {
         Button { open(id) } label: {
-          Text("\(Text(branch.role).font(Typeface.text(13, .semibold)).foregroundColor(Palette.ink))\(Text(ask.map { "  " + $0 } ?? "").font(Typeface.text(13)).foregroundColor(Palette.fog))")
+          Text("\(Text(branch.role).font(Typeface.text(14, .medium)).foregroundColor(Palette.ink))\(Text(ask.map { "  " + $0 } ?? "").font(Typeface.text(14)).foregroundColor(Palette.fog))")
             .lineSpacing(3).lineLimit(Self.askLines).fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
@@ -475,7 +503,7 @@ struct BranchView: View {
     if branch.state == .now {
       HStack(spacing: 8) {
         Spinner(size: 10, color: Palette.fog)
-        Text(doing).font(Typeface.text(13)).foregroundStyle(Palette.quiet).lineLimit(1).truncationMode(.middle)
+        Text(doing).font(Typeface.text(14)).foregroundStyle(Palette.quiet).lineLimit(1).truncationMode(.middle)
         if let started = branch.startedMs {
           TimelineView(.periodic(from: .now, by: 1)) { context in
             Text(Clock.format(Int64(context.date.timeIntervalSince1970 * 1000) - started))
@@ -486,11 +514,11 @@ struct BranchView: View {
       .frame(height: 24)
     } else if let summary, !failed {
       Folded(lines: Self.reportLines) {
-        Text(summary.weighted(13)).font(Typeface.text(13)).lineSpacing(4).foregroundStyle(Palette.ink).textSelection(.enabled)
+        Text(summary.weighted(13)).font(Typeface.text(14)).lineSpacing(4).foregroundStyle(Palette.ink).textSelection(.enabled)
       }
     } else if let text = branch.summary {
       Folded(lines: Self.reportLines) {
-        Text(text).font(Typeface.text(13)).lineSpacing(4).foregroundStyle(failed ? Palette.red : Palette.ink).textSelection(.enabled)
+        Text(text).font(Typeface.text(14)).lineSpacing(4).foregroundStyle(failed ? Palette.red : Palette.ink).textSelection(.enabled)
       }
     }
   }
@@ -511,8 +539,8 @@ private struct LiveChip: View {
     Button(action: action) {
       HStack(spacing: 8) {
         RoleTile(symbol: part.symbol, size: 20)
-        Text(part.name).font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.ink)
-        Text("Back to latest").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet)
+        Text(part.name).font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink)
+        Text("Back to latest").font(Typeface.text(12)).foregroundStyle(Palette.quiet)
       }
       .padding(.leading, 5).padding(.trailing, 12).frame(height: 30)
       .background(Capsule().fill(Palette.card).elevation(.floating))
@@ -556,7 +584,7 @@ private struct BlockList: View {
     if part == .leadIn, let first = blocks.first {
       toggle(first).tint(Palette.ink)
     } else {
-      VStack(alignment: .leading, spacing: 12) {
+      VStack(alignment: .leading, spacing: 16) {
         ForEach(shownBlocks) { block in
           Group {
             if part == .afterLeadIn && block.id == blocks.first?.id { detail(block) } else { view(block) }
@@ -576,12 +604,22 @@ private struct BlockList: View {
   // A lead-in with nothing open below the name line takes no room, and the
   // closing line moves into the file card's header when the card shows.
   private var shownBlocks: [TrunkBlock] {
-    var shown = blocks
-    if part == .afterLeadIn, let first = shown.first, !hasDetail(first) { shown.removeFirst() }
+    Self.shown(blocks, part: part, live: live, opened: opened, render: render, doneShown: doneShown)
+  }
+  // The blocks drawn below the name line; LeadView asks too, to know when
+  // nothing is.
+  static func shown(
+    _ blocks: [TrunkBlock], part: Part, live: Bool, opened: Set<String>, render: ThreadRender, doneShown: Bool
+  ) -> [TrunkBlock] {
+    // A role call draws nothing here: the relay below carries it.
+    var shown = blocks.filter { if case .roleCall = $0 { false } else { true } }
+    if part == .afterLeadIn, let first = shown.first, !hasDetail(first, live: live, opened: opened, render: render) {
+      shown.removeFirst()
+    }
     if doneShown, case .prose(_, Self.doneLine, _, _, _)? = shown.last { shown.removeLast() }
     return shown
   }
-  private func hasDetail(_ block: TrunkBlock) -> Bool {
+  private static func hasDetail(_ block: TrunkBlock, live: Bool, opened: Set<String>, render: ThreadRender) -> Bool {
     switch block {
     case .thinking(let id, _, _, let streaming): opened.contains(id) || (streaming && live)
     case .work(let id, _): opened.contains(id) || !(render.work[id]?.commands ?? []).isEmpty
@@ -623,7 +661,7 @@ private struct BlockList: View {
         RoundedRectangle(cornerRadius: 8).strokeBorder(
           Palette.branch, style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
     case .status(_, let text):
-      Text(text).font(Typeface.text(11.5)).foregroundStyle(Palette.faint)
+      Text(text).font(Typeface.text(12)).foregroundStyle(Palette.faint)
     case .output(let id, let text, let streaming):
       VStack(alignment: .leading, spacing: 6) {
         Button {
@@ -653,7 +691,7 @@ private struct BlockList: View {
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 8) {
           Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
-          Text(first).font(Typeface.text(12.5)).lineLimit(2).textSelection(.enabled)
+          Text(first).font(Typeface.text(12)).lineLimit(2).textSelection(.enabled)
           if lines.count > 1 || first.count > 160 {
             LogToggle(open: opened.contains(id)) {
               scroll?.hold()
@@ -715,7 +753,7 @@ private struct BlockList: View {
     switch block {
     case .thinking(let id, _, let text, let streaming):
       if opened.contains(id) || (streaming && live) {
-        Text(text).font(Typeface.text(12.5)).lineSpacing(3).foregroundStyle(Palette.fog)
+        Text(text).font(Typeface.text(12)).lineSpacing(3).foregroundStyle(Palette.fog)
           .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
       }
     case .work(let id, let steps):
@@ -830,7 +868,7 @@ private struct CheckBlock: View {
           .truncationMode(.middle)
         Spacer(minLength: 8)
         HStack(spacing: 4) {
-          if let state = stateLabel { Text(state).font(Typeface.text(11.5)) }
+          if let state = stateLabel { Text(state).font(Typeface.text(12)) }
           if let ms = check.duration_ms { Text(Clock.format(ms)).font(Typeface.mono(11.5)) }
         }.foregroundStyle(check.state == .failed ? Palette.checkFailure : Palette.checkMuted)
         if check.state == .failed, !tail.isEmpty {
@@ -885,8 +923,8 @@ private struct CheckBlock: View {
   @ViewBuilder private var icon: some View {
     switch check.state {
     case .running: Spinner(size: 9, color: Palette.checkText)
-    case .passed: Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.checkText)
-    case .failed: Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Palette.checkFailure)
+    case .passed: Image(systemName: "checkmark").font(.system(size: 11, weight: .regular)).foregroundStyle(Palette.checkText)
+    case .failed: Image(systemName: "xmark").font(.system(size: 10, weight: .regular)).foregroundStyle(Palette.checkFailure)
     case .cancelled: Image(systemName: "minus.circle").font(.system(size: 11)).foregroundStyle(Palette.checkText)
     }
   }
@@ -921,7 +959,7 @@ struct UserBubble: View {
         ForEach(message.files, id: \.path) { AttachedPreview(file: $0) }
         if !message.body.isEmpty {
           Folded(lines: Self.foldLines, ground: Palette.soft) {
-            Text(message.body).font(Typeface.text(13.5)).lineSpacing(3).foregroundStyle(Palette.ink).textSelection(.enabled)
+            Text(message.body).font(Typeface.text(14)).lineSpacing(3).foregroundStyle(Palette.ink).textSelection(.enabled)
           }
         }
       }
@@ -934,7 +972,7 @@ struct UserBubble: View {
         ).fill(Palette.soft))
       .flight(flight)
       if let delivery {
-        Label(delivery, systemImage: "clock").font(Typeface.text(11)).foregroundStyle(Palette.faint)
+        Label(delivery, systemImage: "clock").font(Typeface.text(12)).foregroundStyle(Palette.faint)
           .labelStyle(.titleAndIcon)
       }
     }
@@ -1009,7 +1047,7 @@ private struct AuthorLine: View {
   var body: some View {
     HStack(spacing: 5) {
       ProviderMark(provider: author.provider, size: 6)
-      Text("\(Text(author.model).monospacedDigit()) wrote this").font(Typeface.text(11))
+      Text("\(Text(author.model).monospacedDigit()) wrote this").font(Typeface.text(12))
     }
     .foregroundStyle(Palette.fog)
     .accessibilityElement(children: .combine)
@@ -1019,7 +1057,7 @@ private struct AuthorLine: View {
 struct CutTag: View {
   let text: String
   var body: some View {
-    Text(text).font(Typeface.text(11)).foregroundStyle(Palette.fog)
+    Text(text).font(Typeface.text(12)).foregroundStyle(Palette.fog)
       .padding(.horizontal, 7).frame(height: 20)
       .overlay(
         Capsule().strokeBorder(Palette.branch, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
@@ -1046,7 +1084,7 @@ private struct LogToggle: View {
 struct Chevron: View {
   let open: Bool
   var body: some View {
-    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+    Image(systemName: "chevron.right").font(.system(size: 9, weight: .regular))
       .foregroundStyle(Palette.fog)
       .rotationEffect(.degrees(open ? 90 : 0))
   }
@@ -1107,20 +1145,20 @@ struct RoleConversationView: View {
   private var words: [TrunkBlock] { branch.blocks.steps.filter { if case .prose = $0 { true } else { false } } }
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 20) {
+      VStack(alignment: .leading, spacing: 24) {
         Button(action: back) {
           HStack(spacing: 7) {
-            Image(systemName: "chevron.left").font(.system(size: 9, weight: .semibold))
-            Text("Lead").font(Typeface.text(13))
+            Image(systemName: "chevron.left").font(.system(size: 9, weight: .regular))
+            Text("Lead").font(Typeface.text(14))
           }
           .foregroundStyle(Palette.quiet).contentShape(Rectangle())
         }
         .buttonStyle(.tactile(.ghost)).accessibilityLabel("Back to Lead").padding(.bottom, -5)
         HStack(spacing: 10) {
           RoleTile(symbol: branch.symbol, size: 28)
-          Text(branch.role).font(Typeface.text(15, .semibold)).foregroundStyle(Palette.ink)
+          Text(branch.role).font(Typeface.text(16, .medium)).foregroundStyle(Palette.ink)
           ProviderMark(provider: branch.provider, size: 6).padding(.leading, 6)
-          Text(branch.model).font(Typeface.text(12.5)).foregroundStyle(Palette.quiet).padding(.leading, -4)
+          Text(branch.model).font(Typeface.text(12)).foregroundStyle(Palette.quiet).padding(.leading, -4)
           Spacer()
           if model.canRestoreFiles && model.attemptFiles.canRewind,
             model.attemptFiles.snapshots?.attempt_id == branch.attemptID,
@@ -1129,16 +1167,16 @@ struct RoleConversationView: View {
               model.rewindFiles(attempt: branch.attemptID, role: branch.role, checkpoint: checkpoint)
               back()
             }
-            .buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+            .buttonStyle(.tactile(.ghost)).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
             .tip("Restore files to before this call, including later calls and your edits.")
           }
           if model.control?.running_role?.attempt_id == branch.attemptID {
             Button("Stop") { model.action(.stopRole(branch.attemptID)) }
-              .buttonStyle(.tactile(.ghost)).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+              .buttonStyle(.tactile(.ghost)).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
           }
         }
         AuthorRow(symbol: .compass, name: "Lead") {
-          Text(branch.title).font(Typeface.text(13.5)).lineSpacing(4).foregroundStyle(Palette.ink).textSelection(.enabled)
+          Text(branch.title).font(Typeface.text(14)).lineSpacing(4).foregroundStyle(Palette.ink).textSelection(.enabled)
         }
         if !render.activity.isEmpty || !commands.isEmpty {
           VStack(alignment: .leading, spacing: 13) {
@@ -1146,8 +1184,8 @@ struct RoleConversationView: View {
               withAnimation(Motion.ease) { actions.toggle() }
             } label: {
               HStack(spacing: 6) {
-                Text("Actions").font(Typeface.text(13))
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).rotationEffect(.degrees(actions ? 0 : -90))
+                Text("Actions").font(Typeface.text(14))
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .regular)).rotationEffect(.degrees(actions ? 0 : -90))
               }
               .foregroundStyle(Palette.quiet).contentShape(Rectangle())
             }
@@ -1183,8 +1221,8 @@ struct RoleConversationView: View {
     VStack(alignment: .leading, spacing: 9) {
       ForEach(render.activity) { line in
         HStack(spacing: 12) {
-          Image(systemName: "checkmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.quiet).frame(width: 12)
-          Text("\(Text(line.verb).font(Typeface.text(13)).foregroundColor(line.failed ? Palette.red : Palette.ink)) \(Text(shown(line)).font(line.mono ? Typeface.mono(12.5) : Typeface.text(13)))")
+          Image(systemName: "checkmark").font(.system(size: 9, weight: .regular)).foregroundStyle(Palette.quiet).frame(width: 12)
+          Text("\(Text(line.verb).font(Typeface.text(14)).foregroundColor(line.failed ? Palette.red : Palette.ink)) \(Text(shown(line)).font(line.mono ? Typeface.mono(12.5) : Typeface.text(14)))")
             .foregroundStyle(Palette.ink).lineLimit(2)
         }
       }
@@ -1194,12 +1232,12 @@ struct RoleConversationView: View {
             if record.running {
               Spinner(size: 11)
             } else {
-              Image(systemName: record.failed ? "xmark" : "checkmark").font(.system(size: 9, weight: .semibold))
+              Image(systemName: record.failed ? "xmark" : "checkmark").font(.system(size: 9, weight: .regular))
                 .foregroundStyle(record.failed ? Palette.red : Palette.quiet)
             }
           }
           .frame(width: 12)
-          Text("\(Text(record.running ? "Running" : "Ran").font(Typeface.text(13))) \(Text(record.command ?? "a command").font(Typeface.mono(12.5)))")
+          Text("\(Text(record.running ? "Running" : "Ran").font(Typeface.text(14))) \(Text(record.command ?? "a command").font(Typeface.mono(12.5)))")
             .foregroundStyle(Palette.ink).lineLimit(2).textSelection(.enabled)
           Spacer(minLength: 8)
           if let started = model.control?.running_commands?.first(where: { $0.attempt_id == branch.attemptID && $0.record_id == record.id })?.started_ms {

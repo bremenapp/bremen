@@ -113,6 +113,10 @@ nonisolated enum Palette {
 // ATSApplicationFontsPath). Hangul cascades to Pretendard inside either face.
 // Numbers are tabular, as on the canvas. Without the bundled fonts (tests,
 // harnesses) the system faces stand in.
+// Product decision: text uses three sizes, 12 for secondary lines, 14 for body
+// and 16 for headings; 20 and 24 are only for empty-state and error titles.
+// Names and emphasis are medium. Semibold is only for titles of 20pt and up and
+// for an unread task's title in the sidebar.
 enum Typeface {
   static func text(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
     font("Geist", size, weight) ?? .system(size: size, weight: weight).monospacedDigit()

@@ -159,7 +159,7 @@ struct RoleTile: View {
     ZStack {
       RoundedRectangle(cornerRadius: radius).fill(background)
       if symbol == .compass {
-        ProductMark().fill(solid ? Color.white : Palette.brassFill).frame(width: size * 0.7, height: size * 0.7)
+        ProductMark().fill(solid ? Color.white : dark ? Palette.brassFill : Palette.brass).frame(width: size * 0.7, height: size * 0.7)
       } else if drawn {
         Canvas { context, canvas in
           context.scaleBy(x: canvas.width / 16, y: canvas.height / 16)
@@ -169,7 +169,7 @@ struct RoleTile: View {
       } else {
         RoleMark(symbol: symbol, size: size * 0.64, color: first)
       }
-      if !solid && !dark && symbol != .compass {
+      if !solid && !dark {
         RoundedRectangle(cornerRadius: radius).strokeBorder(Palette.ink.opacity(0.13), lineWidth: 1)
       }
     }
@@ -179,12 +179,15 @@ struct RoleTile: View {
 
   private var radius: CGFloat { size >= 28 ? 7 : size >= 22 ? 6 : 5 }
   private var dark: Bool { solid || scheme == .dark }
+  // Product decision: in conversations and lists, marks are not solid ink. Role
+  // marks draw in quiet gray with 1.1–1.8pt strokes, and the Lead mark is a brass
+  // B on a soft tile with the same edge as role tiles. The island stays dark.
   private var background: Color {
     if solid { return symbol == .compass ? Palette.brass : Palette.Island.tile }
-    if symbol == .compass { return dark ? Palette.soft : Palette.ink }
+    if symbol == .compass { return Palette.soft }
     return dark ? Palette.soft : Palette.card
   }
-  private var first: Color { solid ? .white : Palette.ink }
+  private var first: Color { solid ? .white : Palette.quiet }
   // The light ink of a two-ink mark.
   private var second: Color { solid ? Color.white.opacity(0.42) : Palette.tileInk }
   private var drawn: Bool {
@@ -223,18 +226,18 @@ struct RoleTile: View {
       c.fill(dot(8, 8.7, 1.05), with: cut)
       c.fill(round(7.6, 9.6, 0.8, 3.4, 0.4), with: cut)
     case .nodes:
-      c.stroke(poly(pt(5.4, 4.8), pt(10.6, 7.3)), with: b, lineWidth: 1.4)
-      c.stroke(poly(pt(10.6, 8.7), pt(5.4, 11.2)), with: b, lineWidth: 1.4)
+      c.stroke(poly(pt(5.4, 4.8), pt(10.6, 7.3)), with: b, lineWidth: 1.1)
+      c.stroke(poly(pt(10.6, 8.7), pt(5.4, 11.2)), with: b, lineWidth: 1.1)
       c.fill(dot(3.8, 4, 2), with: a)
       c.fill(dot(12.2, 8, 2), with: a)
       c.fill(dot(3.8, 12, 2), with: b)
     case .code:
-      c.stroke(poly(pt(5.4, 4.4), pt(1.9, 8), pt(5.4, 11.6)), with: a, style: line(1.7))
-      c.stroke(poly(pt(10.6, 4.4), pt(14.1, 8), pt(10.6, 11.6)), with: a, style: line(1.7))
-      c.stroke(poly(pt(9.1, 3.2), pt(6.9, 12.8)), with: b, style: line(1.6))
+      c.stroke(poly(pt(5.4, 4.4), pt(1.9, 8), pt(5.4, 11.6)), with: a, style: line(1.3))
+      c.stroke(poly(pt(10.6, 4.4), pt(14.1, 8), pt(10.6, 11.6)), with: a, style: line(1.3))
+      c.stroke(poly(pt(9.1, 3.2), pt(6.9, 12.8)), with: b, style: line(1.2))
     case .magnifyingGlass:
-      c.stroke(dot(6.9, 6.9, 3.7), with: a, lineWidth: 1.9)
-      c.stroke(poly(pt(9.7, 9.7), pt(13, 13)), with: b, style: line(2.4))
+      c.stroke(dot(6.9, 6.9, 3.7), with: a, lineWidth: 1.4)
+      c.stroke(poly(pt(9.7, 9.7), pt(13, 13)), with: b, style: line(1.8))
     case .flask, .book:  // Research.
       var glass = Path()
       glass.move(to: pt(6.7, 3.1))

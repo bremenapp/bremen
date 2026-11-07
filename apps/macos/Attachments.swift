@@ -76,7 +76,7 @@ struct AttachedPreview: View {
       Image(nsImage: image).resizable().frame(width: image.size.width * scale, height: image.size.height * scale)
         .clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityLabel(file.name)
     } else {
-      Label(file.name, systemImage: "doc").font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+      Label(file.name, systemImage: "doc").font(Typeface.text(12)).foregroundStyle(Palette.ink)
     }
   }
 }
@@ -103,7 +103,7 @@ struct AttachmentChips: View {
         }
       }
       .frame(width: 34, height: 34).background(Palette.soft).clipShape(RoundedRectangle(cornerRadius: 5))
-      Text(item.name).font(Typeface.text(12.5)).foregroundStyle(Palette.ink).lineLimit(1)
+      Text(item.name).font(Typeface.text(12)).foregroundStyle(Palette.ink).lineLimit(1)
       Button { remove(item.id) } label: {
         Image(systemName: "xmark").font(.system(size: 9, weight: .medium)).foregroundStyle(Palette.fog)
       }

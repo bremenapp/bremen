@@ -81,7 +81,7 @@ struct ChoiceList: View {
       if filters {
         HStack(spacing: 8) {
           Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(Palette.fog)
-          TextField(filterPrompt, text: $query).textFieldStyle(.plain).font(Typeface.text(12.5))
+          TextField(filterPrompt, text: $query).textFieldStyle(.plain).font(Typeface.text(12))
             .focused($focused).onSubmit(pickActive)
         }
         .padding(.horizontal, 10).frame(height: 30)
@@ -92,7 +92,7 @@ struct ChoiceList: View {
         VStack(alignment: .leading, spacing: 1) {
           ForEach(Array(shown.enumerated()), id: \.element.id) { index, section in
             if let title = section.title {
-              Text(title).font(Typeface.text(11, .medium)).foregroundStyle(Palette.fog)
+              Text(title).font(Typeface.text(12, .medium)).foregroundStyle(Palette.fog)
                 .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 3)
             } else if index > 0 {
               // Untitled groups, such as Let Lead choose and the teams, part with a rule.
@@ -145,16 +145,16 @@ struct ChoiceList: View {
           .foregroundStyle(choice.recommended ? Palette.brass : Palette.ink)
           .lineLimit(1).truncationMode(.middle)
         if let tag = choice.tag {
-          Text(tag).font(Typeface.text(10.5)).foregroundStyle(Palette.fog)
+          Text(tag).font(Typeface.text(12)).foregroundStyle(Palette.fog)
             .padding(.horizontal, 5).frame(height: 16)
             .background(RoundedRectangle(cornerRadius: 4).fill(Palette.soft))
             .fixedSize()
         }
         Spacer(minLength: 8)
         if let detail = choice.detail {
-          Text(detail).font(Typeface.text(11.5)).foregroundStyle(Palette.fog).lineLimit(1)
+          Text(detail).font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1)
         }
-        Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.ink)
+        Image(systemName: "checkmark").font(.system(size: 10, weight: .regular)).foregroundStyle(Palette.ink)
           .frame(width: 12).opacity(choice.selected ? 1 : 0).accessibilityHidden(true)
       }
       .padding(.horizontal, 10).frame(height: choice.strong || choice.lead ? 38 : 28)

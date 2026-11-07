@@ -52,7 +52,7 @@ struct ChangesPane: View {
             Text("No saved starting point to compare against.").font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.vertical, 8)
           }
           if changes.files.isEmpty {
-            Text("No changed files").font(Typeface.text(12.5)).foregroundStyle(Palette.fog).padding(.vertical, 8)
+            Text("No changed files").font(Typeface.text(12)).foregroundStyle(Palette.fog).padding(.vertical, 8)
           }
           ForEach(changes.files, id: \.display_path) { file in FileRow(file: file) { open(file) } }
         }
@@ -82,7 +82,7 @@ struct FileRow: View {
       HStack(spacing: 10) {
         Text(letter).font(Typeface.text(12, .medium)).foregroundStyle(Palette.fog).frame(width: 12)
         VStack(alignment: .leading, spacing: 0) {
-          Text(name).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink).lineLimit(1).frame(height: 17.5)
+          Text(name).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink).lineLimit(1).frame(height: 17.5)
           if !folder.isEmpty { Text(folder).font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1).frame(height: 17.5) }
         }
         Spacer(minLength: 8)

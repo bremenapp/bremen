@@ -26,7 +26,7 @@ struct WorkspaceView: View {
         if let failure = model.startupFailure {
           VStack(alignment: .leading, spacing: 16) {
             Text("Couldn't open app data").font(Typeface.text(24, .semibold))
-            Text(failure).font(Typeface.text(13)).textSelection(.enabled)
+            Text(failure).font(Typeface.text(14)).textSelection(.enabled)
             Button("Try again") { model.open() }.buttonStyle(CardButton(primary: true))
           }.padding(32).frame(maxWidth: .infinity, maxHeight: .infinity).onPaper()
         } else if screen == .teams {
@@ -147,7 +147,7 @@ private struct ChatActions: View {
   var body: some View {
     HStack(spacing: 18) {
       Chooser(width: 260, sections: { folders }) {
-        Text("Make a task").font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.ink)
+        Text("Make a task").font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink)
       }
       Chooser(width: 260, filterPrompt: "Filter models", sections: {
         ModelChoices.sections(capabilities, checked: model.chatSettings?.model) { model.setChatModel($0.model) }
@@ -155,9 +155,9 @@ private struct ChatActions: View {
         HStack(spacing: 6) {
           if let chosen = model.chatSettings?.model {
             ProviderMark(provider: chosen.provider, size: 6)
-            Text(chosen.title).font(Typeface.text(12.5)).foregroundStyle(Palette.ink)
+            Text(chosen.title).font(Typeface.text(12)).foregroundStyle(Palette.ink)
           }
-          Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).foregroundStyle(Palette.ink)
+          Image(systemName: "chevron.down").font(.system(size: 7, weight: .regular)).foregroundStyle(Palette.ink)
         }
       }
       .disabled(model.control?.running == true)
@@ -281,13 +281,13 @@ struct IslandView: View {
     let done = row.status?.kind == .done
     return HStack(spacing: 8) {
       if done {
-        Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.brassFill)
+        Image(systemName: "checkmark").font(.system(size: 10, weight: .regular)).foregroundStyle(Palette.brassFill)
       } else {
         RoleTile(symbol: row.requesting_role?.symbol ?? .compass, size: 20, solid: true)
       }
-      Text(row.title ?? row.request.taskTitle).font(Typeface.text(12.5, .medium)).foregroundStyle(.white).lineLimit(1)
-      Text(note(row)).font(Typeface.text(12.5)).foregroundStyle(Palette.Island.note).fixedSize()
-      if rows.count > 1 { Text("+\(rows.count - 1)").font(Typeface.text(12.5)).foregroundStyle(Palette.Island.note).fixedSize() }
+      Text(row.title ?? row.request.taskTitle).font(Typeface.text(12, .medium)).foregroundStyle(.white).lineLimit(1)
+      Text(note(row)).font(Typeface.text(12)).foregroundStyle(Palette.Island.note).fixedSize()
+      if rows.count > 1 { Text("+\(rows.count - 1)").font(Typeface.text(12)).foregroundStyle(Palette.Island.note).fixedSize() }
       if !done { TurnDot(size: 6).padding(.leading, 2) }
     }
     .padding(.leading, done ? 12 : 5).padding(.trailing, 12).frame(height: 30)
@@ -344,7 +344,7 @@ private struct TaskPanel: View {
     let on = tab == value
     return Button { tab = value; select(nil) } label: {
       HStack(spacing: 6) {
-        Text(title).font(Typeface.text(13, on ? .semibold : .regular)).foregroundStyle(on ? Palette.ink : Palette.fog)
+        Text(title).font(Typeface.text(14, on ? .medium : .regular)).foregroundStyle(on ? Palette.ink : Palette.fog)
         if count > 0 { Text("\(count)").font(Typeface.text(12)).foregroundStyle(Palette.fog) }
       }
       .padding(.bottom, 16)
@@ -374,7 +374,7 @@ struct PlanPanel: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
         PanelLabel(text: "Goal")
-        Text(goal).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.ink).lineSpacing(3)
+        Text(goal).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink).lineSpacing(3)
         if let items = plan?.items, !items.isEmpty {
           PanelLabel(text: "To-do")
           ForEach(items) { item in
@@ -382,7 +382,7 @@ struct PlanPanel: View {
               ZStack {
                 if item.done {
                   Circle().fill(Palette.brand).frame(width: 14, height: 14)
-                  Image(systemName: "checkmark").font(.system(size: 7, weight: .bold)).foregroundStyle(Palette.onBrand)
+                  Image(systemName: "checkmark").font(.system(size: 7, weight: .regular)).foregroundStyle(Palette.onBrand)
                 } else if item.running == true {
                   Spinner(size: 10.5)
                 } else {
@@ -390,7 +390,7 @@ struct PlanPanel: View {
                 }
               }
               .frame(width: 16)
-              Text(item.text).font(Typeface.text(13, item.running == true ? .medium : .regular))
+              Text(item.text).font(Typeface.text(14, item.running == true ? .medium : .regular))
                 .foregroundStyle(item.done ? Palette.fog : Palette.ink).fixedSize(horizontal: false, vertical: true)
               Spacer(minLength: 0)
               if let role = item.role { RoleTile(symbol: role.symbol, size: 22) }
@@ -404,7 +404,7 @@ struct PlanPanel: View {
           ForEach(Array(decisions.enumerated()), id: \.offset) { _, decision in
             HStack(spacing: 10) {
               if let role = decision.source_role { RoleTile(symbol: role.symbol, size: 18) }
-              Text(decision.text).font(Typeface.text(13.5, .medium)).foregroundStyle(Palette.ink)
+              Text(decision.text).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
               Spacer(minLength: 0)
             }
             .padding(.vertical, 8)
@@ -426,7 +426,7 @@ private struct ChangesList: View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 8) {
         Glyph(kind: .branch, size: 13).foregroundStyle(Palette.quiet)
-        Text(model.workspace?.branch ?? "").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet).lineLimit(1)
+        Text(model.workspace?.branch ?? "").font(Typeface.text(12)).foregroundStyle(Palette.quiet).lineLimit(1)
         Spacer()
         WorkspaceOpenMenu(path: model.workspace?.retired == true ? nil : model.workspace?.path)
       }
@@ -463,9 +463,9 @@ private struct FileDiff: View {
       HStack(spacing: 8) {
         Button(action: back) {
           HStack(spacing: 8) {
-            Image(systemName: "chevron.left").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.fog)
+            Image(systemName: "chevron.left").font(.system(size: 9, weight: .regular)).foregroundStyle(Palette.fog)
             if let context { Text(context).font(Typeface.text(12)).foregroundStyle(Palette.fog) }
-            Text(name).font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
+            Text(name).font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
             Text(folder).font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1)
           }
           .frame(height: 44).contentShape(Rectangle())
@@ -474,7 +474,7 @@ private struct FileDiff: View {
         Spacer()
         if Self.previewable(file, root: root) {
           Button(previewing ? "Diff" : "Preview") { withAnimation(Motion.ease) { previewing.toggle() } }
-            .buttonStyle(.tactile(.ghost)).font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.ink)
+            .buttonStyle(.tactile(.ghost)).font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink)
         }
         FileCounts(file: file)
       }
@@ -504,8 +504,8 @@ private struct WorkspaceOpenMenu: View {
       Button("Terminal") { open(URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")) }
     } label: {
       HStack(spacing: 5) {
-        Text("Open").font(Typeface.text(12.5, .medium)).foregroundStyle(Palette.ink)
-        Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).foregroundStyle(Palette.ink)
+        Text("Open").font(Typeface.text(12, .medium)).foregroundStyle(Palette.ink)
+        Image(systemName: "chevron.down").font(.system(size: 7, weight: .regular)).foregroundStyle(Palette.ink)
       }
     }
     .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().disabled(path == nil)
@@ -545,8 +545,8 @@ struct ResultChips: View {
                 Link(destination: url) {
                   HStack(spacing: 8) {
                     PullRequestGlyph(state: pr.state, size: 12)
-                    Text("#\(pr.number)").font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink)
-                    if let title = pr.title { Text(title).font(Typeface.text(13)).foregroundStyle(Palette.added).lineLimit(1) }
+                    Text("#\(pr.number)").font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink)
+                    if let title = pr.title { Text(title).font(Typeface.text(14)).foregroundStyle(Palette.added).lineLimit(1) }
                   }
                   .padding(.horizontal, 12).frame(height: 32).background(card(8))
                 }
@@ -580,14 +580,14 @@ private struct ChangedFiles: View {
       Button { open(nil) } label: {
         HStack(spacing: 8) {
           // The task's closing line leads the card instead of a line of its own above it.
-          Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.ink)
-          Text("Task complete").font(Typeface.text(13, .medium)).foregroundStyle(Palette.ink).padding(.trailing, 4)
-          Text(files.count == 1 ? "1 file changed" : "\(files.count) files changed").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet)
+          Image(systemName: "checkmark").font(.system(size: 10, weight: .regular)).foregroundStyle(Palette.ink)
+          Text("Task complete").font(Typeface.text(14, .medium)).foregroundStyle(Palette.ink).padding(.trailing, 4)
+          Text(files.count == 1 ? "1 file changed" : "\(files.count) files changed").font(Typeface.text(12)).foregroundStyle(Palette.quiet)
           HStack(spacing: 6) {
             if added > 0 { Text("+\(added)").foregroundStyle(Palette.quiet) }
             if removed > 0 { Text("−\(removed)").foregroundStyle(Palette.fog) }
           }
-          .font(Typeface.text(12.5)).monospacedDigit()
+          .font(Typeface.text(12)).monospacedDigit()
           Spacer(minLength: 12)
           if let branch {
             Glyph(kind: .branch, size: 12).foregroundStyle(Palette.fog)
@@ -601,7 +601,7 @@ private struct ChangedFiles: View {
         Rectangle().fill(Palette.hair).frame(height: 1)
         Button { open(file.display_path) } label: {
           HStack(spacing: 8) {
-            Text((file.display_path as NSString).lastPathComponent).font(Typeface.text(13)).foregroundStyle(Palette.ink).lineLimit(1)
+            Text((file.display_path as NSString).lastPathComponent).font(Typeface.text(14)).foregroundStyle(Palette.ink).lineLimit(1)
             let folder = (file.display_path as NSString).deletingLastPathComponent
             if !folder.isEmpty { Text(folder).font(Typeface.text(12)).foregroundStyle(Palette.fog).lineLimit(1).truncationMode(.head) }
             Spacer(minLength: 12)
@@ -614,7 +614,7 @@ private struct ChangedFiles: View {
       if files.count > Self.shown {
         Rectangle().fill(Palette.hair).frame(height: 1)
         Button { open(nil) } label: {
-          Text("\(files.count - Self.shown) more").font(Typeface.text(12.5)).foregroundStyle(Palette.quiet)
+          Text("\(files.count - Self.shown) more").font(Typeface.text(12)).foregroundStyle(Palette.quiet)
             .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(.tactile(.row, radius: 0))
@@ -634,7 +634,7 @@ struct ErrorLine: View {
   let close: () -> Void
   var body: some View {
     HStack(alignment: .top, spacing: 8) {
-      Text(text).font(Typeface.text(12.5)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+      Text(text).font(Typeface.text(12)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
       if opensSettings { FolderAccessButton() }
       Button(action: close) { Image(systemName: "xmark").font(.system(size: 10)) }.buttonStyle(.plain)
     }.foregroundStyle(tone)
