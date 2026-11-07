@@ -4,7 +4,7 @@ import { AppModel } from "./app/model";
 import { native, on } from "./native/host";
 import { loadSidebarChoices } from "./screens/Sidebar";
 import { find } from "./screens/thread/FindBar";
-import { App } from "./ui/App";
+import { App } from "./screens/App";
 import { showDialog } from "./ui/Modal";
 import { watchTips } from "./ui/tips";
 import "./ui/theme.css";

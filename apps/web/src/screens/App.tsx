@@ -2,12 +2,12 @@
 // island over both, and the one modal and chooser layers.
 import type { AppModel } from "../app/model";
 import { useStore } from "../app/store";
-import { Island } from "../screens/Island";
-import { NewTaskScreen } from "../screens/NewTask";
-import { Sidebar } from "../screens/Sidebar";
-import { TaskScreen } from "../screens/TaskScreen";
-import { ChooserHost } from "./Chooser";
-import { ModalHost } from "./Modal";
+import { Island } from "./Island";
+import { NewTaskScreen } from "./NewTask";
+import { Sidebar } from "./Sidebar";
+import { TaskScreen } from "./TaskScreen";
+import { ChooserHost } from "../ui/Chooser";
+import { ModalHost } from "../ui/Modal";
 
 export function App({ model }: { model: AppModel }) {
   const screen = useStore(model.store, (s) => s.screen);

@@ -6,7 +6,7 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit -p .",
-    "test": "node build.mjs --tests && node --test ../../target/web-tests/*.mjs"
+    "test": "node build.mjs --tests && node --test --test-force-exit ../../target/web-tests/*.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.4",
