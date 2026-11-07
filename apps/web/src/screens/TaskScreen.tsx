@@ -2,6 +2,7 @@
 import type { AppModel } from "../app/model";
 import { useStore } from "../app/store";
 import { rowTitle } from "../app/text";
+import { Button, Glyph } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
 import { Composer, LeadStopRow, ServerStrip, UsageStrip } from "./Composer";
 import { Thread } from "./thread/Thread";
@@ -19,6 +20,13 @@ export function TaskScreen({ model, id }: { model: AppModel; id: number }) {
         {/* Product decision: a screen's header is 52pt; the title stops short of the island. */}
         <header class="screen-bar" data-tauri-drag-region>
           <span class="task-title">{title}</span>
+          <span class="spacer" />
+          {chat ? null : (
+            <Button tactile="ghost" class="screen-bar-action" tip="Open Browser (⇧⌘B)" aria-label="Open Browser"
+              onClick={() => model.openBrowser()}>
+              <Glyph kind="globe" />
+            </Button>
+          )}
         </header>
         <Thread model={model} chat={chat} openRole={() => {}} />
         <TaskBottom model={model} />

@@ -103,6 +103,9 @@ export const native = {
   pasteAttachments: () => command<{ paths: string[]; temporary: boolean } | null>("paste_attachments").then((v) => v ?? null),
   pasteText: (text: string) => command<string>("paste_text", { text }),
   discardPasted: (path: string) => command<void>("discard_pasted", { path }),
+  // The task's browser window; without an address it shows the task's server
+  // as its suggested address.
+  openBrowser: (task: number, project: string, url?: string) => command<void>("open_browser", { task, project, url }),
   defaultsGet: async (key: DefaultsKey) => (await command<string | null>("defaults_get", { key })) ?? null,
   defaultsSet: (key: DefaultsKey, value: string) => command<void>("defaults_set", { key, value }),
   openPrivacySettings: () => command<void>("open_privacy_settings"),
@@ -116,7 +119,7 @@ export interface ShellEvents {
   // The window was shown or hidden, or the app changed activity.
   visibility: { visible: boolean; active: boolean };
   // Menu commands.
-  command: "newTask" | "togglePane" | "openSettings" | "quit";
+  command: "newTask" | "togglePane" | "openSettings" | "openBrowser" | "quit";
   // Edit > Find.
   find: "show" | "next" | "previous" | "selection";
   // The first close of the window, before its notice was seen.
@@ -125,6 +128,9 @@ export interface ShellEvents {
   "open-task": number;
   // Files dropped at a point in the page.
   attach: { paths: string[]; x: number; y: number };
+  // A note the user wrote in the browser window, for the task's composer.
+  // Its pictures are temporary files, removed once imported.
+  "browser-note": { task_id: number; text: string; paths: string[] };
   // A context menu item was picked.
   "context-menu": string;
 }

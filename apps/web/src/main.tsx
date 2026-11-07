@@ -31,10 +31,12 @@ on("command", (name) => {
     case "quit": void quit(); break;
     case "newTask": model.startNewTask(); break;
     case "openSettings": model.setScreen("settings"); break;
+    case "openBrowser": model.openBrowser(); break;
     // The right panel arrives with the panel screens.
     case "togglePane": break;
   }
 });
+on("browser-note", (note) => model.browserNote(note));
 // Files dropped on a message box attach to it.
 on("attach", ({ paths, x, y }) => {
   const box = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-attach]");

@@ -54,6 +54,8 @@ pub enum ToolKind {
     Modify,
     Search,
     Command,
+    /// A step in the in-app browser; its target is the address it opened.
+    Browse,
     Other,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -436,7 +438,7 @@ impl ToolMetadata {
             "grep_search" => (ToolKind::Search, "SearchPath"),
             "webSearch" | "WebSearch" | "WebFetch" | "read_url_content" => (ToolKind::Search, ""),
             // The browser's address is its target; the step shows the action.
-            "mcp__app_team__team_browser" | "team_browser" => (ToolKind::Other, "url"),
+            "mcp__app_team__team_browser" | "team_browser" => (ToolKind::Browse, "url"),
             _ => (ToolKind::Other, ""),
         };
         let targets = input

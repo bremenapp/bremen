@@ -8,7 +8,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSImageCompressionFactor};
-use objc2_foundation::{MainThreadMarker, NSDictionary, NSError, NSNumber, NSString};
+use objc2_foundation::{MainThreadMarker, NSDictionary, NSError, NSNumber, NSRect, NSString};
 use objc2_web_kit::{WKContentWorld, WKSnapshotConfiguration, WKWebView};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -127,11 +127,7 @@ impl Step<'_> {
 
     /// Runs the page script in the client world, apart from the page's own scripts.
     fn script(&mut self, step: serde_json::Value) -> Result<String> {
-        let body = format!("{}\nreturn await bremen({step});", include_str!("page.js"));
-        // SAFETY: the client world is WebKit's shared world for app scripts.
-        self.eval(body, |main| unsafe {
-            WKContentWorld::defaultClientWorld(main)
-        })
+        self.eval(page_script(&step), client_world)
     }
 
     /// The page's console log, kept by console.js in the page's own world.
@@ -164,26 +160,52 @@ impl Step<'_> {
 
     fn screenshot(&mut self) -> Result<Image> {
         self.main(STEP, |view, main, reply| {
-            // SAFETY: plain configuration of WebKit objects on the main thread;
-            // the block lives until WebKit calls it.
-            unsafe {
-                let config = WKSnapshotConfiguration::new(main);
-                let scale = view
-                    .window()
-                    .map_or(2.0, |window| window.backingScaleFactor());
-                let width = view.bounds().size.width;
-                if width * scale > SHOT_WIDTH {
-                    config.setSnapshotWidth(Some(&NSNumber::new_f64(SHOT_WIDTH / scale)));
-                }
-                let block = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
-                    let _ = reply.send(match image.as_ref() {
-                        Some(image) => jpeg(image),
-                        None => Err(failure(error, "WebKit couldn't take the screenshot")),
-                    });
-                });
-                view.takeSnapshotWithConfiguration_completionHandler(Some(&config), &block);
-            }
+            snapshot(view, main, None, move |image| {
+                let _ = reply.send(image);
+            });
         })
+    }
+}
+
+/// The page script with one step to run, as a function body.
+pub(super) fn page_script(step: &serde_json::Value) -> String {
+    format!("{}\nreturn await bremen({step});", include_str!("page.js"))
+}
+
+pub(super) fn client_world(main: MainThreadMarker) -> Retained<WKContentWorld> {
+    // SAFETY: the client world is WebKit's shared world for app scripts.
+    unsafe { WKContentWorld::defaultClientWorld(main) }
+}
+
+/// The visible page, or a box of it in view points, as JPEG at most
+/// `SHOT_WIDTH` pixels wide.
+pub(super) fn snapshot(
+    view: &WKWebView,
+    main: MainThreadMarker,
+    rect: Option<NSRect>,
+    done: impl Fn(Result<Image>) + 'static,
+) {
+    // SAFETY: plain configuration of WebKit objects on the main thread; the
+    // block lives until WebKit calls it.
+    unsafe {
+        let config = WKSnapshotConfiguration::new(main);
+        let scale = view
+            .window()
+            .map_or(2.0, |window| window.backingScaleFactor());
+        if let Some(rect) = rect {
+            config.setRect(rect);
+        }
+        let width = rect.map_or_else(|| view.bounds().size.width, |r| r.size.width);
+        if width * scale > SHOT_WIDTH {
+            config.setSnapshotWidth(Some(&NSNumber::new_f64(SHOT_WIDTH / scale)));
+        }
+        let block = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
+            done(match image.as_ref() {
+                Some(image) => jpeg(image),
+                None => Err(failure(error, "WebKit couldn't take the screenshot")),
+            });
+        });
+        view.takeSnapshotWithConfiguration_completionHandler(Some(&config), &block);
     }
 }
 
@@ -276,7 +298,7 @@ impl Driver for ShellDriver {
             stopped,
         };
         step.check()?;
-        chrome::home(&window, request.home.clone());
+        chrome::home(&window, request.home.clone(), request.task_id);
         chrome::status(
             &window,
             format!("{} is {}", request.actor, verb(&request.action)),

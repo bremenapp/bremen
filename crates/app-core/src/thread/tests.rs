@@ -609,6 +609,46 @@ fn work_summary_counts_paths_once_and_keeps_failure_tone() {
     assert!(matches!(phrases.last().unwrap().tone, Tone::Failed));
 }
 #[test]
+fn browser_steps_read_as_browser_use_not_commands() {
+    let rows: Vec<Row> = ["http://localhost:20000/", ""]
+        .iter()
+        .enumerate()
+        .map(|(n, url)| {
+            let mut event = row_fixture(n as i64 + 1, 2, TimelineKind::Tool, "");
+            let targets = if url.is_empty() {
+                serde_json::json!([])
+            } else {
+                serde_json::json!([{"path":url,"additions":null,"deletions":null}])
+            };
+            event.payload = Some(serde_json::from_value(serde_json::json!({"kind":"tool","activity":{
+                "turn_id":"t","item_id":n.to_string(),"status":"Completed","metadata":{"kind":"browse",
+                "targets":targets,"working_directory":null,"command":null}
+            }})).unwrap());
+            let mut row = Row::new(&event);
+            row.apply(&event);
+            row
+        })
+        .collect();
+    let chapter = chapter_fixture(2, "worker", Some(1));
+    let input = Input {
+        chapters: BTreeMap::from([(2, chapter.clone())]),
+        ..Default::default()
+    };
+    let item = input.section(&chapter, &rows.iter().collect::<Vec<_>>(), true, true);
+    let render = RenderFacts::new(&item);
+    let phrases: Vec<_> = render.work["all"]
+        .phrases
+        .iter()
+        .map(|p| (p.verb.as_str(), p.count, p.noun.as_str()))
+        .collect();
+    assert_eq!(phrases, [("Browsed", 2, "steps")]);
+    let line = render.activity.last().unwrap();
+    assert_eq!(
+        (line.verb.as_str(), line.text.as_str()),
+        ("Browsed", "2 steps")
+    );
+}
+#[test]
 fn a_running_multi_line_command_shows_its_first_line() {
     let mut event = row_fixture(1, 2, TimelineKind::Tool, "");
     event.payload = Some(

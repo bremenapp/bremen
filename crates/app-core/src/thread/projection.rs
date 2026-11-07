@@ -560,6 +560,7 @@ impl Tools {
                     ToolKind::Search => tally.searches += 1,
                     ToolKind::Modify => tally.modified.extend(paths),
                     ToolKind::Command | ToolKind::Other => tally.commands += 1,
+                    ToolKind::Browse => tally.browses += 1,
                 },
             }
         }
@@ -805,6 +806,10 @@ fn live_label(rows: &[&Row]) -> Option<String> {
         }
         ToolKind::Read => name.map_or_else(|| "Reading a file".into(), |n| format!("Reading {n}")),
         ToolKind::Search => "Searching".into(),
+        ToolKind::Browse => activity.metadata.targets.first().map_or_else(
+            || "Using the browser".into(),
+            |t| format!("Opening {}", crate::browser::host(&t.path)),
+        ),
         ToolKind::Command | ToolKind::Other => match activity
             .metadata
             .command

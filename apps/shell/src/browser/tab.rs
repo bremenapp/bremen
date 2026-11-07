@@ -64,6 +64,35 @@ pub fn open(app: &AppHandle, project: &Path, data: &Path) -> Result<Arc<Tab>> {
     Ok(tab)
 }
 
+/// The user opens the task's window: it comes forward and offers the task's
+/// server. An address opens only if it is a web page.
+pub fn show(
+    app: &AppHandle,
+    project: &Path,
+    data: &Path,
+    task: i64,
+    url: Option<&str>,
+) -> Result<()> {
+    let url = url
+        .map(|url| {
+            browser::allowed_url(url)?;
+            url.parse::<tauri::Url>()
+                .context("The address is not a URL")
+        })
+        .transpose()?;
+    let tab = open(app, project, data)?;
+    let window = app
+        .get_webview_window(&tab.label)
+        .context("The browser window closed")?;
+    chrome::home(&window, app_desktop::task_port::home(task), task);
+    if let Some(url) = url {
+        window.navigate(url)?;
+    }
+    window.show()?;
+    window.set_focus()?;
+    Ok(())
+}
+
 fn build(
     app: &AppHandle,
     label: &str,

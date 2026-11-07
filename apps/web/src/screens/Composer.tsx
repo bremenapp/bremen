@@ -406,7 +406,11 @@ export function ServerStrip({ model }: { model: AppModel }) {
           <span class="server-name">{server.role?.name ?? "Server"}</span>
           <span class="server-endpoints selectable">{server.endpoints.map((e) => `${e.address}:${e.port}`).join(", ")}</span>
           <span class="spacer" />
-          <Button tactile="ghost" class="server-stop" onClick={() => model.stopServer(server)}>Stop</Button>
+          {server.endpoints[0] ? (
+            <Button tactile="ghost" class="server-action"
+              onClick={() => model.openBrowser(server.endpoints[0]?.port)}>Open</Button>
+          ) : null}
+          <Button tactile="ghost" class="server-action" onClick={() => model.stopServer(server)}>Stop</Button>
         </div>
       ))}
     </div>

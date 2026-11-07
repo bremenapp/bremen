@@ -56,3 +56,34 @@ test("a folder's files for @ are read once, then again after a while", async () 
   await model.mentionFiles("/projects/demo");
   assert.equal(reads, 1);
 });
+
+test("a browser note joins the task's draft with its picture, and the browser opens for the task", async () => {
+  shell.commands.bootstrap = () => ({ dataDirectory: "/data" });
+  shell.core = (request) => {
+    switch (request.op) {
+      case "open":
+      case "home": return { ok: true, data: home({ tasks: [task(7)] }) };
+      case "open_task": return { ok: true, data: view([]) };
+      case "task_plan": return { ok: true, data: { goal: "", items: [], decisions: [] } };
+      case "import_attachment":
+        return { ok: true, data: { id: "a1", task_id: 7, name: "Browser note.jpg", path: "/data/attachments/a1.jpg", bytes: 2842, sha256: "0" } };
+      default: return { ok: false, error: `No fake reply for ${request.op}` };
+    }
+  };
+  const model = new AppModel();
+  await model.open();
+  await settle();
+  model.openTask(7);
+  await settle();
+  model.setDraft("Also check the footer.");
+  model.browserNote({ task_id: 7, text: "This button overlaps.", paths: ["/tmp/bremen-paste-1/5/Browser note.jpg"] });
+  await settle();
+  assert.equal(model.store.state.draft, "Also check the footer.\n\nThis button overlaps.");
+  assert.deepEqual(model.store.state.attachments.map((a) => a.name), ["Browser note.jpg"]);
+  assert.deepEqual(shell.calls.find((c) => c.cmd === "discard_pasted")?.args, { path: "/tmp/bremen-paste-1/5/Browser note.jpg" });
+
+  model.openBrowser(20060);
+  await settle();
+  assert.deepEqual(shell.calls.find((c) => c.cmd === "open_browser")?.args,
+    { task: 7, project: "/projects/demo", url: "http://localhost:20060" });
+});

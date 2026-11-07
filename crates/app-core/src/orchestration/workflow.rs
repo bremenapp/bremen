@@ -914,6 +914,7 @@ fn browser_request(
     }
     Ok(crate::browser::Request {
         project,
+        task_id: task.id,
         actor,
         home,
         action,

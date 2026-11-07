@@ -20,6 +20,7 @@ macro_rules! app_commands {
             paste_attachments,
             paste_text,
             discard_pasted,
+            open_browser,
             defaults_get,
             defaults_set,
             open_privacy_settings,

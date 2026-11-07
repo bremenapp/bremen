@@ -303,6 +303,8 @@ export const ToolTally = obj({
   searches: int,
   modified: arr(str),
   commands: int,
+  // Steps in the in-app browser; absent in tallies saved before it.
+  browses: optional(int),
   failed: int,
   declined: int,
 });

@@ -358,7 +358,9 @@
 .server-row { height: 30px; display: flex; align-items: center; gap: 10px; }
 .server-name { width: 92px; flex: none; font-size: 14px; font-weight: 500; }
 .server-endpoints { font-size: 14px; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.server-stop { font-size: 12px; font-weight: 500; }
+.server-action { font-size: 12px; font-weight: 500; }
+/* Product decision: the header's actions are 28pt squares, like the sidebar's gear. */
+.screen-bar-action { width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--quiet); }
 
 /* ---- One sheet for everything that waits for the user ---- */
 .wait-sheet {

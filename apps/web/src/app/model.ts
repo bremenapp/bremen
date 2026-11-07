@@ -1,6 +1,6 @@
 // The page's app state and its link to the core: what the screens show and
 // when they read the core. The shell keeps only the window and macOS services.
-import { call, native, NativeFailure } from "../native/host";
+import { call, native, NativeFailure, type ShellEvents } from "../native/host";
 import { actions, requests, type LimitChoice, type NativeRequest, type RoleBinding, type TaskAction } from "../native/requests";
 import type { JSONValue } from "../native/schema";
 import type {
@@ -1583,8 +1583,7 @@ export class AppModel {
     this.folderFiles.set(folder, { at: Date.now(), list });
     return list;
   }
-  attach(source: string, newTask: boolean, done: () => void = () => {}): void {
-    const task = this.s.selected;
+  attach(source: string, newTask: boolean, done: () => void = () => {}, task = this.s.selected): void {
     const owner = newTask ? { draftID: this.attachmentDraftID } : { taskID: task ?? undefined };
     call(requests.importAttachment(source, owner)).then(
       (record) => {
@@ -1603,6 +1602,28 @@ export class AppModel {
         this.failed(error);
       },
     );
+  }
+  // Opens the in-app browser for the shown task: at a server's port on this
+  // Mac, or with the task's own development server as its suggested address.
+  openBrowser(port?: number): void {
+    const row = this.taskRows().find((r) => r.id === this.s.selected);
+    if (!row || this.isChat(row.id)) return;
+    const url = port === undefined ? undefined : `http://localhost:${port}`;
+    native.openBrowser(row.id, row.project, url).catch((error) => this.failed(error));
+  }
+  // A note the user wrote in the browser: its text joins the task's draft and
+  // its picture is attached, and the user sends it to the Lead as any message.
+  browserNote(note: ShellEvents["browser-note"]): void {
+    if (this.s.closing) return;
+    const task = note.task_id;
+    const add = (draft: string) => (draft.trim() ? `${draft}\n\n${note.text}` : note.text);
+    if (this.s.selected === task) {
+      this.setDraft(add(this.s.draft));
+    } else {
+      this.drafts.set(task, add(this.drafts.get(task) ?? ""));
+      this.openTask(task);
+    }
+    for (const path of note.paths) this.attach(path, false, () => void native.discardPasted(path), task);
   }
   removeAttachment(id: string, newTask: boolean): void {
     if (!newTask) {

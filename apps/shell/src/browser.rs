@@ -4,6 +4,8 @@
 //! land; this module applies those rules to `WebKit`.
 mod chrome;
 mod driver;
+mod note;
 mod tab;
 
 pub use driver::ShellDriver;
+pub use tab::show;
