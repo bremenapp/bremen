@@ -119,6 +119,12 @@ pub fn open_path(app: AppHandle, path: String, with: Option<String>) -> Result<(
     }
 }
 
+/// The number the page's preview addresses use for a workspace folder.
+#[tauri::command]
+pub fn allow_preview(root: String) -> Result<usize, String> {
+    crate::preview::allow(&root)
+}
+
 #[tauri::command]
 pub fn copy_text(text: String) {
     native::pasteboard::write_string(&text);

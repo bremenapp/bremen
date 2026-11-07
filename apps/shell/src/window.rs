@@ -1,5 +1,5 @@
 //! The app's life: the one window, its events, and quitting.
-use crate::{attachments, browser, commands, menu, native};
+use crate::{attachments, browser, commands, menu, native, preview};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::utils::config::BackgroundThrottlingPolicy;
@@ -28,6 +28,7 @@ pub fn run() {
         .manage(native::Activity::default())
         .invoke_handler(app_commands!(handlers))
         .register_asynchronous_uri_scheme_protocol(attachments::SCHEME, attachments::serve)
+        .register_asynchronous_uri_scheme_protocol(preview::SCHEME, preview::serve)
         .menu(menu::build)
         .on_menu_event(menu::handle)
         .setup(|app| {

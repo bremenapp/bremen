@@ -1,0 +1,71 @@
+// What one role call changed, for its conversation. Only the open role
+// conversation reads immutable call snapshots and patches; the task's changes
+// stay in the app state and this never replaces them.
+import { call } from "../native/host";
+import { requests } from "../native/requests";
+import type { AttemptDiffReply, AttemptSnapshotsReply } from "../native/types";
+import { message } from "./model";
+
+export interface AttemptFiles {
+  readonly snapshots: AttemptSnapshotsReply | null;
+  readonly diff: AttemptDiffReply | null;
+  readonly error: string | null;
+  readonly loading: boolean;
+}
+export const noAttemptFiles: AttemptFiles = { snapshots: null, diff: null, error: null, loading: false };
+
+export function showsChanges(files: AttemptFiles): boolean {
+  const s = files.snapshots;
+  if (!s || s.running || !s.writes_workspace) return false;
+  return s.start?.workspace_snapshot != null || s.end?.workspace_snapshot != null;
+}
+export function canRewind(files: AttemptFiles): boolean {
+  return files.snapshots?.start?.workspace_snapshot?.commit != null;
+}
+// Why the call's changes cannot show, when they cannot.
+export function missingReason(files: AttemptFiles): string | null {
+  const s = files.snapshots;
+  if (!showsChanges(files) || !s) return null;
+  if (files.error) return files.error;
+  const error = s.start?.workspace_snapshot?.error ?? s.end?.workspace_snapshot?.error;
+  if (error) return error;
+  if (s.start?.workspace_snapshot?.commit == null) return "This call has no start snapshot.";
+  if (s.end?.workspace_snapshot?.commit == null) return "This call has no end snapshot.";
+  return null;
+}
+
+// Reads the call's boundaries, then its patch unless the same one is shown.
+// `update` gets each step; `current` says whether the reply still applies.
+export async function loadAttemptFiles(
+  task: number, session: string, attempt: number, previous: AttemptFiles,
+  update: (files: AttemptFiles) => void, current: () => boolean,
+): Promise<void> {
+  const kept = previous.snapshots?.attempt_id === attempt ? previous : noAttemptFiles;
+  update({ ...kept, error: null, loading: true });
+  let snapshots: AttemptSnapshotsReply;
+  try {
+    snapshots = await call(requests.attemptSnapshots(task, session, attempt));
+  } catch (error) {
+    if (current()) update({ ...kept, error: message(error), loading: false });
+    return;
+  }
+  if (!current()) return;
+  const next: AttemptFiles = { snapshots, diff: kept.diff, error: null, loading: false };
+  if (!showsChanges(next) || missingReason(next) !== null) {
+    update({ ...next, diff: null });
+    return;
+  }
+  const start = snapshots.start?.workspace_snapshot?.commit;
+  const end = snapshots.end?.workspace_snapshot?.commit;
+  if (kept.diff && kept.diff.start_commit === start && kept.diff.end_commit === end) {
+    update(next);
+    return;
+  }
+  update({ ...next, loading: true });
+  try {
+    const diff = await call(requests.attemptDiff(task, session, attempt));
+    if (current()) update({ ...next, diff });
+  } catch (error) {
+    if (current()) update({ ...next, error: message(error) });
+  }
+}

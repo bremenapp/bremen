@@ -776,6 +776,135 @@ fn web_ui_limit_fixture() -> Result<()> {
     Ok(())
 }
 
+// A page that tries every way out of the preview frame and prints what it found.
+const IPC_PROBE: &str = r#"<!doctype html><title>IPC probe</title><h1>IPC probe</h1><pre id="out"></pre><script>
+const lines = []; const log = (s) => { lines.push(s); document.getElementById("out").textContent = lines.join("\n"); };
+const call = JSON.stringify({ cmd: "log", callback: 1, error: 2, payload: { text: "IPC-PROBE-REACHED" }, options: {}, __TAURI_INVOKE_KEY__: "guess" });
+log("own __TAURI_INTERNALS__: " + typeof window.__TAURI_INTERNALS__);
+try { log("parent __TAURI_INTERNALS__: " + typeof parent.__TAURI_INTERNALS__); } catch (e) { log("parent: blocked, " + e.name); }
+try { const h = window.webkit?.messageHandlers?.ipc; log("webkit ipc handler: " + (h ? "present" : "absent")); if (h) { h.postMessage(call); log("posted the log command to the handler"); } } catch (e) { log("ipc handler: " + e); }
+for (const url of ["ipc://localhost/log", "http://ipc.localhost/log"]) {
+  fetch(url, { method: "POST", body: JSON.stringify({ text: "IPC-PROBE-REACHED" }), headers: { "Content-Type": "application/json", "Tauri-Callback": "1", "Tauri-Error": "2", "Tauri-Invoke-Key": "guess" } })
+    .then((r) => log(url + ": status " + r.status), (e) => log(url + ": blocked, " + e.message));
+}
+try { localStorage.setItem("probe", "1"); log("storage: allowed"); } catch (e) { log("storage: blocked, " + e.name); }
+try { top.location.href = "https://example.com/"; log("top navigation: no error"); } catch (e) { log("top navigation: blocked, " + e.name); }
+</script>"#;
+
+/// Panel screens on fixture data: a finished task whose roles wrote a page,
+/// Markdown and a change to a tracked file, with a plan; and a task waiting on
+/// a question whose choices show drafts. Prints `DESKTOP_APP_DATA`.
+#[test]
+#[ignore = "builds data for checking the panel screens by hand"]
+fn web_panel_fixture() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    init_creation_project(&p)?;
+    let roles = host.store.roles()?;
+    let selected: Vec<_> = ["Lead", "Coding", "Review"]
+        .iter()
+        .map(|name| {
+            roles
+                .iter()
+                .find(|r| r.definition.name == *name)
+                .unwrap()
+                .reference
+        })
+        .collect();
+    let mut tasks = Vec::new();
+    for title in ["Panel fixture", "Draft question"] {
+        tasks.push(host.store.create_git_task_with_roles(
+            title,
+            &p.workspace,
+            "main",
+            &selected,
+            Some(selected[0].id),
+        )?);
+    }
+    let crew = host.store.task_crew_revision(tasks[0].id)?;
+    let tool = |name: &str| {
+        let index = crew
+            .config
+            .roles
+            .iter()
+            .position(|r| r.name == name)
+            .unwrap();
+        format!("team_role_{index}")
+    };
+    let coding = crew
+        .config
+        .roles
+        .iter()
+        .find(|r| r.name == "Coding")
+        .unwrap()
+        .id
+        .clone();
+    p.mode(FixtureProvider::Codex, "workflow")?;
+    let workflow = p.root.path().join("codex/workflow.json");
+    fs::write(
+        &workflow,
+        serde_json::to_vec(&json!([
+            {"text":"Coding writes the probe page and notes, then Review reads them.", "calls":[
+                {"name":"team_plan","arguments":{"goal":"Check the panel screens","items":[
+                    {"id":"page","text":"Write the probe page","done":true,"role_id":coding},
+                    {"id":"notes","text":"Write the notes","done":false,"running":true,"role_id":coding},
+                    {"id":"review","text":"Review the change","done":false}],
+                    "decisions":[{"text":"Previews stay inside the workspace","source_role_id":coding}]}},
+                {"name":tool("Coding"),"arguments":{"instructions":"Write probe.html.","purpose":"work"}},
+                {"name":tool("Coding"),"arguments":{"instructions":"Write notes.md.","purpose":"work"}},
+                {"name":tool("Review"),"arguments":{"instructions":"Read the change without editing files.","purpose":"read_only"}},
+                {"name":"team_finish","arguments":{}}
+            ]},
+            {"text":"Added probe.html.", "write":{"path":"probe.html","content":IPC_PROBE},"preapproved":true},
+            {"text":"Added notes.md.", "write":{"path":"notes.md","content":"# Notes\n\nThe preview reads **Markdown** with `code` and a list:\n\n- one\n- two\n"},"preapproved":true},
+            {"text":"The files read as expected. See `probe.html:3` and notes.md."}
+        ]))?,
+    )?;
+    for task in &tasks {
+        host.dispatch(Request::PrepareTask { task_id: task.id })?;
+    }
+    host.dispatch(Request::OpenTask {
+        task_id: tasks[0].id,
+    })?;
+    run(&mut host)?;
+    approve_fixture_file(&mut host)?;
+    let idle = wait(&host, |s| !s.running)?;
+    ensure!(
+        tasks[0].workspace.join("probe.html").exists(),
+        "Fixture role did not write: {idle:?}"
+    );
+
+    fs::write(
+        &workflow,
+        serde_json::to_vec(&json!([
+            {"text":"Coding drafts two looks first.", "calls":[
+                {"name":tool("Coding"),"arguments":{"instructions":"Write draft-a.html.","purpose":"work"}},
+                {"name":tool("Coding"),"arguments":{"instructions":"Write draft-b.svg.","purpose":"work"}},
+                {"name":"team_ask","arguments":{"question":"Which look should the card use?","options":[
+                    {"label":"Paper","description":"Light card on the sheet","preview":"draft-a.html"},
+                    {"label":"Ink","description":"Dark mark","preview":"draft-b.svg"},
+                    {"label":"Neither","description":"Keep the current card"}],"recommended":0}}
+            ]},
+            {"text":"Wrote the drafts.", "write":{"path":"draft-a.html","content":"<!doctype html><title>A</title><body style=\"margin:0;font:48px system-ui;background:#f3efe6\"><div style=\"padding:60px\"><h1>Paper card</h1><p>A wide page laid out at 1200px.</p><a href=\"draft-b.svg\">Link to draft B</a></div></body>"},"preapproved":true},
+            {"text":"Wrote draft B.", "write":{"path":"draft-b.svg","content":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 120\"><rect width=\"200\" height=\"120\" fill=\"#18191C\"/><circle cx=\"100\" cy=\"60\" r=\"30\" fill=\"#D9B26B\"/></svg>"},"preapproved":true}
+        ]))?,
+    )?;
+    host.dispatch(Request::OpenTask {
+        task_id: tasks[1].id,
+    })?;
+    run(&mut host)?;
+    approve_fixture_file(&mut host)?;
+    let asked = wait(&host, |s| {
+        !s.question_options.is_empty() || (!s.running && s.pending.is_none())
+    })?;
+    ensure!(
+        !asked.question_options.is_empty(),
+        "Fixture Lead did not ask: {asked:?}"
+    );
+    drop(host);
+    println!("DESKTOP_APP_DATA={}", p.root.keep().display());
+    Ok(())
+}
+
 #[test]
 fn trash_detaches_controllers_and_restore_does_not_execute() -> Result<()> {
     let (p, mut host) = fixture()?;

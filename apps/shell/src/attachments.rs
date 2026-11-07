@@ -52,7 +52,7 @@ fn inside(root: &Path, path: &str) -> Option<PathBuf> {
     file.starts_with(&root).then_some(file)
 }
 
-fn content_type(file: &Path) -> &'static str {
+pub fn content_type(file: &Path) -> &'static str {
     let extension = file
         .extension()
         .and_then(|e| e.to_str())
@@ -69,7 +69,7 @@ fn content_type(file: &Path) -> &'static str {
     }
 }
 
-fn refused(status: StatusCode) -> Response<Vec<u8>> {
+pub fn refused(status: StatusCode) -> Response<Vec<u8>> {
     let mut response = Response::new(Vec::new());
     *response.status_mut() = status;
     response

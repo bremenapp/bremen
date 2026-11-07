@@ -4,6 +4,7 @@ import { AppModel } from "./app/model";
 import { native, on } from "./native/host";
 import { loadSidebarChoices } from "./screens/Sidebar";
 import { find } from "./screens/thread/FindBar";
+import { togglePane } from "./app/pane";
 import { App } from "./screens/App";
 import { showDialog } from "./ui/Modal";
 import { watchTips } from "./ui/tips";
@@ -16,6 +17,10 @@ import "./screens/screens.css";
 import "./screens/settings.css";
 import "./screens/teams.css";
 import "./screens/limit.css";
+import "./ui/files.css";
+import "./screens/panel/panel.css";
+import "./screens/thread/role.css";
+import "./screens/thread/result.css";
 
 declare const __VALIDATE__: boolean;
 // Debug builds report page errors to the shell's log (BREMEN_WEB_LOG=1).
@@ -35,8 +40,7 @@ on("command", (name) => {
     case "newTask": model.startNewTask(); break;
     case "openSettings": model.setScreen("settings"); break;
     case "openBrowser": model.openBrowser(); break;
-    // The right panel arrives with the panel screens.
-    case "togglePane": break;
+    case "togglePane": togglePane(); break;
   }
 });
 on("browser-note", (note) => model.browserNote(note));

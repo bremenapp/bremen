@@ -87,3 +87,8 @@ export function basename(path: string): string {
   const trimmed = path.replace(/\/+$/, "");
   return trimmed.slice(trimmed.lastIndexOf("/") + 1);
 }
+// The folder part of a path, "" for a name alone.
+export function dirname(path: string): string {
+  const trimmed = path.replace(/\/+$/, "");
+  return trimmed.slice(0, Math.max(0, trimmed.lastIndexOf("/")));
+}
