@@ -11,7 +11,7 @@ use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSButton, NSColor, NSEventModifierFlags, NSImageSymbolConfiguration, NSPopover,
     NSPopoverBehavior, NSStackView, NSTextField, NSTextView, NSUserInterfaceLayoutOrientation,
-    NSView, NSViewController,
+    NSViewController,
 };
 use objc2_foundation::{
     MainThreadMarker, NSEdgeInsets, NSPoint, NSRect, NSRectEdge, NSSize, NSString,
@@ -21,10 +21,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use tauri::Emitter;
 
+// page.js posts to `webkit.messageHandlers.bremenNote`; the names must match.
 const HANDLER: &str = "bremenNote";
 
 struct Draft {
     target: Target,
+    /// What the user pointed at, in the web view's points.
+    rect: NSRect,
     task: Option<i64>,
     words: Retained<NSTextView>,
     popover: Retained<NSPopover>,
@@ -58,7 +61,13 @@ define_class!(
                 return;
             };
             let label = &self.ivars().label;
-            chrome::picking(label, false);
+            chrome::picked(label);
+            // Escape posts {"cancel": true}; anything else is what the user pointed at.
+            let cancelled = serde_json::from_str::<serde_json::Value>(&body)
+                .is_ok_and(|message| message["cancel"] == true);
+            if cancelled {
+                return;
+            }
             if let Ok(target) = serde_json::from_str::<Target>(&body) {
                 compose(label, target);
             }
@@ -190,7 +199,7 @@ fn compose(label: &str, target: Target) {
         NSPoint::new(x, y),
         NSSize::new(width.max(1.0), height.max(1.0)),
     );
-    let shown = chrome::with_view(label, |view: &NSView| {
+    let shown = chrome::with_view(label, |view| {
         popover.showRelativeToRect_ofView_preferredEdge(rect, view, NSRectEdge::MaxY);
     });
     if shown.is_none() {
@@ -204,6 +213,7 @@ fn compose(label: &str, target: Target) {
             label.to_owned(),
             Draft {
                 target,
+                rect,
                 task,
                 words,
                 popover,
@@ -228,16 +238,12 @@ fn send(label: &str) {
     };
     draft.popover.close();
     let text = browser::note(&draft.target, &words);
-    let [x, y, width, height] = draft.target.rect;
-    let rect = NSRect::new(
-        NSPoint::new(x, y),
-        NSSize::new(width.max(1.0), height.max(1.0)),
-    );
-    let label = label.to_owned();
-    chrome::web(&label.clone(), move |view| {
-        let Some(main) = MainThreadMarker::new() else {
-            return;
-        };
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let rect = draft.rect;
+    let owner = label.to_owned();
+    chrome::with_view(label, move |view| {
         driver::snapshot(view, main, Some(rect), move |image| {
             let paths: Vec<String> = image
                 .ok()
@@ -251,7 +257,7 @@ fn send(label: &str) {
                     serde_json::json!({ "task_id": task, "text": text, "paths": paths, "temporary": true }),
                 );
             }
-            chrome::say(&label, "Note sent to Lead");
+            chrome::say(&owner, "Note sent to Lead");
         });
     });
 }

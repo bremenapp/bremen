@@ -11,7 +11,7 @@ use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSBezelStyle, NSButton,
     NSButtonType, NSImage, NSLayoutAttribute, NSLayoutConstraintOrientation,
     NSLayoutPriorityDefaultLow, NSMenu, NSStackView, NSTextField,
-    NSTitlebarAccessoryViewController, NSUserInterfaceLayoutOrientation, NSView, NSWindow,
+    NSTitlebarAccessoryViewController, NSUserInterfaceLayoutOrientation, NSWindow,
 };
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSPoint, NSString};
 use objc2_web_kit::WKWebView;
@@ -84,7 +84,9 @@ define_class!(
             let label = &self.ivars().label;
             // The on-off button has already flipped its own state.
             let on = VIEWS.with_borrow(|views| views.get(label).is_some_and(|v| v.pick.state() != 0));
-            picking(label, on);
+            if let Some(main) = MainThreadMarker::new() {
+                with_view(label, |view| note::pick(view, main, on));
+            }
         }
 
         #[unsafe(method(goBack:))]
@@ -338,7 +340,7 @@ pub fn install(window: &WebviewWindow, project: &Path) {
             );
         });
         // After the views are in place: on the main thread this runs at once.
-        let kept = label.clone();
+        let kept = label;
         let _ = window.with_webview(move |webview| {
             let Some(main) = MainThreadMarker::new() else {
                 return;
@@ -391,22 +393,15 @@ pub fn task(label: &str) -> Option<i64> {
 }
 
 /// Runs `act` with the window's web view on the main thread, if it is there.
-pub fn with_view<T>(label: &str, act: impl FnOnce(&NSView) -> T) -> Option<T> {
-    VIEWS.with_borrow(|views| views.get(label)?.view.as_deref().map(|view| act(view)))
+pub fn with_view<T>(label: &str, act: impl FnOnce(&WKWebView) -> T) -> Option<T> {
+    VIEWS.with_borrow(|views| views.get(label)?.view.as_deref().map(act))
 }
 
-/// Starts or ends pointing in the page, and shows it on the button.
-pub fn picking(label: &str, on: bool) {
-    let Some(main) = MainThreadMarker::new() else {
-        return;
-    };
+/// The page ended pointing: the button shows it is off.
+pub fn picked(label: &str) {
     VIEWS.with_borrow(|views| {
-        let Some(views) = views.get(label) else {
-            return;
-        };
-        views.pick.setState(isize::from(on));
-        if let Some(view) = &views.view {
-            note::pick(view, main, on);
+        if let Some(views) = views.get(label) {
+            views.pick.setState(0);
         }
     });
 }

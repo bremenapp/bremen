@@ -174,6 +174,7 @@ async function bremen(step) {
   // The result goes to the shell through a handler only this world can reach.
   const pick = () => {
     if (state.unpick) return;
+    // The shell's note.rs registers this handler name for the client world only.
     const post = (message) => webkit.messageHandlers.bremenNote.postMessage(JSON.stringify(message));
     const hover = overlay(`div{${FRAME}}`);
     const area = overlay(`div{${FRAME};border-style:dashed;display:none}`);
@@ -200,7 +201,9 @@ async function bremen(step) {
           }
           return;
         }
-        under = e.target instanceof Element ? e.target : null;
+        const next = e.target instanceof Element ? e.target : null;
+        if (next === under) return;
+        under = next;
         if (under) place(hover.frame, under.getBoundingClientRect());
       },
       pointerdown: (e) => {
