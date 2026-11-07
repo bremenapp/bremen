@@ -61,21 +61,18 @@ pub struct Bootstrap {
 }
 
 /// Where the core keeps its data: `DESKTOP_APP_DATA`, else Application Support.
+pub fn data_directory(app: &AppHandle) -> tauri::Result<PathBuf> {
+    Ok(match std::env::var_os("DESKTOP_APP_DATA") {
+        Some(path) => PathBuf::from(path),
+        None => app.path().data_dir()?.join(&Product::current().storage_id),
+    })
+}
+
 #[tauri::command]
 pub fn bootstrap(app: AppHandle) -> Result<Bootstrap, String> {
-    let data_directory = match std::env::var_os("DESKTOP_APP_DATA") {
-        Some(path) => PathBuf::from(path),
-        None => app
-            .path()
-            .data_dir()
-            .map_err(text)?
-            .join(&Product::current().storage_id),
-    };
-    // Attached pictures show from Bremen's own copies, and from nowhere else.
-    app.asset_protocol_scope()
-        .allow_directory(data_directory.join("attachments"), true)
-        .map_err(text)?;
-    Ok(Bootstrap { data_directory })
+    Ok(Bootstrap {
+        data_directory: data_directory(&app).map_err(text)?,
+    })
 }
 
 /// The page drew its first frame: show the window, which starts hidden so it

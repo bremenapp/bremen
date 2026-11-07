@@ -3,6 +3,8 @@ import json, os, sys, time, sqlite3, hashlib, subprocess, shlex, threading, re, 
 from contextlib import contextmanager
 from pathlib import Path
 root = Path(__file__).parent
+if os.environ.get('BREMEN_PORT'):
+    with (root/'ports').open('a') as log: log.write(os.environ['BREMEN_PORT']+'\n')
 
 @contextmanager
 def native_records_lock():

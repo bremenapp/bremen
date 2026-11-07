@@ -270,7 +270,7 @@ impl CodexAttempt {
             .tools
             .pending
             .front()
-            .is_some_and(|call| call.name.starts_with("work_"))
+            .is_some_and(|call| call.name.starts_with("work_") || call.name == crate::browser::TOOL)
         {
             return Ok(self.tools.pending.pop_front());
         }

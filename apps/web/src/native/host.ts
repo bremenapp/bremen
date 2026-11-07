@@ -72,9 +72,9 @@ async function command<T>(name: string, args?: Record<string, unknown>): Promise
 }
 
 // A saved local file the page may show, such as an attached picture. The shell
-// serves only Bremen's attachment folder this way.
+// serves only Bremen's attachment folder, to this window alone.
 export function assetURL(path: string): string {
-  return inShell() ? convertFileSrc(path) : path;
+  return inShell() ? convertFileSrc(path, "attachment") : path;
 }
 
 export const native = {

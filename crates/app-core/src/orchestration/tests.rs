@@ -532,12 +532,17 @@ fn standalone_chat_has_no_report_contract_or_coordination_tools() -> Result<()> 
         [f.flow.task_id],
     )?;
     let attempt = f.parent()?;
-    assert!(crate::role_tools::Tools::for_attempt(&f.store, &attempt)?
-        .specs
-        .is_empty());
+    assert!(
+        crate::role_tools::Tools::for_attempt(&f.store, &attempt, true)?
+            .specs
+            .is_empty()
+    );
     assert_eq!(
         session_instructions(&f.store, &attempt)?,
-        "Respond to the user's messages in their language. Use the available CLI tools when needed for their request."
+        format!(
+            "Respond to the user's messages in their language. Use the available CLI tools when needed for their request.\n{}",
+            crate::task_port::instruction(attempt.task_id)
+        )
     );
     for resumed in [false, true] {
         let (input, _) = prompt::build(&f.store, &f.flow, &f.flow.source, true, resumed)?;

@@ -11,6 +11,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - 화면과 앱 껍데기는 SwiftUI에서 Tauri 껍데기와 웹 페이지로 옮기는 중이다. 옮기는 동안 `scripts/build-macos.sh`의 기본 빌드는 Swift 앱이고, `--tauri`가 새 앱을 같은 번들 ID와 서명으로 만든다.
 - `apps/web`은 TypeScript와 Preact로 쓴 페이지다. `scripts/build-web.sh`가 esbuild로 페이지를 묶고, `apps/shell`이 빌드할 때 묶인 페이지를 실행 파일에 넣는다. 페이지가 화면 상태를 가지며, `apps/web/src/native/types.ts`의 스키마 하나가 Native 응답의 타입과 런타임 검사를 함께 정의한다.
 - `apps/shell`은 Tauri 껍데기다. 창 하나에 웹뷰 하나를 앱이 끝날 때까지 두고, 페이지의 `core` 요청을 전용 스레드에서 `app-desktop`의 `request`로 그대로 넘기며, 변경 알림은 `observe`로 받아 이벤트로 전한다. 메인 창의 권한(`apps/shell/capabilities/main.json`)은 Bremen 명령과 이벤트 수신뿐이고, 플러그인은 Rust에서만 부른다.
+- 첨부 그림은 `apps/shell/src/attachments.rs`의 `attachment` 스킴이 메인 창에만, 데이터 폴더의 첨부 안 파일만 준다. 사용자 정의 스킴은 브라우저 탭을 포함한 모든 웹뷰가 보므로 Tauri의 asset 프로토콜은 쓰지 않는다.
 - 껍데기에는 창·메뉴·종료 확인·절전·Dock 배지·파일 선택·클립보드·알림·외부 링크와 경로 열기만 남긴다. tao가 처리하지 않는 `applicationShouldTerminate:`는 `apps/shell/src/native.rs`가 앱 델리게이트에 더해, Dock이나 로그아웃의 종료도 페이지의 확인을 거친다. 어떤 경로로 끝나든 종료 이벤트에서 코어 종료를 끝까지 부른다.
 
 ## 웹 화면
@@ -100,6 +101,14 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - 화면 담당자는 승인 선택지·요청 역할과 대기 수·Plan 출처·멈춤 사유·Chat 설정·역할 중단과 복원·실행 시간·서버 목록과 중단을 연결한다. 코어 구현과 화면 연결·실구독 검증은 별도로 확인한다.
 - `scripts/check-native-core.sh`는 화면과 독립적으로 Native 응답을 디코딩하고 Swift와 웹 페이지가 만든 요청을 Rust로 되돌려 확인한다. 검사 코드는 `apps/macos/Bridge/CoreContractCheck.swift`와 `apps/web/contract/check.ts`에 둔다.
 - `tools/test-cli`는 실제 샌드박스 검사에 쓰는 Codex·Claude의 npm 의존성과 잠금 파일을 둔다. 일반 검사는 모의 CLI를 사용하고, `scripts/check.sh`의 전체 검사는 `scripts/check-cli.sh`를 별도 단계로 실행해 파일·프로세스 보호와 승인 범위를 확인하며, `.github/dependabot.yml`의 업데이트 PR도 같은 전체 검사를 거친다.
+
+## 앱 안 브라우저
+
+- `crates/app-core/src/task_port.rs`는 작업 ID에서 포트 블록을 계산한다. 저장하지 않고 같은 함수로 다시 구하며, Claude·Codex 연결이 CLI 프로세스 환경에 `BREMEN_PORT`를 넣고 `session_instructions`가 범위를 한 줄로 더한다. 브라우저 요청은 그 작업의 개발 서버 주소를 `home`으로 함께 넘긴다.
+- `crates/app-core/src/browser.rs`는 `team_browser` 도구의 명세·입력 해석과 코드 규칙을 둔다. 열 수 있는 주소(http·https·about:blank), 프레임이 불러올 수 있는 주소, 프로젝트 폴더에서 정하는 프로필 ID, 다운로드 경로를 결정적인 함수로 정하고, 드라이버가 돌려준 글과 오류를 하나의 표시된 블록에 넣어 신뢰하지 않는 데이터로 넘긴다. 코어는 창을 모르고 호스트가 `browser::attach`로 등록한 `Driver`만 부른다.
+- `crates/app-core/src/role_tools`는 드라이버가 등록된 동안 시작한 Task 실행에 브라우저 명세를 더한다. Lead는 팀 도구와 함께, 역할은 브라우저만 받으며 Claude의 도구 제외 목록은 도구 유무가 아니라 Lead 여부로 정한다. 호스트 도구를 지원하지 않는 CLI의 역할은 브라우저 없이 실행한다. 브라우저 호출은 다른 팀 도구와 달리 대화의 도구 단계로 기록하고, Codex에서도 역할 전환 경계를 기다리지 않는다.
+- `crates/app-core/src/orchestration/workflow.rs`는 Lead와 역할의 같은 턴 처리에서 브라우저 호출을 실행한다. 프로필은 작업 워크트리가 아닌 원본 프로젝트 폴더로 정하고, 드라이버는 대기 중에도 작업 취소를 확인한다. 스크린숏은 Claude MCP의 `image`, Codex 동적 도구의 `inputImage`로 전달하며 저장 기록에는 넣지 않는다.
+- `apps/shell/src/browser`는 Tauri 창 하나를 프로젝트마다 열고 capability를 주지 않는다. `tab.rs`는 프로필·내비게이션·새 창·다운로드 규칙을 WebKit에 적용하고, `chrome.rs`는 뒤로·앞으로·새로고침·주소·기본 브라우저에서 열기·역할 멈춤 버튼과 Clear Browsing Data 메뉴를 AppKit 제목 표시줄 액세서리로 그려 페이지가 건드리지 못하게 하며 작업 중인 역할은 창 부제목에 보인다. `driver.rs`는 작업자 스레드의 요청을 메인 스레드의 WKWebView로 옮기고 Stop·역할 멈춤·앱 종료를 50ms마다 확인하며, `page.js`는 WebKit의 client content world에서 읽기·클릭·입력·스크롤과 동작 위치 표시를, `console.js`는 페이지 world에서 콘솔 오류 수집을 맡는다. 앱 종료는 코어 종료 전에 드라이버를 닫고 등록을 해제한다.
 
 ## 저장 이력 호환
 

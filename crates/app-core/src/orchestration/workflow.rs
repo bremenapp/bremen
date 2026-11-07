@@ -736,6 +736,16 @@ impl<H: Host> Runner<'_, H> {
                     session.role_result(&call.receipt, message, false)?;
                     continue;
                 }
+                if call.name == crate::browser::TOOL {
+                    let output = match browser_request(store, attempt, call.arguments) {
+                        Ok(request) => crate::browser::run(request, &mut || {
+                            self.host.cancelled(Active::Model(id)).unwrap_or(true)
+                        }),
+                        Err(error) => crate::browser::Output::failed(error.to_string()),
+                    };
+                    session.browser_result(&call.receipt, output)?;
+                    continue;
+                }
                 if call.name == crate::role_tools::TITLE {
                     // The first valid title is final; later calls succeed without
                     // changing it so the lead has no reason to retry.
@@ -883,6 +893,33 @@ impl<H: Host> Runner<'_, H> {
     }
 }
 
+fn browser_request(
+    store: &Store,
+    attempt: &Attempt,
+    arguments: serde_json::Value,
+) -> Result<crate::browser::Request> {
+    let task = store.task(attempt.task_id)?;
+    let project = store
+        .git_workspace(task.id)?
+        .map_or(task.workspace, |git| git.source);
+    let actor = store
+        .attempt_role_identity(attempt.id)?
+        .map_or_else(|| attempt.assignment.role.clone(), |r| r.name);
+    let home = crate::task_port::home(task.id);
+    let mut action = crate::browser::action(arguments)?;
+    if let crate::browser::Action::Open { url } = &mut action {
+        if url.is_empty() {
+            url.clone_from(&home);
+        }
+    }
+    Ok(crate::browser::Request {
+        project,
+        actor,
+        home,
+        action,
+    })
+}
+
 pub(super) fn role_request(
     crew: &CrewRevision,
     _flow: &Workflow,
@@ -922,9 +959,14 @@ pub(crate) struct Prompt {
     pub input: PromptInput,
 }
 pub(crate) fn session_instructions(store: &Store, attempt: &Attempt) -> Result<String> {
-    if store.is_standalone_chat(attempt.task_id)? {
-        return Ok("Respond to the user's messages in their language. Use the available CLI tools when needed for their request.".into());
-    }
-    let crew = store.task_crew_revision(attempt.task_id)?;
-    prompt::session_rules(&attempt.assignment, &crew.config)
+    let rules = if store.is_standalone_chat(attempt.task_id)? {
+        "Respond to the user's messages in their language. Use the available CLI tools when needed for their request.".into()
+    } else {
+        let crew = store.task_crew_revision(attempt.task_id)?;
+        prompt::session_rules(&attempt.assignment, &crew.config)?
+    };
+    Ok(format!(
+        "{rules}\n{}",
+        crate::task_port::instruction(attempt.task_id)
+    ))
 }
