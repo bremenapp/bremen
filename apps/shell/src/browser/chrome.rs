@@ -2,16 +2,16 @@
 //! forward, reload, the address, open in the default browser, stop roles and a
 //! menu with Clear Browsing Data. Pages cannot reach them; the window's
 //! subtitle says which role acts.
-use super::tab;
+use super::{note, tab};
 use app_desktop::browser;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSBezelStyle, NSButton,
-    NSImage, NSLayoutAttribute, NSLayoutConstraintOrientation, NSLayoutPriorityDefaultLow, NSMenu,
-    NSStackView, NSTextField, NSTitlebarAccessoryViewController, NSUserInterfaceLayoutOrientation,
-    NSWindow,
+    NSButtonType, NSImage, NSLayoutAttribute, NSLayoutConstraintOrientation,
+    NSLayoutPriorityDefaultLow, NSMenu, NSStackView, NSTextField,
+    NSTitlebarAccessoryViewController, NSUserInterfaceLayoutOrientation, NSView, NSWindow,
 };
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSPoint, NSString};
 use objc2_web_kit::WKWebView;
@@ -24,12 +24,17 @@ use tauri_plugin_opener::OpenerExt;
 
 struct Views {
     address: Retained<NSTextField>,
+    pick: Retained<NSButton>,
     pause: Retained<NSButton>,
     more: Retained<NSButton>,
     target: Retained<Target>,
     project: PathBuf,
+    /// The window's web view, kept once Tauri hands it over.
+    view: Option<Retained<WKWebView>>,
     /// The development server of the task that last used the window.
     home: String,
+    /// The task that last used the window: the user's notes go to its Lead.
+    task: Option<i64>,
 }
 
 thread_local! {
@@ -72,6 +77,14 @@ define_class!(
                 }
                 _ => subtitle(&window, "Only http and https pages open"),
             }
+        }
+
+        #[unsafe(method(togglePick:))]
+        fn toggle_pick(&self, _sender: &AnyObject) {
+            let label = &self.ivars().label;
+            // The on-off button has already flipped its own state.
+            let on = VIEWS.with_borrow(|views| views.get(label).is_some_and(|v| v.pick.state() != 0));
+            picking(label, on);
         }
 
         #[unsafe(method(goBack:))]
@@ -158,7 +171,7 @@ fn window(label: &str) -> Option<WebviewWindow> {
     crate::window::APP.get()?.get_webview_window(label)
 }
 
-fn web(label: &str, act: impl FnOnce(&WKWebView) + Send + 'static) {
+pub fn web(label: &str, act: impl FnOnce(&WKWebView) + Send + 'static) {
     if let Some(window) = window(label) {
         let _ = window.with_webview(move |webview| {
             // SAFETY: on macOS the platform web view is Tauri's WKWebView,
@@ -214,7 +227,7 @@ fn icon(
     button
 }
 
-fn look(button: &NSButton, symbol: &str, words: &str) {
+pub fn look(button: &NSButton, symbol: &str, words: &str) {
     let words = NSString::from_str(words);
     button.setImage(
         NSImage::imageWithSystemSymbolName_accessibilityDescription(
@@ -275,6 +288,14 @@ pub fn install(window: &WebviewWindow, project: &Path) {
             sel!(togglePause:),
         );
         let more = icon(main, &target, "ellipsis.circle", "More", sel!(showMore:));
+        let pick = icon(
+            main,
+            &target,
+            "scope",
+            "Point at Something to Note",
+            sel!(togglePick:),
+        );
+        pick.setButtonType(NSButtonType::PushOnPushOff);
         let row = NSStackView::new(main);
         row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
         // Product decision: the controls sit 10 points in from the window's sides.
@@ -289,7 +310,7 @@ pub fn install(window: &WebviewWindow, project: &Path) {
             row.addArrangedSubview(view);
         }
         row.addArrangedSubview(&address);
-        for view in [&outside, &pause, &more] {
+        for view in [&pick, &outside, &pause, &more] {
             row.addArrangedSubview(view);
         }
         address.setContentHuggingPriority_forOrientation(
@@ -302,26 +323,49 @@ pub fn install(window: &WebviewWindow, project: &Path) {
         ns.addTitlebarAccessoryViewController(&accessory);
         VIEWS.with_borrow_mut(|views| {
             views.insert(
-                label,
+                label.clone(),
                 Views {
                     address,
+                    pick,
                     pause,
                     more,
                     target,
                     project,
+                    view: None,
                     home: String::new(),
+                    task: None,
                 },
             );
+        });
+        // After the views are in place: on the main thread this runs at once.
+        let kept = label.clone();
+        let _ = window.with_webview(move |webview| {
+            let Some(main) = MainThreadMarker::new() else {
+                return;
+            };
+            // SAFETY: on macOS the platform web view is Tauri's WKWebView,
+            // alive while the window is; this runs on the main thread.
+            let Some(view) = (unsafe { Retained::retain(webview.inner().cast::<WKWebView>()) })
+            else {
+                return;
+            };
+            note::install(&view, &kept, main);
+            VIEWS.with_borrow_mut(|views| {
+                if let Some(views) = views.get_mut(&kept) {
+                    views.view = Some(view);
+                }
+            });
         });
     });
 }
 
 /// The task that last used the window: an empty address opens its server.
-pub fn home(window: &WebviewWindow, home: String) {
+pub fn home(window: &WebviewWindow, home: String, task: i64) {
     let label = window.label().to_owned();
     let _ = window.run_on_main_thread(move || {
         VIEWS.with_borrow_mut(|views| {
             if let Some(views) = views.get_mut(&label) {
+                views.task = Some(task);
                 if views.home != home {
                     views
                         .address
@@ -337,6 +381,39 @@ pub fn home(window: &WebviewWindow, home: String) {
 pub fn forget(label: &str) {
     if MainThreadMarker::new().is_some() {
         VIEWS.with_borrow_mut(|views| views.remove(label));
+        note::forget(label);
+    }
+}
+
+/// The task whose Lead gets the user's notes, if a task has used the window.
+pub fn task(label: &str) -> Option<i64> {
+    VIEWS.with_borrow(|views| views.get(label)?.task)
+}
+
+/// Runs `act` with the window's web view on the main thread, if it is there.
+pub fn with_view<T>(label: &str, act: impl FnOnce(&NSView) -> T) -> Option<T> {
+    VIEWS.with_borrow(|views| views.get(label)?.view.as_deref().map(|view| act(view)))
+}
+
+/// Starts or ends pointing in the page, and shows it on the button.
+pub fn picking(label: &str, on: bool) {
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    VIEWS.with_borrow(|views| {
+        let Some(views) = views.get(label) else {
+            return;
+        };
+        views.pick.setState(isize::from(on));
+        if let Some(view) = &views.view {
+            note::pick(view, main, on);
+        }
+    });
+}
+
+pub fn say(label: &str, text: &str) {
+    if let Some(window) = window(label) {
+        subtitle(&window, text);
     }
 }
 
