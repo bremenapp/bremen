@@ -51,7 +51,7 @@ git_protection::tests::codex_current_folder_hooks_do_not_persist_into_terminal_g
 set -- $tests
 # Select the workspace, as check.sh does, so Cargo reuses its test binary
 # instead of building app-core again with fewer features.
-listed=$(cargo test --workspace --lib --locked -q -- --ignored --exact --list "$@")
+listed=$(cargo test --workspace --all-targets --locked -q -- --ignored --exact --list "$@")
 [ "$(printf '%s\n' "$listed" | grep -c ': test$')" = "$#" ] ||
   { printf '%s\n' 'An offline CLI test is missing or no longer marked ignored.'; exit 1; }
-cargo test --workspace --lib --locked -- --ignored --exact --test-threads=1 "$@"
+cargo test --workspace --all-targets --locked -- --ignored --exact --test-threads=1 "$@"
