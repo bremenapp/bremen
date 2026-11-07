@@ -863,9 +863,7 @@ fn workspace_files_list_only_git_repositories() -> Result<()> {
     let (p, mut host) = fixture()?;
     // The fixture's plain folder is not a repository, and a relative path is refused.
     assert!(host
-        .dispatch(Request::WorkspaceFiles {
-            path: p.workspace.clone(),
-        })
+        .dispatch(Request::WorkspaceFiles { path: p.workspace })
         .is_err());
     assert!(host
         .dispatch(Request::WorkspaceFiles {
