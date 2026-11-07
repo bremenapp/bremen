@@ -5,6 +5,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AppModel, answersInCard, type ElicitationDraft, type FieldValue } from "../app/model";
 import { basename } from "../app/format";
+import { DraftPreview } from "../ui/FilePreview";
 import { useStore } from "../app/store";
 import type { JSONValue } from "../native/schema";
 import type { ApprovalPrompt, QuestionOption } from "../native/types";
@@ -190,10 +191,15 @@ function QuestionChoices({ model, question, options }: { model: AppModel; questi
     else model.answerText(own);
   };
   useNumberKeys(options.length, (index) => { setChosen(index); setTyped(""); });
+  const root = useStore(model.store, (s) => s.workspace?.path ?? null);
+  // Use only the selected option's draft. With no selection, including while
+  // typing an answer, show the first draft offered.
+  const draft = chosen !== null ? options[chosen]?.preview : options.find((o) => o.preview != null)?.preview;
   return (
     <div class="sheet-body">
       {/* Without choices this is the Lead's reply, already in the thread above. */}
       {options.length > 0 ? <SheetQuestion text={question} /> : <div class="sheet-gap" />}
+      {draft && root ? <DraftPreview root={root} path={draft} /> : null}
       {options.map((option, index) => (
         <ChoiceRow key={index} index={index + 1} title={option.label} note={option.description}
           recommended={option.recommended} selected={chosen === index}

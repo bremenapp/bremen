@@ -53,6 +53,7 @@
 .quiet { color: var(--quiet); }
 .red { color: var(--red); }
 .mono { font-family: var(--mono); }
+.small { font-size: 12px; }
 .tabular { font-variant-numeric: tabular-nums; }
 .clamp-2, .clamp-3, .clamp-4, .clamp-6 { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
 .clamp-2 { -webkit-line-clamp: 2; }

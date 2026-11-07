@@ -87,6 +87,8 @@ export const native = {
   openURL: (url: string) => command<void>("open_url", { url }),
   // Opens a file or folder in Finder, the default source editor, Terminal or its default app.
   openPath: (path: string, using?: "finder" | "editor" | "terminal") => command<void>("open_path", { path, with: using }),
+  // The number preview addresses use for a workspace folder (app/preview.ts).
+  allowPreview: (root: string) => command<number>("allow_preview", { root }),
   copy: (text: string) => command<void>("copy_text", { text }),
   // The window only hides; remember marks the first close's notice as seen.
   hideWindow: (remember: boolean) => command<void>("hide_window", { remember }),

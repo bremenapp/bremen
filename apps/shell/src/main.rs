@@ -22,6 +22,8 @@ mod menu;
 #[cfg(target_os = "macos")]
 mod native;
 #[cfg(target_os = "macos")]
+mod preview;
+#[cfg(target_os = "macos")]
 mod window;
 
 #[cfg(target_os = "macos")]

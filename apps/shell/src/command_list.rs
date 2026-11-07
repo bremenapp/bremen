@@ -9,6 +9,7 @@ macro_rules! app_commands {
             set_status,
             open_url,
             open_path,
+            allow_preview,
             copy_text,
             hide_window,
             exit_app,

@@ -328,6 +328,10 @@ export class AppModel {
       && state.workspace?.mode === "git_worktree" && state.workspace.retired !== true;
   }
   restoringFiles = false;
+  // The work folder while it still exists on disk; a retired checkout has only its record.
+  openWorkspacePath(state = this.s): string | null {
+    return state.workspace?.retired === true ? null : state.workspace?.path ?? null;
+  }
 
   // ---- Usage ---------------------------------------------------------------
 
