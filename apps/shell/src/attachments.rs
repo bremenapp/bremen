@@ -1,7 +1,8 @@
 //! Attached pictures, shown from Bremen's own copies. The `attachment` scheme
 //! answers the main window only: every web view in the app sees the scheme,
 //! and the browser's tabs show other people's pages. It serves files inside
-//! the data folder's attachments and nothing else.
+//! the data folder's attachments and nothing else. The URL's path is the
+//! file's absolute path, percent-encoded by the page's `convertFileSrc`.
 use crate::commands::data_directory;
 use crate::window::MAIN;
 use percent_encoding::percent_decode_str;
@@ -21,12 +22,15 @@ pub fn serve(
         return;
     }
     let app = context.app_handle().clone();
-    // Off the main thread: a large picture takes a while to read.
-    std::thread::spawn(move || responder.respond(read(&app, request.uri().path())));
+    // Off the main thread, in the shared pool: a large picture takes a while to read.
+    tauri::async_runtime::spawn_blocking(move || {
+        responder.respond(read(&app, request.uri().path()))
+    });
 }
 
 fn read(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
-    let Some(file) = inside_attachments(app, path) else {
+    let root = data_directory(app).map(|data| data.join("attachments"));
+    let Some(file) = root.ok().and_then(|root| inside(&root, path)) else {
         return refused(StatusCode::NOT_FOUND);
     };
     match std::fs::read(&file) {
@@ -39,9 +43,6 @@ fn read(app: &AppHandle, path: &str) -> Response<Vec<u8>> {
 }
 
 // The requested file, after links are followed, if it is in the attachments folder.
-fn inside_attachments(app: &AppHandle, path: &str) -> Option<PathBuf> {
-    inside(&data_directory(app).ok()?.join("attachments"), path)
-}
 fn inside(root: &Path, path: &str) -> Option<PathBuf> {
     let decoded = percent_decode_str(path.trim_start_matches('/'))
         .decode_utf8()
