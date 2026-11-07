@@ -3,7 +3,8 @@ set -eu
 
 # Usage: scripts/build-macos.sh [--debug]
 #
-# Builds the Rust library and the Swift app, then assembles and signs
+# Builds the Rust library, the web page (scripts/build-web.sh, which needs
+# Node.js and npm) and the Swift app, then assembles and signs
 # target/macos/<release|debug>/Bremen.app. Run this script rather than a bare
 # swift build after a Rust change, since SwiftPM does not notice a rebuilt
 # library.
@@ -27,8 +28,8 @@ cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=26.0
 profile=release
 case "${1:-}" in
-  --debug) profile=debug; cargo build -p app-desktop --locked ;;
-  '') cargo build -p app-desktop --release --locked ;;
+  --debug) profile=debug; cargo build -p app-desktop --locked; ./scripts/build-web.sh --debug ;;
+  '') cargo build -p app-desktop --release --locked; ./scripts/build-web.sh ;;
   *) printf '%s\n' 'Usage: scripts/build-macos.sh [--debug]' >&2; exit 1 ;;
 esac
 # Package.swift links target/$profile/libapp_desktop.a for the matching configuration.
@@ -63,6 +64,7 @@ Path(sys.argv[1]).write_bytes(plistlib.dumps(info, sort_keys=False))
 PY
 rm -rf "$app/Contents/Resources/Fonts"
 cp -R apps/macos/Fonts "$app/Contents/Resources/Fonts"
+cp -R target/web "$app/Contents/Resources/Web"
 cp apps/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 cp "$bin/DesktopApp" "$app/Contents/MacOS/DesktopApp"
 # A stable identity keeps the designated requirement, and the folder access

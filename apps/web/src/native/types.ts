@@ -1,0 +1,1212 @@
+// The Native contract: host replies and the screen data inside them. Each
+// schema is the single definition of its wire shape (see schema.ts); the
+// comments say what the data means for screens. Display facts are observations;
+// they never authorize execution or replace the revisioned actions in
+// ControlSnapshot.
+import {
+  arr, bool, cases, int, isTrue, json, lazy, lit, nullable, num, obj, oneOf, optional, record, str,
+  type Infer, type JSONValue, type Schema,
+} from "./schema";
+
+export const ExecutionReference = obj({ id: int, revision: int });
+export type ExecutionReference = Infer<typeof ExecutionReference>;
+
+export const ModelIdentity = obj({ provider: str, account: str, product: str, model: str });
+export type ModelIdentity = Infer<typeof ModelIdentity>;
+
+export const RoleReference = obj({ id: int, revision: int });
+export type RoleReference = Infer<typeof RoleReference>;
+
+export const RoleSymbol = lit(
+  "compass", "code", "sparkles", "pen", "brush", "eye", "flask", "book", "bug", "layers", "nodes", "cursor",
+  "magnifying_glass", "shield_check",
+);
+export type RoleSymbol = Infer<typeof RoleSymbol>;
+
+export const RoleFunction = obj({ id: str, name: str, instructions: str, calls_model: bool });
+export type RoleFunction = Infer<typeof RoleFunction>;
+
+// Only advertised and verified speeds are selectable.
+export const Speed = lit("standard", "fast", "ultrafast");
+export type Speed = Infer<typeof Speed>;
+
+// A level the model advertises, or the model's own choice. Older records store
+// a bare level string.
+export const Effort = oneOf(
+  str,
+  obj({ kind: lit("level"), value: str }),
+  obj({ kind: lit("model_defined") }),
+);
+export type Effort = Infer<typeof Effort>;
+
+export const EffortSupport = oneOf(
+  obj({ kind: lit("levels"), values: arr(str) }),
+  obj({ kind: lit("model_defined") }),
+);
+export type EffortSupport = Infer<typeof EffortSupport>;
+
+export const EffortPreference = oneOf(obj({ mode: lit("auto") }), obj({ mode: lit("fixed"), value: Effort }));
+export type EffortPreference = Infer<typeof EffortPreference>;
+
+export const ModelPreference = oneOf(obj({ mode: lit("auto") }), obj({ mode: lit("fixed"), value: ModelIdentity }));
+export type ModelPreference = Infer<typeof ModelPreference>;
+
+// Edits must preserve hidden execution attributes and function metadata.
+export const RoleDefinition = obj({
+  // Internal tool requirement, preserved through edits, not a user permission.
+  // Missing on historical roles means false.
+  requires_computer_use: optional(bool),
+  fresh_session: optional(bool),
+  speed: Speed,
+  model: optional(ModelIdentity),
+  effort: optional(Effort),
+  name: str,
+  instructions: str,
+  symbol: RoleSymbol,
+  functions: arr(RoleFunction),
+});
+export type RoleDefinition = Infer<typeof RoleDefinition>;
+
+export const RoleRevision = obj({ reference: RoleReference, definition: RoleDefinition });
+export type RoleRevision = Infer<typeof RoleRevision>;
+
+export const ModelCapability = obj({
+  model: ModelIdentity,
+  effort: EffortSupport,
+  // CLI-advertised default; absent when the CLI or older settings omit it.
+  default_effort: optional(Effort),
+  // Excluded efforts/speeds stay in core admission; only selectable values cross Native.
+  speeds: arr(Speed),
+  // User-chosen connection name, for display only. Identity always includes account.
+  account_label: optional(str),
+});
+export type ModelCapability = Infer<typeof ModelCapability>;
+
+const Preferences = obj({ model: ModelPreference, effort: EffortPreference });
+
+// Shared by a single role, a saved team and an ad-hoc role composition.
+export const ExecutionSnapshot = obj({
+  reference: ExecutionReference,
+  config: obj({
+    name: str,
+    instructions: str,
+    // Historical snapshots may be unbound or use a different lead. Current saved crews use Lead.
+    orchestrator: optional(str),
+    preferences: optional(Preferences),
+    roles: arr(obj({
+      id: str,
+      definition: optional(RoleReference),
+      name: str,
+      instructions: str,
+      symbol: RoleSymbol,
+      required: bool,
+      // A model/effort mismatch blocks new tasks until the user selects a supported value.
+      effort_requires_selection: bool,
+      // Present only in a task snapshot; a saved crew uses its role definition.
+      execution: optional(obj({
+        model: optional(ModelPreference),
+        effort: optional(EffortPreference),
+        // The role speed pinned when the task started; older snapshots may omit it.
+        speed: optional(Speed),
+      })),
+    })),
+    composition: lit("saved_team", "ad_hoc"),
+    // Explicit limit-answer changes for this task; the original configuration stays pinned.
+    runtime_models: optional(record(Preferences)),
+  }),
+});
+export type ExecutionSnapshot = Infer<typeof ExecutionSnapshot>;
+
+// One pickable team: a single role or a saved team. Screens call it a team;
+// "crew" is the code and wire name.
+export const Crew = oneOf(
+  obj({ kind: lit("role"), value: RoleRevision }),
+  obj({ kind: lit("team"), value: ExecutionSnapshot }),
+);
+export type Crew = Infer<typeof Crew>;
+
+export const CrewsReply = obj({
+  crews: arr(Crew),
+  models: arr(ModelCapability),
+  // The current saved default is included after crew deletion so one response
+  // updates both the list and the default, without reloading Home.
+  default_team: ExecutionReference,
+});
+export type CrewsReply = Infer<typeof CrewsReply>;
+
+// can_continue permits continue_to_100 only for a Bremen cap with a known,
+// unexpired reset. A provider limit cannot be bypassed. Continue-to-100 applies
+// only to this task/model/window/reset. Credit checks use this model's
+// provider/account permission; the UI must not infer it from a sibling account.
+// waiting describes an explicit wait in the current app session; restart does
+// not resume it. Displayed usage below the limit does not clear this question or
+// a provider rejection. Retrying checks execution eligibility again; waiting
+// remains an explicit option.
+export const LimitQuestion = obj({
+  window: optional(str),
+  can_continue: bool,
+  role: str,
+  model: ModelIdentity,
+  effort: optional(Effort),
+  resets_ms: int,
+  reason: str,
+  models: arr(ModelCapability),
+  waiting: bool,
+});
+export type LimitQuestion = Infer<typeof LimitQuestion>;
+
+export const ProcessOwner = oneOf(obj({ attempt_id: int }), obj({ command_id: int }));
+export type ProcessOwner = Infer<typeof ProcessOwner>;
+
+// pending.kind == "codex_user_input" preserves the official questions in
+// detail.params. Send {answers:{questionID:{answers:[text]}}} using the same
+// respondElicitation envelope. No selection or timer supplies an answer.
+// For pending.kind == "mcp_elicitation", detail.params preserves serverName,
+// message and mode. Form modes carry requestedSchema (properties/required);
+// URL mode carries url/elicitationId. Render provider text as untrusted content.
+// Submit respondElicitation with the current session, revision and prompt id.
+// Accept sends only entered fields; do not fill defaults as implicit consent.
+// Decline omits content. Task cancellation is handled by core termination.
+// Invalid fields keep the prompt pending; stale/replayed responses are rejected.
+// Form answers stay in memory and are not persisted in task history.
+export type ElicitationDecision = "accept" | "decline";
+
+// Platform choices (detail.choices: [{label, response}]) are not preselected.
+// Echo response through respondNative. Codex item/permissions/requestApproval
+// carries requested paths in detail.params.permissions and an optional reason;
+// it needs no command preview. Choices carry turn/session grants or decline
+// through this contract. A permission decline has empty permissions, without a
+// decision string. Question kinds use respondElicitation instead:
+// codex_user_input answers by question ID, claude_user_input by the exact
+// question text. Both retain params.
+export const ApprovalPrompt = obj({ id: int, kind: str, detail: json });
+export type ApprovalPrompt = Infer<typeof ApprovalPrompt>;
+
+export const QuestionOption = obj({
+  label: str,
+  description: str,
+  recommended: bool,
+  // A workspace-relative file that shows this choice; the host checked it exists.
+  preview: optional(str),
+});
+export type QuestionOption = Infer<typeof QuestionOption>;
+
+export const RoleIdentity = obj({ id: str, name: str, symbol: RoleSymbol });
+export type RoleIdentity = Infer<typeof RoleIdentity>;
+
+export const LeadStopReason = lit("signed_out", "disconnected", "other");
+export type LeadStopReason = Infer<typeof LeadStopReason>;
+
+export const RunningCommandData = obj({
+  // Match CommandRecord.id within the branch for attempt_id.
+  record_id: str,
+  attempt_id: int,
+  role: optional(RoleIdentity),
+  command: str,
+  directory: str,
+  // First observed start in Unix milliseconds; nil for older saved commands.
+  started_ms: optional(int),
+});
+export type RunningCommandData = Infer<typeof RunningCommandData>;
+
+export const RunningRoleData = obj({ attempt_id: int, role: optional(RoleIdentity), started_ms: int });
+export type RunningRoleData = Infer<typeof RunningRoleData>;
+
+// Revisions identify accepted actions. Display evidence cannot authorize execution.
+// Store-backed fields share a read transaction; runtime state comes from the live worker.
+export const ControlSnapshot = obj({
+  session: str,
+  revision: int,
+  workflow_revision: int,
+  running: bool,
+  // A live worker is waiting on official account/usage metadata, without model
+  // calls. Stop/quit interrupts the wait. No automatic retry after app restart,
+  // uncertain input delivery, sign-out or unconfirmed cleanup.
+  retrying_connection: optional(bool),
+  connection_retry_at_ms: optional(int),
+  cancelling: bool,
+  recovering: bool,
+  recovery: nullable(ProcessOwner),
+  // Saved commands or observed surviving processes and paths for the blocked
+  // owner. Display facts never count as cleanup evidence.
+  recovery_detail: nullable(json),
+  // Saved checkpoint that needs explicit acceptance of external file changes.
+  workspace_conflict: nullable(int),
+  pending: nullable(ApprovalPrompt),
+  status: nullable(str),
+  // Pending native request (or Lead question) uses the task's pinned role identity.
+  requesting_role: optional(RoleIdentity),
+  // Requests behind the displayed request, excluding the displayed one.
+  queued_requests: optional(int),
+  running_commands: optional(arr(RunningCommandData)),
+  // Only the current delegated lease owner is stoppable; never the waiting Lead.
+  running_role: optional(RunningRoleData),
+  // Machine account/transport evidence; nil while running or after a normal stop.
+  lead_stop_reason: optional(LeadStopReason),
+  can_run: bool,
+  // Enable the resume action for a user-stopped task; Run does not reset cancellation.
+  can_resume: optional(bool),
+  // Legacy field, always false. User input goes to Lead; ask_role is removed.
+  can_ask_role: bool,
+  // Stop also cleans up the saved owner after a crash; send its owner and workflow revision.
+  can_cancel: bool,
+  question: nullable(str),
+  // team_ask choices appear only after provider cleanup and while this question
+  // is pending. The recommended choice is first, never selected automatically.
+  // Send its exact label as a user message with workflow_revision as reply_to;
+  // free-form answers remain available. Empty for prose questions and other states.
+  // Direct role questions temporarily hide these choices. The same Lead attempt's
+  // question returns with its item identity; a new Lead attempt has a new identity.
+  // Answered tool questions persist as Response timeline text with choices in detail.
+  question_options: arr(QuestionOption),
+  // Optional one-line team_finish suggestion, exposed only after completion
+  // with no execution, pending message, limit or cleanup. Empty input yields nil.
+  // Accepting fills the composer; sending still requires a user action.
+  next_instruction: nullable(str),
+  limit_question: nullable(LimitQuestion),
+  waiting_until: nullable(int),
+  pending_messages: int,
+});
+export type ControlSnapshot = Infer<typeof ControlSnapshot>;
+
+// Last successful allocated-byte measurement of Bremen-owned data, including trash.
+// Failure retains the previous bytes and timestamp with an error; before any
+// successful measurement they are nil, never an inferred zero.
+export const StorageStatus = obj({ bytes: nullable(int), measured_ms: nullable(int), error: nullable(str) });
+export type StorageStatus = Infer<typeof StorageStatus>;
+
+// ---- Thread display items ------------------------------------------------
+// Rust owns the display values; screens only read them.
+
+export const TimelineReference = obj({ kind: lit("message", "tool", "command", "verification"), id: int });
+export type TimelineReference = Infer<typeof TimelineReference>;
+
+export const CommandRecord = obj({
+  id: str,
+  command: optional(str),
+  directory: optional(str),
+  reference: optional(TimelineReference),
+  running: bool,
+  failed: bool,
+});
+export type CommandRecord = Infer<typeof CommandRecord>;
+
+const Tone = lit("plain", "failed", "declined");
+const Phrase = obj({ verb: str, count: int, noun: str, tone: Tone });
+export type Phrase = Infer<typeof Phrase>;
+
+// What a stretch of tools did. Files are counted once each, by path; a read or
+// edit with no reported path counts as its own file.
+export const ToolTally = obj({
+  records: arr(CommandRecord),
+  read: arr(str),
+  searches: int,
+  modified: arr(str),
+  commands: int,
+  failed: int,
+  declined: int,
+});
+export type ToolTally = Infer<typeof ToolTally>;
+
+export const ThreadRole = obj({ id: str, name: optional(str), symbol: optional(RoleSymbol) });
+export const ThreadActivityLine = obj({
+  id: str, verb: str, text: str, mono: bool, failed: bool,
+  additions: optional(int), deletions: optional(int),
+});
+export const ThreadWorkSummary = obj({ phrases: arr(Phrase), commands: arr(CommandRecord), thought: str, now: str });
+export type ThreadWorkSummary = Infer<typeof ThreadWorkSummary>;
+
+export const FileTouch = obj({
+  path: str,
+  // Nil when the provider reports no verified line counts for this file.
+  additions: optional(int),
+  deletions: optional(int),
+});
+export type FileTouch = Infer<typeof FileTouch>;
+
+export interface ThreadRender {
+  readonly replies?: Readonly<Record<string, ThreadRender>> | null;
+  readonly role?: Infer<typeof ThreadRole> | null;
+  readonly activity: readonly Infer<typeof ThreadActivityLine>[];
+  readonly work: Readonly<Record<string, ThreadWorkSummary>>;
+  readonly files: readonly FileTouch[];
+  readonly streaming: boolean;
+}
+export const ThreadRender: Schema<ThreadRender> = obj({
+  replies: optional(record(lazy(() => ThreadRender))),
+  role: optional(ThreadRole),
+  activity: arr(ThreadActivityLine),
+  work: record(ThreadWorkSummary),
+  files: arr(FileTouch),
+  streaming: bool,
+});
+
+// The model that wrote a piece of Lead prose, named only when a conversation
+// model may have written the user-facing text.
+export const ProseAuthor = obj({ model: str, provider: str });
+export type ProseAuthor = Infer<typeof ProseAuthor>;
+
+// Screen facts are observations. Completion is the lead's accepted finish tool
+// followed by its final response.
+export const AttemptEndReason = lit(
+  "completed", "continuing", "checks_failed_return", "awaiting_response", "cancelled", "error",
+);
+export type AttemptEndReason = Infer<typeof AttemptEndReason>;
+
+const Output = obj({ text: str });
+export const TimelineCheck = obj({
+  command_id: int,
+  command: obj({ program: str, args: arr(str), directory: str }),
+  state: lit("running", "passed", "failed", "cancelled"),
+  // Always nil until a structured test-count source exists. Command output is not parsed.
+  counts: optional(obj({ passed: int, failed: int, skipped: int })),
+  started_ms: int,
+  ended_ms: optional(int),
+  duration_ms: optional(int),
+  // Each stream is a bounded 4 KiB tail; publication commands are not verification checks.
+  stdout: Output,
+  stderr: Output,
+});
+export type TimelineCheck = Infer<typeof TimelineCheck>;
+
+export type TrunkBlock =
+  | { readonly prose: { readonly id: string; readonly text: string; readonly streaming: boolean; readonly interrupted: boolean; readonly author?: ProseAuthor | null } }
+  // Seconds stay nil when the provider gave no observed start and end.
+  | { readonly thinking: { readonly id: string; readonly seconds?: number | null; readonly text: string; readonly streaming: boolean } }
+  | { readonly tools: { readonly id: string; readonly tally: ToolTally } }
+  | { readonly modelChange: { readonly id: string; readonly text: string } }
+  // Bremen's own step between turns, such as an accepted decision.
+  | { readonly status: { readonly id: string; readonly text: string } }
+  // Command output, folded by default.
+  | { readonly output: { readonly id: string; readonly text: string; readonly streaming: boolean } }
+  | { readonly error: { readonly id: string; readonly text: string } }
+  | { readonly files: { readonly id: string; readonly files: readonly FileTouch[] } }
+  | { readonly check: { readonly _0: TimelineCheck } }
+  | { readonly roleCall: { readonly id: string; readonly role: string; readonly instructions: string } }
+  // A stretch of thinking, commands and output with no prose between, as one line.
+  | { readonly work: { readonly id: string; readonly steps: readonly TrunkBlock[] } };
+export const TrunkBlock: Schema<TrunkBlock> = cases({
+  prose: obj({ id: str, text: str, streaming: bool, interrupted: bool, author: optional(ProseAuthor) }),
+  thinking: obj({ id: str, seconds: optional(int), text: str, streaming: bool }),
+  tools: obj({ id: str, tally: ToolTally }),
+  modelChange: obj({ id: str, text: str }),
+  status: obj({ id: str, text: str }),
+  output: obj({ id: str, text: str, streaming: bool }),
+  error: obj({ id: str, text: str }),
+  files: obj({ id: str, files: arr(FileTouch) }),
+  check: obj({ _0: TimelineCheck }),
+  roleCall: obj({ id: str, role: str, instructions: str }),
+  work: obj({ id: str, steps: arr(lazy(() => TrunkBlock)) }),
+});
+
+export interface RoleReply {
+  readonly id: number;
+  readonly question: string;
+  readonly attempts: readonly TrunkBranch[];
+}
+export interface TrunkBranch {
+  readonly attemptID: number;
+  readonly replies?: readonly RoleReply[] | null;
+  readonly title: string;
+  readonly role: string;
+  readonly symbol: RoleSymbol;
+  readonly model: string;
+  readonly provider: string;
+  // The effort the execution was admitted with; nil in items stored before it was recorded.
+  readonly effort?: Effort | null;
+  readonly state: "now" | "done";
+  readonly startedMs?: number | null;
+  readonly endedMs?: number | null;
+  readonly endReason?: AttemptEndReason | null;
+  readonly summary?: string | null;
+  // Earlier attempts of the same role on the same assigned scope.
+  readonly redo: number;
+  readonly blocks: readonly TrunkBlock[];
+  // What the running attempt is doing now, from its latest running tool.
+  readonly liveLabel?: string | null;
+}
+const RoleReplySchema: Schema<RoleReply> = obj({ id: int, question: str, attempts: arr(lazy(() => TrunkBranch)) });
+export const TrunkBranch: Schema<TrunkBranch> = obj({
+  attemptID: int,
+  replies: optional(arr(RoleReplySchema)),
+  title: str,
+  role: str,
+  symbol: RoleSymbol,
+  model: str,
+  provider: str,
+  effort: optional(Effort),
+  state: lit("now", "done"),
+  startedMs: optional(int),
+  endedMs: optional(int),
+  endReason: optional(AttemptEndReason),
+  summary: optional(str),
+  redo: int,
+  blocks: arr(TrunkBlock),
+  liveLabel: optional(str),
+});
+
+export const TrunkLead = obj({
+  attemptID: int,
+  // The model this Lead attempt ran on.
+  model: str,
+  provider: str,
+  // The effort the execution was admitted with; nil in items stored before it was recorded.
+  effort: optional(Effort),
+  kind: lit("plan", "check", "final", "conversation"),
+  startedMs: optional(int),
+  endedMs: optional(int),
+  segmentID: str,
+  blocks: arr(TrunkBlock),
+  live: bool,
+  // What the running Lead is doing now, from its latest running tool.
+  liveLabel: optional(str),
+});
+export type TrunkLead = Infer<typeof TrunkLead>;
+
+export const TrunkItem = cases({
+  gap: obj({ id: str, text: str }),
+  user: obj({ id: str, text: str, delivery: optional(str) }),
+  lead: obj({ _0: TrunkLead }),
+  branch: obj({ _0: TrunkBranch }),
+  notice: obj({ id: str, text: str }),
+  // A failure outside any attempt, drawn as a red node on the trunk.
+  problem: obj({ id: str, text: str }),
+  question: obj({ id: str, text: str, author: optional(ProseAuthor) }),
+});
+export type TrunkItem = Infer<typeof TrunkItem>;
+
+// Rust materializes these display items in the event transaction. IDs survive
+// streaming; ordinal is order within this task, and revision changes with content.
+// They are display identity, never execution authority. Pages count whole items.
+export const ThreadItem = obj({
+  id: str,
+  ordinal: int,
+  revision: int,
+  value: TrunkItem,
+  summary_text: optional(str),
+  render: ThreadRender,
+});
+export type ThreadItem = Infer<typeof ThreadItem>;
+
+// Delivery is separate from workflow acceptance: pending before submission,
+// delivered after provider start succeeds, handled for a direct core answer, or
+// cancelled only when known not to have been sent. Stopping preserves delivery
+// evidence. In-flight/uncertain and historical receipts have nil state. A start
+// proven not sent restores only its newly pending receipts; first delivery is retained.
+// The reply carries queued follow-ups independently of its display-item page.
+// Delivered messages appear through item revisions; queue rows never project prose.
+export const MessageDelivery = obj({
+  // Authoritative current text for a follow-up; nil in historical snapshots.
+  // An edit receipt refreshes the original message. Deleted messages have empty text.
+  text: optional(str),
+  // Undelivered messages can request edits; admitted execution may temporarily
+  // refuse them. The store rechecks atomically and expected_text rejects stale edits.
+  editable: optional(bool),
+  // A deletion tombstone. Suppress the original message; do not treat it as new input.
+  deleted: optional(bool),
+  message_id: int,
+  state: optional(lit("pending", "delivered", "handled", "cancelled")),
+  delivered_ms: optional(int),
+  attempt_id: optional(int),
+});
+export type MessageDelivery = Infer<typeof MessageDelivery>;
+
+// open returns the last requested items (40 in the app). earlier returns items
+// before an exclusive ordinal. changes returns upserts and deleted IDs after an
+// exclusive revision. Only open/changes advance the client's head revision.
+// has_earlier is present on pages and null on deltas; total counts live items.
+export const ThreadBatch = obj({
+  items: arr(ThreadItem),
+  deleted: arr(str),
+  total: int,
+  head_revision: int,
+  has_earlier: nullable(bool),
+  queued: arr(MessageDelivery),
+  changes_revision: int,
+});
+export type ThreadBatch = Infer<typeof ThreadBatch>;
+
+// ---- Home ------------------------------------------------------------------
+
+// Listing does not reconstruct workers. A saved lease after restart needs recovery;
+// a saved limit is a question until explicitly answered. Unknown history gives nil
+// status. stop_confirmation and recovery remain actionable exceptions. done with
+// pull_request_open records an observed PR, not CI success or verified completion.
+export const TaskStatus = obj({
+  kind: lit("running", "stopping", "response_needed", "waiting", "stopped", "done"),
+  reason: optional(lit(
+    "approval", "question", "limit", "stop_confirmation", "recovery", "reset", "workspace_changed", "queued",
+    "interrupted", "error", "completed", "pull_request_open",
+  )),
+  detail: optional(str),
+  resets_ms: optional(int),
+});
+export type TaskStatus = Infer<typeof TaskStatus>;
+
+// A pull request a task opened, for its sidebar row, as Bremen last saw it in the
+// task's own command output. The state is that observation's, not necessarily the
+// current one; title and the diff size are nil when the output did not carry them.
+export const TaskPullRequest = obj({
+  number: int,
+  url: str,
+  state: optional(lit("open", "merged", "closed")),
+  title: optional(str),
+  additions: optional(int),
+  deletions: optional(int),
+});
+export type TaskPullRequest = Infer<typeof TaskPullRequest>;
+
+export const TaskRow = obj({
+  project: str,
+  workspace: str,
+  status: nullable(TaskStatus),
+  // Last stored activity at the latest Home snapshot. Home refreshes on task,
+  // account and crew state changes; text chunks update the task view alone.
+  last_activity_ms: nullable(int),
+  id: int,
+  request: str,
+  // Lead's name for the task; nil until its first decision names it.
+  title: nullable(str),
+  prepared: bool,
+  state: str,
+  // Oldest first, one per PR URL.
+  pull_requests: arr(TaskPullRequest),
+});
+export type TaskRow = Infer<typeof TaskRow>;
+
+export const TeamRow = obj({ reference: ExecutionReference, config: json });
+export type TeamRow = Infer<typeof TeamRow>;
+
+export const ClientConfiguration = obj({
+  provider: str,
+  executable: str,
+  account: optional(str),
+  // Display-only email from the last verified official CLI account handshake.
+  // Existing usage reads also refresh this value for saved connections.
+  // Claude publishes it after verified initialization, before the usage reply;
+  // a later usage failure or timeout does not clear the email.
+  // nil means unreported or not refreshed; account remains the opaque execution
+  // identity. Show label/email separately and never use email as an approval key.
+  account_email: optional(str),
+  profile: optional(str),
+  // Rename changes this display name and catalog.account_label. Execution
+  // identity, model choices, permissions, limits and saved history stay intact.
+  // A profile without an account is a durable registration awaiting login.
+  // It is never an executable model choice. No credential is included here.
+  label: optional(str),
+});
+export type ClientConfiguration = Infer<typeof ClientConfiguration>;
+
+export const AccountLabel = obj({ provider: str, account: str, product: str, label: str });
+export type AccountLabel = Infer<typeof AccountLabel>;
+
+// Current saved settings affected by account removal. Names are for the dialog;
+// Role revisions and model identities form the confirmation receipt.
+// Account removal lists role settings only. Crews use these definitions; pinned
+// task snapshots retain their historical models and never appear in this list.
+export const AccountUse = obj({ kind: lit("role_model"), role: RoleReference, name: str, model: ModelIdentity });
+export type AccountUse = Infer<typeof AccountUse>;
+
+// Adapter behavior for each source (user_instructions, project_instructions,
+// skills, plugins, mcp, hooks). inherited allows the CLI's own loader; it does
+// not prove that a particular file was read. isolated always includes a reason.
+// Home reflects the setting for new tasks; existing tasks keep their snapshot.
+// User/project instructions and settings hooks stay inherited in either mode.
+export const CLIInheritance = obj({ item: str, state: lit("inherited", "isolated"), reason: optional(str) });
+export type CLIInheritance = Infer<typeof CLIInheritance>;
+
+// Home's connections is the ordered provider list used by Home and Settings.
+// provider is the CLI/request/settings key; usage_provider joins model and quota IDs.
+// model_menu_order preserves the model picker order, separately from Settings.
+// display_name is the host-owned English label. brand_key selects a palette;
+// unknown brands use a neutral color. multiple_accounts describes the provider;
+// sign-in stays with the official CLI. None of these fields grants execution,
+// credits or quota permission.
+export const ProviderConnectionInfo = obj({
+  provider: str,
+  usage_provider: str,
+  display_name: str,
+  brand_key: str,
+  model_menu_order: int,
+  multiple_accounts: bool,
+  executable: optional(str),
+  inheritance: arr(CLIInheritance),
+});
+export type ProviderConnectionInfo = Infer<typeof ProviderConnectionInfo>;
+
+// BeginConnection checks the existing official CLI login and returns Home.
+// Read Home on native change notifications until terminal.
+// stages retains transitions between refreshes; no stage calls a model.
+// error explains a failed connection; existing account bindings stay intact.
+// cancelled records interrupted connection metadata. Reconnection preserves
+// saved account caps, labels and model permissions. Validation stays in core.
+// Only connected, failed and cancelled are terminal (idle).
+const ConnectionStage = lit(
+  "finding_executable", "checking_login", "signing_in", "loading_models", "connected", "failed", "cancelled",
+);
+export const CLIConnectionProgress = obj({
+  provider: str,
+  account: optional(str),
+  profile: optional(str),
+  label: optional(str),
+  stage: ConnectionStage,
+  stages: arr(ConnectionStage),
+  executable: optional(str),
+  error: optional(str),
+  inheritance: arr(CLIInheritance),
+});
+export type CLIConnectionProgress = Infer<typeof CLIConnectionProgress>;
+
+// Keyed by the exact saved project folder path, never a task's worktree path.
+// A missing entry means display_name = nil and hidden = false. Use the folder
+// name when display_name is nil; renaming trims whitespace and clears empty names.
+// hidden omits only the sidebar group. Tasks, history and response_needed remain
+// intact. Successfully creating a task reveals its project and keeps its name.
+export const ProjectPreferences = obj({ display_name: optional(str), hidden: bool });
+
+// All non-trashed tasks, independent of Home's 50-row page and project visibility.
+// Reuses the core's global status scan. request is at most 180 characters.
+// Global island/alert observations. Running is a null baseline; stopped tasks
+// remain actionable for Resume. Post a failure alert only for stopped + error.
+// Compare successive snapshots; first observation/restoration establishes a baseline.
+// Intermediate states between Home reads are not retained as events.
+export const TaskNotificationState = obj({
+  id: int,
+  request: str,
+  title: nullable(str),
+  status: nullable(TaskStatus),
+  requesting_role: optional(RoleIdentity),
+});
+export type TaskNotificationState = Infer<typeof TaskNotificationState>;
+
+// Local app preferences, separate from macOS authorization and Focus settings.
+// off skips delivery; silent posts without sound; sound requests the default OS sound.
+// Defaults and saved preferences are read by the screen; no Native mutation is exposed.
+// Defaults: response-needed has sound; completion/error are silent.
+// Disabling alerts does not change task state, permissions or the Dock badge.
+// Re-enabling a category uses that Home as its baseline; no catch-up alerts.
+const Delivery = lit("off", "silent", "sound");
+export const NotificationPreferences = obj({ response_needed: Delivery, completed: Delivery, failed: Delivery });
+export type NotificationPreferences = Infer<typeof NotificationPreferences>;
+
+// One bundled table for all subscriptions. This is local setup guidance, not
+// live login/quota evidence or permission to switch an executing task.
+export const RoleRecommendations = obj({
+  version: str,
+  roles: arr(obj({
+    role: str,
+    name: str,
+    // Exact UI prose; no source/date suffix. Nil for Computer Use.
+    reason: optional(str),
+    candidates: arr(obj({
+      provider: str,
+      name: str,
+      // Default existing-login account, otherwise first registered connected account.
+      account: optional(str),
+      // Save the recommended model and effort together.
+      model: optional(ModelIdentity),
+      effort: optional(Effort),
+      speed: Speed,
+      available: bool,
+      // message is a single-line English explanation, including the CLI version when known.
+      unavailable: optional(obj({ code: str, message: str })),
+    })),
+    // Zero-based index of the first available candidate, nil when none is usable.
+    selected: optional(int),
+  })),
+});
+
+// Saved display observations, including unsupported scopes. Sparse updates retain
+// other windows and their timestamps. Missing values stay nil. Admission uses
+// separate conservative quota evidence; these display values do not authorize calls.
+// Rust projects known Codex slots to policy window IDs; the UI does not infer
+// identity from duration alone because unsupported scopes can share a duration.
+export const UsageAccount = obj({ provider: str, account: str });
+export type UsageAccount = Infer<typeof UsageAccount>;
+export const UsageReadFailure = obj({ provider: str, account: str, reason: str });
+
+export const ProviderUsage = obj({
+  provider: str,
+  account: str,
+  // Exact CLI metadata, never derived from account names; nil means unknown.
+  plan: optional(str),
+  windows: arr(obj({
+    product: str,
+    window: str,
+    duration_minutes: optional(int),
+    used_percent: optional(num),
+    resets_ms: optional(int),
+    observed_ms: int,
+    // The model family the window limits (Claude's Fable weekly allowance);
+    // nil when every model of the account shares it.
+    scope: optional(str),
+  })),
+});
+export type ProviderUsage = Infer<typeof ProviderUsage>;
+
+export const PolicyReply = obj({
+  // Keys are CLI provider IDs from connections, then verified account IDs.
+  // Missing providers/accounts mean false. An opt-in never permits API-key
+  // billing or bypasses quota/spending checks, including Continue to 100%.
+  revision: str,
+  models: arr(obj({
+    model: json,
+    // max_percent 100 means no earlier Bremen cap; subscription exhaustion and API blocks still apply.
+    limits: arr(obj({ window: str, max_percent: num })),
+  })),
+  // Rust supplies durations; the screen must not interpret window IDs. Unknown
+  // durations stay nil. Ceilings are grouped by provider/account/product/window.
+  windows: arr(obj({
+    provider: str,
+    account: optional(str),
+    product: optional(str),
+    window: str,
+    duration_minutes: nullable(int),
+    percent: num,
+  })),
+});
+export type PolicyReply = Infer<typeof PolicyReply>;
+
+export const HomeReply = obj({
+  // Desktop preference copied when a task is created. Missing saved preferences
+  // default to true in the host. This currently controls Claude extensions only.
+  task_execution: obj({ inherit_cli_extensions: bool }),
+  // nil selects Let Lead choose or no folder, respectively.
+  new_task_defaults: optional(obj({ team_id: optional(int), project: optional(str) })),
+  recommendations: optional(RoleRecommendations),
+  connections: optional(arr(ProviderConnectionInfo)),
+  // Last completed check per provider, retained while another provider connects.
+  connection: optional(CLIConnectionProgress),
+  // Counts all non-trashed tasks across projects and pages, not just this tasks array.
+  response_needed: int,
+  // Live provider work across every task page. Use this for the sleep assertion
+  // and quit confirmation; notification_tasks contains only alert states.
+  active_tasks: optional(int),
+  notification_tasks: arr(TaskNotificationState),
+  notifications: NotificationPreferences,
+  usage: arr(ProviderUsage),
+  // Accounts whose usage the core is reading now.
+  usage_refreshing: optional(arr(UsageAccount)),
+  // Last background read failure; cleared by a successful read, without replacing usage values.
+  usage_failures: optional(arr(UsageReadFailure)),
+  tasks: arr(TaskRow),
+  // Standalone one-model chats. Explicit teams without a folder remain tasks.
+  chats: arr(TaskRow),
+  // Cursor for the combined tasks + chats page; nil means the page is empty.
+  // The combined task/chat page has older visible entries only when this is set.
+  next_before: nullable(int),
+  teams: arr(TeamRow),
+  default_team: ExecutionReference,
+  clients: arr(ClientConfiguration),
+  catalog: arr(json),
+  projects: arr(str),
+  // Separate from the unchanged recent-path menu above; includes overrides for
+  // projects outside that menu and every task page. Requests return a fresh Home.
+  project_preferences: record(ProjectPreferences),
+  policy: PolicyReply,
+  storage: StorageStatus,
+});
+export type HomeReply = Infer<typeof HomeReply>;
+
+// removed=false is a read-only preview. Echo uses in confirmed_uses only after
+// user confirmation; [] explicitly confirms removal without affected settings.
+// Changed references are rejected: request a fresh preview and show it again.
+// removed=true means model values are empty (no fallback), caps/snapshots are
+// cleared, and the managed profile is gone. Default CLI logins are only unlinked.
+// Provider credit permission and all task/attempt history remain unchanged.
+// Running use or unconfirmed cleanup returns a failure, never a preview.
+// On success, uses describes what was cleared; its revisions are now historical.
+// Home refreshes connections/usage/teams. Reload Roles or Crews for their new refs.
+export const AccountRemovalReply = obj({ removed: bool, uses: arr(AccountUse), home: HomeReply });
+
+// Local and cached remote branches; default prefers origin/HEAD, then the local
+// default. current describes the source checkout, not the new task location.
+export const GitBranchRow = obj({
+  name: str,
+  // Unique even when a local and a remote branch share a name; the value sent as base.
+  reference: str,
+  commit: str,
+  current: bool,
+  default: bool,
+});
+export type GitBranchRow = Infer<typeof GitBranchRow>;
+export const ProjectInfoReply = obj({
+  git: nullable(obj({
+    branches: arr(GitBranchRow),
+    // Legacy source metadata. New worktrees do not copy dirty files; 0.1 screens
+    // do not display a warning or offer to import them.
+    uncommitted: int,
+  })),
+});
+export type ProjectInfoReply = Infer<typeof ProjectInfoReply>;
+
+export const TrashReply = obj({
+  tasks: arr(obj({
+    task: obj({ id: int, request: str }),
+    // Same saved lead title used in the sidebar; the request is the fallback.
+    title: optional(str),
+    deleted_ms: int,
+    expires_ms: int,
+    // Deleted, or expired: the next maintenance pass removes it.
+    purging: bool,
+  })),
+});
+export type TrashReply = Infer<typeof TrashReply>;
+
+// ---- Task view ---------------------------------------------------------------
+
+export const WorkspaceLocation = obj({
+  // A removed checkout retains its branch and diff. Disable Open while retired;
+  // an explicit continuation recreates it, never a list or history read.
+  retired: optional(bool),
+  mode: lit("current", "git_worktree"),
+  project: str,
+  path: str,
+  branch: optional(str),
+  // Older records and commit-only bases have no base branch.
+  base_branch: optional(str),
+  baseline_commit: optional(str),
+});
+export type WorkspaceLocation = Infer<typeof WorkspaceLocation>;
+
+// Both workspace modes share this shape. path preserves raw bytes; display_path
+// may replace invalid UTF-8. Binary, large or unavailable text keeps metadata and
+// marks patch_omitted. Nil line counts are unknown, not zero.
+export const FileChange = obj({
+  path: arr(int),
+  display_path: str,
+  status: lit("added", "modified", "deleted", "type_changed", "mode_changed"),
+  additions: optional(int),
+  deletions: optional(int),
+  patch: optional(str),
+  patch_omitted: bool,
+});
+export type FileChange = Infer<typeof FileChange>;
+
+// Call boundaries exist only for workspace-writing attempts in managed Git
+// worktrees. A missing end is not an empty diff. A boundary with a null commit
+// and an error cannot be restored; old checkpoints omit workspace_snapshot.
+// Restore and undo require an idle task. They write only paths changed between
+// the backup and target snapshots, reset the index to HEAD, and keep snapshot-only
+// files untracked. HEAD and branch positions stay put; admission waits for the
+// resulting checkpoint. Lead and resumed writing sessions receive a Bremen notice
+// on their next input; model conversations retain their existing messages.
+export const WorkspaceSnapshot = obj({
+  phase: lit("start", "end", "restore", "undo"),
+  // For restore/undo this is the backup taken before changing files.
+  commit: optional(str),
+  error: optional(str),
+  restore: optional(obj({
+    attempt_id: int,
+    target_commit: str,
+    undo_of: optional(int),
+    // An interrupted restore retains its lease. Undo its backup to recover;
+    // if capture never saved a backup, retry the restore.
+    pending: bool,
+    applied: bool,
+  })),
+});
+export type WorkspaceSnapshot = Infer<typeof WorkspaceSnapshot>;
+export const WorkspaceSnapshotCheckpoint = obj({
+  id: int,
+  task_id: int,
+  attempt_id: optional(int),
+  created_ms: int,
+  // SHA-256 workspace fingerprint; never a Git tree or commit id.
+  workspace_revision: str,
+  workspace_snapshot: optional(WorkspaceSnapshot),
+});
+export type WorkspaceSnapshotCheckpoint = Infer<typeof WorkspaceSnapshotCheckpoint>;
+
+export const AttemptSnapshotsReply = obj({
+  // Show call changes only after a writing attempt ends, with a saved boundary
+  // including a failed capture. No boundaries means read-only, unmanaged or older
+  // history; it must not appear as an unrecorded change.
+  attempt_id: int,
+  // Core reads the call's saved end state. Never infer this from missing snapshots
+  // or task-wide running: the Lead can keep working after this call ends.
+  running: bool,
+  writes_workspace: bool,
+  // Echo with the current control and workflow revisions for restore/undo.
+  checkpoint_id: optional(int),
+  start: optional(WorkspaceSnapshotCheckpoint),
+  end: optional(WorkspaceSnapshotCheckpoint),
+  // Includes incomplete restores so their backup can be used to recover.
+  latest_restore: optional(WorkspaceSnapshotCheckpoint),
+});
+export type AttemptSnapshotsReply = Infer<typeof AttemptSnapshotsReply>;
+
+export const AttemptDiffReply = obj({
+  attempt_id: int,
+  start_commit: str,
+  end_commit: str,
+  files: arr(FileChange),
+  // Same limits and binary/omitted patch semantics as the task Git diff.
+  patch: arr(int),
+  total_bytes: int,
+  truncated: bool,
+});
+export type AttemptDiffReply = Infer<typeof AttemptDiffReply>;
+
+// Task-wide durable footer, present even when its role call is outside the loaded
+// history page. later_calls counts saved workspace-writing role attempts after
+// the target and before the original rewind; read-only calls and Lead turns do
+// not count. It describes later writing calls also rewound, not all later calls.
+// execution_started uses admission's input checkpoint, never wall-clock order;
+// once true, a successful footer stays hidden even after execution finishes or
+// the app reopens. A failed footer and its recovery action persist until recovery.
+export const WorkspaceRestoreStatus = obj({
+  checkpoint_id: int,
+  checkpoint: WorkspaceSnapshotCheckpoint,
+  role: str,
+  later_calls: int,
+  execution_started: bool,
+});
+export type WorkspaceRestoreStatus = Infer<typeof WorkspaceRestoreStatus>;
+
+export const WorkspaceChanges = obj({
+  // true is an expected writer/read race or held Git operation lock.
+  // It is not an empty comparison or a failure.
+  // Keep the last files and retry Diff after activity changes; older replies
+  // omit this field. A false value carries a stable display comparison.
+  updating: optional(bool),
+  location: WorkspaceLocation,
+  baseline_available: bool,
+  files: arr(FileChange),
+});
+export type WorkspaceChanges = Infer<typeof WorkspaceChanges>;
+
+const Cost = obj({ currency: str, micros: int, basis: lit("Reported", "Estimated") });
+export type Cost = Infer<typeof Cost>;
+const Meter = obj({
+  meter: str,
+  model: str,
+  input_tokens: nullable(int),
+  output_tokens: nullable(int),
+  cached_input_tokens: nullable(int),
+  cache_creation_input_tokens: nullable(int),
+  reasoning_output_tokens: nullable(int),
+  cost: nullable(Cost),
+  is_final: bool,
+  // The latest request's prompt and the model's window; not cumulative.
+  context_tokens: optional(int),
+  context_window: optional(int),
+});
+export type Meter = Infer<typeof Meter>;
+// Actual request usage is separate from the requested speed. Missing reports
+// remain unknown. Fast estimates are per observed request, not extra charges
+// to add to the cumulative meter costs.
+const SpeedObservation = obj({
+  source_id: str,
+  model: optional(str),
+  billing: optional(str),
+  applied: optional(Speed),
+  reason: optional(str),
+  estimated_cost: optional(Cost),
+});
+export type SpeedObservation = Infer<typeof SpeedObservation>;
+const AttemptStop = obj({
+  // Missing scope preserves the historical requirement for external writers.
+  // owned_processes confirms platform termination and Bremen process cleanup;
+  // it does not confirm remote services or application side effects stopped.
+  scope: optional(str),
+  provider_finished: bool,
+  owned_processes_stopped: bool,
+  external_writers_stopped: bool,
+  detail: str,
+});
+export type AttemptStop = Infer<typeof AttemptStop>;
+
+// Task usage is the store.report snapshot, independent of timeline pagination or
+// task outcome. Detailed provider subtotals stay separate; totals combines their
+// reported input/output counts for the composer. Null means unreported;
+// a subtotal with incomplete=true contains only the values observed so far.
+export const TaskUsageReport = obj({
+  // Composer footer; cache/reasoning token subsets are already included.
+  totals: optional(obj({
+    // Union of CLI attempt intervals: idle gaps and overlapping roles are excluded.
+    active_ms: int,
+    // While running, advance active_ms from measured_ms locally. A cached
+    // report is not resent on every clock tick and quota waits have no live attempt.
+    measured_ms: int,
+    running: bool,
+    total_tokens: optional(int),
+    tokens_incomplete: bool,
+  })),
+  // Names captured with the task's initial model selection. They survive rename
+  // and removal. Older tasks have no saved names; never fill them from Home.
+  account_labels: optional(arr(AccountLabel)),
+  attempts: arr(obj({
+    speed_observations: optional(arr(SpeedObservation)),
+    attempt: obj({
+      // Name at admission, including later account/model switches. Nil means the
+      // historical name was not recorded, not that the current name should be used.
+      account_label: optional(str),
+      id: int,
+      assignment: obj({
+        team: optional(obj({ function: optional(str) })),
+        role: str,
+        model: ModelIdentity,
+        billing: lit("Subscription", "Api"),
+        selection: nullable(obj({ effort: Effort, preferences: optional(obj({ speed: optional(Speed) })) })),
+      }),
+      ended_ms: nullable(int),
+      outcome: nullable(lit("Succeeded", "Failed", "Fallback", "Cancelled")),
+      stop: nullable(AttemptStop),
+    }),
+    usage: arr(Meter),
+    submitted_turns: nullable(int),
+  })),
+  tokens: arr(obj({
+    provider: str,
+    tokens: obj({ input_tokens: nullable(int), output_tokens: nullable(int), incomplete: bool }),
+  })),
+  // Outer calls Bremen sent, counted from saved inputs. Lead is the configured
+  // orchestrator role; a repair answers a rejected proposal; resumed calls
+  // continued an earlier attempt's conversation. Incomplete means an attempt
+  // sent turns, or may have, without saved inputs, so the counts are a subtotal.
+  // Absent from reports made before calls were counted.
+  calls: optional(obj({ lead: int, worker: int, resumed: int, incomplete: bool })),
+});
+export type TaskUsageReport = Infer<typeof TaskUsageReport>;
+
+export const TaskViewReply = obj({
+  workspace_restore: optional(WorkspaceRestoreStatus),
+  // Null only when the poll's report_revision still matches. The client keeps
+  // its displayed report; opening a task always receives the complete report.
+  report: nullable(TaskUsageReport),
+  report_revision: optional(int),
+  workspace: WorkspaceLocation,
+  control: ControlSnapshot,
+  thread: ThreadBatch,
+  storage: StorageStatus,
+});
+export type TaskViewReply = Infer<typeof TaskViewReply>;
+
+export const StateReply = obj({
+  report: nullable(TaskUsageReport),
+  report_revision: optional(int),
+  control: ControlSnapshot,
+  storage: StorageStatus,
+});
+export type StateReply = Infer<typeof StateReply>;
+
+export const ActionReply = obj({ control: ControlSnapshot });
+
+// Where a new worktree started. source: refreshed (latest remote), local_only
+// (no remote), or local_fallback (the fetch failed; fetch_error says why, and
+// Lead is told the start may be behind the remote).
+// uncommitted is legacy source metadata, not a 0.1 warning or import choice.
+export const GitStart = obj({
+  base_branch: str,
+  base_reference: str,
+  commit: str,
+  source: str,
+  fetch_error: nullable(str),
+  uncommitted: int,
+});
+export const CreatedTaskReply = obj({
+  task_id: int,
+  view: TaskViewReply,
+  home: HomeReply,
+  run_error: nullable(str),
+  // Set for a new worktree; nil for a plain folder or a current-folder fallback.
+  git_start: optional(GitStart),
+});
+export type CreatedTaskReply = Infer<typeof CreatedTaskReply>;
+
+// One background task creation. state: preparing or creating while files are
+// prepared, stopping after cancel, then ready, cancelled or failed. A change
+// notification is a reason to poll, not a result. progress.task_id may name a
+// saved task that cannot be opened until ready. preparing, creating and stopping
+// are active.
+export const TaskCreation = obj({
+  operation_id: str,
+  state: str,
+  progress: optional(obj({ phase: lit("preparing", "checking_out", "ready"), task_id: optional(int) })),
+  result: optional(CreatedTaskReply),
+  error: optional(str),
+  retained_task_id: optional(int),
+});
+export type TaskCreation = Infer<typeof TaskCreation>;
+
+export const ConnectionReply = obj({ home: HomeReply });
+// The host acknowledges a finished shutdown; anything else is a failure.
+export const ShutdownReply = obj({ stopped: isTrue });
+export const DetachReply = obj({ detached: bool });
+
+// Live execution ownership across every page, project and detached view.
+// A pending approval still owns a running worker. Creation and connection work
+// can also be interrupted by shutdown, even before a task is ready to display.
+// Confirmation is needed when any of the three is set.
+export const ShutdownStatus = obj({ running_tasks: int, creating_task: bool, connecting: bool });
+export type ShutdownStatus = Infer<typeof ShutdownStatus>;
+
+// Lead-authored snapshots, supplied only by team_plan. Prose is never parsed.
+export const TaskPlanData = obj({
+  goal: str,
+  items: arr(obj({
+    id: str,
+    text: str,
+    done: bool,
+    // Lead-authored plan state; actual stop targets come from running_role.
+    running: optional(bool),
+    role: optional(RoleIdentity),
+  })),
+  // Older plans store a bare decision string.
+  decisions: arr(oneOf(str, obj({ text: str, source_role: optional(RoleIdentity) }))),
+});
+export type TaskPlanData = Infer<typeof TaskPlanData>;
+
+// Echo the complete process identity when stopping a server; the start time
+// prevents a reused PID from authorizing termination of another process.
+export const ServerReference = obj({
+  attempt_id: int,
+  process: obj({ pid: int, started_seconds: int, started_microseconds: int }),
+});
+export type ServerReference = Infer<typeof ServerReference>;
+// Only live TCP listeners inside an owned CLI group. Detached/remote processes
+// are outside ownership. StopServer terminates this process, including its other
+// listeners, and verifies its exit. Never send a PID assembled by the screen.
+export const TaskServersReply = obj({
+  servers: arr(obj({
+    reference: ServerReference,
+    role: optional(RoleIdentity),
+    endpoints: arr(obj({ address: str, port: int })),
+  })),
+});
+export type TaskServersReply = Infer<typeof TaskServersReply>;
+
+export const ArchiveReply = obj({ tasks: arr(obj({ id: int, request: str, title: optional(str) })) });
+export type ArchiveReply = Infer<typeof ArchiveReply>;
+
+// Import files into app storage before sending these paths to the Lead. For a
+// pasted image, save a temporary local image and pass its path to ImportAttachment.
+// Draft IDs are caller-generated ASCII tokens; NewTask assigns selected attachments to
+// the created task. Existing task imports use task_id directly.
+export const AttachmentRecord = obj({
+  id: str,
+  task_id: optional(int),
+  draft_id: optional(str),
+  name: str,
+  path: str,
+  bytes: int,
+  sha256: str,
+});
+export type AttachmentRecord = Infer<typeof AttachmentRecord>;
+export const AttachmentInputReply = obj({ text: str });
+
+// A Chat has one model and no team tools. Revision is the stored workflow
+// revision; model changes require an idle, cleaned-up chat. A promotion keeps
+// task_id and all message/timeline IDs, creates a Git worktree, and returns the
+// ordinary CreatedTaskReply. Continue with its new view.control.session.
+export const ChatSettingsReply = obj({ task_id: int, revision: int, model: ModelIdentity, effort: Effort });
+export type ChatSettingsReply = Infer<typeof ChatSettingsReply>;
+
+export const WorkspaceRetryInfoData = obj({
+  // nil means the checkout is already usable or needs a different recovery.
+  retry: optional(obj({ token: str, preserved_path: optional(str), checkout_commit: str })),
+});
+export type WorkspaceRetryInfoData = Infer<typeof WorkspaceRetryInfoData>;
+
+export type { JSONValue };

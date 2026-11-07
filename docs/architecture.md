@@ -8,6 +8,8 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - `crates/app-desktop`은 로컬 호스트 요청, 백그라운드 생성·메타데이터 조회, C 브리지와 앱 종료를 관리하며 코어를 호출한다.
 - `apps/macos/NativeRequests.swift`는 호스트 요청을, `apps/macos/NativeTypes.swift`는 응답과 화면 데이터의 의미를 정의한다. `apps/macos/NativeClient.swift`와 `apps/macos/Bridge`가 Swift와 C 경계를 연결한다.
 - 나머지 `apps/macos`는 화면·알림·창·절전 처리를 맡는다. 실행 사실은 Native 응답에서 읽고 화면 문자열로 실행 여부를 판단하지 않는다.
+- 화면은 SwiftUI에서 `apps/web`으로 옮기는 중이며, 옮기는 동안 SwiftUI가 기본이고 웹 화면은 `WebUI` 설정으로 켠다. `apps/web`은 TypeScript와 Preact로 쓴 페이지이고 `scripts/build-web.sh`가 esbuild로 `target/web`에 묶고, `scripts/build-macos.sh`가 앱 번들의 Resources/Web에 넣는다. 페이지가 화면 상태를 가지며, `apps/web/src/native/types.ts`의 스키마 하나가 Native 응답의 타입과 런타임 검사를 함께 정의한다.
+- `apps/macos/WebShell.swift`는 앱이 살아 있는 동안 WKWebView 하나를 두고, 페이지의 요청을 Rust 호스트에 그대로 넘기고 변경 알림을 합쳐 페이지에 전한다. 앱 자원은 `bremen-app` 스킴으로만 제공하고 CSP로 네트워크를 막으며, 메인 프레임이 아닌 프레임의 메시지는 거절한다. Swift에는 창·메뉴·종료 확인·절전·Dock 표시·클립보드·외부 링크만 남긴다.
 - 코어의 제공사별 처리는 `crates/app-core/src/providers` 경계를 거쳐 `crates/app-core/src/codex`와 `crates/app-core/src/claude`에 둔다.
 - 기존 응답에 같은 판단을 위한 구조화 신호가 없는 CLI 오류·도움말·버전 문구는 `crates/app-core/src/codex/cli_text.rs`와 `crates/app-core/src/claude/cli_text.rs`에서만 해석한다. 오류는 RPC 메서드·코드도 확인하며, `crates/app-core/tests/cli_contracts`의 오프라인 실제 출력 계약을 시험 버전과 묶어 검증한다. 알 수 없는 출력은 오류로 남기고 문구만으로 종료나 재시도를 확정하지 않는다.
 
@@ -84,7 +86,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - `apps/macos/AttemptFiles.swift`는 열린 역할 호출의 스냅숏·변경 파일과 스레드 끝의 복원 상태를 표시하며 기존 파일 diff 화면을 재사용한다. 복원 상태와 이후 역할 호출 수는 코어가 저장 기록에서 읽어 Native 작업 응답으로 전달한다.
 - Diff의 동시 변경 검사는 `crates/app-core/src/presentation/workspace_read.rs`에 둔다. 비교 뒤 작업 활동이 바뀌면 파일 목록 대신 `updating`을 반환하며, 표시에서 쓰지 않는 파일별 작성자 계산은 하지 않는다.
 - 화면 담당자는 승인 선택지·요청 역할과 대기 수·Plan 출처·멈춤 사유·Chat 설정·역할 중단과 복원·실행 시간·서버 목록과 중단을 연결한다. 코어 구현과 화면 연결·실구독 검증은 별도로 확인한다.
-- `scripts/check-native-core.sh`는 화면과 독립적으로 Native 응답을 디코딩하고 Swift 요청을 Rust로 되돌려 확인한다. 검사 코드는 `apps/macos/Bridge/CoreContractCheck.swift`에 둔다.
+- `scripts/check-native-core.sh`는 화면과 독립적으로 Native 응답을 디코딩하고 Swift와 웹 페이지가 만든 요청을 Rust로 되돌려 확인한다. 검사 코드는 `apps/macos/Bridge/CoreContractCheck.swift`와 `apps/web/contract/check.ts`에 둔다.
 - `tools/test-cli`는 실제 샌드박스 검사에 쓰는 Codex·Claude의 npm 의존성과 잠금 파일을 둔다. 일반 검사는 모의 CLI를 사용하고, `scripts/check.sh`의 전체 검사는 `scripts/check-cli.sh`를 별도 단계로 실행해 파일·프로세스 보호와 승인 범위를 확인하며, `.github/dependabot.yml`의 업데이트 PR도 같은 전체 검사를 거친다.
 
 ## 저장 이력 호환

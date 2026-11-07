@@ -1,0 +1,212 @@
+// Host requests. Each operation fixes its reply schema, so a caller cannot pair
+// a request with an unrelated reply or build action permissions from arbitrary
+// keys. Fields left undefined are omitted from the JSON, as the host expects.
+import { json, str, type JSONValue, type Schema } from "./schema";
+import {
+  AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
+  AttemptSnapshotsReply, ChatSettingsReply, ConnectionReply, CreatedTaskReply, CrewsReply, DetachReply,
+  ExecutionSnapshot, HomeReply, ProjectInfoReply, RoleRevision, ShutdownReply, ShutdownStatus, StateReply,
+  StorageStatus, TaskCreation, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, TrashReply,
+  WorkspaceChanges, WorkspaceRetryInfoData,
+  type AccountUse, type ClientConfiguration, type Effort, type ElicitationDecision, type ExecutionReference,
+  type ModelIdentity, type ProcessOwner, type RoleDefinition, type RoleReference, type ServerReference,
+  type TimelineReference,
+} from "./types";
+
+export interface NativeRequest<Reply> {
+  readonly body: { readonly op: string } & Readonly<Record<string, unknown>>;
+  readonly reply: Schema<Reply>;
+}
+function request<Reply>(op: string, reply: Schema<Reply>, fields: Record<string, unknown> = {}): NativeRequest<Reply> {
+  return { body: { ...fields, op }, reply };
+}
+
+// A crew stores role membership only. Edit or duplicate the role to change settings.
+export interface RoleBinding {
+  readonly role: RoleReference;
+  readonly required: boolean;
+}
+
+// retry tries the same model again now; admission reads usage fresh.
+export type LimitChoice =
+  | { readonly choice: "wait" | "stop" | "continue_to_100" | "retry" }
+  | { readonly choice: "switch"; readonly model: ModelIdentity; readonly effort?: Effort };
+
+// Task actions carry the session and revisions the screen last read; the core
+// rejects stale ones.
+export type TaskAction = Readonly<Record<string, unknown>> & { readonly action: string };
+interface Revisioned {
+  readonly session: string;
+  readonly revision: number;
+}
+interface Workflow extends Revisioned {
+  readonly workflow: number;
+}
+export const actions = {
+  // Use the running delegated attempt ID. The Lead resumes after role cleanup.
+  stopRole: (a: Revisioned & { attempt: number }): TaskAction =>
+    ({ action: "stop_role", session: a.session, revision: a.revision, attempt_id: a.attempt }),
+  run: (a: Workflow): TaskAction =>
+    ({ action: "run", session: a.session, revision: a.revision, workflow_revision: a.workflow }),
+  // Resume is an explicit cancellation reset; Run alone keeps a stopped task stopped.
+  resume: (a: Workflow): TaskAction =>
+    ({ action: "resume", session: a.session, revision: a.revision, workflow_revision: a.workflow }),
+  cancel: (a: Revisioned & { workflow?: number; owner?: ProcessOwner }): TaskAction =>
+    ({ action: "cancel", session: a.session, revision: a.revision, workflow_revision: a.workflow, owner: a.owner }),
+  answerLimit: (a: Workflow & { choice: LimitChoice }): TaskAction =>
+    ({ action: "answer_limit", session: a.session, revision: a.revision, workflow_revision: a.workflow, choice: a.choice }),
+  recover: (a: Workflow & { owner: ProcessOwner }): TaskAction =>
+    ({ action: "recover", session: a.session, revision: a.revision, workflow_revision: a.workflow, owner: a.owner }),
+  restoreAttempt: (a: Workflow & { checkpoint: number; attempt: number }): TaskAction => ({
+    action: "restore_attempt", session: a.session, revision: a.revision, workflow_revision: a.workflow,
+    checkpoint: a.checkpoint, attempt_id: a.attempt,
+  }),
+  undoWorkspaceRestore: (a: Workflow & { checkpoint: number; restore: number }): TaskAction => ({
+    action: "undo_workspace_restore", session: a.session, revision: a.revision, workflow_revision: a.workflow,
+    checkpoint: a.checkpoint, restore_checkpoint: a.restore,
+  }),
+  reconcileWorkspace: (a: Workflow & { checkpoint: number }): TaskAction => ({
+    action: "reconcile_workspace", session: a.session, revision: a.revision, workflow_revision: a.workflow,
+    checkpoint: a.checkpoint,
+  }),
+  // Echo a platform choice's response; this never accepts an inferred grant.
+  // instructions is accepted only with a platform decline choice, saved as a
+  // user message, then delivered after the native decline. Session grants must
+  // be offered by the platform in the prompt's choices.
+  respondNative: (a: Revisioned & { request: number; response: JSONValue; instructions?: string }): TaskAction => ({
+    action: "respond_native", session: a.session, revision: a.revision, request_id: a.request,
+    response: a.response, instructions: a.instructions,
+  }),
+  respondElicitation: (a: Revisioned & { request: number; decision: ElicitationDecision; content?: JSONValue }): TaskAction => ({
+    action: "respond_elicitation", session: a.session, revision: a.revision, request_id: a.request,
+    decision: a.decision, content: a.content,
+  }),
+  respond: (a: Revisioned & { request: number; accept: boolean }): TaskAction =>
+    ({ action: "respond", session: a.session, revision: a.revision, request_id: a.request, accept: a.accept }),
+  editPendingMessage: (a: { session: string; id: number; expectedText: string; text: string }): TaskAction => ({
+    action: "edit_pending_message", session: a.session, message_id: a.id, expected_text: a.expectedText, text: a.text,
+  }),
+  deletePendingMessage: (a: { session: string; id: number; expectedText: string }): TaskAction =>
+    ({ action: "delete_pending_message", session: a.session, message_id: a.id, expected_text: a.expectedText }),
+  message: (a: { session: string; id: string; text: string; reply?: number }): TaskAction =>
+    ({ action: "message", session: a.session, message_id: a.id, text: a.text, reply_to: a.reply }),
+};
+
+export const requests = {
+  shutdownStatus: () => request("shutdown_status", ShutdownStatus),
+  open: (directory: string) => request("open", HomeReply, { directory }),
+  home: (before?: number) => request("home", HomeReply, { before }),
+  // Saves extension inheritance for newly created tasks and returns fresh Home.
+  // Existing task snapshots and running executions keep their original value.
+  setTaskExtensions: (enabled: boolean) => request("set_task_extensions", HomeReply, { enabled }),
+  storage: () => request("storage", StorageStatus),
+  openTask: (taskID: number) => request("open_task", TaskViewReply, { task_id: taskID }),
+  prepareTask: (taskID: number) => request("prepare_task", TaskViewReply, { task_id: taskID }),
+  poll: (taskID: number, session: string, sinceRevision?: number, reportRevision?: number) =>
+    request("poll", TaskViewReply, {
+      task_id: taskID, session, since_revision: sinceRevision, report_revision: reportRevision,
+    }),
+  state: (taskID: number, session: string, reportRevision?: number) =>
+    request("poll", StateReply, { task_id: taskID, session, state_only: true, report_revision: reportRevision }),
+  threadEarlier: (taskID: number, beforeOrdinal: number, count = 40) =>
+    request("thread_earlier", ThreadBatch, { task_id: taskID, before_ordinal: beforeOrdinal, count }),
+  action: (taskID: number, action: TaskAction) => request("action", ActionReply, { task_id: taskID, action }),
+  connect: (client: ClientConfiguration, workspace: string | undefined, maxPercent: number) =>
+    request("connect", ConnectionReply, { client, workspace, max_percent: maxPercent }),
+  beginConnection: (a: {
+    provider: string; account?: string; executable?: string; workspace?: string; maxPercent: number;
+    limits?: Readonly<Record<string, number>>;
+  }) => request("begin_connection", HomeReply, {
+    provider: a.provider, account: a.account, executable: a.executable, workspace: a.workspace,
+    max_percent: a.maxPercent, limits: a.limits ?? {},
+  }),
+  // Omitting confirmedUses only previews. After confirmation, echo uses
+  // unchanged, including [].
+  removeAccount: (a: { provider: string; account?: string; profile?: string; confirmedUses?: readonly AccountUse[] }) =>
+    request("remove_account", AccountRemovalReply, {
+      provider: a.provider, account: a.account, profile: a.profile, confirmed_uses: a.confirmedUses,
+    }),
+  // Reads one account's usage again in the background; Home lists it as
+  // refreshing until the read ends. Provider is the usage provider (openai, anthropic, google).
+  refreshUsage: (provider: string, account: string) => request("refresh_usage", HomeReply, { provider, account }),
+  setLimits: (provider: string, account: string | undefined, limits: Readonly<Record<string, number>>) =>
+    request("set_limits", HomeReply, { provider, account, limits }),
+  projectInfo: (project: string) => request("project_info", ProjectInfoReply, { project }),
+  crews: () => request("crews", CrewsReply),
+  pollTaskCreation: (operationID: string) => request("poll_task_creation", TaskCreation, { operation_id: operationID }),
+  cancelTaskCreation: (operationID: string) =>
+    request("cancel_task_creation", TaskCreation, { operation_id: operationID }),
+  createRole: (definition: RoleDefinition) => request("create_role", RoleRevision, { definition }),
+  updateRole: (expected: RoleReference, definition: RoleDefinition) =>
+    request("update_role", RoleRevision, { expected, definition }),
+  deleteRole: (expected: RoleReference) => request("delete_role", CrewsReply, { expected }),
+  deleteTeam: (expected: ExecutionReference, replacementDefault?: number) =>
+    request("delete_team", CrewsReply, { expected, replacement_default: replacementDefault }),
+  updateRoleTeam: (expected: ExecutionReference, bindings: readonly RoleBinding[]) =>
+    request("update_role_team", ExecutionSnapshot, { expected, bindings }),
+  createRoleTeam: (name: string, bindings: readonly RoleBinding[]) =>
+    request("create_role_team", ExecutionSnapshot, { name, bindings }),
+  taskExecution: (taskID: number, session: string) =>
+    request("task_execution", ExecutionSnapshot, { task_id: taskID, session }),
+  copyTeam: (source: ExecutionReference, name: string) => request("copy_team", HomeReply, { source, name }),
+  trash: (before?: number) => request("trash", TrashReply, { before }),
+  trashTask: (taskID: number) => request("trash_task", HomeReply, { task_id: taskID }),
+  restoreTask: (taskID: number) => request("restore_task", HomeReply, { task_id: taskID }),
+  // Deletes a trashed task now, or every one with no task ID.
+  deleteTrashed: (taskID?: number) => request("delete_trashed", TrashReply, { task_id: taskID }),
+  reference: (taskID: number, session: string, reference: TimelineReference) =>
+    request("reference", str, { task_id: taskID, session, reference }),
+  attemptSnapshots: (taskID: number, session: string, attemptID: number) =>
+    request("attempt_snapshots", AttemptSnapshotsReply, { task_id: taskID, session, attempt_id: attemptID }),
+  attemptDiff: (taskID: number, session: string, attemptID: number) =>
+    request("attempt_diff", AttemptDiffReply, { task_id: taskID, session, attempt_id: attemptID }),
+  diff: (taskID: number, session: string) => request("diff", WorkspaceChanges, { task_id: taskID, session }),
+  detach: () => request("detach", DetachReply),
+  shutdown: () => request("shutdown", ShutdownReply),
+  taskPlan: (taskID: number) => request("task_plan", TaskPlanData, { task_id: taskID }),
+  renameTask: (taskID: number, title: string) => request("rename_task", HomeReply, { task_id: taskID, title }),
+  archiveTask: (taskID: number, archived: boolean) =>
+    request("archive_task", HomeReply, { task_id: taskID, archived }),
+  archive: () => request("archive", ArchiveReply),
+  importAttachment: (source: string, owner: { taskID?: number; draftID?: string }) =>
+    request("import_attachment", AttachmentRecord, { source, task_id: owner.taskID, draft_id: owner.draftID }),
+  discardDraftAttachment: (id: string, draftID: string) =>
+    request("discard_draft_attachment", json, { id, draft_id: draftID }),
+  // Append text to the user's message only after selecting the attachment IDs.
+  // Native sends stable saved paths; callers need not format or parse paths.
+  attachmentInput: (taskID: number | undefined, ids: readonly string[]) =>
+    request("attachment_input", AttachmentInputReply, { task_id: taskID, ids }),
+  // teamID undefined means Let Lead choose. With no project this creates a Chat;
+  // an explicit team without a project creates a folderless task. attachments
+  // are draft record IDs from importAttachment; the host claims them before run.
+  newTask: (a: { project?: string; base?: string; teamID?: number; request: string; attachments?: readonly string[] }) =>
+    request("new_task", TaskCreation, {
+      project: a.project, base: a.base ?? "", team_id: a.teamID, request: a.request, attachments: a.attachments ?? [],
+    }),
+  chatSettings: (taskID: number) => request("chat_settings", ChatSettingsReply, { task_id: taskID }),
+  // Omit effort for the verified CLI/documented default; no extra Chat effort setting is needed.
+  setChatModel: (a: { taskID: number; session: string; revision: number; model: ModelIdentity; effort?: Effort }) =>
+    request("set_chat_model", ChatSettingsReply, {
+      task_id: a.taskID, session: a.session, revision: a.revision, model: a.model, effort: a.effort,
+    }),
+  promoteChat: (a: { taskID: number; session: string; revision: number; project: string; base?: string }) =>
+    request("promote_chat", CreatedTaskReply, {
+      task_id: a.taskID, session: a.session, revision: a.revision, project: a.project, base: a.base ?? "",
+    }),
+  // Restores a built-in role's instructions, symbol and connected recommended
+  // model. No available candidate leaves the model unset. Existing tasks keep
+  // their pinned role revisions. Custom roles have no built-in default.
+  resetRole: (expected: RoleReference) => request("reset_role", RoleRevision, { expected }),
+  taskServers: (taskID: number, session: string) => request("task_servers", TaskServersReply, { task_id: taskID, session }),
+  stopServer: (taskID: number, session: string, reference: ServerReference) =>
+    request("stop_server", TaskServersReply, { task_id: taskID, session, reference }),
+  // Available without an open task view, including creation failures that have
+  // retained_task_id but no workflow. Show preserved_path and checkout_commit
+  // before retryWorkspace; token is bound to the current preparation record.
+  workspaceRetryInfo: (taskID: number) => request("workspace_retry_info", WorkspaceRetryInfoData, { task_id: taskID }),
+  // Explicit retry allocates a new directory and branch, preserving every old
+  // partial file. pollTaskCreation/cancelTaskCreation use the returned operation_id.
+  // Cancelling a retry preserves the existing task and its conversation.
+  retryWorkspace: (taskID: number, token: string) =>
+    request("retry_workspace", TaskCreation, { task_id: taskID, token }),
+};

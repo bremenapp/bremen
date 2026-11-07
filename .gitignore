@@ -2,3 +2,4 @@
 .DS_Store
 .build/
 /tools/test-cli/node_modules/
+/apps/web/node_modules/

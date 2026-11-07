@@ -1,0 +1,43 @@
+.product-badge {
+  display: inline-block;
+  flex: none;
+  background: linear-gradient(#30343B, #1B1E23);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+}
+.product-badge svg { display: block; width: 100%; height: 100%; }
+
+.modal-layer { position: fixed; inset: 0; display: grid; place-items: center; z-index: 100; }
+.modal-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.18); animation: fade var(--standard) ease-out; }
+/* The shadow belongs to the card's shape, not to every field inside it. */
+.modal-card {
+  position: relative;
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  box-shadow: var(--elevation-modal);
+  animation: rise 320ms cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+@keyframes fade { from { opacity: 0; } }
+@keyframes rise { from { opacity: 0; transform: scale(0.96); } }
+@media (prefers-reduced-motion: reduce) {
+  .modal-backdrop, .modal-card { animation: none; }
+}
+
+.dialog { width: 380px; padding: 18px; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.dialog-title { font-size: 16px; font-weight: 500; }
+.dialog-message { font-size: 12px; line-height: 1.5; }
+.dialog-buttons { align-self: stretch; display: flex; justify-content: flex-end; gap: 8px; padding-top: 6px; }
+.dialog-button {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 500;
+  transition: transform var(--quick) ease-out, opacity var(--quick) ease-out;
+}
+.dialog-button:active { opacity: 0.8; transform: scale(0.97); }
+.dialog-button:disabled { opacity: 0.4; }
+.dialog-button.primary { background: var(--brand); color: var(--on-brand); }
+.dialog-button.secondary { background: var(--sheet); color: var(--ink); border-color: var(--rule); }
+.dialog-button.destructive { background: var(--red); color: #fff; }

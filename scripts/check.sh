@@ -7,7 +7,8 @@ set -eu
 # Without --all, checks only what changed from origin/main (commits, staged,
 # unstaged and untracked files): Rust edits run fmt, Clippy and the unit tests
 # of the changed modules plus changed integration test files; Swift or bridge
-# edits run the native checks. --all runs every check, letting Cargo run test
+# edits run the native checks; web page edits type-check and test the page,
+# and edits to its Native contract also run the native checks. --all runs every check, letting Cargo run test
 # binaries in sequence with at most four cases at once. Short process-readiness
 # cases run separately; concurrent CLI and Git checks inside each case stay enabled.
 # It waits while another checkout on this Mac runs --all so the full runs do
@@ -117,13 +118,14 @@ if [ -n "$all" ]; then
   step rust-tests rust_tests
   step serial-tests serial_tests
   step cli-compatibility ./scripts/check-cli.sh
+  step web ./scripts/build-web.sh --check
   step macos ./scripts/test-macos.sh
   exit 0
 fi
 
 base=$(git merge-base HEAD origin/main 2> /dev/null || git merge-base HEAD main)
 changed=$({ git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u)
-rust= swift= core_lib= core_tests= desktop=
+rust= swift= web= core_lib= core_tests= desktop=
 for path in $changed; do
   case $path in
     *.md | docs/* | .claude/* | .gitignore | scripts/check-docs.sh) ;;
@@ -153,6 +155,10 @@ for path in $changed; do
       esac ;;
     crates/app-desktop/*) rust=1 desktop=1 swift=1 ;;
     apps/macos/* | Package.swift | scripts/test-macos.sh | scripts/build-macos.sh) swift=1 ;;
+    # The Native contract check in test-macos.sh reads these.
+    apps/web/src/native/* | apps/web/contract/* | apps/web/package.json | apps/web/package-lock.json)
+      web=1 swift=1 ;;
+    apps/web/* | scripts/build-web.sh) web=1 ;;
     tools/rust-style/*) rust=1 ;;
     scripts/check.sh | .github/workflows/core.yml) rust=1 swift=1 ;;
     *) printf '%s\n' "$path changes the build or checks; running --all."; exec "$0" --all ;;
@@ -161,7 +167,7 @@ done
 
 step docs ./scripts/check-docs.sh
 step context-report python3 scripts/analyze-claude-context.py --self-test
-if [ -z "$rust$swift" ]; then
+if [ -z "$rust$swift$web" ]; then
   printf '%s\n' 'Nothing to check: no code changed from origin/main. Run with --all for every check.'
   exit 0
 fi
@@ -188,4 +194,5 @@ for filter in $core_lib; do
   done
 done
 [ -z "$desktop" ] || step desktop-tests cargo test -p app-desktop --all-targets --locked
+[ -z "$web" ] || step web ./scripts/build-web.sh --check
 [ -z "$swift" ] || step macos ./scripts/test-macos.sh
