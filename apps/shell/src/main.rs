@@ -9,6 +9,8 @@
 )]
 
 #[cfg(target_os = "macos")]
+mod browser;
+#[cfg(target_os = "macos")]
 #[macro_use]
 mod command_list;
 #[cfg(target_os = "macos")]

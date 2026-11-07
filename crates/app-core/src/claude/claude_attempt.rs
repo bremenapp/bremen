@@ -1068,6 +1068,20 @@ impl ClaudeAttempt {
         )
     }
 
+    pub(crate) fn image_result(
+        &mut self,
+        receipt: &Value,
+        text: &str,
+        image: &crate::browser::Image,
+    ) -> Result<()> {
+        let mut result = crate::role_tools::result(text, true);
+        result["content"]
+            .as_array_mut()
+            .context("tool result content")?
+            .push(json!({"type":"image","data":image.base64(),"mimeType":image.mime}));
+        wire::tool_reply(&mut self.wire, receipt, result)
+    }
+
     #[must_use]
     pub fn session_instruction_bytes(&self) -> u64 {
         self.session_instruction_bytes
@@ -1083,8 +1097,7 @@ impl ClaudeAttempt {
     /// inside its sandbox, run without a host permission reply.
     pub fn connect_native(store: &mut Store, id: i64, d: &ClaudeDiscovery) -> Result<Self> {
         let attempt = store.attempt(id)?;
-        let tools = crate::role_tools::Tools::for_attempt(store, &attempt)?;
-        ensure!(!tools.enabled() || d.role_tools, "This CLI cannot lead");
+        let tools = crate::role_tools::Tools::for_attempt(store, &attempt, d.role_tools)?;
         let previous = session::previous(store, &attempt, &d.cli_version)?;
         let a = &attempt.assignment;
         ensure!(
@@ -1133,10 +1146,10 @@ impl ClaudeAttempt {
         configure_speed(&mut spec, fast)?;
         let lead_tools_restricted = previous
             .as_ref()
-            .map_or_else(|| tools.enabled(), |state| state.lead_tools_restricted);
+            .map_or(tools.lead, |state| state.lead_tools_restricted);
         let role_tools_restricted = match &previous {
             Some(state) => state.role_tools_restricted,
-            None => !tools.enabled() && !store.is_standalone_chat(attempt.task_id)?,
+            None => !tools.lead && !store.is_standalone_chat(attempt.task_id)?,
         };
         let disallowed = native::disallowed_tools(lead_tools_restricted, role_tools_restricted);
         let addition = native::system_prompt_addition(
@@ -1155,6 +1168,7 @@ impl ClaudeAttempt {
         if let Some(git) = &git {
             git.environment(&mut spec)?;
         }
+        crate::task_port::environment(&mut spec, attempt.task_id);
         let workspace = store.task(attempt.task_id)?.workspace;
         // A short path keeps Claude's socket below macOS's length limit.
         let runtime = tempfile::Builder::new().prefix("sc-").tempdir_in("/tmp")?;

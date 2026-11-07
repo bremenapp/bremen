@@ -825,6 +825,18 @@ impl NativeSession {
         }
     }
 
+    pub(crate) fn image_result(
+        &mut self,
+        receipt: &serde_json::Value,
+        text: &str,
+        image: &crate::browser::Image,
+    ) -> Result<()> {
+        match self {
+            Self::Codex(run, _) => run.image_result(receipt, text, image),
+            Self::Claude(run, _) => run.image_result(receipt, text, image),
+        }
+    }
+
     /// The connection reopened an earlier attempt's conversation of this execution.
     pub fn resumed(&self) -> bool {
         match self {

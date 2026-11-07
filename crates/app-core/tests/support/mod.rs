@@ -5,6 +5,11 @@ pub(crate) mod codex_runtime;
 )]
 pub(crate) mod conformance;
 pub(crate) mod fixture_cache;
+#[allow(
+    dead_code,
+    reason = "Only the orchestration and browser tests drive a scripted team."
+)]
+pub(crate) mod team;
 use anyhow::{ensure, Context, Result};
 use app_core::claude::{ClaudeAttempt, ClaudeDiscovery, ClaudeEvent};
 use app_core::codex::{ApprovalDecision, CodexApproval, CodexAttempt, CodexDiscovery, CodexEvent};

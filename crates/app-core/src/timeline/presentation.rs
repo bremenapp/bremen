@@ -435,6 +435,8 @@ impl ToolMetadata {
             "find_by_name" => (ToolKind::Search, "SearchDirectory"),
             "grep_search" => (ToolKind::Search, "SearchPath"),
             "webSearch" | "WebSearch" | "WebFetch" | "read_url_content" => (ToolKind::Search, ""),
+            // The browser's address is its target; the step shows the action.
+            "mcp__app_team__team_browser" | "team_browser" => (ToolKind::Other, "url"),
             _ => (ToolKind::Other, ""),
         };
         let targets = input
