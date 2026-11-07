@@ -112,7 +112,9 @@ private struct TaskScreen: View {
           } else {
             TaskThread(model: model, chat: chat, openFile: open) { roleOpen = $0 }
           }
+          // Give the waiting sheet room to grow before the thread takes the rest.
           TaskComposer(model: model, showsStrip: role == nil)
+            .layoutPriority(model.waitsForUser ? 1 : 0)
         }
         .environment(\.trunkColumn, TrunkColumn(proxy.size.width))
       }

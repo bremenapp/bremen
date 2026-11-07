@@ -9,9 +9,18 @@ func checkQuestionSheet() throws {
   try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
   defer { try? FileManager.default.removeItem(at: directory) }
   try "A sample draft".write(to: directory.appendingPathComponent("draft.md"), atomically: true, encoding: .utf8)
+  // A solid image lets the render check measure the preview in screen points.
+  let image = NSImage(size: NSSize(width: 32, height: 32))
+  image.lockFocus()
+  NSColor.magenta.setFill()
+  NSRect(x: 0, y: 0, width: 32, height: 32).fill()
+  image.unlockFocus()
+  let draft = NSBitmapImageRep(data: image.tiffRepresentation!)!
+  try draft.representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent("draft.png"))
   let question = "Which layout should we use?"
   for height in [800, 600] {
-    for preview in [false, true] {
+    for path in [nil, "draft.md", "draft.png"] {
+      let preview = path != nil
       let native = FakeNative()
       let model = AppModel(native: native)
       model.shown(); model.open(); native.reply("open", fixtureHome())
@@ -19,7 +28,7 @@ func checkQuestionSheet() throws {
       control["running"] = .bool(true)
       control["question"] = .string(question)
       control["question_options"] = fixtureJSON("""
-        [{"label":"First layout","description":"Keep the navigation","recommended":true,"preview":\(preview ? "\"draft.md\"" : "null")},
+        [{"label":"First layout","description":"Keep the navigation","recommended":true,"preview":\(path.map { "\"\($0)\"" } ?? "null")},
          {"label":"Second layout","description":"Move the navigation","recommended":false}]
         """)
       task["control"] = .object(control)
@@ -46,7 +55,23 @@ func checkQuestionSheet() throws {
       if preview { precondition(words.contains("Open"), "The preview must retain its Open button") }
       if let output = ProcessInfo.processInfo.environment["BREMEN_QUESTION_RENDER"] {
         try bitmap.representation(using: .png, properties: [:])!.write(
-          to: URL(fileURLWithPath: output).appendingPathComponent("question-\(height)-\(preview).png"))
+          to: URL(fileURLWithPath: output).appendingPathComponent("question-\(height)-\(path ?? "none").png"))
+      }
+      if path == "draft.png" {
+        let rows = (0..<bitmap.pixelsHigh).filter { y in
+          stride(from: 0, to: bitmap.pixelsWide, by: 8).contains { x in
+            guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+            return color.redComponent > 0.8 && color.greenComponent < 0.5 && color.blueComponent > 0.8
+          }
+        }
+        let previewHeight = CGFloat(rows.count) * host.bounds.height / CGFloat(bitmap.pixelsHigh)
+        if height == 800 {
+          precondition(abs(previewHeight - 260) <= 2,
+            "With room available the preview must grow to 260pt, got \(previewHeight)pt")
+        } else {
+          precondition(previewHeight >= 38 && previewHeight < 258,
+            "The preview must shrink in a short window, got \(previewHeight)pt")
+        }
       }
       model.detached()
     }
