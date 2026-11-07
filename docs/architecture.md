@@ -15,14 +15,14 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 
 ## 웹 화면
 
-- 파일은 네 층으로 나눈다. `src/native`는 Native 계약(스키마·요청·껍데기 호출), `src/app`은 화면 상태와 화면이 쓰는 계산, `src/ui`는 여러 화면이 함께 쓰는 부품과 토큰, `src/screens`는 창의 뿌리(`App.tsx`)와 화면이다. 아래 층은 위 층을 가져오지 않고, 한 화면에서만 쓰는 부품은 그 화면 파일이나 `screens/<화면>/`에 둔다.
-- 화면 상태는 `src/app/store.ts`의 `Store` 하나에 둔다. 값을 바꾸는 곳은 `src/app/model.ts`의 `AppModel` 메서드뿐이고, 화면은 `useStore(store, 고르기)`로 필요한 조각만 읽어 그 조각이 바뀔 때만 다시 그린다. 상태를 모델 도우미에 넘기는 화면은 `useStoreKeys`에 자기와 도우미가 읽는 필드를 모두 적는다. 바뀌지 않는 패치는 아무 화면도 깨우지 않으므로, 새 객체를 만들지 말고 바뀐 값만 넘긴다.
-- 대화 항목은 양이 많아 `src/app/thread.ts`의 `ThreadStore`가 따로 들고 `version`만 상태에 올린다. 항목 행은 리비전이 같으면 다시 그리지 않는다.
-- 코어 요청은 `src/native/requests.ts`의 요청 함수와 `call`로만 보낸다. 디버그 빌드는 모든 응답을 스키마로 검사하고 릴리스 빌드는 검사하지 않는다. 껍데기 기능은 `src/native/host.ts`의 `native`, 껍데기 이벤트는 `on`으로 받는다.
+- 파일은 네 층으로 나눈다. `apps/web/src/native`는 Native 계약(스키마·요청·껍데기 호출), `apps/web/src/app`은 화면 상태와 화면이 쓰는 계산, `apps/web/src/ui`는 여러 화면이 함께 쓰는 부품과 토큰, `apps/web/src/screens`는 창의 뿌리(`App.tsx`)와 화면이다. 아래 층은 위 층을 가져오지 않고, 한 화면에서만 쓰는 부품은 그 화면 파일이나 화면 이름의 하위 폴더에 둔다.
+- 화면 상태는 `apps/web/src/app/store.ts`의 `Store` 하나에 둔다. 값을 바꾸는 곳은 `apps/web/src/app/model.ts`의 `AppModel` 메서드뿐이고, 화면은 `useStore(store, 고르기)`로 필요한 조각만 읽어 그 조각이 바뀔 때만 다시 그린다. 상태를 모델 도우미에 넘기는 화면은 `useStoreKeys`에 자기와 도우미가 읽는 필드를 모두 적는다. 바뀌지 않는 패치는 아무 화면도 깨우지 않으므로, 새 객체를 만들지 말고 바뀐 값만 넘긴다.
+- 대화 항목은 양이 많아 `apps/web/src/app/thread.ts`의 `ThreadStore`가 따로 들고 `version`만 상태에 올린다. 항목 행은 리비전이 같으면 다시 그리지 않는다.
+- 코어 요청은 `apps/web/src/native/requests.ts`의 요청 함수와 `call`로만 보낸다. 디버그 빌드는 모든 응답을 스키마로 검사하고 릴리스 빌드는 검사하지 않는다. 껍데기 기능은 `apps/web/src/native/host.ts`의 `native`, 껍데기 이벤트는 `on`으로 받는다.
 - 코어의 변경 알림은 `core-changed` 이벤트로 오고 `AppModel.changed`가 범위별로 다시 읽을 것을 표시한다. 다시 읽기는 타이머 하나가 모아 범위마다 한 번만 보내고, 실패한 범위만 따로 물러난다. 화면은 직접 다시 읽지 않는다.
-- 공통 부품은 `src/ui`에 있다. 버튼은 `Button`(`tactile`로 row·ghost·solid·plain, `data-tip`으로 도움말), 고르기는 `Chooser` 팝오버 하나, 동작 메뉴와 오른쪽 클릭은 `showMenu`의 시스템 메뉴, 확인 창은 `showDialog`·`present`, 모델 글은 `Markdown`, 접는 긴 글은 `Folded`, 역할 표시는 `RoleTile`, 상태 표시는 `Spinner`·`TurnDot`·`ProblemMark`, 기호는 `Icon`·`Glyph`·`ProviderMark`를 쓴다. 입력창 공통 부분(높이, 붙여 넣은 파일, 첨부 칩, 오류 줄)은 `messageBox`, 초 단위로 바뀌는 시각은 `useNow`가 맡는다. 글을 보내는 입력창은 `sendsOnReturn`을 붙여 한글 조합 중 Return을 조합 확정 뒤 보내기로 처리하고, Return이나 화살표를 받는 다른 처리기는 먼저 `composingKey`로 조합 중인 키를 거른다.
-- 색·글자·간격 토큰은 `src/ui/theme.css`의 CSS 변수이고, 밝은 모양과 어두운 모양을 같은 이름으로 정의한다. 화면 CSS는 모양에 따라 달라지는 색을 직접 쓰지 않고 토큰을 쓴다. Swift 코드의 `Product decision:` 주석은 그 치수나 동작을 옮긴 CSS나 코드 옆으로 함께 옮긴다.
-- 페이지 시험은 `apps/web/tests`에 `node:test`로 쓰고 `scripts/build-web.sh --check`가 형 검사와 함께 돌린다. 껍데기와 코어가 필요한 시험은 `tests/support/shell.ts`의 가짜 껍데기로 명령과 코어 응답을 정해 `AppModel`을 그대로 돌린다. 화면 그리기는 실제 앱에서 확인한다.
+- 공통 부품은 `apps/web/src/ui`에 있다. 버튼은 `Button`(`tactile`로 row·ghost·solid·plain, `data-tip`으로 도움말), 고르기는 `Chooser` 팝오버 하나, 동작 메뉴와 오른쪽 클릭은 `showMenu`의 시스템 메뉴, 확인 창은 `showDialog`·`present`, 모델 글은 `Markdown`, 접는 긴 글은 `Folded`, 역할 표시는 `RoleTile`, 상태 표시는 `Spinner`·`TurnDot`·`ProblemMark`, 기호는 `Icon`·`Glyph`·`ProviderMark`를 쓴다. 입력창 공통 부분(높이, 붙여 넣은 파일, 첨부 칩, 오류 줄)은 `messageBox`, 초 단위로 바뀌는 시각은 `useNow`가 맡는다. 글을 보내는 입력창은 `sendsOnReturn`을 붙여 한글 조합 중 Return을 조합 확정 뒤 보내기로 처리하고, Return이나 화살표를 받는 다른 처리기는 먼저 `composingKey`로 조합 중인 키를 거른다.
+- 색·글자·간격 토큰은 `apps/web/src/ui/theme.css`의 CSS 변수이고, 밝은 모양과 어두운 모양을 같은 이름으로 정의한다. 화면 CSS는 모양에 따라 달라지는 색을 직접 쓰지 않고 토큰을 쓴다. Swift 코드의 `Product decision:` 주석은 그 치수나 동작을 옮긴 CSS나 코드 옆으로 함께 옮긴다.
+- 페이지 시험은 `apps/web/tests`에 `node:test`로 쓰고 `scripts/build-web.sh --check`가 형 검사와 함께 돌린다. 껍데기와 코어가 필요한 시험은 `apps/web/tests/support/shell.ts`의 가짜 껍데기로 명령과 코어 응답을 정해 `AppModel`을 그대로 돌린다. 화면 그리기는 실제 앱에서 확인한다.
 
 ## Task와 Chat
 
