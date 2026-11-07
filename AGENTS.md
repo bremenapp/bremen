@@ -19,6 +19,8 @@ PR·커밋, 문서·이슈·릴리스 노트, UI·오류·도움말 문구는 `$
 
 커밋 제목은 영어 [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)다. PR 본문은 "이유와 변경"(문제와 결과)과 "검증"(확인 방법과 결과, 실패·미검증)을 문장으로 쓴다.
 
+Bremen 실험 작업이 연 PR은 Bremen이 기록·rebase·리뷰·병합까지 마친다. 다른 에이전트는 그 PR을 읽고 진단만 하며, rebase·push·병합이나 대체 PR은 하지 않는다. Bremen이 끝내지 못하면 Bremen을 고친 뒤 앱에서 작업을 이어 간다.
+
 ## Rust
 
 [Google Rust 스타일 가이드](https://google.github.io/styleguide/rustguide.html)를 따르되 다음을 더하거나 뺀다.
@@ -39,8 +41,11 @@ PR·커밋, 문서·이슈·릴리스 노트, UI·오류·도움말 문구는 `$
 DESKTOP_APP_DATA=/absolute/test/directory target/macos/debug/Bremen.app/Contents/MacOS/DesktopApp
 ```
 
+사용자의 Bremen과 디버그 빌드는 번들 ID가 같아서, 화면 조작 도구가 사용자의 창을 잡을 수 있다. 실제 앱은 `.app`을 복사해 `CFBundleIdentifier`를 바꾸고 `codesign --force --deep -s -`로 다시 서명한 사본을 별도 데이터로 띄워 점검한다. 실구독을 쓰는 실행은 테스트가 아니어도 승인받았을 때만 한다.
+
 ## 변경 검토
 
+- 사용자 경험: 수정 범위가 작다는 이유가 아니라 사용자 경험으로 방식을 골랐는가. 측정한 메모리·프로세스·지연 비용은 함께 보고하고, 아키텍처나 기술 스택을 바꾸는 일은 착수 전에 사용자가 정한다.
 - 경량화: MVP에 필요한 구조·의존성·설정만 남기고 메모리·CPU·디스크·프로세스·모델 호출 비용을 줄였는가. 성능은 같은 조건에서 재고 실측 없이 개선을 단정하지 않는다.
 - 모델 판단: 고정 규칙 대신 모델이 문맥으로 정해도 되는가. 그 판단을 위해 모델 호출을 더하지 않는다.
 - 설정 최소화: 사용자가 정할 필요가 없는 항목은 고급 설정으로 옮기지 말고 지운다.
