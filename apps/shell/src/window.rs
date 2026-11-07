@@ -116,13 +116,14 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         WindowEvent::Focused(focused) => visibility(&events, *focused),
         WindowEvent::Resized(_) => visibility(&events, events.is_focused().unwrap_or(false)),
         WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }) => {
-            let scale = events.scale_factor().unwrap_or(2.0);
-            let point = position.to_logical::<f64>(scale);
+            // wry 0.57 reports the drop in points, which tauri-runtime-wry
+            // 2.12 labels physical; converting with the scale would halve it
+            // on Retina. Points are the page's CSS pixels at zoom 1.
             let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
             let _ = events.emit_to(
                 MAIN,
                 "attach",
-                serde_json::json!({ "paths": paths, "x": point.x, "y": point.y }),
+                serde_json::json!({ "paths": paths, "x": position.x, "y": position.y }),
             );
         }
         _ => {}

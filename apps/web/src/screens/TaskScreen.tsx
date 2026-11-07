@@ -18,7 +18,7 @@ export function TaskScreen({ model, id }: { model: AppModel; id: number }) {
     <div class="task-screen">
       <div class="task-center sheet-screen">
         {/* Product decision: a screen's header is 52pt; the title stops short of the island. */}
-        <header class="screen-bar" data-tauri-drag-region>
+        <header class="screen-bar" data-tauri-drag-region="deep">
           <span class="task-title">{title}</span>
           <span class="spacer" />
           {chat ? null : (
