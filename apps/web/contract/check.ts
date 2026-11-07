@@ -125,6 +125,7 @@ const built = [
   requests.workspaceRetryInfo(taskID),
   requests.retryWorkspace(taskID, retry.token),
   requests.setTaskExtensions(false),
+  requests.workspaceFiles("/tmp/offline-contract"),
   requests.attemptSnapshots(taskID, running.session, snapshots.attempt_id),
   requests.attemptDiff(taskID, running.session, snapshots.attempt_id),
   requests.action(taskID, actions.restoreAttempt({

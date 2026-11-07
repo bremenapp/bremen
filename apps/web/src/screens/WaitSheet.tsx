@@ -3,15 +3,17 @@
 // ahead of the user. Keys 1–9 choose, ↩ answers.
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { AppModel, type ElicitationDraft, type FieldValue } from "../app/model";
+import { AppModel, answersInCard, type ElicitationDraft, type FieldValue } from "../app/model";
+import { basename } from "../app/format";
 import { useStore } from "../app/store";
 import type { JSONValue } from "../native/schema";
 import type { ApprovalPrompt, QuestionOption } from "../native/types";
 import { Button, Icon } from "../ui/common";
+import { modal } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
-import { sendsOnReturn } from "../ui/sendsOnReturn";
+import { composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { native } from "../native/host";
-import { autosize } from "./Composer";
+import { autosize } from "../ui/messageBox";
 
 type Loose = { readonly [key: string]: JSONValue } | undefined;
 const at = (value: JSONValue | undefined, key: string): JSONValue | undefined =>
@@ -51,7 +53,7 @@ function SheetContent({ model }: { model: AppModel }) {
     return <ElicitationCard detail={prompt.detail} respond={respond} enabled={model.canAct(s)}
       draft={model.elicitationDraft(s.selected, prompt)} />;
   }
-  if (prompt && ["codex_user_input", "claude_user_input"].includes(prompt.kind) && s.selected !== null) {
+  if (prompt && prompt.kind !== "mcp_elicitation" && answersInCard(prompt.kind) && s.selected !== null) {
     return <UserInputCard claude={prompt.kind === "claude_user_input"} detail={prompt.detail} respond={respond}
       enabled={model.canAct(s)} draft={model.elicitationDraft(s.selected, prompt)} />;
   }
@@ -123,7 +125,7 @@ function OwnAnswerRow({ index, prompt, value, set, secret, submit }: {
     const element = field.current;
     if (!element) return;
     autosize(element, 100);
-    return sendsOnReturn(element, { send: submit });
+    return sendsOnReturn(element, submit);
   }, [submit]);
   return (
     <label class="own-answer">
@@ -131,7 +133,7 @@ function OwnAnswerRow({ index, prompt, value, set, secret, submit }: {
       {secret ? (
         <input type="password" class="own-field" placeholder={prompt} value={value}
           onInput={(event) => set(event.currentTarget.value)}
-          onKeyDown={(event) => { if (event.key === "Enter" && !event.isComposing) submit(); }} />
+          onKeyDown={(event) => { if (event.key === "Enter" && !composingKey(event)) submit(); }} />
       ) : (
         <textarea ref={field} rows={1} class="own-field" placeholder={prompt} value={value}
           onInput={(event) => { set(event.currentTarget.value); autosize(event.currentTarget, 100); }} />
@@ -147,7 +149,8 @@ function SheetFooter({ skip, skipTitle = "Skip", title = "Answer", enabled, answ
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
-      if (event.key !== "Enter" || event.isComposing || event.metaKey || target?.closest("input, textarea, button")) return;
+      // A dialog over the sheet answers its own Return.
+      if (event.key !== "Enter" || event.defaultPrevented || modal.state.card !== null || composingKey(event) || event.metaKey || target?.closest("input, textarea, button")) return;
       if (!enabled) return;
       event.preventDefault();
       answer();
@@ -232,7 +235,7 @@ function ApprovalChoices({ model, prompt }: { model: AppModel; prompt: ApprovalP
   if (at(permissions, "network") != null) access.push({ kind: "network", target: "" });
   const command = [text(at(params, "command")), text(at(toolInput(prompt.detail), "command"))].find((t) => t !== "") ?? null;
   const file = [text(at(toolInput(prompt.detail), "file_path")), text(at(params, "path"))].find((t) => t !== "") ?? null;
-  const folder = text(at(params, "cwd")).split("/").filter(Boolean).pop() ?? "";
+  const folder = basename(text(at(params, "cwd")));
   const title = command ? "Run a command" : file ? "Change a file" : access.length ? "Allow access" : "Allow this action?";
   const own = typed.trim();
   const answer = () => {
@@ -284,7 +287,7 @@ function StopChoices({ model, detail, recovery }: { model: AppModel; detail: JSO
   };
   useNumberKeys(titles.length, setChosen);
   const record = (command: string, directory: string, truncated: boolean, reference: { kind: "tool" | "command"; id: number } | null, key: number) => {
-    const folder = directory.split("/").filter(Boolean).pop() ?? "";
+    const folder = basename(directory);
     const block = (
       <div class="sheet-block" title={directory}>
         <div class="access-line">

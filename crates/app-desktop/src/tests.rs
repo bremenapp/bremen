@@ -714,7 +714,10 @@ fn web_ui_fixture() -> Result<()> {
         request: "Discuss the release notes".into(),
         attachments: Vec::new(),
     })?;
-    let created = host.finish_creation(creation["operation_id"].as_str().unwrap(), true)?;
+    let operation = creation["operation_id"]
+        .as_str()
+        .expect("a new task reply names its creation");
+    let created = host.finish_creation(operation, true)?;
     ensure!(created["state"] == "ready", "{created}");
     approve_fixture_file(&mut host)?;
     host.dispatch(Request::OpenTask { task_id: p.task.id })?;
@@ -852,6 +855,45 @@ fn failed_trash_can_reopen_without_losing_cancellation_or_replaying_approval() -
     host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
     assert!(!snapshot(&host)?.running);
+    Ok(())
+}
+
+#[test]
+fn workspace_files_list_only_git_repositories() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    // The fixture's plain folder is not a repository, and a relative path is refused.
+    assert!(host
+        .dispatch(Request::WorkspaceFiles {
+            path: p.workspace.clone(),
+        })
+        .is_err());
+    assert!(host
+        .dispatch(Request::WorkspaceFiles {
+            path: "relative".into(),
+        })
+        .is_err());
+    let repository = tempfile::tempdir()?;
+    let status = std::process::Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(repository.path())
+        .args(["init", "-q"])
+        .status()?;
+    assert!(status.success());
+    std::fs::create_dir(repository.path().join("docs"))?;
+    std::fs::write(repository.path().join("docs/notes.md"), "notes")?;
+    let listed = host.dispatch(Request::WorkspaceFiles {
+        path: repository.path().to_path_buf(),
+    })?;
+    assert_eq!(
+        listed,
+        json!({
+            "entries": [
+                { "path": "docs", "folder": true },
+                { "path": "docs/notes.md", "folder": false },
+            ],
+            "truncated": false,
+        })
+    );
     Ok(())
 }
 

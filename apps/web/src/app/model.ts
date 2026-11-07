@@ -11,7 +11,7 @@ import type {
   TrashReply, UsageAccount, WorkspaceChanges, WorkspaceLocation, WorkspaceRestoreStatus, WorkspaceRetryInfoData,
 } from "../native/types";
 import { TaskAlerts } from "./alerts";
-import { sameModel, usageFresh } from "./format";
+import { basename, sameModel, usageFresh } from "./format";
 import { Store } from "./store";
 import { ThreadStore } from "./thread";
 
@@ -72,7 +72,6 @@ export interface AppState {
   readonly errorOpensSettings: boolean;
   readonly screen: Screen;
   readonly selected: number | null;
-  readonly selectionRevision: number;
   readonly control: ControlSnapshot | null;
   readonly report: TaskUsageReport | null;
   // Bumped whenever the thread store changes.
@@ -168,11 +167,17 @@ export const providers = {
   },
 };
 
+// Prompts answered in a form card whose draft the model keeps until the
+// prompt changes: MCP elicitations and Codex and Claude user-input questions.
+export function answersInCard(kind: string): boolean {
+  return kind === "mcp_elicitation" || kind === "codex_user_input" || kind === "claude_user_input";
+}
+
 export class AppModel {
   readonly store = new Store<AppState>({
     home: null, older: { rows: [], chats: new Set(), cursor: null, pages: 0, more: false, loading: false },
     storage: null, opened: false, closing: false, busy: false, connected: false, startupFailure: null, error: null,
-    errorOpensSettings: false, screen: "work", selected: null, selectionRevision: 0, control: null, report: null,
+    errorOpensSettings: false, screen: "work", selected: null, control: null, report: null,
     threadVersion: 0, historyLoading: false, queued: [], workspace: null, workspaceRestore: null, changes: null,
     changesError: null, taskCrew: null, taskPlan: null, draft: "", attachments: [], chatSettings: null, servers: [],
     workspaceRetry: null, retryingTask: null, crews: null, newRequest: "", newChoice: null, project: "", base: "",
@@ -262,7 +267,9 @@ export class AppModel {
   askingRole(state = this.s): { name: string; symbol: RoleSymbol } {
     const role = state.control?.requesting_role;
     if (role) return { name: role.name, symbol: role.symbol };
-    for (const entry of [...this.thread.items].reverse()) {
+    const items = this.thread.items;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const entry = items[i]!;
       if ("branch" in entry.value && entry.value.branch._0.state === "now") {
         return { name: entry.value.branch._0.role, symbol: entry.value.branch._0.symbol };
       }
@@ -280,14 +287,16 @@ export class AppModel {
   }
   // The name a project goes by: the user's, else its folder's.
   projectName(path: string): string {
-    return this.s.home?.project_preferences[path]?.display_name ?? (path.split("/").filter(Boolean).pop() ?? path);
+    return this.s.home?.project_preferences[path]?.display_name ?? (basename(path) || path);
   }
   internalProjectName(path: string): string {
     return path.includes("/chats/") ? "Tasks" : this.projectName(path);
   }
   // The model a chat runs on.
   chatModel(): { provider: string; model: string } | null {
-    for (const entry of [...this.thread.items].reverse()) {
+    const items = this.thread.items;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const entry = items[i]!;
       if ("lead" in entry.value && entry.value.lead._0.model !== "") {
         return { provider: entry.value.lead._0.provider, model: entry.value.lead._0.model };
       }
@@ -705,7 +714,7 @@ export class AppModel {
     this.executionMembers = new Map();
     this.executionLoaded = null;
     this.set({
-      historyLoading: false, selected: id, selectionRevision: this.s.selectionRevision + 1, screen: "work",
+      historyLoading: false, selected: id, screen: "work",
       draft: this.drafts.get(id) ?? "", attachments: this.attachmentDrafts.get(id) ?? [], connected: false, busy: true,
       control: null, report: null, threadVersion: this.s.threadVersion + 1, workspace: null, workspaceRestore: null,
       changes: null, changesError: null, taskCrew: null, queued: [], taskPlan: null, chatSettings: null, servers: [],
@@ -726,7 +735,7 @@ export class AppModel {
         this.scheduleRefresh();
       },
     );
-    this.refreshPlan();
+    // The plan is read once the task's state arrives (applyState).
     if (this.isChat(id)) this.loadChatSettings();
   }
   private applyState(value: ControlSnapshot, storage: StorageStatus): void {
@@ -746,9 +755,18 @@ export class AppModel {
     this.reportRevision = revision ?? null;
   }
   private applyThread(batch: ThreadBatch): void {
-    const queued = batch.queued.map((q) => ({ id: q.message_id, text: q.text ?? "", editable: q.editable === true }));
+    const next = batch.queued.map((q) => ({ id: q.message_id, text: q.text ?? "", editable: q.editable === true }));
+    const same = next.length === this.s.queued.length && next.every((q, i) => {
+      const old = this.s.queued[i]!;
+      return q.id === old.id && q.text === old.text && q.editable === old.editable;
+    });
+    const before = this.thread.version;
     this.thread.apply(batch, this.thread.opened ? "changes" : "open");
-    this.set({ queued, threadVersion: this.s.threadVersion + 1 });
+    // An unchanged poll wakes no screen.
+    this.set({
+      queued: same ? this.s.queued : next,
+      threadVersion: this.thread.version === before ? this.s.threadVersion : this.s.threadVersion + 1,
+    });
   }
   private currentChangesKey(): string | null {
     return this.s.selected === null ? null : `${this.s.selected}-${this.thread.changesRevision}`;
@@ -1010,7 +1028,7 @@ export class AppModel {
         break;
       case "stopRole": action = actions.stopRole({ ...base, attempt: name.attempt }); break;
       case "respondElicitation":
-        if (!control.pending || !["mcp_elicitation", "codex_user_input", "claude_user_input"].includes(control.pending.kind)) return;
+        if (!control.pending || !answersInCard(control.pending.kind)) return;
         action = actions.respondElicitation({
           ...base, request: control.pending.id, decision: name.decision,
           content: name.decision === "accept" ? (name.content ?? undefined) : undefined,
@@ -1300,7 +1318,7 @@ export class AppModel {
     this.executionMembers = new Map();
     this.executionLoaded = null;
     this.set({
-      historyLoading: false, selected: value.task_id, selectionRevision: this.s.selectionRevision + 1, draft: "",
+      historyLoading: false, selected: value.task_id, draft: "",
       attachments: [], workspace: null, changes: null, changesError: null, taskCrew: null, taskPlan: null,
     });
     this.applyView(value.view);
@@ -1601,7 +1619,7 @@ export class AppModel {
     const draft = this.elicitationDrafts.get(selected);
     if (!draft) return;
     const pending = control.pending;
-    if (!pending || !["mcp_elicitation", "codex_user_input"].includes(pending.kind) || pending.id !== draft.request
+    if (!pending || !answersInCard(pending.kind) || pending.id !== draft.request
       || JSON.stringify(pending.detail) !== draft.detail) {
       this.elicitationDrafts.delete(selected);
     }

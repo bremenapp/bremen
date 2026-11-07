@@ -22,7 +22,6 @@ export function Thread({ model, chat, openRole, result }: {
 }) {
   const version = useStore(model.store, (s) => s.threadVersion);
   const historyLoading = useStore(model.store, (s) => s.historyLoading);
-  const waiting = useStore(model.store, (s) => model.waitsForUser(s));
   const doneShown = useStore(model.store, (s) => model.showsChangedFiles(s));
   const selected = useStore(model.store, (s) => s.selected);
   const thread = model.thread;
@@ -112,9 +111,7 @@ export function Thread({ model, chat, openRole, result }: {
     if (end !== atEnd) setAtEnd(end);
   };
 
-  const live = livePart(items, waiting);
-  const lastUser = [...items].reverse().find((e) => "user" in e.value)?.id;
-  void lastUser;
+  const live = livePart(items);
   return (
     <div class="thread">
       <FindBar scope={content} />
@@ -150,7 +147,7 @@ export function Thread({ model, chat, openRole, result }: {
 }
 
 // The role at work, or the Lead while it works on its own.
-function livePart(items: readonly TrunkEntry[], _waiting: boolean): { symbol: RoleSymbol; name: string } | null {
+function livePart(items: readonly TrunkEntry[]): { symbol: RoleSymbol; name: string } | null {
   for (let i = items.length - 1; i >= 0; i--) {
     const value = items[i]!.value;
     if ("branch" in value) {

@@ -1,8 +1,8 @@
 // A Lead or role turn's blocks: prose, folded thinking and work, tools,
 // command output, errors, files and checks.
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
-import { clock, modelTitle, seconds as duration } from "../../app/format";
-import { blockID, steps } from "../../app/thread";
+import { basename, clock, seconds as duration } from "../../app/format";
+import { blockID } from "../../app/thread";
 import type { Phrase, ProseAuthor, ThreadRender, TimelineCheck, TrunkBlock } from "../../native/types";
 import { Chevron, Icon, LogToggle, ProviderMark, Spinner } from "../../ui/common";
 import { Markdown } from "../../ui/Markdown";
@@ -70,7 +70,7 @@ function BlockView({ block, live, liveLabel, last }: { block: TrunkBlock; live: 
     return (
       <div class="prose">
         {/* The caret follows the last streamed character. */}
-        <Markdown text={streaming && live ? `${text} ▍` : text} />
+        <Markdown text={streaming && live ? `${text} ▍` : text} streaming={streaming && live} />
         {author ? <AuthorLine author={author} /> : null}
         {interrupted ? <span class="cut-tag">Cut off</span> : null}
       </div>
@@ -123,7 +123,7 @@ function BlockView({ block, live, liveLabel, last }: { block: TrunkBlock; live: 
     );
   }
   if ("files" in block) {
-    return <div class="files-line">{block.files.files.map((f) => f.path.slice(f.path.lastIndexOf("/") + 1)).join(", ")}</div>;
+    return <div class="files-line">{block.files.files.map((f) => basename(f.path)).join(", ")}</div>;
   }
   if ("check" in block) return <CheckBlock check={block.check._0} />;
   // A role call: the role's chip carries the instructions.
@@ -293,7 +293,3 @@ function AuthorLine({ author }: { author: ProseAuthor }) {
   );
 }
 
-export function chatName(model: string): string {
-  return modelTitle(model);
-}
-export { steps };

@@ -7,7 +7,7 @@ import {
   AttemptSnapshotsReply, ChatSettingsReply, ConnectionReply, CreatedTaskReply, CrewsReply, DetachReply,
   ExecutionSnapshot, HomeReply, ProjectInfoReply, RoleRevision, ShutdownReply, ShutdownStatus, StateReply,
   StorageStatus, TaskCreation, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, TrashReply,
-  WorkspaceChanges, WorkspaceRetryInfoData,
+  WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData,
   type AccountUse, type ClientConfiguration, type Effort, type ElicitationDecision, type ExecutionReference,
   type ModelIdentity, type ProcessOwner, type RoleDefinition, type RoleReference, type ServerReference,
   type TimelineReference,
@@ -132,6 +132,7 @@ export const requests = {
   setLimits: (provider: string, account: string | undefined, limits: Readonly<Record<string, number>>) =>
     request("set_limits", HomeReply, { provider, account, limits }),
   projectInfo: (project: string) => request("project_info", ProjectInfoReply, { project }),
+  workspaceFiles: (path: string) => request("workspace_files", WorkspaceFilesReply, { path }),
   crews: () => request("crews", CrewsReply),
   pollTaskCreation: (operationID: string) => request("poll_task_creation", TaskCreation, { operation_id: operationID }),
   cancelTaskCreation: (operationID: string) =>

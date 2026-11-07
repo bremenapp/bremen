@@ -30,9 +30,11 @@ export class ThreadStore {
   private metadataRevision = 0;
   // Changes whenever the shown items change, so screens can redraw on it.
   version = 0;
+  private shown: TrunkEntry[] = [];
 
-  get items(): TrunkEntry[] {
-    return this.order.flatMap((id) => this.entries.get(id) ?? []);
+  // In order; the same array until the shown items change.
+  get items(): readonly TrunkEntry[] {
+    return this.shown;
   }
   get firstOrdinal(): number | undefined {
     const first = this.order[0];
@@ -58,11 +60,12 @@ export class ThreadStore {
       for (const item of batch.items) this.seen.add(item.id);
     }
     let reordered = false;
+    let changed = delivery === "open" || !this.opened;
     for (const id of batch.deleted) {
       const entry = this.entries.get(id);
       if (entry && entry.revision > batch.head_revision) continue;
       this.deleted.set(id, Math.max(this.deleted.get(id) ?? 0, batch.head_revision));
-      if (this.entries.delete(id)) reordered = true;
+      if (this.entries.delete(id)) reordered = changed = true;
       this.states.delete(id);
     }
     for (const item of batch.items) {
@@ -77,6 +80,7 @@ export class ThreadStore {
         firstRevision: previous?.firstRevision ?? arrival, summaryText: item.summary_text ?? null, render: item.render,
       });
       if (previous?.ordinal !== item.ordinal) reordered = true;
+      changed = true;
     }
     if (reordered) {
       this.order = [...this.entries.values()]
@@ -91,9 +95,12 @@ export class ThreadStore {
     }
     // An earlier page may have a newer head than the last delta. Consuming that
     // head here would skip updates outside the page on the next poll.
+    const hadEarlier = this.hasEarlier;
     if (batch.has_earlier !== null) this.hasEarlier = batch.has_earlier;
     if (this.entries.size >= this.total) this.hasEarlier = false;
     this.opened = true;
+    if (!changed && hadEarlier === this.hasEarlier) return;
+    this.shown = this.order.flatMap((id) => this.entries.get(id) ?? []);
     this.version++;
   }
 }

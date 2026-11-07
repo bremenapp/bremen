@@ -3,16 +3,16 @@
 // below, where that role's progress and report stay.
 import type { ComponentChildren, JSX } from "preact";
 import { memo } from "preact/compat";
-import { useContext, useEffect, useMemo, useReducer, useState } from "preact/hooks";
-import { clock } from "../../app/format";
+import { useContext, useMemo, useReducer, useState } from "preact/hooks";
+import { basename, clock, modelTitle } from "../../app/format";
 import { questionHeadingLength, type TrunkEntry } from "../../app/thread";
 import { assetURL } from "../../native/host";
 import type { RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
-import { Icon, ProviderMark, Spinner } from "../../ui/common";
+import { Icon, ProviderMark, Spinner, useNow } from "../../ui/common";
 import { Folded } from "../../ui/Folded";
 import { Markdown } from "../../ui/Markdown";
 import { RoleTile } from "../../ui/RoleTile";
-import { BlockList, chatName, leadsIn, shownBlocks } from "./blocks";
+import { BlockList, leadsIn, shownBlocks } from "./blocks";
 import { RowContext, type RowState } from "./context";
 
 export interface RowProps {
@@ -107,7 +107,7 @@ function LeadView({ lead, continues, joined, chat }: { lead: TrunkLead; continue
     // In a chat the answer is signed by its model; there is no Lead.
     return (
       <AuthorRow tile={<span class="author-provider"><ProviderMark provider={lead.provider} size={7} /></span>}
-        name={chatName(lead.model)} accessory={accessory} pulled={pulled}>
+        name={modelTitle(lead.model)} accessory={accessory} pulled={pulled}>
         {list(below)}
       </AuthorRow>
     );
@@ -161,16 +161,12 @@ function doing(branch: TrunkBranch, render: ThreadRender): string {
   const line = [...render.activity].reverse().find((l) => !["Thought", "Wrote", "Output"].includes(l.verb));
   if (!line) return "Working";
   if (line.verb === "Thinking") return "Thinking";
-  return `${line.verb} ${line.verb === "Edited" ? line.text.slice(line.text.lastIndexOf("/") + 1) : line.text}`;
+  return `${line.verb} ${line.verb === "Edited" ? basename(line.text) : line.text}`;
 }
 
 // A clock that counts up from a start time.
 export function Elapsed({ since }: { since: number }) {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useNow(1000);
   return <span class="elapsed">{clock(now - since)}</span>;
 }
 

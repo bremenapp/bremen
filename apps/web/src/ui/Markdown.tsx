@@ -53,15 +53,21 @@ for (const parser of [replies, documents]) {
   parser.renderer.rules.table_close = () => "</table></div>";
 }
 
-// Rendered text is cached: a streaming reply re-renders only its last block's
-// text, and history renders once.
+// Finished text is cached, the least recently shown leaving first, so history
+// renders once. Streaming text changes with every chunk and is never kept.
 const cache = new Map<string, string>();
 const CACHE_LIMIT = 400;
-export function renderMarkdown(text: string, keepLines = true): string {
+function renderMarkdown(text: string, keepLines: boolean, streaming: boolean): string {
+  const parser = keepLines ? replies : documents;
+  if (streaming) return parser.render(text);
   const key = (keepLines ? "r" : "d") + text;
   const hit = cache.get(key);
-  if (hit !== undefined) return hit;
-  const html = (keepLines ? replies : documents).render(text);
+  if (hit !== undefined) {
+    cache.delete(key);
+    cache.set(key, hit);
+    return hit;
+  }
+  const html = parser.render(text);
   if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value!);
   cache.set(key, html);
   return html;
@@ -75,14 +81,14 @@ export function openLinks(event: MouseEvent): void {
   void native.openURL((link as HTMLAnchorElement).href);
 }
 
-export const Markdown = memo(function Markdown({ text, keepLines = true, class: extra }: {
-  text: string; keepLines?: boolean; class?: string;
+export const Markdown = memo(function Markdown({ text, keepLines = true, streaming = false, class: extra }: {
+  text: string; keepLines?: boolean; streaming?: boolean; class?: string;
 }) {
   return (
     <div
       class={`md selectable${extra ? ` ${extra}` : ""}`}
       onClick={openLinks}
-      dangerouslySetInnerHTML={{ __html: renderMarkdown(text, keepLines) }}
+      dangerouslySetInnerHTML={{ __html: renderMarkdown(text, keepLines, streaming) }}
     />
   );
 });

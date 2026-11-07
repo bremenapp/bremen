@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { Store, useStore } from "../app/store";
 import { Button, Icon, ProviderMark, type Tactile } from "./common";
 import { RoleTile } from "./RoleTile";
+import { composingKey } from "./sendsOnReturn";
 
 export interface Choice {
   readonly id: string;
@@ -123,7 +124,7 @@ function ChoiceList({ open }: { open: Open }) {
     choice.pick();
   };
   const keys = (event: KeyboardEvent) => {
-    if (event.isComposing) return;
+    if (composingKey(event)) return;
     const ids = pickable.map((c) => c.id);
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();

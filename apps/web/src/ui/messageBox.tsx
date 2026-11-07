@@ -1,0 +1,79 @@
+// Parts every message box shares: the field's height, pasted files, the
+// attachments waiting to go, the error above it, and a retry's terms.
+import { useState } from "preact/hooks";
+import type { AppModel, TaskAttachment } from "../app/model";
+import { useStore } from "../app/store";
+import { assetURL, native } from "../native/host";
+import { Button, Icon } from "./common";
+
+// Grows with its text up to a limit, then scrolls.
+export function autosize(element: HTMLTextAreaElement | null, max = 160): void {
+  if (!element) return;
+  element.style.height = "0";
+  element.style.height = `${Math.min(max, element.scrollHeight)}px`;
+  element.style.overflowY = element.scrollHeight > max ? "auto" : "hidden";
+}
+
+// Edit › Paste and ⌘V: a message box takes copied files and pictures as
+// attachments; text with a picture beside it pastes as text.
+export function pasteAttachments(event: ClipboardEvent, model: AppModel, newTask: boolean): void {
+  const data = event.clipboardData;
+  if (!data) return;
+  const files = [...data.items].some((item) => item.kind === "file");
+  if (!files || (data.types.includes("text/plain") && !data.types.includes("Files"))) return;
+  event.preventDefault();
+  void native.pasteAttachments().then((pasted) => {
+    for (const path of pasted?.paths ?? []) model.attach(path, newTask);
+  });
+}
+
+// Attached files waiting to go with the message.
+export function AttachmentChips({ items, remove }: { items: readonly TaskAttachment[]; remove: (id: string) => void }) {
+  if (items.length === 0) return null;
+  return (
+    <div class="attachment-chips">
+      {items.map((item) => (
+        <div key={item.id} class="attachment-chip">
+          <AttachmentThumb path={item.path} />
+          <span class="attachment-name">{item.name}</span>
+          <button type="button" class="attachment-remove" aria-label={`Remove ${item.name}`} onClick={() => remove(item.id)}>
+            <Icon name="xmark" size={9} weight={1.4} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+function AttachmentThumb({ path }: { path: string }) {
+  const [broken, setBroken] = useState(false);
+  return (
+    <span class="attachment-thumb">
+      {broken ? <Icon name="doc" size={13} /> : <img src={assetURL(path)} alt="" onError={() => setBroken(true)} />}
+    </span>
+  );
+}
+
+export function ErrorLine({ model }: { model: AppModel }) {
+  const error = useStore(model.store, (s) => s.error);
+  const settings = useStore(model.store, (s) => s.errorOpensSettings);
+  if (!error) return null;
+  return (
+    <div class="error-banner">
+      <span class="selectable">{error}</span>
+      {/* Privacy & Security › Files & Folders, where macOS grants folder access. */}
+      {settings ? <Button tactile="ghost" class="error-settings" onClick={() => void native.openPrivacySettings()}>Open Settings</Button> : null}
+      <button type="button" class="error-close" aria-label="Dismiss" onClick={() => model.dismissError()}>
+        <Icon name="xmark" size={10} weight={1.3} />
+      </button>
+    </div>
+  );
+}
+
+// What a checkout retry keeps and where it starts, shown before the user agrees.
+export function RetryNote({ retry }: { retry: { preserved_path?: string | null; checkout_commit: string } }) {
+  return (
+    <span class="retry-note selectable">
+      {(retry.preserved_path ? `Keeps ${retry.preserved_path}. ` : "") + `Starts from ${retry.checkout_commit.slice(0, 7)}.`}
+    </span>
+  );
+}

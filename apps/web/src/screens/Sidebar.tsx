@@ -3,13 +3,14 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { countdown, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
 import { AppModel, providers } from "../app/model";
-import { Store, useStore } from "../app/store";
-import { taskTitle } from "../app/text";
+import { Store, useStore, useStoreKeys } from "../app/store";
+import { rowTitle } from "../app/text";
 import { native } from "../native/host";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
-import { Button, Glyph, Icon, ProviderMark, providerColors, Spinner, TurnDot, type GlyphKind } from "../ui/common";
+import { Button, Glyph, Icon, ProviderMark, providerColors, Spinner, TurnDot, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
 import { dismiss, present, showDialog } from "../ui/Modal";
+import { composingKey } from "../ui/sendsOnReturn";
 
 // The sidebar's remembered choices, kept in user defaults under the native
 // app's keys: when each finished task was last opened, and folded groups.
@@ -22,13 +23,13 @@ export async function loadSidebarChoices(): Promise<void> {
       return fallback;
     }
   };
-  remembered.set({
-    seen: parse(await native.defaultsGet("seenActivity"), {}),
-    folded: parse(await native.defaultsGet("foldedGroups"), []),
-  });
+  const [seen, folded] = await Promise.all([native.defaultsGet("seenActivity"), native.defaultsGet("foldedGroups")]);
+  remembered.set({ seen: parse(seen, {}), folded: parse(folded, []) });
 }
 function markSeen(task: TaskRow): void {
-  const seen = { ...remembered.state.seen, [String(task.id)]: task.last_activity_ms ?? 0 };
+  const activity = task.last_activity_ms ?? 0;
+  if (remembered.state.seen[String(task.id)] === activity) return;
+  const seen = { ...remembered.state.seen, [String(task.id)]: activity };
   remembered.set({ seen });
   void native.defaultsSet("seenActivity", JSON.stringify(seen));
 }
@@ -40,9 +41,16 @@ function toggleFold(id: string): void {
   void native.defaultsSet("foldedGroups", JSON.stringify(folded));
 }
 
+// What the sidebar and the model helpers it calls (taskRows, isChat,
+// refreshingUsage) read; typing in a message box redraws none of it.
+const SIDEBAR_KEYS = [
+  "busy", "closing", "home", "older", "opened", "screen", "selected", "creation", "control", "changes",
+  "workspaceRetry", "usageAsked",
+] as const;
+
 // Product decision: a fixed 232pt sidebar with 10pt sides; no collapse or search.
 export function Sidebar({ model }: { model: AppModel }) {
-  const s = useStore(model.store, (state) => state);
+  const s = useStoreKeys(model.store, SIDEBAR_KEYS);
   const { seen, folded } = useStore(remembered, (state) => state);
   const rows = model.taskRows(s);
   const projects: string[] = [];
@@ -147,7 +155,7 @@ function TaskRowView({ task, selected, unread, disabled, open, rename, archive, 
   task: TaskRow; selected: boolean; unread: boolean; disabled: boolean;
   open: () => void; rename: (title: string) => void; archive: () => void; trash: () => void;
 }) {
-  const name = task.title ?? taskTitle(task.request);
+  const name = rowTitle(task);
   // The row's actions, in one system menu on right-click or the end of the row.
   const menu = (event: MouseEvent) => {
     event.stopPropagation();
@@ -225,7 +233,7 @@ function askRename(current: string, save: (title: string) => void): void {
         ref={(field) => field?.select()}
         onInput={(event) => { value = event.currentTarget.value; }}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.isComposing) {
+          if (event.key === "Enter" && !composingKey(event)) {
             dismiss();
             save(value);
           }
@@ -375,14 +383,13 @@ function Gauge({ model, usage, windows, cells = 20, height = 5 }: {
 
 // Every observed window per provider, with the saved ceiling and time to reset.
 function UsagePopover({ model, usage, close }: { model: AppModel; usage: ProviderUsage[]; close: () => void }) {
-  const [, tick] = useState(0);
+  useNow(30_000);
   useEffect(() => {
-    const timer = setInterval(() => tick((n) => n + 1), 30_000);
     const outside = (event: MouseEvent) => {
       if (!(event.target as Element).closest(".usage")) close();
     };
     window.addEventListener("mousedown", outside);
-    return () => { clearInterval(timer); window.removeEventListener("mousedown", outside); };
+    return () => window.removeEventListener("mousedown", outside);
   }, []);
   const refreshing = model.refreshingUsage();
   return (

@@ -840,6 +840,15 @@ export const ProjectInfoReply = obj({
 });
 export type ProjectInfoReply = Infer<typeof ProjectInfoReply>;
 
+// Files and folders for an @ mention: Git's tracked and untracked files that
+// still exist, without ignored ones, a folder before what it holds. Paths are
+// relative with / and no trailing /. truncated says the list stopped at its cap.
+export const WorkspaceFilesReply = obj({
+  entries: arr(obj({ path: str, folder: bool })),
+  truncated: bool,
+});
+export type WorkspaceFilesReply = Infer<typeof WorkspaceFilesReply>;
+
 export const TrashReply = obj({
   tasks: arr(obj({
     task: obj({ id: int, request: str }),

@@ -1,5 +1,6 @@
 // Small pieces every screen shares: status marks, icons, buttons and tips.
 import type { ComponentChildren, JSX } from "preact";
+import { useEffect, useState } from "preact/hooks";
 import { providers } from "../app/model";
 
 // Status marks differ by shape, so they read in grayscale and with any color
@@ -177,4 +178,16 @@ export function LogToggle({ open, tint, toggle }: { open: boolean; tint?: string
       <span>{open ? "Hide log" : "Show log"}</span>
     </Button>
   );
+}
+
+// The time now, redrawn every `interval` milliseconds while `on`.
+export function useNow(interval: number, on = true): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!on) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), interval);
+    return () => clearInterval(timer);
+  }, [interval, on]);
+  return now;
 }

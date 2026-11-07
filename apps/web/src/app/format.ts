@@ -1,5 +1,5 @@
 // How times, counts and names read on screen.
-import type { Effort, ModelIdentity, ProviderUsage } from "../native/types";
+import type { ModelIdentity, ProviderUsage } from "../native/types";
 
 // "3:07" for a running clock, "1h 4m" past an hour.
 export function clock(ms: number): string {
@@ -34,11 +34,6 @@ export function modelTitle(id: string): string {
 }
 export function sameModel(a: ModelIdentity | null | undefined, b: ModelIdentity | null | undefined): boolean {
   return !!a && !!b && a.provider === b.provider && a.account === b.account && a.product === b.product && a.model === b.model;
-}
-
-export function effortText(effort: Effort | null | undefined): string | null {
-  if (typeof effort === "string") return effort;
-  return effort?.kind === "level" ? effort.value : null;
 }
 
 // Short labels everywhere: 5h, 7d, and the model for a model's own window (Fable 7d).
@@ -81,8 +76,4 @@ export function usageAge(observed: number): string {
 export function basename(path: string): string {
   const trimmed = path.replace(/\/+$/, "");
   return trimmed.slice(trimmed.lastIndexOf("/") + 1);
-}
-export function dirname(path: string): string {
-  const index = path.lastIndexOf("/");
-  return index <= 0 ? "" : path.slice(0, index);
 }

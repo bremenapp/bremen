@@ -156,6 +156,10 @@ pub(crate) enum Request {
     ProjectInfo {
         project: PathBuf,
     },
+    /// Paths a message may name with `@`; the model decides whether to read them.
+    WorkspaceFiles {
+        path: PathBuf,
+    },
     Crews {},
     CreateRole {
         definition: RoleDefinition,
@@ -1823,6 +1827,10 @@ impl AppHost {
             Request::ProjectInfo { project } => Ok(json!({
                 "git": self.store.git_source_summary(&project)?,
             })),
+            Request::WorkspaceFiles { path } => {
+                ensure!(path.is_absolute(), "workspace path must be absolute");
+                Ok(serde_json::to_value(app_core::WorkspaceFiles::read(&path)?)?)
+            }
             Request::Crews {} => self.crews(),
             Request::CreateRole { definition } => Ok(serde_json::to_value(
                 self.store

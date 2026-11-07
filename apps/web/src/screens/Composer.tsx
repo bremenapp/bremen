@@ -3,14 +3,14 @@
 // running, and how long the task worked.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { clock, countdown, modelTitle, sameModel, tokenCount } from "../app/format";
-import { AppModel, creationActive, providers, type QueuedMessage, type TaskAttachment } from "../app/model";
+import { AppModel, creationActive, providers, type QueuedMessage } from "../app/model";
 import { useStore } from "../app/store";
-import { assetURL, native } from "../native/host";
 import type { ModelCapability } from "../native/types";
 import { Chooser, type ChoiceSection } from "../ui/Chooser";
-import { Button, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner } from "../ui/common";
+import { Button, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, useNow } from "../ui/common";
+import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { RoleTile } from "../ui/RoleTile";
-import { sendsOnReturn } from "../ui/sendsOnReturn";
+import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 
 // Only the message: who works on the task and where lives in the panel.
 export function Composer({ model }: { model: AppModel }) {
@@ -40,12 +40,10 @@ function MessageField({ model }: { model: AppModel }) {
   useEffect(() => {
     const element = field.current;
     if (!element) return;
-    return sendsOnReturn(element, {
-      send: () => {
-        model.setDraft(element.value);
-        const state = model.store.state;
-        if (model.canAct() && (state.draft.trim() !== "" || state.attachments.length > 0)) model.sendMessage();
-      },
+    return sendsOnReturn(element, () => {
+      model.setDraft(element.value);
+      const state = model.store.state;
+      if (model.canAct() && (state.draft.trim() !== "" || state.attachments.length > 0)) model.sendMessage();
     });
   }, []);
   // The model's draft wins when it changes from outside: a task switch, a sent
@@ -74,7 +72,7 @@ function MessageField({ model }: { model: AppModel }) {
   const keydown = (event: KeyboardEvent) => {
     const element = event.currentTarget as HTMLTextAreaElement;
     // ⌘Return sends from anywhere in the text.
-    if (event.key === "Enter" && event.metaKey && !event.isComposing) {
+    if (event.key === "Enter" && event.metaKey && !composingKey(event)) {
       event.preventDefault();
       model.setDraft(element.value);
       if (sendable) model.sendMessage();
@@ -82,7 +80,7 @@ function MessageField({ model }: { model: AppModel }) {
     }
     // Plain Tab copies the suggestion into an empty draft; it never sends.
     if (event.key === "Tab" && suggestion && canAct && !event.shiftKey && !event.altKey && !event.metaKey
-      && !event.ctrlKey && !event.isComposing && element.value === "") {
+      && !event.ctrlKey && !composingKey(event) && element.value === "") {
       event.preventDefault();
       model.setDraft(suggestion);
     }
@@ -146,56 +144,6 @@ function MessageField({ model }: { model: AppModel }) {
   );
 }
 
-function composing(element: HTMLTextAreaElement): boolean {
-  return element.dataset.composing === "true";
-}
-// Grows with its text up to a limit, then scrolls.
-export function autosize(element: HTMLTextAreaElement | null, max = 160): void {
-  if (!element) return;
-  element.style.height = "0";
-  element.style.height = `${Math.min(max, element.scrollHeight)}px`;
-  element.style.overflowY = element.scrollHeight > max ? "auto" : "hidden";
-}
-
-// Edit › Paste and ⌘V: a message box takes copied files and pictures as
-// attachments; text with a picture beside it pastes as text.
-export function pasteAttachments(event: ClipboardEvent, model: AppModel, newTask: boolean): void {
-  const data = event.clipboardData;
-  if (!data) return;
-  const files = [...data.items].some((item) => item.kind === "file");
-  if (!files || (data.types.includes("text/plain") && !data.types.includes("Files"))) return;
-  event.preventDefault();
-  void native.pasteAttachments().then((pasted) => {
-    for (const path of pasted?.paths ?? []) model.attach(path, newTask);
-  });
-}
-
-// Attached files waiting to go with the message.
-export function AttachmentChips({ items, remove }: { items: readonly TaskAttachment[]; remove: (id: string) => void }) {
-  if (items.length === 0) return null;
-  return (
-    <div class="attachment-chips">
-      {items.map((item) => (
-        <div key={item.id} class="attachment-chip">
-          <AttachmentThumb path={item.path} />
-          <span class="attachment-name">{item.name}</span>
-          <button type="button" class="attachment-remove" aria-label={`Remove ${item.name}`} onClick={() => remove(item.id)}>
-            <Icon name="xmark" size={9} weight={1.4} />
-          </button>
-        </div>
-      ))}
-    </div>
-  );
-}
-function AttachmentThumb({ path }: { path: string }) {
-  const [broken, setBroken] = useState(false);
-  return (
-    <span class="attachment-thumb">
-      {broken ? <Icon name="doc" size={13} /> : <img src={assetURL(path)} alt="" onError={() => setBroken(true)} />}
-    </span>
-  );
-}
-
 // Messages sent during work, stacked on the message box in send order. The
 // Lead reads them at its next turn; then they move into the thread. Until the
 // core delivers one, it can be edited in place or dropped.
@@ -245,7 +193,7 @@ function QueueEdit({ item, close, save }: { item: QueuedMessage; close: () => vo
     element.focus();
     element.setSelectionRange(element.value.length, element.value.length);
     autosize(element, 120);
-    return sendsOnReturn(element, { send: () => { if (element.value.trim()) save(element.value); } });
+    return sendsOnReturn(element, () => { if (element.value.trim()) save(element.value); });
   }, []);
   return (
     <div class="queue-edit">
@@ -290,9 +238,10 @@ export function modelSections(
 // title and nothing reaches under the island when the window narrows.
 function ChatActions({ model }: { model: AppModel }) {
   const s = useStore(model.store, (state) => state);
+  // Saved teams change only through team edits, which reload them.
   useEffect(() => {
-    model.loadCrews();
-  }, [s.selected]);
+    if (model.store.state.crews === null) model.loadCrews();
+  }, []);
   const capabilities = (s.crews?.models ?? []).filter((c) => c.model.provider !== "antigravity");
   const chosen = s.chatSettings?.model;
   const folders = (): ChoiceSection[] => [
@@ -329,12 +278,7 @@ function ChatActions({ model }: { model: AppModel }) {
 // sidebar holds the plan's windows.
 export function UsageStrip({ model }: { model: AppModel }) {
   const totals = useStore(model.store, (s) => s.report?.totals ?? null);
-  const [, tick] = useState(0);
-  useEffect(() => {
-    if (!totals?.running) return;
-    const timer = setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(timer);
-  }, [totals?.running]);
+  useNow(1000, totals?.running === true);
   return (
     <div class="usage-strip">
       {totals ? (
@@ -345,22 +289,6 @@ export function UsageStrip({ model }: { model: AppModel }) {
       ) : null}
       <span class="spacer" />
       {totals?.total_tokens ? <span>{tokenCount(totals.total_tokens)}{totals.tokens_incomplete ? "+" : ""} tokens</span> : null}
-    </div>
-  );
-}
-
-export function ErrorLine({ model }: { model: AppModel }) {
-  const error = useStore(model.store, (s) => s.error);
-  const settings = useStore(model.store, (s) => s.errorOpensSettings);
-  if (!error) return null;
-  return (
-    <div class="error-banner">
-      <span class="selectable">{error}</span>
-      {/* Privacy & Security › Files & Folders, where macOS grants folder access. */}
-      {settings ? <Button tactile="ghost" class="error-settings" onClick={() => void native.openPrivacySettings()}>Open Settings</Button> : null}
-      <button type="button" class="error-close" aria-label="Dismiss" onClick={() => model.dismissError()}>
-        <Icon name="xmark" size={10} weight={1.3} />
-      </button>
     </div>
   );
 }
@@ -437,30 +365,13 @@ function StopRow({ line, action }: { line: preact.ComponentChildren; action: pre
   );
 }
 function RetryClock({ at }: { at: number | null }) {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useNow(1000);
   return <span class="stop-countdown">{at && at > now ? `Trying again in ${clock(at - now)}` : "Trying again"}</span>;
 }
 function Countdown({ until }: { until: number }) {
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => tick((n) => n + 1), 30_000);
-    return () => clearInterval(timer);
-  }, []);
+  useNow(30_000);
   return <span>{countdown(until)}</span>;
 }
-// What a checkout retry keeps and where it starts, shown before the user agrees.
-export function RetryNote({ retry }: { retry: { preserved_path?: string | null; checkout_commit: string } }) {
-  return (
-    <span class="retry-note selectable">
-      {(retry.preserved_path ? `Keeps ${retry.preserved_path}. ` : "") + `Starts from ${retry.checkout_commit.slice(0, 7)}.`}
-    </span>
-  );
-}
-
 // Servers a role started keep running after it finishes, so they stay on the strip with a Stop.
 // Product decision: read every five seconds while a task runs or a server is up.
 export function ServerStrip({ model }: { model: AppModel }) {

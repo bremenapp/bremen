@@ -3,6 +3,7 @@
 // view does not answer the system Find menu, so the shell sends its items here.
 import type { RefObject } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { composingKey } from "../../ui/sendsOnReturn";
 
 type Action = "show" | "next" | "previous" | "selection";
 let handler: ((action: Action) => void) | null = null;
@@ -117,7 +118,7 @@ export function FindBar({ scope }: { scope: RefObject<HTMLElement> }) {
           search(event.currentTarget.value);
         }}
         onKeyDown={(event) => {
-          if (event.isComposing) return;
+          if (composingKey(event)) return;
           if (event.key === "Enter") {
             event.preventDefault();
             step(event.shiftKey ? -1 : 1);

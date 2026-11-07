@@ -1,8 +1,9 @@
 // A task: its header, the conversation, and what sits under it.
 import type { AppModel } from "../app/model";
 import { useStore } from "../app/store";
-import { taskTitle } from "../app/text";
-import { Composer, ErrorLine, LeadStopRow, ServerStrip, UsageStrip } from "./Composer";
+import { rowTitle } from "../app/text";
+import { ErrorLine } from "../ui/messageBox";
+import { Composer, LeadStopRow, ServerStrip, UsageStrip } from "./Composer";
 import { Thread } from "./thread/Thread";
 import { WaitSheet } from "./WaitSheet";
 
@@ -10,7 +11,7 @@ export function TaskScreen({ model, id }: { model: AppModel; id: number }) {
   const chat = useStore(model.store, (s) => model.isChat(id, s));
   const title = useStore(model.store, (s) => {
     const row = model.taskRows(s).find((r) => r.id === id);
-    return row ? row.title ?? taskTitle(row.request) : "";
+    return row ? rowTitle(row) : "";
   });
   return (
     <div class="task-screen">

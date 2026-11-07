@@ -7,56 +7,56 @@
 // arrives while composing (isComposing, or keyCode 229) and the commit and
 // any line break follow. In the second case the line break is dropped and the
 // message goes out once the composition has ended.
-export interface ReturnTarget {
-  // Decides whether anything goes out; reads the field's current value.
-  send(): void;
+
+// A key the input method is still composing with. Every Return or arrow
+// handler checks this first, so a syllable is never sent or moved past.
+export function composingKey(event: KeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+// Whether an input method is composing in the field, for code that sets its text.
+export function composing(field: HTMLElement): boolean {
+  return field.dataset.composing === "true";
 }
 
-// Logged only, to see the order the input method reports.
-const traced = ["compositionstart", "compositionupdate", "input", "keyup"];
-
-export function sendsOnReturn(field: HTMLTextAreaElement, target: ReturnTarget, log?: (line: string) => void): () => void {
+// `send` decides whether anything goes out and reads the field's current value.
+// A handler that already took the key (such as a suggestion list) prevents its
+// default, and the Return is left alone.
+export function sendsOnReturn(field: HTMLTextAreaElement, send: () => void): () => void {
   let pending = false;
   const keydown = (event: KeyboardEvent) => {
-    log?.(`keydown key=${event.key} code=${event.keyCode} composing=${event.isComposing} shift=${event.shiftKey} alt=${event.altKey}`);
+    if (event.defaultPrevented) return;
     if (event.key !== "Enter" && !(event.keyCode === 229 && event.code === "Enter")) return;
     if (event.shiftKey || event.altKey) return;
     // ⌘Return is the send button's own shortcut; Control-Return keeps its meaning.
     if (event.metaKey || event.ctrlKey) return;
-    if (event.isComposing || event.keyCode === 229) {
+    if (composingKey(event)) {
       pending = true;
       return;
     }
     event.preventDefault();
-    target.send();
+    send();
   };
   const beforeinput = (event: InputEvent) => {
-    log?.(`beforeinput type=${event.inputType} data=${JSON.stringify(event.data)} composing=${event.isComposing}`);
     if (pending && (event.inputType === "insertLineBreak" || event.inputType === "insertParagraph")) event.preventDefault();
   };
-  // Whether an input method is composing, for code that sets the field's text.
   const compositionstart = () => {
     field.dataset.composing = "true";
   };
-  const compositionend = (event: CompositionEvent) => {
+  const compositionend = () => {
     delete field.dataset.composing;
-    log?.(`compositionend data=${JSON.stringify(event.data)}`);
     if (!pending) return;
     pending = false;
     // Let the committed text reach the field before reading it.
-    setTimeout(() => target.send(), 0);
+    setTimeout(send, 0);
   };
-  const other = (event: Event) => log?.(`${event.type}${"data" in event ? ` data=${JSON.stringify((event as CompositionEvent).data)}` : ""}`);
   field.addEventListener("keydown", keydown);
   field.addEventListener("beforeinput", beforeinput);
   field.addEventListener("compositionstart", compositionstart);
   field.addEventListener("compositionend", compositionend);
-  if (log) for (const name of traced) field.addEventListener(name, other);
   return () => {
     field.removeEventListener("keydown", keydown);
     field.removeEventListener("beforeinput", beforeinput);
     field.removeEventListener("compositionstart", compositionstart);
     field.removeEventListener("compositionend", compositionend);
-    if (log) for (const name of traced) field.removeEventListener(name, other);
   };
 }

@@ -68,7 +68,7 @@ fn field(hasher: &mut Sha256, value: &[u8]) {
     hasher.update((value.len() as u64).to_le_bytes());
     hasher.update(value);
 }
-fn git(workspace: &Path, args: &[&str]) -> Result<Output> {
+pub(crate) fn git(workspace: &Path, args: &[&str]) -> Result<Output> {
     // Metadata only. Do not inherit alternate indexes/worktrees or invoke a
     // configured filesystem monitor. These calls never stage or execute hooks.
     let mut command = Command::new("/usr/bin/git");

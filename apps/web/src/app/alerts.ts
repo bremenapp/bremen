@@ -2,7 +2,7 @@
 // user, has finished, or stopped on an error. A task the window is showing to
 // an active app is left alone, and the first look at a task never notifies.
 import type { NotificationPreferences, TaskNotificationState, TaskStatus } from "../native/types";
-import { taskTitle } from "./text";
+import { rowTitle } from "./text";
 
 export interface Alert {
   readonly task: number;
@@ -34,7 +34,7 @@ export class TaskAlerts {
       // may have happened while muted before the previous Home refresh reached us.
       if (delivery === "off") continue;
       if (this.previousPreferences && TaskAlerts.delivery(status, this.previousPreferences) === "off") continue;
-      alerts.push({ task: row.id, title: row.title ?? taskTitle(row.request), body, sound: delivery === "sound" });
+      alerts.push({ task: row.id, title: rowTitle(row), body, sound: delivery === "sound" });
     }
     // Only trash/removal drops a task; restoring it establishes a fresh baseline.
     this.seen = next;

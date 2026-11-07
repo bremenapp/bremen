@@ -24,7 +24,7 @@ const wait = () => new Promise((done) => setTimeout(done, 0));
 test("Return sends; Shift- and Option-Return keep their new line", () => {
   const box = field();
   let sent = 0;
-  sendsOnReturn(box as never, { send: () => sent++ });
+  sendsOnReturn(box as never, () => sent++);
   const plain = key({});
   box.dispatchEvent(plain);
   assert.equal(sent, 1);
@@ -40,7 +40,7 @@ test("Return sends; Shift- and Option-Return keep their new line", () => {
 test("Return while a syllable composes commits it, drops the line break, then sends", async () => {
   const box = field();
   let sent = 0;
-  sendsOnReturn(box as never, { send: () => sent++ });
+  sendsOnReturn(box as never, () => sent++);
   box.dispatchEvent(new Event("compositionstart"));
   assert.equal(box.dataset.composing, "true");
   box.dispatchEvent(key({ isComposing: true, keyCode: 229 }));
@@ -57,7 +57,7 @@ test("Return while a syllable composes commits it, drops the line break, then se
 test("a composition that ends before Return sends on that Return", () => {
   const box = field();
   let sent = 0;
-  sendsOnReturn(box as never, { send: () => sent++ });
+  sendsOnReturn(box as never, () => sent++);
   box.dispatchEvent(new Event("compositionstart"));
   box.dispatchEvent(Object.assign(new Event("compositionend"), { data: "글" }));
   box.dispatchEvent(key({}));

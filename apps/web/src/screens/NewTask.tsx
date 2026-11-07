@@ -6,8 +6,8 @@ import type { TaskCreation } from "../native/types";
 import { Chooser, type ChoiceSection } from "../ui/Chooser";
 import { Button, Glyph, Icon, SendButton, Spinner } from "../ui/common";
 import { ProductMark } from "../ui/ProductMark";
-import { sendsOnReturn } from "../ui/sendsOnReturn";
-import { AttachmentChips, autosize, ErrorLine, pasteAttachments, RetryNote } from "./Composer";
+import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
+import { AttachmentChips, autosize, ErrorLine, pasteAttachments, RetryNote } from "../ui/messageBox";
 
 function sendable(state: AppState): boolean {
   return state.opened && !state.busy && state.home !== null && state.home.clients.length !== 0
@@ -25,16 +25,14 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
   useEffect(() => {
     const element = field.current;
     if (!element) return;
-    return sendsOnReturn(element, {
-      send: () => {
-        model.setNewRequest(element.value);
-        send();
-      },
+    return sendsOnReturn(element, () => {
+      model.setNewRequest(element.value);
+      send();
     });
   }, [s.creation === null]);
   useLayoutEffect(() => {
     const element = field.current;
-    if (element && element.value !== s.newRequest && element.dataset.composing !== "true") element.value = s.newRequest;
+    if (element && element.value !== s.newRequest && !composing(element)) element.value = s.newRequest;
     autosize(element, 180);
   }, [s.newRequest, s.creation === null]);
   // A creation's retry offer, once the core has said what a retry keeps.
@@ -110,7 +108,7 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
                 <textarea ref={field} rows={2} aria-label="Describe the goal"
                   onInput={(event) => { autosize(event.currentTarget, 180); model.setNewRequest(event.currentTarget.value); }}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter" && event.metaKey && !event.isComposing) {
+                    if (event.key === "Enter" && event.metaKey && !composingKey(event)) {
                       event.preventDefault();
                       model.setNewRequest(event.currentTarget.value);
                       send();
