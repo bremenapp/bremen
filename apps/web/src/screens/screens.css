@@ -459,3 +459,9 @@
   font-size: 12px; color: var(--fog); font-variant-numeric: tabular-nums; }
 .turn-files { display: flex; gap: 6px; min-width: 0; }
 .turn-file-names { font: 11.5px var(--mono); color: var(--quiet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* A new attachment grows in from where the text would have gone, so a long
+   paste that became a file is seen to arrive. */
+.attachment-chip { animation: chip-arrive 260ms cubic-bezier(0.2, 0.9, 0.3, 1.2); }
+@keyframes chip-arrive { from { opacity: 0; transform: translateY(6px) scale(0.92); } }
+@media (prefers-reduced-motion: reduce) { .attachment-chip { animation: none; } }

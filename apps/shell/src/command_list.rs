@@ -18,6 +18,8 @@ macro_rules! app_commands {
             notify,
             notifications_seen,
             paste_attachments,
+            paste_text,
+            discard_pasted,
             defaults_get,
             defaults_set,
             open_privacy_settings,

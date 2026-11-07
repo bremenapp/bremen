@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { installShell, settle } from "./support/shell";
+
+const shell = installShell();
+const { longPaste, pasteAttachments, LONG_PASTE_CHARACTERS, LONG_PASTE_LINES } = await import("../src/ui/messageBox");
+
+test("text past the character or line limit counts as long", () => {
+  assert.equal(longPaste("a".repeat(LONG_PASTE_CHARACTERS)), false);
+  assert.equal(longPaste("a".repeat(LONG_PASTE_CHARACTERS + 1)), true);
+  assert.equal(longPaste("x\n".repeat(LONG_PASTE_LINES - 1)), false);
+  assert.equal(longPaste("x\n".repeat(LONG_PASTE_LINES)), true);
+});
+
+test("a long paste is saved, attached, and its temporary copy removed", async () => {
+  const text = "line\n".repeat(200);
+  shell.commands.paste_text = () => "/tmp/bremen-paste-1/9/Pasted text, 200 lines.txt";
+  const attached: string[] = [];
+  const model = {
+    attach: (path: string, _newTask: boolean, done: () => void) => {
+      attached.push(path);
+      done();
+    },
+    failed: () => assert.fail("no error expected"),
+  };
+  let prevented = false;
+  const event = {
+    clipboardData: { getData: () => text, items: [], types: ["text/plain"] },
+    preventDefault: () => { prevented = true; },
+  };
+  pasteAttachments(event as never, model as never, false);
+  await settle();
+  assert.equal(prevented, true);
+  assert.deepEqual(attached, ["/tmp/bremen-paste-1/9/Pasted text, 200 lines.txt"]);
+  assert.deepEqual(shell.calls.find((c) => c.cmd === "paste_text")?.args, { text });
+  assert.deepEqual(shell.calls.find((c) => c.cmd === "discard_pasted")?.args, { path: attached[0] });
+});
+
+test("short text pastes into the box as usual", () => {
+  let prevented = false;
+  const event = {
+    clipboardData: { getData: () => "hello", items: [], types: ["text/plain"] },
+    preventDefault: () => { prevented = true; },
+  };
+  pasteAttachments(event as never, {} as never, false);
+  assert.equal(prevented, false);
+});

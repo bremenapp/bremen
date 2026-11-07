@@ -101,6 +101,8 @@ export const native = {
   notificationsSeen: (task: number | null, ask: boolean) => command<void>("notifications_seen", { task, ask }),
   // Copied files or a copied picture to attach; null means paste as usual.
   pasteAttachments: () => command<{ paths: string[]; temporary: boolean } | null>("paste_attachments").then((v) => v ?? null),
+  pasteText: (text: string) => command<string>("paste_text", { text }),
+  discardPasted: (path: string) => command<void>("discard_pasted", { path }),
   defaultsGet: async (key: DefaultsKey) => (await command<string | null>("defaults_get", { key })) ?? null,
   defaultsSet: (key: DefaultsKey, value: string) => command<void>("defaults_set", { key, value }),
   openPrivacySettings: () => command<void>("open_privacy_settings"),

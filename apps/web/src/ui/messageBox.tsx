@@ -14,16 +14,39 @@ export function autosize(element: HTMLTextAreaElement | null, max = 160): void {
   element.style.overflowY = element.scrollHeight > max ? "auto" : "hidden";
 }
 
+// Product decision: pasted text over 5,000 characters or 100 lines, about a
+// screen of code, attaches as a file instead of filling the message box.
+export const LONG_PASTE_CHARACTERS = 5000;
+export const LONG_PASTE_LINES = 100;
+export function longPaste(text: string): boolean {
+  if (text.length > LONG_PASTE_CHARACTERS) return true;
+  let lines = 1;
+  for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) if (++lines > LONG_PASTE_LINES) return true;
+  return false;
+}
+
 // Edit › Paste and ⌘V: a message box takes copied files and pictures as
-// attachments; text with a picture beside it pastes as text.
+// attachments; text with a picture beside it pastes as text, unless it is long.
+// A saved copy waits in a temporary folder until Bremen imports it.
 export function pasteAttachments(event: ClipboardEvent, model: AppModel, newTask: boolean): void {
   const data = event.clipboardData;
   if (!data) return;
+  const text = data.getData("text/plain");
+  if (longPaste(text)) {
+    event.preventDefault();
+    void native.pasteText(text).then(
+      (path) => { if (path) model.attach(path, newTask, () => void native.discardPasted(path)); },
+      (error) => model.failed(error),
+    );
+    return;
+  }
   const files = [...data.items].some((item) => item.kind === "file");
   if (!files || (data.types.includes("text/plain") && !data.types.includes("Files"))) return;
   event.preventDefault();
   void native.pasteAttachments().then((pasted) => {
-    for (const path of pasted?.paths ?? []) model.attach(path, newTask);
+    for (const path of pasted?.paths ?? []) {
+      model.attach(path, newTask, pasted?.temporary ? () => void native.discardPasted(path) : undefined);
+    }
   });
 }
 
