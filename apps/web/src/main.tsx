@@ -37,9 +37,12 @@ on("command", (name) => {
   }
 });
 on("browser-note", (note) => model.browserNote(note));
-// Files dropped on a message box attach to it.
+// Files dropped on a message box attach to it; dropped elsewhere, to the
+// screen's only message box.
 on("attach", ({ paths, x, y }) => {
-  const box = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-attach]");
+  const boxes = document.querySelectorAll<HTMLElement>("[data-attach]");
+  const box = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-attach]")
+    ?? (boxes.length === 1 ? boxes[0] : null);
   if (!box) return;
   for (const path of paths) model.attach(path, box.dataset.attach === "new");
 });
