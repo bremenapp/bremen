@@ -235,7 +235,8 @@ pub fn paste_attachments() -> Result<Option<Pasted>, String> {
     let Some(png) = native::pasteboard::image_png() else {
         return Ok(None);
     };
-    let file = save_pasted("Image.png", &png).map_err(|e| format!("Couldn't save the image: {e}"))?;
+    let file =
+        save_pasted("Image.png", &png).map_err(|e| format!("Couldn't save the image: {e}"))?;
     Ok(Some(Pasted {
         paths: vec![file],
         temporary: true,

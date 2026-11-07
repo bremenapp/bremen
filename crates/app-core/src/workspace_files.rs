@@ -30,7 +30,13 @@ impl WorkspaceFiles {
     pub fn read(workspace: &Path) -> Result<Self> {
         let output = git(
             workspace,
-            &["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            &[
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z",
+            ],
         )?;
         ensure!(output.status.success(), "cannot list the workspace's files");
         let mut files = BTreeSet::new();
@@ -96,7 +102,14 @@ mod tests {
         run(root, &["init", "-q"]);
         std::fs::create_dir_all(root.join("src/app")).expect("folders");
         std::fs::create_dir_all(root.join("target")).expect("folders");
-        for file in ["src/app/main.rs", "src/lib.rs", "README.md", "target/out", ".gitignore", "gone.txt"] {
+        for file in [
+            "src/app/main.rs",
+            "src/lib.rs",
+            "README.md",
+            "target/out",
+            ".gitignore",
+            "gone.txt",
+        ] {
             std::fs::write(root.join(file), "x").expect("file");
         }
         std::fs::write(root.join(".gitignore"), "target/\n").expect("ignore");

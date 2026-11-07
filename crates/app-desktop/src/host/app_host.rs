@@ -1829,7 +1829,9 @@ impl AppHost {
             })),
             Request::WorkspaceFiles { path } => {
                 ensure!(path.is_absolute(), "workspace path must be absolute");
-                Ok(serde_json::to_value(app_core::WorkspaceFiles::read(&path)?)?)
+                Ok(serde_json::to_value(app_core::WorkspaceFiles::read(
+                    &path,
+                )?)?)
             }
             Request::Crews {} => self.crews(),
             Request::CreateRole { definition } => Ok(serde_json::to_value(
