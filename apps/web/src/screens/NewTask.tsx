@@ -6,6 +6,7 @@ import type { TaskCreation } from "../native/types";
 import { Chooser, type ChoiceSection } from "../ui/Chooser";
 import { Button, Glyph, Icon, SendButton, Spinner } from "../ui/common";
 import { ProductMark } from "../ui/ProductMark";
+import { CARET_KEYS, useMentions } from "../ui/Mentions";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { AttachmentChips, autosize, ErrorLine, pasteAttachments, RetryNote } from "../ui/messageBox";
 
@@ -18,6 +19,10 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
   const s = useStore(model.store, (state) => state);
   const field = useRef<HTMLTextAreaElement>(null);
   const send = () => { if (sendable(model.store.state)) model.createTask(() => {}); };
+  // @ lists the chosen folder, once it is known to be a repository.
+  const mentions = useMentions(model, s.projectInfo?.git ? s.project : null, field, (text) => model.setNewRequest(text), true);
+  const mentionsNow = useRef(mentions);
+  mentionsNow.current = mentions;
   useEffect(() => {
     model.loadCrews();
     field.current?.focus();
@@ -28,7 +33,7 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
     return sendsOnReturn(element, () => {
       model.setNewRequest(element.value);
       send();
-    });
+    }, () => mentionsNow.current.open());
   }, [s.creation === null]);
   useLayoutEffect(() => {
     const element = field.current;
@@ -102,12 +107,21 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
             </div>
           ) : (
             <div class="input-card new-task-card" data-attach="new">
+              {mentions.list}
               <AttachmentChips items={s.newAttachments} remove={(id) => model.removeAttachment(id, true)} />
               <div class="editor new-task-editor">
                 {s.newRequest === "" ? <div class="editor-hint">Describe the goal</div> : null}
                 <textarea ref={field} rows={2} aria-label="Describe the goal"
-                  onInput={(event) => { autosize(event.currentTarget, 180); model.setNewRequest(event.currentTarget.value); }}
+                  onInput={(event) => {
+                    autosize(event.currentTarget, 180);
+                    model.setNewRequest(event.currentTarget.value);
+                    mentions.update();
+                  }}
+                  onKeyUp={(event) => { if (CARET_KEYS.has(event.key)) mentions.update(); }}
+                  onClick={mentions.update}
+                  onBlur={mentions.close}
                   onKeyDown={(event) => {
+                    if (mentions.keydown(event)) return;
                     if (event.key === "Enter" && event.metaKey && !composingKey(event)) {
                       event.preventDefault();
                       model.setNewRequest(event.currentTarget.value);

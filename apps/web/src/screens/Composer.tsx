@@ -9,6 +9,7 @@ import type { ModelCapability } from "../native/types";
 import { Chooser, type ChoiceSection } from "../ui/Chooser";
 import { Button, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, useNow } from "../ui/common";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
+import { CARET_KEYS, useMentions } from "../ui/Mentions";
 import { RoleTile } from "../ui/RoleTile";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 
@@ -34,6 +35,10 @@ function MessageField({ model }: { model: AppModel }) {
   const suggestion = s.draft === "" && s.control?.next_instruction ? s.control.next_instruction : null;
   const latest = useRef({ sendable, stoppable, canAct });
   latest.current = { sendable, stoppable, canAct };
+  // @ lists the task's work folder; a chat has none.
+  const mentions = useMentions(model, chat ? null : s.workspace?.path ?? null, field, (text) => model.setDraft(text));
+  const mentionsNow = useRef(mentions);
+  mentionsNow.current = mentions;
 
   // Return sends, Shift- or Option-Return adds a line, with a Hangul syllable
   // still being composed committed first.
@@ -44,7 +49,7 @@ function MessageField({ model }: { model: AppModel }) {
       model.setDraft(element.value);
       const state = model.store.state;
       if (model.canAct() && (state.draft.trim() !== "" || state.attachments.length > 0)) model.sendMessage();
-    });
+    }, () => mentionsNow.current.open());
   }, []);
   // The model's draft wins when it changes from outside: a task switch, a sent
   // message or a filled suggestion. Never while the input method composes.
@@ -70,6 +75,7 @@ function MessageField({ model }: { model: AppModel }) {
   }, []);
 
   const keydown = (event: KeyboardEvent) => {
+    if (mentions.keydown(event)) return;
     const element = event.currentTarget as HTMLTextAreaElement;
     // ⌘Return sends from anywhere in the text.
     if (event.key === "Enter" && event.metaKey && !composingKey(event)) {
@@ -104,8 +110,12 @@ function MessageField({ model }: { model: AppModel }) {
         onInput={(event) => {
           autosize(event.currentTarget);
           model.setDraft(event.currentTarget.value);
+          mentions.update();
         }}
         onKeyDown={keydown}
+        onKeyUp={(event) => { if (CARET_KEYS.has(event.key)) mentions.update(); }}
+        onClick={mentions.update}
+        onBlur={mentions.close}
         onPaste={(event) => pasteAttachments(event, model, false)}
       />
     </div>
@@ -124,6 +134,7 @@ function MessageField({ model }: { model: AppModel }) {
   );
   return (
     <div class="input-card message-card" data-attach="task">
+      {mentions.list}
       <AttachmentChips items={s.attachments} remove={(id) => model.removeAttachment(id, false)} />
       {chat ? (
         <>

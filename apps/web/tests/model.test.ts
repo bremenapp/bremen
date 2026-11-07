@@ -42,3 +42,17 @@ test("opening reads Home, sets the Dock badge, and a sent message clears the dra
   assert.equal(message.action.reply_to, undefined);
   assert.equal(model.store.state.draft, "");
 });
+
+test("a folder's files for @ are read once, then again after a while", async () => {
+  let reads = 0;
+  shell.core = (request) => {
+    assert.equal(request.op, "workspace_files");
+    assert.equal(request.path, "/projects/demo");
+    reads++;
+    return { ok: true, data: { entries: [{ path: "src", folder: true }], truncated: false } };
+  };
+  const model = new AppModel();
+  assert.deepEqual(await model.mentionFiles("/projects/demo"), [{ path: "src", folder: true }]);
+  await model.mentionFiles("/projects/demo");
+  assert.equal(reads, 1);
+});

@@ -19,9 +19,10 @@ export function composing(field: HTMLElement): boolean {
 }
 
 // `send` decides whether anything goes out and reads the field's current value.
-// A handler that already took the key (such as a suggestion list) prevents its
-// default, and the Return is left alone.
-export function sendsOnReturn(field: HTMLTextAreaElement, send: () => void): () => void {
+// A handler that already took the key (such as the @ list) prevents its
+// default, and the Return is left alone. While `held` says a list is open, a
+// Return that commits a syllable only commits it.
+export function sendsOnReturn(field: HTMLTextAreaElement, send: () => void, held: () => boolean = () => false): () => void {
   let pending = false;
   const keydown = (event: KeyboardEvent) => {
     if (event.defaultPrevented) return;
@@ -46,6 +47,7 @@ export function sendsOnReturn(field: HTMLTextAreaElement, send: () => void): () 
     delete field.dataset.composing;
     if (!pending) return;
     pending = false;
+    if (held()) return;
     // Let the committed text reach the field before reading it.
     setTimeout(send, 0);
   };

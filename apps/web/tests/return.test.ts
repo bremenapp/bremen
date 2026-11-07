@@ -63,3 +63,19 @@ test("a composition that ends before Return sends on that Return", () => {
   box.dispatchEvent(key({}));
   assert.equal(sent, 1);
 });
+
+test("while a list is open, a Return that commits a syllable only commits it", async () => {
+  const box = field();
+  let sent = 0;
+  sendsOnReturn(box as never, () => sent++, () => true);
+  box.dispatchEvent(new Event("compositionstart"));
+  box.dispatchEvent(key({ isComposing: true, keyCode: 229 }));
+  box.dispatchEvent(Object.assign(new Event("compositionend"), { data: "파" }));
+  await wait();
+  assert.equal(sent, 0);
+  // A Return the list already took is left alone.
+  const taken = key({});
+  taken.preventDefault();
+  box.dispatchEvent(taken);
+  assert.equal(sent, 0);
+});

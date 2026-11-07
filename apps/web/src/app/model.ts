@@ -12,6 +12,7 @@ import type {
 } from "../native/types";
 import { TaskAlerts } from "./alerts";
 import { basename, sameModel, usageFresh } from "./format";
+import type { WorkspaceEntry } from "./mention";
 import { Store } from "./store";
 import { ThreadStore } from "./thread";
 
@@ -169,6 +170,9 @@ export const providers = {
 
 // Prompts answered in a form card whose draft the model keeps until the
 // prompt changes: MCP elicitations and Codex and Claude user-input questions.
+// Product decision: a folder's file list is read again after ten seconds.
+const MENTION_FILES_FRESH = 10_000;
+
 export function answersInCard(kind: string): boolean {
   return kind === "mcp_elicitation" || kind === "codex_user_input" || kind === "claude_user_input";
 }
@@ -1569,6 +1573,16 @@ export class AppModel {
   // ---- Attachments ---------------------------------------------------------------
 
   // The host copies the file into app data, so the source can go away.
+  // A work folder's files for @ mentions, read again once a list opens after
+  // a short while so new files show up. Failures leave the list empty.
+  private folderFiles = new Map<string, { at: number; list: Promise<readonly WorkspaceEntry[]> }>();
+  mentionFiles(folder: string): Promise<readonly WorkspaceEntry[]> {
+    const cached = this.folderFiles.get(folder);
+    if (cached && Date.now() - cached.at < MENTION_FILES_FRESH) return cached.list;
+    const list = call(requests.workspaceFiles(folder)).then((reply) => reply.entries, () => []);
+    this.folderFiles.set(folder, { at: Date.now(), list });
+    return list;
+  }
   attach(source: string, newTask: boolean, done: () => void = () => {}): void {
     const task = this.s.selected;
     const owner = newTask ? { draftID: this.attachmentDraftID } : { taskID: task ?? undefined };

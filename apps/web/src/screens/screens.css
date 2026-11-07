@@ -303,7 +303,7 @@
 .task-bottom-column { box-sizing: content-box; max-width: 680px; margin: 0 auto; padding: 0 var(--column-margin); display: flex; flex-direction: column; gap: 6px; }
 .composer { display: flex; flex-direction: column; gap: 8px; margin-bottom: 2px; }
 /* The rounded card that holds a message: the task's message box and the new-task request. */
-.input-card { background: var(--card); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--rule); }
+.input-card { position: relative; background: var(--card); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--rule); }
 .message-card { padding: 10px 10px 10px 9px; display: flex; flex-direction: column; gap: 10px; }
 .message-row { display: flex; align-items: center; gap: 10px; }
 .message-row.bottom { align-items: flex-end; }

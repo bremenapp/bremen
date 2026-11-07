@@ -46,3 +46,9 @@
 .chooser-detail { font-size: 12px; color: var(--fog); white-space: nowrap; }
 .chooser-check { width: 12px; display: inline-flex; color: var(--ink); }
 .chooser-empty { font-size: 12px; color: var(--fog); padding: 10px; }
+
+/* The @ list opens above the message box it belongs to. */
+.mention-list { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 20; max-height: 340px;
+  overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
+.mention-list .chooser-detail { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.mention-list.below { bottom: auto; top: calc(100% + 8px); }
