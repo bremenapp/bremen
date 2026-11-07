@@ -276,12 +276,7 @@ impl Driver for ShellDriver {
             stopped,
         };
         step.check()?;
-        if let Ok(mut home) = tab.home.lock() {
-            if *home != request.home {
-                home.clone_from(&request.home);
-                chrome::home(&window, request.home.clone());
-            }
-        }
+        chrome::home(&window, request.home.clone());
         chrome::status(
             &window,
             format!("{} is {}", request.actor, verb(&request.action)),

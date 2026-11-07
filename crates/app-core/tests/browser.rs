@@ -127,7 +127,7 @@ fn roles_drive_the_shared_browser_and_receive_marked_page_data() -> Result<()> {
             actions,
             [
                 Action::Open {
-                    url: format!("http://localhost:{}", app_core::task_port::port(p.task.id))
+                    url: app_core::task_port::home(p.task.id)
                 },
                 Action::Read,
                 Action::Click {
@@ -156,9 +156,9 @@ fn roles_drive_the_shared_browser_and_receive_marked_page_data() -> Result<()> {
             .all(|r| r.project.canonicalize().unwrap() == project));
         assert!(seen.iter().all(|r| r.actor == "Coding"), "{seen:?}");
         // The window offers the task's own server as its address.
-        assert!(seen.iter().all(
-            |r| r.home == format!("http://localhost:{}", app_core::task_port::port(p.task.id))
-        ));
+        assert!(seen
+            .iter()
+            .all(|r| r.home == app_core::task_port::home(p.task.id)));
 
         // Every CLI process of the task, Lead and role, gets the task's port.
         let port = app_core::task_port::port(p.task.id).to_string();

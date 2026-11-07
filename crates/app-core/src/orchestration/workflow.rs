@@ -905,7 +905,7 @@ fn browser_request(
     let actor = store
         .attempt_role_identity(attempt.id)?
         .map_or_else(|| attempt.assignment.role.clone(), |r| r.name);
-    let home = format!("http://localhost:{}", crate::task_port::port(task.id));
+    let home = crate::task_port::home(task.id);
     let mut action = crate::browser::action(arguments)?;
     if let crate::browser::Action::Open { url } = &mut action {
         if url.is_empty() {

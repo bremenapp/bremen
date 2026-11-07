@@ -28,6 +28,8 @@ struct Views {
     more: Retained<NSButton>,
     target: Retained<Target>,
     project: PathBuf,
+    /// The development server of the task that last used the window.
+    home: String,
 }
 
 thread_local! {
@@ -53,15 +55,16 @@ define_class!(
         fn navigate(&self, _sender: &AnyObject) {
             let label = &self.ivars().label;
             let typed = VIEWS.with_borrow(|views| {
-                views.get(label).map(|v| v.address.stringValue().to_string())
+                let views = views.get(label)?;
+                let typed = views.address.stringValue().to_string();
+                Some(if typed.trim().is_empty() {
+                    views.home.clone()
+                } else {
+                    address(&typed)
+                })
             });
             let (Some(typed), Some(window)) = (typed, window(label)) else {
                 return;
-            };
-            let typed = if typed.trim().is_empty() {
-                tab::find(label).map(|tab| tab.home()).unwrap_or_default()
-            } else {
-                address(&typed)
             };
             match typed.parse() {
                 Ok(url) if browser::allowed_url(&typed).is_ok() => {
@@ -264,8 +267,13 @@ pub fn install(window: &WebviewWindow, project: &Path) {
             "Open in Default Browser",
             sel!(openOutside:),
         );
-        let pause = icon(main, &target, "stop.circle", "", sel!(togglePause:));
-        pause_look(&pause, false);
+        let pause = icon(
+            main,
+            &target,
+            "stop.circle",
+            "Stop Roles in the Browser",
+            sel!(togglePause:),
+        );
         let more = icon(main, &target, "ellipsis.circle", "More", sel!(showMore:));
         let row = NSStackView::new(main);
         row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
@@ -301,6 +309,7 @@ pub fn install(window: &WebviewWindow, project: &Path) {
                     more,
                     target,
                     project,
+                    home: String::new(),
                 },
             );
         });
@@ -311,11 +320,14 @@ pub fn install(window: &WebviewWindow, project: &Path) {
 pub fn home(window: &WebviewWindow, home: String) {
     let label = window.label().to_owned();
     let _ = window.run_on_main_thread(move || {
-        VIEWS.with_borrow(|views| {
-            if let Some(views) = views.get(&label) {
-                views
-                    .address
-                    .setPlaceholderString(Some(&NSString::from_str(&home)));
+        VIEWS.with_borrow_mut(|views| {
+            if let Some(views) = views.get_mut(&label) {
+                if views.home != home {
+                    views
+                        .address
+                        .setPlaceholderString(Some(&NSString::from_str(&home)));
+                    views.home = home;
+                }
             }
         });
     });
@@ -337,10 +349,9 @@ pub fn loaded(window: &WebviewWindow) {
 fn shown(window: &WebviewWindow, label: String, tries: u8) {
     let url = window.url().map(|u| u.to_string()).unwrap_or_default();
     let again = window.clone();
-    let _ = window.clone().with_webview(move |webview| {
-        // SAFETY: on macOS the platform web view is Tauri's WKWebView, used
-        // here on the main thread where with_webview runs.
-        let title = unsafe { (*webview.inner().cast::<objc2_web_kit::WKWebView>()).title() };
+    web(window.label(), move |view| {
+        // SAFETY: a plain property read on the main thread.
+        let title = unsafe { view.title() };
         match title.map(|t| t.to_string()).filter(|t| !t.is_empty()) {
             Some(title) => {
                 if let Some(ns) = ns_window(&again) {

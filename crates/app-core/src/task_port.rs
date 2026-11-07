@@ -5,7 +5,7 @@
 use crate::supervisor::ProcessCommand;
 
 /// The variable that carries the first port to the task's CLI processes.
-pub const ENV: &str = "BREMEN_PORT";
+const ENV: &str = "BREMEN_PORT";
 
 // Product decision: tasks get ten ports each from 20000 to 39999, below the
 // macOS ephemeral range (49152 and up) and clear of common dev-server
@@ -14,7 +14,7 @@ pub const ENV: &str = "BREMEN_PORT";
 const FIRST: i64 = 20_000;
 /// Ports per task: a dev server plus a few helpers such as an API or a
 /// preview of a second build.
-pub const SPAN: u16 = 10;
+const SPAN: u16 = 10;
 const BLOCKS: i64 = 2_000;
 
 /// The first of the task's ports; the next `SPAN - 1` are the task's too.
@@ -34,7 +34,13 @@ pub(crate) fn environment(spec: &mut ProcessCommand, task_id: i64) {
 pub(crate) fn instruction(task_id: i64) -> String {
     let first = port(task_id);
     let last = first + SPAN - 1;
-    format!("This task's ports are {first}–{last}, with the first in ${ENV}. Start development servers on them, not on shared defaults such as 3000; if one is taken, use the next or stop your own earlier server.")
+    format!("Dev servers: use ports {first}–{last} (${ENV}).")
+}
+
+/// The task's development server, as the browser opens it.
+#[must_use]
+pub fn home(task_id: i64) -> String {
+    format!("http://localhost:{}", port(task_id))
 }
 
 #[cfg(test)]

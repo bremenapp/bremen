@@ -15,8 +15,6 @@ pub struct Tab {
     pub paused: AtomicBool,
     /// One step at a time, from any task of the project.
     pub busy: Mutex<()>,
-    /// The development server of the task that last used the window.
-    pub home: Mutex<String>,
 }
 
 static TABS: LazyLock<Mutex<HashMap<String, Arc<Tab>>>> = LazyLock::new(Mutex::default);
@@ -49,7 +47,6 @@ pub fn open(app: &AppHandle, project: &Path, data: &Path) -> Result<Arc<Tab>> {
         label: label.clone(),
         paused: AtomicBool::new(false),
         busy: Mutex::new(()),
-        home: Mutex::default(),
     });
     TABS.lock()
         .map_err(|_| anyhow::anyhow!("The browser state is unavailable"))?
@@ -139,9 +136,6 @@ fn build(
 }
 
 impl Tab {
-    pub fn home(&self) -> String {
-        self.home.lock().map(|h| h.clone()).unwrap_or_default()
-    }
     pub fn paused(&self) -> bool {
         self.paused.load(Ordering::SeqCst)
     }
