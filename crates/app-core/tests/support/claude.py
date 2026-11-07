@@ -327,7 +327,7 @@ for line in sys.stdin:
    if mode()=='usage-timeout':
     while not (root/'usage-release').exists():time.sleep(.01)
     send({'type':'control_response','response':{'subtype':'error','request_id':i,'error':'Fixture usage released'}});continue
-   time.sleep(22)
+   time.sleep(float((root/'usage-delay').read_text()))
   if active and mode()=='native-refresh-cancel':
    send({'type':'control_cancel_request','request_id':'native-request-'+str(turn)});native_result(False)
   if active and mode()=='native-refresh-rate':

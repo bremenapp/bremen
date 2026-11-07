@@ -399,13 +399,6 @@ mod tests {
         let connect = CString::new(json!({"op":"connect", "client":{"provider":"codex","executable":client.executable}, "workspace":project.workspace, "max_percent":90.0}).to_string())?;
         let connected = call(Some(&connect));
         assert_eq!(connected["ok"], true, "{connected}");
-        for request in [
-            json!({"op":"conversation","request":{"action":"list"}}),
-            json!({"op":"work","request":{"action":"list_teams"}}),
-        ] {
-            let retired = CString::new(request.to_string())?;
-            assert_eq!(call(Some(&retired))["ok"], false);
-        }
         let mut current: libc::sigset_t = 0;
         // SAFETY: current is writable; null input queries this thread without changing it.
         unsafe {

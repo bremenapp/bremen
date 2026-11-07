@@ -78,9 +78,15 @@ fn handshake_is_bounded_and_reaps_the_host_on_success_and_failure() {
         )
         .unwrap();
         fs::write(root.path().join("host-mode"), mode).unwrap();
-        // Use the runtime deadline: a fresh executable can take more than
-        // five seconds to start on macOS, before the peer writes any bytes.
-        let timeout = RPC_WAIT;
+        // The first, successful mode keeps the runtime deadline: a fresh
+        // executable can take more than five seconds to start on macOS, before
+        // the peer writes any bytes. Later modes reuse the scanned file, so a
+        // short deadline still lets the peer start before it expires.
+        let timeout = if mode == "normal" {
+            RPC_WAIT
+        } else {
+            Duration::from_secs(3)
+        };
         let started = Instant::now();
         let result = super::handshake(&host, root.path(), timeout);
         assert_eq!(result.is_ok(), mode == "normal", "{mode}: {result:?}");

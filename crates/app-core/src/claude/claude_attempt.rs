@@ -27,6 +27,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 // RPCs keep their existing budget; shutdown never joins screen reads.
 const SCREEN_USAGE_WAIT: Duration = Duration::from_secs(45);
 
+fn usage_wait(for_screen: bool) -> Duration {
+    let wait = if for_screen {
+        SCREEN_USAGE_WAIT
+    } else {
+        RPC_WAIT
+    };
+    // Tests wait these budgets out in full. A fifth keeps the screen one longer.
+    #[cfg(any(test, feature = "short-waits"))]
+    let wait = wait / 5;
+    wait
+}
+
 /// The initial control handshake identifies the account without a model turn.
 pub(crate) fn read_usage(
     store: &mut Store,
@@ -56,11 +68,7 @@ pub(crate) fn read_usage(
     let usage = wire.call_with_timeout(
         "get_usage",
         json!({}),
-        if for_screen {
-            SCREEN_USAGE_WAIT
-        } else {
-            RPC_WAIT
-        },
+        usage_wait(for_screen),
         wire::metadata,
     )?;
     // Screen read failures preserve the entire last snapshot, including display-only windows.
