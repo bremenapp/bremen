@@ -8,7 +8,7 @@ import { basename } from "../app/format";
 import { useStore } from "../app/store";
 import type { JSONValue } from "../native/schema";
 import type { ApprovalPrompt, QuestionOption } from "../native/types";
-import { Button, Icon } from "../ui/common";
+import { Button, Icon, SendButton } from "../ui/common";
 import { modal } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
 import { composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
@@ -162,10 +162,18 @@ function SheetFooter({ skip, skipTitle = "Skip", title = "Answer", enabled, answ
     <div class="sheet-footer">
       {skip ? <Button tactile="ghost" class="sheet-skip" onClick={skip}>{skipTitle}</Button> : null}
       <span class="spacer" />
-      <Button tactile="solid" class={`sheet-answer${enabled ? " on" : ""}`} disabled={!enabled} onClick={answer}>
-        <span>{title}</span>
-        <Icon name="return" size={10} weight={1.3} />
-      </Button>
+      {/* Answering sends, so it is the message box's send arrow; other
+          final steps such as Open Link keep their words. */}
+      {title === "Answer" || title === "Send" ? (
+        <Button tactile="solid" class="send sheet-send" disabled={!enabled} tip={`${title}, ↩`} aria-label={title} onClick={answer}>
+          <SendButton on={enabled} />
+        </Button>
+      ) : (
+        <Button tactile="solid" class={`sheet-answer${enabled ? " on" : ""}`} disabled={!enabled} onClick={answer}>
+          <span>{title}</span>
+          <Icon name="return" size={10} weight={1.3} />
+        </Button>
+      )}
     </div>
   );
 }

@@ -106,7 +106,7 @@ function BlockView({ block, live, liveLabel, last }: { block: TrunkBlock; live: 
     );
   }
   if ("error" in block) {
-    // One red line; the rest of a long error opens on Show log.
+    // One red line; the rest of a long error opens under Log.
     const { id, text } = block.error;
     const lines = text.trim().split("\n").filter((line) => line !== "");
     const first = lines[0] ?? text;
@@ -239,7 +239,7 @@ function CommandTools({ id, records }: { id: string; records: ThreadRender["work
 }
 
 // A check that fails on screen flushes red once; its edge stays, and its
-// output opens on Show log.
+// output opens under Log.
 function CheckBlock({ check }: { check: TimelineCheck }) {
   const row = useContext(RowContext);
   const key = `check-log-${check.command_id}`;

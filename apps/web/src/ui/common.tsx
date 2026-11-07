@@ -180,12 +180,26 @@ export function SendButton({ stops = false, on }: { stops?: boolean; on: boolean
   );
 }
 
-// A small label beside a failure that has more to say than its first line.
+// Beside a failure that has more to say than its first line: the same
+// chevron and name as every other fold.
 export function LogToggle({ open, tint, toggle }: { open: boolean; tint?: string; toggle: () => void }) {
   return (
-    <Button tactile="ghost" class="log-toggle" style={tint ? { color: tint } : undefined} onClick={toggle}>
-      <span class="log-toggle-width">Show log</span>
-      <span>{open ? "Hide log" : "Show log"}</span>
+    <Button tactile="ghost" class="log-toggle" style={tint ? { color: tint } : undefined} aria-expanded={open} onClick={toggle}>
+      <Chevron open={open} />
+      <span>Log</span>
+    </Button>
+  );
+}
+
+// An action shown by its symbol alone, for one whose symbol says what a press
+// does at a glance (▶ resume, ■ stop, ↻ try again). The tip and the
+// accessible name say it in words.
+export function IconAction({ icon, title, disabled, onClick }: {
+  icon: IconName; title: string; disabled?: boolean; onClick: () => void;
+}) {
+  return (
+    <Button tactile="ghost" class="icon-action" tip={title} aria-label={title} disabled={disabled} onClick={onClick}>
+      <Icon name={icon} size={icon === "refresh" ? 12 : 10} weight={1.4} />
     </Button>
   );
 }

@@ -4,7 +4,7 @@ import { AppModel, creationActive, type AppState } from "../app/model";
 import { useStore } from "../app/store";
 import type { TaskCreation } from "../native/types";
 import { Chooser, type ChoiceSection } from "../ui/Chooser";
-import { Button, Glyph, Icon, SendButton, Spinner } from "../ui/common";
+import { Button, Glyph, Icon, IconAction, SendButton, Spinner } from "../ui/common";
 import { ProductMark } from "../ui/ProductMark";
 import { CARET_KEYS, useMentions } from "../ui/Mentions";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
@@ -92,7 +92,7 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
                 {retryOffer(s.creation) ? <RetryNote retry={retryOffer(s.creation)!} /> : null}
               </span>
               <span class="spacer" />
-              <Button tactile="ghost" class="creation-action" onClick={() => {
+              <IconAction icon={creationActive(s.creation) ? "stop" : "refresh"} title={creationActive(s.creation) ? "Stop" : "Try again"} onClick={() => {
                 const creation = s.creation!;
                 if (creationActive(creation)) {
                   model.cancelCreation();
@@ -103,7 +103,7 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
                   model.dismissCreation();
                   send();
                 }
-              }}>{creationActive(s.creation) ? "Stop" : "Try again"}</Button>
+              }} />
             </div>
           ) : (
             <div class="input-card new-task-card" data-attach="new">

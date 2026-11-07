@@ -450,7 +450,6 @@
 .branch-choice { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--fog); white-space: nowrap; }
 .creation { min-height: 44px; padding: 0 14px; display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .creation-words { display: flex; flex-direction: column; gap: 2px; }
-.creation-action { font-size: 14px; font-weight: 500; }
 .connect-hint { align-self: flex-start; font-size: 12px; color: var(--quiet); }
 .folder-error { font-size: 12px; color: var(--red); }
 

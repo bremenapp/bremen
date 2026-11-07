@@ -90,10 +90,7 @@
 .send-button.stops { color: var(--ink); }
 .stop-square { width: 10px; height: 10px; border-radius: 2px; background: currentColor; }
 
-/* "Show log" keeps its width when it reads "Hide log". */
-.log-toggle { display: inline-grid; font-size: 12px; font-weight: 500; white-space: nowrap; }
-.log-toggle > * { grid-area: 1 / 1; }
-.log-toggle-width { visibility: hidden; }
+.log-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 500; white-space: nowrap; }
 
 /* Bremen's own tip: one ink line under the control. */
 .tip {
@@ -153,3 +150,6 @@
 /* An icon button that copies; it shows a check for a moment after. */
 .copy-button { width: 22px; height: 22px; display: inline-grid; place-items: center; color: var(--fog); }
 .copy-button:hover { color: var(--ink); }
+
+/* A symbol-only action: a square target the size of a text button's height. */
+.icon-action { width: 26px; height: 26px; display: inline-grid; place-items: center; color: var(--ink); }

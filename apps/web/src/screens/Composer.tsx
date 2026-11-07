@@ -7,7 +7,7 @@ import { AppModel, creationActive, providers, type QueuedMessage } from "../app/
 import { useStore } from "../app/store";
 import type { ModelCapability } from "../native/types";
 import { Chooser, type ChoiceSection } from "../ui/Chooser";
-import { Button, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, useNow } from "../ui/common";
+import { Button, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, useNow } from "../ui/common";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { CARET_KEYS, useMentions } from "../ui/Mentions";
 import { RoleTile } from "../ui/RoleTile";
@@ -316,14 +316,14 @@ export function LeadStopRow({ model }: { model: AppModel }) {
   const waitingUntil = control?.waiting_until ?? (limit?.waiting ? limit.resets_ms : null);
   const provider = limit?.model.provider ?? model.chatModel()?.provider ?? null;
   const providerName = provider ? providers.name(provider) : "Lead";
-  const resume = (title: string) => (
-    <Button tactile="ghost" class="stop-action" disabled={!model.canAct(s)}
-      onClick={() => model.action({ kind: control?.can_resume ? "resume" : "run" })}>{title}</Button>
+  const resume = (title: "Resume" | "Try again") => (
+    <IconAction icon={title === "Resume" ? "play" : "refresh"} title={title} disabled={!model.canAct(s)}
+      onClick={() => model.action({ kind: control?.can_resume ? "resume" : "run" })} />
   );
   if (s.creation && creationActive(s.creation) && s.retryingTask === s.selected) {
     return (
       <StopRow line={<><Spinner size={10.5} color="var(--quiet)" /><span>Creating a worktree</span></>}
-        action={<Button tactile="ghost" class="stop-action" onClick={() => model.cancelCreation()}>Stop</Button>} />
+        action={<IconAction icon="stop" title="Stop" onClick={() => model.cancelCreation()} />} />
     );
   }
   if (s.workspaceRetry && s.workspaceRetry.task === s.selected) {
@@ -331,7 +331,7 @@ export function LeadStopRow({ model }: { model: AppModel }) {
     return (
       <StopRow
         line={<><ProblemMark /><span class="stop-retry"><span>Couldn't create a worktree</span><RetryNote retry={retry} /></span></>}
-        action={<Button tactile="ghost" class="stop-action" disabled={s.busy} onClick={() => model.retryWorkspace()}>Try again</Button>} />
+        action={<IconAction icon="refresh" title="Try again" disabled={s.busy} onClick={() => model.retryWorkspace()} />} />
     );
   }
   if (control?.retrying_connection) {
