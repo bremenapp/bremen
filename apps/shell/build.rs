@@ -44,10 +44,14 @@ fn main() {
         "apps/shell/tauri.conf.json's identifier must match product.json's bundle_id"
     );
     // The main window's capability grants every command through this set.
-    let set = std::fs::read_to_string("permissions/app.toml").expect("permissions/app.toml must be readable");
+    let set = std::fs::read_to_string("permissions/app.toml")
+        .expect("permissions/app.toml must be readable");
     for command in COMMANDS {
         let permission = format!("\"allow-{}\"", command.replace('_', "-"));
-        assert!(set.contains(&permission), "permissions/app.toml must grant {permission}");
+        assert!(
+            set.contains(&permission),
+            "permissions/app.toml must grant {permission}"
+        );
     }
     println!("cargo:rerun-if-changed=permissions/app.toml");
     println!("cargo:rerun-if-changed=../../product.json");
