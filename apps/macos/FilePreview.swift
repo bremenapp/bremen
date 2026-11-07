@@ -68,9 +68,9 @@ struct FilePreview: View {
   }
 }
 
-// A draft on the question sheet. Product decision: it is at most 260pt tall and
-// shrinks before the question, down to 40pt for Open and its padding. Open shows
-// the full file in the Mac's own app.
+// A draft on the question sheet. Product decision: after the question and choices
+// have room, it grows to 260pt. Only a shortage shrinks it, down to 40pt for Open
+// and its padding. Open shows the full file in the Mac's own app.
 struct DraftPreview: View {
   let root: String
   let path: String
