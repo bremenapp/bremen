@@ -153,3 +153,26 @@
 
 /* A symbol-only action: a square target the size of a text button's height. */
 .icon-action { width: 26px; height: 26px; display: inline-grid; place-items: center; color: var(--ink); }
+
+/* Work under way, on the worker's own mark.
+   Product decision: the role's arc is a quarter of the way round (26 of 100),
+   1.4pt, one lap every 1.6 seconds. The Lead's B parts move 2.2 of the mark's
+   64 units (about 0.7pt on a 28pt tile) out and back over 2.4 seconds, each part a beat
+   after the last. Nothing blinks and no new color is used. */
+.role-tile { position: relative; }
+.working-arc { position: absolute; inset: -4px; width: calc(100% + 8px); height: calc(100% + 8px); overflow: visible; pointer-events: none; }
+.working-arc rect { fill: none; stroke: var(--quiet); stroke-width: 1.4; stroke-linecap: round; stroke-dasharray: 26 74;
+  animation: working-lap 1.6s linear infinite; }
+@keyframes working-lap { to { stroke-dashoffset: -100; } }
+.working-arc.still-only { display: none; }
+.role-tile.lead.working .mark-part { transform-box: fill-box; transform-origin: center; animation: working-breath 2.4s ease-in-out infinite; }
+.role-tile.lead.working .p0 { --dx: -2.2px; --dy: -2.2px; }
+.role-tile.lead.working .p1 { --dx: 2.2px; --dy: -2.2px; animation-delay: 0.15s; }
+.role-tile.lead.working .p2 { --dx: -2.2px; --dy: 2.2px; animation-delay: 0.45s; }
+.role-tile.lead.working .p3 { --dx: 2.2px; --dy: 2.2px; animation-delay: 0.3s; }
+@keyframes working-breath { 0%, 100% { transform: translate(0, 0); } 50% { transform: translate(var(--dx), var(--dy)); } }
+@media (prefers-reduced-motion: reduce) {
+  .working-arc rect { animation: none; stroke-dashoffset: -8; }
+  .working-arc.still-only { display: block; }
+  .role-tile.lead.working .mark-part { animation: none; }
+}

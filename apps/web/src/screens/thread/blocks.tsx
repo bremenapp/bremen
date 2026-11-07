@@ -151,8 +151,8 @@ function Toggle({ block, live, liveLabel, last }: { block: TrunkBlock; live: boo
       <button type="button" class="tactile row toggle work-line" onClick={() => row.toggle(id)}>
         <Chevron open={open} />
         {working ? (
-          // What it does now, lit by the light that marks work under way.
-          <span class="sweep">{liveLabel ?? summary?.now ?? "Working"}</span>
+          // What it does now, in still words: the Lead's own mark shows it is at work.
+          <span>{liveLabel ?? summary?.now ?? "Working"}</span>
         ) : summary && summary.phrases.length > 0 ? (
           <PhraseRow phrases={summary.phrases} />
         ) : (

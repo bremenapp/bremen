@@ -8,10 +8,10 @@ import { basename, clock, modelTitle } from "../../app/format";
 import { questionHeadingLength, type TrunkEntry } from "../../app/thread";
 import { assetURL } from "../../native/host";
 import type { RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
-import { Icon, ProviderMark, Spinner, useNow } from "../../ui/common";
+import { Icon, ProviderMark, useNow } from "../../ui/common";
 import { Folded } from "../../ui/Folded";
 import { Markdown } from "../../ui/Markdown";
-import { RoleTile } from "../../ui/RoleTile";
+import { RoleTile, WorkingArc } from "../../ui/RoleTile";
 import { BlockList, leadsIn, shownBlocks } from "./blocks";
 import { RowContext, type RowState } from "./context";
 
@@ -25,6 +25,9 @@ export interface RowProps {
   readonly joined: boolean;
   readonly doneShown: boolean;
   readonly chat: boolean;
+  // A live Lead entry while the Lead itself thinks or works, not while it
+  // waits on a role.
+  readonly leadWorking: boolean;
   // Told before a fold changes height, so the thread keeps its place.
   readonly hold: () => void;
   readonly openRole: (id: string) => void;
@@ -52,9 +55,10 @@ export const Row = memo(function Row(props: RowProps) {
     </RowContext.Provider>
   );
 }, (a, b) => a.entry.revision === b.entry.revision && a.entry.id === b.entry.id && a.continues === b.continues
-  && a.joined === b.joined && a.doneShown === b.doneShown && a.chat === b.chat && a.opened === b.opened);
+  && a.joined === b.joined && a.doneShown === b.doneShown && a.chat === b.chat && a.opened === b.opened
+  && a.leadWorking === b.leadWorking);
 
-function content({ entry, continues, joined, chat, openRole }: RowProps): JSX.Element {
+function content({ entry, continues, joined, chat, leadWorking, openRole }: RowProps): JSX.Element {
   const value = entry.value;
   if ("gap" in value) {
     return <div class="gap-line"><Icon name="triangle" size={11} />{value.gap.text}</div>;
@@ -67,18 +71,18 @@ function content({ entry, continues, joined, chat, openRole }: RowProps): JSX.El
     const words = <Markdown text={text} keepLines={text.length <= questionHeadingLength} />;
     return continues ? <div class="continuing">{words}</div> : <AuthorRow symbol="compass" name="Lead">{words}</AuthorRow>;
   }
-  if ("lead" in value) return <LeadView lead={value.lead._0} continues={continues} joined={joined} chat={chat} />;
+  if ("lead" in value) return <LeadView lead={value.lead._0} continues={continues} joined={joined} chat={chat} working={leadWorking} />;
   return <BranchView id={entry.id} branch={value.branch._0} summary={entry.summaryText} render={entry.render} openRole={openRole} />;
 }
 
 // A message: the tile, the name beside it, and the words under the name.
-export function AuthorRow({ symbol, tile, name, accessory, pulled, children }: {
+export function AuthorRow({ symbol, tile, name, accessory, pulled, working, children }: {
   symbol?: RoleSymbol; tile?: ComponentChildren; name: string; accessory?: ComponentChildren; pulled?: boolean;
-  children: ComponentChildren;
+  working?: boolean; children: ComponentChildren;
 }) {
   return (
     <div class={`author-row${pulled ? " pulled" : ""}`}>
-      <span class="author-tile">{tile ?? <RoleTile symbol={symbol ?? "compass"} size={28} />}</span>
+      <span class="author-tile">{tile ?? <RoleTile symbol={symbol ?? "compass"} size={28} working={working} />}</span>
       <div class="author-body">
         <div class="author-head">
           <span class="author-name">{name}</span>
@@ -91,7 +95,9 @@ export function AuthorRow({ symbol, tile, name, accessory, pulled, children }: {
   );
 }
 
-function LeadView({ lead, continues, joined, chat }: { lead: TrunkLead; continues: boolean; joined: boolean; chat: boolean }) {
+function LeadView({ lead, continues, joined, chat, working }: {
+  lead: TrunkLead; continues: boolean; joined: boolean; chat: boolean; working: boolean;
+}) {
   const row = useContext(RowContext);
   const list = (part: "all" | "leadIn" | "afterLeadIn") => (
     <BlockList blocks={lead.blocks} live={lead.live} liveLabel={lead.liveLabel} part={part} />
@@ -106,13 +112,15 @@ function LeadView({ lead, continues, joined, chat }: { lead: TrunkLead; continue
   if (chat) {
     // In a chat the answer is signed by its model; there is no Lead.
     return (
-      <AuthorRow tile={<span class="author-provider"><ProviderMark provider={lead.provider} size={7} /></span>}
+      // A chat has no Lead mark to breathe, so its model's tile carries the arc.
+      <AuthorRow tile={<span class="author-provider"><ProviderMark provider={lead.provider} size={7} />
+        {working ? <WorkingArc size={28} radius={7} breathing={false} /> : null}</span>}
         name={modelTitle(lead.model)} accessory={accessory} pulled={pulled}>
         {list(below)}
       </AuthorRow>
     );
   }
-  return <AuthorRow symbol="compass" name="Lead" accessory={accessory} pulled={pulled}>{list(below)}</AuthorRow>;
+  return <AuthorRow symbol="compass" name="Lead" accessory={accessory} pulled={pulled} working={working}>{list(below)}</AuthorRow>;
 }
 
 // Work the Lead handed to a role, under the Lead's words and one step below
@@ -130,7 +138,7 @@ function BranchView({ id, branch, summary, render, openRole }: {
   const ask = first && first !== branch.role ? first : null;
   return (
     <div class="relay continuing">
-      <span class="relay-tile" onClick={() => openRole(id)}><RoleTile symbol={branch.symbol} size={22} /></span>
+      <span class="relay-tile" onClick={() => openRole(id)}><RoleTile symbol={branch.symbol} size={22} working={branch.state === "now"} /></span>
       <div class="relay-body">
         <button type="button" class="relay-ask" onClick={() => openRole(id)} aria-description={`Opens ${branch.role}'s conversation`}>
           <span class="relay-role">{branch.role}</span>
@@ -138,7 +146,6 @@ function BranchView({ id, branch, summary, render, openRole }: {
         </button>
         {branch.state === "now" ? (
           <div class="relay-live">
-            <Spinner size={10} color="var(--fog)" />
             <span class="relay-doing">{doing(branch, render)}</span>
             {branch.startedMs != null ? <Elapsed since={branch.startedMs} /> : null}
           </div>

@@ -21,7 +21,7 @@ export function ProductMark({ part, fill = "url(#bremen-brass)" }: { part?: numb
           <stop offset="1" stop-color="#A9783A" />
         </linearGradient>
       </defs>
-      {PARTS.map((d, i) => (part === undefined || part === i ? <path key={i} d={d} fill={fill} /> : null))}
+      {PARTS.map((d, i) => (part === undefined || part === i ? <path key={i} class={`mark-part p${i}`} d={d} fill={fill} /> : null))}
     </svg>
   );
 }

@@ -98,15 +98,23 @@ function drawing(symbol: RoleSymbol): JSX.Element | null {
 // Product decision: in conversations and lists, marks are not solid ink. Role
 // marks draw in quiet gray with 1.1–1.8pt strokes, and the Lead mark is a brass
 // B on a soft tile with the same edge as role tiles. The island stays dark.
-export function RoleTile({ symbol, size = 28, solid = false }: { symbol: RoleSymbol; size?: number; solid?: boolean }) {
+// While a role works a thin arc travels around its tile; while the Lead
+// thinks or works its B's four parts part and gather like a breath. One motion
+// for whoever is working, and none for anyone else. With Reduce Motion both
+// stop and a still piece of arc stays on the one working.
+export function RoleTile({ symbol, size = 28, solid = false, working = false }: {
+  symbol: RoleSymbol; size?: number; solid?: boolean; working?: boolean;
+}) {
   const radius = size >= 28 ? 7 : size >= 22 ? 6 : 5;
   const art = symbol === "compass" ? null : drawing(symbol);
+  const lead = symbol === "compass";
   return (
     <span
-      class={`role-tile${solid ? " solid" : ""}${symbol === "compass" ? " lead" : ""}`}
+      class={`role-tile${solid ? " solid" : ""}${lead ? " lead" : ""}${working ? " working" : ""}`}
       style={{ width: size, height: size, borderRadius: radius }}
       aria-hidden="true"
     >
+      {working ? <WorkingArc size={size} radius={radius} breathing={lead} /> : null}
       {symbol === "compass" ? (
         <span style={{ width: size * 0.7, height: size * 0.7, display: "block" }}>
           <ProductMark fill={solid ? "#fff" : "var(--role-lead-mark)"} />
@@ -117,5 +125,16 @@ export function RoleTile({ symbol, size = 28, solid = false }: { symbol: RoleSym
         <RoleMark symbol={symbol} size={size * 0.64} color="var(--role-ink)" />
       )}
     </span>
+  );
+}
+
+// The arc around a working tile, 4pt outside it. For the Lead it shows only
+// when motion is reduced, in place of the breath.
+export function WorkingArc({ size, radius, breathing }: { size: number; radius: number; breathing: boolean }) {
+  const box = size + 8;
+  return (
+    <svg class={`working-arc${breathing ? " still-only" : ""}`} viewBox={`0 0 ${box} ${box}`} aria-hidden="true">
+      <rect x="1" y="1" width={box - 2} height={box - 2} rx={radius + 3} pathLength="100" />
+    </svg>
   );
 }

@@ -181,7 +181,7 @@
 .author-row { display: flex; gap: 12px; align-items: flex-start; }
 .author-row.pulled { margin-bottom: -16px; }
 .author-tile { width: 28px; height: 28px; flex: none; display: grid; place-items: center; }
-.author-provider { display: grid; place-items: center; width: 28px; height: 28px; }
+.author-provider { position: relative; display: grid; place-items: center; width: 28px; height: 28px; }
 .author-body { flex: 1; min-width: 0; }
 .author-head { height: 28px; display: flex; align-items: center; gap: 10px; }
 .author-name { font-size: 14px; font-weight: 500; }
@@ -209,17 +209,6 @@
 .phrase.failed .phrase-count { color: var(--red); }
 .phrase.declined .phrase-count { color: var(--faint); }
 .phrase-joint { color: var(--faint); }
-/* Work under way: a soft light passes over the words, left to right. */
-.sweep {
-  background: linear-gradient(90deg, var(--fog) 0%, var(--fog) 35%, var(--ink) 50%, var(--fog) 65%, var(--fog) 100%);
-  background-size: 300% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: sweep 1.6s linear infinite;
-}
-@keyframes sweep { from { background-position: 100% 0; } to { background-position: 0 0; } }
-@media (prefers-reduced-motion: reduce) { .sweep { animation: none; color: var(--fog); background: none; } }
 .tool-command { font: 11px var(--mono); color: var(--fog); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .model-change { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; border: 1px dashed var(--branch); border-radius: 8px; font-size: 12px; color: var(--fog); }
 .status-line { font-size: 12px; color: var(--faint); }

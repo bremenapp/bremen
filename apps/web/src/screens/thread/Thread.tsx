@@ -34,6 +34,20 @@ export function Thread({ model, chat, openRole, result }: {
   );
   const turns = useMemo(() => turnFacts(items, running), [items, running]);
   const lastTurn = items[items.length - 1]?.id;
+  // The Lead waits while a role works; only the role's mark moves then.
+  const leadWorking = useMemo(() => {
+    const working = new Set<string>();
+    if (items.some((e) => "branch" in e.value && e.value.branch._0.state === "now")) return working;
+    // The mark sits on the first of a run of Lead entries; a live entry later
+    // in the run lights that one.
+    let head: string | undefined;
+    items.forEach((entry, index) => {
+      const previous = items[index - 1];
+      if (!(previous && byLead(previous.value) && byLead(entry.value))) head = entry.id;
+      if ("lead" in entry.value && entry.value.lead._0.live && head) working.add(head);
+    });
+    return working;
+  }, [items]);
 
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -136,7 +150,8 @@ export function Thread({ model, chat, openRole, result }: {
             const facts = turns.get(entry.id);
             const row = (
               <Row key={entry.id} entry={entry} opened={thread.opened_(entry.id)} continues={continues} joined={joined}
-                doneShown={doneShown} chat={chat} hold={hold} openRole={openRole} />
+                doneShown={doneShown} chat={chat} hold={hold} openRole={openRole}
+                leadWorking={leadWorking.has(entry.id)} />
             );
             if (!facts) return row;
             return (
