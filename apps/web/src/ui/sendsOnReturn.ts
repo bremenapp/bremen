@@ -12,6 +12,9 @@ export interface ReturnTarget {
   send(): void;
 }
 
+// Logged only, to see the order the input method reports.
+const traced = ["compositionstart", "compositionupdate", "input", "keyup"];
+
 export function sendsOnReturn(field: HTMLTextAreaElement, target: ReturnTarget, log?: (line: string) => void): () => void {
   let pending = false;
   const keydown = (event: KeyboardEvent) => {
@@ -42,11 +45,11 @@ export function sendsOnReturn(field: HTMLTextAreaElement, target: ReturnTarget, 
   field.addEventListener("keydown", keydown);
   field.addEventListener("beforeinput", beforeinput);
   field.addEventListener("compositionend", compositionend);
-  if (log) for (const name of ["compositionstart", "compositionupdate", "input", "keyup"]) field.addEventListener(name, other);
+  if (log) for (const name of traced) field.addEventListener(name, other);
   return () => {
     field.removeEventListener("keydown", keydown);
     field.removeEventListener("beforeinput", beforeinput);
     field.removeEventListener("compositionend", compositionend);
-    if (log) for (const name of ["compositionstart", "compositionupdate", "input", "keyup"]) field.removeEventListener(name, other);
+    if (log) for (const name of traced) field.removeEventListener(name, other);
   };
 }

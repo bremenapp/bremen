@@ -2,14 +2,22 @@
 //! these commands alone; plugins are called from here, never from the page.
 use crate::native;
 use crate::window::hide;
+use app_desktop::Product;
 use serde::{Deserialize, Serialize};
+use std::fmt::Display;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use tauri::async_runtime::{channel, Sender};
+use tauri::ipc::Response;
 use tauri::menu::{ContextMenu, Menu, MenuItem, PredefinedMenuItem};
 use tauri::{AppHandle, LogicalPosition, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
+
+// Command errors reach the page as their message.
+fn text(error: impl Display) -> String {
+    error.to_string()
+}
 
 type Job = (String, Sender<String>);
 
@@ -31,9 +39,10 @@ impl Host {
     }
 }
 
-/// A host request: JSON in, the host's JSON reply out, unchanged.
+/// A host request: JSON in, the host's JSON reply out, unchanged. The reply
+/// goes to the page as JSON as it is, without a second encoding.
 #[tauri::command]
-pub async fn core(host: State<'_, Host>, input: String) -> Result<String, String> {
+pub async fn core(host: State<'_, Host>, input: String) -> Result<Response, String> {
     let (reply, mut answer) = channel(1);
     host.0
         .send((input, reply))
@@ -41,6 +50,7 @@ pub async fn core(host: State<'_, Host>, input: String) -> Result<String, String
     answer
         .recv()
         .await
+        .map(Response::new)
         .ok_or_else(|| "The app host stopped".to_owned())
 }
 
@@ -48,30 +58,20 @@ pub async fn core(host: State<'_, Host>, input: String) -> Result<String, String
 #[serde(rename_all = "camelCase")]
 pub struct Bootstrap {
     data_directory: PathBuf,
-    product_name: String,
 }
 
 /// Where the core keeps its data: `DESKTOP_APP_DATA`, else Application Support.
 #[tauri::command]
-pub fn bootstrap() -> Result<Bootstrap, String> {
-    #[derive(Deserialize)]
-    struct Product {
-        display_name: String,
-        storage_id: String,
-    }
-    let product: Product = serde_json::from_str(app_desktop::PRODUCT).map_err(|e| e.to_string())?;
+pub fn bootstrap(app: AppHandle) -> Result<Bootstrap, String> {
     let data_directory = match std::env::var_os("DESKTOP_APP_DATA") {
         Some(path) => PathBuf::from(path),
-        None => std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or("HOME is not set")?
-            .join("Library/Application Support")
-            .join(product.storage_id),
+        None => app
+            .path()
+            .data_dir()
+            .map_err(text)?
+            .join(&Product::current().storage_id),
     };
-    Ok(Bootstrap {
-        data_directory,
-        product_name: product.display_name,
-    })
+    Ok(Bootstrap { data_directory })
 }
 
 /// The page drew its first frame: show the window, which starts hidden so it
@@ -99,28 +99,22 @@ pub fn open_url(app: AppHandle, url: String) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("Only web links open from the page".into());
     }
-    app.opener()
-        .open_url(url, None::<&str>)
-        .map_err(|e| e.to_string())
+    app.opener().open_url(url, None::<&str>).map_err(text)
 }
 
-/// Opens a file or folder: in Finder, the default source editor, Terminal or the default app.
-#[tauri::command]
+/// Opens a file or folder: in Finder, the default source editor, Terminal or
+/// the default app. Off the main thread, as launching an app can take a while.
+#[tauri::command(async)]
 pub fn open_path(app: AppHandle, path: String, with: Option<String>) -> Result<(), String> {
+    let opener = app.opener();
     match with.as_deref() {
-        Some("finder") => app
-            .opener()
-            .reveal_item_in_dir(&path)
-            .map_err(|e| e.to_string()),
-        Some("editor") => native::open_with_editor(&path),
-        Some("terminal") => app
-            .opener()
-            .open_path(&path, Some("Terminal"))
-            .map_err(|e| e.to_string()),
-        _ => app
-            .opener()
-            .open_path(&path, None::<&str>)
-            .map_err(|e| e.to_string()),
+        Some("finder") => opener.reveal_item_in_dir(&path).map_err(text),
+        Some("editor") => {
+            let editor = native::source_editor().ok_or("No source code editor")?;
+            opener.open_path(&path, Some(editor)).map_err(text)
+        }
+        Some("terminal") => opener.open_path(&path, Some("Terminal")).map_err(text),
+        _ => opener.open_path(&path, None::<&str>).map_err(text),
     }
 }
 
@@ -134,7 +128,7 @@ pub fn copy_text(text: String) {
 #[tauri::command]
 pub fn hide_window(window: WebviewWindow, remember: bool) {
     if remember {
-        native::defaults::set_flag("closeNoticeShown", true);
+        native::defaults::set_flag(native::defaults::CLOSE_NOTICE_SHOWN, true);
     }
     hide(&window);
 }
@@ -148,31 +142,25 @@ pub fn exit_app(app: AppHandle) {
 
 #[tauri::command]
 pub async fn pick_folder(app: AppHandle) -> Option<String> {
-    let (send, mut receive) = channel(1);
     app.dialog()
         .file()
         .set_can_create_directories(false)
         .set_title("Choose a project")
-        .pick_folder(move |path| {
-            let _ = send.blocking_send(
-                path.and_then(|p| p.into_path().ok())
-                    .map(|p| p.display().to_string()),
-            );
-        });
-    receive.recv().await.flatten()
+        .blocking_pick_folder()
+        .and_then(|path| path.into_path().ok())
+        .map(|path| path.display().to_string())
 }
 
 #[tauri::command]
 pub async fn pick_files(app: AppHandle) -> Vec<String> {
-    let (send, mut receive) = channel(1);
-    app.dialog().file().pick_files(move |paths| {
-        let paths = paths
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|p| p.into_path().ok());
-        let _ = send.blocking_send(paths.map(|p| p.display().to_string()).collect::<Vec<_>>());
-    });
-    receive.recv().await.unwrap_or_default()
+    app.dialog()
+        .file()
+        .blocking_pick_files()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|path| path.into_path().ok())
+        .map(|path| path.display().to_string())
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -194,25 +182,19 @@ pub fn show_menu(
     y: f64,
 ) -> Result<(), String> {
     let app = window.app_handle();
-    let menu = Menu::new(app).map_err(|e| e.to_string())?;
+    let menu = Menu::new(app).map_err(text)?;
     for entry in &items {
-        if entry.separator {
-            menu.append(&PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
+        let added = if entry.separator {
+            PredefinedMenuItem::separator(app).and_then(|item| menu.append(&item))
         } else {
-            let item = MenuItem::with_id(
-                app,
-                format!("context:{}", entry.id),
-                &entry.title,
-                true,
-                None::<&str>,
-            )
-            .map_err(|e| e.to_string())?;
-            menu.append(&item).map_err(|e| e.to_string())?;
-        }
+            let id = format!("context:{}", entry.id);
+            MenuItem::with_id(app, id, &entry.title, true, None::<&str>)
+                .and_then(|item| menu.append(&item))
+        };
+        added.map_err(text)?;
     }
     menu.popup_at(window.as_ref().window(), LogicalPosition::new(x, y))
-        .map_err(|e| e.to_string())
+        .map_err(text)
 }
 
 /// Posts a task notification; a newer one for the same task replaces it.
@@ -236,7 +218,8 @@ pub struct Pasted {
 
 /// Files attach; an image attaches only when nothing was copied as text, so
 /// text with a picture beside it pastes as text. None means paste as usual.
-#[tauri::command]
+/// Off the main thread, as a large picture takes a while to convert and save.
+#[tauri::command(async)]
 pub fn paste_attachments() -> Result<Option<Pasted>, String> {
     let files = native::pasteboard::file_paths();
     if !files.is_empty() {
@@ -250,13 +233,11 @@ pub fn paste_attachments() -> Result<Option<Pasted>, String> {
     };
     let folder = std::env::temp_dir().join(format!("bremen-paste-{}", std::process::id()));
     std::fs::create_dir_all(&folder).map_err(|e| format!("Couldn't save the image: {e}"))?;
-    let file = folder.join(format!(
-        "Image-{}.png",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or_default()
-    ));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let file = folder.join(format!("Image-{stamp}.png"));
     std::fs::write(&file, png).map_err(|e| format!("Couldn't save the image: {e}"))?;
     Ok(Some(Pasted {
         paths: vec![file.display().to_string()],
@@ -289,7 +270,7 @@ pub fn open_privacy_settings(app: AppHandle) -> Result<(), String> {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders",
             None::<&str>,
         )
-        .map_err(|e| e.to_string())
+        .map_err(text)
 }
 
 #[tauri::command]

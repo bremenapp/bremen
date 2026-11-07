@@ -1,60 +1,49 @@
 //! The menu bar. Commands that the page handles go to it as events; Find has
 //! no built-in item for a web view, so its items do too.
-use crate::window::{show, MAIN};
-use tauri::menu::{
-    AboutMetadata, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu, SubmenuBuilder,
-};
+use crate::window::{send_command, show, MAIN};
+use tauri::menu::{AboutMetadata, Menu, MenuEvent, MenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Wry};
+
+// Items whose id the page receives as a command.
+const PAGE_COMMANDS: &[&str] = &["newTask", "togglePane", "openSettings", "quit"];
 
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let item =
-        |id: &str, title: &str, key: Option<&str>| MenuItem::with_id(app, id, title, true, key);
+        |id: &str, title: &str, key: &str| MenuItem::with_id(app, id, title, true, Some(key));
     let app_menu = SubmenuBuilder::new(app, "Bremen")
-        .item(&PredefinedMenuItem::about(
-            app,
-            Some("About Bremen"),
-            Some(AboutMetadata::default()),
-        )?)
+        .about_with_text("About Bremen", Some(AboutMetadata::default()))
         .separator()
-        .item(&item("settings", "Settings…", Some("CmdOrCtrl+,"))?)
+        .item(&item("openSettings", "Settings…", "CmdOrCtrl+,")?)
         .separator()
-        .item(&PredefinedMenuItem::services(app, None)?)
+        .services()
         .separator()
-        .item(&PredefinedMenuItem::hide(app, Some("Hide Bremen"))?)
-        .item(&PredefinedMenuItem::hide_others(app, None)?)
-        .item(&PredefinedMenuItem::show_all(app, None)?)
+        .hide_with_text("Hide Bremen")
+        .hide_others()
+        .show_all()
         .separator()
         // Quitting asks first while work runs, so this is the page's command.
-        .item(&item("quit", "Quit Bremen", Some("CmdOrCtrl+Q"))?)
+        .item(&item("quit", "Quit Bremen", "CmdOrCtrl+Q")?)
         .build()?;
     let file = SubmenuBuilder::new(app, "File")
-        .item(&item("newTask", "New Task", Some("CmdOrCtrl+N"))?)
+        .item(&item("newTask", "New Task", "CmdOrCtrl+N")?)
         .separator()
+        .item(&item("openWindow", "Open Task Window", "CmdOrCtrl+0")?)
+        .close_window_with_text("Close Window")
+        .build()?;
+    let find = SubmenuBuilder::new(app, "Find")
+        .item(&item("find:show", "Find…", "CmdOrCtrl+F")?)
+        .item(&item("find:next", "Find Next", "CmdOrCtrl+G")?)
         .item(&item(
-            "openWindow",
-            "Open Task Window",
-            Some("CmdOrCtrl+0"),
+            "find:previous",
+            "Find Previous",
+            "CmdOrCtrl+Shift+G",
         )?)
-        .item(&PredefinedMenuItem::close_window(
-            app,
-            Some("Close Window"),
+        .item(&item(
+            "find:selection",
+            "Use Selection for Find",
+            "CmdOrCtrl+E",
         )?)
         .build()?;
-    let find = Submenu::with_items(
-        app,
-        "Find",
-        true,
-        &[
-            &item("find:show", "Find…", Some("CmdOrCtrl+F"))?,
-            &item("find:next", "Find Next", Some("CmdOrCtrl+G"))?,
-            &item("find:previous", "Find Previous", Some("CmdOrCtrl+Shift+G"))?,
-            &item(
-                "find:selection",
-                "Use Selection for Find",
-                Some("CmdOrCtrl+E"),
-            )?,
-        ],
-    )?;
     let edit = SubmenuBuilder::new(app, "Edit")
         .undo()
         .redo()
@@ -67,33 +56,27 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .item(&find)
         .build()?;
     let view = SubmenuBuilder::new(app, "View")
-        .item(&item("togglePane", "Right Panel", Some("CmdOrCtrl+Alt+0"))?)
+        .item(&item("togglePane", "Right Panel", "CmdOrCtrl+Alt+0")?)
         .build()?;
     // macOS lists open windows here and keeps Minimize and Zoom on their usual keys.
     let windows = SubmenuBuilder::new(app, "Window")
         .minimize()
         .maximize()
         .separator()
-        .item(&PredefinedMenuItem::bring_all_to_front(app, None)?)
+        .bring_all_to_front()
         .build()?;
     Menu::with_items(app, &[&app_menu, &file, &edit, &view, &windows])
 }
 
 pub fn handle(app: &AppHandle, event: MenuEvent) {
     let id = event.id().as_ref();
-    match id {
-        "openWindow" => show(app),
-        "newTask" | "togglePane" | "settings" | "quit" => {
-            show(app);
-            let name = if id == "settings" { "openSettings" } else { id };
-            let _ = app.emit_to(MAIN, "command", name);
-        }
-        _ => {
-            if let Some(action) = id.strip_prefix("find:") {
-                let _ = app.emit_to(MAIN, "find", action);
-            } else if let Some(item) = id.strip_prefix("context:") {
-                let _ = app.emit_to(MAIN, "context-menu", item);
-            }
-        }
+    if id == "openWindow" {
+        show(app);
+    } else if PAGE_COMMANDS.contains(&id) {
+        send_command(app, id);
+    } else if let Some(action) = id.strip_prefix("find:") {
+        let _ = app.emit_to(MAIN, "find", action);
+    } else if let Some(item) = id.strip_prefix("context:") {
+        let _ = app.emit_to(MAIN, "context-menu", item);
     }
 }

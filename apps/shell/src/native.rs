@@ -40,6 +40,9 @@ impl Activity {
 pub mod defaults {
     use objc2_foundation::{NSData, NSString, NSUserDefaults};
 
+    /// The first window close showed its notice.
+    pub const CLOSE_NOTICE_SHOWN: &str = "closeNoticeShown";
+
     pub fn flag(key: &str) -> bool {
         NSUserDefaults::standardUserDefaults().boolForKey(&NSString::from_str(key))
     }
@@ -116,27 +119,19 @@ pub mod pasteboard {
     }
 }
 
-/// Opens a folder in the Mac's default source code editor.
-pub fn open_with_editor(path: &str) -> Result<(), String> {
+/// The Mac's default source code editor, as an app path.
+pub fn source_editor() -> Option<String> {
     use objc2_app_kit::NSWorkspace;
     use objc2_uniform_type_identifiers::UTType;
-    let kind = UTType::typeWithIdentifier(&NSString::from_str("public.source-code"))
-        .ok_or("No source code type")?;
-    let app = NSWorkspace::sharedWorkspace()
-        .URLForApplicationToOpenContentType(&kind)
-        .ok_or("No source code editor")?;
-    let app = app.path().ok_or("No source code editor")?.to_string();
-    std::process::Command::new("/usr/bin/open")
-        .args(["-a", &app, path])
-        .status()
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    let kind = UTType::typeWithIdentifier(&NSString::from_str("public.source-code"))?;
+    let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenContentType(&kind)?;
+    Some(app.path()?.to_string())
 }
 
 /// Task notifications through the system's notification center, so a click
 /// opens the task and banners show while the app is in front, as before.
 pub mod notifications {
-    use crate::window::{show, MAIN};
+    use crate::window::{show, APP, MAIN};
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
     use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
@@ -148,10 +143,8 @@ pub mod notifications {
         UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::OnceLock;
-    use tauri::{AppHandle, Emitter};
+    use tauri::Emitter;
 
-    static APP: OnceLock<AppHandle> = OnceLock::new();
     static ASKED: AtomicBool = AtomicBool::new(false);
 
     define_class!(
@@ -202,8 +195,7 @@ pub mod notifications {
         Some(UNUserNotificationCenter::currentNotificationCenter())
     }
 
-    pub fn start(app: &AppHandle) {
-        let _ = APP.set(app.clone());
+    pub fn start() {
         let (Some(center), Some(main)) = (center(), MainThreadMarker::new()) else {
             return;
         };
@@ -261,16 +253,13 @@ pub mod notifications {
 /// delegate: an unconfirmed quit is cancelled and handed to the page, which
 /// asks, stops the core and then exits for real.
 pub mod terminate {
-    use crate::window::{show, MAIN};
+    use crate::window::{send_command, APP};
     use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
     use objc2::{ffi, sel};
     use objc2_app_kit::NSApplication;
     use objc2_foundation::MainThreadMarker;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::OnceLock;
-    use tauri::{AppHandle, Emitter};
 
-    static APP: OnceLock<AppHandle> = OnceLock::new();
     static CONFIRMED: AtomicBool = AtomicBool::new(false);
 
     // NSApplicationTerminateReply: cancel, now.
@@ -286,8 +275,7 @@ pub mod terminate {
             return NOW;
         }
         if let Some(app) = APP.get() {
-            show(app);
-            let _ = app.emit_to(MAIN, "command", "quit");
+            send_command(app, "quit");
         }
         CANCEL
     }
@@ -297,8 +285,7 @@ pub mod terminate {
         CONFIRMED.store(true, Ordering::Relaxed);
     }
 
-    pub fn install(app: &AppHandle) {
-        let _ = APP.set(app.clone());
+    pub fn install() {
         let Some(main) = MainThreadMarker::new() else {
             return;
         };

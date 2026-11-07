@@ -3,10 +3,9 @@
 #[cfg(target_os = "macos")]
 mod bridge;
 #[cfg(target_os = "macos")]
+pub use app_core::Product;
+#[cfg(target_os = "macos")]
 pub use bridge::{observe, request, ChangeCallback};
-
-/// product.json: the display name, repository URL and fixed installation IDs.
-pub const PRODUCT: &str = include_str!("../../../product.json");
 #[cfg(target_os = "macos")]
 mod host;
 

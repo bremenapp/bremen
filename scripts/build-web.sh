@@ -17,11 +17,7 @@ fi
 case "${1:-}" in
   '') node build.mjs ;;
   --debug) node build.mjs --debug ;;
-  --check)
-    npx --no-install tsc --noEmit -p .
-    node build.mjs --tests
-    node --test ../../target/web-tests/*.mjs
-    ;;
+  --check) npm run --silent typecheck && npm test --silent ;;
   --contract) node build.mjs --contract ;;
   *) printf '%s\n' 'Usage: scripts/build-web.sh [--debug | --check | --contract]' >&2; exit 1 ;;
 esac

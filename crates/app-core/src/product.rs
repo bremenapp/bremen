@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 #[derive(Deserialize)]
 pub struct Product {
     pub display_name: String,
+    /// The app data folder's name under Application Support.
+    pub storage_id: String,
 }
 
 impl Product {

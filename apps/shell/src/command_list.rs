@@ -1,0 +1,27 @@
+// The page's commands, listed once. build.rs grants each one to the main
+// window, and window.rs registers each handler from this list.
+macro_rules! app_commands {
+    ($apply:ident) => {
+        $apply![
+            core,
+            bootstrap,
+            ready,
+            set_status,
+            open_url,
+            open_path,
+            copy_text,
+            hide_window,
+            exit_app,
+            pick_folder,
+            pick_files,
+            show_menu,
+            notify,
+            notifications_seen,
+            paste_attachments,
+            defaults_get,
+            defaults_set,
+            open_privacy_settings,
+            log
+        ]
+    };
+}

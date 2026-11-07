@@ -179,7 +179,7 @@ fn dispatch(input: &[u8]) -> Result<Value> {
 
 /// The op alone names a failed request in the diagnostics log; the rest of
 /// the body is task text, paths and settings that stay out of it.
-fn request_op_of(input: &[u8]) -> String {
+fn request_op(input: &[u8]) -> String {
     #[derive(serde::Deserialize)]
     struct Op {
         op: String,
@@ -218,11 +218,11 @@ pub fn request(input: &[u8]) -> String {
     let response = match result {
         Ok(Ok(data)) => json!({ "ok": true, "data": data }),
         Ok(Err(error)) => {
-            app_core::diagnostic!("host", "request {} failed: {error:#}", request_op_of(input));
+            app_core::diagnostic!("host", "request {} failed: {error:#}", request_op(input));
             failure_response(&error)
         }
         Err(_) => {
-            app_core::diagnostic!("host", "request {} panicked", request_op_of(input));
+            app_core::diagnostic!("host", "request {} panicked", request_op(input));
             json!({ "ok": false, "error": "The app runtime stopped unexpectedly. Check the task state, then restart the app." })
         }
     };

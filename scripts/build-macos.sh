@@ -36,15 +36,14 @@ for argument in "$@"; do
     *) printf '%s\n' 'Usage: scripts/build-macos.sh [--debug] [--tauri]' >&2; exit 1 ;;
   esac
 done
-release=
-[ "$profile" = debug ] || release=--release
+release=--release web=
+[ "$profile" = release ] || { release= web=--debug; }
 name=$(python3 -I -c 'import json; print(json.load(open("product.json"))["display_name"])')
 app="target/macos/$profile/$name.app"
 if [ "$shell" = tauri ]; then
-  if [ "$profile" = debug ]; then ./scripts/build-web.sh --debug; else ./scripts/build-web.sh; fi
+  ./scripts/build-web.sh $web
   cargo build -p app-shell $release --locked
   bin="target/$profile"
-  plist=apps/shell/Info.plist
 else
   cargo build -p app-desktop $release --locked
   # Package.swift links target/$profile/libapp_desktop.a for the matching configuration.
@@ -53,18 +52,20 @@ else
   bin="$(swift build -c "$profile" --show-bin-path)"
   if [ "target/$profile/libapp_desktop.a" -nt "$bin/DesktopApp" ]; then rm -f "$bin/DesktopApp"; fi
   swift build -c "$profile" --product DesktopApp
-  plist=apps/macos/Info.plist
 fi
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-python3 -I - "$app/Contents/Info.plist" "$plist" <<'PY'
+python3 -I - "$app/Contents/Info.plist" "$shell" <<'PY'
 import json
 import plistlib
 import sys
 from pathlib import Path
 
 product = json.loads(Path("product.json").read_text())
-info = plistlib.loads(Path(sys.argv[2]).read_bytes())
+info = plistlib.loads(Path("apps/macos/Info.plist").read_bytes())
+# The Tauri shell embeds its fonts in the page.
+if sys.argv[2] == "tauri":
+    info.pop("ATSApplicationFontsPath", None)
 info.update(CFBundleName=product["display_name"],
             CFBundleDisplayName=product["display_name"],
             CFBundleIdentifier=product["bundle_id"],

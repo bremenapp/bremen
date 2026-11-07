@@ -19,7 +19,7 @@ export function ImeProbe() {
         if (text.trim() === "") return;
         // "/core {json}" sends a raw host request; "/notify title" posts a notification.
         if (text.startsWith("/core ")) {
-          void invoke<string>("core", { input: text.slice(6) }).then((reply) => void native.log(`reply ${reply.slice(0, 400)}`));
+          void invoke("core", { input: text.slice(6) }).then((reply) => void native.log(`reply ${JSON.stringify(reply).slice(0, 400)}`));
         } else if (text.startsWith("/invoke ")) {
           // "/invoke name {args}" calls a shell command.
           const [, name, ...rest] = text.split(" ");

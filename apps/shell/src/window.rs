@@ -1,13 +1,23 @@
 //! The app's life: the one window, its events, and quitting.
 use crate::{commands, menu, native};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{
-    Emitter, LogicalPosition, Manager, RunEvent, TitleBarStyle, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, LogicalPosition, Manager, RunEvent, TitleBarStyle, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
 pub const MAIN: &str = "main";
+
+/// The app, for callbacks macOS makes outside any Tauri context.
+pub static APP: OnceLock<AppHandle> = OnceLock::new();
+
+macro_rules! handlers {
+    ($($name:ident),*) => {
+        tauri::generate_handler![$(commands::$name),*]
+    };
+}
 
 pub fn run() {
     let app = tauri::Builder::default()
@@ -15,30 +25,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(commands::Host::start())
         .manage(native::Activity::default())
-        .invoke_handler(tauri::generate_handler![
-            commands::core,
-            commands::bootstrap,
-            commands::ready,
-            commands::set_status,
-            commands::open_url,
-            commands::open_path,
-            commands::copy_text,
-            commands::hide_window,
-            commands::exit_app,
-            commands::pick_folder,
-            commands::pick_files,
-            commands::show_menu,
-            commands::notify,
-            commands::notifications_seen,
-            commands::paste_attachments,
-            commands::defaults_get,
-            commands::defaults_set,
-            commands::open_privacy_settings,
-            commands::log,
-        ])
+        .invoke_handler(app_commands!(handlers))
         .menu(menu::build)
         .on_menu_event(menu::handle)
         .setup(|app| {
+            let _ = APP.set(app.handle().clone());
             create(app.handle())?;
             let handle = app.handle().clone();
             // Rust may call from any writer thread. The callback only schedules
@@ -46,12 +37,12 @@ pub fn run() {
             app_desktop::observe(Some(Arc::new(move |scopes| {
                 let _ = handle.emit_to(MAIN, "core-changed", scopes);
             })));
-            native::notifications::start(app.handle());
-            native::terminate::install(app.handle());
+            native::notifications::start();
+            native::terminate::install();
             // Show the window even if the page never says it drew.
             let late = app.handle().clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(2));
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 first_show(&late);
             });
             Ok(())
@@ -72,7 +63,7 @@ pub fn run() {
     });
 }
 
-fn create(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow> {
+fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let window = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title("Bremen")
         .inner_size(1280.0, 800.0)
@@ -94,7 +85,7 @@ fn create(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow> {
         WindowEvent::CloseRequested { api, .. } => {
             // The window only hides: closing would drop the page and its state.
             api.prevent_close();
-            if native::defaults::flag("closeNoticeShown") {
+            if native::defaults::flag(native::defaults::CLOSE_NOTICE_SHOWN) {
                 hide(&events);
             } else {
                 // The first close says once that work keeps going without the window.
@@ -118,8 +109,17 @@ fn create(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow> {
     Ok(window)
 }
 
+// Tells the page only when whether it is seen, or whether the app is active,
+// changed; a live resize sends many window events.
 fn visibility(window: &WebviewWindow, active: bool) {
+    static LAST: Mutex<Option<(bool, bool)>> = Mutex::new(None);
     let visible = window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false);
+    if let Ok(mut last) = LAST.lock() {
+        if *last == Some((visible, active)) {
+            return;
+        }
+        *last = Some((visible, active));
+    }
     let _ = window.emit_to(
         MAIN,
         "visibility",
@@ -127,14 +127,20 @@ fn visibility(window: &WebviewWindow, active: bool) {
     );
 }
 
-static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-pub fn first_show(app: &tauri::AppHandle) {
-    if !SHOWN.swap(true, std::sync::atomic::Ordering::Relaxed) {
+static SHOWN: AtomicBool = AtomicBool::new(false);
+pub fn first_show(app: &AppHandle) {
+    if !SHOWN.swap(true, Ordering::Relaxed) {
         show(app);
     }
 }
 
-pub fn show(app: &tauri::AppHandle) {
+/// Brings the window forward and hands a menu command to the page.
+pub fn send_command(app: &AppHandle, name: &str) {
+    show(app);
+    let _ = app.emit_to(MAIN, "command", name);
+}
+
+pub fn show(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN) {
         let _ = window.show();
         let _ = window.unminimize();

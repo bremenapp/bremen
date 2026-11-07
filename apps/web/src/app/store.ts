@@ -11,6 +11,8 @@ export class Store<T extends object> {
   }
   set(patch: Partial<T> | ((state: T) => Partial<T>)): void {
     const next = typeof patch === "function" ? patch(this.value) : patch;
+    // A patch that changes nothing wakes no screen.
+    if (Object.entries(next).every(([key, value]) => Object.is(this.value[key as keyof T], value))) return;
     this.value = { ...this.value, ...next };
     for (const listener of this.listeners) listener();
   }

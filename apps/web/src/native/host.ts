@@ -17,34 +17,26 @@ export class NativeFailure extends Error {
   }
 }
 
-// Sends one JSON request and resolves with the core's JSON response text.
-export type Transport = (request: string) => Promise<string>;
-let transport: Transport = (input) => invoke<string>("core", { input });
+// Sends one JSON request and resolves with the core's parsed JSON reply.
+export type Transport = (request: string) => Promise<unknown>;
+let transport: Transport = (input) => invoke<unknown>("core", { input });
 export function setTransport(next: Transport): void {
   transport = next;
 }
 
 const invalid = "The app received an invalid response. Reconnect the task view.";
-let validating = typeof __VALIDATE__ === "boolean" ? __VALIDATE__ : true;
-export function setValidation(on: boolean): void {
-  validating = on;
-}
 
 export async function call<Reply>(request: NativeRequest<Reply>): Promise<Reply> {
-  let text: string;
+  let value: unknown;
   try {
-    text = await transport(JSON.stringify(request.body));
+    value = await transport(JSON.stringify(request.body));
   } catch (error) {
     throw new NativeFailure(error instanceof Error ? error.message : String(error));
   }
-  let reply: { ok?: unknown; data?: unknown; error?: unknown; stale_question?: unknown; folder_access?: unknown };
-  try {
-    reply = JSON.parse(text);
-  } catch {
-    throw new NativeFailure(invalid, { invalidResponse: true });
-  }
+  if (typeof value !== "object" || value === null) throw new NativeFailure(invalid, { invalidResponse: true });
+  const reply = value as { ok?: unknown; data?: unknown; error?: unknown; stale_question?: unknown; folder_access?: unknown };
   if (reply.ok === true) {
-    if (!validating) return reply.data as Reply;
+    if (!__VALIDATE__) return reply.data as Reply;
     try {
       return validate(request.reply, reply.data);
     } catch (error) {
@@ -63,8 +55,9 @@ export async function call<Reply>(request: NativeRequest<Reply>): Promise<Reply>
 export interface Bootstrap {
   // Where the core keeps its data: DESKTOP_APP_DATA, else Application Support.
   readonly dataDirectory: string;
-  readonly productName: string;
 }
+// Screen choices kept in user defaults under the native app's keys.
+export type DefaultsKey = "seenActivity" | "foldedGroups";
 export interface MenuItem {
   readonly id: string;
   readonly title: string;
@@ -102,23 +95,22 @@ export const native = {
   notificationsSeen: (task: number | null, ask: boolean) => command<void>("notifications_seen", { task, ask }),
   // Copied files or a copied picture to attach; null means paste as usual.
   pasteAttachments: () => command<{ paths: string[]; temporary: boolean } | null>("paste_attachments").then((v) => v ?? null),
-  // Screen choices kept in user defaults under the native app's keys.
-  defaultsGet: async (key: "seenActivity" | "foldedGroups") => (await command<string | null>("defaults_get", { key })) ?? null,
-  defaultsSet: (key: "seenActivity" | "foldedGroups", value: string) => command<void>("defaults_set", { key, value }),
+  defaultsGet: async (key: DefaultsKey) => (await command<string | null>("defaults_get", { key })) ?? null,
+  defaultsSet: (key: DefaultsKey, value: string) => command<void>("defaults_set", { key, value }),
   openPrivacySettings: () => command<void>("open_privacy_settings"),
   log: (text: string) => command<void>("log", { text }),
 };
 
 // What the shell tells the page.
 export interface ShellEvents {
-  // Change scopes from the core: 1 task, 2 home, 4 storage.
+  // Change scopes from the core, as bits of Scope in app/model.ts.
   "core-changed": number;
   // The window was shown or hidden, or the app changed activity.
   visibility: { visible: boolean; active: boolean };
-  // Menu commands: newTask, togglePane, openSettings, quit.
-  command: string;
-  // Edit > Find: show, next, previous or selection.
-  find: string;
+  // Menu commands.
+  command: "newTask" | "togglePane" | "openSettings" | "quit";
+  // Edit > Find.
+  find: "show" | "next" | "previous" | "selection";
   // The first close of the window, before its notice was seen.
   "close-requested": null;
   // A notification was clicked.

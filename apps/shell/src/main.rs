@@ -9,6 +9,9 @@
 )]
 
 #[cfg(target_os = "macos")]
+#[macro_use]
+mod command_list;
+#[cfg(target_os = "macos")]
 mod commands;
 #[cfg(target_os = "macos")]
 mod menu;
