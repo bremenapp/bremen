@@ -9,7 +9,6 @@ import { Button, Icon, ProviderMark, Spinner } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
 import { Segments } from "../ui/Segments";
-import "./settings.css";
 
 const REMOVED = "Bremen's history, worktrees, linked Codex conversations and task-owned Antigravity storage are permanently removed. Claude Code transcripts remain.";
 const KEPT = "Your project folders and branches stay. This can't be undone.";

@@ -12,7 +12,6 @@ import { confirm, dismiss, present } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
 import { Segments } from "../ui/Segments";
 import { composingKey } from "../ui/sendsOnReturn";
-import "./teams.css";
 
 // Product decision: typing saves after a short pause.
 const SAVE_DELAY = 700;

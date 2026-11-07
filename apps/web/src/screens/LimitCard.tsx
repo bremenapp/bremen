@@ -16,7 +16,6 @@ import type { Effort, LimitQuestion, ModelIdentity, ProviderUsage } from "../nat
 import { Chooser } from "../ui/Chooser";
 import { Button, Icon, ProviderMark, UsageRefreshButton } from "../ui/common";
 import { RoleMark } from "../ui/RoleTile";
-import "./limit.css";
 
 // A changed question starts over with nothing picked (WaitSheet keys it).
 export function LimitCard({ model, question }: { model: AppModel; question: LimitQuestion }) {
