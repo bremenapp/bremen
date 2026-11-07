@@ -135,5 +135,7 @@ const built = [
     session: running.session, revision: running.revision, workflow: running.workflow_revision,
     checkpoint, restore: latest.id,
   })),
+  // Only the web page lists files for @; it comes after the requests both apps make.
+  requests.workspaceFiles("/tmp/offline-contract"),
 ];
 process.stdout.write(JSON.stringify(built.map((r) => r.body)));

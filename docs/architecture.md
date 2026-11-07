@@ -11,7 +11,19 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - 화면과 앱 껍데기는 SwiftUI에서 Tauri 껍데기와 웹 페이지로 옮기는 중이다. 옮기는 동안 `scripts/build-macos.sh`의 기본 빌드는 Swift 앱이고, `--tauri`가 새 앱을 같은 번들 ID와 서명으로 만든다.
 - `apps/web`은 TypeScript와 Preact로 쓴 페이지다. `scripts/build-web.sh`가 esbuild로 페이지를 묶고, `apps/shell`이 빌드할 때 묶인 페이지를 실행 파일에 넣는다. 페이지가 화면 상태를 가지며, `apps/web/src/native/types.ts`의 스키마 하나가 Native 응답의 타입과 런타임 검사를 함께 정의한다.
 - `apps/shell`은 Tauri 껍데기다. 창 하나에 웹뷰 하나를 앱이 끝날 때까지 두고, 페이지의 `core` 요청을 전용 스레드에서 `app-desktop`의 `request`로 그대로 넘기며, 변경 알림은 `observe`로 받아 이벤트로 전한다. 메인 창의 권한(`apps/shell/capabilities/main.json`)은 Bremen 명령과 이벤트 수신뿐이고, 플러그인은 Rust에서만 부른다.
+- 첨부 그림은 `apps/shell/src/attachments.rs`의 `attachment` 스킴이 메인 창에만, 데이터 폴더의 첨부 안 파일만 준다. 사용자 정의 스킴은 브라우저 탭을 포함한 모든 웹뷰가 보므로 Tauri의 asset 프로토콜은 쓰지 않는다.
 - 껍데기에는 창·메뉴·종료 확인·절전·Dock 배지·파일 선택·클립보드·알림·외부 링크와 경로 열기만 남긴다. tao가 처리하지 않는 `applicationShouldTerminate:`는 `apps/shell/src/native.rs`가 앱 델리게이트에 더해, Dock이나 로그아웃의 종료도 페이지의 확인을 거친다. 어떤 경로로 끝나든 종료 이벤트에서 코어 종료를 끝까지 부른다.
+
+## 웹 화면
+
+- 파일은 네 층으로 나눈다. `apps/web/src/native`는 Native 계약(스키마·요청·껍데기 호출), `apps/web/src/app`은 화면 상태와 화면이 쓰는 계산, `apps/web/src/ui`는 여러 화면이 함께 쓰는 부품과 토큰, `apps/web/src/screens`는 창의 뿌리(`App.tsx`)와 화면이다. 아래 층은 위 층을 가져오지 않고, 한 화면에서만 쓰는 부품은 그 화면 파일이나 화면 이름의 하위 폴더에 둔다.
+- 화면 상태는 `apps/web/src/app/store.ts`의 `Store` 하나에 둔다. 값을 바꾸는 곳은 `apps/web/src/app/model.ts`의 `AppModel` 메서드뿐이고, 화면은 `useStore(store, 고르기)`로 필요한 조각만 읽어 그 조각이 바뀔 때만 다시 그린다. 상태를 모델 도우미에 넘기는 화면은 `useStoreKeys`에 자기와 도우미가 읽는 필드를 모두 적는다. 바뀌지 않는 패치는 아무 화면도 깨우지 않으므로, 새 객체를 만들지 말고 바뀐 값만 넘긴다.
+- 대화 항목은 양이 많아 `apps/web/src/app/thread.ts`의 `ThreadStore`가 따로 들고 `version`만 상태에 올린다. 항목 행은 리비전이 같으면 다시 그리지 않는다.
+- 코어 요청은 `apps/web/src/native/requests.ts`의 요청 함수와 `call`로만 보낸다. 디버그 빌드는 모든 응답을 스키마로 검사하고 릴리스 빌드는 검사하지 않는다. 껍데기 기능은 `apps/web/src/native/host.ts`의 `native`, 껍데기 이벤트는 `on`으로 받는다.
+- 코어의 변경 알림은 `core-changed` 이벤트로 오고 `AppModel.changed`가 범위별로 다시 읽을 것을 표시한다. 다시 읽기는 타이머 하나가 모아 범위마다 한 번만 보내고, 실패한 범위만 따로 물러난다. 화면은 직접 다시 읽지 않는다.
+- 공통 부품은 `apps/web/src/ui`에 있다. 버튼은 `Button`(`tactile`로 row·ghost·solid·plain, `data-tip`으로 도움말), 고르기는 `Chooser` 팝오버 하나, 동작 메뉴와 오른쪽 클릭은 `showMenu`의 시스템 메뉴, 확인 창은 `showDialog`·`present`, 모델 글은 `Markdown`, 접는 긴 글은 `Folded`, 역할 표시는 `RoleTile`, 상태 표시는 `Spinner`·`TurnDot`·`ProblemMark`, 기호는 `Icon`·`Glyph`·`ProviderMark`를 쓴다. 입력창 공통 부분(높이, 붙여 넣은 파일, 첨부 칩, 오류 줄)은 `messageBox`, 초 단위로 바뀌는 시각은 `useNow`가 맡는다. 글을 보내는 입력창은 `sendsOnReturn`을 붙여 한글 조합 중 Return을 조합 확정 뒤 보내기로 처리하고, Return이나 화살표를 받는 다른 처리기는 먼저 `composingKey`로 조합 중인 키를 거른다.
+- 색·글자·간격 토큰은 `apps/web/src/ui/theme.css`의 CSS 변수이고, 밝은 모양과 어두운 모양을 같은 이름으로 정의한다. 화면 CSS는 모양에 따라 달라지는 색을 직접 쓰지 않고 토큰을 쓴다. Swift 코드의 `Product decision:` 주석은 그 치수나 동작을 옮긴 CSS나 코드 옆으로 함께 옮긴다.
+- 페이지 시험은 `apps/web/tests`에 `node:test`로 쓰고 `scripts/build-web.sh --check`가 형 검사와 함께 돌린다. 껍데기와 코어가 필요한 시험은 `apps/web/tests/support/shell.ts`의 가짜 껍데기로 명령과 코어 응답을 정해 `AppModel`을 그대로 돌린다. 화면 그리기는 실제 앱에서 확인한다.
 
 ## Task와 Chat
 
@@ -76,6 +88,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - 체크아웃 재시도는 같은 생성 작업자를 사용한다. 재시도 중에는 기존 작업의 실행을 막으며, 취소와 호스트 종료는 기존 작업을 Trash로 옮기지 않는다. 성공 뒤 실행을 시작하는 권한은 호스트에 둔다.
 - 데스크톱 설정의 `task_execution`은 앱 설정 파일에 저장하며 `set_task_extensions`로 변경하고 Home으로 반환한다. Settings의 Accounts 아래 토글과 연결 정보의 상속 상태는 새 작업에 적용할 값을 표시하며, 실행 중인 작업이나 기존 작업의 사본은 갱신하지 않는다.
 - Native 요청·응답의 필드와 화면 사용법은 Native 파일의 주석을 기준으로 한다. 새 화면은 NewTask를 사용하며 워크트리 생략 요청은 받지 않는다.
+- `workspace_files`는 작업 폴더의 Git 추적·미추적 파일(무시 파일과 지워진 파일 제외)과 그 폴더의 상대 경로만 돌려주며 `@` 목록이 쓴다. 파일 내용은 읽지 않는다.
 - 검색·파일 트리·프로젝트 이름 변경과 숨기기·역할 직접 질문·추천 역할 추가·CLI 자체 업데이트 요청은 제거한다. 파일 미리보기는 `apps/macos/FilePreview.swift` 하나가 맡아 워크스페이스의 이미지·페이지·Markdown·patch를 질문 시트의 선택지 preview와 Changes의 파일 화면에 그리며, 페이지는 WebKit으로 워크스페이스 안 파일만 읽는다. 저장된 프로젝트 설정과 과거 역할 질문의 재개 경로, 계정 연결 검사는 이력 호환과 복구에 남긴다.
 - 작업 생성은 `new_task`, Thread 열기와 변경 조회는 `open_task`·`poll`, 이전 페이지 조회는 `thread_earlier`로 모은다. 역할·팀·계정 상태 조회는 화면이 사용하는 Crews·Home 응답으로 제공하고, 선택한 첨부는 NewTask가 연결한다. 별도 첨부 목록·현재 폴더 변경·기본 팀 지정·옛 작업 생성 요청은 호스트 경계에서 받지 않는다.
 - `crates/app-desktop/src/connections.rs`는 기존 CLI 로그인으로 연결 메타데이터를 확인한다. 앱 안의 계정 로그인·이름 변경·연결 취소·별도 검증 요청은 받지 않으며 저장된 계정·프로필의 조회와 연결 해제는 유지한다.

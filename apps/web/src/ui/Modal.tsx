@@ -4,6 +4,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect } from "preact/hooks";
 import { Store, useStore } from "../app/store";
 import { ProductBadge } from "./ProductMark";
+import { composingKey } from "./sendsOnReturn";
 
 interface ModalState {
   readonly card: ComponentChildren | null;
@@ -73,7 +74,7 @@ export function ModalHost() {
       if (event.key === "Escape") {
         event.preventDefault();
         dismiss();
-      } else if (event.key === "Enter" && !event.isComposing) {
+      } else if (event.key === "Enter" && !composingKey(event)) {
         const button = document.querySelector<HTMLButtonElement>(".modal-card [data-default]");
         if (button) {
           event.preventDefault();

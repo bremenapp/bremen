@@ -99,6 +99,8 @@ pub mod thread;
 pub mod timeline;
 pub mod trash;
 mod workspace;
+mod workspace_files;
+pub use workspace_files::{WorkspaceEntry, WorkspaceFiles, WORKSPACE_FILES_LIMIT};
 #[cfg(target_os = "macos")]
 mod workspace_observation;
 

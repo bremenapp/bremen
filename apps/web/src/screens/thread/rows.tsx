@@ -1,0 +1,224 @@
+// One entry of the thread. The user's words on the right; the Lead's on the
+// left under its tile and name, and the work it hands to each role one step
+// below, where that role's progress and report stay.
+import type { ComponentChildren, JSX } from "preact";
+import { memo } from "preact/compat";
+import { useContext, useMemo, useReducer, useState } from "preact/hooks";
+import { basename, clock, modelTitle } from "../../app/format";
+import { questionHeadingLength, type TrunkEntry } from "../../app/thread";
+import { assetURL } from "../../native/host";
+import type { RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
+import { Icon, ProviderMark, useNow } from "../../ui/common";
+import { Folded } from "../../ui/Folded";
+import { Markdown } from "../../ui/Markdown";
+import { RoleTile, WorkingArc } from "../../ui/RoleTile";
+import { BlockList, leadsIn, shownBlocks } from "./blocks";
+import { RowContext, type RowState } from "./context";
+
+export interface RowProps {
+  readonly entry: TrunkEntry;
+  // Folds opened in this row, kept by the thread store while the entry lives.
+  readonly opened: Set<string>;
+  // A Lead entry right after another keeps the one name above both.
+  readonly continues: boolean;
+  // A Lead entry followed by a relay or more of its words.
+  readonly joined: boolean;
+  readonly doneShown: boolean;
+  readonly chat: boolean;
+  // A live Lead entry while the Lead itself thinks or works, not while it
+  // waits on a role.
+  readonly leadWorking: boolean;
+  // Told before a fold changes height, so the thread keeps its place.
+  readonly hold: () => void;
+  readonly openRole: (id: string) => void;
+}
+
+// Rows redraw only when their entry's revision or their neighbours change,
+// so a selection elsewhere in the thread survives streaming.
+export const Row = memo(function Row(props: RowProps) {
+  const { entry, opened, hold } = props;
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  const row: RowState = useMemo(() => ({
+    opened,
+    render: entry.render,
+    doneShown: props.doneShown,
+    toggle: (id: string) => {
+      hold();
+      if (opened.has(id)) opened.delete(id);
+      else opened.add(id);
+      redraw(0);
+    },
+  }), [entry.revision, props.doneShown, opened]);
+  return (
+    <RowContext.Provider value={row}>
+      <div class="entry" data-id={entry.id}>{content(props)}</div>
+    </RowContext.Provider>
+  );
+}, (a, b) => a.entry.revision === b.entry.revision && a.entry.id === b.entry.id && a.continues === b.continues
+  && a.joined === b.joined && a.doneShown === b.doneShown && a.chat === b.chat && a.opened === b.opened
+  && a.leadWorking === b.leadWorking);
+
+function content({ entry, continues, joined, chat, leadWorking, openRole }: RowProps): JSX.Element {
+  const value = entry.value;
+  if ("gap" in value) {
+    return <div class="gap-line"><Icon name="triangle" size={11} />{value.gap.text}</div>;
+  }
+  if ("user" in value) return <UserBubble text={value.user.text} delivery={value.user.delivery ?? null} />;
+  if ("notice" in value) return <div class="notice-line">{value.notice.text}</div>;
+  if ("problem" in value) return <div class="problem-line selectable">{value.problem.text}</div>;
+  if ("question" in value) {
+    const text = value.question.text;
+    const words = <Markdown text={text} keepLines={text.length <= questionHeadingLength} />;
+    return continues ? <div class="continuing">{words}</div> : <AuthorRow symbol="compass" name="Lead">{words}</AuthorRow>;
+  }
+  if ("lead" in value) return <LeadView lead={value.lead._0} continues={continues} joined={joined} chat={chat} working={leadWorking} />;
+  return <BranchView id={entry.id} branch={value.branch._0} summary={entry.summaryText} render={entry.render} openRole={openRole} />;
+}
+
+// A message: the tile, the name beside it, and the words under the name.
+export function AuthorRow({ symbol, tile, name, accessory, pulled, working, children }: {
+  symbol?: RoleSymbol; tile?: ComponentChildren; name: string; accessory?: ComponentChildren; pulled?: boolean;
+  working?: boolean; children: ComponentChildren;
+}) {
+  return (
+    <div class={`author-row${pulled ? " pulled" : ""}`}>
+      <span class="author-tile">{tile ?? <RoleTile symbol={symbol ?? "compass"} size={28} working={working} />}</span>
+      <div class="author-body">
+        <div class="author-head">
+          <span class="author-name">{name}</span>
+          {/* A short line beside the name, such as how long the author thought. */}
+          {accessory}
+        </div>
+        <div class="author-content">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function LeadView({ lead, continues, joined, chat, working }: {
+  lead: TrunkLead; continues: boolean; joined: boolean; chat: boolean; working: boolean;
+}) {
+  const row = useContext(RowContext);
+  const list = (part: "all" | "leadIn" | "afterLeadIn") => (
+    <BlockList blocks={lead.blocks} live={lead.live} liveLabel={lead.liveLabel} part={part} />
+  );
+  if (continues) return <div class="continuing">{list("all")}</div>;
+  // Thinking or work before the first words folds onto the name line.
+  const leadIn = leadsIn(lead.blocks);
+  const below = leadIn ? "afterLeadIn" : "all";
+  // A turn with no words under its name keeps what joins it at the name-to-text gap.
+  const pulled = joined && shownBlocks(lead.blocks, below, lead.live, row.opened, row.render, row.doneShown).length === 0;
+  const accessory = leadIn ? list("leadIn") : null;
+  if (chat) {
+    // In a chat the answer is signed by its model; there is no Lead.
+    return (
+      // A chat has no Lead mark to breathe, so its model's tile carries the arc.
+      <AuthorRow tile={<span class="author-provider"><ProviderMark provider={lead.provider} size={7} />
+        {working ? <WorkingArc size={28} radius={7} breathing={false} /> : null}</span>}
+        name={modelTitle(lead.model)} accessory={accessory} pulled={pulled}>
+        {list(below)}
+      </AuthorRow>
+    );
+  }
+  return <AuthorRow symbol="compass" name="Lead" accessory={accessory} pulled={pulled} working={working}>{list(below)}</AuthorRow>;
+}
+
+// Work the Lead handed to a role, under the Lead's words and one step below
+// them: the role's name runs into what it was asked, wrapping rather than cut,
+// then what it is doing or its report. The name opens the role's conversation.
+// Product decision: the request shows its first line, up to three lines wrapped;
+// the report folds after two lines and opens in place.
+const REPORT_LINES = 2;
+function BranchView({ id, branch, summary, render, openRole }: {
+  id: string; branch: TrunkBranch; summary: string | null; render: ThreadRender; openRole: (id: string) => void;
+}) {
+  const failed = branch.endReason === "error";
+  // The Lead's instructions; the core falls back to the role's name without them.
+  const first = branch.title.split("\n").find((line) => line !== "");
+  const ask = first && first !== branch.role ? first : null;
+  return (
+    <div class="relay continuing">
+      <span class="relay-tile" onClick={() => openRole(id)}><RoleTile symbol={branch.symbol} size={22} working={branch.state === "now"} /></span>
+      <div class="relay-body">
+        <button type="button" class="relay-ask" onClick={() => openRole(id)} aria-description={`Opens ${branch.role}'s conversation`}>
+          <span class="relay-role">{branch.role}</span>
+          {ask ? <span class="relay-question">{`  ${ask}`}</span> : null}
+        </button>
+        {branch.state === "now" ? (
+          <div class="relay-live">
+            <span class="relay-doing">{doing(branch, render)}</span>
+            {branch.startedMs != null ? <Elapsed since={branch.startedMs} /> : null}
+          </div>
+        ) : (summary ?? branch.summary) ? (
+          <Folded lines={REPORT_LINES}>
+            {summary && !failed
+              ? <Markdown text={summary} class="relay-report" />
+              : <div class={`relay-report selectable${failed ? " failed" : ""}`}>{branch.summary}</div>}
+          </Folded>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+// What the role is doing: its running tool, else its latest step, so a role
+// that edits in an instant still says what it did last.
+function doing(branch: TrunkBranch, render: ThreadRender): string {
+  if (branch.liveLabel) return branch.liveLabel;
+  const line = [...render.activity].reverse().find((l) => !["Thought", "Wrote", "Output"].includes(l.verb));
+  if (!line) return "Working";
+  if (line.verb === "Thinking") return "Thinking";
+  return `${line.verb} ${line.verb === "Edited" ? basename(line.text) : line.text}`;
+}
+
+// A clock that counts up from a start time.
+export function Elapsed({ since }: { since: number }) {
+  const now = useNow(1000);
+  return <span class="elapsed">{clock(now - since)}</span>;
+}
+
+// The message a user sent, split from the attachment list the host added.
+const ATTACHED = "\n\nAttached files (saved local copies):\n";
+export function attachedMessage(text: string): { body: string; files: { name: string; path: string }[] } {
+  const at = text.lastIndexOf(ATTACHED);
+  if (at < 0) return { body: text, files: [] };
+  try {
+    const files = JSON.parse(text.slice(at + ATTACHED.length)) as { name: string; path: string }[];
+    if (Array.isArray(files) && files.every((f) => typeof f.name === "string" && typeof f.path === "string")) {
+      return { body: text.slice(0, at), files };
+    }
+  } catch {
+    // Not the host's list; the whole text is the message.
+  }
+  return { body: text, files: [] };
+}
+
+// Product decision: a sent message folds after 8 lines so a long paste doesn't
+// push the thread away; Show more opens it in place.
+const FOLD_LINES = 8;
+function UserBubble({ text, delivery }: { text: string; delivery: string | null }) {
+  const message = attachedMessage(text);
+  return (
+    <div class="user">
+      <div class="user-bubble">
+        {message.files.map((file) => <AttachedPreview key={file.path} name={file.name} path={file.path} />)}
+        {message.body ? (
+          <Folded lines={FOLD_LINES} ground="var(--soft)">
+            <div class="user-text selectable">{message.body}</div>
+          </Folded>
+        ) : null}
+      </div>
+      {delivery ? <div class="user-delivery"><Icon name="clock" size={11} />{delivery}</div> : null}
+    </div>
+  );
+}
+
+// Product decision: a preview fits in 220 by 140pt, never larger than the image.
+const IMAGE = /\.(png|jpe?g|gif|webp|heic|bmp|tiff?)$/i;
+function AttachedPreview({ name, path }: { name: string; path: string }) {
+  const [broken, setBroken] = useState(false);
+  if (IMAGE.test(path) && !broken) {
+    return <img class="attached-image" src={assetURL(path)} alt={name} onError={() => setBroken(true)} />;
+  }
+  return <div class="attached-file"><Icon name="doc" size={12} />{name}</div>;
+}

@@ -1,3 +1,8 @@
+// A task's name: the one the user gave it, else its request's.
+export function rowTitle(row: { readonly title?: string | null; readonly request: string }): string {
+  return row.title ?? taskTitle(row.request);
+}
+
 // A request's name in lists and alerts: its first line of prose. Markdown
 // headings like "## Goal" label sections, so they name the task only when
 // nothing else is written.

@@ -78,6 +78,11 @@
   --margin: 6px;
   --radius: 12px;
 
+  /* Role tiles: the Lead's brass B, and the quiet inks of role marks. */
+  --role-lead-mark: var(--brass);
+  --role-tile: var(--card);
+  --role-edge: color-mix(in srgb, var(--ink) 13%, transparent);
+
   /* Motion. */
   --quick: 120ms;
   --standard: 200ms;
@@ -131,6 +136,9 @@
     --elevation-sheet: 0 0.5px 1.5px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4);
     --elevation-floating: 0 1px 1px rgba(0, 0, 0, 0.5), 0 8px 16px rgba(0, 0, 0, 0.45);
     --elevation-modal: 0 1px 1px rgba(0, 0, 0, 0.6), 0 14px 24px rgba(0, 0, 0, 0.55);
+    --role-lead-mark: var(--brass-fill);
+    --role-tile: var(--soft);
+    --role-edge: transparent;
   }
 }
 @media (prefers-reduced-motion: reduce) {

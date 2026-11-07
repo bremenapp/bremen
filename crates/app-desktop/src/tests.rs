@@ -698,6 +698,46 @@ fn native_ui_fixture() -> Result<()> {
     Ok(())
 }
 
+/// A retained data directory for checking the web screens: a finished task
+/// with its thread, a chat, and a task waiting on an approval, all run by the
+/// offline fixture CLI.
+#[test]
+#[ignore = "creates a retained, offline-only data directory for web UI inspection"]
+fn web_ui_fixture() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    run(&mut host)?;
+    approve_fixture_file(&mut host)?;
+    let creation = host.dispatch(Request::NewTask {
+        project: None,
+        base: String::new(),
+        team_id: None,
+        request: "Discuss the release notes".into(),
+        attachments: Vec::new(),
+    })?;
+    let operation = creation["operation_id"]
+        .as_str()
+        .expect("a new task reply names its creation");
+    let created = host.finish_creation(operation, true)?;
+    ensure!(created["state"] == "ready", "{created}");
+    approve_fixture_file(&mut host)?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    command(&p, &host, "import time; time.sleep(600)")?;
+    let s = snapshot(&host)?;
+    apply(
+        &mut host,
+        Action::Message {
+            session: s.session,
+            message_id: "web-ui-fixture".into(),
+            text: "Run it once more".into(),
+            reply_to: None,
+        },
+    )?;
+    wait(&host, |s| s.pending.is_some())?;
+    drop(host);
+    println!("DESKTOP_APP_DATA={}", p.root.keep().display());
+    Ok(())
+}
+
 #[test]
 fn trash_detaches_controllers_and_restore_does_not_execute() -> Result<()> {
     let (p, mut host) = fixture()?;
@@ -815,6 +855,43 @@ fn failed_trash_can_reopen_without_losing_cancellation_or_replaying_approval() -
     host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
     assert!(!snapshot(&host)?.running);
+    Ok(())
+}
+
+#[test]
+fn workspace_files_list_only_git_repositories() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    // The fixture's plain folder is not a repository, and a relative path is refused.
+    assert!(host
+        .dispatch(Request::WorkspaceFiles { path: p.workspace })
+        .is_err());
+    assert!(host
+        .dispatch(Request::WorkspaceFiles {
+            path: "relative".into(),
+        })
+        .is_err());
+    let repository = tempfile::tempdir()?;
+    let status = std::process::Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(repository.path())
+        .args(["init", "-q"])
+        .status()?;
+    assert!(status.success());
+    std::fs::create_dir(repository.path().join("docs"))?;
+    std::fs::write(repository.path().join("docs/notes.md"), "notes")?;
+    let listed = host.dispatch(Request::WorkspaceFiles {
+        path: repository.path().to_path_buf(),
+    })?;
+    assert_eq!(
+        listed,
+        json!({
+            "entries": [
+                { "path": "docs", "folder": true },
+                { "path": "docs/notes.md", "folder": false },
+            ],
+            "truncated": false,
+        })
+    );
     Ok(())
 }
 

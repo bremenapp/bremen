@@ -232,18 +232,49 @@ pub fn paste_attachments() -> Result<Option<Pasted>, String> {
     let Some(png) = native::pasteboard::image_png() else {
         return Ok(None);
     };
-    let folder = std::env::temp_dir().join(format!("bremen-paste-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).map_err(|e| format!("Couldn't save the image: {e}"))?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or_default();
-    let file = folder.join(format!("Image-{stamp}.png"));
-    std::fs::write(&file, png).map_err(|e| format!("Couldn't save the image: {e}"))?;
+    let file =
+        save_pasted("Image.png", &png).map_err(|e| format!("Couldn't save the image: {e}"))?;
     Ok(Some(Pasted {
-        paths: vec![file.display().to_string()],
+        paths: vec![file],
         temporary: true,
     }))
+}
+
+// Pasted data waits here, one folder per paste so its file keeps a plain
+// name, until Bremen has copied it into its own attachments.
+fn paste_root() -> PathBuf {
+    std::env::temp_dir().join(format!("bremen-paste-{}", std::process::id()))
+}
+fn save_pasted(name: &str, data: &[u8]) -> std::io::Result<String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let folder = paste_root().join(stamp.to_string());
+    std::fs::create_dir_all(&folder)?;
+    let file = folder.join(name);
+    std::fs::write(&file, data)?;
+    Ok(file.display().to_string())
+}
+
+/// Long pasted text saved as a file to attach, named for its length.
+#[tauri::command(async)]
+pub fn paste_text(text: String) -> Result<String, String> {
+    let lines = text.lines().count();
+    save_pasted(&format!("Pasted text, {lines} lines.txt"), text.as_bytes())
+        .map_err(|e| format!("Couldn't save the pasted text: {e}"))
+}
+
+/// Removes a pasted file's folder once it is imported. Only paste folders go.
+#[tauri::command(async)]
+pub fn discard_pasted(path: String) {
+    let root = paste_root();
+    let Some(folder) = std::path::Path::new(&path).parent() else {
+        return;
+    };
+    if folder.parent() == Some(root.as_path()) {
+        let _ = std::fs::remove_dir_all(folder);
+    }
 }
 
 // Screen preferences the native app kept in user defaults, read and written as

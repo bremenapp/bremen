@@ -1,5 +1,5 @@
 //! The app's life: the one window, its events, and quitting.
-use crate::{browser, commands, menu, native};
+use crate::{attachments, browser, commands, menu, native};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::utils::config::BackgroundThrottlingPolicy;
@@ -27,6 +27,7 @@ pub fn run() {
         .manage(commands::Host::start())
         .manage(native::Activity::default())
         .invoke_handler(app_commands!(handlers))
+        .register_asynchronous_uri_scheme_protocol(attachments::SCHEME, attachments::serve)
         .menu(menu::build)
         .on_menu_event(menu::handle)
         .setup(|app| {
@@ -91,6 +92,13 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         // A hidden window still reads Home for the Dock badge, notifications
         // and the sleep assertion.
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
+        // BREMEN_APPEARANCE=light or dark pins one appearance, to check both
+        // without changing the Mac's setting; otherwise the window follows it.
+        .theme(match std::env::var("BREMEN_APPEARANCE").as_deref() {
+            Ok("dark") => Some(tauri::Theme::Dark),
+            Ok("light") => Some(tauri::Theme::Light),
+            _ => None,
+        })
         .center()
         .build()?;
     let events = window.clone();

@@ -22,19 +22,31 @@ export class Store<T extends object> {
   }
 }
 
-export function useStore<T extends object, S>(store: Store<T>, select: (state: T) => S): S {
+export function useStore<T extends object, S>(
+  store: Store<T>, select: (state: T) => S, equal: (a: S, b: S) => boolean = Object.is,
+): S {
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const selected = select(store.state);
   const last = useRef(selected);
   last.current = selected;
   const selector = useRef(select);
   selector.current = select;
+  const equalRef = useRef(equal);
+  equalRef.current = equal;
   useEffect(
     () =>
       store.subscribe(() => {
-        if (!Object.is(selector.current(store.state), last.current)) redraw(0);
+        if (!equalRef.current(selector.current(store.state), last.current)) redraw(0);
       }),
     [store],
   );
   return selected;
+}
+
+// The whole current state, redrawn only when one of `keys` changes: for a
+// screen that hands the state to model helpers but depends on a few fields.
+// List every field the screen and those helpers read.
+export function useStoreKeys<T extends object>(store: Store<T>, keys: readonly (keyof T)[]): T {
+  useStore(store, (state) => keys.map((key) => state[key]), (a, b) => a.every((value, i) => Object.is(value, b[i])));
+  return store.state;
 }

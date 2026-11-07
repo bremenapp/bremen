@@ -13,7 +13,7 @@
         "default-src": "'none'",
         "script-src": "'self'",
         "style-src": "'self' 'unsafe-inline'",
-        "img-src": "'self' data: blob:",
+        "img-src": "'self' data: blob: attachment: http://attachment.localhost",
         "font-src": "'self'",
         "connect-src": "ipc: http://ipc.localhost",
         "frame-src": "'none'",

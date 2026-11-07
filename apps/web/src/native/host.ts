@@ -1,7 +1,7 @@
 // The page's link to the Tauri shell (apps/shell). `core` relays a host request
 // to the Rust core unchanged; the other commands ask the shell for what only
 // macOS can do. The shell talks back through events.
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ContractError, validate } from "./schema";
 import type { NativeRequest } from "./requests";
@@ -71,6 +71,12 @@ async function command<T>(name: string, args?: Record<string, unknown>): Promise
   return invoke<T>(name, args);
 }
 
+// A saved local file the page may show, such as an attached picture. The shell
+// serves only Bremen's attachment folder, to this window alone.
+export function assetURL(path: string): string {
+  return inShell() ? convertFileSrc(path, "attachment") : path;
+}
+
 export const native = {
   bootstrap: () => command<Bootstrap>("bootstrap"),
   // The page drew its first frame; the window shows now, so it never opens blank.
@@ -95,6 +101,8 @@ export const native = {
   notificationsSeen: (task: number | null, ask: boolean) => command<void>("notifications_seen", { task, ask }),
   // Copied files or a copied picture to attach; null means paste as usual.
   pasteAttachments: () => command<{ paths: string[]; temporary: boolean } | null>("paste_attachments").then((v) => v ?? null),
+  pasteText: (text: string) => command<string>("paste_text", { text }),
+  discardPasted: (path: string) => command<void>("discard_pasted", { path }),
   defaultsGet: async (key: DefaultsKey) => (await command<string | null>("defaults_get", { key })) ?? null,
   defaultsSet: (key: DefaultsKey, value: string) => command<void>("defaults_set", { key, value }),
   openPrivacySettings: () => command<void>("open_privacy_settings"),

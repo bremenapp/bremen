@@ -9,6 +9,8 @@
 )]
 
 #[cfg(target_os = "macos")]
+mod attachments;
+#[cfg(target_os = "macos")]
 mod browser;
 #[cfg(target_os = "macos")]
 #[macro_use]

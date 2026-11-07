@@ -1,0 +1,54 @@
+.popover-layer { position: fixed; inset: 0; z-index: 150; }
+.chooser {
+  position: fixed;
+  padding: 6px;
+  background: var(--card);
+  border-radius: 10px;
+  box-shadow: var(--elevation-floating), inset 0 0 0 1px var(--rule);
+  outline: none;
+  animation: chooser-in var(--quick) ease-out;
+}
+@keyframes chooser-in { from { opacity: 0; transform: translateY(-4px); } }
+.chooser-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 10px;
+  margin-bottom: 4px;
+  border-radius: 8px;
+  background: var(--soft);
+  color: var(--fog);
+}
+.chooser-filter input { all: unset; flex: 1; font-size: 12px; color: var(--ink); }
+.chooser-rows { overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
+.chooser-section { font-size: 12px; font-weight: 500; color: var(--fog); padding: 8px 10px 3px; }
+.chooser-rule { height: 1px; background: var(--rule); margin: 7px 4px 6px; }
+.chooser-row {
+  all: unset;
+  box-sizing: border-box;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+}
+.chooser-row.strong { height: 38px; }
+.chooser-row.active { background: var(--soft); }
+.chooser-row:disabled { opacity: 0.45; }
+.chooser-title { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chooser-row.strong .chooser-title { font-size: 13px; font-weight: 600; }
+.chooser-title.mono { font: 12px var(--mono); }
+.chooser-title.recommended { color: var(--brass); }
+.chooser-tag { font-size: 12px; color: var(--fog); padding: 0 5px; height: 16px; line-height: 16px; border-radius: 4px; background: var(--soft); }
+.chooser-detail { font-size: 12px; color: var(--fog); white-space: nowrap; }
+.chooser-check { width: 12px; display: inline-flex; color: var(--ink); }
+.chooser-empty { font-size: 12px; color: var(--fog); padding: 10px; }
+
+/* The @ list opens above the message box it belongs to. */
+.mention-list { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 20; max-height: 340px;
+  overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
+.mention-list .chooser-detail { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.mention-list.below { bottom: auto; top: calc(100% + 8px); }

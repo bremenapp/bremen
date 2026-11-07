@@ -89,12 +89,14 @@ dependencies = [
  "objc2-uniform-type-identifiers",
  "objc2-user-notifications",
  "objc2-web-kit",
+ "percent-encoding",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
+ "tempfile",
  "tokio",
 ]
 

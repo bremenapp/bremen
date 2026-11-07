@@ -474,7 +474,15 @@ fn native_contract_matches_swift() -> Result<()> {
         "Native core checker failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
+    let mut requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
+    // The web page also asks for a folder's files for @, which the Swift app
+    // does not; it comes after the requests both apps make.
+    if requests.len() == 15 {
+        let files = requests.pop().expect("a fifteenth request was counted");
+        assert!(
+            matches!(&files, Request::WorkspaceFiles { path } if path.as_os_str() == "/tmp/offline-contract")
+        );
+    }
     assert_eq!(requests.len(), 14);
     assert!(matches!(&requests[10], Request::AttemptSnapshots { .. }));
     assert!(matches!(&requests[11], Request::AttemptDiff { .. }));
