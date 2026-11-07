@@ -1,5 +1,5 @@
 //! The app's life: the one window, its events, and quitting.
-use crate::{commands, menu, native};
+use crate::{browser, commands, menu, native};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::utils::config::BackgroundThrottlingPolicy;
@@ -12,6 +12,7 @@ pub const MAIN: &str = "main";
 
 /// The app, for callbacks macOS makes outside any Tauri context.
 pub static APP: OnceLock<AppHandle> = OnceLock::new();
+static BROWSER: OnceLock<Arc<browser::ShellDriver>> = OnceLock::new();
 
 macro_rules! handlers {
     ($($name:ident),*) => {
@@ -37,6 +38,13 @@ pub fn run() {
             app_desktop::observe(Some(Arc::new(move |scopes| {
                 let _ = handle.emit_to(MAIN, "core-changed", scopes);
             })));
+            // Roles reach the in-app browser through the core.
+            let driver = Arc::new(browser::ShellDriver::new(
+                app.handle().clone(),
+                commands::data_directory(app.handle())?,
+            ));
+            app_desktop::browser::attach(Some(driver.clone()));
+            let _ = BROWSER.set(driver);
             native::notifications::start();
             native::terminate::install();
             // Show the window even if the page never says it drew.
@@ -57,6 +65,11 @@ pub fn run() {
         // process exits.
         RunEvent::Exit => {
             app_desktop::observe(None);
+            // A role's browser step waits for this thread; end it first.
+            if let Some(driver) = BROWSER.get() {
+                driver.close();
+            }
+            app_desktop::browser::attach(None);
             let _ = app_desktop::request(br#"{"op":"shutdown"}"#);
         }
         _ => {}

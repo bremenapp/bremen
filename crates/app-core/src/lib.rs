@@ -23,6 +23,7 @@ mod attachment;
 pub use attachment::Attachment;
 mod accounts;
 mod agent_tools;
+pub mod browser;
 pub use accounts::*;
 #[cfg(target_os = "macos")]
 pub mod changes;

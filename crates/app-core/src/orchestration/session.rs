@@ -35,6 +35,20 @@ impl Session {
     ) -> Result<()> {
         self.run.role_result(receipt, text, success)
     }
+    /// Only the Lead's session carries the team tools besides the browser.
+    pub fn lead(&self) -> bool {
+        self.run.tools().lead
+    }
+    pub fn browser_result(
+        &mut self,
+        receipt: &serde_json::Value,
+        output: crate::browser::Output,
+    ) -> Result<()> {
+        match &output.image {
+            Some(image) => self.run.image_result(receipt, &output.text, image),
+            None => self.run.role_result(receipt, &output.text, output.success),
+        }
+    }
 
     pub fn connect(discovery: &Discovery, store: &mut Store, id: i64) -> Result<Self> {
         Ok(Self {

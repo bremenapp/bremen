@@ -736,6 +736,24 @@ impl<H: Host> Runner<'_, H> {
                     session.role_result(&call.receipt, message, false)?;
                     continue;
                 }
+                if call.name == crate::browser::TOOL {
+                    let output = match browser_request(store, attempt, call.arguments) {
+                        Ok(request) => crate::browser::run(request, &mut || {
+                            self.host.cancelled(Active::Model(id)).unwrap_or(true)
+                        }),
+                        Err(error) => crate::browser::Output {
+                            text: error.to_string(),
+                            image: None,
+                            success: false,
+                        },
+                    };
+                    session.browser_result(&call.receipt, output)?;
+                    continue;
+                }
+                if !session.lead() {
+                    session.role_result(&call.receipt, "This tool is unavailable", false)?;
+                    continue;
+                }
                 if call.name == crate::role_tools::TITLE {
                     // The first valid title is final; later calls succeed without
                     // changing it so the lead has no reason to retry.
@@ -881,6 +899,31 @@ impl<H: Host> Runner<'_, H> {
             }
         }
     }
+}
+
+fn browser_request(
+    store: &Store,
+    attempt: &Attempt,
+    arguments: serde_json::Value,
+) -> Result<crate::browser::Request> {
+    let task = store.task(attempt.task_id)?;
+    let project = store
+        .git_workspace(task.id)?
+        .map_or(task.workspace, |git| git.source);
+    let role = &attempt.assignment.role;
+    let actor = store
+        .task_crew_revision(task.id)?
+        .config
+        .roles
+        .into_iter()
+        .find(|r| &r.id == role)
+        .map_or_else(|| role.clone(), |r| r.name);
+    Ok(crate::browser::Request {
+        project,
+        task_id: task.id,
+        actor,
+        action: crate::browser::action(arguments)?,
+    })
 }
 
 pub(super) fn role_request(

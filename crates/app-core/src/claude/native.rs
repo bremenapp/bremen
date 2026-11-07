@@ -498,7 +498,7 @@ impl ClaudeAttempt {
             if tool.is_none()
                 && !name
                     .strip_prefix("mcp__app_team__")
-                    .is_some_and(|name| self.tools.contains(name))
+                    .is_some_and(|name| self.tools.hides(name))
             {
                 store.observe_native_tool(
                     self.state.attempt_id,
@@ -961,7 +961,7 @@ impl ClaudeAttempt {
                 && !tool
                     .name
                     .strip_prefix("mcp__app_team__")
-                    .is_some_and(|name| self.tools.contains(name))
+                    .is_some_and(|name| self.tools.hides(name))
             {
                 let status = if tool.permission == Some(false) {
                     AgentToolStatus::Declined

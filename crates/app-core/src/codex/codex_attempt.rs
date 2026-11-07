@@ -757,6 +757,19 @@ impl CodexAttempt {
         self.wire.send(&json!({"id":receipt,"result":{"success":success,"contentItems":[{"type":"inputText","text":text}]}}))
     }
 
+    pub(crate) fn image_result(
+        &mut self,
+        receipt: &Value,
+        text: &str,
+        image: &crate::browser::Image,
+    ) -> Result<()> {
+        let url = format!("data:{};base64,{}", image.mime, image.base64());
+        self.wire.send(
+            &json!({"id":receipt,"result":{"success":true,"contentItems":[
+            {"type":"inputText","text":text},{"type":"inputImage","imageUrl":url}]}}),
+        )
+    }
+
     pub fn saved(store: &Store, id: i64) -> Result<Option<CodexState>> {
         store.provider_state(id)
     }
@@ -774,11 +787,8 @@ impl CodexAttempt {
     /// a fresh `AgentStop` receipt before another writer can own the workspace.
     pub fn connect_native(store: &mut Store, id: i64, discovery: &CodexDiscovery) -> Result<Self> {
         let attempt = store.attempt(id)?;
-        let tools = crate::role_tools::Tools::for_attempt(store, &attempt)?;
-        ensure!(
-            !tools.enabled() || discovery.role_tools,
-            "This CLI cannot lead"
-        );
+        let mut tools = crate::role_tools::Tools::for_attempt(store, &attempt)?;
+        tools.require_host_tools(discovery.role_tools)?;
         let mut previous_thread = native::previous_thread(store, &attempt)?;
         ensure!(
             attempt.assignment.model.provider == "openai"
@@ -1625,7 +1635,7 @@ impl CodexAttempt {
                     if item["type"] == "dynamicToolCall"
                         && item["tool"]
                             .as_str()
-                            .is_some_and(|name| self.tools.contains(name))
+                            .is_some_and(|name| self.tools.hides(name))
                     {
                         return Ok(());
                     }
