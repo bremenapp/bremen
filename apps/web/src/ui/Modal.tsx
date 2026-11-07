@@ -43,6 +43,17 @@ export function showDialog(spec: DialogSpec): Promise<string> {
   });
 }
 
+// Cancel or one destructive action, as the native confirm did.
+export function confirm(title: string, message: string, action: string, perform: () => void): void {
+  void showDialog({
+    title, message,
+    buttons: [
+      { id: "cancel", label: "Cancel", kind: "secondary", role: "cancel" },
+      { id: "go", label: action, kind: "destructive", role: "default" },
+    ],
+  }).then((choice) => { if (choice === "go") perform(); });
+}
+
 function DialogCard({ spec, choose }: { spec: DialogSpec; choose: (id: string) => void }) {
   return (
     <div class="dialog" role="alertdialog" aria-label={spec.title}>

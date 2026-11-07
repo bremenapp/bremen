@@ -1,0 +1,98 @@
+// Effort values as the wire carries them, and the limit card's rules.
+import { sameModel } from "./format";
+import type { LimitChoice } from "../native/requests";
+import type { Effort, EffortSupport, LimitQuestion, ModelCapability, ModelIdentity, ProviderUsage } from "../native/types";
+
+// The level an effort names; older records store a bare string, and a model's
+// own choice names none.
+export function effortLevel(effort: Effort | null | undefined): string | null {
+  if (effort == null) return null;
+  if (typeof effort === "string") return effort;
+  return effort.kind === "level" ? effort.value : null;
+}
+export function level(value: string): Effort {
+  return { kind: "level", value };
+}
+function supportsEffort(support: EffortSupport, effort: Effort): boolean {
+  if (support.kind === "model_defined") return typeof effort !== "string" && effort.kind === "model_defined";
+  const value = effortLevel(effort);
+  return value !== null && support.values.includes(value);
+}
+export function effortLevels(support: EffortSupport | undefined): readonly string[] {
+  return support?.kind === "levels" ? support.values : [];
+}
+
+// A model picked for a role: the CLI's default effort, or the current one when
+// the new model also supports it. A CLI may omit its default.
+export function effortForModel(chosen: ModelCapability, current: Effort | null | undefined): Effort | null {
+  return chosen.default_effort ?? (current != null && supportsEffort(chosen.effort, current) ? current : null);
+}
+
+// The usage windows that limit one model: its product, and its family when a
+// window is scoped to one (Claude's Fable weekly allowance).
+export function usageFor(usage: readonly ProviderUsage[], identity: ModelIdentity): ProviderUsage | null {
+  const saved = usage.find((u) => u.provider === identity.provider && u.account === identity.account);
+  if (!saved) return null;
+  const model = identity.model.toLowerCase();
+  return {
+    ...saved,
+    windows: saved.windows.filter((w) => w.product === identity.product && (w.scope == null || model.includes(w.scope.toLowerCase()))),
+  };
+}
+
+// What the user picked on the limit card. Waiting for the reset is the default
+// while the app runs; nothing is picked ahead of the user.
+export type LimitPick = { readonly kind: "continueTo100" } | { readonly kind: "wait" } | { readonly kind: "other"; readonly model: ModelIdentity };
+
+export interface LimitFacts {
+  readonly question: LimitQuestion;
+  // The hit window's reading, if the provider reported one.
+  readonly used: number | null;
+  // The saved Bremen ceiling for the hit window.
+  readonly cap: number | null;
+  // The wait is running in this app session; after a relaunch it is only saved.
+  readonly waitingNow: boolean;
+}
+
+// A lower display reading offers a retry, not proof that execution is allowed.
+// The provider's rejection can remain in force until this window resets.
+export function usageBelowLimit(facts: LimitFacts): boolean {
+  if (facts.used === null) return false;
+  return facts.used < (facts.question.can_continue ? (facts.cap ?? 100) : 100);
+}
+
+// The effort carries over only when the new model offers it.
+export function keepEffort(effort: Effort | null | undefined, capability: ModelCapability): Effort | null {
+  if (capability.effort.kind === "model_defined") return { kind: "model_defined" };
+  const value = effortLevel(effort);
+  return value !== null && capability.effort.values.includes(value) ? level(value) : null;
+}
+
+export function limitActionTitle(pick: LimitPick | null, below: boolean): string {
+  switch (pick?.kind) {
+    case "continueTo100": return "Continue to 100%";
+    case "wait": return "Wait";
+    case "other": return "Continue with this model";
+    default: return below ? "Check and continue" : "Choose one";
+  }
+}
+
+export function limitChosen(question: LimitQuestion, pick: LimitPick | null): ModelCapability | null {
+  if (pick?.kind !== "other") return null;
+  return question.models.find((c) => sameModel(c.model, pick.model)) ?? null;
+}
+
+// The answer to send, or null while the card cannot answer yet.
+export function limitAnswer(facts: LimitFacts, pick: LimitPick | null, effort: Effort | null): LimitChoice | null {
+  switch (pick?.kind) {
+    case "continueTo100": return { choice: "continue_to_100" };
+    case "wait": return facts.waitingNow ? null : { choice: "wait" };
+    case "other": {
+      const chosen = limitChosen(facts.question, pick);
+      if (chosen?.effort.kind === "model_defined") return { choice: "switch", model: pick.model, effort: { kind: "model_defined" } };
+      if (chosen?.effort.kind === "levels" && effort === null) return null;
+      return effort === null ? { choice: "switch", model: pick.model } : { choice: "switch", model: pick.model, effort };
+    }
+    default: return usageBelowLimit(facts) ? { choice: "retry" } : null;
+  }
+}

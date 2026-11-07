@@ -8,7 +8,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - `crates/app-desktop`은 로컬 호스트 요청, 백그라운드 생성·메타데이터 조회, C 브리지와 앱 종료를 관리하며 코어를 호출한다.
 - `apps/macos/NativeRequests.swift`는 호스트 요청을, `apps/macos/NativeTypes.swift`는 응답과 화면 데이터의 의미를 정의한다. `apps/macos/NativeClient.swift`와 `apps/macos/Bridge`가 Swift와 C 경계를 연결하며, C 경계와 Tauri 명령은 `crates/app-desktop/src/bridge.rs`의 같은 `request`를 부른다.
 - 나머지 `apps/macos`는 화면·알림·창·절전 처리를 맡는다. 실행 사실은 Native 응답에서 읽고 화면 문자열로 실행 여부를 판단하지 않는다.
-- 화면과 앱 껍데기는 SwiftUI에서 Tauri 껍데기와 웹 페이지로 옮기는 중이다. 옮기는 동안 `scripts/build-macos.sh`의 기본 빌드는 Swift 앱이고, `--tauri`가 새 앱을 같은 번들 ID와 서명으로 만든다.
+- 화면과 앱 껍데기는 SwiftUI에서 Tauri 껍데기와 웹 페이지로 옮기는 중이다. 옮기는 동안 `scripts/build-macos.sh`의 기본 빌드는 Swift 앱이고, `--tauri`가 새 앱을 같은 번들 ID와 서명으로 만든다. 웹 페이지에는 사이드바·섬·새 작업·작업과 Chat·Settings·Teams·한도 카드가 있고, 오른쪽 패널·역할 대화·변경 파일 표시는 아직 Swift에만 있다.
 - `apps/web`은 TypeScript와 Preact로 쓴 페이지다. `scripts/build-web.sh`가 esbuild로 페이지를 묶고, `apps/shell`이 빌드할 때 묶인 페이지를 실행 파일에 넣는다. 페이지가 화면 상태를 가지며, `apps/web/src/native/types.ts`의 스키마 하나가 Native 응답의 타입과 런타임 검사를 함께 정의한다.
 - `apps/shell`은 Tauri 껍데기다. 창 하나에 웹뷰 하나를 앱이 끝날 때까지 두고, 페이지의 `core` 요청을 전용 스레드에서 `app-desktop`의 `request`로 그대로 넘기며, 변경 알림은 `observe`로 받아 이벤트로 전한다. 메인 창의 권한(`apps/shell/capabilities/main.json`)은 Bremen 명령과 이벤트 수신뿐이고, 플러그인은 Rust에서만 부른다.
 - 첨부 그림은 `apps/shell/src/attachments.rs`의 `attachment` 스킴이 메인 창에만, 데이터 폴더의 첨부 안 파일만 준다. 사용자 정의 스킴은 브라우저 탭을 포함한 모든 웹뷰가 보므로 Tauri의 asset 프로토콜은 쓰지 않는다.
@@ -21,8 +21,9 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - 대화 항목은 양이 많아 `apps/web/src/app/thread.ts`의 `ThreadStore`가 따로 들고 `version`만 상태에 올린다. 항목 행은 리비전이 같으면 다시 그리지 않는다.
 - 코어 요청은 `apps/web/src/native/requests.ts`의 요청 함수와 `call`로만 보낸다. 디버그 빌드는 모든 응답을 스키마로 검사하고 릴리스 빌드는 검사하지 않는다. 껍데기 기능은 `apps/web/src/native/host.ts`의 `native`, 껍데기 이벤트는 `on`으로 받는다.
 - 코어의 변경 알림은 `core-changed` 이벤트로 오고 `AppModel.changed`가 범위별로 다시 읽을 것을 표시한다. 다시 읽기는 타이머 하나가 모아 범위마다 한 번만 보내고, 실패한 범위만 따로 물러난다. 화면은 직접 다시 읽지 않는다.
-- 공통 부품은 `apps/web/src/ui`에 있다. 버튼은 `Button`(`tactile`로 row·ghost·solid·plain, `data-tip`으로 도움말), 고르기는 `Chooser` 팝오버 하나, 동작 메뉴와 오른쪽 클릭은 `showMenu`의 시스템 메뉴, 확인 창은 `showDialog`·`present`, 모델 글은 `Markdown`, 접는 긴 글은 `Folded`, 역할 표시는 `RoleTile`, 상태 표시는 `Spinner`·`TurnDot`·`ProblemMark`, 기호는 `Icon`·`Glyph`·`ProviderMark`를 쓴다. 입력창 공통 부분(높이, 붙여 넣은 파일, 첨부 칩, 오류 줄)은 `messageBox`, 초 단위로 바뀌는 시각은 `useNow`가 맡는다. 글을 보내는 입력창은 `sendsOnReturn`을 붙여 한글 조합 중 Return을 조합 확정 뒤 보내기로 처리하고, Return이나 화살표를 받는 다른 처리기는 먼저 `composingKey`로 조합 중인 키를 거른다.
+- 공통 부품은 `apps/web/src/ui`에 있다. 버튼은 `Button`(`tactile`로 row·ghost·solid·plain, `data-tip`으로 도움말), 고르기는 `Chooser` 팝오버 하나, 동작 메뉴와 오른쪽 클릭은 `showMenu`의 시스템 메뉴, 확인 창은 `showDialog`·`present`, 모델 글은 `Markdown`, 접는 긴 글은 `Folded`, 역할 표시는 `RoleTile`, 상태 표시는 `Spinner`·`TurnDot`·`ProblemMark`, 기호는 `Icon`·`Glyph`·`ProviderMark`, 둘이나 셋 중 하나 고르기는 `Segments`, 사용량 다시 읽기는 `UsageRefreshButton`을 쓴다. 입력창 공통 부분(높이, 붙여 넣은 파일, 첨부 칩, 오류 줄)은 `messageBox`, 초 단위로 바뀌는 시각은 `useNow`가 맡는다. 글을 보내는 입력창은 `sendsOnReturn`을 붙여 한글 조합 중 Return을 조합 확정 뒤 보내기로 처리하고, Return이나 화살표를 받는 다른 처리기는 먼저 `composingKey`로 조합 중인 키를 거른다.
 - 색·글자·간격 토큰은 `apps/web/src/ui/theme.css`의 CSS 변수이고, 밝은 모양과 어두운 모양을 같은 이름으로 정의한다. 화면 CSS는 모양에 따라 달라지는 색을 직접 쓰지 않고 토큰을 쓴다. Swift 코드의 `Product decision:` 주석은 그 치수나 동작을 옮긴 CSS나 코드 옆으로 함께 옮긴다.
+- effort 값과 한도 카드의 판단(다시 확인 가능 여부, 답의 전송 형태)은 `apps/web/src/app/effort.ts`의 순수 함수로 두고 시험한다. Settings와 Teams는 머리 줄 없이 Settings는 위 24pt 띠로, Teams는 목록 열 전체로 창을 옮긴다.
 - 페이지 시험은 `apps/web/tests`에 `node:test`로 쓰고 `scripts/build-web.sh --check`가 형 검사와 함께 돌린다. 껍데기와 코어가 필요한 시험은 `apps/web/tests/support/shell.ts`의 가짜 껍데기로 명령과 코어 응답을 정해 `AppModel`을 그대로 돌린다. 화면 그리기는 실제 앱에서 확인한다.
 
 ## Task와 Chat

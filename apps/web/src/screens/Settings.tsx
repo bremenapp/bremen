@@ -1,0 +1,181 @@
+// Accounts, and the tasks taken out of the sidebar: Archive and Trash.
+import { useEffect, useState } from "preact/hooks";
+import { capitalized, day } from "../app/format";
+import { type AppModel, connectionRunning, providers } from "../app/model";
+import { useStore, useStoreKeys } from "../app/store";
+import { rowTitle } from "../app/text";
+import type { ClientConfiguration, TrashReply } from "../native/types";
+import { Button, Icon, ProviderMark, Spinner } from "../ui/common";
+import { ErrorLine } from "../ui/messageBox";
+import { confirm } from "../ui/Modal";
+import { Segments } from "../ui/Segments";
+import "./settings.css";
+
+const REMOVED = "Bremen's history, worktrees, linked Codex conversations and task-owned Antigravity storage are permanently removed. Claude Code transcripts remain.";
+const KEPT = "Your project folders and branches stay. This can't be undone.";
+
+export function SettingsScreen({ model }: { model: AppModel }) {
+  const [list, setList] = useState<"archive" | "trash">("archive");
+  const inherit = useStore(model.store, (s) => s.home?.task_execution.inherit_cli_extensions ?? true);
+  const switchOff = useStore(model.store, (s) => s.busy || s.home === null);
+  const trashFull = useStore(model.store, (s) => (s.trash?.tasks.length ?? 0) > 0);
+  useEffect(() => {
+    model.refreshArchive();
+    model.refreshTrash();
+  }, []);
+  return (
+    <div class="sheet-screen page-screen">
+      <div class="titlebar-strip" data-tauri-drag-region />
+      <div class="page-scroll">
+        <div class="page settings-page">
+          <h1 class="page-title">Settings</h1>
+          <div class="settings-heading">Accounts</div>
+          <AccountRow model={model} provider="claude" />
+          <AccountRow model={model} provider="codex" />
+          {/* Product decision: one switch below Accounts, without a description. */}
+          <label class="settings-switch">
+            <span>Use my Claude Code plugins, skills, and MCP servers for tasks</span>
+            <input type="checkbox" {...{ switch: true }} checked={inherit} disabled={switchOff}
+              onChange={(event) => model.setTaskExtensions(event.currentTarget.checked)} />
+          </label>
+          <div class="settings-lists">
+            <Segments width={126} value={list} choose={setList} options={[["archive", "Archive"], ["trash", "Trash"]]} />
+            <span class="spacer" />
+            {list === "trash" && trashFull ? (
+              <Button tactile="ghost" class="settings-action" onClick={() => confirm("Empty Trash?", `${REMOVED} ${KEPT}`, "Empty Trash", () => model.deleteTrashed())}>
+                Empty Trash
+              </Button>
+            ) : null}
+          </div>
+          {list === "trash" ? <Trash model={model} /> : <Archive model={model} />}
+          <div class="settings-error"><ErrorLine model={model} /></div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AccountRow({ model, provider }: { model: AppModel; provider: string }) {
+  const s = useStoreKeys(model.store, ["home", "busy"]);
+  const client = s.home?.clients.find((c) => c.provider === provider) ?? null;
+  const usageID = providers.usage(provider);
+  const usage = model.activeUsage(s).find((u) => u.provider === usageID);
+  const connecting = s.home?.connection?.provider === provider && connectionRunning(s.home.connection);
+  const name = providers.name(usageID);
+  // The core first lists the roles that would lose their model; removal echoes
+  // that list. The CLI itself stays signed in.
+  const disconnect = (client: ClientConfiguration) => model.removeAccount(client, null, (uses) => {
+    const roles = uses.map((use) => use.name);
+    confirm(`Disconnect ${name}?`, roles.length === 0
+      ? `Bremen forgets this account. You stay signed in to the ${name} CLI.`
+      : `Roles that use it lose their model: ${roles.join(", ")}. You stay signed in to the ${name} CLI.`,
+    "Disconnect", () => model.removeAccount(client, uses));
+  });
+  let end;
+  if (connecting) {
+    end = <><Spinner size={11} /><span class="account-state">Connecting</span></>;
+  } else if (client?.account != null) {
+    end = (
+      <>
+        <span class="account-check"><Icon name="checkmark" size={10} weight={1.2} /></span>
+        <span class="account-state">Connected</span>
+        <Button tactile="ghost" class="account-disconnect" disabled={s.busy} onClick={() => disconnect(client)}>Disconnect</Button>
+      </>
+    );
+  } else {
+    end = (
+      <Button tactile="ghost" class="settings-action" disabled={s.busy || connectionRunning(s.home?.connection)}
+        onClick={() => model.beginConnection(provider)}>
+        {client === null ? "Connect" : "Reconnect"}
+      </Button>
+    );
+  }
+  return (
+    <div class="account-row">
+      <ProviderMark provider={usageID} size={7} />
+      <span class="account-name">{name}</span>
+      {client?.account_email ? <span class="account-email">{client.account_email}</span> : null}
+      {usage?.plan ? <span class="account-plan">{capitalized(usage.plan)}</span> : null}
+      <span class="spacer" />
+      {end}
+    </div>
+  );
+}
+
+function Archive({ model }: { model: AppModel }) {
+  const tasks = useStore(model.store, (s) => s.archive)?.tasks ?? [];
+  if (tasks.length === 0) return <div class="settings-empty">Archive is empty</div>;
+  return (
+    <>
+      <div class="settings-columns">Task</div>
+      {tasks.map((task) => (
+        <div key={task.id} class="settings-row">
+          <span class="settings-row-title">{rowTitle(task)}</span>
+          <span class="spacer" />
+          <Button tactile="ghost" class="settings-action" onClick={() => model.archiveTask(task.id, false)}>Restore</Button>
+          <Button tactile="ghost" class="settings-quiet-action" onClick={() => model.trashTask(task.id)}>Move to Trash</Button>
+        </div>
+      ))}
+    </>
+  );
+}
+
+// Rows carry only what the host reports: the saved title or request, when it
+// was deleted, when it expires and whether cleanup is running.
+function Trash({ model }: { model: AppModel }) {
+  const trash = useStore(model.store, (s) => s.trash);
+  const storageError = useStore(model.store, (s) => s.storage?.error ?? null);
+  const rows = trash?.tasks ?? [];
+  const now = Date.now();
+  let body;
+  if (trash === null) {
+    body = <div class="settings-loading"><Spinner size={12} /></div>;
+  } else if (rows.length === 0) {
+    body = <div class="settings-empty small">Trash is empty</div>;
+  } else {
+    const last = rows[rows.length - 1]!;
+    body = (
+      <>
+        <div class="settings-columns trash-grid">
+          <span>Task</span><span>Deleted</span><span class="end">Remaining</span><span />
+        </div>
+        {rows.map((row) => <TrashRow key={row.task.id} model={model} row={row} now={now} />)}
+        {/* The host returns the newest 50; an older page follows the last row. */}
+        {rows.length === 50 ? (
+          <Button tactile="ghost" class="settings-more" onClick={() => model.refreshTrash(last.task.id)}>Show older tasks</Button>
+        ) : null}
+      </>
+    );
+  }
+  return (
+    <>
+      {body}
+      {storageError ? <div class="settings-storage-error selectable">{storageError}</div> : null}
+    </>
+  );
+}
+
+function TrashRow({ model, row, now }: { model: AppModel; row: TrashReply["tasks"][number]; now: number }) {
+  const blocked = useStore(model.store, (s) => s.busy || s.closing);
+  const expired = row.expires_ms <= now;
+  const removing = row.purging || expired;
+  const daysLeft = Math.max(0, Math.ceil((row.expires_ms - now) / 86_400_000));
+  let remaining;
+  if (row.purging) remaining = <span class="fog">Removing</span>;
+  else if (expired) remaining = <span class="red">Removing soon</span>;
+  else remaining = <span class={daysLeft <= 7 ? "red" : "quiet"}>{daysLeft}d</span>;
+  const title = row.title ?? row.task.request;
+  return (
+    <div class="settings-row trash-grid">
+      <span class="settings-row-title" data-tip={title}>{rowTitle({ title: row.title, request: row.task.request })}</span>
+      <span class="trash-deleted">{day(row.deleted_ms)}</span>
+      <span class="trash-remaining">{remaining}</span>
+      <span class="trash-actions">
+        <Button tactile="ghost" class="settings-action" disabled={blocked || removing}
+          onClick={() => model.restoreTask(row.task.id)}>Restore</Button>
+        <Button tactile="ghost" class="settings-quiet-action" disabled={blocked || removing}
+          onClick={() => confirm("Delete the task permanently?", `${REMOVED} ${KEPT}`, "Delete", () => model.deleteTrashed(row.task.id))}>Delete</Button>
+      </span>
+    </div>
+  );
+}

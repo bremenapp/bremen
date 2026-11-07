@@ -5,8 +5,8 @@ import { actions, requests, type LimitChoice, type NativeRequest, type RoleBindi
 import type { JSONValue } from "../native/schema";
 import type {
   AccountUse, ApprovalPrompt, ArchiveReply, ChatSettingsReply, ClientConfiguration, ControlSnapshot, CreatedTaskReply,
-  CrewsReply, Effort, ElicitationDecision, ExecutionSnapshot, HomeReply, ModelIdentity, ProjectInfoReply,
-  ProviderConnectionInfo, ProviderUsage, QuestionOption, RoleDefinition, RoleRevision, RoleSymbol, ShutdownStatus,
+  CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
+  ProviderConnectionInfo, ProviderUsage, QuestionOption, RoleDefinition, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   StorageStatus, TaskCreation, TaskPlanData, TaskRow, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch,
   TrashReply, UsageAccount, WorkspaceChanges, WorkspaceLocation, WorkspaceRestoreStatus, WorkspaceRetryInfoData,
 } from "../native/types";
@@ -309,6 +309,16 @@ export class AppModel {
   }
   savedTeams(state = this.s): ExecutionSnapshot[] {
     return state.crews?.crews.flatMap((crew) => (crew.kind === "team" ? [crew.value] : [])) ?? [];
+  }
+  // Models a role or chat can pick. Antigravity runs no roles here.
+  modelChoices(state = this.s): ModelCapability[] {
+    return (state.crews?.models ?? []).filter((c) => c.model.provider !== "antigravity");
+  }
+  // The Lead's role, from the default team; every new team starts with it.
+  leadRoleReference(state = this.s): RoleReference | null {
+    const team = this.savedTeams(state).find((t) => t.reference.id === state.home?.default_team.id);
+    const orchestrator = team?.config.orchestrator;
+    return team?.config.roles.find((member) => member.id === orchestrator)?.definition ?? null;
   }
   roleList(state = this.s): RoleRevision[] {
     return state.crews?.crews.flatMap((crew) => (crew.kind === "role" ? [crew.value] : [])) ?? [];
@@ -1742,6 +1752,10 @@ export class ElicitationDraft {
 export function creationActive(creation: TaskCreation): boolean {
   return ["preparing", "creating", "stopping"].includes(creation.state);
 }
+// A connection check still under way; only connected, failed and cancelled end it.
+export function connectionRunning(connection: CLIConnectionProgress | null | undefined): boolean {
+  return connection != null && !["connected", "failed", "cancelled"].includes(connection.stage);
+}
 // Deleted or expired; the next maintenance pass removes it.
 export function trashRemoving(row: TrashReply["tasks"][number]): boolean {
   return row.purging || row.expires_ms <= Date.now();
@@ -1788,7 +1802,7 @@ function memberEffort(snapshot: ExecutionSnapshot, member: Member): Effort | nul
   const preference = config.runtime_models?.[member.id]?.effort ?? member.execution?.effort ?? config.preferences?.effort;
   return preference?.mode === "fixed" ? preference.value : null;
 }
-function bindingsOf(team: ExecutionSnapshot): RoleBinding[] {
+export function bindingsOf(team: ExecutionSnapshot): RoleBinding[] {
   return team.config.roles.flatMap((member) => (member.definition ? [{ role: member.definition, required: member.required }] : []));
 }
 

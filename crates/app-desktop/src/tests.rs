@@ -738,6 +738,44 @@ fn web_ui_fixture() -> Result<()> {
     Ok(())
 }
 
+/// A retained data directory for the Settings, Teams and limit screens: a task
+/// paused at a usage limit with a second connected provider to switch to, and a
+/// chat to archive or trash, all run by the offline fixture CLIs.
+#[test]
+#[ignore = "creates a retained, offline-only data directory for web UI inspection"]
+fn web_ui_limit_fixture() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let other = p.fixture(FixtureProvider::Claude)?;
+    host.dispatch(Request::Connect {
+        client: other.configured(),
+        workspace: Some(p.workspace.clone()),
+        max_percent: 90.0,
+        limits: BTreeMap::new(),
+    })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    p.mode(FixtureProvider::Codex, "quota-high")?;
+    run(&mut host)?;
+    wait(&host, |s| s.waiting_until.is_some())?;
+    p.mode(FixtureProvider::Codex, "")?;
+    let creation = host.dispatch(Request::NewTask {
+        project: None,
+        base: String::new(),
+        team_id: None,
+        request: "Discuss the release notes".into(),
+        attachments: Vec::new(),
+    })?;
+    let operation = creation["operation_id"]
+        .as_str()
+        .expect("a new task reply names its creation");
+    let created = host.finish_creation(operation, true)?;
+    ensure!(created["state"] == "ready", "{created}");
+    approve_fixture_file(&mut host)?;
+    host.dispatch(Request::Shutdown {})?;
+    drop(host);
+    println!("DESKTOP_APP_DATA={}", p.root.keep().display());
+    Ok(())
+}
+
 #[test]
 fn trash_detaches_controllers_and_restore_does_not_execute() -> Result<()> {
     let (p, mut host) = fixture()?;

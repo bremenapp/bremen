@@ -1,0 +1,33 @@
+/* Product decision: Settings is one column up to 720pt wide with 28pt sides. */
+.settings-page { max-width: 720px; margin: 0 auto; padding: 41px 28px 40px; }
+.settings-page .page-title { margin-bottom: 29px; }
+.settings-heading { font-size: 14px; font-weight: 500; margin-bottom: 6px; }
+.account-row { height: 42px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--rule); }
+.account-row .provider-mark { margin-right: 7px; }
+.account-name { font-size: 14px; }
+.account-email { font-size: 12px; color: var(--quiet); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.account-plan { font-size: 12px; color: var(--fog); }
+.account-check { display: inline-flex; color: var(--brass); }
+.account-state { font-size: 12px; color: var(--quiet); }
+.account-disconnect { margin-left: 6px; font-size: 12px; color: var(--fog); }
+.settings-action { font-size: 14px; font-weight: 500; color: var(--ink); white-space: nowrap; }
+.settings-quiet-action { font-size: 14px; color: var(--fog); white-space: nowrap; }
+.settings-switch { margin-top: 14px; display: flex; align-items: center; gap: 12px; justify-content: space-between; font-size: 14px; }
+.settings-switch input { margin: 0; flex: none; }
+.settings-lists { margin: 26px 0 8px; display: flex; align-items: center; }
+.settings-columns { height: 24px; display: flex; align-items: center; font-size: 12px; color: var(--fog); }
+.settings-row { height: 40px; display: flex; align-items: center; gap: 16px; border-bottom: 1px solid var(--rule); }
+.settings-row-title { font-size: 14px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settings-empty { height: 44px; display: flex; align-items: center; font-size: 14px; color: var(--fog); }
+.settings-empty.small { font-size: 12px; }
+.settings-loading { padding: 16px 0; display: flex; justify-content: center; }
+.settings-more { margin-top: 12px; font-size: 12px; color: var(--fog); align-self: flex-start; }
+.settings-storage-error { margin-top: 8px; font-size: 12px; color: var(--red); }
+.settings-error:not(:empty) { margin-top: 12px; }
+/* Trash: the task, when it was deleted, the days left and its two actions. */
+.trash-grid { display: grid; grid-template-columns: minmax(0, 1fr) 96px 72px 104px; gap: 12px; }
+.trash-grid .end, .trash-remaining { text-align: right; }
+.trash-deleted { font-size: 12px; color: var(--quiet); }
+.trash-remaining { font-size: 12px; }
+.trash-actions { display: flex; justify-content: flex-end; gap: 16px; }
+

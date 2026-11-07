@@ -2,11 +2,10 @@
 // follow-ups, attachments, the Lead's stop reason, servers a role left
 // running, and how long the task worked.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { clock, countdown, modelTitle, sameModel, tokenCount } from "../app/format";
+import { clock, countdown, modelTitle, tokenCount } from "../app/format";
 import { AppModel, creationActive, providers, type QueuedMessage } from "../app/model";
 import { useStore } from "../app/store";
-import type { ModelCapability } from "../native/types";
-import { Chooser, type ChoiceSection } from "../ui/Chooser";
+import { Chooser, modelSections, type ChoiceSection } from "../ui/Chooser";
 import { Button, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, useNow } from "../ui/common";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { CARET_KEYS, useMentions } from "../ui/Mentions";
@@ -217,33 +216,6 @@ function QueueEdit({ item, close, save }: { item: QueuedMessage; close: () => vo
   );
 }
 
-// Models grouped by provider and account, in the order every model list uses.
-export function modelSections(
-  capabilities: readonly ModelCapability[], checked: ModelCapability["model"] | null | undefined,
-  choose: (capability: ModelCapability) => void,
-): ChoiceSection[] {
-  const keys: [string, string][] = [];
-  for (const c of capabilities) {
-    if (!keys.some(([p, a]) => p === c.model.provider && a === c.model.account)) keys.push([c.model.provider, c.model.account]);
-  }
-  keys.sort((x, y) => providers.order(x[0]) - providers.order(y[0]) || x[1].localeCompare(y[1]));
-  return keys.map(([provider, account]) => {
-    const items = capabilities.filter((c) => c.model.provider === provider && c.model.account === account);
-    const several = keys.filter(([p]) => p === provider).length > 1;
-    const name = providers.name(provider);
-    return {
-      title: several ? `${name} · ${items[0]?.account_label ?? "Default"}` : name,
-      choices: items.map((capability) => ({
-        id: `${provider}/${account}/${capability.model.model}`,
-        title: modelTitle(capability.model.model),
-        provider,
-        selected: sameModel(checked, capability.model),
-        pick: () => choose(capability),
-      })),
-    };
-  });
-}
-
 // Product decision: a chat's model and Make a task sit in its message box, as
 // the New task card holds its team and folder, so the header keeps only the
 // title and nothing reaches under the island when the window narrows.
@@ -253,7 +225,7 @@ function ChatActions({ model }: { model: AppModel }) {
   useEffect(() => {
     if (model.store.state.crews === null) model.loadCrews();
   }, []);
-  const capabilities = (s.crews?.models ?? []).filter((c) => c.model.provider !== "antigravity");
+  const capabilities = model.modelChoices(s);
   const chosen = s.chatSettings?.model;
   const folders = (): ChoiceSection[] => [
     {

@@ -55,6 +55,16 @@ export function stamp(ms: number): string {
   return `${date.toLocaleDateString("en-US", { weekday: "short" })} ${time}`;
 }
 
+// Swift's String.capitalized: each word's first letter up, the rest down.
+export function capitalized(text: string): string {
+  return text.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+// "Nov 7": a day without the time.
+export function day(ms: number): string {
+  return new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
 // How old a usage reading may be before the active app reads it again.
 // Older readings are shown faded with their age; a run always reads fresh.
 // Product decision: 5 minutes.
