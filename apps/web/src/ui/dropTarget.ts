@@ -7,6 +7,11 @@ export function dropTarget(x: number, y: number): HTMLElement | null {
   return document.elementFromPoint(x, y)?.closest("[data-drop-zone]")?.querySelector<HTMLElement>("[data-attach]") ?? null;
 }
 
+// ⌘L: the shown screen's message box takes the keyboard.
+export function focusMessageBox(): void {
+  document.querySelector<HTMLElement>("[data-attach] textarea")?.focus();
+}
+
 let marked: HTMLElement | null = null;
 // Marks the box files would drop into and its panel, or clears both. Drags
 // report every mouse move, so the page changes only when the box does.
