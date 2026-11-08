@@ -25,9 +25,9 @@ fn read_live_policy(source: &RwLock<Policy>) -> Result<RwLockReadGuard<'_, Polic
 
 // Stable format identity (ADE1), independent of the product's display name.
 pub(crate) const APPLICATION_ID: i64 = 0x41444531;
-/// Pre-release baseline: every table, index and trigger is created at once.
-/// A store written by an earlier development build is refused, not upgraded.
-pub(crate) const SCHEMA_VERSION: i64 = 3;
+/// First release baseline: every table, index and trigger is created at once.
+/// A later schema change adds a migration from this version.
+pub(crate) const SCHEMA_VERSION: i64 = 1;
 
 const SCHEMA: &str = "
 CREATE TABLE tasks(id INTEGER PRIMARY KEY,request TEXT NOT NULL,workspace TEXT NOT NULL,state TEXT NOT NULL,initial_delivery TEXT);
@@ -86,6 +86,28 @@ INSERT INTO timeline_meta VALUES(lower(hex(randomblob(16))));
 CREATE TABLE timeline_heads(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),seq INTEGER NOT NULL DEFAULT 0,omitted INTEGER NOT NULL DEFAULT 0,prior_history INTEGER NOT NULL DEFAULT 0,capture_open INTEGER NOT NULL DEFAULT 0,capture_start_seq INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE timeline_entries(task_id INTEGER NOT NULL REFERENCES tasks(id),seq INTEGER NOT NULL,at_ms INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(task_id,seq)) WITHOUT ROWID;
 CREATE INDEX timeline_chapters ON timeline_entries(task_id,json_extract(data,'$.source.attempt_id'),json_extract(data,'$.payload.kind'),seq) WHERE json_extract(data,'$.payload.kind') IN ('assignment','transition');
+CREATE TABLE task_details(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,title TEXT,archived INTEGER NOT NULL DEFAULT 0,plan TEXT,chat INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE task_settings(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,data TEXT NOT NULL);
+CREATE TABLE task_stop_reasons(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,data TEXT NOT NULL,retryable INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE automatic_role_models(role_id INTEGER PRIMARY KEY REFERENCES roles(id),revision INTEGER NOT NULL);
+CREATE TABLE role_stop_requests(attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id) ON DELETE CASCADE,task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE);
+CREATE TABLE git_workspace_retries(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,previous TEXT NOT NULL);
+CREATE TABLE attachments(id TEXT PRIMARY KEY,task_id INTEGER REFERENCES tasks(id) ON DELETE CASCADE,draft_id TEXT,data TEXT NOT NULL);
+CREATE INDEX attachments_task ON attachments(task_id);
+CREATE TABLE initial_attachments(task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,PRIMARY KEY(task_id,attachment_id));
+CREATE TABLE thread_heads(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),revision INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,context TEXT NOT NULL);
+CREATE TABLE thread_rows(task_id INTEGER NOT NULL REFERENCES tasks(id),id TEXT NOT NULL,ordinal INTEGER NOT NULL,attempt_id INTEGER,segment INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(task_id,id)) WITHOUT ROWID;
+CREATE INDEX thread_rows_order ON thread_rows(task_id,ordinal);
+CREATE INDEX thread_rows_attempt ON thread_rows(task_id,attempt_id,ordinal);
+CREATE INDEX thread_rows_streaming ON thread_rows(task_id,attempt_id) WHERE json_extract(data,'$.status')='streaming';
+CREATE TABLE thread_facts(task_id INTEGER NOT NULL REFERENCES tasks(id),kind TEXT NOT NULL,id INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(task_id,kind,id)) WITHOUT ROWID;
+CREATE INDEX thread_chapter_roles ON thread_facts(task_id,json_extract(data,'$.source.role'),json_extract(data,'$.started_ms'),id) WHERE kind='chapter';
+CREATE INDEX thread_conversations ON thread_facts(task_id) WHERE kind='chapter' AND json_extract(data,'$.source.function')='__lead_conversation';
+CREATE INDEX thread_check_attempts ON thread_facts(task_id,json_extract(data,'$.after_attempt_id')) WHERE kind='check';
+CREATE TABLE thread_items(task_id INTEGER NOT NULL REFERENCES tasks(id),id TEXT NOT NULL,ordinal INTEGER NOT NULL,revision INTEGER NOT NULL,unit TEXT NOT NULL,data TEXT,PRIMARY KEY(task_id,id)) WITHOUT ROWID;
+CREATE INDEX thread_items_order ON thread_items(task_id,ordinal) WHERE data IS NOT NULL;
+CREATE INDEX thread_items_revision ON thread_items(task_id,revision);
+CREATE INDEX thread_items_unit ON thread_items(task_id,unit);
 ";
 
 /// Admission stopped before submission because newer user intent is waiting.
@@ -610,7 +632,6 @@ pub struct Store {
     pub(crate) metadata_policy: Option<crate::MetadataPolicy>,
     pub(crate) live_policy: Option<std::sync::Arc<std::sync::RwLock<Policy>>>,
     pub(crate) db: Connection,
-    legacy_conversations: bool,
     pub(crate) path: PathBuf,
     #[cfg(target_os = "macos")]
     pub(crate) capture: crate::timeline::Capture,
@@ -686,24 +707,9 @@ impl Store {
             );
             ensure!(
                 version == SCHEMA_VERSION,
-                "The task store uses schema v{version}, which this build does not open. Delete the pre-release store and start again."
+                "The task store uses schema v{version}, but this build opens only schema v{SCHEMA_VERSION}. Delete a store made by a pre-release build and start again."
             );
         }
-        crate::task_plan::install(&db)?;
-        crate::task_settings::install(&db)?;
-        crate::roles::install_recommendations(&db)?;
-        crate::role_stop::install(&db)?;
-        crate::lead_stop_reason::install(&db)?;
-        #[cfg(target_os = "macos")]
-        crate::git_workspace::install_retries(&db)?;
-        #[cfg(target_os = "macos")]
-        crate::attachment::install(&db)?;
-        crate::thread::install(&db)?;
-        // Retain old records without installing the retired conversation/work schema.
-        let legacy_conversations: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations')",
-            [], |row| row.get(0),
-        )?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
         // Opening another connection is not proof that another runtime died.
@@ -715,7 +721,6 @@ impl Store {
             live_policy: None,
             connections: Default::default(),
             metadata_policy: None,
-            legacy_conversations,
             db,
             path,
             #[cfg(target_os = "macos")]
@@ -749,16 +754,6 @@ impl Store {
         task(&self.db, id)
     }
 
-    /// SQL for hidden execution containers retained from the retired conversation path.
-    /// Avoid installing compatibility tables or temporary schemas on fresh stores.
-    pub(crate) fn legacy_conversation_tasks(&self) -> &'static str {
-        if self.legacy_conversations {
-            "SELECT execution_task FROM conversations"
-        } else {
-            "SELECT NULL WHERE 0"
-        }
-    }
-
     /// Recent tasks in one committed view. Page by the last returned ID, without
     /// loading execution history or starting a runtime.
     pub fn tasks(&self, before: Option<i64>, limit: usize) -> Result<Vec<Task>> {
@@ -767,8 +762,7 @@ impl Store {
             "task page must contain 1–100 entries"
         );
         let tx = self.db.unchecked_transaction()?;
-        let sql = format!("SELECT id FROM tasks WHERE id < ?1 AND id NOT IN (SELECT task_id FROM task_trash) AND id NOT IN (SELECT task_id FROM task_details WHERE archived=1) AND id NOT IN ({}) ORDER BY id DESC LIMIT ?2", self.legacy_conversation_tasks());
-        let mut query = tx.prepare(&sql)?;
+        let mut query = tx.prepare("SELECT id FROM tasks WHERE id < ?1 AND id NOT IN (SELECT task_id FROM task_trash) AND id NOT IN (SELECT task_id FROM task_details WHERE archived=1) ORDER BY id DESC LIMIT ?2")?;
         let ids = query.query_map(params![before.unwrap_or(i64::MAX), limit as i64], |r| {
             r.get(0)
         })?;

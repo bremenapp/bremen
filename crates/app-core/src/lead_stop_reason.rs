@@ -1,6 +1,6 @@
 use crate::Store;
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 /// Machine evidence only; provider prose is never used to classify a failure.
@@ -63,16 +63,6 @@ impl LeadStopReason {
             _ => Self::Other,
         }
     }
-}
-pub(crate) fn install(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS task_stop_reasons(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,data TEXT NOT NULL);")?;
-    let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('task_stop_reasons') WHERE name='retryable')",[],|r|r.get(0))?;
-    if !exists {
-        db.execute_batch(
-            "ALTER TABLE task_stop_reasons ADD COLUMN retryable INTEGER NOT NULL DEFAULT 0;",
-        )?;
-    }
-    Ok(())
 }
 impl Store {
     pub fn lead_stop_reason(&self, id: i64) -> Result<Option<LeadStopReason>> {

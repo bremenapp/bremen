@@ -88,19 +88,6 @@ pub struct Client {
     pub model_catalog: Option<ModelCatalogDiagnostics>,
 }
 
-/// Retired connections are ignored on load and omitted on the next settings save.
-/// Inspect the provider tag before decoding removed adapter-specific metadata.
-pub(crate) fn deserialize_clients<'de, D>(deserializer: D) -> Result<Vec<Client>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Vec::<Value>::deserialize(deserializer)?
-        .into_iter()
-        .filter(|value| value.get("provider").and_then(Value::as_str) != Some("antigravity"))
-        .map(|value| serde_json::from_value(value).map_err(serde::de::Error::custom))
-        .collect()
-}
-
 /// Metadata-only connection progress. No stage starts a model turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

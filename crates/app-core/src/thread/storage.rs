@@ -12,27 +12,6 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::de::DeserializeOwned;
 
-// Derived tables have no independent schema version or data migration. A task
-// without a head is populated once from its preserved journal when opened.
-pub(crate) fn install(db: &Connection) -> Result<()> {
-    db.execute_batch("
-        CREATE TABLE IF NOT EXISTS thread_heads(task_id INTEGER PRIMARY KEY REFERENCES tasks(id),revision INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,context TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS thread_rows(task_id INTEGER NOT NULL REFERENCES tasks(id),id TEXT NOT NULL,ordinal INTEGER NOT NULL,attempt_id INTEGER,segment INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(task_id,id)) WITHOUT ROWID;
-        CREATE INDEX IF NOT EXISTS thread_rows_order ON thread_rows(task_id,ordinal);
-        CREATE INDEX IF NOT EXISTS thread_rows_attempt ON thread_rows(task_id,attempt_id,ordinal);
-        CREATE INDEX IF NOT EXISTS thread_rows_streaming ON thread_rows(task_id,attempt_id) WHERE json_extract(data,'$.status')='streaming';
-        CREATE TABLE IF NOT EXISTS thread_facts(task_id INTEGER NOT NULL REFERENCES tasks(id),kind TEXT NOT NULL,id INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(task_id,kind,id)) WITHOUT ROWID;
-        CREATE INDEX IF NOT EXISTS thread_chapter_roles ON thread_facts(task_id,json_extract(data,'$.source.role'),json_extract(data,'$.started_ms'),id) WHERE kind='chapter';
-        CREATE INDEX IF NOT EXISTS thread_conversations ON thread_facts(task_id) WHERE kind='chapter' AND json_extract(data,'$.source.function')='__lead_conversation';
-        CREATE INDEX IF NOT EXISTS thread_check_attempts ON thread_facts(task_id,json_extract(data,'$.after_attempt_id')) WHERE kind='check';
-        CREATE TABLE IF NOT EXISTS thread_items(task_id INTEGER NOT NULL REFERENCES tasks(id),id TEXT NOT NULL,ordinal INTEGER NOT NULL,revision INTEGER NOT NULL,unit TEXT NOT NULL,data TEXT,PRIMARY KEY(task_id,id)) WITHOUT ROWID;
-        CREATE INDEX IF NOT EXISTS thread_items_order ON thread_items(task_id,ordinal) WHERE data IS NOT NULL;
-        CREATE INDEX IF NOT EXISTS thread_items_revision ON thread_items(task_id,revision);
-        CREATE INDEX IF NOT EXISTS thread_items_unit ON thread_items(task_id,unit);
-    ")?;
-    Ok(())
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ThreadPage {
     pub items: Vec<ThreadItem>,
@@ -828,142 +807,6 @@ pub(super) fn replay_fixture(
     recontext(db, task, context)
 }
 
-// An older display cache may have treated workflow cancellation as proof that
-// a message was not sent. Reconcile only those receipts against saved evidence
-// when the task opens; do not rewrite the journal or rescan it during polling.
-fn refresh_cancelled_receipts(db: &Connection, task: i64) -> Result<()> {
-    let ids = db.prepare("SELECT f.id FROM thread_facts f JOIN user_messages m ON m.task_id=f.task_id AND m.id=f.id WHERE f.task_id=?1 AND f.kind='message' AND json_extract(f.data,'$.state')='cancelled' AND m.delivery IS NOT 'pending'")?
-        .query_map([task], |r| r.get::<_, i64>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let mut entry = crate::timeline::entry(crate::timeline::TimelineKind::Task, String::new());
-    entry.payload = Some(TimelinePayload::MessageDelivery { ids });
-    let (_, _, messages) = crate::timeline::page_facts(db, task, &[entry])?;
-    for message in messages {
-        save_fact(db, task, "message", message.message_id, &message)?;
-    }
-    recontext(
-        db,
-        task,
-        saved_context(db, task)?.context("missing thread context")?,
-    )
-}
-
-// Old projections keyed tool observations by journal sequence, so output or
-// commentary between start and completion left two command records. Reassemble
-// only those cached tool rows, preserving the journal and thread revisions.
-fn restore_tool_rows(db: &Connection, task: i64) -> Result<()> {
-    let legacy = db.prepare(
-        "SELECT id,ordinal,segment,data FROM thread_rows WHERE task_id=?1 AND id LIKE 'event-%' AND json_extract(data,'$.payload.kind')='tool' ORDER BY ordinal",
-    )?
-        .query_map([task], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if legacy.is_empty() {
-        return Ok(());
-    }
-    let mut dirty = BTreeSet::new();
-    for (old_id, ordinal, segment, raw) in legacy {
-        let mut value: Row = store::decode(raw)?;
-        let Some(TimelinePayload::Tool { activity }) = &value.payload else {
-            continue;
-        };
-        let id = Row::tool_key(value.attempt_id, activity);
-        dirty.extend(value.attempt_id);
-        if let Some(mut previous) = row(db, task, &id)? {
-            if let (
-                Some(TimelinePayload::Tool { activity: before }),
-                Some(TimelinePayload::Tool { activity: after }),
-            ) = (&mut previous.payload, &mut value.payload)
-            {
-                let started = before.started_ms.or(after.started_ms);
-                before.started_ms = started;
-                after.started_ms = started;
-            }
-            if previous.last_sequence > value.last_sequence {
-                value = previous;
-            }
-            value.id = id.clone();
-            db.execute(
-                "UPDATE thread_rows SET data=?3,segment=CASE WHEN ordinal>?4 THEN ?5 ELSE segment END,ordinal=min(ordinal,?4) WHERE task_id=?1 AND id=?2",
-                params![task, id, store::encode(&value)?, ordinal, segment],
-            )?;
-            db.execute(
-                "DELETE FROM thread_rows WHERE task_id=?1 AND id=?2",
-                params![task, old_id],
-            )?;
-        } else {
-            value.id = id.clone();
-            db.execute(
-                "UPDATE thread_rows SET id=?3,data=?4 WHERE task_id=?1 AND id=?2",
-                params![task, old_id, id, store::encode(&value)?],
-            )?;
-        }
-    }
-    let context = saved_context(db, task)?.context("missing thread context")?;
-    let input = input(db, task, &context)?;
-    let mut update = Update::try_new(db, task)?;
-    for attempt in dirty {
-        project_chapter(&mut update, &input, attempt)?;
-    }
-    update.finish(&context, false)
-}
-
-// Older projections dropped the original Files block when a direct question
-// added another segment. Repair only finished, questioned branches whose saved
-// tool rows prove that a file block is missing; leave the journal untouched.
-fn restore_role_files(db: &Connection, task: i64) -> Result<()> {
-    let attempts = db
-        .prepare(
-            "SELECT json_extract(i.data,'$.value.branch._0.attemptID') FROM thread_items i
-         WHERE i.task_id=?1 AND i.data IS NOT NULL
-           AND json_extract(i.data,'$.value.branch._0.endedMs') IS NOT NULL
-           AND json_array_length(i.data,'$.value.branch._0.replies')>0
-           AND NOT EXISTS(SELECT 1 FROM json_each(i.data,'$.value.branch._0.blocks') b
-                          WHERE json_type(b.value,'$.files')='object')
-           AND EXISTS(SELECT 1 FROM thread_rows r
-                      WHERE r.task_id=i.task_id
-                        AND r.attempt_id=json_extract(i.data,'$.value.branch._0.attemptID')
-                        AND json_extract(r.data,'$.payload.kind')='tool'
-                        AND json_extract(r.data,'$.payload.activity.status')='Completed'
-                        AND json_extract(r.data,'$.payload.activity.metadata.kind')='modify'
-                        AND json_array_length(r.data,'$.payload.activity.metadata.targets')>0)",
-        )?
-        .query_map([task], |r| r.get(0))?
-        .collect::<rusqlite::Result<Vec<i64>>>()?;
-    if attempts.is_empty() {
-        return Ok(());
-    }
-    let context = saved_context(db, task)?.context("missing thread context")?;
-    let input = input(db, task, &context)?;
-    let mut update = Update::try_new(db, task)?;
-    for attempt in attempts {
-        project_chapter(&mut update, &input, attempt)?;
-    }
-    update.finish(&context, false)
-}
-
-// Bind an older pending card to its Lead before the screen can select it. Otherwise
-// its first role answer would replace the old revision-based ID on return.
-fn restore_question_identity(db: &Connection, task: i64) -> Result<()> {
-    let legacy: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM thread_items WHERE task_id=?1 AND unit='question' AND data IS NOT NULL AND id NOT LIKE 'question-lead-%')",
-        [task], |r| r.get(0),
-    )?;
-    if !legacy {
-        return Ok(());
-    }
-    let context = saved_context(db, task)?.context("missing thread context")?;
-    let mut input = input(db, task, &context)?;
-    if !matches!(input.question(), Some(Item::Question { id, .. }) if id != "question") {
-        return Ok(());
-    }
-    let mut update = Update::try_new(db, task)?;
-    project_question(&mut update, &mut input)?;
-    update.finish(&context, false)
-}
-
 fn queued(db: &Connection, task: i64) -> Result<Vec<MessageDelivery>> {
     Ok(facts::<MessageDelivery>(db, task, "message")?
         .into_values()
@@ -1118,10 +961,6 @@ impl Store {
         }
         self.settle_thread_streams(task_id)?;
         let tx = self.db.unchecked_transaction()?;
-        restore_tool_rows(&tx, task_id)?;
-        refresh_cancelled_receipts(&tx, task_id)?;
-        restore_role_files(&tx, task_id)?;
-        restore_question_identity(&tx, task_id)?;
         let page = read_page(&tx, task_id, Reach::Before(None), count)?;
         tx.commit()?;
         Ok(page)

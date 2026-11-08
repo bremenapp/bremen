@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const MANAGED_PATHS: [&str; 13] = [
+const MANAGED_PATHS: [&str; 11] = [
     "settings.json",
     "diagnostics.log",
     "diagnostics.log.1",
@@ -19,12 +19,10 @@ const MANAGED_PATHS: [&str; 13] = [
     "tasks.sqlite",
     "tasks.sqlite-wal",
     "tasks.sqlite-shm",
-    "tasks.sqlite.gemini",
     "tasks.workspaces",
     "tasks.git-lock",
     "tasks.process-locks",
     "chats",
-    "conversations",
 ];
 
 #[derive(Clone, Default, Serialize)]
@@ -184,7 +182,7 @@ mod tests {
     fn managed_measurement_includes_chat_files() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut expected = 0;
-        for directory in ["chats/task-one", "conversations/chat-one"] {
+        for directory in ["chats/task-one", "chats/task-two"] {
             let workspace = root.path().join(directory);
             fs::create_dir_all(&workspace)?;
             let file = workspace.join("artifact");

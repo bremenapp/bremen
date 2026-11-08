@@ -26,10 +26,6 @@ pub struct Attachment {
     pub created_ms: i64,
 }
 
-pub(crate) fn install(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS attachments(id TEXT PRIMARY KEY,task_id INTEGER REFERENCES tasks(id) ON DELETE CASCADE,draft_id TEXT,data TEXT NOT NULL); CREATE INDEX IF NOT EXISTS attachments_task ON attachments(task_id); CREATE TABLE IF NOT EXISTS initial_attachments(task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,PRIMARY KEY(task_id,attachment_id));")?;
-    Ok(())
-}
 fn read(db: &Connection, id: &str) -> Result<Attachment> {
     store::decode(
         db.query_row("SELECT data FROM attachments WHERE id=?1", [id], |r| {

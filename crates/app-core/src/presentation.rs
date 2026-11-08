@@ -22,38 +22,31 @@ mod tests {
                     model: "m".into(),
                 },
                 allow_workspace_write: true,
-                limits: [
-                    "300m",
-                    "10080m",
-                    "gemini-weekly",
-                    "3p-weekly",
-                    "unknown",
-                    "0m",
-                ]
-                .into_iter()
-                .map(|window| QuotaLimit {
-                    continue_until_reset: None,
-                    window: window.into(),
-                    max_percent: 90.0,
-                    max_age_ms: 60000,
-                })
-                .collect(),
+                limits: ["300m", "10080m", "unknown", "0m"]
+                    .into_iter()
+                    .map(|window| QuotaLimit {
+                        continue_until_reset: None,
+                        window: window.into(),
+                        max_percent: 90.0,
+                        max_age_ms: 60000,
+                    })
+                    .collect(),
             }],
         };
         policy.models.push(policy.models[0].clone());
         let windows = policy.windows();
-        assert_eq!(windows.len(), 6);
+        assert_eq!(windows.len(), 4);
         assert_eq!(
             windows
                 .iter()
                 .map(|w| w.duration_minutes)
                 .collect::<Vec<_>>(),
-            vec![Some(300), Some(10080), Some(10080), Some(10080), None, None]
+            vec![Some(300), Some(10080), None, None]
         );
         assert!(windows.iter().all(|w| w.percent == 90.0));
         let wire = serde_json::to_value(windows).unwrap();
         assert_eq!(wire[0]["duration_minutes"], 300);
-        assert!(wire[4].get("duration_minutes").unwrap().is_null());
+        assert!(wire[2].get("duration_minutes").unwrap().is_null());
     }
     #[test]
     fn screen_current_folder_uses_creation_content_and_keeps_binary_and_budget_gaps(

@@ -149,7 +149,7 @@ export const requests = {
       provider: a.provider, account: a.account, profile: a.profile, confirmed_uses: a.confirmedUses,
     }),
   // Reads one account's usage again in the background; Home lists it as
-  // refreshing until the read ends. Provider is the usage provider (openai, anthropic, google).
+  // refreshing until the read ends. Provider is the usage provider (openai, anthropic).
   refreshUsage: (provider: string, account: string) => request("refresh_usage", HomeReply, { provider, account }),
   setLimits: (provider: string, account: string | undefined, limits: Readonly<Record<string, number>>) =>
     request("set_limits", HomeReply, { provider, account, limits }),

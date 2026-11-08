@@ -283,14 +283,12 @@ test("provider names, usage IDs, order and colors come from the host, and leave 
   // Replaced metadata must not leave removed provider IDs behind.
   host.auto.home = () => home({ connections: [
     connection("claude", "anthropic", "Claude", "anthropic", 0), connection("codex", "openai", "Codex", "openai", 1),
-    connection("antigravity", "google", "Antigravity", "google", 2),
   ] });
   model.refreshHome();
   await waitFor(() => providers.info("new-cli") === undefined, "metadata replaced");
-  assert.deepEqual(["claude", "codex", "antigravity"].map((id) => providers.order(id)), [0, 1, 2]);
+  assert.deepEqual(["claude", "codex"].map((id) => providers.order(id)), [0, 1]);
   assert.equal(providerColors("claude").length, 1);
   assert.equal(providerColors("codex").length, 1);
-  assert.equal(providerColors("antigravity").length, 4);
 });
 
 test("a failed start keeps recovery on screen, and a retry opens", async () => {

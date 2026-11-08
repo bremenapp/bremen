@@ -251,7 +251,6 @@ impl Store {
         self.remove_workspace_snapshots(id)?;
         self.remove_trashed_git_workspace(id)?;
         self.remove_trashed_chat_workspace(id)?;
-        crate::providers::conversations::remove_profiles(self, id)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -278,18 +277,6 @@ impl Store {
             tx.execute("DELETE FROM workspace_texts WHERE hash=?1 AND NOT EXISTS(SELECT 1 FROM workspace_files WHERE text_hash=?1)", [hash])?;
         }
         tx.execute("DELETE FROM workspace_baselines WHERE task_id=?1", [id])?;
-        // Old development databases may still contain retired orchestration
-        // tables. Delete only this trashed task's rows before their FK targets.
-        for table in ["shared_notes", "task_plans"] {
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
-                [table],
-                |row| row.get(0),
-            )?;
-            if exists {
-                tx.execute(&format!("DELETE FROM {table} WHERE task_id=?1"), [id])?;
-            }
-        }
         // Order follows foreign keys; shared crews and provider observations stay.
         for table in [
             "agent_tools",
@@ -366,27 +353,6 @@ mod tests {
         store
             .create_chat_task_notified("chat", &crew, &crate::TaskSettings::default(), |_| {})
             .unwrap()
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn expired_task_removes_legacy_note_and_plan_rows() {
-        let (_root, mut store, task) = fixture();
-        store.db.execute_batch("CREATE TABLE shared_notes(task_id INTEGER REFERENCES tasks(id),data TEXT); CREATE TABLE task_plans(task_id INTEGER REFERENCES tasks(id),data TEXT);").unwrap();
-        for table in ["shared_notes", "task_plans"] {
-            store
-                .db
-                .execute(
-                    &format!("INSERT INTO {table}(task_id,data) VALUES(?1,'old record')"),
-                    [task.id],
-                )
-                .unwrap();
-        }
-        store.trash_task(task.id).unwrap();
-        expire(&store, task.id);
-        store.purge_task_with_clients(task.id, &[]).unwrap();
-        assert!(store.trashed_tasks(None, 50).unwrap().is_empty());
-        assert!(task.workspace.join("user.txt").exists());
     }
 
     #[cfg(target_os = "macos")]
@@ -704,108 +670,6 @@ mod tests {
         assert!(task.workspace.join("user.txt").exists());
         assert_eq!(store.trashed_tasks(None, 50).unwrap().len(), 1);
     }
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn antigravity_legacy_snapshot_cleanup_keeps_shared_sessions() {
-        let (_root, mut store, first) = fixture();
-        let second = store.create_task("second", &first.workspace).unwrap();
-        let sessions = std::path::PathBuf::from(format!("{}.gemini", store.path.display()));
-        fs::create_dir(&sessions).unwrap();
-        for (id, session) in [
-            (first.id, "shared"),
-            (first.id, "only-first"),
-            (second.id, "shared"),
-        ] {
-            store
-                .db
-                .execute(
-                    "INSERT INTO attempts(task_id,data) VALUES(?1,?2)",
-                    params![
-                        id,
-                        r#"{"assignment":{"model":{"provider":"google","account":"fixture"}}}"#
-                    ],
-                )
-                .unwrap();
-            let attempt = store.db.last_insert_rowid();
-            store
-                .db
-                .execute(
-                    "INSERT INTO provider_states(attempt_id,data) VALUES(?1,?2)",
-                    params![
-                        attempt,
-                        serde_json::json!({"session_id":session}).to_string()
-                    ],
-                )
-                .unwrap();
-            fs::write(sessions.join(format!("{session}.db")), "conversation").unwrap();
-        }
-        store.trash_task(first.id).unwrap();
-        expire(&store, first.id);
-        assert!(store.purge_expired_tasks().unwrap().is_empty());
-        assert!(sessions.join("shared.db").exists());
-        assert!(!sessions.join("only-first.db").exists());
-        store.trash_task(second.id).unwrap();
-        expire(&store, second.id);
-        assert!(store.purge_expired_tasks().unwrap().is_empty());
-        assert!(!sessions.join("shared.db").exists());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn antigravity_cleanup_removes_only_the_expired_tasks_profiles() {
-        use sha2::{Digest, Sha256};
-        let (_root, mut store, first) = fixture();
-        let second = store.create_task("second", &first.workspace).unwrap();
-        let storage = std::path::PathBuf::from(format!("{}.gemini", store.path.display()));
-        let account = storage.join(format!("{:x}", Sha256::digest(b"fixture")));
-        for task in [&first, &second] {
-            store
-                .db
-                .execute(
-                    "INSERT INTO attempts(task_id,data) VALUES(?1,?2)",
-                    params![
-                        task.id,
-                        r#"{"assignment":{"model":{"provider":"google","account":"fixture"}}}"#
-                    ],
-                )
-                .unwrap();
-            let profile = account.join(task.id.to_string()).join("profile");
-            fs::create_dir_all(profile.join("arbitrary-provider-layout/child")).unwrap();
-            fs::write(
-                profile.join("arbitrary-provider-layout/child/data"),
-                "conversation",
-            )
-            .unwrap();
-            std::os::unix::fs::symlink(&first.workspace, profile.join("user-config")).unwrap();
-        }
-        // An interrupted setup may have no provider state; its data still expires.
-        store.trash_task(first.id).unwrap();
-        assert!(store.purge_expired_tasks().unwrap().is_empty());
-        assert!(account.join(first.id.to_string()).exists());
-        store.restore_task(first.id).unwrap();
-        assert!(account.join(first.id.to_string()).exists());
-        store.trash_task(first.id).unwrap();
-        expire(&store, first.id);
-        // A replaced task root must not redirect cleanup to personal storage.
-        let task_root = account.join(first.id.to_string());
-        let original = account.join("held-original");
-        fs::rename(&task_root, &original).unwrap();
-        std::os::unix::fs::symlink(&first.workspace, &task_root).unwrap();
-        assert_eq!(store.purge_expired_tasks().unwrap().len(), 1);
-        assert!(first.workspace.join("user.txt").exists());
-        assert!(store.trashed_tasks(None, 50).unwrap()[0].purging);
-        fs::remove_file(&task_root).unwrap();
-        fs::rename(&original, &task_root).unwrap();
-        assert!(store.purge_expired_tasks().unwrap().is_empty());
-        assert!(!account.join(first.id.to_string()).exists());
-        assert!(account.join(second.id.to_string()).exists());
-        assert!(first.workspace.join("user.txt").exists());
-        store.trash_task(second.id).unwrap();
-        expire(&store, second.id);
-        assert!(store.purge_expired_tasks().unwrap().is_empty());
-        assert!(!account.join(second.id.to_string()).exists());
-    }
-
     #[cfg(target_os = "macos")]
     #[test]
     fn shared_worktree_references_block_purge_and_partial_removal_can_resume() {

@@ -812,7 +812,7 @@ fn failed_cached_discovery_rechecks_metadata_but_still_rejects_an_unknown_model(
 }
 
 #[test]
-fn runtime_settings_retire_only_antigravity_connections() -> Result<()> {
+fn runtime_settings_reject_unknown_providers_and_fields() -> Result<()> {
     use crate::interactive::RuntimeConfig;
     use serde_json::json;
 
@@ -821,10 +821,6 @@ fn runtime_settings_retire_only_antigravity_connections() -> Result<()> {
         .map(|provider| Client::new(provider, "/fixture/cli".into()))
         .collect();
     let mut saved = json!({"clients":supported,"policy":{"revision":"saved","models":[]}});
-    saved["clients"].as_array_mut().unwrap().push(json!({
-        "provider":"antigravity", "executable":"/removed/cli",
-        "model_catalog":{"source":"antigravity_models"}
-    }));
     let current: RuntimeConfig = serde_json::from_value(saved.clone())?;
     assert_eq!(serde_json::to_value(current.clients)?, json!(supported));
     for invalid in [json!("unknown-provider"), json!(null)] {

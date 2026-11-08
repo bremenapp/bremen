@@ -11,7 +11,7 @@ import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
 import { Segments } from "../ui/Segments";
 
-const REMOVED = "Bremen's history, worktrees, linked Codex conversations and task-owned Antigravity storage are permanently removed. Claude Code transcripts remain.";
+const REMOVED = "Bremen's history, worktrees and linked Codex conversations are permanently removed. Claude Code transcripts remain.";
 const KEPT = "Your project folders and branches stay. This can't be undone.";
 
 export function SettingsScreen({ model }: { model: AppModel }) {

@@ -103,7 +103,6 @@ Bremen 0.1의 작업 경로는 기존 실행 소유권과 공식 CLI 어댑터�
 - 작업 생성은 `who`를 담은 `new_task`, Thread 열기와 변경 조회는 `open_task`·`poll`, 페이지 조회는 `thread_earlier`·`thread_later`·`thread_around`, 대화 찾기는 `thread_find`로 모은다. 역할·팀·계정 상태 조회는 화면이 사용하는 Crews·Home 응답으로 제공하고, 선택한 첨부는 NewTask가 연결한다. 별도 첨부 목록·현재 폴더 변경·기본 팀 지정·옛 작업 생성 요청은 호스트 경계에서 받지 않는다.
 - `crates/app-desktop/src/connections.rs`는 기존 CLI 로그인으로 연결 메타데이터를 확인한다. 앱 안의 계정 로그인·이름 변경·연결 취소·별도 검증 요청은 받지 않으며 저장된 계정·프로필의 조회와 연결 해제는 유지한다.
 - 알림은 저장된 `NotificationPreferences`와 기본값을 읽고 변경 요청은 받지 않는다. `home.recommendations`는 Reset 표시에 남기며 자동 배정·기본 역할 복원은 개별 추천 적용 요청 없이 코어에서 수행한다.
-- 크레딧 허용 정책 키는 기존 JSON을 읽을 때 무시하고 다음 설정 저장에서 제외한다. 과금 상태 관찰과 과거 실행 기록은 유지하며 SQLite 스키마는 바꾸지 않는다.
 - `crates/app-desktop/src/cli_checks.rs`는 앱을 열 때 한 번 계정 연결의 메타데이터를 검사하고 결과 순서를 관리한다. CLI 업데이트 분류·설치 안내와 사용하지 않는 Home 상태는 제공하지 않는다.
 - 화면 응답에서 제외한 모델 가용성 정보·작업 폴더 기준값·프롬프트 측정값은 코어 판단과 저장 이력에 남긴다. 역할 편집은 화면에 보이지 않는 실행 속성도 왕복 보존하며 저장 형식은 바꾸지 않는다.
 - `apps/web/src/app/attemptFiles.ts`는 열린 역할 호출의 스냅숏·변경 파일을 읽고, 역할 대화(`apps/web/src/screens/thread/RoleConversation.tsx`)와 스레드 끝의 결과·복원 줄(`apps/web/src/screens/thread/Result.tsx`)은 오른쪽 패널(`apps/web/src/screens/panel/Panel.tsx`)의 파일 diff 화면을 재사용한다. diff는 `apps/web/src/app/diff.ts`가 patch를 옛·새 줄 번호가 있는 행으로 바꾸고 `apps/web/src/ui/DiffView.tsx`가 그린다. diff 줄 코멘트는 `apps/web/src/app/review.ts`가 페이지 안에 모으고 위치 정보를 붙인 메시지 글을 결정적으로 만들어 `TaskView.sendReview`로 기존 메시지 요청에 보낸다. 봤음 표시는 `apps/web/src/app/viewed.ts`가 파일 diff의 지문과 함께 페이지 저장소에 두고, 대화 속 파일 경로는 `apps/web/src/app/paths.ts`가 작업 폴더 파일 목록과 변경 목록에 있는 것만 링크로 정한다. Open 메뉴의 앱 아이콘은 셸의 `native::app_icon`이 NSWorkspace 아이콘에서 만든다. 복원 상태와 이후 역할 호출 수는 코어가 저장 기록에서 읽어 Native 작업 응답으로 전달한다.
@@ -119,10 +118,8 @@ Bremen 0.1의 작업 경로는 기존 실행 소유권과 공식 CLI 어댑터�
 - `crates/app-core/src/orchestration/workflow.rs`는 Lead와 역할의 같은 턴 처리에서 브라우저 호출을 실행한다. 프로필은 작업 워크트리가 아닌 원본 프로젝트 폴더로 정하고, 드라이버는 대기 중에도 작업 취소를 확인한다. 스크린숏은 Claude MCP의 `image`, Codex 동적 도구의 `inputImage`로 전달하며 저장 기록에는 넣지 않는다.
 - `apps/shell/src/browser`는 Tauri 창 하나를 프로젝트마다 열고 capability를 주지 않는다. `tab.rs`는 프로필·내비게이션·새 창·다운로드 규칙을 WebKit에 적용하고, `chrome.rs`는 뒤로·앞으로·새로고침·주소·기본 브라우저에서 열기·역할 멈춤 버튼과 Clear Browsing Data 메뉴를 AppKit 제목 표시줄 액세서리로 그려 페이지가 건드리지 못하게 하며 작업 중인 역할은 창 부제목에 보인다. `driver.rs`는 작업자 스레드의 요청을 메인 스레드의 WKWebView로 옮기고 Stop·역할 멈춤·앱 종료를 50ms마다 확인하며, `page.js`는 WebKit의 client content world에서 읽기·클릭·입력·스크롤과 동작 위치 표시, 사용자의 요소 짚기·영역 고르기를, `console.js`는 페이지 world에서 콘솔 오류 수집을 맡는다. `note.rs`는 client world에만 등록한 스크립트 메시지 처리기로 짚은 결과를 받아(실제 입력만, `isTrusted`) AppKit 팝오버에서 메모를 받고, 고른 영역을 붙여 넣기 폴더에 잘라 저장한 뒤 `browser-note` 이벤트로 메인 창 페이지에 넘기고, 페이지의 `AppModel.browserNote`가 그 작업의 작성창 글에 더하고 그림을 첨부한다. 페이지는 `open_browser` 명령으로 작업의 창을 앞으로 열고, 셸은 그 작업의 포트를 주소 칸 기본값으로 둔다. 대화에서는 `ToolKind::Browse`가 브라우저 단계를 명령과 따로 세어 보인다. 메모 글은 코어의 `browser::note`가 사용자 글과 페이지 데이터를 나눠 만든다. 앱 종료는 코어 종료 전에 드라이버를 닫고 등록을 해제한다.
 
-## 저장 이력 호환
+## 작업 저장소
 
-`crates/app-core/src/store.rs`는 기존 스키마 버전을 유지하고, 과거 독립 대화·작업 기록 테이블을 새로 설치하지 않는다. 기존 테이블과 앱 데이터의 conversations 폴더는 기록과 제공사 정리 정보를 보존하기 위해 남긴다. DB를 열 때 과거 대화 테이블의 존재를 확인하고, 있으면 실행용 Task를 목록과 전역 알림에서 제외한다.
+`crates/app-core/src/store.rs`의 `SCHEMA`는 첫 공개 릴리스의 스키마 v1이다. 새 DB를 만들 때 모든 표와 색인을 한 번에 만들고, 같은 트랜잭션에서 `report::install`이 사용량 보고 무효화 트리거를, `roles::seed`가 기본 역할과 팀을 넣는다. DB를 열 때마다 하는 일은 `changes::install`이 연결마다 만드는 TEMP 트리거뿐이다. 스키마 버전이 다른 DB는 열지 않고 오류로 멈춘다. 다음 스키마 변경은 v1에서 올리는 마이그레이션을 더한다.
 
-Antigravity의 실행 어댑터는 두지 않는다. DB의 과거 attempt·제공사 상태·작업별 계정 라벨은 기존 저장 형식으로 읽으며 스키마 버전을 올리지 않는다. 설정의 Antigravity 연결과 모델 카탈로그는 역직렬화할 때 제외하고 다음 설정 저장에서 빠진다. 미완료 Antigravity 연결 해제 표식도 제거하되 역할과 작업에 저장된 모델·effort는 보존하며, 지원하지 않는 모델은 자동 추천으로 바꾸지 않는다. 다시 실행하려면 사용자가 지원 모델을 선택해야 한다.
-
-Task의 제공사 세션 정리는 `crates/app-core/src/providers/conversations.rs`가 맡고 `crates/app-core/src/trash.rs`가 사용한다. 옛 Antigravity 작업의 tasks.sqlite.gemini 아래 작업별 프로필과 단독 소유 스냅샷은 기존 소유 경로 검사 뒤 CLI 없이 파일로 삭제하며, 공유 스냅샷은 마지막 작업이 삭제될 때까지 보존한다.
+Task의 제공사 세션 정리는 `crates/app-core/src/providers/conversations.rs`가 맡고 `crates/app-core/src/trash.rs`가 사용한다.

@@ -149,7 +149,6 @@ export function Chevron({ open }: { open: boolean }) {
 const PROVIDER_COLORS: Record<string, string[]> = {
   anthropic: ["var(--provider-anthropic)"],
   openai: ["var(--provider-openai)"],
-  google: ["#4285F4", "#EA4335", "#FBBC04", "#34A853"],
 };
 export function providerColors(id: string): string[] {
   return PROVIDER_COLORS[providers.info(id)?.brand_key ?? ""] ?? ["var(--fog)"];

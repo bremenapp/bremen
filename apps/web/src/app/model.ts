@@ -290,9 +290,9 @@ export class AppModel {
   savedTeams(state = this.s): ExecutionSnapshot[] {
     return state.crews?.crews.flatMap((crew) => (crew.kind === "team" ? [crew.value] : [])) ?? [];
   }
-  // Models a role or chat can pick. Antigravity runs no roles here.
-  modelChoices(state = this.s): ModelCapability[] {
-    return (state.crews?.models ?? []).filter((c) => c.model.provider !== "antigravity");
+  // Models a role or chat can pick.
+  modelChoices(state = this.s): readonly ModelCapability[] {
+    return state.crews?.models ?? [];
   }
   // The Lead's role, from the default team; every new team starts with it.
   leadRoleReference(state = this.s): RoleReference | null {
@@ -399,7 +399,7 @@ export class AppModel {
       .filter((w) => w.scope == null && ((w.duration_minutes ?? 0) > 0 || this.cap(usage.provider, usage.account, w.window) !== null))
       .sort((a, b) => (a.duration_minutes ?? Infinity) - (b.duration_minutes ?? Infinity));
   }
-  // Connected accounts of a usage provider (openai, anthropic, google).
+  // Connected accounts of a usage provider (openai, anthropic).
   accounts(provider: string): ClientConfiguration[] {
     return (this.s.home?.clients ?? []).filter((c) => providers.usage(c.provider) === provider && c.account != null);
   }
@@ -821,8 +821,8 @@ export class AppModel {
 
   // ---- Settings-like requests ------------------------------------------------
 
-  // Save per-window ceilings keyed by policy provider (openai, anthropic,
-  // google). One request runs at a time, so providers are saved in sequence.
+  // Save per-window ceilings keyed by policy provider (openai, anthropic).
+  // One request runs at a time, so providers are saved in sequence.
   setLimits(changes: readonly { provider: string; account: string | null; limits: Record<string, number> }[]): void {
     const first = changes[0];
     if (!first || this.s.closing) return;

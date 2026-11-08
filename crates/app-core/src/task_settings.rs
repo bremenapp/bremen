@@ -18,11 +18,6 @@ impl Default for TaskSettings {
     }
 }
 
-pub(crate) fn install(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS task_settings(task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,data TEXT NOT NULL);")?;
-    Ok(())
-}
-
 pub(crate) fn pin(db: &Connection, task_id: i64, settings: &TaskSettings) -> Result<()> {
     db.execute(
         "INSERT INTO task_settings(task_id,data) VALUES(?1,?2)",

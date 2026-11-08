@@ -3,21 +3,6 @@ use crate::ModelCapabilities;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// Retire selectable metadata without changing model identities saved in roles or tasks.
-pub(crate) fn deserialize_catalog<'de, D>(
-    deserializer: D,
-) -> Result<Vec<ModelCapabilities>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(Vec::<ModelCapabilities>::deserialize(deserializer)?
-        .into_iter()
-        .filter(|entry| {
-            entry.model.provider != "google" || entry.model.product != "antigravity-cli"
-        })
-        .collect())
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelCatalogSource {

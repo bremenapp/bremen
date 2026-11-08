@@ -12,7 +12,6 @@ mod git_setup;
 mod workspace_retry;
 pub use creation::*;
 pub use git_setup::GitSetup;
-pub(crate) use workspace_retry::install as install_retries;
 pub use workspace_retry::{WorkspaceRetry, WorkspaceRetryInfo};
 #[cfg(test)]
 mod tests;

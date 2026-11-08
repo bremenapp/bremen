@@ -20,12 +20,8 @@ use std::thread::{self, JoinHandle};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
-    #[serde(deserialize_with = "crate::providers::deserialize_clients")]
     pub clients: Vec<flow::Client>,
-    #[serde(
-        default,
-        deserialize_with = "crate::providers::catalog::deserialize_catalog"
-    )]
+    #[serde(default)]
     pub catalog: Vec<ModelCapabilities>,
     pub policy: Policy,
 }

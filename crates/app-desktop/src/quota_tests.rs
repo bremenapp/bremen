@@ -628,35 +628,6 @@ fn failed_connection_evidence_save_cannot_publish_a_successful_fallback() -> Res
 }
 
 #[test]
-fn previous_settings_catalog_migrates_without_guessing_connection_features() -> Result<()> {
-    let (p, host) = fixture()?;
-    let catalog = host.settings.runtime.catalog.clone();
-    drop(host);
-    let path = p.root.path().join("settings.json");
-    let mut previous: Value = serde_json::from_slice(&fs::read(&path)?)?;
-    previous["catalog"] = previous["runtime"]
-        .as_object_mut()
-        .unwrap()
-        .remove("catalog")
-        .unwrap();
-    previous["runtime"]["clients"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("connection_evidence");
-    fs::write(&path, serde_json::to_vec(&previous)?)?;
-    let mut reopened = AppHost::open(p.root.path())?;
-    reopened.cli_checks.stop();
-    assert_eq!(reopened.settings.runtime.catalog, catalog);
-    assert!(reopened.settings.runtime.clients[0]
-        .connection_evidence
-        .is_none());
-    let saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
-    assert!(saved.get("catalog").is_none());
-    assert_eq!(saved["runtime"]["catalog"], serde_json::to_value(catalog)?);
-    Ok(())
-}
-
-#[test]
 fn claude_unknown_account_windows_are_displayed_without_adding_policy() -> Result<()> {
     let p = Project::try_new()?;
     let fixture = p.fixture(FixtureProvider::Claude)?;

@@ -2,7 +2,7 @@ use super::workspace::{identity, load, metadata, oid, relative, save, validate};
 use super::{GitCreationControl, Lock};
 use crate::{store, GitWorkspacePhase, Store, Task};
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, TransactionBehavior};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -18,10 +18,6 @@ pub struct WorkspaceRetry {
 pub struct WorkspaceRetryInfo {
     pub retry: Option<WorkspaceRetry>,
     pub preserved_paths: Vec<PathBuf>,
-}
-pub(crate) fn install(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS git_workspace_retries(id INTEGER PRIMARY KEY,task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,previous TEXT NOT NULL);")?;
-    Ok(())
 }
 impl Store {
     pub fn workspace_retry_info(&self, task_id: i64) -> Result<WorkspaceRetryInfo> {

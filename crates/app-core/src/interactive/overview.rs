@@ -238,7 +238,7 @@ impl TaskRuntime {
         let tx = self.store.db.unchecked_transaction()?;
         // Scan only compact task/control facts for the global badge. Do not load
         // every transcript, provider state, plan, catalog or project tree.
-        let mut scan = tx.prepare(&format!("SELECT t.id,t.state,o.task_id,
+        let mut scan = tx.prepare("SELECT t.id,t.state,o.task_id,
             json_extract(o.data,'$.action.kind'),json_extract(o.data,'$.action.question'),
             json_type(o.data,'$.active') IS NOT NULL AND json_type(o.data,'$.active')!='null',
             EXISTS(SELECT 1 FROM leases WHERE task_id=t.id) OR EXISTS(SELECT 1 FROM command_leases WHERE task_id=t.id),
@@ -250,7 +250,7 @@ impl TaskRuntime {
             EXISTS(SELECT 1 FROM user_messages WHERE task_id=t.id AND status='pending')
             FROM tasks t LEFT JOIN orchestrations o ON o.task_id=t.id
             WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) AND NOT EXISTS(SELECT 1 FROM task_details WHERE task_id=t.id AND archived=1)
-            AND t.id NOT IN ({}) ORDER BY t.id DESC", self.store.legacy_conversation_tasks()))?;
+            ORDER BY t.id DESC")?;
         let rows = scan.query_map([], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
@@ -392,75 +392,6 @@ impl TaskRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Store;
-    #[test]
-    fn retired_records_survive_reopen_without_exposing_execution_tasks() -> Result<()> {
-        let (root, mut original, _) = super::super::tests::fixture()?;
-        let path = original.store.path.clone();
-        let retired_tables = |store: &Store| -> Result<i64> {
-            Ok(store.db.query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND (name LIKE 'conversation%' OR name GLOB 'work_*')",
-                [], |row| row.get(0),
-            )?)
-        };
-        assert_eq!(retired_tables(&original.store)?, 0);
-        let hidden = original
-            .store
-            .create_task("Conversation", &root.path().join("workspace"))?;
-        crate::store::state(&original.store.db, hidden.id, TaskState::Blocked)?;
-        original.store.db.execute_batch(
-            "CREATE TABLE conversations(id INTEGER PRIMARY KEY, execution_task INTEGER NOT NULL UNIQUE REFERENCES tasks(id), data TEXT NOT NULL);
-             CREATE TABLE conversation_messages(conversation_id INTEGER NOT NULL REFERENCES conversations(id), seq INTEGER NOT NULL, client_id TEXT, data TEXT NOT NULL, PRIMARY KEY(conversation_id,seq), UNIQUE(conversation_id,client_id));
-             CREATE TABLE work_tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);",
-        )?;
-        original.store.db.execute(
-            "INSERT INTO conversations VALUES(1,?1,'saved conversation')",
-            [hidden.id],
-        )?;
-        original.store.db.execute_batch(
-            "INSERT INTO conversation_messages VALUES(1,1,'message','saved message');
-             INSERT INTO work_tasks VALUES(1,'saved work');",
-        )?;
-        // Both Store pages and the global scan must hide the retired container,
-        // including after another connection or app restart.
-        for _ in 0..2 {
-            let reopened = Store::open(&path)?;
-            assert_eq!(reopened.tasks(None, 1)?[0].id, original.task_id);
-            assert!(reopened.tasks(Some(original.task_id), 1)?.is_empty());
-            assert_eq!(reopened.task(hidden.id)?.id, hidden.id);
-            assert_eq!(retired_tables(&reopened)?, 3);
-            assert_eq!(
-                reopened
-                    .db
-                    .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-                3
-            );
-            for (table, expected) in [
-                ("conversations", "saved conversation"),
-                ("conversation_messages", "saved message"),
-                ("work_tasks", "saved work"),
-            ] {
-                assert_eq!(
-                    reopened
-                        .db
-                        .query_row(&format!("SELECT data FROM {table}"), [], |row| row
-                            .get::<_, String>(0))?,
-                    expected
-                );
-            }
-            let app = TaskRuntime::try_new(&path, original.config.snapshot())?;
-            let overview = app.overview(None, 1)?;
-            assert_eq!(overview.tasks.len(), 1);
-            assert_eq!(overview.tasks[0].id, original.task_id);
-            assert!(overview
-                .notification_tasks
-                .iter()
-                .all(|task| task.id != hidden.id));
-            assert_eq!(overview.response_needed, 1);
-        }
-        Ok(())
-    }
-
     #[test]
     fn stopped_tasks_remain_in_the_global_response_list_without_a_view() -> Result<()> {
         let (_root, mut original, _) = super::super::tests::fixture()?;

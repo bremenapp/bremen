@@ -10,11 +10,6 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
-pub(crate) fn install_recommendations(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS automatic_role_models(role_id INTEGER PRIMARY KEY REFERENCES roles(id),revision INTEGER NOT NULL);")?;
-    Ok(())
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoleRef {
     pub id: i64,
@@ -877,100 +872,6 @@ impl Store {
             params![reference.id, reference.revision],
             |r| r.get(0),
         )?)
-    }
-
-    /// One-time additive upgrade for pre-0.1 stores. Existing task snapshots
-    /// and user model choices are retained; missing starter presets are added.
-    pub fn migrate_starter_presets(&mut self) -> Result<()> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut roles = library(&tx)?;
-        let mut changed = Vec::new();
-        for definition in RoleDefinition::defaults()? {
-            if let Some(role) = roles
-                .iter_mut()
-                .find(|r| r.definition.name == definition.name)
-            {
-                let mut next = role.definition.clone();
-                if definition.fresh_session {
-                    next.fresh_session = true;
-                }
-                if definition.name == "Design" && next.requires_computer_use {
-                    next.requires_computer_use = false;
-                    next.instructions = definition.instructions;
-                }
-                if next != role.definition {
-                    role.reference.revision += 1;
-                    role.definition = next;
-                    tx.execute(
-                        "INSERT INTO role_revisions VALUES(?1,?2,?3)",
-                        params![
-                            role.reference.id,
-                            role.reference.revision,
-                            store::encode(role)?
-                        ],
-                    )?;
-                    tx.execute(
-                        "UPDATE roles SET revision=?2 WHERE id=?1",
-                        params![role.reference.id, role.reference.revision],
-                    )?;
-                    changed.push(role.clone());
-                }
-            } else {
-                roles.push(insert(&tx, definition)?);
-            }
-        }
-        refresh_role_crews(&tx, &changed)?;
-        for (name, members) in [
-            (
-                "Product build",
-                vec![
-                    "Lead",
-                    "Product",
-                    "Design",
-                    "Architecture",
-                    "Coding",
-                    "Review",
-                ],
-            ),
-            ("Bug fix", vec!["Lead", "Coding", "Review"]),
-            ("Design pass", vec!["Lead", "Design", "Coding", "Review"]),
-            ("Research", vec!["Lead", "Research", "Review"]),
-        ] {
-            let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM teams t JOIN team_revisions r ON r.team_id=t.id AND r.revision=t.revision WHERE t.deleted=0 AND t.ad_hoc=0 AND json_extract(r.data,'$.name')=?1)",[name],|r|r.get(0))?;
-            if exists {
-                continue;
-            }
-            let selected = members
-                .iter()
-                .map(|name| {
-                    roles
-                        .iter()
-                        .find(|r| r.definition.name == *name)
-                        .map(|r| r.reference)
-                        .context("A starter role is missing")
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let bindings = selected
-                .iter()
-                .map(|role| RoleBinding {
-                    role: *role,
-                    required: false,
-                })
-                .collect::<Vec<_>>();
-            let config = compose(
-                &tx,
-                name.into(),
-                &selected,
-                Leader::Lead(None),
-                Some(&bindings),
-                &[],
-            )?;
-            crate::crews::insert(&tx, config)?;
-        }
-        tx.commit()?;
-        Ok(())
     }
 
     /// Hide an unused role from future selections, keeping every saved revision.

@@ -320,8 +320,6 @@ pub(crate) enum Request {
 pub(super) struct Settings {
     pub(super) version: u32,
     #[serde(default)]
-    pub(super) starter_version: u32,
-    #[serde(default)]
     pub(super) new_task_defaults: NewTaskDefaults,
     #[serde(default)]
     pub(super) task_execution: app_core::TaskSettings,
@@ -370,7 +368,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             version: 1,
-            starter_version: 1,
             new_task_defaults: NewTaskDefaults::default(),
             task_execution: app_core::TaskSettings::default(),
             runtime: RuntimeConfig {
@@ -476,67 +473,23 @@ impl AppHost {
         app_core::diagnostics::install(&directory);
         app_core::diagnostic!("host", "opened");
         let config_path = directory.join("settings.json");
-        let (mut settings, mut migrated) = (|| -> Result<(Settings, bool)> {
-            let result = if config_path.try_exists()? {
+        let settings = (|| -> Result<Settings> {
+            let settings = if config_path.try_exists()? {
                 ensure!(
                     fs::metadata(&config_path)?.len() <= 1024 * 1024,
                     "The app settings file is too large"
                 );
-                let mut value: Value = serde_json::from_slice(&fs::read(&config_path)?)?;
-                let legacy_catalog = value
-                    .as_object_mut()
-                    .context("Invalid app settings format")?
-                    .remove("catalog");
-                let migrated_catalog = legacy_catalog.is_some();
-                if let Some(catalog) = legacy_catalog {
-                    value
-                        .get_mut("runtime")
-                        .and_then(Value::as_object_mut)
-                        .context("Invalid runtime settings")?
-                        .insert("catalog".into(), catalog);
-                }
-                // Retire rollback metadata without rewriting saved clients or tasks.
-                let legacy_clients = value
-                    .as_object_mut()
-                    .context("Invalid app settings format")?
-                    .remove("previous_clients")
-                    .is_some();
-                (
-                    serde_json::from_value::<Settings>(value)?,
-                    migrated_catalog || legacy_clients,
-                )
+                serde_json::from_slice::<Settings>(&fs::read(&config_path)?)?
             } else {
-                (Settings::default(), false)
+                Settings::default()
             };
             ensure!(
-                result.0.version == 1,
+                settings.version == 1,
                 "These app settings require a newer app version"
             );
-            Ok(result)
+            Ok(settings)
         })()
         .with_context(|| format!("Could not load settings from {}", config_path.display()))?;
-        // Bind historical provider-only clients from their saved catalog without
-        // touching logins, model selections or task snapshots.
-        for client in &mut settings.runtime.clients {
-            if client.account.is_none() && client.profile.is_none() {
-                let accounts: std::collections::BTreeSet<_> = settings
-                    .runtime
-                    .catalog
-                    .iter()
-                    .filter(|m| m.model.provider == client.provider.identity().0)
-                    .map(|m| m.model.account.clone())
-                    .collect();
-                ensure!(
-                    accounts.len() <= 1,
-                    "Could not verify the existing connection's account"
-                );
-                if let Some(account) = accounts.into_iter().next() {
-                    client.account = Some(account);
-                    client.label = Some("Existing account".into());
-                    migrated = true;
-                }
-            }
-        }
         let database = directory.join("tasks.sqlite");
         // Create the database owner-only before SQLite does, but never open an
         // existing one here: closing any descriptor of a file releases every
@@ -556,17 +509,6 @@ impl AppHost {
         let mut store = Store::open(&database).with_context(|| {
             format!("Could not open the task database at {}", database.display())
         })?;
-        if settings.starter_version == 0 {
-            store.migrate_starter_presets()?;
-            settings.quota_overrides.clear();
-            for model in &mut settings.runtime.policy.models {
-                for limit in &mut model.limits {
-                    limit.max_percent = 100.0;
-                }
-            }
-            settings.starter_version = 1;
-            migrated = true;
-        }
         let reader = TimelineReader::open(&database)
             .with_context(|| format!("Could not read task history from {}", database.display()))?;
         let mut runtime = TaskRuntime::try_new(&database, settings.runtime.clone())?;
@@ -600,22 +542,8 @@ impl AppHost {
             closing: false,
             creation: None,
         };
-        if migrated {
-            host.save_settings(&host.settings)?;
-        }
         host.sync_account_labels(&host.settings)?;
         host.finish_account_removal()?;
-        let releases = host.directory.join("cli/releases.json");
-        if migrated || releases.try_exists().unwrap_or(true) {
-            // Retired cache cleanup must not make saved connections or tasks
-            // inaccessible when a volume is unavailable or files are protected.
-            if let Err(error) = crate::connections::retire_legacy_data(
-                &host.directory,
-                &host.settings.runtime.clients,
-            ) {
-                eprintln!("Could not clean up legacy CLI data: {error:#}");
-            }
-        }
         host.fill_recommended_roles()?;
         if !host.settings.role_defaults_initialized {
             host.settings.role_defaults_initialized = true;
@@ -658,14 +586,9 @@ impl AppHost {
     }
 
     pub(super) fn internal_workspace(&self, path: &Path) -> bool {
-        [
-            "chats",
-            "conversations",
-            "role-recommendations",
-            "discovery",
-        ]
-        .iter()
-        .any(|name| path.starts_with(self.directory.join(name)))
+        ["chats", "role-recommendations", "discovery"]
+            .iter()
+            .any(|name| path.starts_with(self.directory.join(name)))
     }
 
     // One page of tasks, newest first; the cursor points past its last row.

@@ -391,63 +391,6 @@ pub(super) fn find_executable(provider: Provider, explicit: Option<&Path>) -> Re
     )
 }
 
-/// One-time removal of retired installer data. Saved executables (including
-/// symlink targets) retain their complete distribution and companion binaries.
-pub(super) fn retire_legacy_data(directory: &Path, clients: &[Client]) -> Result<()> {
-    let root = directory.join("cli");
-    if !root.try_exists()? {
-        return Ok(());
-    }
-    // A relocated cache may still contain an active installation. Do not
-    // traverse or delete an external location merely to retire local data.
-    if fs::symlink_metadata(&root)?.file_type().is_symlink() {
-        return Ok(());
-    }
-    let retained: Vec<_> = clients
-        .iter()
-        .flat_map(|client| {
-            [
-                Some(client.executable.clone()),
-                client.executable.canonicalize().ok(),
-            ]
-            .into_iter()
-            .flatten()
-        })
-        .collect();
-    for entry in fs::read_dir(&root)? {
-        let entry = entry?;
-        let path = entry.path();
-        if !entry.file_type()?.is_dir() || retained.iter().any(|p| p.starts_with(&path)) {
-            continue;
-        }
-        let name = entry.file_name();
-        let known = name.to_str().is_some_and(|name| {
-            ["codex-", "claude-", "antigravity-", ".download-"]
-                .iter()
-                .any(|prefix| name.starts_with(prefix))
-        });
-        let marker = path.join(".app-cli-owned");
-        if known
-            && fs::symlink_metadata(&marker)
-                .is_ok_and(|m| m.is_file() && m.len() == b"App CLI installation v1\n".len() as u64)
-            && fs::read(&marker).is_ok_and(|bytes| bytes == b"App CLI installation v1\n")
-        {
-            fs::remove_dir_all(path)?;
-        }
-    }
-    let login = root.join("login");
-    if fs::symlink_metadata(&login).is_ok_and(|m| m.is_dir())
-        && !retained.iter().any(|p| p.starts_with(&login))
-    {
-        fs::remove_dir_all(login)?;
-    }
-    let releases = root.join("releases.json");
-    if releases.try_exists()? {
-        fs::remove_file(releases)?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,29 +449,6 @@ mod tests {
             assert!(super::resolve(provider, Some(&known.join(name)), None, Some(&home)).is_err());
             assert!(super::resolve(provider, Some(Path::new(name)), None, Some(&home)).is_err());
         }
-        Ok(())
-    }
-    #[test]
-    fn retiring_installer_data_preserves_active_distribution_and_external_paths() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let directory = temp.path().canonicalize()?;
-        let root = directory.join("cli");
-        for name in ["codex-active", "codex-unused", "unrelated", "login"] {
-            let path = root.join(name);
-            fs::create_dir_all(&path)?;
-            fs::write(path.join(".app-cli-owned"), b"App CLI installation v1\n")?;
-            fs::write(path.join("codex"), "binary")?;
-        }
-        let alias = directory.join("codex");
-        std::os::unix::fs::symlink(root.join("codex-active/codex"), &alias)?;
-        fs::write(root.join("releases.json"), "[]")?;
-        super::retire_legacy_data(&directory, &[Client::new(Provider::Codex, alias.clone())])?;
-        assert!(alias.is_file());
-        assert!(root.join("codex-active/codex").is_file());
-        assert!(root.join("unrelated/codex").is_file());
-        assert!(!root.join("codex-unused").exists());
-        assert!(!root.join("releases.json").exists());
-        assert!(!root.join("login").exists());
         Ok(())
     }
 }
