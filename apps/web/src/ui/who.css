@@ -6,9 +6,10 @@
   --plate-face: linear-gradient(180deg, #FFFDF8 0%, #F6F0E3 100%);
   --plate-grain: rgba(120, 90, 40, 0.02);
   --plate-edge: inset 0 1px 0 #FFFFFF, inset 0 0 0 1px rgba(176, 132, 62, 0.42), inset 0 -1px 0 rgba(150, 108, 40, 0.18), 0 1px 2px rgba(110, 80, 30, 0.08);
-  --plate-letters: linear-gradient(180deg, #B98C42, #7C561C);
-  --plate-quiet: #9A7A48;
-  --plate-glyph: #9A6E2C;
+  /* Letters and notes stay at 4.5:1 or more on the ivory face. */
+  --plate-letters: linear-gradient(180deg, #8C6324, #6E4C17);
+  --plate-quiet: #7A5A2C;
+  --plate-glyph: #8C6324;
   --plate-glint: rgba(232, 196, 120, 0.32);
 }
 @media (prefers-color-scheme: dark) {
@@ -72,7 +73,8 @@
 
 /* Chooser rows: Auto's plate on top, then teams with their members, then roles. */
 .chooser-row.plate { height: 52px; margin: 2px 0 4px; padding: 0 12px; border-radius: 9px; }
-.chooser-row.plate.active { box-shadow: var(--plate-edge), 0 0 0 2px var(--soft); }
+/* The keyboard's row keeps the plate's face, so a brass ring marks it. */
+.chooser-row.plate.active { box-shadow: var(--plate-edge), inset 0 0 0 1.5px var(--plate-glyph); }
 .chooser-row.plate .chooser-title { font-size: 14px; }
 .chooser-stack { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .plate-note { font-size: 12px; color: var(--plate-quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

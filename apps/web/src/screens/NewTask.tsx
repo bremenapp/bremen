@@ -214,7 +214,7 @@ function FolderSetup({ model, path, setup, busy }: { model: AppModel; path: stri
     return (
       <div class="folder-setup">
         <span>{name} is inside {model.projectName(setup.root)}</span>
-        <Button tactile="ghost" onClick={() => model.selectProject(setup.root)}>Use {model.projectName(setup.root)}</Button>
+        <Button tactile="ghost" class="setup-action" onClick={() => model.selectProject(setup.root)}>Use {model.projectName(setup.root)}</Button>
       </div>
     );
   }
@@ -230,7 +230,7 @@ function FolderSetup({ model, path, setup, busy }: { model: AppModel; path: stri
   return (
     <div class="folder-setup">
       <span>{name} isn't a Git repository</span>
-      <Button tactile="ghost" disabled={busy} onClick={start}>
+      <Button tactile="ghost" class="setup-action" disabled={busy} onClick={start}>
         {busy ? <Spinner size={10} /> : null}Set up Git
       </Button>
     </div>

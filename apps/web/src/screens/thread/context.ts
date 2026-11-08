@@ -9,6 +9,8 @@ export interface RowState {
   readonly render: ThreadRender;
   // The finished task's file card shows, and its header says the task is complete.
   readonly doneShown: boolean;
+  // Auto's Lead has no approved team yet, so its work is choosing one.
+  readonly choosingTeam: boolean;
 }
 
 export const RowContext = createContext<RowState>({
@@ -16,4 +18,5 @@ export const RowContext = createContext<RowState>({
   toggle: () => {},
   render: { activity: [], work: {}, files: [], streaming: false },
   doneShown: false,
+  choosingTeam: false,
 });

@@ -152,7 +152,7 @@ function Toggle({ block, live, liveLabel, last }: { block: TrunkBlock; live: boo
         <Chevron open={open} />
         {working ? (
           // What it does now, in still words: the Lead's own mark shows it is at work.
-          <span>{liveLabel ?? summary?.now ?? "Working"}</span>
+          <span>{row.choosingTeam ? "Choosing a team" : liveLabel ?? summary?.now ?? "Working"}</span>
         ) : summary && summary.phrases.length > 0 ? (
           <PhraseRow phrases={summary.phrases} />
         ) : (

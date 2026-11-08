@@ -26,6 +26,8 @@ export function Thread({ model, alone, openRole, result }: {
   const doneShown = useStore(model.store, (s) => model.showsChangedFiles(s));
   const selected = useStore(model.store, (s) => s.selected);
   const running = useStore(model.store, (s) => s.control?.running === true);
+  // Auto starts with the Lead alone; until a team is approved, its work is choosing one.
+  const choosingTeam = useStore(model.store, (s) => alone === null && s.taskCrew?.name === null && s.taskCrew.members.length === 1);
   const thread = model.thread;
   // A Lead run that ended before it wrote anything has only its name to show.
   const items = useMemo(
@@ -159,7 +161,7 @@ export function Thread({ model, alone, openRole, result }: {
             const row = (
               <Row key={entry.id} entry={entry} opened={thread.opened_(entry.id)} continues={continues} joined={joined}
                 doneShown={doneShown} alone={alone} hold={hold} openRole={openRole}
-                leadWorking={leadWorking.has(entry.id)} lastUser={entry.id === lastUser} />
+                leadWorking={leadWorking.has(entry.id)} choosingTeam={choosingTeam} lastUser={entry.id === lastUser} />
             );
             if (!facts) return row;
             return (

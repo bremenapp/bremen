@@ -30,6 +30,7 @@ export interface RowProps {
   // A live Lead entry while the Lead itself thinks or works, not while it
   // waits on a role.
   readonly leadWorking: boolean;
+  readonly choosingTeam: boolean;
   // The latest user message, which a delivered queued message moves into.
   readonly lastUser: boolean;
   // Told before a fold changes height, so the thread keeps its place.
@@ -46,20 +47,21 @@ export const Row = memo(function Row(props: RowProps) {
     opened,
     render: entry.render,
     doneShown: props.doneShown,
+    choosingTeam: props.choosingTeam,
     toggle: (id: string) => {
       hold();
       if (opened.has(id)) opened.delete(id);
       else opened.add(id);
       redraw(0);
     },
-  }), [entry.revision, props.doneShown, opened]);
+  }), [entry.revision, props.doneShown, props.choosingTeam, opened]);
   return (
     <RowContext.Provider value={row}>
       <div class="entry" data-id={entry.id}>{content(props)}</div>
     </RowContext.Provider>
   );
 }, (a, b) => a.entry.revision === b.entry.revision && a.entry.id === b.entry.id && a.continues === b.continues
-  && a.joined === b.joined && a.doneShown === b.doneShown && a.alone?.id === b.alone?.id && a.alone?.name === b.alone?.name && a.opened === b.opened
+  && a.joined === b.joined && a.doneShown === b.doneShown && a.choosingTeam === b.choosingTeam && a.alone?.id === b.alone?.id && a.alone?.name === b.alone?.name && a.opened === b.opened
   && a.leadWorking === b.leadWorking && a.lastUser === b.lastUser);
 
 function content({ entry, continues, joined, alone, leadWorking, openRole, lastUser }: RowProps): JSX.Element {

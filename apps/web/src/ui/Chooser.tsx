@@ -151,6 +151,11 @@ function ChoiceList({ open }: { open: Open }) {
   useEffect(() => {
     if (query) setActive(pickable[0]?.id);
   }, [query]);
+  // The current choice is in view when the list opens, and the keyboard's row stays in view.
+  useEffect(() => {
+    if (active === undefined) return;
+    list.current?.querySelector(`[data-choice="${CSS.escape(active)}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [active]);
   const choose = (choice: Choice | undefined) => {
     if (!choice) return;
     close();
@@ -218,6 +223,7 @@ function ChoiceList({ open }: { open: Open }) {
                   key={choice.id}
                   role="option"
                   aria-selected={choice.selected === true}
+                  data-choice={choice.id}
                   disabled={choice.enabled === false}
                   class={choice.plate ? `${row} brass-plate` : row}
                   onMouseEnter={() => choice.enabled !== false && setActive(choice.id)}

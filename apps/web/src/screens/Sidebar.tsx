@@ -11,6 +11,7 @@ import { Button, Glyph, Icon, ProviderMark, providerColors, Spinner, TurnDot, Us
 import { showMenu } from "../ui/menu";
 import { confirm, dismiss, present } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
+import { TeamGlyph } from "../ui/Who";
 import { composingKey } from "../ui/sendsOnReturn";
 
 // The sidebar's remembered choices, kept in user defaults under the native
@@ -151,9 +152,9 @@ function GroupHeader({ name, folded, newLabel, add, fold }: {
   );
 }
 
-// One line: who works, the task's name and its one mark. The Lead's B means
-// a team or Auto; a role's tile means that role works alone. Bold means an
-// unread finish.
+// One line: who works, the task's name and its one mark. The group glyph means
+// a team or Auto, as on the who chip; a role's tile, the Lead's B included,
+// means that role works alone. Bold means an unread finish.
 function TaskRowView({ task, selected, unread, disabled, open, rename, archive, trash }: {
   task: TaskRow; selected: boolean; unread: boolean; disabled: boolean;
   open: () => void; rename: (title: string) => void; archive: () => void; trash: () => void;
@@ -176,7 +177,7 @@ function TaskRowView({ task, selected, unread, disabled, open, rename, archive, 
         onClick={open}
         aria-label={`${name}, ${statusLabel(task.status)}${unread ? ", unread" : ""}`}
       >
-        <RoleTile symbol={task.alone?.symbol ?? "compass"} size={18} />
+        {task.alone ? <RoleTile symbol={task.alone.symbol} size={18} /> : <span class="task-team"><TeamGlyph /></span>}
         {/* A request line stands in, faded, until Lead names the task. */}
         <span class="task-name">{name}</span>
         <span class="status-icon"><StatusIcon status={task.status} /></span>
