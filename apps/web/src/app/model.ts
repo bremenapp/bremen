@@ -11,7 +11,7 @@ import type {
   StorageStatus, TaskCreation, TaskPlanData, TaskRow, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch,
   TrashReply, UsageAccount, WorkspaceChanges, WorkspaceLocation, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
 } from "../native/types";
-import { TaskAlerts } from "./alerts";
+import { menuBarTasks, TaskAlerts } from "./alerts";
 import { basename, sameModel, usageFresh } from "./format";
 import type { WorkspaceEntry } from "./mention";
 import { Store } from "./store";
@@ -227,7 +227,8 @@ export class AppModel {
   private generation = 0;
   private reportRevision: number | null = null;
   private changesKey: string | null = null;
-  private executionLoaded: number | null = null;
+  // The task and team copy the execution snapshot was read for; a team change reads it again.
+  private executionLoaded: string | null = null;
   private executionMembers = new Map<string, { name: string; symbol: RoleSymbol }>();
   private drafts = new Map<number, string>();
   private attachmentDrafts = new Map<number, TaskAttachment[]>();
@@ -601,8 +602,9 @@ export class AppModel {
     // A new task opens before Home lists it; its role's model is read once it does.
     const selected = this.s.selected;
     if (this.isAlone(selected) && this.s.chatSettings?.task_id !== selected) this.loadChatSettings();
-    // The Dock badge counts tasks waiting for the user; running work keeps the Mac awake.
-    void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0);
+    // The Dock badge and the menu bar item count tasks waiting for the user;
+    // running work keeps the Mac awake and shows in the menu bar item.
+    void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0, menuBarTasks(home));
     this.notify(home);
   }
   // A task that starts waiting, finishes or fails posts a notification.
@@ -745,6 +747,8 @@ export class AppModel {
     const id = this.pendingNotificationTask;
     if (!this.s.opened || !this.s.visible || this.s.busy || this.s.closing || id === null) return false;
     this.pendingNotificationTask = null;
+    // A link may name a task that doesn't exist or is in the Trash.
+    if (this.s.home && !this.s.home.notification_tasks.some((row) => row.id === id)) return false;
     this.reattachRequested = false;
     const prepared = this.taskRows().find((row) => row.id === id)?.prepared ?? true;
     this.openTask(id, !prepared);
@@ -803,6 +807,10 @@ export class AppModel {
     }
     const previous = this.s.control;
     if (previous?.workflow_revision !== value.workflow_revision) this.refreshPlan();
+    // A new team copy (approved, handed over, or changed elsewhere) means the who chip reads it again.
+    if (previous && (previous.crew.id !== value.crew.id || previous.crew.revision !== value.crew.revision)) {
+      this.executionRefresh.needed = true;
+    }
     this.set({ control: value, storage, connected: true });
     this.dropStaleElicitation(value);
   }
@@ -880,7 +888,9 @@ export class AppModel {
     ).finally(() => this.scheduleRefresh());
   }
   private loadExecution(id: number, session: string): void {
-    if (this.executionLoaded === id) {
+    const crew = this.s.control?.crew;
+    const key = `${id}:${crew?.id}:${crew?.revision}`;
+    if (this.executionLoaded === key) {
       this.executionRefresh.needed = false;
       return;
     }
@@ -899,7 +909,7 @@ export class AppModel {
           return;
         }
         this.executionRefresh.finish(true);
-        this.executionLoaded = id;
+        this.executionLoaded = key;
         const config = snapshot.config;
         const lead = config.roles.find((role) => role.id === config.orchestrator);
         this.set({
@@ -1025,10 +1035,10 @@ export class AppModel {
     call(requests.threadEarlier(s.selected, before, count)).then(
       (page) => {
         if (this.generation !== epoch) return;
-        this.set({ historyLoading: false });
-        if (this.s.closing) return;
+        if (this.s.closing) return this.set({ historyLoading: false });
+        // One update, so the spinner leaves in the render the page joins.
         this.thread.apply(page, "earlier");
-        this.set({ threadVersion: this.s.threadVersion + 1 });
+        this.set({ historyLoading: false, threadVersion: this.s.threadVersion + 1 });
       },
       (error) => {
         if (this.generation !== epoch) return;

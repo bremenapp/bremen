@@ -279,6 +279,10 @@ export const ControlSnapshot = obj({
   // Set while `question` is an Auto team proposal. Approve with the
   // approve_team action; any reply to the question rejects it with a reason.
   team_proposal: optional(TeamProposal),
+  // The task's pinned team copy; a new id or revision means the team changed.
+  crew: obj({ id: int, revision: int }),
+  // Auto's Lead has no approved team yet, so its work is choosing one.
+  awaiting_team: bool,
   // Optional one-line team_finish suggestion, exposed only after completion
   // with no execution, pending message, limit or cleanup. Empty input yields nil.
   // Accepting fills the composer; sending still requires a user action.
@@ -701,7 +705,7 @@ export const ProjectPreferences = obj({ display_name: optional(str), hidden: boo
 
 // All non-trashed tasks, independent of Home's 50-row page and project visibility.
 // Reuses the core's global status scan. request is at most 180 characters.
-// Global island/alert observations. Running is a null baseline; stopped tasks
+// Global island, alert and menu bar observations. Waiting is a null baseline; stopped tasks
 // remain actionable for Resume. Post a failure alert only for stopped + error.
 // Compare successive snapshots; first observation/restoration establishes a baseline.
 // Intermediate states between Home reads are not retained as events.
@@ -815,7 +819,7 @@ export const HomeReply = obj({
   // Counts all non-trashed tasks across projects and pages, not just this tasks array.
   response_needed: int,
   // Live provider work across every task page. Use this for the sleep assertion
-  // and quit confirmation; notification_tasks contains only alert states.
+  // and quit confirmation; notification_tasks holds running and alert states.
   active_tasks: optional(int),
   notification_tasks: arr(TaskNotificationState),
   notifications: NotificationPreferences,

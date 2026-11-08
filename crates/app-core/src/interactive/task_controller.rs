@@ -105,6 +105,10 @@ pub struct Snapshot {
     pub question_options: Vec<flow::QuestionOption>,
     /// Set while the question is an Auto team proposal awaiting approval.
     pub team_proposal: Option<flow::TeamProposal>,
+    /// The task's pinned team copy; it changes when a team is approved or handed over.
+    pub crew: crate::CrewRef,
+    /// Auto's Lead has no approved team yet, so its work is choosing one.
+    pub awaiting_team: bool,
     pub next_instruction: Option<String>,
     /// Structured quota details from the same read transaction as the revisions.
     pub limit_question: Option<crate::LimitQuestion>,
@@ -487,6 +491,8 @@ impl TaskController {
                 vec![]
             },
             team_proposal: question.as_ref().and(flow.team_proposal.clone()),
+            crew: flow.crew,
+            awaiting_team: flow.awaiting_team(),
             next_instruction: if !state.closed
                 && !state.running
                 && owner.is_none()

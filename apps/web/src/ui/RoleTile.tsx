@@ -21,12 +21,12 @@ const OUTLINES: Record<RoleSymbol, string> = {
   bug: "M8 5a3 3 0 0 1 3 3v2a3 3 0 0 1-6 0V8a3 3 0 0 1 3-3zM6.5 5a1.5 1.5 0 0 1 3 0M2.5 8.5H5M11 8.5h2.5M3 5.5 5 7M13 5.5 11 7M3 12l2-1M13 12l-2-1",
 };
 
-export function RoleMark({ symbol, size = 14, weight = 1.6, color = "currentColor" }: {
-  symbol: RoleSymbol; size?: number; weight?: number; color?: string;
+export function RoleMark({ symbol, size = 14, color = "currentColor" }: {
+  symbol: RoleSymbol; size?: number; color?: string;
 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
-      <path d={OUTLINES[symbol]} fill="none" stroke={color} stroke-width={weight} stroke-linecap="round" stroke-linejoin="round" />
+      <path d={OUTLINES[symbol]} fill="none" stroke={color} stroke-width={1.6} stroke-linecap="round" stroke-linejoin="round" />
       {/* The compass needle is the only filled part of a role mark. */}
       {symbol === "compass" ? <path d="M10.7 5.3 9.1 9.1 5.3 10.7 6.9 6.9z" fill={color} /> : null}
     </svg>

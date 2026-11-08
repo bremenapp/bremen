@@ -5,6 +5,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { AppModel } from "../app/model";
 import { useStore } from "../app/store";
+import { needsUser } from "../app/taskOrder";
 import { rowTitle } from "../app/text";
 import type { TaskNotificationState } from "../native/types";
 import { Icon, TurnDot } from "../ui/common";
@@ -25,15 +26,10 @@ export function Island({ model, quiet }: { model: AppModel; quiet: boolean }) {
   const rows = (home?.notification_tasks ?? []).filter((row) => {
     if (row.id === selected) return false;
     // A failure calls; a task the user stopped keeps only its dot in the sidebar.
-    switch (row.status?.kind) {
-      case "response_needed": return true;
-      case "stopped": return row.status.reason === "error";
-      case "done": return !seen.has(row.id);
-      default: return false;
-    }
+    return needsUser(row) || (row.status?.kind === "done" && !seen.has(row.id));
   });
   // What needs the user comes before a finish.
-  const first = rows.find((row) => row.status?.kind !== "done") ?? rows[0];
+  const first = rows.find(needsUser) ?? rows[0];
   useEffect(() => {
     if (!first || first.status?.kind !== "done") return;
     const id = first.id;
@@ -64,7 +60,7 @@ export function Island({ model, quiet }: { model: AppModel; quiet: boolean }) {
     return (
       <div class="island-layer">
         <button type="button" ref={setShape} class={`island pill${done ? " done" : ""}`} onClick={() => open(first)}>
-          {done ? <span class="island-check"><Icon name="checkmark" size={10} weight={1.2} /></span>
+          {done ? <span class="island-check"><Icon name="checkmark" size={10} /></span>
             : <RoleTile symbol={first.requesting_role?.symbol ?? "compass"} size={20} solid />}
           <span class="island-title">{rowTitle(first)}</span>
           <span class="island-note">{note}</span>

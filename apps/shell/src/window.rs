@@ -1,5 +1,5 @@
 //! The app's life: the one window, its events, and quitting.
-use crate::{attachments, browser, commands, menu, native, preview};
+use crate::{attachments, browser, commands, link, menu, native, preview, tray};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::utils::config::BackgroundThrottlingPolicy;
@@ -49,6 +49,7 @@ pub fn run() {
             let _ = BROWSER.set(driver);
             native::notifications::start();
             native::terminate::install();
+            tray::install(app.handle())?;
             // Show the window even if the page never says it drew.
             let late = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -62,6 +63,11 @@ pub fn run() {
     app.run(|app, event| match event {
         // Clicking the Dock icon brings the window back.
         RunEvent::Reopen { .. } => show(app),
+        RunEvent::Opened { urls } => {
+            for task in urls.iter().filter_map(link::task) {
+                open_task(app, task);
+            }
+        }
         // Every way out ends here, including one that skipped the page's
         // question: stop the core so it ends its CLI children before the
         // process exits.
@@ -178,6 +184,41 @@ pub fn first_show(app: &AppHandle) {
     if !SHOWN.swap(true, Ordering::Relaxed) {
         show(app);
     }
+}
+
+// Before the page listens, a task to open waits here, as from a link that
+// launched the app; `ready` hands it to the page.
+enum Page {
+    Loading(Option<i64>),
+    Ready,
+}
+static PAGE: Mutex<Page> = Mutex::new(Page::Loading(None));
+
+/// Opens a task in the window, from a notification, a link or the menu bar.
+/// The page ignores a task that does not exist.
+pub fn open_task(app: &AppHandle, task: i64) {
+    let Ok(mut page) = PAGE.lock() else { return };
+    match &mut *page {
+        Page::Loading(waiting) => *waiting = Some(task),
+        Page::Ready => {
+            drop(page);
+            show(app);
+            let _ = app.emit_to(MAIN, "open-task", task);
+        }
+    }
+}
+
+/// The page listens now; returns the task that waited for it, if any.
+pub fn page_ready(app: &AppHandle) -> Option<i64> {
+    let task =
+        PAGE.lock().ok().and_then(
+            |mut page| match std::mem::replace(&mut *page, Page::Ready) {
+                Page::Loading(waiting) => waiting,
+                Page::Ready => None,
+            },
+        );
+    first_show(app);
+    task
 }
 
 /// Brings the window forward and hands a menu command to the page.

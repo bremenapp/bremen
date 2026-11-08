@@ -26,6 +26,7 @@ import { useLayoutEffect, useRef } from "preact/hooks";
 import type { PathMatcher, PathTarget } from "../app/paths";
 import { Store, useStore } from "../app/store";
 import { native } from "../native/host";
+import { lineWidth } from "./common";
 
 for (const [name, language] of Object.entries({
   bash, css, diff, go, java, javascript, json, kotlin, markdown, python, rust, shell, sql, swift, typescript, xml, yaml,
@@ -52,7 +53,7 @@ const replies = new MarkdownIt({ html: false, linkify: true, breaks: true, highl
 const documents = new MarkdownIt({ html: false, linkify: true, breaks: false, highlight });
 // Wide tables scroll sideways instead of widening the column.
 // Code blocks carry a copy button, the same copy icon as everywhere else.
-const COPY_ICON = '<svg class="icon" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5h7.2v8.2H5.5zM3.3 10.5V2.3h7.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const COPY_ICON = `<svg class="icon" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5h7.2v8.2H5.5zM3.3 10.5V2.3h7.2" fill="none" stroke="currentColor" stroke-width="${lineWidth(12)}" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 for (const parser of [replies, documents]) {
   parser.renderer.rules.table_open = () => '<div class="md-table"><table>';
   parser.renderer.rules.table_close = () => "</table></div>";
@@ -63,8 +64,12 @@ for (const parser of [replies, documents]) {
 
 // Finished text is cached, the least recently shown leaving first, so history
 // renders once. Streaming text changes with every chunk and is never kept.
+// The cache stays alive after its task closes, so it is bounded by size:
+// highlighted code makes a reply's HTML several times its text.
 const cache = new Map<string, string>();
-const CACHE_LIMIT = 400;
+// Characters of text and HTML kept, about 2 to 4 MB.
+const CACHE_CHARACTERS = 2_000_000;
+let cached = 0;
 function renderMarkdown(text: string, keepLines: boolean, streaming: boolean): string {
   const parser = keepLines ? replies : documents;
   if (streaming) return parser.render(text);
@@ -76,8 +81,15 @@ function renderMarkdown(text: string, keepLines: boolean, streaming: boolean): s
     return hit;
   }
   const html = parser.render(text);
-  if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+  const size = key.length + html.length;
+  if (size > CACHE_CHARACTERS) return html;
+  for (const [oldKey, oldHTML] of cache) {
+    if (cached + size <= CACHE_CHARACTERS) break;
+    cache.delete(oldKey);
+    cached -= oldKey.length + oldHTML.length;
+  }
   cache.set(key, html);
+  cached += size;
   return html;
 }
 

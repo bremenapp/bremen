@@ -2,12 +2,13 @@
 import { render } from "preact";
 import { AppModel } from "./app/model";
 import { native, on } from "./native/host";
-import { loadSidebarChoices } from "./screens/Sidebar";
+import { loadSidebarChoices, openShownTask } from "./screens/Sidebar";
 import { find } from "./screens/thread/FindBar";
-import { togglePane } from "./app/pane";
+import { showPaneTab, togglePane } from "./app/pane";
+import { nextNeedingUser } from "./app/taskOrder";
 import { App } from "./screens/App";
 import { showDialog } from "./ui/Modal";
-import { dropTarget, markDropTarget } from "./ui/dropTarget";
+import { dropTarget, focusMessageBox, markDropTarget } from "./ui/dropTarget";
 import { watchTips } from "./ui/tips";
 import { watchTitleBar } from "./ui/titleBar";
 import "./ui/theme.css";
@@ -45,8 +46,18 @@ on("command", (name) => {
     case "openSettings": model.setScreen("settings"); break;
     case "openBrowser": model.openBrowser(); break;
     case "togglePane": togglePane(); break;
+    case "showPlan": showPaneTab("plan"); break;
+    case "showChanges": showPaneTab("changes"); break;
+    case "focusMessage": focusMessageBox(); break;
+    case "nextNeedingUser": {
+      const state = model.store.state;
+      const next = nextNeedingUser(state.home?.notification_tasks ?? [], state.screen === "work" ? state.selected : null);
+      if (next !== null) model.openNotificationTask(next);
+      break;
+    }
   }
 });
+on("open-shown-task", (n) => openShownTask(model, n - 1));
 on("browser-note", (note) => model.browserNote(note));
 // Files dropped on a screen's center panel attach to its message box. While
 // files are dragged over the panel, the panel and that box are marked.
@@ -133,5 +144,7 @@ void loadSidebarChoices();
 const root = document.getElementById("app");
 if (root) render(<App model={model} />, root);
 // Tell the shell after the first frame, so the window shows drawn content.
-requestAnimationFrame(() => void native.ready());
+requestAnimationFrame(() => void native.ready().then((task) => {
+  if (task !== null) model.openNotificationTask(task);
+}));
 void model.open();

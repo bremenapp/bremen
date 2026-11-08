@@ -37,7 +37,7 @@ export function WaitSheet({ model }: { model: AppModel }) {
         <span class="wait-who">{who.name}</span>
         {(s.control?.queued_requests ?? 0) > 0 ? <span class="wait-more">+{s.control?.queued_requests}</span> : null}
         <span class="spacer" />
-        <span class={`wait-chevron${collapsed ? " collapsed" : ""}`}><Icon name="chevronDown" size={9} weight={1.2} /></span>
+        <span class={`wait-chevron${collapsed ? " collapsed" : ""}`}><Icon name="chevronDown" size={9} /></span>
       </button>
       {collapsed ? null : <SheetContent key={key} model={model} />}
     </div>
@@ -173,7 +173,7 @@ function SheetFooter({ skip, skipTitle = "Skip", title = "Answer", enabled, answ
       ) : (
         <Button tactile="solid" class={`sheet-answer${enabled ? " on" : ""}`} disabled={!enabled} onClick={answer}>
           <span>{title}</span>
-          <Icon name="return" size={10} weight={1.3} />
+          <Icon name="return" size={10} />
         </Button>
       )}
     </div>
@@ -646,7 +646,7 @@ function TeamProposalCard({ model, proposal }: { model: AppModel; proposal: Team
                 }]),
               })),
             }]}>
-            <span class="proposal-add"><span class="proposal-plus"><Icon name="plus" size={10} weight={1.4} /></span>Add role</span>
+            <span class="proposal-add"><span class="proposal-plus"><Icon name="plus" size={10} /></span>Add role</span>
           </Chooser>
         ) : null}
       </div>
