@@ -15,10 +15,13 @@ import { Outline, outlineMarks, outlineShown, readingMark } from "./Outline";
 import { TurnFooter } from "./TurnFooter";
 import { Row } from "./rows";
 import { atEnd as endOf, ThreadScroll } from "./scroll";
+import { lastSpan, OVERSCAN, RowHeights, sameSpan, spanOf, union, type Span } from "./window";
 
 // Product decision: a task opens on its latest 40 items, each page adds 40,
 // and returning to the end keeps the latest 40 again.
 const PAGE = 40;
+// An outline tick puts its message this far below the top of the view.
+const TICK_MARGIN = 16;
 
 export function Thread({ task, alone, openRole, result }: {
   task: TaskView; alone: RoleIdentity | null; openRole: (id: string) => void; result?: ComponentChildren;
@@ -63,42 +66,122 @@ export function Thread({ task, alone, openRole, result }: {
 
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const below = useRef<HTMLDivElement>(null);
   const view = useMemo(() => new ThreadScroll(), []);
   const [atEnd, setAtEnd] = useState(true);
   const [atStart, setAtStart] = useState(false);
   // Hidden until the opened thread has reached its first place.
   const [placed, setPlaced] = useState(false);
+
+  // Only the items near the view are drawn; spacers hold the place of the
+  // rest. The first and last drawn are kept by ID, so a page joining above
+  // or the oldest items leaving keep the same rows drawn.
+  const heights = useMemo(() => new RowHeights(), []);
+  const [drawn, setDrawn] = useState<{ from: string; to: string } | null>(null);
+  // Find reads the page's text, so every loaded item is drawn while it is open.
+  const [finding, setFinding] = useState(false);
+  // The first screen draws without overscan, and widens once it has shown.
+  const [wide, setWide] = useState(false);
+  const ids = useMemo(() => items.map((e) => e.id), [items]);
+  const indexOf = useMemo(() => new Map(ids.map((id, index) => [id, index])), [ids]);
+  const tops = heights.tops(ids);
+  const span = ((): Span => {
+    if (finding) return { start: 0, end: ids.length };
+    const start = drawn ? indexOf.get(drawn.from) : undefined;
+    const last = drawn ? indexOf.get(drawn.to) : undefined;
+    if (start === undefined || last === undefined || last < start) return lastSpan(tops, innerHeight);
+    // A view at the end draws new items as they arrive.
+    return { start, end: view.following ? ids.length : last + 1 };
+  })();
+  // What the scroll and resize handlers read. `base` is where the first item
+  // would start in the scrolled content.
+  // `gap` is the column's gap between items, read from its style.
+  const now = useRef({ ids, indexOf, tops, span, finding, wide, base: 0, gap: 0 });
+  Object.assign(now.current, { ids, indexOf, tops, span, finding, wide });
+  const positionOf = (id: string): number | undefined => {
+    const { indexOf, tops, base } = now.current;
+    const index = indexOf.get(id);
+    return index === undefined ? undefined : base + tops[index]!;
+  };
+  // The message an outline tick asked for, until it is drawn.
+  const target = useRef<string | null>(null);
+  const draw = (next: Span) => setDrawn({ from: now.current.ids[next.start]!, to: now.current.ids[next.end - 1]! });
+
   // Where each of the user's messages starts, and which one is being read.
-  const tops = useRef<number[]>([]);
+  const markTops = useRef<number[]>([]);
   const [outlined, setOutlined] = useState(false);
   const [reading, setReading] = useState(-1);
   const read = () => {
     const element = scroller.current;
-    if (element) setReading(readingMark(tops.current, element.scrollTop, element.clientHeight, endOf(element)));
+    if (element) setReading(readingMark(markTops.current, element.scrollTop, element.clientHeight, endOf(element)));
   };
-  // Runs when the messages change and whenever the column changes size.
-  const measure = () => {
+  // After every render, scroll and resize: measures the drawn rows, places
+  // the outline, and draws the items the view now reaches.
+  const frame = () => {
     const element = scroller.current;
     const inner = content.current;
     if (!element || !inner) return;
-    const entries = new Map([...inner.querySelectorAll<HTMLElement>(".entry[data-id]")].map((e) => [e.dataset.id, e]));
-    tops.current = marksNow.current.map((mark) => entries.get(mark.id)?.offsetTop ?? 0);
+    const current = now.current;
+    const rows = inner.querySelectorAll<HTMLElement>(":scope > .entry");
+    // Rows take the column's text width; its margins grow with a wide window
+    // without changing any row.
+    if (rows[0]) heights.fit(rows[0].clientWidth);
+    current.gap ||= parseFloat(getComputedStyle(inner).rowGap) || 0;
+    // An item's height runs to the next item's top, so it holds its turn
+    // footer and the gap after it.
+    rows.forEach((row, index) => {
+      const next = rows[index + 1] ?? below.current;
+      if (next) heights.set(row.dataset.id!, placeOf(next, element) - placeOf(row, element));
+    });
+    current.tops = heights.tops(current.ids);
+    if (rows[0]) current.base = placeOf(rows[0], element) - current.tops[current.span.start]!;
+
+    markTops.current = marksNow.current.map((mark) => positionOf(mark.id) ?? 0);
     setOutlined(outlineShown(element.scrollHeight, element.clientHeight, marksNow.current.length));
     read();
+
+    if (target.current) {
+      const goal = rowOf(target.current);
+      if (goal || !current.indexOf.has(target.current)) target.current = null;
+      if (goal) view.move(element, tickTop(goal, element));
+    }
+    // While a tick's message waits to be drawn, the rows it asked for stay.
+    if (current.finding || target.current || current.ids.length === 0) return;
+    const over = current.wide ? OVERSCAN : 0;
+    const top = element.scrollTop - current.base;
+    let next = view.following
+      ? lastSpan(current.tops, element.clientHeight + over)
+      : spanOf(current.tops, top - over, top + element.clientHeight + over);
+    // Rows holding the reader's selection or keyboard focus stay drawn.
+    const selection = getSelection();
+    const selected = selection && !selection.isCollapsed && (inner.contains(selection.anchorNode) || inner.contains(selection.focusNode));
+    if (selected || inner.contains(document.activeElement)) {
+      next = union(next, current.span);
+    }
+    if (!sameSpan(next, current.span)) draw(next);
   };
-  useLayoutEffect(measure, [markKey]);
+  const rowOf = (id: string) => content.current?.querySelector<HTMLElement>(`:scope > .entry[data-id="${CSS.escape(id)}"]`);
   // A tick moves the reader to its message; the view stops following the end.
-  const rowOf = (id: string) => content.current?.querySelector<HTMLElement>(`.entry[data-id="${CSS.escape(id)}"]`);
   const jump = useCallback((id: string) => {
     const element = scroller.current;
-    const target = rowOf(id);
-    if (!element || !target) return;
+    const top = positionOf(id);
+    if (!element || top === undefined) return;
     view.following = false;
-    element.scrollTo({ top: Math.max(target.offsetTop - 16, 0), behavior: stillMotion() ? "auto" : "smooth" });
+    const row = rowOf(id);
+    if (row) {
+      element.scrollTo({ top: tickTop(row, element), behavior: stillMotion() ? "auto" : "smooth" });
+      return;
+    }
+    // Not drawn yet: draw the screen it starts, then move there at once.
+    const { tops, base } = now.current;
+    target.current = id;
+    draw(spanOf(tops, top - base, top - base + element.clientHeight));
   }, []);
   // The row at the top of the view before this render and where it was, to
-  // keep it still when the spinner or history joins above it, or a row above
-  // it changes. A following view goes to the end instead, so it measures nothing.
+  // keep it still when the spinner or history joins above it, a row above it
+  // changes, rows are drawn above it, or the spacer above takes new heights.
+  // Every render settles. A following view goes to the end instead, so it
+  // measures nothing.
   const before = useRef<{ row: HTMLElement; top: number } | null>(null);
   before.current = view.following ? null : anchorOf(content.current, scroller.current);
 
@@ -116,8 +199,8 @@ export function Thread({ task, alone, openRole, result }: {
   const dropRead = () => {
     const element = scroller.current;
     const first = thread.items.length > PAGE ? thread.items.at(-PAGE) : undefined;
-    const row = first && rowOf(first.id);
-    if (element && row && view.fillsFrom(element, row.offsetTop)) task.keepLatest(PAGE);
+    const top = first && positionOf(first.id);
+    if (element && top !== undefined && view.fillsFrom(element, top)) task.keepLatest(PAGE);
   };
   // At once rather than animated: a role at work keeps adding rows.
   const backToLatest = () => {
@@ -134,7 +217,16 @@ export function Thread({ task, alone, openRole, result }: {
     const timer = setTimeout(() => setPlaced(true), thread.opened ? 1000 : 3000);
     return () => clearTimeout(timer);
   }, []);
+  // Two frames after the first screen shows, the rows around it are drawn.
+  useEffect(() => {
+    if (!placed) return;
+    let id = requestAnimationFrame(() => {
+      id = requestAnimationFrame(() => setWide(true));
+    });
+    return () => cancelAnimationFrame(id);
+  }, [placed]);
 
+  // After every render: hold the view, then measure and pick the rows to draw.
   useLayoutEffect(() => {
     const element = scroller.current;
     if (!element) return;
@@ -142,7 +234,8 @@ export function Thread({ task, alone, openRole, result }: {
     const anchor = before.current;
     view.settle(element, anchor?.row.isConnected ? placeOf(anchor.row, element) - anchor.top : 0);
     if (thread.opened && items.length > 0 && !placed) setPlaced(true);
-  }, [version, doneShown, historyLoading]);
+    frame();
+  });
   // Fill a thread shorter than the window, and keep loading while the reader
   // is still near the start. Not on the spinner's renders: only a new page
   // asks again, so a failed read waits for the reader instead of retrying.
@@ -158,7 +251,7 @@ export function Thread({ task, alone, openRole, result }: {
     if (!element || !inner) return;
     const observer = new ResizeObserver(() => {
       if (view.following) toEnd();
-      measure();
+      frame();
     });
     observer.observe(element);
     observer.observe(inner);
@@ -176,15 +269,17 @@ export function Thread({ task, alone, openRole, result }: {
     }
     const end = endOf(element);
     if (end !== atEnd) setAtEnd(end);
-    read();
+    frame();
     const start = element.scrollTop <= 2;
     if (start !== atStart) setAtStart(start);
   };
 
   const live = livePart(items);
+  // A spacer stands for the items it replaces; the column's gap follows it.
+  const spacer = (height: number) => Math.max(height - now.current.gap, 0);
   return (
     <div class="thread">
-      <FindBar scope={content} focused={() => task.app.focused() === task} />
+      <FindBar scope={content} focused={() => task.app.focused() === task} onShown={setFinding} />
       <div class="thread-scroll" ref={scroller} onScroll={scrolled} style={{ opacity: placed ? 1 : 0 }}
         aria-label="Conversation"
         aria-description={scrollStatus({
@@ -195,7 +290,9 @@ export function Thread({ task, alone, openRole, result }: {
           {/* Long tasks open on their latest page; scrolling near the top
               loads the page before it, which joins above what is shown. */}
           {historyLoading ? <div class="thread-loading"><Spinner size={12} color="var(--fog)" /></div> : null}
-          {items.map((entry, index) => {
+          {span.start > 0 ? <div aria-hidden="true" style={{ height: spacer(tops[span.start]!) }} /> : null}
+          {items.slice(span.start, span.end).map((entry, offset) => {
+            const index = span.start + offset;
             const previous = items[index - 1];
             const next = items[index + 1];
             const continues = !!previous && byLead(previous.value) && byLead(entry.value);
@@ -215,6 +312,9 @@ export function Thread({ task, alone, openRole, result }: {
               </Fragment>
             );
           })}
+          {span.end < items.length
+            ? <div ref={below} aria-hidden="true" style={{ height: spacer(tops[items.length]! - tops[span.end]!) }} />
+            : null}
           {result}
         </div>
       </div>
@@ -231,21 +331,29 @@ export function Thread({ task, alone, openRole, result }: {
   );
 }
 
-// The first row whose bottom is below the top of the view. Rows are in order,
+// The first drawn row whose bottom is below the top of the view. Rows are in order,
 // so a binary search reads a few of them instead of every one.
 function anchorOf(column: HTMLElement | null, element: HTMLElement | null): { row: HTMLElement; top: number } | null {
   if (!column || !element) return null;
-  const rows = column.querySelectorAll<HTMLElement>(".entry");
-  const top = element.getBoundingClientRect().top;
+  const rows = column.querySelectorAll<HTMLElement>(":scope > .entry");
+  const view = element.getBoundingClientRect();
   let low = 0;
   let high = rows.length - 1;
   while (low < high) {
     const middle = (low + high) >> 1;
-    if (rows[middle]!.getBoundingClientRect().bottom > top) high = middle;
+    if (rows[middle]!.getBoundingClientRect().bottom > view.top) high = middle;
     else low = middle + 1;
   }
   const row = rows[low];
-  return row ? { row, top: placeOf(row, element) } : null;
+  if (!row) return null;
+  // Over a spacer no drawn row is in view, and the spacer holds the view.
+  const box = row.getBoundingClientRect();
+  return box.bottom > view.top && box.top < view.bottom ? { row, top: placeOf(row, element) } : null;
+}
+
+// Where an outline tick puts its message's row.
+function tickTop(row: HTMLElement, element: HTMLElement): number {
+  return Math.max(placeOf(row, element) - TICK_MARGIN, 0);
 }
 
 // A row's place in the scrolled content, unrounded: rounding would add up
