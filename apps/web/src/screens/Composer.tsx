@@ -177,7 +177,7 @@ function QueueTray({ model, queued }: { model: AppModel; queued: readonly Queued
                   <Button tactile="ghost" tip="Edit" aria-label="Edit queued message" disabled={busy}
                     onClick={() => setEditing(item.id)}><Icon name="pencil" size={11} /></Button>
                   <Button tactile="ghost" tip="Remove from queue" aria-label="Remove queued message" disabled={busy}
-                    onClick={() => model.deleteQueued(item)}><Icon name="xmark" size={10} weight={1.4} /></Button>
+                    onClick={() => model.deleteQueued(item)}><Icon name="xmark" size={10} /></Button>
                 </span>
               ) : null}
             </div>
@@ -255,7 +255,7 @@ function AloneActions({ model, role, noFolder }: { model: AppModel; role: RoleId
       </Chooser>
       {noFolder ? (
         <Chooser width={260} sections={places} tactile="plain" disabled={!idle} label="Add a team">
-          <span class="make-task">Add a team<Icon name="chevronDown" size={8} weight={1.2} /></span>
+          <span class="make-task">Add a team<Icon name="chevronDown" size={8} /></span>
         </Chooser>
       ) : (
         <Button tactile="ghost" class="make-task" disabled={!idle} onClick={() => model.promoteChat()}>Add a team</Button>

@@ -52,7 +52,7 @@ function ChangedFiles({ files, branch, open }: { files: readonly FileChange[]; b
     <div class="changed-files">
       <button type="button" class="tactile row changed-head" onClick={() => open(null)} aria-description="Opens Changes">
         {/* The task's closing line leads the card instead of a line of its own above it. */}
-        <Icon name="checkmark" size={10} weight={1.2} />
+        <Icon name="checkmark" size={10} />
         <span class="changed-title">Task complete</span>
         <span class="changed-count">{files.length === 1 ? "1 file changed" : `${files.length} files changed`}</span>
         <FileCounts file={{ additions: added, deletions: removed }} />

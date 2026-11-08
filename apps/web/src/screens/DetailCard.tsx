@@ -25,7 +25,7 @@ function DetailCard({ detail }: { detail: Detail }) {
         {changes ? <span class="fog small">{changes.files.length} files</span> : null}
         <span class="spacer" />
         <Button tactile="ghost" class="icon-action" tip="Close" aria-label="Close" onClick={dismiss}>
-          <Icon name="xmark" size={11} weight={1.2} />
+          <Icon name="xmark" size={11} />
         </Button>
       </div>
       <div class="detail-body selectable">

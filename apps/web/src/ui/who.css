@@ -83,5 +83,5 @@
 
 /* Under the message box: who works, then how long the task worked. */
 .who-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.who-row .chip { height: 28px; font-size: 13px; }
+.who-row .chip { height: 28px; font-size: 12px; }
 .who-row .chip.brass-plate, .who-row .chip.team-chip { padding: 0 10px; }

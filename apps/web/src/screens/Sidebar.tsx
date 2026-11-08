@@ -96,7 +96,7 @@ export function Sidebar({ model }: { model: AppModel }) {
           aria-label="Settings"
           onClick={() => model.setScreen("settings")}
         >
-          <Icon name="gear" size={13} weight={1.2} />
+          <Icon name="gear" size={13} />
         </Button>
       </div>
       <NavRow glyph="plus" title="New task" shortcut="⌘N" selected={newTaskOpen}
@@ -141,11 +141,11 @@ function GroupHeader({ name, folded, newLabel, add, fold }: {
   return (
     <div class="group-header">
       <button type="button" class="group-fold" onClick={fold} aria-label={`${name}, ${folded ? "collapsed" : "expanded"}`}>
-        <span class={`group-chevron${folded ? " folded" : ""}`}><Icon name="chevronDown" size={8} weight={1.2} /></span>
+        <span class={`group-chevron${folded ? " folded" : ""}`}><Icon name="chevronDown" size={8} /></span>
         <span class="group-name">{name}</span>
       </button>
       <Button tactile="ghost" class="group-add" tip={newLabel} aria-label={newLabel} onClick={add}>
-        <Icon name="plus" size={11} weight={1.4} />
+        <Icon name="plus" size={11} />
       </Button>
     </div>
   );

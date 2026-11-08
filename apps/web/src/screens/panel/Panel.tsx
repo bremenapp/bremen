@@ -132,7 +132,7 @@ function PlanItem({ item }: { item: TaskPlanData["items"][number] }) {
   return (
     <div class="plan-item">
       <span class="plan-mark">
-        {item.done ? <span class="plan-done"><Icon name="checkmark" size={8} weight={1} /></span>
+        {item.done ? <span class="plan-done"><Icon name="checkmark" size={8} /></span>
           : item.running === true ? <Spinner size={10.5} /> : <span class="plan-open" />}
       </span>
       <span class={`plan-text${item.done ? " done" : ""}${item.running === true ? " running" : ""}`}>{item.text}</span>
@@ -217,8 +217,8 @@ function WorkspaceOpenMenu({ path }: { path: string | null }) {
         { title: "Editor", app: "editor", run: () => open("editor") },
         { title: "Terminal", app: "terminal", run: () => open("terminal") },
       ])}>
-      <Icon name="external" size={12} weight={1.3} />
-      <Icon name="chevronDown" size={7} weight={1.2} />
+      <Icon name="external" size={12} />
+      <Icon name="chevronDown" size={7} />
     </Button>
   );
 }
@@ -228,7 +228,7 @@ function FileBar({ path, context, back, children }: { path: string; context?: st
   return (
     <div class="file-diff-bar">
       <button type="button" class="file-back" onClick={back} aria-label="Back to changes">
-        <Icon name="chevronLeft" size={9} weight={1.2} />
+        <Icon name="chevronLeft" size={9} />
         {context ? <span class="fog small">{context}</span> : null}
         <span class="file-name">{basename(path)}</span>
         <span class="file-folder">{dirname(path)}</span>
