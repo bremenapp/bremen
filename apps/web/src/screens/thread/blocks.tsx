@@ -206,7 +206,7 @@ export function PhraseRow({ phrases }: { phrases: readonly Phrase[] }) {
           <span key={index}>
             {joint ? <span class="phrase-joint">{joint}</span> : null}
             <span class={`phrase ${phrase.tone}`}>
-              {phrase.tone === "failed" ? <><Icon name="triangle" size={9.5} weight={1.6} />{" "}</> : null}
+              {phrase.tone === "failed" ? <><Icon name="triangle" size={9.5} />{" "}</> : null}
               {phrase.verb ? `${phrase.verb} ` : ""}
               <span class="phrase-count">{phrase.count}</span>
               {` ${phrase.noun}`}
@@ -265,9 +265,9 @@ function CheckBlock({ check }: { check: TimelineCheck }) {
       <div class="check-head">
         <span class="check-icon">
           {check.state === "running" ? <Spinner size={9} color="var(--check-text)" />
-            : check.state === "passed" ? <Icon name="checkmark" size={11} weight={1.2} />
-            : check.state === "failed" ? <Icon name="xmark" size={10} weight={1.2} />
-            : <Icon name="minusCircle" size={11} weight={1.2} />}
+            : check.state === "passed" ? <Icon name="checkmark" size={11} />
+            : check.state === "failed" ? <Icon name="xmark" size={10} />
+            : <Icon name="minusCircle" size={11} />}
         </span>
         <span class="check-command">{[check.command.program, ...check.command.args].join(" ")}</span>
         <span class="spacer" />

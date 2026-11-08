@@ -3,9 +3,9 @@
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
 .md p { margin: 0 0 10px; }
-.md h1 { font-size: 18.5px; font-weight: 600; margin: 0 0 10px; }
-.md h2 { font-size: 15.5px; font-weight: 600; margin: 4px 0 8px; }
-.md h3, .md h4, .md h5, .md h6 { font-size: 14px; font-weight: 600; margin: 4px 0 6px; }
+.md h1 { font-size: 16px; font-weight: 600; margin: 0 0 10px; }
+.md h2, .md h3, .md h4, .md h5, .md h6 { font-weight: 600; margin: 4px 0 6px; }
+.md h2 { margin-bottom: 8px; }
 .md ul, .md ol { margin: 0 0 10px; padding-left: 22px; }
 .md li { margin: 2px 0; }
 .md li > ul, .md li > ol { margin: 2px 0 0; }

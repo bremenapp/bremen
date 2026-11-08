@@ -49,7 +49,7 @@ function Conversation({ model, branch, render, openFile, back }: {
       <div class="thread-scroll role-scroll">
         <div class="thread-column role-column">
           <Button tactile="ghost" class="role-back" onClick={back} aria-label="Back to Lead">
-            <Icon name="chevronLeft" size={9} weight={1.2} />
+            <Icon name="chevronLeft" size={9} />
             <span>Lead</span>
           </Button>
           <div class="role-head">
@@ -74,7 +74,7 @@ function Conversation({ model, branch, render, openFile, back }: {
             <div class="role-actions">
               <button type="button" class="role-actions-toggle" aria-expanded={actions} onClick={() => setActions(!actions)}>
                 <span>Actions</span>
-                <span class={`role-actions-chevron${actions ? " open" : ""}`}><Icon name="chevronDown" size={8} weight={1.2} /></span>
+                <span class={`role-actions-chevron${actions ? " open" : ""}`}><Icon name="chevronDown" size={8} /></span>
               </button>
               {actions ? <ActionList render={render} commands={commands} root={s.workspace?.path ?? null}
                 running={control?.running_commands?.filter((c) => c.attempt_id === branch.attemptID) ?? []} /> : null}
@@ -111,7 +111,7 @@ function ActionList({ render, commands, root, running }: {
     <div class="role-action-list">
       {render.activity.map((line) => (
         <div key={line.id} class="role-action-line">
-          <span class="role-action-mark"><Icon name="checkmark" size={9} weight={1.2} /></span>
+          <span class="role-action-mark"><Icon name="checkmark" size={9} /></span>
           <span class="role-action-text">
             <span class={line.failed ? "failed" : ""}>{line.verb}</span>{" "}
             <span class={line.mono ? "mono" : ""}>{shown(line)}</span>
@@ -124,7 +124,7 @@ function ActionList({ render, commands, root, running }: {
           <div key={record.id} class="role-action-line">
             <span class="role-action-mark">
               {record.running ? <Spinner size={11} />
-                : <span class={record.failed ? "failed" : ""}><Icon name={record.failed ? "xmark" : "checkmark"} size={9} weight={1.2} /></span>}
+                : <span class={record.failed ? "failed" : ""}><Icon name={record.failed ? "xmark" : "checkmark"} size={9} /></span>}
             </span>
             <span class="role-action-text selectable">
               {record.running ? "Running" : "Ran"} <span class="mono">{record.command ?? "a command"}</span>

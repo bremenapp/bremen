@@ -117,7 +117,7 @@ export function DraftPreview({ root, path }: { root: string; path: string }) {
       {/* On its own card, so it reads over whatever the page puts in that corner. */}
       <button type="button" class="tactile row draft-open" aria-label={`Open ${name}`} data-tip={`Open ${name} in its app`}
         onClick={() => void native.openPath(`${root.replace(/\/$/, "")}/${path}`)}>
-        <Icon name="external" size={12} weight={1.3} />
+        <Icon name="external" size={12} />
       </button>
     </div>
   );

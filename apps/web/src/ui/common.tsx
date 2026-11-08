@@ -70,8 +70,11 @@ const ICONS = {
 } as const;
 export type IconName = keyof typeof ICONS;
 
-export function Icon({ name, size = 12, weight = 1.4, color = "currentColor" }: { name: IconName; size?: number; weight?: number; color?: string }) {
-  const stroke = { fill: "none", stroke: color, "stroke-width": (weight * 16) / size, "stroke-linecap": "round" as const, "stroke-linejoin": "round" as const };
+// Product decision: every line icon and glyph draws a 1.2-point stroke at any size.
+// The width for a drawing `size` points wide on a `grid`-unit view box.
+export const lineWidth = (size: number, grid = 16) => (1.2 * grid) / size;
+export function Icon({ name, size = 12, color = "currentColor" }: { name: IconName; size?: number; color?: string }) {
+  const stroke = { fill: "none", stroke: color, "stroke-width": lineWidth(size), "stroke-linecap": "round" as const, "stroke-linejoin": "round" as const };
   let body: JSX.Element;
   switch (name) {
     case "ellipsis":
@@ -118,34 +121,27 @@ export function Icon({ name, size = 12, weight = 1.4, color = "currentColor" }: 
   return <svg class="icon" width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">{body}</svg>;
 }
 
-// The app's own line icons, on a 16 grid, so they keep one weight across screens.
+// The app's own line icons, on a 16 grid.
 export type GlyphKind = "plus" | "people" | "clock" | "folder" | "branch" | "panel" | "globe";
-const GLYPHS: Record<GlyphKind, { d: string; weight: number }> = {
-  plus: { d: "M8 3v10M3 8h10", weight: 1.6 },
-  people: {
-    d: "M6 3a2.4 2.4 0 1 1 0 4.8A2.4 2.4 0 0 1 6 3zM1.8 13C2.1 10.5 3.8 9.2 6 9.2s3.9 1.3 4.2 3.8M10.4 3.2a2.4 2.4 0 0 1 0 4.4M11.7 9.5c1.5.4 2.3 1.6 2.5 3.5",
-    weight: 1.4,
-  },
-  clock: { d: "M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2zM8 4.8V8l2.2 1.4", weight: 1.5 },
-  folder: { d: "M2 4h4.2l1.5 1.6H14V13H2z", weight: 1.4 },
-  branch: {
-    d: "M4.5 1.9a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2zM4.5 10.9a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2zM11.5 3.9a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2zM4.5 5.1v5.8M11.5 7.1c0 2.5-3 2.6-7 3.8",
-    weight: 1.4,
-  },
-  panel: { d: "M4 3h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM10 3.4v9.2", weight: 1.3 },
-  globe: { d: "M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2zM2 8h12M8 2c-1.8 1.7-2.6 3.7-2.6 6s.8 4.3 2.6 6M8 2c1.8 1.7 2.6 3.7 2.6 6s-.8 4.3-2.6 6", weight: 1.3 },
+const GLYPHS: Record<GlyphKind, string> = {
+  plus: "M8 3v10M3 8h10",
+  people: "M6 3a2.4 2.4 0 1 1 0 4.8A2.4 2.4 0 0 1 6 3zM1.8 13C2.1 10.5 3.8 9.2 6 9.2s3.9 1.3 4.2 3.8M10.4 3.2a2.4 2.4 0 0 1 0 4.4M11.7 9.5c1.5.4 2.3 1.6 2.5 3.5",
+  clock: "M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2zM8 4.8V8l2.2 1.4",
+  folder: "M2 4h4.2l1.5 1.6H14V13H2z",
+  branch: "M4.5 1.9a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2zM4.5 10.9a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2zM11.5 3.9a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2zM4.5 5.1v5.8M11.5 7.1c0 2.5-3 2.6-7 3.8",
+  panel: "M4 3h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM10 3.4v9.2",
+  globe: "M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2zM2 8h12M8 2c-1.8 1.7-2.6 3.7-2.6 6s.8 4.3 2.6 6M8 2c1.8 1.7 2.6 3.7 2.6 6s-.8 4.3-2.6 6",
 };
 export function Glyph({ kind, size = 14 }: { kind: GlyphKind; size?: number }) {
-  const glyph = GLYPHS[kind];
   return (
     <svg class="glyph" width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
-      <path d={glyph.d} fill="none" stroke="currentColor" stroke-width={glyph.weight} stroke-linecap="round" stroke-linejoin="round" />
+      <path d={GLYPHS[kind]} fill="none" stroke="currentColor" stroke-width={lineWidth(size)} stroke-linecap="round" stroke-linejoin="round" />
     </svg>
   );
 }
 
 export function Chevron({ open }: { open: boolean }) {
-  return <span class={`chevron${open ? " open" : ""}`}><Icon name="chevronRight" size={9} weight={1.2} /></span>;
+  return <span class={`chevron${open ? " open" : ""}`}><Icon name="chevronRight" size={9} /></span>;
 }
 
 // Brand keys come from the host. A new brand needs no UI provider-list change.
@@ -186,7 +182,7 @@ export function Button(props: JSX.ButtonHTMLAttributes<HTMLButtonElement> & { ta
 export function SendButton({ stops = false, on }: { stops?: boolean; on: boolean }) {
   return (
     <span class={`send-button${stops ? " stops" : on ? " on" : ""}`}>
-      {stops ? <span class="stop-square" /> : <Icon name="arrowUp" size={12} weight={1.3} />}
+      {stops ? <span class="stop-square" /> : <Icon name="arrowUp" size={12} />}
     </span>
   );
 }
@@ -210,7 +206,7 @@ export function IconAction({ icon, title, disabled, onClick }: {
 }) {
   return (
     <Button tactile="ghost" class="icon-action" tip={title} aria-label={title} disabled={disabled} onClick={onClick}>
-      <Icon name={icon} size={icon === "refresh" ? 12 : 10} weight={1.4} />
+      <Icon name={icon} size={icon === "refresh" ? 12 : 10} />
     </Button>
   );
 }
@@ -225,7 +221,7 @@ export function UsageRefreshButton({ model, usages }: { model: AppModel; usages:
   return (
     <Button tactile="ghost" class="usage-refresh" disabled={reading || usages.length === 0} tip="Check usage now"
       aria-label={reading ? "Checking usage" : "Check usage now"} onClick={() => model.refreshUsage(usages, true)}>
-      {reading ? <Spinner size={10} color="var(--fog)" /> : <Icon name="refresh" size={10.5} weight={1.4} />}
+      {reading ? <Spinner size={10} color="var(--fog)" /> : <Icon name="refresh" size={10.5} />}
     </Button>
   );
 }
@@ -253,7 +249,7 @@ export function CopyButton({ text, tip, label }: { text: () => string; tip: stri
   return (
     <Button tactile="ghost" class="copy-button" tip={done ? "Copied" : tip} aria-label={label}
       onClick={() => { void native.copy(text()); setDone(true); }}>
-      <Icon name={done ? "checkmark" : "copy"} size={12} weight={1.2} />
+      <Icon name={done ? "checkmark" : "copy"} size={12} />
     </Button>
   );
 }

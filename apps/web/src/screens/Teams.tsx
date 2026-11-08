@@ -233,7 +233,7 @@ function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
         <div class="error-banner role-error">
           <span class="selectable">{saveError}</span>
           <button type="button" class="error-close" aria-label="Dismiss" onClick={() => setSaveError(null)}>
-            <Icon name="xmark" size={10} weight={1.3} />
+            <Icon name="xmark" size={10} />
           </button>
         </div>
       ) : null}

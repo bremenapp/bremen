@@ -177,7 +177,7 @@ function QueueTray({ model, queued }: { model: AppModel; queued: readonly Queued
                   <Button tactile="ghost" tip="Edit" aria-label="Edit queued message" disabled={busy}
                     onClick={() => setEditing(item.id)}><Icon name="pencil" size={11} /></Button>
                   <Button tactile="ghost" tip="Remove from queue" aria-label="Remove queued message" disabled={busy}
-                    onClick={() => model.deleteQueued(item)}><Icon name="xmark" size={10} weight={1.4} /></Button>
+                    onClick={() => model.deleteQueued(item)}><Icon name="xmark" size={10} /></Button>
                 </span>
               ) : null}
             </div>
@@ -218,12 +218,13 @@ function QueueEdit({ item, close, save }: { item: QueuedMessage; close: () => vo
 function WhoRow({ model }: { model: AppModel }) {
   const row = useStore(model.store, (s) => model.taskRow(s.selected, s));
   const crew = useStore(model.store, (s) => s.taskCrew);
+  const awaiting = useStore(model.store, (s) => s.control?.awaiting_team === true);
   if (row?.alone) return <AloneActions model={model} role={row.alone} noFolder={row.no_folder} />;
   if (!crew) return null;
-  // A saved team keeps its name. Auto's team is ad hoc and has no name; once it
-  // holds more than the Lead, the team is set.
+  // A saved team keeps its name. Auto's team is ad hoc and has no name; the
+  // core says whether it is approved yet.
   if (crew.name !== null) return <TeamChip name={crew.name} menu={false} />;
-  return <AutoChip approved={crew.members.length > 1} menu={false} />;
+  return <AutoChip approved={!awaiting} menu={false} />;
 }
 
 function AloneActions({ model, role, noFolder }: { model: AppModel; role: RoleIdentity; noFolder: boolean }) {
@@ -255,7 +256,7 @@ function AloneActions({ model, role, noFolder }: { model: AppModel; role: RoleId
       </Chooser>
       {noFolder ? (
         <Chooser width={260} sections={places} tactile="plain" disabled={!idle} label="Add a team">
-          <span class="make-task">Add a team<Icon name="chevronDown" size={8} weight={1.2} /></span>
+          <span class="make-task">Add a team<Icon name="chevronDown" size={8} /></span>
         </Chooser>
       ) : (
         <Button tactile="ghost" class="make-task" disabled={!idle} onClick={() => model.promoteChat()}>Add a team</Button>

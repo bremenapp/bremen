@@ -31,7 +31,7 @@ export function ModelChooser({ capabilities, model, effort, label, choose }: {
       sections={() => modelSections(capabilities, model, (chosen) => choose(chosen.model, effortForModel(chosen, effort)))}>
       <span class="model-choice">
         <ModelName model={model} />
-        <span class="quiet"><Icon name="chevronDown" size={8} weight={1.2} /></span>
+        <span class="quiet"><Icon name="chevronDown" size={8} /></span>
       </span>
     </Chooser>
   );
