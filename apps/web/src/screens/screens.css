@@ -488,7 +488,7 @@
    at 42% of the height, so more space sits below than above. The top stays
    fixed while typing, so the composer grows downward. */
 .new-task-stack { padding-top: max(40px, calc(42cqh - 125px)); display: flex; flex-direction: column; align-items: center; overflow-y: auto; height: 100%; }
-.new-task-mark { width: 64px; height: 64px; padding: 9px; border-radius: 16px; background: var(--mark-tile); margin-bottom: 20px; flex: none; }
+.new-task-mark { width: 64px; height: 64px; padding: 9px; border-radius: 16px; background: var(--mark-tile); box-shadow: inset 0 0 0 0.5px var(--mark-edge); margin-bottom: 20px; flex: none; }
 .new-task-question { margin: 0 0 26px; font-size: 24px; font-weight: 600; }
 .new-task-column { width: 100%; max-width: 680px; padding: 0 28px; box-sizing: content-box; display: flex; flex-direction: column; gap: 10px; }
 .new-task-card { padding: 14px 10px 10px 14px; display: flex; flex-direction: column; gap: 12px; }

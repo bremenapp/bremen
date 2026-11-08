@@ -14,11 +14,12 @@ export function ProductMark({ part, fill = "url(#bremen-brass)" }: { part?: numb
   return (
     <svg viewBox="0 0 64 64" aria-hidden="true">
       <defs>
-        {/* Polished brass, the Bremen statue's donkey legs rubbed gold by visitors. */}
+        {/* Polished brass, the Bremen statue's donkey legs rubbed gold by visitors;
+            deeper on the light appearance's porcelain tile. */}
         <linearGradient id="bremen-brass" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stop-color="#F3D99A" />
-          <stop offset="0.5" stop-color="#D4A65A" />
-          <stop offset="1" stop-color="#A9783A" />
+          <stop offset="0" style={{ stopColor: "var(--brass-stop-0)" }} />
+          <stop offset="0.5" style={{ stopColor: "var(--brass-stop-1)" }} />
+          <stop offset="1" style={{ stopColor: "var(--brass-stop-2)" }} />
         </linearGradient>
       </defs>
       {PARTS.map((d, i) => (part === undefined || part === i ? <path key={i} class={`mark-part p${i}`} d={d} fill={fill} /> : null))}
@@ -26,7 +27,7 @@ export function ProductMark({ part, fill = "url(#bremen-brass)" }: { part?: numb
   );
 }
 
-// The mark in brass on an ink tile, as on the app icon.
+// The mark on its tile, as on the app icon in the current appearance.
 export function ProductBadge({ size = 32 }: { size?: number }) {
   return (
     <span class="product-badge" style={{ width: size, height: size, borderRadius: size * 0.25, padding: size * 0.16 }}>
