@@ -2,6 +2,9 @@
 // the island's tasks that need the user, which ⌥⌘L steps through.
 import type { TaskNotificationState, TaskRow } from "../native/types";
 
+// ⌘1–⌘9.
+export const TASK_KEYS = 9;
+
 // A task calls for the user, as the island shows it: a question, approval or
 // other response, or a failure. A finish or the user's own stop does not.
 export function needsUser(row: TaskNotificationState): boolean {

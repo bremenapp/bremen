@@ -8,7 +8,7 @@ use tauri::{AppHandle, Emitter, Wry};
 // remappable. The page answers the menu; it reads no keys itself apart from
 // the message box's ⌘Return and ⌘. and the question sheet's 1–9.
 //   ⌘N New Task · ⌘, Settings · ⌘0 Open Task Window · ⌘W Close Window
-//   ⌘1–⌘9 the first nine tasks the sidebar shows · ⌥⌘L next task needing a
+//   ⌘1–⌘9 the first nine tasks the sidebar shows, by title · ⌥⌘L next task needing a
 //   response, in the island's order · ⌘L the message box
 //   ⌥⌘0 right panel · ⌥⌘1 Plan · ⌥⌘2 Changes · ⇧⌘B Browser
 //   ⌘F Find · ⌘G and ⇧⌘G next and previous · ⌘E use selection
@@ -27,6 +27,7 @@ const PAGE_COMMANDS: &[&str] = &[
     "focusMessage",
 ];
 const TASK_KEYS: usize = 9;
+const GO: &str = "go";
 
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let item =
@@ -83,7 +84,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .item(&item("showChanges", "Changes", "CmdOrCtrl+Alt+2")?)
         .item(&item("openBrowser", "Browser", "CmdOrCtrl+Shift+B")?)
         .build()?;
-    let mut go = SubmenuBuilder::new(app, "Go")
+    let mut go = SubmenuBuilder::with_id(app, GO, "Go")
         .item(&item(
             "nextNeedingUser",
             "Next Task Needing Response",
@@ -91,11 +92,14 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         )?)
         .item(&item("focusMessage", "Message Box", "CmdOrCtrl+L")?)
         .separator();
+    // Empty and off until the page names the tasks (set_task_titles).
     for n in 1..=TASK_KEYS {
-        go = go.item(&item(
-            &format!("task:{n}"),
-            &format!("Task {n}"),
-            &format!("CmdOrCtrl+{n}"),
+        go = go.item(&MenuItem::with_id(
+            app,
+            format!("task:{n}"),
+            format!("Task {n}"),
+            false,
+            Some(format!("CmdOrCtrl+{n}")),
         )?);
     }
     let go = go.build()?;
@@ -126,4 +130,28 @@ pub fn handle(app: &AppHandle, event: MenuEvent) {
     } else if let Some(item) = id.strip_prefix("context:") {
         let _ = app.emit_to(MAIN, "context-menu", item);
     }
+}
+
+/// Names ⌘1–9 after the tasks the sidebar shows, in order; a key with no task
+/// is off.
+pub fn name_tasks(app: &AppHandle, titles: &[String]) -> tauri::Result<()> {
+    let Some(go) = app
+        .menu()
+        .and_then(|menu| menu.get(GO))
+        .and_then(|item| item.as_submenu().cloned())
+    else {
+        return Ok(());
+    };
+    for n in 1..=TASK_KEYS {
+        let Some(item) = go
+            .get(&format!("task:{n}"))
+            .and_then(|item| item.as_menuitem().cloned())
+        else {
+            continue;
+        };
+        let title = titles.get(n - 1);
+        item.set_text(title.map_or_else(|| format!("Task {n}"), String::clone))?;
+        item.set_enabled(title.is_some())?;
+    }
+    Ok(())
 }

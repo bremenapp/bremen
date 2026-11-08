@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { capitalized, countdown, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
 import { AppModel, providers } from "../app/model";
 import { Store, useStore, useStoreKeys } from "../app/store";
-import { shownTasks, sidebarGroups } from "../app/taskOrder";
+import { shownTasks, sidebarGroups, TASK_KEYS } from "../app/taskOrder";
 import { rowTitle } from "../app/text";
 import { native } from "../native/host";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
@@ -65,6 +65,9 @@ export function Sidebar({ model }: { model: AppModel }) {
   const s = useStoreKeys(model.store, SIDEBAR_KEYS);
   const { seen, folded } = useStore(remembered, (state) => state);
   const groups = sidebarGroups(model.taskRows(s));
+  // The Go menu names ⌘1–9 after the tasks shown here, told again only on a change.
+  const keyed = JSON.stringify(shownTasks(model.taskRows(s), folded).slice(0, TASK_KEYS).map(rowTitle));
+  useEffect(() => void native.setTaskTitles(JSON.parse(keyed) as string[]), [keyed]);
   const newTaskOpen = s.screen === "newTask" || (s.screen === "work" && s.selected === null);
   const unread = (task: TaskRow) => s.selected !== task.id && task.status?.kind === "done"
     && (task.last_activity_ms ?? 0) > (seen[String(task.id)] ?? 0);
