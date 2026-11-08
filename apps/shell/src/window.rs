@@ -102,7 +102,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         })
         .center()
         // The click that brings the window forward also reaches the page, so
-        // its drag regions move the window at once instead of after a second
+        // its title bar moves the window at once instead of after a second
         // click, as the native title bar does.
         .accept_first_mouse(true)
         .build()?;

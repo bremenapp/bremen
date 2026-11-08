@@ -9,6 +9,7 @@ import { App } from "./screens/App";
 import { showDialog } from "./ui/Modal";
 import { dropTarget, markDropTarget } from "./ui/dropTarget";
 import { watchTips } from "./ui/tips";
+import { watchTitleBar } from "./ui/titleBar";
 import "./ui/theme.css";
 import "./ui/common.css";
 import "./ui/modal.css";
@@ -45,9 +46,8 @@ on("command", (name) => {
   }
 });
 on("browser-note", (note) => model.browserNote(note));
-// Files dropped on a message box attach to it; dropped elsewhere, to the
-// screen's only message box. While files are dragged over the window, that
-// box is marked.
+// Files dropped on a screen's center panel attach to its message box. While
+// files are dragged over the panel, the panel and that box are marked.
 on("attach", ({ paths, temporary, x, y }) => {
   markDropTarget(null);
   const box = dropTarget(x, y);
@@ -60,6 +60,7 @@ on("attach", ({ paths, temporary, x, y }) => {
   }
 });
 on("drag", (at) => markDropTarget(at && dropTarget(at.x, at.y)));
+watchTitleBar(document, native.dragWindow, native.zoomWindow);
 
 // The first close says once that work keeps going without the window.
 on("close-requested", async () => {
