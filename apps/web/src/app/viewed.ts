@@ -23,7 +23,7 @@ export function fileSignature(file: FileChange): string {
   return signature;
 }
 // FNV-1a over the UTF-16 units: a fingerprint, not a security check.
-function hash(text: string): string {
+export function hash(text: string): string {
   let value = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) {
     value ^= text.charCodeAt(i);

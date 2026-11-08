@@ -9,7 +9,7 @@ description = "Bremen's macOS shell: one window whose web view draws every scree
 [lints]
 workspace = true
 
-# Keep the bundle's executable name across the move from the Swift app.
+# apps/shell/Info.plist names this executable (CFBundleExecutable).
 [[bin]]
 name = "DesktopApp"
 path = "src/main.rs"

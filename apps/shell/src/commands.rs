@@ -139,11 +139,17 @@ pub fn hide_window(window: WebviewWindow, remember: bool) {
     hide(&window);
 }
 
-/// Quit after the page stopped the core, or decided nothing needed stopping.
+/// Brings the window forward, for a question the page has to ask.
 #[tauri::command]
-pub fn exit_app(app: AppHandle) {
-    native::terminate::confirm();
-    app.exit(0);
+pub fn show_window(app: AppHandle) {
+    crate::window::show(&app);
+}
+
+/// The page's answer to a quit request: quit after it stopped the core, or
+/// decided nothing needed stopping; otherwise keep running.
+#[tauri::command]
+pub fn end_quit(quit: bool) {
+    native::terminate::answer(quit);
 }
 
 #[tauri::command]

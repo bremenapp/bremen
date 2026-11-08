@@ -1,0 +1,32 @@
+// Things that move from one place to another keep one identity across the
+// window: a queued message becomes the user's reply in the thread when it is
+// delivered. Both ends carry the same view-transition name, and the move
+// animates only when the change runs through `fly`. Reduce Motion, or a
+// WebKit without view transitions, changes the page at once.
+
+import { hash } from "./viewed";
+
+// The style both ends of a delivered message carry. CSS names are
+// identifiers, so the text is hashed; the class picks the move's timing.
+export function replyFlight(text: string): Record<string, string> {
+  return { viewTransitionName: `reply-${hash(text)}`, viewTransitionClass: "reply" };
+}
+
+type Transitions = { startViewTransition?: (update: () => Promise<void>) => unknown };
+
+// Runs `update`, which changes the page's state, as one animated move. The
+// update runs once the old page is captured, and only if `current` still says
+// it applies.
+export function fly(update: () => void, current: () => boolean): void {
+  const page = globalThis.document as (Document & Transitions) | undefined;
+  const still = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? true;
+  if (!page?.startViewTransition || still) {
+    update();
+    return;
+  }
+  page.startViewTransition(async () => {
+    if (current()) update();
+    // Preact draws in a microtask; the new page is captured after it.
+    await Promise.resolve();
+  });
+}

@@ -9,7 +9,7 @@ PR·커밋, 문서·이슈·릴리스 노트, UI·오류·도움말 문구는 `$
 - [README](README.md)·[README.ko](README.ko.md): 소개와 빌드
 - [제품 기준](docs/product-contract.md): 사용자 결정과 알려진 한계. 최신 사용자 지시가 우선한다.
 - [구조](docs/architecture.md): 계층·디렉터리·의존 방향·구조 불변 규칙
-- 스크립트 사용법은 그 스크립트의 머리 주석, 화면 데이터의 의미는 `apps/macos/NativeTypes.swift` 주석, 화면 치수·동작 상수는 그 코드의 `Product decision:` 주석, 과거 기록은 Git 이력에 둔다.
+- 스크립트 사용법은 그 스크립트의 머리 주석, 화면 데이터의 의미는 `apps/web/src/native/types.ts` 주석, 화면 치수·동작 상수는 그 코드의 `Product decision:` 주석, 과거 기록은 Git 이력에 둔다.
 
 ## 현황 설명
 

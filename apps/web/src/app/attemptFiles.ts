@@ -3,7 +3,7 @@
 // stay in the app state and this never replaces them.
 import { call } from "../native/host";
 import { requests } from "../native/requests";
-import type { AttemptDiffReply, AttemptSnapshotsReply } from "../native/types";
+import type { AttemptDiffReply, AttemptSnapshotsReply, ControlSnapshot } from "../native/types";
 import { message } from "./model";
 
 export interface AttemptFiles {
@@ -32,6 +32,13 @@ export function missingReason(files: AttemptFiles): string | null {
   if (s.start?.workspace_snapshot?.commit == null) return "This call has no start snapshot.";
   if (s.end?.workspace_snapshot?.commit == null) return "This call has no end snapshot.";
   return null;
+}
+
+// What makes an open call read its files again: another task or session, the
+// run starting or stopping, or a saved workflow update while the Lead runs.
+export function attemptFilesKey(state: { selected: number | null; control: ControlSnapshot | null }): string {
+  const control = state.control;
+  return `${state.selected}:${control?.session ?? ""}:${control?.running === true}:${control?.workflow_revision ?? 0}`;
 }
 
 // Reads the call's boundaries, then its patch unless the same one is shown.

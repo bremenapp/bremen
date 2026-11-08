@@ -1,3 +1,0 @@
-import DesktopUI
-
-Application.main()

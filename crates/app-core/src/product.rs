@@ -2,7 +2,7 @@ use serde::Deserialize;
 use std::sync::LazyLock;
 
 /// Presentation metadata and stable installation identity, shared with the
-/// native app and packaging script. A display-name change does not change IDs.
+/// shell and packaging script. A display-name change does not change IDs.
 #[derive(Deserialize)]
 pub struct Product {
     pub display_name: String,

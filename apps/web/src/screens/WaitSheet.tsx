@@ -5,6 +5,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AppModel, answersInCard, type ElicitationDraft, type FieldValue } from "../app/model";
 import { basename } from "../app/format";
+import { approvalReason, at, flag, items, questionDraft, text, toolInput } from "../app/sheet";
 import { DraftPreview } from "../ui/FilePreview";
 import { useStore } from "../app/store";
 import type { JSONValue } from "../native/schema";
@@ -17,12 +18,6 @@ import { native } from "../native/host";
 import { autosize } from "../ui/messageBox";
 import { LimitCard } from "./LimitCard";
 
-type Loose = { readonly [key: string]: JSONValue } | undefined;
-const at = (value: JSONValue | undefined, key: string): JSONValue | undefined =>
-  value && typeof value === "object" && !Array.isArray(value) ? (value as Loose)?.[key] : undefined;
-const text = (value: JSONValue | undefined): string => (typeof value === "string" ? value : "");
-const items = (value: JSONValue | undefined): readonly JSONValue[] => (Array.isArray(value) ? value : []);
-const flag = (value: JSONValue | undefined): boolean => value === true;
 
 export function WaitSheet({ model }: { model: AppModel }) {
   const s = useStore(model.store, (state) => state);
@@ -192,9 +187,7 @@ function QuestionChoices({ model, question, options }: { model: AppModel; questi
   };
   useNumberKeys(options.length, (index) => { setChosen(index); setTyped(""); });
   const root = useStore(model.store, (s) => s.workspace?.path ?? null);
-  // Use only the selected option's draft. With no selection, including while
-  // typing an answer, show the first draft offered.
-  const draft = chosen !== null ? options[chosen]?.preview : options.find((o) => o.preview != null)?.preview;
+  const draft = questionDraft(options, chosen);
   return (
     <div class="sheet-body">
       {/* Without choices this is the Lead's reply, already in the thread above. */}
@@ -210,18 +203,6 @@ function QuestionChoices({ model, question, options }: { model: AppModel; questi
       <SheetFooter skip={() => model.answerText("Skip")} enabled={ready} answer={answer} />
     </div>
   );
-}
-
-// A Claude tool's input: under params in can_use_tool requests, at the top in older records.
-function toolInput(detail: JSONValue): JSONValue | undefined {
-  const params = at(detail, "params");
-  return at(params, "input") ?? at(detail, "input");
-}
-function reason(detail: JSONValue): string | null {
-  const said = [text(at(at(detail, "params"), "reason")), text(at(toolInput(detail), "description"))].find((t) => t !== "") ?? null;
-  // Claude runs sandboxed Bash without asking, so its Bash approvals are retries outside the sandbox.
-  if (!flag(at(toolInput(detail), "dangerouslyDisableSandbox"))) return said;
-  return ["Runs outside Claude Code's sandbox.", said].filter(Boolean).join(" ");
 }
 
 function ApprovalChoices({ model, prompt }: { model: AppModel; prompt: ApprovalPrompt }) {
@@ -259,7 +240,7 @@ function ApprovalChoices({ model, prompt }: { model: AppModel; prompt: ApprovalP
     else model.action({ kind: "respondNative", response: choices[chosen]!.response });
   };
   useNumberKeys(titles.length, (index) => { setChosen(index); setTyped(""); });
-  const said = reason(prompt.detail);
+  const said = approvalReason(prompt.detail);
   return (
     <div class="sheet-body">
       <SheetTitle>{title}</SheetTitle>

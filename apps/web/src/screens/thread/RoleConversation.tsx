@@ -2,7 +2,7 @@
 // role did, and what it said. Read only: the user talks to the Lead.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
-  canRewind, loadAttemptFiles, missingReason, noAttemptFiles, showsChanges, type AttemptFiles,
+  attemptFilesKey, canRewind, loadAttemptFiles, missingReason, noAttemptFiles, showsChanges, type AttemptFiles,
 } from "../../app/attemptFiles";
 import { clock } from "../../app/format";
 import type { AppModel } from "../../app/model";
@@ -147,8 +147,7 @@ function useAttemptFiles(model: AppModel, attempt: number): AttemptFiles {
   const [files, setFiles] = useState<AttemptFiles>(noAttemptFiles);
   const latest = useRef(files);
   latest.current = files;
-  const key = useStore(model.store, (s) =>
-    `${s.selected}:${s.control?.session ?? ""}:${s.control?.running === true}:${s.control?.workflow_revision ?? 0}`);
+  const key = useStore(model.store, attemptFilesKey);
   useEffect(() => {
     const { selected, control } = model.store.state;
     if (selected === null || !control) return;

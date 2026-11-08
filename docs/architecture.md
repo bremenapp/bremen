@@ -5,14 +5,12 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 ## 계층과 의존 방향
 
 - `crates/app-core`는 SQLite 기록·팀 설정 사본·입력 전달·공식 CLI 연결·프로세스 소유권·워크트리를 관리한다.
-- `crates/app-desktop`은 로컬 호스트 요청, 백그라운드 생성·메타데이터 조회, C 브리지와 앱 종료를 관리하며 코어를 호출한다.
-- `apps/macos/NativeRequests.swift`는 호스트 요청을, `apps/macos/NativeTypes.swift`는 응답과 화면 데이터의 의미를 정의한다. `apps/macos/NativeClient.swift`와 `apps/macos/Bridge`가 Swift와 C 경계를 연결하며, C 경계와 Tauri 명령은 `crates/app-desktop/src/bridge.rs`의 같은 `request`를 부른다.
-- 나머지 `apps/macos`는 화면·알림·창·절전 처리를 맡는다. 실행 사실은 Native 응답에서 읽고 화면 문자열로 실행 여부를 판단하지 않는다.
-- 화면과 앱 껍데기는 SwiftUI에서 Tauri 껍데기와 웹 페이지로 옮기는 중이다. 옮기는 동안 `scripts/build-macos.sh`의 기본 빌드는 Swift 앱이고, `--tauri`가 새 앱을 같은 번들 ID와 서명으로 만든다. 웹 페이지에는 사이드바·섬·새 작업·작업과 Chat·Settings·Teams·한도 카드가 있고, 오른쪽 패널·역할 대화·변경 파일 표시는 아직 Swift에만 있다.
-- `apps/web`은 TypeScript와 Preact로 쓴 페이지다. `scripts/build-web.sh`가 esbuild로 페이지를 묶고, `apps/shell`이 빌드할 때 묶인 페이지를 실행 파일에 넣는다. 페이지가 화면 상태를 가지며, `apps/web/src/native/types.ts`의 스키마 하나가 Native 응답의 타입과 런타임 검사를 함께 정의한다.
-- `apps/shell`은 Tauri 껍데기다. 창 하나에 웹뷰 하나를 앱이 끝날 때까지 두고, 페이지의 `core` 요청을 전용 스레드에서 `app-desktop`의 `request`로 그대로 넘기며, 변경 알림은 `observe`로 받아 이벤트로 전한다. 메인 창의 권한(`apps/shell/capabilities/main.json`)은 Bremen 명령과 이벤트 수신뿐이고, 플러그인은 Rust에서만 부른다.
+- `crates/app-desktop`은 로컬 호스트 요청, 백그라운드 생성·메타데이터 조회와 앱 종료를 관리하며 코어를 호출한다. `crates/app-desktop/src/bridge.rs`의 `request`가 JSON 요청 하나를 받아 `{ok, data | error}` 응답을 돌려주고, `observe`가 변경 알림을 넘긴다.
+- 실행 사실은 Native 응답에서 읽고 화면 문자열로 실행 여부를 판단하지 않는다.
+- `apps/web`은 TypeScript와 Preact로 쓴 페이지다. `scripts/build-web.sh`가 esbuild로 페이지와 `apps/web/fonts`의 글꼴을 묶고, `apps/shell`이 빌드할 때 묶인 페이지를 실행 파일에 넣는다. 페이지가 화면 상태를 가지며, `apps/web/src/native/requests.ts`가 호스트 요청을, `apps/web/src/native/types.ts`의 스키마 하나가 Native 응답의 타입·런타임 검사와 화면 데이터의 의미를 함께 정의한다.
+- `apps/shell`은 Tauri 껍데기다. `scripts/build-macos.sh`가 이 실행 파일에 `apps/shell/Info.plist`와 아이콘을 붙여 번들을 만들고 `product.json`의 번들 ID와 서명으로 서명한다. 창 하나에 웹뷰 하나를 앱이 끝날 때까지 두고, 페이지의 `core` 요청을 전용 스레드에서 `app-desktop`의 `request`로 그대로 넘기며, 변경 알림은 `observe`로 받아 이벤트로 전한다. 메인 창의 권한(`apps/shell/capabilities/main.json`)은 Bremen 명령과 이벤트 수신뿐이고, 플러그인은 Rust에서만 부른다.
 - 첨부 그림은 `apps/shell/src/attachments.rs`의 `attachment` 스킴이 메인 창에만, 데이터 폴더의 첨부 안 파일만 준다. 사용자 정의 스킴은 브라우저 탭을 포함한 모든 웹뷰가 보므로 Tauri의 asset 프로토콜은 쓰지 않는다.
-- 껍데기에는 창·메뉴·종료 확인·절전·Dock 배지·파일 선택·클립보드·알림·외부 링크와 경로 열기만 남긴다. tao가 처리하지 않는 `applicationShouldTerminate:`는 `apps/shell/src/native.rs`가 앱 델리게이트에 더해, Dock이나 로그아웃의 종료도 페이지의 확인을 거친다. 어떤 경로로 끝나든 종료 이벤트에서 코어 종료를 끝까지 부른다.
+- 껍데기에는 창·메뉴·종료 확인·절전·Dock 배지·파일 선택·클립보드·알림·외부 링크와 경로 열기만 남긴다. tao가 처리하지 않는 `applicationShouldTerminate:`는 `apps/shell/src/native.rs`가 앱 델리게이트에 더해, 메뉴의 Quit·Dock·로그아웃의 종료가 모두 페이지의 확인을 거친다. 이 요청은 나중에 답하고, 페이지가 실행 중인 일을 확인해 질문할 것이 없으면 코어를 멈춘 뒤 `end_quit`으로 종료를 허락해 로그아웃이 이어지며, 질문할 것이 있으면 먼저 거절한 뒤 창을 띄워 묻는다. 어떤 경로로 끝나든 종료 이벤트에서 코어 종료를 끝까지 부른다.
 
 ## 웹 화면
 
@@ -22,7 +20,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - 코어 요청은 `apps/web/src/native/requests.ts`의 요청 함수와 `call`로만 보낸다. 디버그 빌드는 모든 응답을 스키마로 검사하고 릴리스 빌드는 검사하지 않는다. 껍데기 기능은 `apps/web/src/native/host.ts`의 `native`, 껍데기 이벤트는 `on`으로 받는다.
 - 코어의 변경 알림은 `core-changed` 이벤트로 오고 `AppModel.changed`가 범위별로 다시 읽을 것을 표시한다. 다시 읽기는 타이머 하나가 모아 범위마다 한 번만 보내고, 실패한 범위만 따로 물러난다. 화면은 직접 다시 읽지 않는다.
 - 공통 부품은 `apps/web/src/ui`에 있다. 버튼은 `Button`(`tactile`로 row·ghost·solid·plain, `data-tip`으로 도움말), 고르기는 `Chooser` 팝오버 하나, 동작 메뉴와 오른쪽 클릭은 `showMenu`의 시스템 메뉴, 확인 창은 `showDialog`·`present`, 모델 글은 `Markdown`, 접는 긴 글은 `Folded`, 역할 표시는 `RoleTile`, 상태 표시는 `Spinner`·`TurnDot`·`ProblemMark`, 기호는 `Icon`·`Glyph`·`ProviderMark`, 둘이나 셋 중 하나 고르기는 `Segments`, 사용량 다시 읽기는 `UsageRefreshButton`을 쓴다. 바뀐 파일 줄은 `FileRow`·`FileCounts`, diff는 `DiffView`, 워크스페이스 파일 미리보기는 `FilePreview`·`DraftPreview`, 입력창 공통 부분(높이, 붙여 넣은 파일, 첨부 칩, 오류 줄)은 `messageBox`, 초 단위로 바뀌는 시각은 `useNow`가 맡는다. 글을 보내는 입력창은 `sendsOnReturn`을 붙여 한글 조합 중 Return을 조합 확정 뒤 보내기로 처리하고, Return이나 화살표를 받는 다른 처리기는 먼저 `composingKey`로 조합 중인 키를 거른다.
-- 색·글자·간격 토큰은 `apps/web/src/ui/theme.css`의 CSS 변수이고, 밝은 모양과 어두운 모양을 같은 이름으로 정의한다. 화면 CSS는 모양에 따라 달라지는 색을 직접 쓰지 않고 토큰을 쓴다. Swift 코드의 `Product decision:` 주석은 그 치수나 동작을 옮긴 CSS나 코드 옆으로 함께 옮긴다.
+- 색·글자·간격 토큰은 `apps/web/src/ui/theme.css`의 CSS 변수이고, 밝은 모양과 어두운 모양을 같은 이름으로 정의한다. 화면 CSS는 모양에 따라 달라지는 색을 직접 쓰지 않고 토큰을 쓴다. 화면 치수와 동작 상수에는 그 CSS나 코드 옆에 `Product decision:` 주석을 둔다.
 - effort 값과 한도 카드의 판단(다시 확인 가능 여부, 답의 전송 형태)은 `apps/web/src/app/effort.ts`의 순수 함수로 두고 시험한다. Settings와 Teams는 머리 줄 없이 Settings는 위 24pt 띠로, Teams는 목록 열 전체로 창을 옮긴다.
 - 페이지 시험은 `apps/web/tests`에 `node:test`로 쓰고 `scripts/build-web.sh --check`가 형 검사와 함께 돌린다. 껍데기와 코어가 필요한 시험은 `apps/web/tests/support/shell.ts`의 가짜 껍데기로 명령과 코어 응답을 정해 `AppModel`을 그대로 돌린다. 화면 그리기는 실제 앱에서 확인한다.
 
@@ -99,8 +97,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - 화면 응답에서 제외한 모델 가용성 정보·작업 폴더 기준값·프롬프트 측정값은 코어 판단과 저장 이력에 남긴다. 역할 편집은 화면에 보이지 않는 실행 속성도 왕복 보존하며 저장 형식은 바꾸지 않는다.
 - `apps/web/src/app/attemptFiles.ts`는 열린 역할 호출의 스냅숏·변경 파일을 읽고, 역할 대화(`apps/web/src/screens/thread/RoleConversation.tsx`)와 스레드 끝의 결과·복원 줄(`apps/web/src/screens/thread/Result.tsx`)은 오른쪽 패널(`apps/web/src/screens/panel/Panel.tsx`)의 파일 diff 화면을 재사용한다. diff는 `apps/web/src/app/diff.ts`가 patch를 옛·새 줄 번호가 있는 행으로 바꾸고 `apps/web/src/ui/DiffView.tsx`가 그린다. diff 줄 코멘트는 `apps/web/src/app/review.ts`가 페이지 안에 모으고 위치 정보를 붙인 메시지 글을 결정적으로 만들어 `AppModel.sendReview`로 기존 메시지 요청에 보낸다. 봤음 표시는 `apps/web/src/app/viewed.ts`가 파일 diff의 지문과 함께 페이지 저장소에 두고, 대화 속 파일 경로는 `apps/web/src/app/paths.ts`가 작업 폴더 파일 목록과 변경 목록에 있는 것만 링크로 정한다. Open 메뉴의 앱 아이콘은 셸의 `native::app_icon`이 NSWorkspace 아이콘에서 만든다. 복원 상태와 이후 역할 호출 수는 코어가 저장 기록에서 읽어 Native 작업 응답으로 전달한다.
 - Diff의 동시 변경 검사는 `crates/app-core/src/presentation/workspace_read.rs`에 둔다. 비교 뒤 작업 활동이 바뀌면 파일 목록 대신 `updating`을 반환하며, 표시에서 쓰지 않는 파일별 작성자 계산은 하지 않는다.
-- 화면 담당자는 승인 선택지·요청 역할과 대기 수·Plan 출처·멈춤 사유·Chat 설정·역할 중단과 복원·실행 시간·서버 목록과 중단을 연결한다. 코어 구현과 화면 연결·실구독 검증은 별도로 확인한다.
-- `scripts/check-native-core.sh`는 화면과 독립적으로 Native 응답을 디코딩하고 Swift와 웹 페이지가 만든 요청을 Rust로 되돌려 확인한다. 검사 코드는 `apps/macos/Bridge/CoreContractCheck.swift`와 `apps/web/contract/check.ts`에 둔다.
+- `scripts/check-contract.sh`는 화면 없이 실제 호스트 응답을 웹 페이지의 스키마로 검사하고, 페이지가 만든 요청을 Rust로 되돌려 확인한다. 검사 코드는 `apps/web/contract/check.ts`에 둔다.
 - `tools/test-cli`는 실제 샌드박스 검사에 쓰는 Codex·Claude의 npm 의존성과 잠금 파일을 둔다. 일반 검사는 모의 CLI를 사용하고, `scripts/check.sh`의 전체 검사는 `scripts/check-cli.sh`를 별도 단계로 실행해 파일·프로세스 보호와 승인 범위를 확인하며, `.github/dependabot.yml`의 업데이트 PR도 같은 전체 검사를 거친다.
 
 ## 앱 안 브라우저

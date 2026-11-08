@@ -1,16 +1,15 @@
 #!/bin/sh
 set -eu
 
-# Usage: scripts/build-macos.sh [--debug] [--tauri]
+# Usage: scripts/build-macos.sh [--debug]
 #
-# Builds the Rust library and the Swift app, then assembles and signs
-# target/macos/<release|debug>/Bremen.app. Run this script rather than a bare
-# swift build after a Rust change, since SwiftPM does not notice a rebuilt
-# library. --tauri builds the Tauri shell (apps/shell) with the web page
-# (scripts/build-web.sh, which needs Node.js and npm) instead; the screens are
-# moving there, and it replaces the Swift app once they all work.
-# product.json supplies the display name, repository URL and fixed installation
-# IDs. Keep its bundle/storage IDs and signing identity across future renames.
+# Builds the web page (scripts/build-web.sh, which needs Node.js and npm) and
+# the Tauri shell (apps/shell) that embeds it, then assembles and signs
+# target/macos/<release|debug>/Bremen.app. --debug keeps the page readable and
+# validates every host reply.
+#
+# product.json supplies the display name and fixed installation IDs. Keep its
+# bundle/storage IDs and signing identity across future renames.
 #
 # macOS ties folder access to the code signature. The app is signed with the
 # APP_SIGN_IDENTITY identity (default "Bremen Dev") when the keychain has it,
@@ -28,60 +27,36 @@ cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] || { printf '%s\n' 'Build the native app on macOS.' >&2; exit 1; }
 export MACOSX_DEPLOYMENT_TARGET=26.0
 profile=release
-shell=swift
 for argument in "$@"; do
   case "$argument" in
     --debug) profile=debug ;;
-    --tauri) shell=tauri ;;
-    *) printf '%s\n' 'Usage: scripts/build-macos.sh [--debug] [--tauri]' >&2; exit 1 ;;
+    *) printf '%s\n' 'Usage: scripts/build-macos.sh [--debug]' >&2; exit 1 ;;
   esac
 done
 release=--release web=
 [ "$profile" = release ] || { release= web=--debug; }
 name=$(python3 -I -c 'import json; print(json.load(open("product.json"))["display_name"])')
 app="target/macos/$profile/$name.app"
-if [ "$shell" = tauri ]; then
-  ./scripts/build-web.sh $web
-  cargo build -p app-shell $release --locked
-  bin="target/$profile"
-else
-  cargo build -p app-desktop $release --locked
-  # Package.swift links target/$profile/libapp_desktop.a for the matching configuration.
-  # SwiftPM does not track that library as a link input, so remove an app older
-  # than it to make swift build relink without recompiling Swift.
-  bin="$(swift build -c "$profile" --show-bin-path)"
-  if [ "target/$profile/libapp_desktop.a" -nt "$bin/DesktopApp" ]; then rm -f "$bin/DesktopApp"; fi
-  swift build -c "$profile" --product DesktopApp
-fi
+./scripts/build-web.sh $web
+cargo build -p app-shell $release --locked
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-python3 -I - "$app/Contents/Info.plist" "$shell" <<'PY'
+python3 -I - "$app/Contents/Info.plist" <<'PY'
 import json
 import plistlib
 import sys
 from pathlib import Path
 
 product = json.loads(Path("product.json").read_text())
-info = plistlib.loads(Path("apps/macos/Info.plist").read_bytes())
-# The Tauri shell embeds its fonts in the page.
-if sys.argv[2] == "tauri":
-    info.pop("ATSApplicationFontsPath", None)
+info = plistlib.loads(Path("apps/shell/Info.plist").read_bytes())
 info.update(CFBundleName=product["display_name"],
             CFBundleDisplayName=product["display_name"],
-            CFBundleIdentifier=product["bundle_id"],
-            AppRepositoryURL=product["repository_url"],
-            AppStorageIdentifier=product["storage_id"],
-            UTExportedTypeDeclarations=[{
-                "UTTypeIdentifier": product["storage_id"] + ".pane-item",
-                "UTTypeDescription": product["display_name"] + " panel item",
-                "UTTypeConformsTo": ["public.data"],
-            }])
+            CFBundleIdentifier=product["bundle_id"])
 Path(sys.argv[1]).write_bytes(plistlib.dumps(info, sort_keys=False))
 PY
-# The Tauri shell embeds the page and its fonts; the Swift app reads its fonts here.
-[ "$shell" = tauri ] || cp -R apps/macos/Fonts "$app/Contents/Resources/Fonts"
-cp apps/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
-cp "$bin/DesktopApp" "$app/Contents/MacOS/DesktopApp"
+# The shell embeds the page and its fonts.
+cp apps/shell/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+cp "target/$profile/DesktopApp" "$app/Contents/MacOS/DesktopApp"
 # A stable identity keeps the designated requirement, and the folder access
 # macOS ties to it, across rebuilds; an ad hoc signature changes on every build.
 identity="${APP_SIGN_IDENTITY:-$(python3 -I -c 'import json; print(json.load(open("product.json"))["signing_identity"])')}"

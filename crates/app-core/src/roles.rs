@@ -184,7 +184,7 @@ pub struct RoleBinding {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CompositionKind {
-    /// Stored and sent as `saved_team`, the name the Swift app decodes.
+    /// Stored and sent as `saved_team`, the name the page decodes.
     #[default]
     #[serde(rename = "saved_team")]
     Saved,

@@ -6,10 +6,11 @@ set -eu
 # Both modes first run scripts/check-docs.sh, which reads only text files.
 # Without --all, checks only what changed from origin/main (commits, staged,
 # unstaged and untracked files): Rust edits run fmt, Clippy and the unit tests
-# of the changed modules plus changed integration test files; Swift or bridge
-# edits run the native checks; Tauri shell edits run the Rust lints; web page
-# edits type-check and test the page, and edits to its Native contract also
-# run the native checks. --all runs every check, letting Cargo run test
+# of the changed modules plus changed integration test files; desktop host
+# edits also run the Native contract check; Tauri shell edits run the Rust
+# lints; web page edits type-check and test the page, and edits to its Native
+# contract also run the contract check. --all runs every check, also builds
+# the debug app bundle, and lets Cargo run test
 # binaries in sequence with at most four cases at once. Short process-readiness
 # cases run separately; concurrent CLI and Git checks inside each case stay enabled.
 # It waits while another checkout on this Mac runs --all so the full runs do
@@ -42,13 +43,13 @@ case "${1-}" in
 esac
 
 # The tree fixes every file, lock files included. Outside it, these tools
-# change results: the OS and Xcode run the native checks, Node.js the page and
+# change results: the OS and Xcode build and sign the app, Node.js the page and
 # the locked CLIs, both Pythons the scripts and fixtures, rustc the Rust checks.
 pass_key() {
   [ -z "$(git status --porcelain)" ] || return 0
   printf '%s %s\n' "$(git rev-parse 'HEAD^{tree}')" "$(
     {
-      sw_vers -buildVersion; xcrun swift --version 2>&1; node --version
+      sw_vers -buildVersion; xcrun clang --version 2>&1; node --version
       python3 --version; /usr/bin/python3 --version; rustc -V
     } | shasum | cut -c1-16
   )"
@@ -150,7 +151,8 @@ if [ -n "$all" ]; then
   step serial-tests serial_tests
   step cli-compatibility ./scripts/check-cli.sh
   step web ./scripts/build-web.sh --check
-  step macos ./scripts/test-macos.sh
+  step contract ./scripts/check-contract.sh
+  step app ./scripts/build-macos.sh --debug
   # Record the pass only if no file changed during the run.
   if [ -n "$key" ] && [ "$(pass_key)" = "$key" ]; then
     { tail -n 99 "$passes" 2> /dev/null || :; printf '%s\n' "$key"; } > "$passes.new"
@@ -161,11 +163,11 @@ fi
 
 base=$(git merge-base HEAD origin/main 2> /dev/null || git merge-base HEAD main)
 changed=$({ git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u)
-rust= swift= web= core_lib= core_tests= desktop=
+rust= contract= web= core_lib= core_tests= desktop=
 for path in $changed; do
   case $path in
     *.md | docs/* | .claude/* | .gitignore | scripts/check-docs.sh) ;;
-    product.json) rust=1 core_lib=all desktop=1 swift=1 ;;
+    product.json) rust=1 core_lib=all desktop=1 contract=1 ;;
     Cargo.toml | Cargo.lock | rust-toolchain.toml | rustfmt.toml | clippy.toml)
       rust=1 core_lib=all desktop=1 ;;
     crates/app-core/src/lib.rs | crates/app-core/Cargo.toml) rust=1 core_lib=all ;;
@@ -189,22 +191,22 @@ for path in $changed; do
         */*) core_tests="$core_tests $(grep -lw "${file%%/*}" crates/app-core/tests/*.rs | sed 's#.*/##; s#\.rs$##')" ;;
         *) core_tests="$core_tests ${file%.rs}" ;;
       esac ;;
-    crates/app-desktop/*) rust=1 desktop=1 swift=1 ;;
-    apps/macos/* | Package.swift | scripts/test-macos.sh | scripts/build-macos.sh) swift=1 ;;
-    apps/shell/*) rust=1 ;;
-    # The Native contract check in test-macos.sh reads these.
+    crates/app-desktop/*) rust=1 desktop=1 contract=1 ;;
+    scripts/check-contract.sh) contract=1 ;;
+    apps/shell/* | scripts/build-macos.sh) rust=1 ;;
+    # The Native contract check reads these.
     apps/web/src/native/* | apps/web/contract/* | apps/web/package.json | apps/web/package-lock.json)
-      web=1 swift=1 ;;
+      web=1 contract=1 ;;
     apps/web/* | scripts/build-web.sh) web=1 ;;
     tools/rust-style/*) rust=1 ;;
-    scripts/check.sh | .github/workflows/core.yml) rust=1 swift=1 ;;
+    scripts/check.sh | .github/workflows/core.yml) rust=1 contract=1 ;;
     *) printf '%s\n' "$path changes the build or checks; running --all."; exec "$0" --all ;;
   esac
 done
 
 step docs ./scripts/check-docs.sh
 step context-report python3 scripts/analyze-claude-context.py --self-test
-if [ -z "$rust$swift$web" ]; then
+if [ -z "$rust$contract$web" ]; then
   printf '%s\n' 'Nothing to check: no code changed from origin/main. Run with --all for every check.'
   exit 0
 fi
@@ -232,4 +234,4 @@ for filter in $core_lib; do
 done
 [ -z "$desktop" ] || step desktop-tests cargo test -p app-desktop --all-targets --locked
 [ -z "$web" ] || step web ./scripts/build-web.sh --check
-[ -z "$swift" ] || step macos ./scripts/test-macos.sh
+[ -z "$contract" ] || step contract ./scripts/check-contract.sh

@@ -120,11 +120,18 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             // wry 0.57 reports the drop in points, which tauri-runtime-wry
             // 2.12 labels physical; converting with the scale would halve it
             // on Retina. Points are the page's CSS pixels at zoom 1.
-            let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+            let mut paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+            // A picture that is not a file waits in the paste folder until imported.
+            let temporary = paths.is_empty();
+            if temporary {
+                let saved = native::pasteboard::dragged_png()
+                    .and_then(|png| commands::save_pasted("Image.png", &png).ok());
+                paths.extend(saved);
+            }
             let _ = events.emit_to(
                 MAIN,
                 "attach",
-                serde_json::json!({ "paths": paths, "x": position.x, "y": position.y }),
+                serde_json::json!({ "paths": paths, "temporary": temporary, "x": position.x, "y": position.y }),
             );
         }
         _ => {}
@@ -132,11 +139,15 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     Ok(window)
 }
 
-// Tells the page only when whether it is seen, or whether the app is active,
-// changed; a live resize sends many window events.
-fn visibility(window: &WebviewWindow, active: bool) {
+// Tells the page only when whether the window is open, or whether the app is
+// active in it, changed; a live resize sends many window events. A minimized
+// window stays open, so its task stays attached, but is not active.
+fn visibility(window: &WebviewWindow, focused: bool) {
     static LAST: Mutex<Option<(bool, bool)>> = Mutex::new(None);
-    let visible = window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false);
+    // AppKit counts a minimized window as not visible.
+    let minimized = window.is_minimized().unwrap_or(false);
+    let visible = minimized || window.is_visible().unwrap_or(false);
+    let active = focused && visible && !minimized;
     if let Ok(mut last) = LAST.lock() {
         if *last == Some((visible, active)) {
             return;

@@ -29,6 +29,13 @@ export function TaskScreen({ model, id }: { model: AppModel; id: number }) {
   // file the panel shows. Both belong to this task: the screen remounts per task.
   const [role, setRole] = useState<string | null>(null);
   const [file, setFile] = useState<PanelFile>(null);
+  // Opening this task again, from the sidebar or a notification, goes back to
+  // the Lead conversation and closes the panel's file.
+  const revision = useStore(model.store, (s) => s.selectionRevision);
+  useEffect(() => {
+    setRole(null);
+    setFile(null);
+  }, [revision]);
   const shows = open && !chat;
   // A file closes with the panel, however it closes.
   if (!shows && file !== null) setFile(null);

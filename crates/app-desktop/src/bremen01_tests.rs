@@ -387,7 +387,7 @@ fn removed_screen_requests_are_rejected_at_the_host_boundary() {
 
 #[test]
 #[ignore = "requires APP_NATIVE_CONTRACT_CHECK; offline Native DTO contract only"]
-fn native_contract_matches_swift() -> Result<()> {
+fn native_contract_matches_the_page() -> Result<()> {
     let (call_snapshots, call_diff, workspace_restore) = snapshot_native_replies()?;
     let checker =
         std::env::var_os("APP_NATIVE_CONTRACT_CHECK").context("missing Native contract checker")?;
@@ -474,16 +474,11 @@ fn native_contract_matches_swift() -> Result<()> {
         "Native core checker failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let mut requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    // The web page also asks for a folder's files for @, which the Swift app
-    // does not; it comes after the requests both apps make.
-    if requests.len() == 15 {
-        let files = requests.pop().expect("a fifteenth request was counted");
-        assert!(
-            matches!(&files, Request::WorkspaceFiles { path } if path.as_os_str() == "/tmp/offline-contract")
-        );
-    }
-    assert_eq!(requests.len(), 14);
+    let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(requests.len(), 15);
+    assert!(
+        matches!(&requests[14], Request::WorkspaceFiles { path } if path.as_os_str() == "/tmp/offline-contract")
+    );
     assert!(matches!(&requests[10], Request::AttemptSnapshots { .. }));
     assert!(matches!(&requests[11], Request::AttemptDiff { .. }));
     assert!(matches!(

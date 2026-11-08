@@ -4,9 +4,9 @@
 //! Creating or editing a crew never starts a provider or makes a model call.
 //!
 //! The database tables (`teams`, `team_revisions`, `team_default`, `team_roles`,
-//! `task_teams`), the stored JSON keys and the Rust–Swift wire names (`team`,
+//! `task_teams`), the stored JSON keys and the Native wire names (`team`,
 //! `saved_team`, `default_team`, `teams`) predate the crew vocabulary and stay
-//! unchanged so saved data and the Swift app keep working without a migration.
+//! unchanged so saved data keeps working without a migration.
 use crate::store;
 use crate::store::Store;
 use crate::{

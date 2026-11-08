@@ -4,32 +4,16 @@
 )]
 
 //! The diagnostics log as the app sees it: one process, one data folder, the
-//! C entry point. Runs alone in this binary so no other host retargets the log.
+//! shell's request entry point. Runs alone in this binary so no other host
+//! retargets the log.
 #![cfg(target_os = "macos")]
-extern crate app_desktop;
 
 use serde_json::{json, Value};
-use std::ffi::{c_char, CStr, CString};
 use std::fs;
 use std::time::{Duration, Instant};
 
-extern "C" {
-    fn app_desktop_request(input: *const c_char) -> *mut c_char;
-    fn app_desktop_free(value: *mut c_char);
-}
-
 fn request(body: Value) -> Value {
-    let input = CString::new(body.to_string()).unwrap();
-    // SAFETY: input is a live NUL-terminated CString for the duration of the request.
-    let output = unsafe { app_desktop_request(input.as_ptr()) };
-    // SAFETY: the bridge returns an owned NUL-terminated response, kept alive until free below.
-    let response = unsafe { CStr::from_ptr(output) }
-        .to_str()
-        .unwrap()
-        .to_owned();
-    // SAFETY: output is the original bridge allocation and is freed exactly once after copying.
-    unsafe { app_desktop_free(output) };
-    serde_json::from_str(&response).unwrap()
+    serde_json::from_str(&app_desktop::request(body.to_string().as_bytes())).unwrap()
 }
 
 #[test]

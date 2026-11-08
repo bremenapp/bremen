@@ -108,3 +108,90 @@ export function userItem(id: string, ordinal: number, text: string, revision = 1
 }
 // Waits for the page's pending promises to settle.
 export const settle = () => new Promise((done) => setTimeout(done, 0));
+
+// A host that answers core requests only when the test says so, in order per
+// op, so tests control stale, failed and late replies.
+export type CoreRequest = { op: string } & Record<string, unknown>;
+export interface DeferredHost {
+  // Every request the page sent, answered or not.
+  readonly sent: CoreRequest[];
+  // Ops answered at once with this data, for reads a test does not watch.
+  readonly auto: Record<string, (request: CoreRequest) => unknown>;
+  // Unanswered requests of an op.
+  count(op: string, match?: (request: CoreRequest) => boolean): number;
+  sentCount(op: string): number;
+  // The oldest unanswered request of an op.
+  request(op: string): CoreRequest;
+  // match picks among requests of the op, oldest first.
+  reply(op: string, data: unknown, match?: (request: CoreRequest) => boolean): Promise<CoreRequest>;
+  fail(op: string, error: string, options?: { staleQuestion?: boolean }): Promise<CoreRequest>;
+  // Answers a raw reply object, such as one that is not a valid reply at all.
+  raw(op: string, reply: unknown): Promise<CoreRequest>;
+}
+export function deferredHost(shell: FakeShell): DeferredHost {
+  const pending: { request: CoreRequest; resolve: (value: unknown) => void }[] = [];
+  const find = (op: string, match: (request: CoreRequest) => boolean = () => true) => {
+    const index = pending.findIndex((p) => p.request.op === op && match(p.request));
+    if (index < 0) throw new Error(`No pending ${op} request; pending: ${pending.map((p) => p.request.op).join(", ")}`);
+    return index;
+  };
+  const answer = async (op: string, reply: unknown, match?: (request: CoreRequest) => boolean) => {
+    const [item] = pending.splice(find(op, match), 1);
+    item!.resolve(reply);
+    await settle();
+    return item!.request;
+  };
+  const host: DeferredHost = {
+    sent: [],
+    auto: {},
+    count: (op, match = () => true) => pending.filter((p) => p.request.op === op && match(p.request)).length,
+    sentCount: (op) => host.sent.filter((r) => r.op === op).length,
+    request: (op) => pending[find(op)]!.request,
+    reply: (op, data, match) => answer(op, { ok: true, data }, match),
+    fail: (op, error, options = {}) => answer(op, { ok: false, error, stale_question: options.staleQuestion === true }),
+    raw: (op, reply) => answer(op, reply),
+  };
+  shell.core = (request) => {
+    const req = request as CoreRequest;
+    host.sent.push(req);
+    const auto = host.auto[req.op];
+    if (auto) return { ok: true, data: auto(req) };
+    return new Promise((resolve) => pending.push({ request: req, resolve }));
+  };
+  return host;
+}
+
+// Waits until a condition holds, failing after a few seconds.
+export async function waitFor(condition: () => boolean, what = "condition", ms = 3000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise((done) => setTimeout(done, 10));
+  }
+}
+export const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+// A nested field of a sent request, for assertions.
+export function field(value: unknown, ...path: string[]): unknown {
+  let current = value;
+  for (const key of path) current = (current as Record<string, unknown> | null | undefined)?.[key];
+  return current;
+}
+
+// A task's execution snapshot naming its roles.
+export function execution(name = "T", roles: { id: string; name: string }[] = []): Record<string, unknown> {
+  return {
+    reference: { id: 1, revision: 1 },
+    config: {
+      name, instructions: "", orchestrator: "lead", preferences: { model: { mode: "auto" }, effort: { mode: "auto" } },
+      roles: roles.map((role) => ({
+        id: role.id, definition: null, name: role.name, instructions: "", symbol: "sparkles", required: false,
+        effort_requires_selection: false, execution: { model: null, effort: null },
+      })),
+      composition: "saved_team", runtime_models: null,
+    },
+  };
+}
+export function storage(): Record<string, unknown> {
+  return { bytes: null, measured_ms: null, error: null };
+}

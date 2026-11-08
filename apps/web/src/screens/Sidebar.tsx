@@ -285,7 +285,7 @@ function UsageMeters({ model, usage }: { model: AppModel; usage: ProviderUsage[]
       <Button class="usage-button" onClick={() => setOpen(!open)} aria-expanded={open}>
         <div class="usage-title">Usage</div>
         {usage.map((reading) => {
-          const shared = sharedWindows(model, reading);
+          const shared = model.sharedWindows(reading);
           const own = reading.windows.filter((w) => w.scope != null && w.used_percent != null);
           return (
             // An old read fades instead of passing for the current value.
@@ -320,13 +320,6 @@ function UsageMeters({ model, usage }: { model: AppModel; usage: ProviderUsage[]
 
 function observed(usage: ProviderUsage): number | null {
   return usage.windows.length ? Math.max(...usage.windows.map((w) => w.observed_ms)) : null;
-}
-// Known spans come first; a reported cap remains visible without a duration.
-// Uncapped, duration-free meters such as usage credits stay in the popover.
-function sharedWindows(model: AppModel, usage: ProviderUsage): Window[] {
-  return usage.windows
-    .filter((w) => w.scope == null && ((w.duration_minutes ?? 0) > 0 || model.cap(usage.provider, usage.account, w.window) !== null))
-    .sort((a, b) => (a.duration_minutes ?? Infinity) - (b.duration_minutes ?? Infinity));
 }
 // At its saved cap, or used up.
 function over(model: AppModel, usage: ProviderUsage, window: Window): boolean {
@@ -382,8 +375,16 @@ function UsagePopover({ model, usage, close }: { model: AppModel; usage: Provide
     const outside = (event: MouseEvent) => {
       if (!(event.target as Element).closest(".usage")) close();
     };
+    // Escape closes it, as a system popover does.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
     window.addEventListener("mousedown", outside);
-    return () => window.removeEventListener("mousedown", outside);
+    window.addEventListener("keydown", escape);
+    return () => {
+      window.removeEventListener("mousedown", outside);
+      window.removeEventListener("keydown", escape);
+    };
   }, []);
   return (
     <div class="usage-popover">

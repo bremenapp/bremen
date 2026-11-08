@@ -8,8 +8,7 @@
 //! A previewed page is the role's, not Bremen's. Its frame has no access to
 //! the window (no same-origin sandbox flag), the shell never gives frames the
 //! IPC key, and the response's CSP lists no IPC address. The script added to
-//! each page keeps a click on a link or a form in place, as the Swift preview
-//! did, and reports the page's width so the preview can shrink it to fit.
+//! each page keeps a click on a link or a form in place and reports the page's width so the preview can shrink it to fit.
 use crate::attachments::{self, refused};
 use crate::window::MAIN;
 use percent_encoding::percent_decode_str;
@@ -23,8 +22,8 @@ pub const SCHEME: &str = "preview";
 // Registered folders, by number. A handful per session; never removed.
 static ROOTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-// A previewed page may load its own files and web resources, as the Swift
-// preview's WebKit view did, but nothing on the IPC addresses.
+// A previewed page may load its own files and web resources, but nothing on
+// the IPC addresses.
 const PAGE_POLICY: &str = "default-src preview: https: data: blob: 'unsafe-inline' 'unsafe-eval'";
 
 // The main window's page, served by Tauri's own scheme on macOS.

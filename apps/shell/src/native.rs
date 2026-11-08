@@ -66,8 +66,8 @@ pub mod defaults {
 
 pub mod pasteboard {
     use objc2_app_kit::{
-        NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardTypeFileURL,
-        NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF,
+        NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardNameDrag,
+        NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF,
     };
     use objc2_foundation::{NSDictionary, NSString, NSURL};
 
@@ -99,11 +99,22 @@ pub mod pasteboard {
     /// A copied picture as PNG, unless text was copied too.
     pub fn image_png() -> Option<Vec<u8>> {
         let board = NSPasteboard::generalPasteboard();
+        // SAFETY: the type is AppKit's own string type constant.
+        if unsafe { board.stringForType(NSPasteboardTypeString) }.is_some() {
+            return None;
+        }
+        png(&board)
+    }
+    /// A dragged picture that is not a file, such as one from a web page, as PNG.
+    pub fn dragged_png() -> Option<Vec<u8>> {
+        // SAFETY: the name is AppKit's own drag pasteboard constant.
+        png(&NSPasteboard::pasteboardWithName(unsafe {
+            NSPasteboardNameDrag
+        }))
+    }
+    fn png(board: &NSPasteboard) -> Option<Vec<u8>> {
         // SAFETY: the types are AppKit's own pasteboard type constants.
         unsafe {
-            if board.stringForType(NSPasteboardTypeString).is_some() {
-                return None;
-            }
             if let Some(png) = board.dataForType(NSPasteboardTypePNG) {
                 return Some(png.to_vec());
             }
@@ -311,21 +322,25 @@ pub mod notifications {
 /// Quitting from the Dock, by logging out or by any other quit request asks
 /// first while work runs, as the menu's Quit does. tao, under Tauri, does not
 /// answer `applicationShouldTerminate:`, so the shell adds it to tao's app
-/// delegate: an unconfirmed quit is cancelled and handed to the page, which
-/// asks, stops the core and then exits for real.
+/// delegate: an unconfirmed quit is answered later and handed to the page,
+/// which asks, stops the core and then answers. Answering later rather than
+/// cancelling lets a logout or restart go on once the app agreed to quit.
 pub mod terminate {
-    use crate::window::{send_command, APP};
+    use crate::window::{APP, MAIN};
     use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
     use objc2::{ffi, sel};
     use objc2_app_kit::NSApplication;
     use objc2_foundation::MainThreadMarker;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri::Emitter;
 
     static CONFIRMED: AtomicBool = AtomicBool::new(false);
+    // macOS waits for the page's answer to a termination request.
+    static WAITING: AtomicBool = AtomicBool::new(false);
 
-    // NSApplicationTerminateReply: cancel, now.
-    const CANCEL: usize = 0;
+    // NSApplicationTerminateReply: now, later.
     const NOW: usize = 1;
+    const LATER: usize = 2;
 
     extern "C-unwind" fn should_terminate(
         _this: *mut AnyObject,
@@ -335,15 +350,29 @@ pub mod terminate {
         if CONFIRMED.load(Ordering::Relaxed) {
             return NOW;
         }
+        WAITING.store(true, Ordering::Relaxed);
+        // The page shows the window only if it has something to ask.
         if let Some(app) = APP.get() {
-            send_command(app, "quit");
+            let _ = app.emit_to(MAIN, "command", "quit");
         }
-        CANCEL
+        LATER
     }
 
-    /// The page decided to quit; the next termination request goes through.
-    pub fn confirm() {
-        CONFIRMED.store(true, Ordering::Relaxed);
+    /// The page's answer to a quit request. A yes after macOS stopped
+    /// waiting, once the page asked the user, quits again, now confirmed.
+    pub fn answer(quit: bool) {
+        if quit {
+            CONFIRMED.store(true, Ordering::Relaxed);
+        }
+        let Some(main) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(main);
+        if WAITING.swap(false, Ordering::Relaxed) {
+            app.replyToApplicationShouldTerminate(quit);
+        } else if quit {
+            app.terminate(None);
+        }
     }
 
     pub fn install() {

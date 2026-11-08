@@ -4,6 +4,7 @@
 import type { ComponentChildren, JSX } from "preact";
 import { memo } from "preact/compat";
 import { useContext, useMemo, useReducer, useState } from "preact/hooks";
+import { replyFlight } from "../../app/flight";
 import { basename, clock, modelTitle } from "../../app/format";
 import { questionHeadingLength, type TrunkEntry } from "../../app/thread";
 import { assetURL } from "../../native/host";
@@ -28,6 +29,8 @@ export interface RowProps {
   // A live Lead entry while the Lead itself thinks or works, not while it
   // waits on a role.
   readonly leadWorking: boolean;
+  // The latest user message, which a delivered queued message moves into.
+  readonly lastUser: boolean;
   // Told before a fold changes height, so the thread keeps its place.
   readonly hold: () => void;
   readonly openRole: (id: string) => void;
@@ -56,14 +59,16 @@ export const Row = memo(function Row(props: RowProps) {
   );
 }, (a, b) => a.entry.revision === b.entry.revision && a.entry.id === b.entry.id && a.continues === b.continues
   && a.joined === b.joined && a.doneShown === b.doneShown && a.chat === b.chat && a.opened === b.opened
-  && a.leadWorking === b.leadWorking);
+  && a.leadWorking === b.leadWorking && a.lastUser === b.lastUser);
 
-function content({ entry, continues, joined, chat, leadWorking, openRole }: RowProps): JSX.Element {
+function content({ entry, continues, joined, chat, leadWorking, openRole, lastUser }: RowProps): JSX.Element {
   const value = entry.value;
   if ("gap" in value) {
     return <div class="gap-line"><Icon name="triangle" size={11} />{value.gap.text}</div>;
   }
-  if ("user" in value) return <UserBubble text={value.user.text} delivery={value.user.delivery ?? null} />;
+  if ("user" in value) {
+    return <UserBubble text={value.user.text} delivery={value.user.delivery ?? null} flight={lastUser} />;
+  }
   if ("notice" in value) return <div class="notice-line">{value.notice.text}</div>;
   if ("problem" in value) return <div class="problem-line selectable">{value.problem.text}</div>;
   if ("question" in value) {
@@ -196,11 +201,11 @@ export function attachedMessage(text: string): { body: string; files: { name: st
 // Product decision: a sent message folds after 8 lines so a long paste doesn't
 // push the thread away; Show more opens it in place.
 const FOLD_LINES = 8;
-function UserBubble({ text, delivery }: { text: string; delivery: string | null }) {
+function UserBubble({ text, delivery, flight }: { text: string; delivery: string | null; flight: boolean }) {
   const message = attachedMessage(text);
   return (
     <div class="user">
-      <div class="user-bubble">
+      <div class="user-bubble" style={flight ? replyFlight(text) : undefined}>
         {message.files.map((file) => <AttachedPreview key={file.path} name={file.name} path={file.path} />)}
         {message.body ? (
           <Folded lines={FOLD_LINES} ground="var(--soft)">

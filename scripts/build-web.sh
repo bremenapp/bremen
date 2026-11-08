@@ -7,7 +7,7 @@ set -eu
 # into target/web for scripts/build-macos.sh (--debug keeps it readable and
 # validates every host reply). --check type-checks the page and runs its tests;
 # --contract bundles the Native contract checker that
-# scripts/check-native-core.sh runs. Needs Node.js 20 or later and npm.
+# scripts/check-contract.sh runs. Needs Node.js 20 or later and npm.
 cd "$(dirname "$0")/../apps/web"
 command -v npm > /dev/null || { printf '%s\n' 'Install Node.js 20 or later to build the page.' >&2; exit 1; }
 # Reinstall only when the lock changed since the last install.

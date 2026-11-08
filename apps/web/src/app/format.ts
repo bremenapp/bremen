@@ -55,7 +55,7 @@ export function stamp(ms: number): string {
   return `${date.toLocaleDateString("en-US", { weekday: "short" })} ${time}`;
 }
 
-// Swift's String.capitalized: each word's first letter up, the rest down.
+// Each word's first letter up, the rest down.
 export function capitalized(text: string): string {
   return text.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 }
