@@ -20,12 +20,21 @@ pub struct Notice {
     pub tasks: Option<Vec<i64>>,
 }
 
+// Task hints already sent since the last request.
+#[derive(Default)]
+enum PendingTasks {
+    #[default]
+    None,
+    Some(BTreeSet<i64>),
+    Every,
+}
+
 #[derive(Default)]
 struct Observer {
     callback: Option<ChangeCallback>,
+    // HOME and STORAGE hints already sent since the last request.
     pending: u32,
-    // With TASK pending: the tasks already notified, or None for every task.
-    pending_tasks: Option<BTreeSet<i64>>,
+    pending_tasks: PendingTasks,
 }
 impl Observer {
     fn queue(&mut self, notice: Notice) -> Option<(ChangeCallback, Notice)> {
@@ -34,15 +43,19 @@ impl Observer {
             scopes: notice.scopes & !TASK & !self.pending,
             tasks: None,
         };
-        let every_task_pending = self.pending & TASK != 0 && self.pending_tasks.is_none();
-        if notice.scopes & TASK != 0 && !every_task_pending {
-            match notice.tasks {
-                None => {
-                    self.pending_tasks = None;
+        if notice.scopes & TASK != 0 {
+            let pending = std::mem::take(&mut self.pending_tasks);
+            self.pending_tasks = match (pending, notice.tasks) {
+                (PendingTasks::Every, _) => PendingTasks::Every,
+                (_, None) => {
                     fresh.scopes |= TASK;
+                    PendingTasks::Every
                 }
-                Some(tasks) => {
-                    let pending = self.pending_tasks.get_or_insert_default();
+                (pending, Some(tasks)) => {
+                    let mut pending = match pending {
+                        PendingTasks::Some(pending) => pending,
+                        _ => BTreeSet::new(),
+                    };
                     let tasks = tasks
                         .into_iter()
                         .filter(|task| pending.insert(*task))
@@ -51,24 +64,25 @@ impl Observer {
                         fresh.scopes |= TASK;
                         fresh.tasks = Some(tasks);
                     }
+                    PendingTasks::Some(pending)
                 }
-            }
+            };
         }
         if fresh.scopes == 0 {
             return None;
         }
-        self.pending |= fresh.scopes;
+        self.pending |= fresh.scopes & !TASK;
         Some((callback, fresh))
     }
     fn clear(&mut self) {
         self.pending = 0;
-        self.pending_tasks = None;
+        self.pending_tasks = PendingTasks::None;
     }
 }
 static OBSERVER: Mutex<Observer> = Mutex::new(Observer {
     callback: None,
     pending: 0,
-    pending_tasks: None,
+    pending_tasks: PendingTasks::None,
 });
 
 pub(crate) const TASK: u32 = 1;
@@ -263,31 +277,51 @@ mod tests {
 
     #[test]
     fn independent_scopes_survive_coalescing_and_request_acknowledgement() {
-        let notice = |scopes, tasks: Option<&[i64]>| Notice {
-            scopes,
-            tasks: tasks.map(<[i64]>::to_vec),
-        };
+        fn notice(scopes: u32, tasks: Option<&[i64]>) -> Notice {
+            Notice {
+                scopes,
+                tasks: tasks.map(<[i64]>::to_vec),
+            }
+        }
+        fn queue(observer: &mut Observer, scopes: u32, tasks: Option<&[i64]>) -> Option<Notice> {
+            observer
+                .queue(notice(scopes, tasks))
+                .map(|(_, fresh)| fresh)
+        }
         let mut observer = Observer {
             callback: Some(Arc::new(|_| {})),
             ..Observer::default()
         };
-        let mut queue = |scopes, tasks| observer.queue(notice(scopes, tasks)).map(|(_, n)| n);
-        assert_eq!(queue(TASK, Some(&[3])), Some(notice(TASK, Some(&[3]))));
-        assert_eq!(queue(TASK, Some(&[3])), None);
+        assert_eq!(
+            queue(&mut observer, TASK, Some(&[3])),
+            Some(notice(TASK, Some(&[3])))
+        );
+        assert_eq!(queue(&mut observer, TASK, Some(&[3])), None);
         // Another task is news while the first one's hint waits.
-        assert_eq!(queue(TASK, Some(&[3, 4])), Some(notice(TASK, Some(&[4]))));
-        assert_eq!(queue(TASK | HOME, Some(&[4])), Some(notice(HOME, None)));
-        assert_eq!(queue(TASK, None), Some(notice(TASK, None)));
+        assert_eq!(
+            queue(&mut observer, TASK, Some(&[3, 4])),
+            Some(notice(TASK, Some(&[4])))
+        );
+        assert_eq!(
+            queue(&mut observer, TASK | HOME, Some(&[4])),
+            Some(notice(HOME, None))
+        );
+        assert_eq!(queue(&mut observer, TASK, None), Some(notice(TASK, None)));
         // Every task's hint covers each single one.
-        assert_eq!(queue(TASK, Some(&[5])), None);
-        assert_eq!(queue(STORAGE, None), Some(notice(STORAGE, None)));
-        assert_eq!(queue(TASK | HOME | STORAGE, None), None);
+        assert_eq!(queue(&mut observer, TASK, Some(&[5])), None);
+        assert_eq!(
+            queue(&mut observer, STORAGE, None),
+            Some(notice(STORAGE, None))
+        );
+        assert_eq!(queue(&mut observer, TASK | HOME | STORAGE, None), None);
         observer.clear(); // Request starts; queued callback payloads remain valid.
-        let mut queue = |scopes, tasks| observer.queue(notice(scopes, tasks)).map(|(_, n)| n);
-        assert_eq!(queue(HOME, None), Some(notice(HOME, None)));
-        assert_eq!(queue(TASK, Some(&[3])), Some(notice(TASK, Some(&[3]))));
+        assert_eq!(queue(&mut observer, HOME, None), Some(notice(HOME, None)));
+        assert_eq!(
+            queue(&mut observer, TASK, Some(&[3])),
+            Some(notice(TASK, Some(&[3])))
+        );
         observer.callback = None;
-        assert!(observer.queue(notice(STORAGE, None)).is_none());
+        assert!(queue(&mut observer, STORAGE, None).is_none());
     }
 
     #[test]

@@ -4,9 +4,8 @@ use crate::Store;
 use anyhow::Result;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{ffi, Connection};
-use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
-use std::ffi::{c_char, c_int, c_void, CStr};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::{c_char, c_int, c_void};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -109,10 +108,7 @@ impl Drop for Store {
     fn drop(&mut self) {
         // SAFETY: both the connection and its boxed context are still alive.
         // Unregister before either is dropped; rusqlite does not expose WAL hooks.
-        unsafe {
-            ffi::sqlite3_wal_hook(self.db.handle(), None, std::ptr::null_mut());
-            ffi::sqlite3_update_hook(self.db.handle(), None, std::ptr::null_mut());
-        }
+        unsafe { ffi::sqlite3_wal_hook(self.db.handle(), None, std::ptr::null_mut()) };
     }
 }
 
@@ -121,73 +117,112 @@ impl Drop for Store {
 pub(crate) struct DatabaseNotifications {
     signal: Arc<Signal>,
     checkpoint_pages: c_int,
-    overview_dirty: Cell<bool>,
     touched: Arc<Mutex<Touched>>,
 }
 
-// The tasks whose rows the open transaction changed. The touch triggers fill
-// it; the WAL hook takes it. A rollback leaves its tasks for the next commit,
-// which costs at most an extra refresh.
-#[derive(Default)]
+// What the open transaction changed. The touch triggers fill it; the WAL hook
+// takes it. A rollback leaves its marks for the next commit, which costs at
+// most an extra refresh.
 struct Touched {
-    shared: bool,
-    tasks: BTreeSet<i64>,
+    overview: bool,
+    // None once a row any task may show changed.
+    tasks: Option<BTreeSet<i64>>,
+}
+impl Default for Touched {
+    fn default() -> Self {
+        Self {
+            overview: false,
+            tasks: Some(BTreeSet::new()),
+        }
+    }
 }
 impl Touched {
-    fn take(&mut self) -> Option<Vec<i64>> {
-        let Self { shared, tasks } = std::mem::take(self);
-        (!shared && !tasks.is_empty()).then(|| tasks.into_iter().collect())
+    fn take(&mut self) -> Change {
+        let Self { overview, tasks } = std::mem::take(self);
+        Change {
+            kind: if overview {
+                ChangeKind::Overview
+            } else {
+                ChangeKind::Task
+            },
+            tasks: tasks
+                .filter(|tasks| !tasks.is_empty())
+                .map(|tasks| tasks.into_iter().collect()),
+        }
     }
 }
 
 const TOUCH: &str = "bremen_touch";
+// These tables supply Home's task status, account usage and crew data.
+const OVERVIEW_TABLES: [&str; 16] = [
+    "tasks",
+    "task_teams",
+    "git_workspaces",
+    "orchestrations",
+    "task_details",
+    "leases",
+    "command_leases",
+    "task_limits",
+    "task_trash",
+    "provider_snapshots",
+    "teams",
+    "team_revisions",
+    "team_default",
+    "roles",
+    "role_revisions",
+    "team_roles",
+];
 // These rows name a task but describe what other tasks also show, such as
 // which task holds a workspace.
 const SHARED_TABLES: [&str; 2] = ["leases", "command_leases"];
 
 // Each table gets temporary triggers on this connection that report the task
-// a changed row belongs to, or NULL when it belongs to none. Triggers also see
-// WITHOUT ROWID tables, which update_hook does not. Tables created after this
-// have no triggers, so a commit that only changes them names no task.
+// a changed row belongs to (NULL when it belongs to none) and whether Home
+// shows the table. Triggers also see WITHOUT ROWID tables, which update_hook
+// does not. Tables created after this have no triggers, so a commit that only
+// changes them names no task.
 fn install_touch_triggers(db: &Connection, touched: Arc<Mutex<Touched>>) -> Result<()> {
-    db.create_scalar_function(TOUCH, 1, FunctionFlags::SQLITE_UTF8, move |context| {
+    db.create_scalar_function(TOUCH, 2, FunctionFlags::SQLITE_UTF8, move |context| {
         let task = context.get::<Option<i64>>(0)?;
+        let overview = context.get::<bool>(1)?;
         if let Ok(mut touched) = touched.lock() {
-            match task {
-                Some(task) => {
-                    touched.tasks.insert(task);
+            touched.overview |= overview;
+            match (task, touched.tasks.as_mut()) {
+                (Some(task), Some(tasks)) => {
+                    tasks.insert(task);
                 }
-                None => touched.shared = true,
+                (None, _) => touched.tasks = None,
+                (Some(_), None) => {}
             }
         }
         Ok(None::<i64>)
     })?;
-    let tables = db
-        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")?
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut columns = BTreeMap::<String, Vec<String>>::new();
+    let mut rows = db.prepare(
+        "SELECT m.name,c.name FROM sqlite_master m,pragma_table_info(m.name) c WHERE m.type='table' AND m.name NOT LIKE 'sqlite_%'",
+    )?;
+    for row in rows.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))? {
+        let (table, column) = row?;
+        columns.entry(table).or_default().push(column);
+    }
     let mut sql = String::new();
-    for table in tables {
-        let columns = db
-            .prepare("SELECT name FROM pragma_table_info(?1)")?
-            .query_map([&table], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (table, columns) in columns {
         let has = |column: &str| columns.iter().any(|c| c == column);
-        let owner = |row: &str| {
-            if SHARED_TABLES.contains(&table.as_str()) {
-                "NULL".to_owned()
-            } else if table == "tasks" {
-                format!("{row}.id")
-            } else if has("task_id") {
-                format!("{row}.task_id")
-            } else if has("attempt_id") {
-                format!("(SELECT task_id FROM attempts WHERE id={row}.attempt_id)")
-            } else if has("command_id") {
-                format!("(SELECT task_id FROM commands WHERE id={row}.command_id)")
-            } else {
-                "NULL".to_owned()
-            }
+        // The owning task, with ROW for NEW or OLD.
+        let owner = if SHARED_TABLES.contains(&table.as_str()) {
+            "NULL"
+        } else if table == "tasks" {
+            "ROW.id"
+        } else if has("task_id") {
+            "ROW.task_id"
+        } else if has("attempt_id") {
+            "(SELECT task_id FROM attempts WHERE id=ROW.attempt_id)"
+        } else if has("command_id") {
+            "(SELECT task_id FROM commands WHERE id=ROW.command_id)"
+        } else {
+            "NULL"
         };
+        let overview = i32::from(OVERVIEW_TABLES.contains(&table.as_str()));
         for (event, rows) in [
             ("INSERT", &["NEW"][..]),
             ("UPDATE", &["OLD", "NEW"]),
@@ -195,7 +230,7 @@ fn install_touch_triggers(db: &Connection, touched: Arc<Mutex<Touched>>) -> Resu
         ] {
             let touches = rows
                 .iter()
-                .map(|row| format!("{TOUCH}({})", owner(row)))
+                .map(|row| format!("{TOUCH}({},{overview})", owner.replace("ROW", row)))
                 .collect::<Vec<_>>()
                 .join(",");
             write!(
@@ -211,7 +246,6 @@ fn install_touch_triggers(db: &Connection, touched: Arc<Mutex<Touched>>) -> Resu
 pub(crate) fn install(db: &Connection, path: &Path) -> Result<Box<DatabaseNotifications>> {
     let notifications = Box::new(DatabaseNotifications {
         signal: Signal::for_path(path),
-        overview_dirty: Cell::new(false),
         checkpoint_pages: db.pragma_query_value(None, "wal_autocheckpoint", |row| row.get(0))?,
         touched: Arc::default(),
     });
@@ -221,16 +255,9 @@ pub(crate) fn install(db: &Connection, path: &Path) -> Result<Box<DatabaseNotifi
     // Installing it replaces SQLite's default auto-checkpoint hook, so retain
     // its PASSIVE threshold behavior below.
     // SAFETY: the boxed context has a stable address and Store owns it until the
-    // hooks are unregistered. SQLite invokes these callbacks on the connection's
-    // writer thread; neither callback outlives the connection.
+    // hook is unregistered. SQLite invokes this callback on the connection's
+    // writer thread; it does not outlive the connection.
     unsafe {
-        ffi::sqlite3_update_hook(
-            db.handle(),
-            Some(updated),
-            (&*notifications as *const DatabaseNotifications)
-                .cast_mut()
-                .cast(),
-        );
         ffi::sqlite3_wal_hook(
             db.handle(),
             Some(committed),
@@ -240,45 +267,6 @@ pub(crate) fn install(db: &Connection, path: &Path) -> Result<Box<DatabaseNotifi
         );
     }
     Ok(notifications)
-}
-
-// These rowid tables supply Home's task status, account usage and crew data.
-// update_hook runs before commit: only mark dirty here and publish from WAL.
-// A rollback may leave a harmless extra overview hint at the next commit.
-// Every WAL commit still emits a change, with the tasks the touch triggers saw.
-unsafe extern "C" fn updated(
-    context: *mut c_void,
-    _operation: c_int,
-    _database: *const c_char,
-    table: *const c_char,
-    _row: i64,
-) {
-    // SAFETY: SQLite supplies a NUL-terminated table name for this callback.
-    let table = unsafe { CStr::from_ptr(table) }.to_bytes();
-    if matches!(
-        table,
-        b"tasks"
-            | b"task_teams"
-            | b"git_workspaces"
-            | b"orchestrations"
-            | b"task_details"
-            | b"leases"
-            | b"command_leases"
-            | b"task_limits"
-            | b"task_trash"
-            | b"provider_snapshots"
-            | b"teams"
-            | b"team_revisions"
-            | b"team_default"
-            | b"roles"
-            | b"role_revisions"
-            | b"team_roles"
-    ) {
-        // SAFETY: install registered this live, stable context with SQLite.
-        unsafe { &*context.cast::<DatabaseNotifications>() }
-            .overview_dirty
-            .set(true);
-    }
 }
 
 unsafe extern "C" fn committed(
@@ -294,18 +282,15 @@ unsafe extern "C" fn committed(
         reason = "An observer panic must not unwind a committed write or a SQLite callback."
     )]
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let kind = if notifications.overview_dirty.replace(false) {
-            ChangeKind::Overview
-        } else {
-            ChangeKind::Task
-        };
-        // A poisoned set cannot say which tasks changed; every view reads again.
-        let tasks = notifications
-            .touched
-            .lock()
-            .ok()
-            .and_then(|mut touched| touched.take());
-        notifications.signal.notify(&Change { kind, tasks });
+        // Poisoned marks cannot say what changed; every view reads again.
+        let change = notifications.touched.lock().map_or(
+            Change {
+                kind: ChangeKind::Overview,
+                tasks: None,
+            },
+            |mut touched| touched.take(),
+        );
+        notifications.signal.notify(&change);
     }));
     if notifications.checkpoint_pages > 0 && pages >= notifications.checkpoint_pages {
         // Match SQLite's default hook: PASSIVE, no busy wait, ignore its result.
@@ -399,9 +384,8 @@ mod tests {
             tasks: Some(vec![task.id]),
         }];
 
-        // This is a WITHOUT ROWID table: update_hook cannot observe its writes,
-        // so the change comes from the post-commit WAL hook and its task from
-        // the touch trigger.
+        // This is a WITHOUT ROWID table, which update_hook would not see; its
+        // touch trigger names the task.
         let schema: String = store.db.query_row(
             "SELECT sql FROM sqlite_master WHERE name='timeline_entries'",
             [],
@@ -438,7 +422,7 @@ mod tests {
         let recorded = seen.clone();
         let _subscription = store
             .observe_changes(move |change| recorded.lock().unwrap().push(change.tasks.clone()));
-        let mut changed = |sql: &str| -> Result<Option<Vec<i64>>> {
+        let changed = |sql: &str| -> Result<Option<Vec<i64>>> {
             store.db.execute_batch(sql)?;
             let mut seen = seen.lock().unwrap();
             assert_eq!(seen.len(), 1, "{sql}");
@@ -486,6 +470,14 @@ mod tests {
             .query_map([TOUCH], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         assert!(untouched.is_empty(), "{untouched:?}");
+        for table in OVERVIEW_TABLES.iter().chain(&SHARED_TABLES) {
+            let found: bool = store.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                [table],
+                |row| row.get(0),
+            )?;
+            assert!(found, "{table}");
+        }
         Ok(())
     }
 
