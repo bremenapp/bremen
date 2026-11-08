@@ -6,7 +6,7 @@ use crate::codex::isolation::NativePolicy;
 use crate::supervisor::ProcessCommand;
 use crate::test_support::conformance::{assert_all, Fixture};
 use crate::Store;
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -106,5 +106,43 @@ fn codex_d_task_work_runs_freely() -> Result<()> {
     let c = Codex::try_new()?;
     assert_all(&c.run(&c.f.task_probe())?, true);
     c.f.assert_task_work_done();
+    Ok(())
+}
+
+/// The installed app-server runs the session-flag `resume_agent` hook as
+/// trusted with Bremen's arguments alone. The same configuration and hook list
+/// pass the checks an execution runs before any thread starts.
+#[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
+fn codex_resume_agent_hook_blocks_other_conversations() -> Result<()> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    let mut spec = ProcessCommand::new("codex".into());
+    crate::codex::resume_guard::apply(&mut spec);
+    let args: Vec<_> = spec
+        .args
+        .iter()
+        .map(|arg| arg.to_str().map(str::to_owned))
+        .collect::<Option<_>>()
+        .context("hook arguments must be UTF-8")?;
+    let mut child = Command::new("/usr/bin/python3")
+        .args([
+            "-B",
+            "-c",
+            include_str!("../../../tests/support/codex_resume_guard.py"),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut stdin = child.stdin.take().context("missing fixture input")?;
+    let mut lines = BufReader::new(child.stdout.take().context("missing fixture output")?).lines();
+    writeln!(stdin, "{}", serde_json::json!({ "args": args }))?;
+    let read: serde_json::Value = serde_json::from_str(&lines.next().context("no settings")??)?;
+    crate::codex::resume_guard::verify_config(&read["config"])?;
+    crate::codex::resume_guard::verify_list(&read["hooks"])?;
+    writeln!(stdin, "verified")?;
+    let status = lines.next().context("no fixture result")??;
+    ensure!(child.wait()?.success(), "offline hook fixture failed");
+    ensure!(status.contains("blocks resume_agent"), "{status}");
     Ok(())
 }

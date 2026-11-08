@@ -415,6 +415,21 @@ fn codex_lead_keeps_its_session_through_notifications_sent_while_a_role_works() 
     assert!(replies[0]
         .to_string()
         .contains("Plain implementation report"));
+    // The Lead runs without Codex subagents; the role keeps them behind the
+    // resume_agent hook.
+    let launches = fs::read_to_string(
+        p.root
+            .path()
+            .join(Provider::Codex.name())
+            .join("delegation"),
+    )?;
+    let launches: Vec<serde_json::Value> = launches
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    assert!(launches.contains(&json!({"lead":true,"agents_off":true,"hook":false})));
+    assert!(launches.contains(&json!({"lead":false,"agents_off":false,"hook":true})));
+    assert_eq!(launches.len(), 2, "{launches:#?}");
     Ok(())
 }
 

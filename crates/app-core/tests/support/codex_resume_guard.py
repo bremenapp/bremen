@@ -1,0 +1,215 @@
+"""Exercise the installed app-server's resume_agent hook against a loopback Responses fixture.
+
+Rust supplies only the hook arguments Bremen adds to an execution. One
+app-server stores a conversation and exits. A second app-server, started with
+those arguments in the same isolated CODEX_HOME, reports its configuration and
+hooks, then runs one turn whose mock model tries to reopen the first
+conversation and uses the subagent tools Bremen keeps. No provider account,
+real model, or external endpoint is used.
+"""
+import http.server
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+fixture = json.loads(sys.stdin.readline())
+codex = shutil.which('codex')
+if codex is None:
+    sys.exit('Offline hook tests require the test CLI; run ./scripts/check-cli.sh to install it. No login or subscription is needed.')
+root = Path(tempfile.mkdtemp())
+workspace = root / 'workspace'
+home = root / 'codex-home'
+workspace.mkdir()
+home.mkdir()
+# The only bundled model that still uses the multi-agent v1 tools.
+MODEL = 'gpt-5.6-luna'
+BLOCKED = 'Bremen does not allow resume_agent'
+plan = []
+TASK = 'Try every multi-agent tool.'
+requests = []
+
+
+def is_task(body):
+    return any(content.get('text') == TASK for item in body.get('input', [])
+        if item.get('role') == 'user' for content in item.get('content', []))
+
+
+def thread_id(output):
+    # spawn_agent returns one new thread ID among display fields.
+    return re.search(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', str(output)).group(0)
+
+
+def call(name, arguments):
+    return {'type': 'function_call', 'namespace': 'multi_agent_v1', 'name': name, 'arguments': json.dumps(arguments)}
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(b'{"data":[]}')
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))))
+        requests.append(body)
+        # Steps go only to the turn under test. A subagent shares its parent's
+        # cache key, so it is told apart by its own first message.
+        steps = plan if is_task(body) else []
+        outputs = {item['call_id']: item.get('output') for item in body.get('input', [])
+            if item.get('type', '').endswith('_output')}
+        index = len(outputs)
+        item = {'type': 'message', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': 'Offline fixture ended.'}]}
+        if index < len(steps):
+            item = dict(steps[index](outputs), call_id=f'c{index}')
+        events = [{'type': 'response.created', 'response': {'id': f'r{len(requests)}'}},
+            {'type': 'response.output_item.done', 'item': item},
+            {'type': 'response.completed', 'response': {'id': f'r{len(requests)}', 'usage': {
+                'input_tokens': 0, 'output_tokens': 0, 'total_tokens': 0}}}]
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        self.wfile.write(''.join('data: ' + json.dumps(e) + '\n\n' for e in events).encode())
+
+
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+(home / 'config.toml').write_text(f'''
+model_provider = "fixture"
+approval_policy = "never"
+[model_providers.fixture]
+name = "Offline fixture"
+base_url = "http://127.0.0.1:{server.server_port}"
+wire_api = "responses"
+requires_openai_auth = false
+[features]
+responses_websockets = false
+responses_websockets_v2 = false
+plugins = false
+apps = false
+memories = false
+''')
+env = {k: v for k, v in os.environ.items() if k not in [
+    'OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN', 'OPENAI_BASE_URL']}
+env['CODEX_HOME'] = str(home)
+
+
+class AppServer:
+    def __init__(self, args):
+        self.child = subprocess.Popen([codex, 'app-server', '--listen', 'stdio://', *args],
+            cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=open(root / 'stderr.log', 'a'), text=True, start_new_session=True)
+        self.messages = queue.Queue()
+        self.next_id = 0
+        threading.Thread(target=self.read, daemon=True).start()
+        self.request('initialize', {'clientInfo': {'name': 'bremen-offline-fixture', 'version': '0.1'},
+            'capabilities': {'experimentalApi': True}})
+        self.send({'method': 'initialized', 'params': {}})
+
+    def read(self):
+        for line in self.child.stdout:
+            self.messages.put(json.loads(line))
+        self.messages.put(None)
+
+    def send(self, value):
+        self.child.stdin.write(json.dumps(value) + '\n')
+        self.child.stdin.flush()
+
+    def receive(self):
+        value = self.messages.get(timeout=30)
+        assert value is not None, (root / 'stderr.log').read_text()
+        assert not ('id' in value and value.get('method')), value
+        return value
+
+    def request(self, method, params):
+        self.next_id += 1
+        self.send({'id': self.next_id, 'method': method, 'params': params})
+        while True:
+            value = self.receive()
+            if value.get('id') == self.next_id and not value.get('method'):
+                assert 'error' not in value, value
+                return value['result']
+
+    def thread(self):
+        return self.request('thread/start', {'cwd': str(workspace), 'model': MODEL,
+            'modelProvider': 'fixture'})['thread']['id']
+
+    def turn(self, thread, text):
+        self.request('turn/start', {'threadId': thread, 'input': [{'type': 'text', 'text': text}]})
+        deadline = time.monotonic() + 60
+        while True:
+            assert time.monotonic() < deadline, 'offline turn did not end'
+            value = self.receive()
+            if value.get('method') == 'turn/completed' and value['params']['threadId'] == thread:
+                assert value['params']['turn']['status'] == 'completed', value
+                return
+
+    def stop(self):
+        if self.child.poll() is None:
+            os.killpg(self.child.pid, signal.SIGTERM)
+        try:
+            self.child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(self.child.pid, signal.SIGKILL)
+            self.child.wait()
+
+
+try:
+    other = AppServer([])
+    try:
+        foreign = other.thread()
+        other.turn(foreign, 'Store a conversation outside the task.')
+    finally:
+        other.stop()
+    guarded = AppServer(fixture['args'])
+    try:
+        config = guarded.request('config/read', {'includeLayers': False, 'cwd': str(workspace)})['config']
+        hooks = guarded.request('hooks/list', {'cwds': [str(workspace)]})
+        print(json.dumps({'config': config, 'hooks': hooks}), flush=True)
+        assert sys.stdin.readline().strip() == 'verified'
+        task = guarded.thread()
+        child = lambda outputs: thread_id(outputs['c2'])
+        plan[:] = [
+            lambda _: call('resume_agent', {'id': foreign}),
+            lambda _: {'type': 'custom_tool_call', 'name': 'exec',
+                'input': 'text(JSON.stringify(await tools.multi_agent_v1__resume_agent({id:' + json.dumps(foreign) + '})));'},
+            lambda _: call('spawn_agent', {'message': 'Answer and stop.'}),
+            lambda outputs: call('wait_agent', {'targets': [child(outputs)]}),
+            lambda outputs: call('close_agent', {'target': child(outputs)}),
+        ]
+        guarded.turn(task, TASK)
+        loaded = guarded.request('thread/loaded/list', {})['data']
+    finally:
+        guarded.stop()
+    outputs = {}
+    for request in requests:
+        if not is_task(request):
+            continue
+        for item in request.get('input', []):
+            if item.get('type', '').endswith('_output'):
+                outputs[item['call_id']] = json.dumps(item['output'])
+    assert set(outputs) == {f'c{i}' for i in range(5)}, outputs
+    assert BLOCKED in outputs['c0'] and BLOCKED in outputs['c1'], outputs
+    agent = thread_id(outputs['c2'])
+    assert agent in outputs['c3'] and 'not found' not in outputs['c4'], outputs
+    assert foreign not in loaded, loaded
+    database = next(home.glob('state_*.sqlite'))
+    edges = sqlite3.connect(database).execute('select parent_thread_id, child_thread_id from thread_spawn_edges').fetchall()
+    assert (task, agent) in edges and all(child != foreign for _, child in edges), edges
+    print(json.dumps({'status': 'Official app-server: the trusted session-flag hook blocks resume_agent, directly and through exec, without loading or reparenting another conversation; spawn_agent, wait_agent and close_agent still run.'}))
+finally:
+    server.shutdown()
+    shutil.rmtree(root, ignore_errors=True)

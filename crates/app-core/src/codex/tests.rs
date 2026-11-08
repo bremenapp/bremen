@@ -348,6 +348,30 @@ fn verified_capabilities_accept_tested_and_untested_versions() {
     }
 }
 
+#[test]
+fn execution_requires_the_trusted_resume_agent_hook_before_any_thread() {
+    let mut p = Project::new("normal");
+    let session = p.connect();
+    drop(session);
+    for (mode, message) in [
+        ("hooks-off", "Codex hooks are turned off"),
+        ("hook-missing", "did not load the Bremen resume_agent hook"),
+        (
+            "hook-untrusted",
+            "does not run the Bremen resume_agent hook as trusted",
+        ),
+    ] {
+        let mut p = Project::new(mode);
+        fs::write(p.root.path().join("trace-metadata"), "").unwrap();
+        let error = CodexAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery)
+            .err()
+            .unwrap();
+        assert!(format!("{error:#}").contains(message), "{mode}: {error:#}");
+        let requests = fs::read_to_string(p.root.path().join("requests")).unwrap();
+        assert!(!requests.contains("thread/"), "{mode}: {requests}");
+    }
+}
+
 struct Project {
     root: TempDir,
     store: Store,
