@@ -205,19 +205,29 @@ fn find_counts_shown_words_and_pages_reach_around_and_after_a_match() {
     store.thread_open(task, 40).unwrap();
 
     let counts = |query: &str| -> Vec<usize> {
-        store.thread_find(task, query).unwrap().iter().map(|m| m.count).collect()
+        store
+            .thread_find(task, query)
+            .unwrap()
+            .iter()
+            .map(|m| m.count)
+            .collect()
     };
     // Case folds beyond ASCII, and JSON escapes never hide a match.
     assert_eq!(counts(" CAFÉ "), [3]);
     assert_eq!(counts("\"quoted\""), [1]);
     assert_eq!(counts("\\slash"), [1]);
     assert_eq!(counts("커밋"), [2]);
+    // LIKE's wildcards are literal words here.
+    assert!(counts("notice_1").is_empty());
+    assert!(counts("100%").is_empty());
     // Field names in the saved JSON are not words the thread shows.
     assert!(counts("waiting").is_empty());
     assert!(counts("  ").is_empty());
     let notices = store.thread_find(task, "notice 1").unwrap();
     assert_eq!(notices.len(), 11);
-    assert!(notices.windows(2).all(|pair| pair[0].ordinal < pair[1].ordinal));
+    assert!(notices
+        .windows(2)
+        .all(|pair| pair[0].ordinal < pair[1].ordinal));
 
     let target = store.thread_find(task, "notice 52").unwrap()[0].ordinal;
     let around = store.thread_around(task, target, 40).unwrap();
@@ -229,7 +239,16 @@ fn find_counts_shown_words_and_pages_reach_around_and_after_a_match() {
     let later = store.thread_later(task, last, 200).unwrap();
     assert!(later.items[0].ordinal > last);
     assert_eq!(later.has_later, Some(false));
-    assert_eq!(around.items.len() + later.items.len() + store.thread_earlier(task, around.items[0].ordinal, 200).unwrap().items.len(), 86);
+    assert_eq!(
+        around.items.len()
+            + later.items.len()
+            + store
+                .thread_earlier(task, around.items[0].ordinal, 200)
+                .unwrap()
+                .items
+                .len(),
+        86
+    );
     assert!(store.thread_open(task, 40).unwrap().has_later.is_none());
 }
 

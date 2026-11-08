@@ -1961,9 +1961,9 @@ impl AppHost {
                 task_id,
                 ordinal,
                 count,
-            } => Ok(serde_json::to_value(self.store.thread_around(
-                task_id, ordinal, count,
-            )?)?),
+            } => Ok(serde_json::to_value(
+                self.store.thread_around(task_id, ordinal, count)?,
+            )?),
             Request::ThreadFind { task_id, query } => Ok(serde_json::json!({
                 "matches": self.store.thread_find(task_id, &query)?,
             })),

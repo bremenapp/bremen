@@ -1051,8 +1051,8 @@ fn read_page(db: &Connection, task: i64, reach: Reach, count: usize) -> Result<T
     })
 }
 // Find's matches, item by item in thread order. A query that SQLite's
-// ASCII-only `lower` and the saved JSON's escaping keep intact narrows the rows
-// in SQL; every count comes from the text the item shows.
+// ASCII-only case folding and the saved JSON's escaping keep intact narrows
+// the rows with LIKE; every count comes from the text the item shows.
 fn find(db: &Connection, task: i64, query: &str) -> Result<Vec<ThreadMatch>> {
     let words = query.trim().to_lowercase();
     if words.is_empty() {
@@ -1061,12 +1061,20 @@ fn find(db: &Connection, task: i64, query: &str) -> Result<Vec<ThreadMatch>> {
     let narrows = words.chars().all(|c| {
         !c.is_control() && c != '"' && c != '\\' && (c.is_ascii() || c.to_uppercase().eq([c]))
     });
-    let filter = if narrows { "instr(lower(data),?2)>0" } else { "?2 IS NOT NULL" };
-    let mut query = db.prepare(&format!(
-        "SELECT id,ordinal,data FROM thread_items WHERE task_id=?1 AND data IS NOT NULL AND {filter} ORDER BY ordinal"
-    ))?;
-    let rows = query.query_map(params![task, words], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
+    let pattern = if narrows {
+        format!("%{}%", words.replace('%', "\\%").replace('_', "\\_"))
+    } else {
+        "%".to_owned()
+    };
+    let mut query = db.prepare(
+        "SELECT id,ordinal,data FROM thread_items WHERE task_id=?1 AND data IS NOT NULL AND data LIKE ?2 ESCAPE '\\'",
+    )?;
+    let rows = query.query_map(params![task, pattern], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+        ))
     })?;
     let mut matches = vec![];
     for row in rows {
@@ -1080,6 +1088,9 @@ fn find(db: &Connection, task: i64, query: &str) -> Result<Vec<ThreadMatch>> {
             matches.push(ThreadMatch { id, ordinal, count });
         }
     }
+    // Reading in key order, not through the ordinal index, scans the long
+    // values about twice as fast; the matches sort after.
+    matches.sort_by_key(|m| m.ordinal);
     Ok(matches)
 }
 impl Store {
@@ -1123,7 +1134,12 @@ impl Store {
     ) -> Result<ThreadPage> {
         self.thread_read(task_id, Reach::Before(Some(before_ordinal)), count)
     }
-    pub fn thread_later(&self, task_id: i64, after_ordinal: i64, count: usize) -> Result<ThreadPage> {
+    pub fn thread_later(
+        &self,
+        task_id: i64,
+        after_ordinal: i64,
+        count: usize,
+    ) -> Result<ThreadPage> {
         self.thread_read(task_id, Reach::After(after_ordinal), count)
     }
     /// Items on both sides of an ordinal, for a match or message far from the loaded pages.

@@ -185,7 +185,10 @@ impl Store {
         if files.is_empty() {
             Ok(String::new())
         } else {
-            Ok(format!("{ATTACHED_FILES}{}", serde_json::to_string(&files)?))
+            Ok(format!(
+                "{ATTACHED_FILES}{}",
+                serde_json::to_string(&files)?
+            ))
         }
     }
     pub fn claim_attachments(&mut self, task: i64, ids: &[String]) -> Result<()> {

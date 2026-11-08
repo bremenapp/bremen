@@ -63,7 +63,9 @@ impl Content {
             | Item::Problem { text, .. }
             | Item::Question { text, .. } => vec![text],
             Item::User { text, .. } => {
-                vec![text.rfind(ATTACHED_FILES).map_or(text.as_str(), |at| &text[..at])]
+                vec![text
+                    .rfind(ATTACHED_FILES)
+                    .map_or(text.as_str(), |at| &text[..at])]
             }
             Item::Lead { lead } => lead.blocks.iter().filter_map(Block::shown_text).collect(),
             Item::Branch { branch } => {
@@ -74,7 +76,11 @@ impl Content {
                     }
                 }
                 let failed = branch.end_reason == Some(AttemptEndReason::Error);
-                let report = if failed { None } else { self.summary_text.as_deref() };
+                let report = if failed {
+                    None
+                } else {
+                    self.summary_text.as_deref()
+                };
                 shown.extend(report.or(branch.summary.as_deref()));
                 shown
             }
@@ -272,12 +278,15 @@ impl Block {
     // An error shows its first line; the rest opens under Log.
     fn shown_text(&self) -> Option<&str> {
         match self {
-            Self::Prose { text, .. } | Self::Status { text, .. } | Self::ModelChange { text, .. } => {
-                Some(text)
-            }
-            Self::Error { text, .. } => {
-                Some(text.trim().split('\n').find(|line| !line.is_empty()).unwrap_or(text))
-            }
+            Self::Prose { text, .. }
+            | Self::Status { text, .. }
+            | Self::ModelChange { text, .. } => Some(text),
+            Self::Error { text, .. } => Some(
+                text.trim()
+                    .split('\n')
+                    .find(|line| !line.is_empty())
+                    .unwrap_or(text),
+            ),
             _ => None,
         }
     }
