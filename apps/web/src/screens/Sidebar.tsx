@@ -174,6 +174,8 @@ function TaskRowView({ task, selected, unread, disabled, open, rename, archive, 
         class={`task-row${selected ? " selected" : ""}${unread ? " unread" : ""}${task.title === null ? " provisional" : ""}`}
         disabled={disabled}
         onClick={open}
+        // Hover swaps the dot for the menu button, so the tip names why the task waits.
+        tip={waits(task.status) ? statusLabel(task.status) : undefined}
         aria-label={`${name}, ${statusLabel(task.status)}${unread ? ", unread" : ""}`}
       >
         <RoleTile symbol={task.alone?.symbol ?? "compass"} size={18} />
@@ -203,6 +205,11 @@ export function StatusIcon({ status }: { status: TaskStatus | null }) {
     default:
       return null;
   }
+}
+
+// The states that show the dot: the task waits for the user.
+function waits(status: TaskStatus | null): boolean {
+  return status?.kind === "response_needed" || status?.kind === "stopped" || status?.kind === "waiting";
 }
 
 export function statusLabel(status: TaskStatus | null): string {
