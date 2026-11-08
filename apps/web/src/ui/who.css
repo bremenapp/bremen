@@ -1,16 +1,18 @@
 /* Who works: Auto's rubbed brass plate, the team glyph and the one-role chip.
-   Product decision: the plate is restrained metal, not gold. Light is an ivory
-   plate with brass letters cut in; dark is a blackened plate with bright brass
-   letters. Only the letters and a thin inset edge are brass. */
+   Product decision: the plate is restrained metal, not gold. Light is a white
+   chip with a brass hairline and the word struck in brass, like a hallmark;
+   dark is a blackened plate with bright brass letters. Only the letters and a
+   thin edge are brass. */
 :root {
-  --plate-face: linear-gradient(180deg, #FFFDF8 0%, #F6F0E3 100%);
-  --plate-grain: rgba(120, 90, 40, 0.02);
-  --plate-edge: inset 0 1px 0 #FFFFFF, inset 0 0 0 1px rgba(176, 132, 62, 0.42), inset 0 -1px 0 rgba(150, 108, 40, 0.18), 0 1px 2px rgba(110, 80, 30, 0.08);
-  /* Letters and notes stay at 4.5:1 or more on the ivory face. */
-  --plate-letters: linear-gradient(180deg, #8C6324, #6E4C17);
-  --plate-quiet: #7A5A2C;
-  --plate-glyph: #8C6324;
-  --plate-glint: rgba(232, 196, 120, 0.32);
+  /* Light is a hallmark, not a painted plate: the chip's own white, one brass
+     hairline and the word struck in brass, at 4.5:1 or more. */
+  --plate-face: var(--card);
+  --plate-grain: transparent;
+  --plate-edge: inset 0 0 0 1px #C8A468, 0 1px 1.5px rgba(120, 88, 30, 0.10);
+  --plate-letters: linear-gradient(180deg, #94692A, #6B4A16);
+  --plate-quiet: #8A6A35;
+  --plate-glyph: #94692A;
+  --plate-glint: rgba(214, 178, 107, 0.22);
 }
 @media (prefers-color-scheme: dark) {
   :root {
