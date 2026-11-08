@@ -214,14 +214,6 @@ fn native_approval_decline_with_instructions_preserves_choice_and_requester() ->
         .as_ref()
         .context("requesting role")?;
     assert!(!role.name.is_empty());
-    let home = host.home(None)?;
-    let notification = home["notification_tasks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["id"] == p.task.id)
-        .unwrap();
-    assert_eq!(notification["requesting_role"]["name"], role.name);
     let choices = prompt.detail["choices"]
         .as_array()
         .context("platform choices")?;

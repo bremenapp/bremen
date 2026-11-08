@@ -58,10 +58,6 @@
   --tile-ink: #BDBEC2;
   /* The user's turn: always a dot, in both appearances. */
   --turn: #E4A23A;
-  /* The island is black in both appearances. */
-  --island-fill: #000000;
-  --island-tile: #2E2F34;
-  --island-note: rgba(255, 255, 255, 0.58);
   /* Lines under folded detail. */
   --trunk: #18191C;
   --branch: color-mix(in srgb, var(--ink) 20%, transparent);

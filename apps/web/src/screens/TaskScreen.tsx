@@ -44,7 +44,7 @@ export function TaskScreen({ model, id }: { model: AppModel; id: number }) {
   return (
     <div class="task-screen">
       <div class="task-center sheet-screen" data-drop-zone>
-        {/* Product decision: a screen's header is 52pt; the title stops short of the island. */}
+        {/* Product decision: a screen's header is 52pt. */}
         <header class="screen-bar">
           <span class="task-title">{title}</span>
           <span class="spacer" />
