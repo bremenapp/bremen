@@ -44,17 +44,20 @@ pub(crate) enum Request {
         model: app_core::ModelId,
         effort: Option<app_core::Effort>,
     },
+    /// Hands a task where one role works alone to the Auto team. Without a
+    /// project it stays in its folder; a project moves a no-folder task into
+    /// a new worktree there.
     PromoteChat {
         task_id: i64,
         session: String,
         revision: i64,
-        project: PathBuf,
+        project: Option<PathBuf>,
         base: String,
     },
     NewTask {
         project: Option<PathBuf>,
         base: String,
-        team_id: Option<i64>,
+        who: Who,
         request: String,
         #[serde(default)]
         attachments: Vec<String>,
@@ -154,6 +157,10 @@ pub(crate) enum Request {
         limits: BTreeMap<String, f64>,
     },
     ProjectInfo {
+        project: PathBuf,
+    },
+    /// Makes a plain folder a repository with one commit; answers as `ProjectInfo`.
+    SetUpGit {
         project: PathBuf,
     },
     /// Paths a message may name with `@`; the model decides whether to read them.
@@ -269,10 +276,34 @@ pub(super) struct Settings {
     #[serde(default)]
     pub(super) notifications: NotificationPreferences,
 }
+/// Who works on a new task: Auto, a saved team, or one saved role alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Who {
+    #[default]
+    Auto,
+    Team {
+        id: i64,
+    },
+    Role {
+        id: i64,
+    },
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct NewTaskDefaults {
+    #[serde(default)]
+    pub(super) who: Option<Who>,
+    /// Older settings saved only a team; read it once, never write it.
+    #[serde(default, skip_serializing)]
     pub(super) team_id: Option<i64>,
     pub(super) project: Option<PathBuf>,
+}
+impl NewTaskDefaults {
+    pub(super) fn who(&self) -> Who {
+        self.who
+            .or(self.team_id.map(|id| Who::Team { id }))
+            .unwrap_or_default()
+    }
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -575,23 +606,17 @@ impl AppHost {
         .any(|name| path.starts_with(self.directory.join(name)))
     }
 
-    // Splits a task page into project tasks and chats; the cursor covers both.
-    pub(super) fn page(
-        &self,
-        mut page: Vec<TaskListItem>,
-    ) -> (Vec<TaskListItem>, Vec<TaskListItem>, Option<i64>) {
+    // One page of tasks, newest first; the cursor points past its last row.
+    pub(super) fn page(&self, mut page: Vec<TaskListItem>) -> (Vec<TaskListItem>, Option<i64>) {
         let has_more = page.len() > 50;
         page.truncate(50);
         let next_before = page.last().filter(|_| has_more).map(|task| task.id);
-        let (chats, tasks) = page
-            .into_iter()
-            .partition(|task| self.store.is_standalone_chat(task.id).unwrap_or(false));
-        (tasks, chats, next_before)
+        (page, next_before)
     }
 
     pub(super) fn home(&self, before: Option<i64>) -> Result<Value> {
         let mut overview = self.runtime.overview(before, 51)?;
-        let (tasks, chats, next_before) = self.page(std::mem::take(&mut overview.tasks));
+        let (tasks, next_before) = self.page(std::mem::take(&mut overview.tasks));
         let projects: Vec<_> = self
             .settings
             .projects
@@ -609,10 +634,10 @@ impl AppHost {
         let mut policy = serde_json::to_value(&current_policy)?;
         policy["windows"] = serde_json::to_value(current_policy.windows())?;
         Ok(
-            json!({ "tasks": tasks, "chats": chats, "next_before": next_before, "response_needed": overview.response_needed, "active_tasks": overview.active_tasks, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.saved_crews()?.iter().map(CrewRevision::crew_display_value).collect::<Result<Vec<_>>>()?,
+            json!({ "tasks": tasks, "next_before": next_before, "response_needed": overview.response_needed, "active_tasks": overview.active_tasks, "notification_tasks": overview.notification_tasks, "notifications": self.settings.notifications, "usage": usage, "teams": self.store.saved_crews()?.iter().map(CrewRevision::crew_display_value).collect::<Result<Vec<_>>>()?,
             "default_team": self.store.default_crew()?.reference,
             "clients": self.settings.runtime.clients, "catalog": self.catalog_value()?,
-            "new_task_defaults": self.settings.new_task_defaults,
+            "new_task_defaults": {"who": self.settings.new_task_defaults.who(), "project": self.settings.new_task_defaults.project},
             "task_execution": self.settings.task_execution,
             "recommendations": app_core::recommendations::calculate(&self.settings.runtime.clients, &self.settings.runtime.catalog),
             "projects": projects,
@@ -1128,7 +1153,7 @@ impl AppHost {
         self.home(None)
     }
 
-    fn automatic_crew(&self, chat: bool) -> Result<CrewSelection> {
+    fn automatic_crew(&self) -> Result<CrewSelection> {
         let roles = self.store.roles()?;
         let team = self.store.default_crew()?;
         let lead = team
@@ -1139,12 +1164,9 @@ impl AppHost {
             .context("The default team has no Lead")?
             .definition
             .context("The Lead role is missing")?;
-        if chat {
-            return Ok(CrewSelection::Role { role: lead });
-        }
         let selected = roles
             .into_iter()
-            .filter(|r| r.definition.model.is_some() && r.definition.effort.is_some())
+            .filter(app_core::RoleRevision::runnable)
             .map(|r| r.reference)
             .collect::<Vec<_>>();
         ensure!(
@@ -1198,7 +1220,7 @@ impl AppHost {
             ensure!(project.is_dir(), "Select a project folder");
             ensure!(
                 !self.internal_workspace(&project),
-                "Start a chat without selecting an internal workspace"
+                "Choose No folder instead of a folder inside Bremen's data"
             );
             let mut next = self.settings.clone();
             next.projects.retain(|p| p != &project);
@@ -1397,6 +1419,15 @@ impl AppHost {
         self.current(None, None)
     }
 
+    fn project_info(&self, project: &Path) -> Result<Value> {
+        let git = self.store.git_source_summary(project)?;
+        let setup = match git {
+            Some(_) => None,
+            None => Some(self.store.git_setup_preview(project)?),
+        };
+        Ok(json!({ "git": git, "setup": setup }))
+    }
+
     pub(super) fn run_current(&mut self) -> Result<()> {
         let (_, controller) = self.view.as_mut().context("Select a task")?;
         let snapshot = controller.snapshot()?;
@@ -1588,11 +1619,23 @@ impl AppHost {
                         && snapshot.workflow_revision == revision,
                     "Finish the chat turn and reload it before making it a task"
                 );
+                let selection = self.automatic_crew()?;
+                // Handing over in place checks this inside its own transaction.
+                let Some(project) = project else {
+                    self.store.hand_to_team(task_id, revision, &selection)?;
+                    self.runtime.close_task(task_id)?;
+                    self.view = None;
+                    let task = self.store.task(task_id)?;
+                    return self.activate_created(task, None, None);
+                };
                 ensure!(
                     self.store.is_standalone_chat(task_id)?,
-                    "This chat was already made a task"
+                    "A team already works on this task"
                 );
-                let selection = self.automatic_crew(false)?;
+                ensure!(
+                    self.store.git_workspace(task_id)?.is_none(),
+                    "This task already works in a Git folder"
+                );
                 let project = project.canonicalize()?;
                 let control = app_core::GitCreationControl::new(crate::bridge::changed);
                 let start = self
@@ -1609,7 +1652,7 @@ impl AppHost {
             Request::NewTask {
                 project,
                 base,
-                team_id,
+                who,
                 request,
                 attachments,
             } => {
@@ -1618,8 +1661,9 @@ impl AppHost {
                         .git_source_summary(project)?
                         .context("Choose a Git repository folder")?;
                 }
-                let selection = if let Some(id) = team_id {
-                    CrewSelection::Saved {
+                let selection = match who {
+                    Who::Auto => self.automatic_crew()?,
+                    Who::Team { id } => CrewSelection::Saved {
                         crew: self
                             .store
                             .saved_crews()?
@@ -1627,14 +1671,29 @@ impl AppHost {
                             .find(|c| c.reference.id == id)
                             .context("Select a saved team")?
                             .reference,
+                    },
+                    Who::Role { id } => {
+                        let role = self
+                            .store
+                            .roles()?
+                            .into_iter()
+                            .find(|r| r.reference.id == id)
+                            .context("Select a saved role")?;
+                        ensure!(
+                            role.runnable(),
+                            "Choose a model for {} in Teams",
+                            role.definition.name
+                        );
+                        CrewSelection::Role {
+                            role: role.reference,
+                        }
                     }
-                } else {
-                    self.automatic_crew(project.is_none())?
                 };
                 self.store.attachment_input(None, &attachments)?;
                 let mut next = self.settings.clone();
                 next.new_task_defaults = NewTaskDefaults {
-                    team_id,
+                    who: Some(who),
+                    team_id: None,
                     project: project.clone(),
                 };
                 self.save_settings(&next)?;
@@ -1824,9 +1883,11 @@ impl AppHost {
                 account,
                 limits,
             } => self.set_limits(provider, account.as_deref(), &limits),
-            Request::ProjectInfo { project } => Ok(json!({
-                "git": self.store.git_source_summary(&project)?,
-            })),
+            Request::ProjectInfo { project } => self.project_info(&project),
+            Request::SetUpGit { project } => {
+                self.store.set_up_git(&project)?;
+                self.project_info(&project)
+            }
             Request::WorkspaceFiles { path } => {
                 ensure!(path.is_absolute(), "workspace path must be absolute");
                 Ok(serde_json::to_value(app_core::WorkspaceFiles::read(

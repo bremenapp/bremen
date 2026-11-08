@@ -1,5 +1,5 @@
 // Task window frame: the sidebar on the paper. New task and Teams, the task
-// list by project then Chats, and the usage gauges at the bottom.
+// list by folder with No folder last, and the usage gauges at the bottom.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { capitalized, countdown, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
 import { AppModel, providers } from "../app/model";
@@ -10,6 +10,7 @@ import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
 import { Button, Glyph, Icon, ProviderMark, providerColors, Spinner, TurnDot, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
 import { confirm, dismiss, present } from "../ui/Modal";
+import { RoleTile } from "../ui/RoleTile";
 import { composingKey } from "../ui/sendsOnReturn";
 
 // The sidebar's remembered choices, kept in user defaults under the native
@@ -41,7 +42,7 @@ function toggleFold(id: string): void {
   void native.defaultsSet("foldedGroups", JSON.stringify(folded));
 }
 
-// What the sidebar and the model helpers it calls (taskRows, isChat,
+// What the sidebar and the model helpers it calls (taskRows,
 // refreshingUsage) read; typing in a message box redraws none of it.
 const SIDEBAR_KEYS = [
   "busy", "closing", "home", "older", "opened", "screen", "selected", "creation", "control", "changes",
@@ -54,7 +55,8 @@ export function Sidebar({ model }: { model: AppModel }) {
   const { seen, folded } = useStore(remembered, (state) => state);
   const rows = model.taskRows(s);
   const projects: string[] = [];
-  for (const row of rows) if (!model.isChat(row.id, s) && !projects.includes(row.project)) projects.push(row.project);
+  for (const row of rows) if (!row.no_folder && !projects.includes(row.project)) projects.push(row.project);
+  const folderless = rows.filter((row) => row.no_folder);
   const newTaskOpen = s.screen === "newTask" || (s.screen === "work" && s.selected === null);
   const unread = (task: TaskRow) => s.selected !== task.id && task.status?.kind === "done"
     && (task.last_activity_ms ?? 0) > (seen[String(task.id)] ?? 0);
@@ -101,15 +103,14 @@ export function Sidebar({ model }: { model: AppModel }) {
         disabled={!s.opened || s.closing} action={() => model.startNewTask()} />
       <NavRow glyph="people" title="Teams" selected={s.screen === "teams"} action={() => model.setScreen("teams")} />
       <div class="sidebar-list">
-        {projects.map((project) => group(model.internalProjectName(project), project,
-          `New task in ${model.internalProjectName(project)}`,
+        {projects.map((project) => group(model.projectName(project), project,
+          `New task in ${model.projectName(project)}`,
           () => { model.startNewTask(); model.selectProject(project); },
-          rows.filter((row) => !model.isChat(row.id, s) && row.project === project)))}
-        {group("Chats", "chats", "New chat", () => {
+          rows.filter((row) => !row.no_folder && row.project === project)))}
+        {folderless.length > 0 ? group("No folder", "no-folder", "New task with no folder", () => {
           model.startNewTask();
           model.selectNoFolder();
-          model.setNewChoice(null);
-        }, rows.filter((row) => model.isChat(row.id, s)))}
+        }, folderless) : null}
         {/* Older tasks load once the end of the list comes into view. */}
         {(s.older.pages === 0 && s.home?.next_before != null) || s.older.more
           ? <OlderLoader key={s.older.pages} loading={s.older.loading} load={() => model.loadOlderTasks()} />
@@ -133,7 +134,7 @@ function NavRow({ glyph, title, shortcut, selected, disabled, action }: {
   );
 }
 
-// A project or Chats: fold its rows, or start another one in it.
+// A folder or No folder: fold its rows, or start another task in it.
 function GroupHeader({ name, folded, newLabel, add, fold }: {
   name: string; folded: boolean; newLabel: string; add: () => void; fold: () => void;
 }) {
@@ -150,7 +151,9 @@ function GroupHeader({ name, folded, newLabel, add, fold }: {
   );
 }
 
-// One line: the task's name and its one mark. Bold means an unread finish.
+// One line: who works, the task's name and its one mark. The Lead's B means
+// a team or Auto; a role's tile means that role works alone. Bold means an
+// unread finish.
 function TaskRowView({ task, selected, unread, disabled, open, rename, archive, trash }: {
   task: TaskRow; selected: boolean; unread: boolean; disabled: boolean;
   open: () => void; rename: (title: string) => void; archive: () => void; trash: () => void;
@@ -173,9 +176,10 @@ function TaskRowView({ task, selected, unread, disabled, open, rename, archive, 
         onClick={open}
         aria-label={`${name}, ${statusLabel(task.status)}${unread ? ", unread" : ""}`}
       >
-        <span class="status-icon"><StatusIcon status={task.status} /></span>
+        <RoleTile symbol={task.alone?.symbol ?? "compass"} size={18} />
         {/* A request line stands in, faded, until Lead names the task. */}
         <span class="task-name">{name}</span>
+        <span class="status-icon"><StatusIcon status={task.status} /></span>
       </Button>
       <Button tactile="ghost" class="task-menu" aria-label={`${name} menu`} onClick={menu}>
         <Icon name="ellipsis" size={11} />
@@ -249,9 +253,11 @@ function askRename(current: string, save: (title: string) => void): void {
 
 // A yes/no question; the task header and the sidebar row both move a task here.
 export function confirmTrash(model: AppModel, id: number): void {
-  if (!model.taskRows().some((row) => row.id === id)) return;
-  confirm("Move the task to Trash?", model.isChat(id)
-    ? "A running chat stops. It can be restored for 30 days."
+  // A task still being created is not listed and cannot be trashed yet.
+  const row = model.taskRows().find((r) => r.id === id);
+  if (!row) return;
+  confirm("Move the task to Trash?", row.no_folder
+    ? "A running task stops. It can be restored for 30 days."
     : "A running task stops. History and Bremen's worktrees can be restored for 30 days; your project folder stays as it is.",
   "Move to Trash", () => model.trashTask(id));
 }

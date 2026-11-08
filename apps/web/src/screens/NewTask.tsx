@@ -1,10 +1,14 @@
-// New task: the goal, the team and where it works.
-import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
-import { AppModel, creationActive, type AppState } from "../app/model";
+// New task: the goal, who works and where it works. Who and where are
+// independent: Auto, a saved team or one saved role, with or without a folder.
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { AppModel, AUTO, creationActive, type AppState } from "../app/model";
 import { useStore } from "../app/store";
-import type { TaskCreation } from "../native/types";
+import type { ExecutionSnapshot, ProjectInfoReply, TaskCreation } from "../native/types";
+import { showDialog } from "../ui/Modal";
 import { Chooser, type ChoiceSection } from "../ui/Chooser";
 import { Button, Glyph, Icon, IconAction, SendButton, Spinner } from "../ui/common";
+import { RoleTile } from "../ui/RoleTile";
+import { AutoChip, ModelLabel, RoleChip, TeamChip, TeamGlyph } from "../ui/Who";
 import { ProductMark } from "../ui/ProductMark";
 import { useMentions } from "../ui/Mentions";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
@@ -46,16 +50,41 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
     if (id != null) model.loadWorkspaceRetry(id);
   }, [s.creation?.retained_task_id]);
 
+  // The glint passes when the user picks Auto, not when the screen opens.
+  const [glint, setGlint] = useState(0);
   const teams = model.savedTeams(s);
-  const team = s.newChoice ? teams.find((t) => t.reference.id === s.newChoice?.team) : undefined;
-  const teamName = team?.config.name ?? "Let Lead choose";
-  const teamChoices = (): ChoiceSection[] => [
-    { choices: [{ id: "lead", title: "Let Lead choose", selected: s.newChoice === null, lead: true, pick: () => model.setNewChoice(null) }] },
+  const roles = model.roleList(s);
+  const who = s.newChoice;
+  const team = who.kind === "team" ? teams.find((t) => t.reference.id === who.id) : undefined;
+  const role = who.kind === "role" ? roles.find((r) => r.reference.id === who.id) : undefined;
+  const whoName = team?.config.name ?? role?.definition.name ?? "Auto";
+  const whoChoices = (): ChoiceSection[] => [
     {
+      choices: [{
+        id: "auto", title: "Auto", note: "Lead proposes a team for you to approve", plate: true,
+        selected: who.kind === "auto", pick: () => { setGlint((n) => n + 1); model.setNewChoice(AUTO); },
+      }],
+    },
+    {
+      title: "Teams",
       choices: teams.map((t) => ({
-        id: String(t.reference.id), title: t.config.name, selected: s.newChoice?.team === t.reference.id, strong: true,
-        pick: () => model.setNewChoice({ team: t.reference.id }),
+        id: `team-${t.reference.id}`, title: t.config.name, leading: <TeamGlyph />, note: teamMembers(t.config),
+        selected: who.kind === "team" && who.id === t.reference.id,
+        pick: () => model.setNewChoice({ kind: "team", id: t.reference.id }),
       })),
+    },
+    {
+      title: "Roles",
+      choices: roles.map((r) => {
+        const chosen = r.definition.model;
+        return {
+          id: `role-${r.reference.id}`, title: r.definition.name, leading: <RoleTile symbol={r.definition.symbol} size={22} />,
+          trailing: chosen ? <ModelLabel model={chosen} /> : undefined,
+          detail: chosen ? undefined : "No model", enabled: chosen != null && r.definition.effort != null,
+          selected: who.kind === "role" && who.id === r.reference.id,
+          pick: () => model.setNewChoice({ kind: "role", id: r.reference.id }),
+        };
+      }),
     },
   ];
   const folderChoices = (): ChoiceSection[] => [
@@ -132,8 +161,10 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
                 {mentions.pills(s.newRequest)}
               </div>
               <div class="message-row">
-                <Chooser width={372} sections={teamChoices} label={`Team, ${teamName}`}>
-                  <span class="chip"><span class="chip-title strong">{teamName}</span><Icon name="chevronDown" size={8} weight={1.2} /></span>
+                <Chooser width={340} sections={whoChoices} label={`Who works, ${whoName}`}>
+                  {team ? <TeamChip name={team.config.name} />
+                    : role ? <RoleChip symbol={role.definition.symbol} name={role.definition.name} model={role.definition.model ?? null} />
+                    : <AutoChip key={glint} glint={glint > 0} />}
                 </Chooser>
                 <span class="new-task-where">
                   <Chooser width={300} sections={folderChoices} tactile="plain" label="Folder">
@@ -155,11 +186,58 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
           )}
           {s.home?.clients.length === 0 ? (
             <Button tactile="ghost" class="connect-hint" onClick={connect}>Connect Claude or Codex</Button>
-          ) : s.project !== "" && s.projectInfo !== null && s.projectInfo.git === null ? (
-            <div class="folder-error">Choose a folder that is a Git repository.</div>
+          ) : s.project !== "" && s.projectInfo?.setup ? (
+            <FolderSetup model={model} path={s.project} setup={s.projectInfo.setup} busy={s.busy} />
           ) : null}
         </div>
       </div>
     </div>
   );
+}
+
+type Setup = NonNullable<ProjectInfoReply["setup"]>;
+
+const count = new Intl.NumberFormat("en-US");
+function size(bytes: number): string {
+  const units = ["bytes", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit += 1; }
+  return unit === 0 ? `${bytes} bytes` : `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+}
+
+// A plain folder becomes a repository after one confirmed first commit; a
+// folder inside a repository points to that repository instead.
+function FolderSetup({ model, path, setup, busy }: { model: AppModel; path: string; setup: Setup; busy: boolean }) {
+  const name = model.projectName(path);
+  if (setup.kind === "nested") {
+    return (
+      <div class="folder-setup">
+        <span>{name} is inside {model.projectName(setup.root)}</span>
+        <Button tactile="ghost" onClick={() => model.selectProject(setup.root)}>Use {model.projectName(setup.root)}</Button>
+      </div>
+    );
+  }
+  const holds = setup.files === 0 ? "Makes an empty first commit."
+    : `Commits ${count.format(setup.files)} ${setup.files === 1 ? "file" : "files"} (${size(setup.bytes)}). .env files stay out.`;
+  const start = () => void showDialog({
+    title: `Set up Git in ${name}?`, message: holds,
+    buttons: [
+      { id: "cancel", label: "Cancel", kind: "secondary", role: "cancel" },
+      { id: "go", label: "Set up Git", kind: "primary", role: "default" },
+    ],
+  }).then((choice) => { if (choice === "go") model.setUpGit(path); });
+  return (
+    <div class="folder-setup">
+      <span>{name} isn't a Git repository</span>
+      <Button tactile="ghost" disabled={busy} onClick={start}>
+        {busy ? <Spinner size={10} /> : null}Set up Git
+      </Button>
+    </div>
+  );
+}
+
+// A team's members besides the Lead, in one line the chooser cuts short.
+function teamMembers(config: ExecutionSnapshot["config"]): string {
+  return config.roles.filter((member) => member.id !== config.orchestrator).map((member) => member.name).join(", ");
 }

@@ -15,13 +15,13 @@
 
 Bremen is a local macOS app for working with a team of AI models through a Lead. You give the Lead your goal; it delegates to roles as needed and brings their results together. Bremen connects official coding CLIs and uses their tools, settings and approval flows.
 
-Bremen 0.1 uses one Task execution path for Lead and team work. See the [product contract](docs/product-contract.md) for decisions and limitations, and [architecture](docs/architecture.md) for the current code layout.
+Bremen 0.1 uses one task execution path for Lead and team work and for one role working alone. See the [product contract](docs/product-contract.md) for decisions and limitations, and [architecture](docs/architecture.md) for the current code layout.
 
 ## Workflow
 
-1. Start with a goal, a team and an optional Git folder. With Let Lead choose and no folder, start a single-model Chat.
+1. Start with a goal, choose who works (Auto, a saved team or one role), and choose a Git folder or no folder. The two choices are independent.
 2. Send instructions to the Lead. Read role conversations as the Lead delegates work and collects results; follow the saved Plan and file changes.
-3. Add instructions during execution for delivery at the next safe input boundary, or stop and resume the work. A Chat can change models or become a Task while keeping its messages and history.
+3. Add instructions during execution for delivery at the next safe input boundary, or stop and resume the work. One role working alone can change models or hand the task to a team while keeping its messages and history.
 
 ## Build and run
 

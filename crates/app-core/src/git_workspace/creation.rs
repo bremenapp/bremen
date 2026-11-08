@@ -319,6 +319,7 @@ impl Store {
                 Ok((
                     crate::crews::select(db, crew)?,
                     crate::TaskSettings::default(),
+                    false,
                 ))
             },
         )?;
@@ -330,29 +331,13 @@ impl Store {
         git.fetch_error = start.fetch_error.clone();
         super::save(&self.db, &git)?;
         let crew = self.task_crew_revision(id)?;
-        let lead = crew
-            .config
-            .orchestrator
-            .as_deref()
-            .context("The task has no Lead")?;
         let mut flow = self.workflow(id)?.context("The chat history is missing")?;
-        flow.crew = task.crew.context("The task has no team")?;
-        flow.feedback="Continue the saved conversation as the Lead's task in this Git workspace. Choose the needed roles from the saved team.".into();
-        flow.source = crate::orchestration::ModelRequest::configured(
+        crate::task_chat::seat_lead(
+            &mut flow,
             &crew,
-            lead,
-            None,
-            flow.feedback.clone(),
-            "The user made this chat a task".into(),
+            "Continue the saved conversation as the Lead's task in this Git workspace. Choose the needed roles from the saved team.",
+            "The user made this chat a task",
         )?;
-        flow.orchestration_request = Some(flow.source.clone());
-        flow.action = crate::orchestration::Action::Model {
-            request: flow.source.clone(),
-        };
-        flow.active = None;
-        flow.workspace_conflict = None;
-        flow.question_options.clear();
-        flow.next_instruction = None;
         self.save_workflow(&mut flow)?;
         control.phase(GitCreationPhase::Ready)?;
         Ok(task)
@@ -373,7 +358,13 @@ impl Store {
             &start.commit,
             Some(control),
             None,
-            |db| Ok((crate::crews::select(db, crew)?, settings.clone())),
+            |db| {
+                Ok((
+                    crate::crews::select(db, crew)?,
+                    settings.clone(),
+                    crew.alone(),
+                ))
+            },
         )?;
         let mut workspace = self
             .git_workspace(task.id)?

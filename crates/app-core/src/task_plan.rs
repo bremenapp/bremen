@@ -76,6 +76,19 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
     }
     Ok(())
 }
+/// The `chat` column marks a task where one role works alone, with or
+/// without a folder. The name predates Git folders for one role.
+pub(crate) fn mark_alone(db: &Connection, id: i64) -> Result<()> {
+    db.execute(
+        "INSERT INTO task_details(task_id,chat) VALUES(?1,1) ON CONFLICT(task_id) DO UPDATE SET chat=1",
+        [id],
+    )?;
+    Ok(())
+}
+pub(crate) fn mark_team(db: &Connection, id: i64) -> Result<()> {
+    db.execute("UPDATE task_details SET chat=0 WHERE task_id=?1", [id])?;
+    Ok(())
+}
 pub(crate) fn is_chat(db: &Connection, id: i64) -> Result<bool> {
     Ok(db
         .query_row(

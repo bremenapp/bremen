@@ -36,7 +36,7 @@ function DetailCard({ detail }: { detail: Detail }) {
               <div key={file.display_path} class="detail-file">
                 <div class="detail-file-head"><span class="mono">{file.display_path}</span><FileCounts file={file} /></div>
                 {file.patch != null && !file.patch_omitted ? <DiffView patch={file.patch} />
-                  : <div class="fog small">No preview. The file is binary or too large.</div>}
+                  : <div class="fog small">Can't preview a binary or large file.</div>}
               </div>
             ))}
           </>

@@ -1,0 +1,190 @@
+//! Turns a plain folder into a Git repository so a task can branch from it.
+//! The preview counts what the first commit would hold without writing to the
+//! folder; the setup writes `.git` and that commit only after the user agrees.
+use super::workspace::{git_in, Lock, METADATA_LIMIT};
+use super::{args, GitContext};
+use crate::store::Store;
+use anyhow::{ensure, Context, Result};
+use serde::Serialize;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+/// Product decision: environment files and Finder metadata stay out of the
+/// first commit. They are local exclusions, so the folder gains no
+/// `.gitignore`, and tasks still receive `.env` files as ignored copies.
+const EXCLUDED: &str = ".env\n.env.*\n.DS_Store\n";
+const FALLBACK_NAME: &str = "Bremen";
+const FALLBACK_EMAIL: &str = "setup@bremen.local";
+
+/// Why a chosen folder is not a task source, and what setting up Git would do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GitSetup {
+    /// The first commit would hold these files.
+    New { files: u64, bytes: u64 },
+    /// The folder belongs to the repository at `root`; a nested repository
+    /// would hide its files from that repository.
+    Nested { root: PathBuf },
+}
+
+impl Store {
+    pub fn git_setup_preview(&self, source: &Path) -> Result<GitSetup> {
+        crate::folder_access::ensure(source)?;
+        let source = source.canonicalize()?;
+        ensure!(source.is_dir(), "project folder is missing");
+        let lock = Lock::acquire(self)?;
+        if let Some(root) = enclosing_repository(&lock, &source)? {
+            return Ok(GitSetup::Nested { root });
+        }
+        let scratch = tempfile::Builder::new()
+            .prefix("app-git-setup-")
+            .tempdir()?;
+        let git_dir = scratch.path().join("git");
+        git_in(
+            &lock,
+            scratch.path(),
+            GitContext::Source,
+            &[
+                "init".into(),
+                "--quiet".into(),
+                "--bare".into(),
+                git_dir.clone().into(),
+            ],
+            None,
+            None,
+            METADATA_LIMIT,
+        )?;
+        fs::create_dir_all(git_dir.join("info"))?;
+        fs::write(git_dir.join("info/exclude"), EXCLUDED)?;
+        let mut values = vec!["--git-dir".into(), git_dir.into_os_string()];
+        values.extend(["--work-tree".into(), source.clone().into_os_string()]);
+        values.extend(args(&["ls-files", "--others", "--exclude-standard", "-z"]));
+        let listed = git_in(
+            &lock,
+            &source,
+            GitContext::Source,
+            &values,
+            None,
+            None,
+            METADATA_LIMIT,
+        )?;
+        ensure!(
+            listed.total <= METADATA_LIMIT as u64,
+            "This folder has too many files to set up Git here"
+        );
+        let mut files = 0;
+        let mut bytes = 0;
+        for path in listed.bytes.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+            let path = source.join(std::str::from_utf8(path)?);
+            if let Ok(metadata) = fs::symlink_metadata(&path) {
+                files += 1;
+                bytes += metadata.size();
+            }
+        }
+        Ok(GitSetup::New { files, bytes })
+    }
+
+    /// Creates the repository and one commit of every file the preview counted.
+    pub fn set_up_git(&self, source: &Path) -> Result<()> {
+        crate::folder_access::ensure(source)?;
+        let source = source.canonicalize()?;
+        let lock = Lock::acquire(self)?;
+        ensure!(
+            enclosing_repository(&lock, &source)?.is_none(),
+            "This folder is already in a Git repository"
+        );
+        let run = |values: &[&str]| {
+            git_in(
+                &lock,
+                &source,
+                GitContext::Source,
+                &args(values),
+                None,
+                None,
+                METADATA_LIMIT,
+            )
+        };
+        run(&["init", "--quiet"])?;
+        let exclude = source.join(".git/info/exclude");
+        let mut excluded = fs::read_to_string(&exclude).unwrap_or_default();
+        if !excluded.is_empty() && !excluded.ends_with('\n') {
+            excluded.push('\n');
+        }
+        excluded.push_str(EXCLUDED);
+        fs::create_dir_all(source.join(".git/info"))?;
+        fs::write(&exclude, excluded)?;
+        run(&["add", "--all"])?;
+        // The user's own identity signs the commit when Git has one.
+        let named = run(&["config", "--get", "user.email"]).is_ok()
+            && run(&["config", "--get", "user.name"]).is_ok();
+        let name = format!("user.name={FALLBACK_NAME}");
+        let email = format!("user.email={FALLBACK_EMAIL}");
+        let mut commit = Vec::new();
+        if !named {
+            commit.extend(["-c", &name, "-c", &email]);
+        }
+        commit.extend(["commit", "--quiet", "--allow-empty", "-m", "Initial commit"]);
+        run(&commit).context("Git couldn't make the first commit")?;
+        Ok(())
+    }
+}
+
+fn enclosing_repository(lock: &Lock, source: &Path) -> Result<Option<PathBuf>> {
+    let found = git_in(
+        lock,
+        source,
+        GitContext::Source,
+        &args(&["rev-parse", "--show-toplevel"]),
+        None,
+        None,
+        METADATA_LIMIT,
+    );
+    let Ok(found) = found else {
+        return Ok(None);
+    };
+    let root = std::str::from_utf8(&found.bytes)?.trim_end_matches('\n');
+    Ok(Some(PathBuf::from(root).canonicalize()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GitSetup;
+    use crate::store::Store;
+    use std::fs;
+    use std::process::Command;
+
+    #[test]
+    fn setup_commits_the_counted_files_and_keeps_env_files_out() {
+        let root = tempfile::tempdir().expect("a test directory");
+        let store = Store::open(&root.path().join("tasks.sqlite")).expect("a store");
+        let folder = root.path().join("plain");
+        fs::create_dir_all(folder.join("src")).expect("a source folder");
+        fs::write(folder.join("src/main.txt"), "hello").expect("a file");
+        fs::write(folder.join(".env"), "SECRET=1").expect("an env file");
+
+        assert_eq!(
+            store.git_setup_preview(&folder).expect("a preview"),
+            GitSetup::New { files: 1, bytes: 5 }
+        );
+        store.set_up_git(&folder).expect("a repository");
+        let listed = Command::new("/usr/bin/git")
+            .args(["ls-tree", "-r", "--name-only", "HEAD"])
+            .current_dir(&folder)
+            .output()
+            .expect("git runs");
+        assert_eq!(String::from_utf8_lossy(&listed.stdout), "src/main.txt\n");
+        assert!(store
+            .git_source_summary(&folder)
+            .expect("a summary")
+            .is_some_and(|summary| !summary.branches.is_empty()));
+        assert_eq!(
+            store
+                .git_setup_preview(&folder.join("src"))
+                .expect("a nested preview"),
+            GitSetup::Nested {
+                root: folder.canonicalize().expect("a folder")
+            }
+        );
+    }
+}

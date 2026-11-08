@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { AppModel } from "../../app/model";
 import { useStore } from "../../app/store";
 import { byLead, replyAttempts, turnFacts, type TrunkEntry } from "../../app/thread";
-import type { RoleSymbol } from "../../native/types";
+import type { RoleIdentity, RoleSymbol } from "../../native/types";
 import { RoleTile } from "../../ui/RoleTile";
 import { Spinner } from "../../ui/common";
 import { FindBar } from "./FindBar";
@@ -18,8 +18,8 @@ const NEAR_START = 300;
 // Product decision: a task opens on its latest 40 items, and each page adds 40.
 const PAGE = 40;
 
-export function Thread({ model, chat, openRole, result }: {
-  model: AppModel; chat: boolean; openRole: (id: string) => void; result?: ComponentChildren;
+export function Thread({ model, alone, openRole, result }: {
+  model: AppModel; alone: RoleIdentity | null; openRole: (id: string) => void; result?: ComponentChildren;
 }) {
   const version = useStore(model.store, (s) => s.threadVersion);
   const historyLoading = useStore(model.store, (s) => s.historyLoading);
@@ -158,7 +158,7 @@ export function Thread({ model, chat, openRole, result }: {
             const facts = turns.get(entry.id);
             const row = (
               <Row key={entry.id} entry={entry} opened={thread.opened_(entry.id)} continues={continues} joined={joined}
-                doneShown={doneShown} chat={chat} hold={hold} openRole={openRole}
+                doneShown={doneShown} alone={alone} hold={hold} openRole={openRole}
                 leadWorking={leadWorking.has(entry.id)} lastUser={entry.id === lastUser} />
             );
             if (!facts) return row;

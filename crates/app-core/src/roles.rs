@@ -156,6 +156,11 @@ impl Serialize for RoleRevision {
 }
 
 impl RoleRevision {
+    /// A task can pin this role: its model and effort are chosen.
+    #[must_use]
+    pub fn runnable(&self) -> bool {
+        self.definition.model.is_some() && self.definition.effort.is_some()
+    }
     fn execution(&self) -> ExecutionPreferences {
         ExecutionPreferences {
             speed: self.definition.speed,
@@ -272,6 +277,10 @@ pub(crate) fn require_lead(config: &CrewConfig) -> Result<()> {
         .orchestrator
         .as_deref()
         .context("The Lead role is required")?;
+    // One ad hoc role leads its own conversation; a team's leader is the Lead.
+    if config.composition == CompositionKind::AdHoc && config.roles.len() == 1 {
+        return Ok(());
+    }
     ensure!(
         config.role(lead)?.name == "Lead",
         "The lead must be the Lead role. Other roles cannot be the lead."
@@ -440,11 +449,19 @@ pub(crate) fn model_execution(
     Ok(choices)
 }
 
+/// Who leads a composed crew. A team's leader is always the Lead role; one
+/// role chosen alone leads its own conversation.
+#[derive(Clone, Copy)]
+pub(crate) enum Leader {
+    Lead(Option<i64>),
+    Alone,
+}
+
 fn compose(
     db: &Connection,
     name: String,
     selected: &[RoleRef],
-    planner: Option<i64>,
+    lead: Leader,
     models: Option<&[RoleBinding]>,
     _catalog: &[ModelCapabilities],
 ) -> Result<CrewConfig> {
@@ -460,15 +477,19 @@ fn compose(
             .all(|(r, role)| *r == role.reference),
         "role changed; reload before selecting it"
     );
-    compose_revisions(name, selected_roles, planner, models)
+    compose_revisions(name, selected_roles, lead, models)
 }
 
 fn compose_revisions(
     name: String,
     selected_roles: Vec<RoleRevision>,
-    planner: Option<i64>,
+    lead: Leader,
     models: Option<&[RoleBinding]>,
 ) -> Result<CrewConfig> {
+    let planner = match lead {
+        Leader::Lead(planner) => planner,
+        Leader::Alone => None,
+    };
     let selected: Vec<_> = selected_roles.iter().map(|r| r.reference).collect();
     // Legacy callers may name the selected Lead, but cannot designate another role.
     ensure!(
@@ -479,6 +500,8 @@ fn compose_revisions(
     );
     let lead_id = if let Some(id) = planner {
         id
+    } else if let (Leader::Alone, [only]) = (lead, selected_roles.as_slice()) {
+        only.reference.id
     } else {
         let leads: Vec<_> = selected_roles
             .iter()
@@ -612,7 +635,16 @@ pub(crate) fn snapshot(
     selected: &[RoleRef],
     planner: Option<i64>,
 ) -> Result<CrewRef> {
-    let mut config = compose(db, "Ad hoc roles".into(), selected, planner, None, &[])?;
+    ad_hoc(db, selected, Leader::Lead(planner))
+}
+
+/// One role working alone, pinned like an ad hoc selection.
+pub(crate) fn alone(db: &Connection, role: RoleRef) -> Result<CrewRef> {
+    ad_hoc(db, &[role], Leader::Alone)
+}
+
+fn ad_hoc(db: &Connection, selected: &[RoleRef], lead: Leader) -> Result<CrewRef> {
+    let mut config = compose(db, "Ad hoc roles".into(), selected, lead, None, &[])?;
     config.composition = CompositionKind::AdHoc;
     let crew = crate::crews::insert(db, config)?;
     db.execute("UPDATE teams SET ad_hoc=1 WHERE id=?1", [crew.reference.id])?;
@@ -851,7 +883,14 @@ impl Store {
                     required: false,
                 })
                 .collect::<Vec<_>>();
-            let config = compose(&tx, name.into(), &selected, None, Some(&bindings), &[])?;
+            let config = compose(
+                &tx,
+                name.into(),
+                &selected,
+                Leader::Lead(None),
+                Some(&bindings),
+                &[],
+            )?;
             crate::crews::insert(&tx, config)?;
         }
         tx.commit()?;
@@ -963,7 +1002,14 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let selected: Vec<_> = bindings.iter().map(|b| b.role).collect();
-        let config = compose(&tx, name, &selected, planner, Some(bindings), catalog)?;
+        let config = compose(
+            &tx,
+            name,
+            &selected,
+            Leader::Lead(planner),
+            Some(bindings),
+            catalog,
+        )?;
         let crew = crate::crews::insert(&tx, config)?;
         index_crew(&tx, &crew)?;
         tx.commit()?;
@@ -1006,7 +1052,7 @@ impl Store {
             &tx,
             previous.name.clone(),
             &selected,
-            planner,
+            Leader::Lead(planner),
             Some(bindings),
             catalog,
         )?;

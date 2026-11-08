@@ -7,9 +7,9 @@ import type { JSONValue } from "../native/schema";
 import type {
   AccountUse, ApprovalPrompt, ArchiveReply, ChatSettingsReply, ClientConfiguration, ControlSnapshot, CreatedTaskReply,
   CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
-  ProviderConnectionInfo, ProviderUsage, QuestionOption, RoleDefinition, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
+  ProviderConnectionInfo, ProviderUsage, QuestionOption, RoleDefinition, RoleIdentity, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   StorageStatus, TaskCreation, TaskPlanData, TaskRow, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch,
-  TrashReply, UsageAccount, WorkspaceChanges, WorkspaceLocation, WorkspaceRestoreStatus, WorkspaceRetryInfoData,
+  TrashReply, UsageAccount, WorkspaceChanges, WorkspaceLocation, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
 } from "../native/types";
 import { TaskAlerts } from "./alerts";
 import { basename, sameModel, usageFresh } from "./format";
@@ -30,8 +30,8 @@ export interface TaskAttachment {
   readonly name: string;
   readonly path: string;
 }
-// What the crew picker chose: a saved crew; null means Let Lead choose.
-export type CrewChoice = { readonly team: number } | null;
+
+export const AUTO: Who = { kind: "auto" };
 
 export interface TaskCrew {
   readonly name: string | null;
@@ -44,7 +44,6 @@ export interface TaskCrew {
 // Older Home pages the user asked for, kept across refreshes of the first page.
 export interface OlderTasks {
   readonly rows: readonly TaskRow[];
-  readonly chats: ReadonlySet<number>;
   readonly cursor: number | null;
   readonly pages: number;
   readonly more: boolean;
@@ -100,9 +99,9 @@ export interface AppState {
   readonly workspaceRetry: { task: number; info: NonNullable<WorkspaceRetryInfoData["retry"]> } | null;
   readonly retryingTask: number | null;
   readonly crews: CrewsReply | null;
-  // New task draft: the request, the team, the folder and the starting branch.
+  // New task draft: the request, who works, the folder and the starting branch.
   readonly newRequest: string;
-  readonly newChoice: CrewChoice;
+  readonly newChoice: Who;
   readonly project: string;
   // Empty means the repository's default branch, resolved when the task is created.
   readonly base: string;
@@ -183,12 +182,12 @@ export function answersInCard(kind: string): boolean {
 
 export class AppModel {
   readonly store = new Store<AppState>({
-    home: null, older: { rows: [], chats: new Set(), cursor: null, pages: 0, more: false, loading: false },
+    home: null, older: { rows: [], cursor: null, pages: 0, more: false, loading: false },
     storage: null, opened: false, closing: false, busy: false, connected: false, startupFailure: null, error: null,
     errorOpensSettings: false, screen: "work", selected: null, control: null, report: null,
     threadVersion: 0, selectionRevision: 0, historyLoading: false, queued: [], workspace: null, workspaceRestore: null, changes: null,
     changesError: null, taskCrew: null, taskPlan: null, draft: "", attachments: [], chatSettings: null, servers: [],
-    workspaceRetry: null, retryingTask: null, crews: null, newRequest: "", newChoice: null, project: "", base: "",
+    workspaceRetry: null, retryingTask: null, crews: null, newRequest: "", newChoice: AUTO, project: "", base: "",
     projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
     usageAsked: [], visible: true, active: true,
   });
@@ -249,26 +248,36 @@ export class AppModel {
 
   // ---- Derived values ------------------------------------------------------
 
-  // Project tasks and chats, newest page first, then any older pages the user
-  // loaded. A task still being created cannot be opened or trashed yet.
+  // Tasks, newest page first, then any older pages the user loaded. A task
+  // still being created cannot be opened or trashed yet.
   taskRows(state = this.s): TaskRow[] {
     const reserved = state.creation && creationActive(state.creation) ? state.creation.progress?.task_id : null;
-    const first = [...(state.home?.tasks ?? []), ...(state.home?.chats ?? [])];
+    const first = state.home?.tasks ?? [];
     const shown = new Set(first.map((row) => row.id));
     return [...first, ...state.older.rows.filter((row) => !shown.has(row.id))].filter((row) => row.id !== reserved);
   }
-  // Chats run in a workspace Bremen manages; their project path is internal.
-  isChat(id: number | null, state = this.s): boolean {
-    if (id === null) return false;
-    return !!state.home?.chats.some((row) => row.id === id) || state.older.chats.has(id);
+  // One listed task, found without building the whole list.
+  taskRow(id: number | null, state = this.s): TaskRow | undefined {
+    if (id === null) return undefined;
+    return state.home?.tasks.find((row) => row.id === id) ?? state.older.rows.find((row) => row.id === id);
   }
-  // A full page may have more behind it; Home pages hold 50 tasks and chats together.
+  // The role when one role works alone on the task; null when a team works.
+  aloneRole(id: number | null, state = this.s): RoleIdentity | null {
+    return this.taskRow(id, state)?.alone ?? null;
+  }
+  isAlone(id: number | null, state = this.s): boolean {
+    return this.aloneRole(id, state) !== null;
+  }
+  // One role with no folder: a plain conversation with no Changes, Browser or @ list.
+  isBare(id: number | null, state = this.s): boolean {
+    const row = this.taskRow(id, state);
+    return !!row?.alone && row.no_folder;
+  }
+  // A full page may have more behind it; Home pages hold 50 tasks.
   static readonly homePage = 50;
   hasOlderTasks(state = this.s): boolean {
     if (!state.home) return false;
-    return state.older.pages === 0
-      ? state.home.tasks.length + state.home.chats.length >= AppModel.homePage
-      : state.older.more;
+    return state.older.pages === 0 ? state.home.tasks.length >= AppModel.homePage : state.older.more;
   }
   canAct(state = this.s): boolean {
     return state.connected && !state.busy && !state.closing;
@@ -311,9 +320,6 @@ export class AppModel {
   // The name a project goes by: the user's, else its folder's.
   projectName(path: string): string {
     return this.s.home?.project_preferences[path]?.display_name ?? (basename(path) || path);
-  }
-  internalProjectName(path: string): string {
-    return path.includes("/chats/") ? "Tasks" : this.projectName(path);
   }
   // The model a chat runs on.
   chatModel(): { provider: string; model: string } | null {
@@ -585,10 +591,16 @@ export class AppModel {
     providers.connections = home.connections ?? [];
     this.set({ home, storage: home.storage });
     if (!this.projectChosen) {
-      const team = home.new_task_defaults?.team_id;
-      if (team != null) this.set({ newChoice: { team } });
-      this.selectProject(home.new_task_defaults?.project ?? this.s.project, false);
+      const who = home.new_task_defaults?.who;
+      if (who) this.set({ newChoice: who });
+      // Read the folder again only when it changes. Every Home refresh would
+      // otherwise take the Git lock while a role's snapshot may hold it.
+      const project = home.new_task_defaults?.project ?? this.s.project;
+      if (project !== this.s.project || (project !== "" && this.s.projectInfo === null)) this.selectProject(project, false);
     }
+    // A new task opens before Home lists it; its role's model is read once it does.
+    const selected = this.s.selected;
+    if (this.isAlone(selected) && this.s.chatSettings?.task_id !== selected) this.loadChatSettings();
     // The Dock badge counts tasks waiting for the user; running work keeps the Mac awake.
     void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0);
     this.notify(home);
@@ -626,7 +638,7 @@ export class AppModel {
   private reloadOlderTasks(): void {
     const pages = this.s.older.pages;
     if (pages === 0) return;
-    this.set({ older: { rows: [], chats: new Set(), cursor: null, pages: 0, more: false, loading: false } });
+    this.set({ older: { rows: [], cursor: null, pages: 0, more: false, loading: false } });
     const next = (left: number) => { if (left > 0) this.readOlderPage(() => next(left - 1)); };
     next(pages);
   }
@@ -638,12 +650,10 @@ export class AppModel {
     call(requests.home(cursor)).then(
       (page) => {
         const o = this.s.older;
-        const chats = new Set(o.chats);
-        for (const chat of page.chats) chats.add(chat.id);
         this.set({
           older: {
-            rows: [...o.rows, ...page.tasks, ...page.chats], chats, cursor: page.next_before, pages: o.pages + 1,
-            more: page.tasks.length + page.chats.length >= AppModel.homePage, loading: false,
+            rows: [...o.rows, ...page.tasks], cursor: page.next_before, pages: o.pages + 1,
+            more: page.tasks.length >= AppModel.homePage, loading: false,
           },
         });
         done();
@@ -674,7 +684,7 @@ export class AppModel {
   setDraft(text: string): void {
     this.set({ draft: text });
   }
-  setNewChoice(choice: CrewChoice): void {
+  setNewChoice(choice: Who): void {
     this.set({ newChoice: choice });
   }
   setBase(base: string): void {
@@ -690,12 +700,8 @@ export class AppModel {
       (info) => {
         if (this.s.project !== path) return;
         if (this.s.errorOpensSettings) this.set({ error: null, errorOpensSettings: false });
-        if (!info.git) {
-          this.set({ project: "", error: "Choose a Git repository folder.", errorOpensSettings: false });
-          return;
-        }
         this.set({ projectInfo: info });
-        if (!info.git.branches.some((b) => b.reference === this.s.base)) this.set({ base: "" });
+        if (info.git && !info.git.branches.some((b) => b.reference === this.s.base)) this.set({ base: "" });
       },
       (error) => {
         if (this.s.project !== path) return;
@@ -707,7 +713,16 @@ export class AppModel {
       },
     );
   }
-  // A new task without a folder starts as a chat.
+  // Commit a plain folder once, then use it like any repository.
+  setUpGit(path: string): void {
+    if (this.s.project !== path || this.s.busy) return;
+    this.set({ busy: true });
+    call(requests.setUpGit(path)).then(
+      (info) => { if (this.s.project === path) this.set({ projectInfo: info, base: "" }); },
+      (error) => this.failed(error),
+    ).finally(() => this.set({ busy: false }));
+  }
+  // Without a folder the task works in one Bremen makes for it.
   selectNoFolder(): void {
     this.selectProject("");
   }
@@ -777,7 +792,7 @@ export class AppModel {
       },
     );
     // The plan is read once the task's state arrives (applyState).
-    if (this.isChat(id)) this.loadChatSettings();
+    if (this.isAlone(id)) this.loadChatSettings();
   }
   private applyState(value: ControlSnapshot, storage: StorageStatus): void {
     // The Lead's own last edits may not open a new chapter, so a run that ends
@@ -1276,12 +1291,12 @@ export class AppModel {
 
   // ---- Task creation -----------------------------------------------------------
 
-  // A saved crew or Let Lead choose. The host prepares the workspace in the background.
+  // A saved crew or Auto. The host prepares the workspace in the background.
   createTask(done: () => void): void {
     if (this.s.creation && creationActive(this.s.creation)) return;
     const { newRequest: request, newChoice, project, base, newAttachments } = this.s;
     this.submit(requests.newTask({
-      project: project === "" ? undefined : project, base: project === "" ? "" : base, teamID: newChoice?.team,
+      project: project === "" ? undefined : project, base: project === "" ? "" : base, who: newChoice,
       request, attachments: newAttachments.map((a) => a.id),
     }), {}, (value) => {
       this.set({ creation: null });
@@ -1389,7 +1404,7 @@ export class AppModel {
       done();
     }
     this.refreshPlan();
-    if (this.isChat(value.task_id)) this.loadChatSettings();
+    if (this.isAlone(value.task_id)) this.loadChatSettings();
   }
   // A checkout that stopped partway can start over in a new folder; the old files stay.
   loadWorkspaceRetry(id: number): void {
@@ -1408,30 +1423,36 @@ export class AppModel {
     });
   }
 
-  // ---- Chats -----------------------------------------------------------------
+  // ---- One role alone ----------------------------------------------------------
 
-  // A chat's model, and turning the chat into a task in a folder. Its history stays.
+  // The model of a role working alone, and handing its task to a team. The
+  // conversation and its history stay.
+  private chatSettingsLoading: number | null = null;
   loadChatSettings(): void {
     const selected = this.s.selected;
-    if (selected === null || !this.isChat(selected)) {
+    if (selected === null || !this.isAlone(selected)) {
       this.set({ chatSettings: null });
       return;
     }
+    if (this.chatSettingsLoading === selected) return;
+    this.chatSettingsLoading = selected;
     call(requests.chatSettings(selected)).then(
       (value) => { if (this.s.selected === selected) this.set({ chatSettings: value }); },
       (error) => { if (this.s.selected === selected) this.failed(error); },
-    );
+    ).finally(() => { if (this.chatSettingsLoading === selected) this.chatSettingsLoading = null; });
   }
   setChatModel(model: ModelIdentity): void {
-    const { selected, control, chatSettings } = this.s;
-    if (selected === null || !control || !chatSettings) return;
-    this.submit(requests.setChatModel({ taskID: selected, session: control.session, revision: chatSettings.revision, model }), {},
+    // The live snapshot's workflow revision; settings read earlier may be a turn old.
+    const { selected, control } = this.s;
+    if (selected === null || !control) return;
+    this.submit(requests.setChatModel({ taskID: selected, session: control.session, revision: control.workflow_revision, model }), {},
       (value) => this.set({ chatSettings: value }));
   }
-  promoteChat(project: string): void {
-    const { selected, control, chatSettings } = this.s;
-    if (selected === null || !control || !chatSettings) return;
-    this.submit(requests.promoteChat({ taskID: selected, session: control.session, revision: chatSettings.revision, project }), {},
+  // Without a project the team works where the role worked.
+  promoteChat(project?: string): void {
+    const { selected, control } = this.s;
+    if (selected === null || !control) return;
+    this.submit(requests.promoteChat({ taskID: selected, session: control.session, revision: control.workflow_revision, project }), {},
       (value) => {
         this.set({ chatSettings: null });
         this.adoptCreated(value, null, () => {});
@@ -1519,7 +1540,7 @@ export class AppModel {
   deleteCrew(team: ExecutionSnapshot, replacement: number | null): void {
     this.submit(requests.deleteTeam(team.reference, replacement ?? undefined), {}, (value) => {
       this.set({ crews: value });
-      if (this.s.newChoice?.team === team.reference.id) this.set({ newChoice: null });
+      if (this.s.newChoice.kind === "team" && this.s.newChoice.id === team.reference.id) this.set({ newChoice: AUTO });
       this.refreshHome();
     });
   }
@@ -1662,7 +1683,7 @@ export class AppModel {
   // Mac, or with the task's own development server as its suggested address.
   openBrowser(port?: number): void {
     const row = this.taskRows().find((r) => r.id === this.s.selected);
-    if (!row || this.isChat(row.id)) return;
+    if (!row || this.isBare(row.id)) return;
     const url = port === undefined ? undefined : `http://localhost:${port}`;
     native.openBrowser(row.id, row.project, url).catch((error) => this.failed(error));
   }

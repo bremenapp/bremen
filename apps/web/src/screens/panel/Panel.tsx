@@ -199,7 +199,7 @@ function FileDiff({ file, root, context, back, line, review, marks }: {
       ) : (
         <div class="panel-scroll diff-scroll">
           {file.patch != null && !file.patch_omitted ? <DiffView patch={file.patch} review={review} line={line} />
-            : <div class="changes-note padded">No preview. The file is binary or too large.</div>}
+            : <div class="changes-note padded">Can't preview a binary or large file.</div>}
         </div>
       )}
     </div>
@@ -274,7 +274,7 @@ function TextView({ root, path, line }: { root: string; path: string; line: numb
   const target = useRef<HTMLDivElement>(null);
   useEffect(() => target.current?.scrollIntoView({ block: "center" }), [text]);
   if (text === undefined) return <div class="panel-scroll" />;
-  if (text === null) return <div class="changes-note padded">No preview. The file is missing, binary or too large.</div>;
+  if (text === null) return <div class="changes-note padded">Can't preview this file.</div>;
   // Two columns of one text each, so a long file stays a few nodes; the line
   // named is marked by a band at its row.
   const count = text.replace(/\n$/, "").split("\n").length;

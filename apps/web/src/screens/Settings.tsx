@@ -32,7 +32,7 @@ export function SettingsScreen({ model }: { model: AppModel }) {
           <AccountRow model={model} provider="codex" />
           {/* Product decision: one switch below Accounts, without a description. */}
           <label class="settings-switch">
-            <span>Use my Claude Code plugins, skills, and MCP servers for tasks</span>
+            <span>Use my Claude Code plugins, skills and MCP</span>
             <input type="checkbox" {...{ switch: true }} checked={inherit} disabled={switchOff}
               onChange={(event) => model.setTaskExtensions(event.currentTarget.checked)} />
           </label>
