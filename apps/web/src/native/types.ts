@@ -1323,6 +1323,6 @@ export interface CoreChange {
   // tasks, accounts, usage and teams. Storage: the storage status.
   readonly scopes: number;
   // With the task bit, the tasks whose views changed; null for every view, as
-  // when shared rows changed (teams, accounts, workspace leases).
+  // when rows of teams or accounts changed.
   readonly tasks: readonly number[] | null;
 }

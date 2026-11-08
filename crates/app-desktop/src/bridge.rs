@@ -314,8 +314,13 @@ mod tests {
             Some(notice(STORAGE, None))
         );
         assert_eq!(queue(&mut observer, TASK | HOME | STORAGE, None), None);
-        observer.clear(); // Request starts; queued callback payloads remain valid.
-        assert_eq!(queue(&mut observer, HOME, None), Some(notice(HOME, None)));
+        // A request starts; queued callback payloads remain valid.
+        observer.clear();
+        // A change no task view shows reaches Home only.
+        assert_eq!(
+            queue(&mut observer, TASK | HOME, Some(&[])),
+            Some(notice(HOME, None))
+        );
         assert_eq!(
             queue(&mut observer, TASK, Some(&[3])),
             Some(notice(TASK, Some(&[3])))

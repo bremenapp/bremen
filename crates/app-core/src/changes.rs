@@ -21,9 +21,10 @@ pub enum ChangeKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
     pub kind: ChangeKind,
-    /// The tasks whose rows changed, in ascending order. None when the change
-    /// may show in any task's view: rows of teams, accounts or workspace
-    /// leases, rows with no task, or a commit no trigger saw.
+    /// The task views that may show the change, by task id in ascending
+    /// order; empty when only Home shows it (account usage). None when any
+    /// task's view may show it: rows of teams or accounts, other rows with no
+    /// task, or a commit no trigger saw.
     pub tasks: Option<Vec<i64>>,
 }
 type Listener = dyn Fn(&Change) + Send + Sync;
@@ -124,6 +125,9 @@ pub(crate) struct DatabaseNotifications {
 // takes it. A rollback leaves its marks for the next commit, which costs at
 // most an extra refresh.
 struct Touched {
+    // A trigger saw a row. Without one the commit changed rows no trigger
+    // watches, so any view may show them.
+    seen: bool,
     overview: bool,
     // None once a row any task may show changed.
     tasks: Option<BTreeSet<i64>>,
@@ -131,6 +135,7 @@ struct Touched {
 impl Default for Touched {
     fn default() -> Self {
         Self {
+            seen: false,
             overview: false,
             tasks: Some(BTreeSet::new()),
         }
@@ -138,7 +143,11 @@ impl Default for Touched {
 }
 impl Touched {
     fn take(&mut self) -> Change {
-        let Self { overview, tasks } = std::mem::take(self);
+        let Self {
+            seen,
+            overview,
+            tasks,
+        } = std::mem::take(self);
         Change {
             kind: if overview {
                 ChangeKind::Overview
@@ -146,7 +155,7 @@ impl Touched {
                 ChangeKind::Task
             },
             tasks: tasks
-                .filter(|tasks| !tasks.is_empty())
+                .filter(|_| seen)
                 .map(|tasks| tasks.into_iter().collect()),
         }
     }
@@ -172,27 +181,29 @@ const OVERVIEW_TABLES: [&str; 16] = [
     "role_revisions",
     "team_roles",
 ];
-// These rows name a task but describe what other tasks also show, such as
-// which task holds a workspace.
-const SHARED_TABLES: [&str; 2] = ["leases", "command_leases"];
+// Only Home reads these rows (account usage); no task view shows them.
+const HOME_ONLY_TABLES: [&str; 1] = ["provider_snapshots"];
 
-// Each table gets temporary triggers on this connection that report the task
-// a changed row belongs to (NULL when it belongs to none) and whether Home
-// shows the table. Triggers also see WITHOUT ROWID tables, which update_hook
-// does not. Tables created after this have no triggers, so a commit that only
-// changes them names no task.
+// Each table gets temporary triggers on this connection that report whether
+// Home shows the table and the task a changed row belongs to: NULL when it
+// belongs to none, no argument when no task view shows it. Triggers also see
+// WITHOUT ROWID tables, which update_hook does not. Tables created after this
+// have no triggers, so a commit that only changes them reaches every view.
 fn install_touch_triggers(db: &Connection, touched: Arc<Mutex<Touched>>) -> Result<()> {
-    db.create_scalar_function(TOUCH, 2, FunctionFlags::SQLITE_UTF8, move |context| {
-        let task = context.get::<Option<i64>>(0)?;
-        let overview = context.get::<bool>(1)?;
+    db.create_scalar_function(TOUCH, -1, FunctionFlags::SQLITE_UTF8, move |context| {
+        let overview = context.get::<bool>(0)?;
+        let task = (context.len() > 1)
+            .then(|| context.get::<Option<i64>>(1))
+            .transpose()?;
         if let Ok(mut touched) = touched.lock() {
+            touched.seen = true;
             touched.overview |= overview;
             match (task, touched.tasks.as_mut()) {
-                (Some(task), Some(tasks)) => {
+                (Some(Some(task)), Some(tasks)) => {
                     tasks.insert(task);
                 }
-                (None, _) => touched.tasks = None,
-                (Some(_), None) => {}
+                (Some(None), _) => touched.tasks = None,
+                _ => {}
             }
         }
         Ok(None::<i64>)
@@ -208,19 +219,19 @@ fn install_touch_triggers(db: &Connection, touched: Arc<Mutex<Touched>>) -> Resu
     let mut sql = String::new();
     for (table, columns) in columns {
         let has = |column: &str| columns.iter().any(|c| c == column);
-        // The owning task, with ROW for NEW or OLD.
-        let owner = if SHARED_TABLES.contains(&table.as_str()) {
-            "NULL"
+        // The owning task argument, with ROW for NEW or OLD.
+        let owner = if HOME_ONLY_TABLES.contains(&table.as_str()) {
+            ""
         } else if table == "tasks" {
-            "ROW.id"
+            ",ROW.id"
         } else if has("task_id") {
-            "ROW.task_id"
+            ",ROW.task_id"
         } else if has("attempt_id") {
-            "(SELECT task_id FROM attempts WHERE id=ROW.attempt_id)"
+            ",(SELECT task_id FROM attempts WHERE id=ROW.attempt_id)"
         } else if has("command_id") {
-            "(SELECT task_id FROM commands WHERE id=ROW.command_id)"
+            ",(SELECT task_id FROM commands WHERE id=ROW.command_id)"
         } else {
-            "NULL"
+            ",NULL"
         };
         let overview = i32::from(OVERVIEW_TABLES.contains(&table.as_str()));
         for (event, rows) in [
@@ -230,7 +241,7 @@ fn install_touch_triggers(db: &Connection, touched: Arc<Mutex<Touched>>) -> Resu
         ] {
             let touches = rows
                 .iter()
-                .map(|row| format!("{TOUCH}({},{overview})", owner.replace("ROW", row)))
+                .map(|row| format!("{TOUCH}({overview}{})", owner.replace("ROW", row)))
                 .collect::<Vec<_>>()
                 .join(",");
             write!(
@@ -442,17 +453,26 @@ mod tests {
             Some(vec![first, second])
         );
         for shared in [
-            "INSERT INTO provider_snapshots(provider,account,data) VALUES('fixture','local','{}')",
             "INSERT INTO account_labels(provider,account,product,label) VALUES('p','a','x','Work')",
             "UPDATE task_sequence SET value=value+1",
         ] {
             assert_eq!(changed(shared)?, None, "{shared}");
         }
-        // Who holds a workspace shows in every task that wants it.
+        // Account usage shows on Home only.
+        assert_eq!(
+            changed("INSERT INTO provider_snapshots(provider,account,data) VALUES('fixture','local','{}')")?,
+            Some(vec![])
+        );
+        // A task's workspace lease shows in its own view; Home lists it too.
         let lease = format!(
             "BEGIN; INSERT INTO attempts(id,task_id,data) VALUES(900,{first},'{{}}'); INSERT INTO leases(workspace,task_id,attempt_id) VALUES('w',{first},900); COMMIT;"
         );
-        assert_eq!(changed(&lease)?, None);
+        assert_eq!(changed(&lease)?, Some(vec![first]));
+        // Rows no trigger watches may show anywhere.
+        assert_eq!(
+            changed("BEGIN; CREATE TABLE later(value); INSERT INTO later VALUES(1); COMMIT;")?,
+            None
+        );
         Ok(())
     }
 
@@ -470,7 +490,7 @@ mod tests {
             .query_map([TOUCH], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         assert!(untouched.is_empty(), "{untouched:?}");
-        for table in OVERVIEW_TABLES.iter().chain(&SHARED_TABLES) {
+        for table in OVERVIEW_TABLES.iter().chain(&HOME_ONLY_TABLES) {
             let found: bool = store.db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
                 [table],
