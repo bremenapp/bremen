@@ -37,6 +37,9 @@ export function TaskScreen({ model, id }: { model: AppModel; id: number }) {
     setRole(null);
     setFile(null);
   }, [revision]);
+  // A tab chosen from the menu shows that tab, not an open file.
+  const chosen = useStore(pane, (p) => p.chosen);
+  useEffect(() => setFile(null), [chosen]);
   const shows = open && !bare;
   // A file closes with the panel, however it closes.
   if (!shows && file !== null) setFile(null);

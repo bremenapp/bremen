@@ -128,7 +128,8 @@ export interface ShellEvents {
   // The window was shown or hidden, or the app changed activity.
   visibility: { visible: boolean; active: boolean };
   // Menu commands.
-  command: "newTask" | "togglePane" | "openSettings" | "openBrowser" | "quit";
+  command: "newTask" | "togglePane" | "showPlan" | "showChanges" | "openSettings" | "openBrowser"
+    | "nextNeedingUser" | "focusMessage" | `task${number}` | "quit";
   // Edit > Find.
   find: "show" | "next" | "previous" | "selection";
   // The first close of the window, before its notice was seen.

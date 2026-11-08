@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { capitalized, countdown, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
 import { AppModel, providers } from "../app/model";
 import { Store, useStore, useStoreKeys } from "../app/store";
+import { shownTasks, sidebarGroups } from "../app/shortcuts";
 import { rowTitle } from "../app/text";
 import { native } from "../native/host";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
@@ -42,6 +43,16 @@ function toggleFold(id: string): void {
   void native.defaultsSet("foldedGroups", JSON.stringify(folded));
 }
 
+function openTask(model: AppModel, task: TaskRow): void {
+  markSeen(task);
+  model.openTask(task.id, !task.prepared);
+}
+// ⌘1–9: the nth task the sidebar shows.
+export function openShownTask(model: AppModel, index: number): void {
+  const task = shownTasks(model.taskRows(), remembered.state.folded)[index];
+  if (task) openTask(model, task);
+}
+
 // What the sidebar and the model helpers it calls (taskRows,
 // refreshingUsage) read; typing in a message box redraws none of it.
 const SIDEBAR_KEYS = [
@@ -53,17 +64,10 @@ const SIDEBAR_KEYS = [
 export function Sidebar({ model }: { model: AppModel }) {
   const s = useStoreKeys(model.store, SIDEBAR_KEYS);
   const { seen, folded } = useStore(remembered, (state) => state);
-  const rows = model.taskRows(s);
-  const projects: string[] = [];
-  for (const row of rows) if (!row.no_folder && !projects.includes(row.project)) projects.push(row.project);
-  const folderless = rows.filter((row) => row.no_folder);
+  const groups = sidebarGroups(model.taskRows(s));
   const newTaskOpen = s.screen === "newTask" || (s.screen === "work" && s.selected === null);
   const unread = (task: TaskRow) => s.selected !== task.id && task.status?.kind === "done"
     && (task.last_activity_ms ?? 0) > (seen[String(task.id)] ?? 0);
-  const open = (task: TaskRow) => {
-    markSeen(task);
-    model.openTask(task.id, !task.prepared);
-  };
   const group = (name: string, id: string, label: string, add: () => void, members: TaskRow[]) => {
     const closed = folded.includes(id);
     return (
@@ -76,7 +80,7 @@ export function Sidebar({ model }: { model: AppModel }) {
             selected={s.selected === task.id}
             unread={unread(task)}
             disabled={s.closing || s.busy}
-            open={() => open(task)}
+            open={() => openTask(model, task)}
             rename={(title) => model.renameTask(task.id, title)}
             archive={() => model.archiveTask(task.id)}
             trash={() => confirmTrash(model, task.id)}
@@ -103,14 +107,13 @@ export function Sidebar({ model }: { model: AppModel }) {
         disabled={!s.opened || s.closing} action={() => model.startNewTask()} />
       <NavRow glyph="people" title="Teams" selected={s.screen === "teams"} action={() => model.setScreen("teams")} />
       <div class="sidebar-list">
-        {projects.map((project) => group(model.projectName(project), project,
-          `New task in ${model.projectName(project)}`,
-          () => { model.startNewTask(); model.selectProject(project); },
-          rows.filter((row) => !row.no_folder && row.project === project)))}
-        {folderless.length > 0 ? group("No folder", "no-folder", "New task with no folder", () => {
-          model.startNewTask();
-          model.selectNoFolder();
-        }, folderless) : null}
+        {groups.map(({ id, project, members }) => project === null
+          ? group("No folder", id, "New task with no folder", () => {
+            model.startNewTask();
+            model.selectNoFolder();
+          }, members)
+          : group(model.projectName(project), id, `New task in ${model.projectName(project)}`,
+            () => { model.startNewTask(); model.selectProject(project); }, members))}
         {/* Older tasks load once the end of the list comes into view. */}
         {(s.older.pages === 0 && s.home?.next_before != null) || s.older.more
           ? <OlderLoader key={s.older.pages} loading={s.older.loading} load={() => model.loadOlderTasks()} />

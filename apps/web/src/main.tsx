@@ -2,9 +2,10 @@
 import { render } from "preact";
 import { AppModel } from "./app/model";
 import { native, on } from "./native/host";
-import { loadSidebarChoices } from "./screens/Sidebar";
+import { loadSidebarChoices, openShownTask } from "./screens/Sidebar";
 import { find } from "./screens/thread/FindBar";
-import { togglePane } from "./app/pane";
+import { showPaneTab, togglePane } from "./app/pane";
+import { nextNeedingUser } from "./app/shortcuts";
 import { App } from "./screens/App";
 import { showDialog } from "./ui/Modal";
 import { dropTarget, markDropTarget } from "./ui/dropTarget";
@@ -45,6 +46,16 @@ on("command", (name) => {
     case "openSettings": model.setScreen("settings"); break;
     case "openBrowser": model.openBrowser(); break;
     case "togglePane": togglePane(); break;
+    case "showPlan": showPaneTab("plan"); break;
+    case "showChanges": showPaneTab("changes"); break;
+    case "focusMessage": document.querySelector<HTMLElement>("[data-attach] textarea")?.focus(); break;
+    case "nextNeedingUser": {
+      const state = model.store.state;
+      const next = nextNeedingUser(state.home?.notification_tasks ?? [], state.screen === "work" ? state.selected : null);
+      if (next !== null) model.openNotificationTask(next);
+      break;
+    }
+    default: if (name.startsWith("task")) openShownTask(model, Number(name.slice(4)) - 1);
   }
 });
 on("browser-note", (note) => model.browserNote(note));

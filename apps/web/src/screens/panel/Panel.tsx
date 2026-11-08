@@ -4,7 +4,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { basename, dirname } from "../../app/format";
 import type { AppModel } from "../../app/model";
-import { togglePane } from "../../app/pane";
+import { pane, togglePane, type PaneTab } from "../../app/pane";
 import { previewKind, previewURL } from "../../app/preview";
 import { removeComments, reviewMessage, reviews, type ReviewBasis } from "../../app/review";
 import { useStore } from "../../app/store";
@@ -41,8 +41,6 @@ export function PaneButton({ open }: { open: boolean }) {
   );
 }
 
-type Tab = "plan" | "changes";
-
 export function TaskPanel({ model, file, select }: {
   model: AppModel; file: PanelFile; select: (file: PanelFile) => void;
 }) {
@@ -57,7 +55,7 @@ export function TaskPanel({ model, file, select }: {
     if (file && "path" in file) return { task, path: file.path, basis: { kind: "task", baseline, baseBranch } as const };
     return undefined;
   }, [file, task, baseline, baseBranch]);
-  const [chosen, setChosen] = useState<Tab>("changes");
+  const chosen = useStore(pane, (p) => p.tab);
   // An open file shows Changes.
   const tab = file ? "changes" : chosen;
   const open = file && "path" in file ? files.find((f) => f.display_path === file.path) : undefined;
@@ -76,9 +74,9 @@ export function TaskPanel({ model, file, select }: {
   } else {
     body = <ChangesList model={model} root={root} task={task} open={(f) => select({ path: f.display_path })} />;
   }
-  const tabButton = (title: string, value: Tab, count = 0) => (
+  const tabButton = (title: string, value: PaneTab, count = 0) => (
     <button type="button" class={`panel-tab${tab === value ? " on" : ""}`} aria-selected={tab === value} role="tab"
-      onClick={() => { setChosen(value); select(null); }}>
+      onClick={() => { pane.set({ tab: value }); select(null); }}>
       <span>{title}</span>
       {count > 0 ? <span class="panel-tab-count">{count}</span> : null}
     </button>
