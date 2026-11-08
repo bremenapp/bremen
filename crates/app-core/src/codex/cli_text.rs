@@ -2,7 +2,7 @@
 //!
 //! The pinned `JSONRPCErrorError` schema has an untyped `data` field. These
 //! errors use `invalid_request` (-32600, no data), shared with unrelated errors:
-//! <https://github.com/openai/codex/blob/rust-v0.164.0/codex-rs/app-server/src/error_code.rs>
+//! <https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/app-server/src/error_code.rs>
 //! thread/read status and turn/completed do not identify a failed resume/delete
 //! or an interrupt response. No additional RPC is used to infer their outcome.
 use crate::providers::compatibility::version_atom;
