@@ -3,6 +3,7 @@
 // scroll back or ask for the end. New rows and a resized window never decide that.
 import { Fragment, type ComponentChildren } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { stillMotion } from "../../app/flight";
 import type { AppModel } from "../../app/model";
 import { useStore } from "../../app/store";
 import { byLead, replyAttempts, turnFacts, type TrunkEntry } from "../../app/thread";
@@ -10,6 +11,7 @@ import type { RoleIdentity, RoleSymbol } from "../../native/types";
 import { RoleTile } from "../../ui/RoleTile";
 import { Spinner } from "../../ui/common";
 import { FindBar } from "./FindBar";
+import { Outline, outlineMarks, outlineShown, readingMark } from "./Outline";
 import { TurnFooter } from "./TurnFooter";
 import { Row } from "./rows";
 import { atEnd as endOf, ThreadScroll } from "./scroll";
@@ -51,6 +53,12 @@ export function Thread({ model, alone, openRole, result }: {
     return working;
   }, [items]);
 
+  // A sent message never changes, so the marks change only with the set of messages.
+  const markKey = useMemo(() => items.filter((e) => "user" in e.value).map((e) => e.id).join(" "), [items]);
+  const marks = useMemo(() => outlineMarks(items), [markKey]);
+  const marksNow = useRef(marks);
+  marksNow.current = marks;
+
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const view = useMemo(() => new ThreadScroll(), []);
@@ -58,6 +66,33 @@ export function Thread({ model, alone, openRole, result }: {
   const [atStart, setAtStart] = useState(false);
   // Hidden until the opened thread has reached its first place.
   const [placed, setPlaced] = useState(false);
+  // Where each of the user's messages starts, and which one is being read.
+  const tops = useRef<number[]>([]);
+  const [outlined, setOutlined] = useState(false);
+  const [reading, setReading] = useState(-1);
+  const read = () => {
+    const element = scroller.current;
+    if (element) setReading(readingMark(tops.current, element.scrollTop, element.clientHeight, endOf(element)));
+  };
+  // Runs when the messages change and whenever the column changes size.
+  const measure = () => {
+    const element = scroller.current;
+    const inner = content.current;
+    if (!element || !inner) return;
+    const entries = new Map([...inner.querySelectorAll<HTMLElement>(".entry[data-id]")].map((e) => [e.dataset.id, e]));
+    tops.current = marksNow.current.map((mark) => entries.get(mark.id)?.offsetTop ?? 0);
+    setOutlined(outlineShown(element.scrollHeight, element.clientHeight, marksNow.current.length));
+    read();
+  };
+  useLayoutEffect(measure, [markKey]);
+  // A tick moves the reader to its message; the view stops following the end.
+  const jump = useCallback((id: string) => {
+    const element = scroller.current;
+    const target = content.current?.querySelector<HTMLElement>(`.entry[data-id="${CSS.escape(id)}"]`);
+    if (!element || !target) return;
+    view.following = false;
+    element.scrollTo({ top: Math.max(target.offsetTop - 16, 0), behavior: stillMotion() ? "auto" : "smooth" });
+  }, []);
   // The row at the top of the view before this render and where it was, to
   // keep it still when the spinner or history joins above it, or a row above
   // it changes. A following view goes to the end instead, so it measures nothing.
@@ -108,7 +143,10 @@ export function Thread({ model, alone, openRole, result }: {
     const element = scroller.current;
     const inner = content.current;
     if (!element || !inner) return;
-    const observer = new ResizeObserver(() => { if (view.following) toEnd(); });
+    const observer = new ResizeObserver(() => {
+      if (view.following) toEnd();
+      measure();
+    });
     observer.observe(element);
     observer.observe(inner);
     return () => observer.disconnect();
@@ -120,6 +158,7 @@ export function Thread({ model, alone, openRole, result }: {
     if (view.scrolled(element) && view.wantsEarlier(element, thread.hasEarlier)) model.earlier(PAGE);
     const end = endOf(element);
     if (end !== atEnd) setAtEnd(end);
+    read();
     const start = element.scrollTop <= 2;
     if (start !== atStart) setAtStart(start);
   };
@@ -161,6 +200,7 @@ export function Thread({ model, alone, openRole, result }: {
           {result}
         </div>
       </div>
+      {placed && outlined ? <Outline marks={marks} reading={reading} jump={jump} /> : null}
       {/* Away from the end while work goes on, the work floats above the message box. */}
       {placed && !atEnd && live ? (
         <button type="button" class="tactile live-chip" onClick={backToLatest} aria-label={`Back to latest, ${live.name}`}>
