@@ -94,6 +94,12 @@ pub fn set_status(
     activity.set(active);
 }
 
+/// The Go menu's ⌘1–9 items take the titles of the tasks the sidebar shows.
+#[tauri::command]
+pub fn set_task_titles(app: AppHandle, titles: Vec<String>) -> Result<(), String> {
+    crate::menu::name_tasks(&app, &titles).map_err(text)
+}
+
 /// Links from the page open in the browser; nothing else is opened from text.
 #[tauri::command]
 pub fn open_url(app: AppHandle, url: String) -> Result<(), String> {

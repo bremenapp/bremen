@@ -7,6 +7,7 @@ macro_rules! app_commands {
             bootstrap,
             ready,
             set_status,
+            set_task_titles,
             open_url,
             open_path,
             allow_preview,
