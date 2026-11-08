@@ -69,10 +69,6 @@ check(callDiff.files.some((f) => f.display_path === "result.txt"), "call diff li
 const changes = validate(WorkspaceChanges, fixtures.changes);
 check(changes.updating === true && changes.files.length === 0, "changes report updating without files");
 check(home.tasks.some((c) => c.id === chatID && c.alone?.name === "Lead" && c.no_folder), "Home lists the Lead working alone with no folder");
-check(
-  home.notification_tasks.some((t) => t.requesting_role?.name === pending.requesting_role?.name),
-  "notification states name the requesting role",
-);
 const plan = validate(TaskPlanData, fixtures.plan);
 check(plan.items[0]?.running === true, "the first plan item runs");
 check(plan.items[0]?.role?.name === pending.requesting_role?.name, "plan item role");

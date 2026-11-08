@@ -88,7 +88,6 @@ pub struct TaskOverview {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct TaskNotificationState {
-    pub requesting_role: Option<crate::RoleIdentity>,
     pub id: i64,
     pub request: String,
     pub title: Option<String>,
@@ -289,23 +288,7 @@ impl TaskRuntime {
             }));
             // Reuse the badge scan and status calculation. No task/controller,
             // history, workspace or file reads for entries outside the page.
-            let requesting_role = if status.as_ref().is_some_and(|s| {
-                matches!(
-                    s.kind,
-                    TaskStatusKind::ResponseNeeded | TaskStatusKind::Stopped
-                )
-            }) {
-                self.store.requesting_role(
-                    id,
-                    live.get(&id)
-                        .and_then(|s| s.pending.as_ref())
-                        .and_then(|p| p.detail["attempt_id"].as_i64()),
-                )?
-            } else {
-                None
-            };
             notification_tasks.push(TaskNotificationState {
-                requesting_role,
                 id,
                 request,
                 title: title.clone(),

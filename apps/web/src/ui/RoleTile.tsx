@@ -97,27 +97,27 @@ function drawing(symbol: RoleSymbol): JSX.Element | null {
 // without a two-ink drawing shows its outline.
 // Product decision: in conversations and lists, marks are not solid ink. Role
 // marks draw in quiet gray with 1.1–1.8pt strokes, and the Lead mark is a brass
-// B on a soft tile with the same edge as role tiles. The island stays dark.
+// B on a soft tile with the same edge as role tiles.
 // While a role works a thin arc travels around its tile; while the Lead
 // thinks or works its B's four parts part and gather like a breath. One motion
 // for whoever is working, and none for anyone else. With Reduce Motion both
 // stop and a still piece of arc stays on the one working.
-export function RoleTile({ symbol, size = 28, solid = false, working = false }: {
-  symbol: RoleSymbol; size?: number; solid?: boolean; working?: boolean;
+export function RoleTile({ symbol, size = 28, working = false }: {
+  symbol: RoleSymbol; size?: number; working?: boolean;
 }) {
   const radius = size >= 28 ? 7 : size >= 22 ? 6 : 5;
   const art = symbol === "compass" ? null : drawing(symbol);
   const lead = symbol === "compass";
   return (
     <span
-      class={`role-tile${solid ? " solid" : ""}${lead ? " lead" : ""}${working ? " working" : ""}`}
+      class={`role-tile${lead ? " lead" : ""}${working ? " working" : ""}`}
       style={{ width: size, height: size, borderRadius: radius }}
       aria-hidden="true"
     >
       {working ? <WorkingArc size={size} radius={radius} breathing={lead} /> : null}
       {symbol === "compass" ? (
         <span style={{ width: size * 0.7, height: size * 0.7, display: "block" }}>
-          <ProductMark fill={solid ? "#fff" : "var(--role-lead-mark)"} />
+          <ProductMark fill="var(--role-lead-mark)" />
         </span>
       ) : art ? (
         <svg width={size} height={size} viewBox="0 0 16 16">{art}</svg>

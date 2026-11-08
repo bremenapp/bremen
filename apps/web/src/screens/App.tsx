@@ -1,8 +1,7 @@
-// The window: the sidebar on the paper, the screen beside it as a sheet, the
-// island over both, and the one modal and chooser layers.
+// The window: the sidebar on the paper, the screen beside it as a sheet, and
+// the one modal and chooser layers.
 import type { AppModel } from "../app/model";
 import { useStore } from "../app/store";
-import { Island } from "./Island";
 import { NewTaskScreen } from "./NewTask";
 import { SettingsScreen } from "./Settings";
 import { Sidebar } from "./Sidebar";
@@ -15,7 +14,6 @@ export function App({ model }: { model: AppModel }) {
   const screen = useStore(model.store, (s) => s.screen);
   const selected = useStore(model.store, (s) => s.selected);
   const failure = useStore(model.store, (s) => s.startupFailure);
-  const taskShown = screen === "work" && selected !== null;
   let content;
   if (failure) {
     content = (
@@ -38,7 +36,6 @@ export function App({ model }: { model: AppModel }) {
     <div class="window">
       <Sidebar model={model} />
       <main class="screens">{content}</main>
-      <Island model={model} quiet={taskShown} />
       <ChooserHost />
       <ModalHost />
     </div>
