@@ -12,7 +12,7 @@ export function replyFlight(text: string): Record<string, string> {
   return { viewTransitionName: `reply-${hash(text)}`, viewTransitionClass: "reply" };
 }
 
-type Transitions = { startViewTransition?: (update: () => Promise<void>) => unknown };
+type Transitions = { startViewTransition?: (update: () => Promise<void>) => { ready: Promise<void> } };
 
 // Runs `update`, which changes the page's state, as one animated move. The
 // update runs once the old page is captured, and only if `current` still says
@@ -28,9 +28,12 @@ export function fly(update: () => void, current: () => boolean): void {
     update();
     return;
   }
-  page.startViewTransition(async () => {
+  const transition = page.startViewTransition(async () => {
     if (current()) update();
     // Preact draws in a microtask; the new page is captured after it.
     await Promise.resolve();
   });
+  // A newer move, such as the other split pane's, skips this one. Its update
+  // still runs; only the animation is dropped.
+  transition.ready.catch(() => {});
 }
