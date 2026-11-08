@@ -210,9 +210,9 @@ function QueueEdit({ item, close, save }: { item: QueuedMessage; close: () => vo
 }
 
 // Product decision: who works sits under the message box, never in the task
-// header, which is the island's place. A team or Auto only shows its chip; one
-// role alone also picks its model and can hand the task to a team, keeping the
-// conversation.
+// header, which holds only the title and its actions. A team or Auto only
+// shows its chip; one role alone also picks its model and can hand the task
+// to a team, keeping the conversation.
 function WhoRow({ task }: { task: TaskView }) {
   const row = useStore(task.app.store, (s) => task.app.taskRow(task.id, s));
   const crew = useStore(task.store, (s) => s.taskCrew);

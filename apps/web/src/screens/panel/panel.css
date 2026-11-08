@@ -5,7 +5,7 @@
 .panel.reading { width: 560px; }
 .panel-part { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .panel-part.above { flex-basis: 0; }
-.column-buttons { display: flex; gap: 6px; }
+.column-buttons { flex: none; display: flex; gap: 6px; }
 .panel-bar {
   flex: none;
   height: 52px;

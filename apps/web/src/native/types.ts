@@ -705,7 +705,7 @@ export const ProjectPreferences = obj({ display_name: optional(str), hidden: boo
 
 // All non-trashed tasks, independent of Home's 50-row page and project visibility.
 // Reuses the core's global status scan. request is at most 180 characters.
-// Global island, alert and menu bar observations. Waiting is a null baseline; stopped tasks
+// Global alert and menu bar observations. Waiting is a null baseline; stopped tasks
 // remain actionable for Resume. Post a failure alert only for stopped + error.
 // Compare successive snapshots; first observation/restoration establishes a baseline.
 // Intermediate states between Home reads are not retained as events.
@@ -714,7 +714,6 @@ export const TaskNotificationState = obj({
   request: str,
   title: nullable(str),
   status: nullable(TaskStatus),
-  requesting_role: optional(RoleIdentity),
 });
 export type TaskNotificationState = Infer<typeof TaskNotificationState>;
 
