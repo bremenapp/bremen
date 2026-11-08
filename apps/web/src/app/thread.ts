@@ -116,12 +116,12 @@ export class ThreadStore {
     }
     // An earlier page may have a newer head than the last delta. Consuming that
     // head here would skip updates outside the page on the next poll.
-    const had = [this.hasEarlier, this.hasLater];
+    const [hadEarlier, hadLater] = [this.hasEarlier, this.hasLater];
     if (batch.has_earlier !== null) this.hasEarlier = batch.has_earlier;
     if (delivery === "window" || delivery === "later") this.hasLater = batch.has_later ?? false;
     if (this.entries.size >= this.total) this.hasEarlier = this.hasLater = false;
     this.opened = true;
-    if (!changed && had[0] === this.hasEarlier && had[1] === this.hasLater) return;
+    if (!changed && hadEarlier === this.hasEarlier && hadLater === this.hasLater) return;
     this.show();
   }
 
@@ -167,12 +167,14 @@ export function byLead(item: TrunkItem): boolean {
   return "lead" in item || "question" in item;
 }
 
-// The Lead's words in a Lead entry or question, as Markdown paragraphs.
-export function leadWords(item: TrunkItem): string[] {
-  const texts = "lead" in item
-    ? item.lead._0.blocks.flatMap((block) => ("prose" in block ? [block.prose.text] : []))
-    : "question" in item ? [item.question.text] : [];
-  return texts.map((text) => text.trim()).filter((text) => text !== "");
+// The words of a run of blocks, as Markdown paragraphs.
+export function proseWords(blocks: readonly TrunkBlock[]): string[] {
+  return blocks.flatMap((block) => ("prose" in block && block.prose.text.trim() ? [block.prose.text.trim()] : []));
+}
+// The Lead's words in a Lead entry or question.
+function leadWords(item: TrunkItem): string[] {
+  if ("lead" in item) return proseWords(item.lead._0.blocks);
+  return "question" in item && item.question.text.trim() ? [item.question.text.trim()] : [];
 }
 
 // Product decision: a question up to 120 characters is the card's title, a longer one a paragraph.

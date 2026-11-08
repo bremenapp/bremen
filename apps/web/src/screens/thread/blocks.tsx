@@ -92,7 +92,8 @@ function BlockView({ block, live, liveLabel, last }: { block: TrunkBlock; live: 
   if ("output" in block) {
     const { id, text, streaming } = block.output;
     const open = row.opened.has(id);
-    const lines = text.replace(/^\n+|\n+$/g, "").split("\n").length;
+    const trimmed = text.replace(/^\n+|\n+$/g, "");
+    const lines = trimmed.split("\n").length;
     return (
       <div class="step">
         <button type="button" class="tactile row toggle" onClick={() => row.toggle(id)}>
@@ -101,7 +102,7 @@ function BlockView({ block, live, liveLabel, last }: { block: TrunkBlock; live: 
           <span class="mono">{lines} lines</span>
           {streaming && live ? <span>Receiving</span> : null}
         </button>
-        {open ? <Copyable text={text.replace(/^\n+|\n+$/g, "")}><pre class="output selectable">{text.replace(/^\n+|\n+$/g, "")}</pre></Copyable> : null}
+        {open ? <Copyable text={trimmed}><pre class="output selectable">{trimmed}</pre></Copyable> : null}
       </div>
     );
   }
@@ -170,7 +171,7 @@ function Detail({ block, live }: { block: TrunkBlock; live: boolean }) {
   const row = useContext(RowContext);
   if ("thinking" in block) {
     const { id, text, streaming } = block.thinking;
-    return row.opened.has(id) || (streaming && live) ? <Copyable text={text}><div class="thinking selectable">{text}</div></Copyable> : null;
+    return row.opened.has(id) || (streaming && live) ? <Copyable class="thinking selectable" text={text} /> : null;
   }
   if ("work" in block) {
     const { id } = block.work;

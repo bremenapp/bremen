@@ -2,7 +2,7 @@ use super::projection::{ChapterSummary, Input, Row, PROGRESS_ROWS};
 use super::{
     AttemptChapter, BTreeMap, BTreeSet, Content, Deserialize, Item, MessageDelivery,
     MessageDeliveryState, Serialize, ThreadItem, ThreadRole, TimelineCheck, TimelineEntry,
-    TimelinePayload, TimelineReference, TimelineTask,
+    TimelinePayload, TimelineReference, TimelineTask, Words,
 };
 use crate::store::{self};
 #[cfg(test)]
@@ -1079,8 +1079,8 @@ fn find(db: &Connection, task: i64, query: &str) -> Result<Vec<ThreadMatch>> {
     let mut matches = vec![];
     for row in rows {
         let (id, ordinal, raw) = row?;
-        let count = store::decode::<Content>(raw)?
-            .shown_text()
+        let count = store::decode::<Words>(raw)?
+            .shown()
             .iter()
             .map(|text| text.to_lowercase().matches(words.as_str()).count())
             .sum();
@@ -1153,6 +1153,20 @@ impl Store {
         let page = read_page(&tx, task_id, reach, count)?;
         tx.commit()?;
         Ok(page)
+    }
+    /// The whole conversation as Markdown, for copying it: every saved item,
+    /// loaded on the page or not. `lead_name` signs the Lead's words.
+    pub fn thread_markdown(&self, task_id: i64, lead_name: &str) -> Result<String> {
+        crate::trash::ensure_active(&self.db, task_id)?;
+        let mut query = self.db.prepare(
+            "SELECT data FROM thread_items WHERE task_id=?1 AND data IS NOT NULL ORDER BY ordinal",
+        )?;
+        let mut parts = vec![];
+        let mut named = false;
+        for raw in query.query_map([task_id], |r| r.get::<_, String>(0))? {
+            store::decode::<Words>(raw?)?.markdown(lead_name, &mut named, &mut parts);
+        }
+        Ok(parts.join("\n\n"))
     }
     pub fn thread_find(&self, task_id: i64, query: &str) -> Result<Vec<ThreadMatch>> {
         crate::trash::ensure_active(&self.db, task_id)?;

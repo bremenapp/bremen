@@ -112,7 +112,7 @@ function PlanPanel({ view }: { view: TaskView }) {
   return (
     <div class="panel-scroll plan selectable">
       <div class="panel-label">Goal</div>
-      <Copyable text={goal}><div class="plan-goal">{goal}</div></Copyable>
+      <Copyable class="plan-goal" text={goal} />
       {plan && plan.items.length > 0 ? (
         <>
           <div class="panel-label">To-do</div>
@@ -290,12 +290,11 @@ function TextView({ root, path, line }: { root: string; path: string; line: numb
   const count = text.replace(/\n$/, "").split("\n").length;
   return (
     <div class="panel-scroll diff-scroll">
-      <div class="text-view copy-host">
+      <Copyable class="text-view" text={text}>
         {line !== null && line <= count ? <div class="text-line" ref={target} style={{ top: `calc(${line - 1} * var(--text-row))` }} /> : null}
         <pre class="text-numbers">{Array.from({ length: count }, (_, i) => i + 1).join("\n")}</pre>
         <pre class="text-body selectable">{text}</pre>
-        <CopyButton text={() => text} reveal corner />
-      </div>
+      </Copyable>
     </div>
   );
 }

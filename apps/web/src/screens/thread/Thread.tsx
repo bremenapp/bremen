@@ -10,9 +10,9 @@ import { byLead, replyAttempts, turnFacts, type TrunkEntry } from "../../app/thr
 import type { RoleIdentity, RoleSymbol } from "../../native/types";
 import { RoleTile } from "../../ui/RoleTile";
 import { Spinner } from "../../ui/common";
-import { native } from "../../native/host";
+import { call, native } from "../../native/host";
+import { requests } from "../../native/requests";
 import { FindBar, FindMatches } from "./FindBar";
-import { conversationMarkdown } from "./markdown";
 import { Outline, outlineMarks, outlineShown, readingMark } from "./Outline";
 import { TurnFooter } from "./TurnFooter";
 import { Row } from "./rows";
@@ -201,11 +201,12 @@ export function Thread({ task, alone, openRole, result }: {
   }, []);
   // Find's current match: loaded around it first when it is outside the
   // loaded items, then drawn, then moved into view.
-  const [, poke] = useState(0);
   const reveal = useCallback((match: { id: string; ordinal: number }) => {
     const go = () => {
       target.current = { id: match.id, by: "find" };
-      poke((n) => n + 1);
+      painted.current = "";
+      frame();
+      lightFinds();
     };
     if (now.current.indexOf.has(match.id)) return go();
     view.following = false;
@@ -213,25 +214,34 @@ export function Thread({ task, alone, openRole, result }: {
       if (loaded && finds.current?.id === match.id) go();
     });
   }, []);
-  // Lights the drawn matches again and redraws the thread's layer: WebKit
-  // keeps painting a highlight after it is replaced.
-  const repaint = useCallback(() => {
+  // WebKit keeps painting a highlight after it is replaced; redrawing the
+  // thread's layer clears what no longer matches.
+  const nudge = () => {
     const inner = content.current;
     if (!inner) return;
-    finds.paint(inner);
     inner.style.transform = "translateZ(0)";
     requestAnimationFrame(() => { inner.style.transform = ""; });
+  };
+  const repaint = useCallback(() => {
+    if (content.current) finds.paint(content.current);
+    nudge();
   }, []);
+  // What the last paint lit, so renders that change none of it paint nothing.
+  const painted = useRef("");
   // After a render with find open: light the drawn matches, and bring the
   // current one into view when a step asked for it.
   const lightFinds = () => {
     const element = scroller.current;
     const inner = content.current;
     if (!finds.open || !element || !inner) return;
+    const { span } = now.current;
+    const key = `${finds.serial} ${finds.at} ${span.start} ${span.end} ${task.thread.version}`;
+    if (key === painted.current && target.current?.by !== "find") return;
+    painted.current = key;
     const current = finds.paint(inner);
     if (target.current?.by !== "find" || !current) return;
     target.current = null;
-    repaint();
+    nudge();
     const box = element.getBoundingClientRect();
     const rect = current.getBoundingClientRect();
     if (rect.top >= box.top + FIND_MARGIN && rect.bottom <= box.bottom - FIND_MARGIN) return;
@@ -347,8 +357,8 @@ export function Thread({ task, alone, openRole, result }: {
       event.preventDefault();
       const drawnText = selection.toString();
       const lead = aloneNow.current?.name ?? "Lead";
-      task.everything().then(
-        (all) => native.copy(conversationMarkdown(all, lead)),
+      call(requests.threadMarkdown(task.id, lead)).then(
+        (reply) => native.copy(reply.markdown),
         // The drawn rows rather than nothing.
         () => native.copy(drawnText),
       );

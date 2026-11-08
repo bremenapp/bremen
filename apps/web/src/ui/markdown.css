@@ -28,7 +28,6 @@
 .hljs-comment, .hljs-meta { color: var(--faint); font-style: italic; }
 .hljs-deletion { color: var(--red); }
 .hljs-title, .hljs-function { font-weight: 500; }
-/* A code block's copy button shows at its corner while the pointer is over it. */
 /* A workspace file named in the text opens in the app. */
 .md .path-link { cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 2px; }
 .md .path-link:hover { text-decoration-color: currentColor; }

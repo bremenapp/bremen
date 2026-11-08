@@ -6,7 +6,7 @@ import { call, NativeFailure } from "../native/host";
 import { actions, requests, type NativeRequest, type TaskAction } from "../native/requests";
 import type {
   ChatSettingsReply, ControlSnapshot, Effort, ExecutionSnapshot, ModelIdentity, QuestionOption, RoleSymbol, StorageStatus,
-  TaskPlanData, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch, ThreadItem, WorkspaceChanges, WorkspaceLocation,
+  TaskPlanData, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch, WorkspaceChanges, WorkspaceLocation,
   WorkspaceRestoreStatus,
 } from "../native/types";
 import { sameModel } from "./format";
@@ -524,18 +524,6 @@ export class TaskView {
   latest(count = 40): Promise<boolean> {
     if (!this.live || !this.thread.hasLater) return Promise.resolve(false);
     return this.page(requests.threadEarlier(this.id, Number.MAX_SAFE_INTEGER, count), "window", true);
-  }
-  // Every item of the task's thread, read a page at a time, for copying the
-  // whole conversation. The loaded items stay as they are.
-  async everything(): Promise<ThreadItem[]> {
-    const items: ThreadItem[] = [];
-    for (let after = Number.MIN_SAFE_INTEGER; ;) {
-      const page = await call(requests.threadLater(this.id, after, 200));
-      items.push(...page.items);
-      const last = page.items.at(-1);
-      if (!page.has_later || !last) return items;
-      after = last.ordinal;
-    }
   }
   // A window replaces the items an earlier or later page would join, so a
   // page asked for before a window lands no longer applies; nor does a window

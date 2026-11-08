@@ -61,7 +61,7 @@ export function LimitCard({ task, question }: { task: TaskView; question: LimitQ
           <span class="spacer" />
           {facts.cap !== null ? <span class={`limit-cap mono${over ? " red" : ""}`}>Cap {Math.round(facts.cap)}%</span> : null}
         </div>
-        {question.reason ? <Copyable text={question.reason}><div class="limit-reason">{question.reason}</div></Copyable> : null}
+        {question.reason ? <Copyable class="limit-reason" text={question.reason} /> : null}
         {/* The task stays paused or waiting until admission checks allow it to run. */}
         <div class="limit-line">
           {facts.waitingNow ? (

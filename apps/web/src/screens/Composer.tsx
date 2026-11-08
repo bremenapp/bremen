@@ -390,8 +390,8 @@ export function ServerStrip({ task }: { task: TaskView }) {
             <span class="server-terminal"><Glyph kind="terminal" size={13} /></span>
           ) : <RoleTile symbol={server.role?.symbol ?? "code"} size={22} />}
           <span class="server-name">{server.owner === "terminal" ? "Terminal" : server.role?.name ?? "Server"}</span>
-          <span class="server-endpoints selectable">{server.endpoints.map((e) => `${e.address}:${e.port}`).join(", ")}</span>
-          {server.endpoints.length ? <CopyButton text={() => server.endpoints.map((e) => `${e.address}:${e.port}`).join(", ")} reveal /> : null}
+          <span class="server-endpoints selectable">{endpoints(server)}</span>
+          {server.endpoints.length ? <CopyButton text={() => endpoints(server)} reveal /> : null}
           <span class="spacer" />
           {server.endpoints[0] ? (
             <Button tactile="ghost" class="server-action"
@@ -402,4 +402,8 @@ export function ServerStrip({ task }: { task: TaskView }) {
       ))}
     </div>
   );
+}
+
+function endpoints(server: { endpoints: readonly { address: string; port: number }[] }): string {
+  return server.endpoints.map((e) => `${e.address}:${e.port}`).join(", ");
 }

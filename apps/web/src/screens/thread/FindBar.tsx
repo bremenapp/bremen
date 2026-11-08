@@ -21,8 +21,8 @@ export function find(action: Action): void {
   (all.find((h) => h.focused()) ?? all[0])?.act(action);
 }
 
-// Product decision: while find is open, a changing thread is searched again
-// at most this often.
+// Product decision: while find is open, a thread whose saved items change is
+// searched again at most this often.
 const RESEARCH_MS = 500;
 
 // The matches of the open find, shared by the bar and the thread that draws them.
@@ -30,15 +30,18 @@ export class FindMatches {
   open = false;
   words = "";
   matches: readonly ThreadMatch[] = [];
-  counts = new Map<string, number>();
+  ids = new Set<string>();
   total = 0;
+  // Changes with every new set of matches or words, so the thread knows to light them again.
+  serial = 0;
   // The current match, counted over the whole thread.
   at = -1;
 
   set(matches: readonly ThreadMatch[]): void {
     this.matches = matches;
-    this.counts = new Map(matches.map((m) => [m.id, m.count]));
+    this.ids = new Set(matches.map((m) => m.id));
     this.total = matches.reduce((sum, m) => sum + m.count, 0);
+    this.serial++;
   }
   // The item of the current match, and which of that item's matches it is.
   get current(): { id: string; ordinal: number; nth: number } | null {
@@ -69,7 +72,7 @@ export class FindMatches {
     if (this.open && this.words) {
       for (const row of column.querySelectorAll<HTMLElement>(":scope > .entry")) {
         const id = row.dataset.id!;
-        if (!this.counts.has(id)) continue;
+        if (!this.ids.has(id)) continue;
         const ranges = textRanges(row, this.words);
         lit.push(...ranges);
         if (current?.id === id) now = ranges[Math.min(current.nth, ranges.length - 1)] ?? row;
@@ -110,9 +113,16 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
   const [query, setQuery] = useState("");
   const [count, setCount] = useState({ current: -1, total: 0 });
   const field = useRef<HTMLInputElement>(null);
-  // Replies to older searches no longer apply.
+  // One search runs at a time; text typed meanwhile is searched when it
+  // returns, and replies to older searches no longer apply.
   const searches = useRef(0);
-  const version = useStore(task.store, (s) => s.threadVersion);
+  const running = useRef(false);
+  const waiting = useRef<{ text: string; again: boolean } | null>(null);
+  // Pages loading change what is shown, not what is saved; only the saved
+  // items' revision asks for a new count.
+  useStore(task.store, (s) => s.threadVersion);
+  const head = task.thread.headRevision;
+  const researching = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const show = (move: boolean) => {
     setCount({ current: matches.at, total: matches.total });
@@ -132,16 +142,31 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
       matches.at = -1;
       return show(false);
     }
+    if (running.current) {
+      waiting.current = { text, again };
+      return;
+    }
+    running.current = true;
+    const next = () => {
+      running.current = false;
+      const queued = waiting.current;
+      waiting.current = null;
+      if (queued) search(queued.text, queued.again);
+    };
     call(requests.threadFind(task.id, words)).then(
       (reply) => {
-        if (serial !== searches.current || !matches.open) return;
-        matches.set(reply.matches);
-        const place = kept ? matches.indexOf(kept.id, kept.nth) : -1;
-        matches.at = place >= 0 ? place : matches.total - 1;
-        show(!again);
+        const current = serial === searches.current && matches.open && !waiting.current;
+        if (current) {
+          matches.set(reply.matches);
+          const place = kept ? matches.indexOf(kept.id, kept.nth) : -1;
+          matches.at = place >= 0 ? place : matches.total - 1;
+          show(!again);
+        }
+        next();
       },
       () => {
         if (serial === searches.current) show(false);
+        next();
       },
     );
   };
@@ -159,12 +184,15 @@ export function FindBar({ task, matches, focused, reveal, repaint }: {
     repaint();
   };
 
-  // New items may hold the words; the count follows them.
+  // New or changed items may hold the words; the count follows them.
   useEffect(() => {
-    if (!shown || !matches.words) return;
-    const timer = setTimeout(() => search(matches.words, true), RESEARCH_MS);
-    return () => clearTimeout(timer);
-  }, [version, shown]);
+    if (!shown || !matches.words || researching.current) return;
+    researching.current = setTimeout(() => {
+      researching.current = null;
+      if (matches.open && matches.words) search(matches.words, true);
+    }, RESEARCH_MS);
+  }, [head]);
+  useEffect(() => () => { if (researching.current) clearTimeout(researching.current); }, []);
 
   const owner = useRef(focused);
   owner.current = focused;

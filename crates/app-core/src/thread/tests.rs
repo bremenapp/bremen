@@ -253,6 +253,41 @@ fn find_counts_shown_words_and_pages_reach_around_and_after_a_match() {
 }
 
 #[test]
+fn the_whole_conversation_copies_as_markdown_with_one_name_per_run_of_lead_words() {
+    let words = |json: serde_json::Value| -> Words { serde_json::from_value(json).unwrap() };
+    let lead = |id: &str, text: &str| {
+        words(serde_json::json!({"value": {"lead": {"_0": {
+        "attemptID": 1, "model": "m", "provider": "p", "kind": "conversation", "startedMs": null,
+        "endedMs": null, "segmentID": id, "live": false, "liveLabel": null,
+        "blocks": [{"prose": {"id": id, "text": text, "streaming": false, "interrupted": false, "author": null}}]}}},
+        "summary_text": null}))
+    };
+    let items = [
+        words(
+            serde_json::json!({"value": {"user": {"id": "u", "delivery": null,
+            "text": "Fix it\n\nAttached files (saved local copies):\n[{\"name\":\"a.png\",\"path\":\"/a.png\"}]"}},
+            "summary_text": null}),
+        ),
+        lead("1", "Looking."),
+        lead("2", " Done. "),
+        words(
+            serde_json::json!({"value": {"notice": {"id": "n", "text": "Stopped"}}, "summary_text": null}),
+        ),
+        lead("3", "Again."),
+    ];
+    let mut parts = vec![];
+    let mut named = false;
+    for item in &items {
+        item.markdown("Lead", &mut named, &mut parts);
+    }
+    assert_eq!(
+        parts.join("\n\n"),
+        "**You**\n\nFix it\n\n- a.png\n\n**Lead**\n\nLooking.\n\nDone.\n\nStopped\n\n**Lead**\n\nAgain."
+    );
+    assert!(items[0].shown() == ["Fix it"]);
+}
+
+#[test]
 fn item_writes_roll_back_with_the_journal_and_old_tasks_backfill_once() {
     let (_root, mut store, task) = project();
     let before = store.thread_open(task, 40).unwrap();

@@ -560,6 +560,8 @@ export type ThreadBatch = Infer<typeof ThreadBatch>;
 export const ThreadMatch = obj({ id: str, ordinal: int, count: int });
 export type ThreadMatch = Infer<typeof ThreadMatch>;
 export const ThreadMatches = obj({ matches: arr(ThreadMatch) });
+// The task's whole saved conversation as Markdown, for copying it.
+export const ThreadMarkdown = obj({ markdown: str });
 
 // ---- Home ------------------------------------------------------------------
 

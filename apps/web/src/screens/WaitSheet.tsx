@@ -90,7 +90,7 @@ function useNumberKeys(count: number, choose: (index: number) => void): void {
 // Product decision: reserve at least one 22pt line plus 22pt padding for the
 // question, up to 180pt with scrolling. Give it space before the preview.
 function SheetQuestion({ text: words }: { text: string }) {
-  return <Copyable text={words}><div class="sheet-question selectable">{words}</div></Copyable>;
+  return <Copyable class="sheet-question selectable" text={words} />;
 }
 function SheetTitle({ children, tip }: { children: ComponentChildren; tip?: string }) {
   return <div class="sheet-title" data-tip={tip}>{children}</div>;
@@ -248,7 +248,7 @@ function ApprovalChoices({ task, prompt }: { task: TaskView; prompt: ApprovalPro
   return (
     <div class="sheet-body">
       <SheetTitle>{title}</SheetTitle>
-      {said ? <Copyable text={said}><div class="sheet-reason selectable">{said}</div></Copyable> : null}
+      {said ? <Copyable class="sheet-reason selectable" text={said} /> : null}
       <Copyable text={asked}>
         <div class="sheet-block selectable">
           {listed ? access.map((line, index) => (

@@ -161,7 +161,7 @@ function Trash({ model }: { model: AppModel }) {
   return (
     <>
       {body}
-      {storageError ? <Copyable text={storageError}><div class="settings-storage-error selectable">{storageError}</div></Copyable> : null}
+      {storageError ? <Copyable class="settings-storage-error selectable" text={storageError} /> : null}
     </>
   );
 }

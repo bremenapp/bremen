@@ -171,6 +171,10 @@ pub(crate) enum Request {
         task_id: i64,
         query: String,
     },
+    ThreadMarkdown {
+        task_id: i64,
+        lead_name: String,
+    },
     Connect {
         client: Client,
         /// Optional: discovery runs in an empty app directory without a project.
@@ -1601,6 +1605,7 @@ impl AppHost {
                 | Request::ThreadLater { .. }
                 | Request::ThreadAround { .. }
                 | Request::ThreadFind { .. }
+                | Request::ThreadMarkdown { .. }
                 | Request::Detach {}
                 | Request::Action {
                     action: interactive::Action::Cancel { .. }
@@ -1964,6 +1969,9 @@ impl AppHost {
             } => Ok(serde_json::to_value(
                 self.store.thread_around(task_id, ordinal, count)?,
             )?),
+            Request::ThreadMarkdown { task_id, lead_name } => Ok(serde_json::json!({
+                "markdown": self.store.thread_markdown(task_id, &lead_name)?,
+            })),
             Request::ThreadFind { task_id, query } => Ok(serde_json::json!({
                 "matches": self.store.thread_find(task_id, &query)?,
             })),

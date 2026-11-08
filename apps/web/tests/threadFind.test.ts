@@ -3,7 +3,6 @@ import { test } from "node:test";
 import { ThreadStore } from "../src/app/thread";
 import type { ThreadBatch, ThreadItem } from "../src/native/types";
 import { FindMatches } from "../src/screens/thread/FindBar";
-import { conversationMarkdown } from "../src/screens/thread/markdown";
 import { ThreadScroll } from "../src/screens/thread/scroll";
 import { userItem } from "./support/shell";
 
@@ -44,19 +43,6 @@ test("find counts every match over the thread and keeps an item's place when sea
   // Fewer matches in the item now: its last.
   assert.equal(finds.indexOf("b", 1), 3);
   assert.equal(finds.indexOf("gone", 0), -1);
-});
-
-test("the whole conversation copies as Markdown under one name per run of Lead entries", () => {
-  const lead = (id: string, text: string) => ({ value: { lead: { _0: { blocks: [{ prose: { id, text } }] } } }, summary_text: null });
-  const items = [
-    { value: { user: { id: "u", text: "Fix it\n\nAttached files (saved local copies):\n[{\"name\":\"a.png\",\"path\":\"/a.png\"}]" } }, summary_text: null },
-    lead("1", "Looking."),
-    lead("2", "Done."),
-    { value: { branch: { _0: { role: "Reviewer", title: "Check the fix\nmore", endReason: null, summary: "raw" } } }, summary_text: "Looks right." },
-    { value: { notice: { id: "n", text: "Stopped" } }, summary_text: null },
-  ] as unknown as ThreadItem[];
-  assert.equal(conversationMarkdown(items, "Lead"),
-    "**You**\n\nFix it\n\n- a.png\n\n**Lead**\n\nLooking.\n\nDone.\n\n**Reviewer**: Check the fix\n\nLooks right.\n\nStopped");
 });
 
 test("the end of a window short of the latest item is not the thread's end", () => {

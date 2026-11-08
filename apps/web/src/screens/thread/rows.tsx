@@ -9,7 +9,7 @@ import { basename, clock } from "../../app/format";
 import { questionHeadingLength, type TrunkEntry } from "../../app/thread";
 import { assetURL } from "../../native/host";
 import type { RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
-import { CopyButton, Icon, useNow } from "../../ui/common";
+import { Copyable, CopyButton, Icon, useNow } from "../../ui/common";
 import { Folded } from "../../ui/Folded";
 import { Markdown } from "../../ui/Markdown";
 import { RoleTile } from "../../ui/RoleTile";
@@ -75,7 +75,7 @@ function content({ entry, continues, joined, alone, leadWorking, choosingTeam, o
   if ("notice" in value) return <div class="notice-line">{value.notice.text}</div>;
   if ("problem" in value) {
     const text = value.problem.text;
-    return <div class="problem-line copy-host"><span class="selectable">{text}</span><CopyButton text={() => text} reveal corner /></div>;
+    return <Copyable class="problem-line selectable" text={text} />;
   }
   if ("question" in value) {
     const text = value.question.text;

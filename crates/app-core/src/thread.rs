@@ -16,8 +16,8 @@ pub use storage::{ThreadChanges, ThreadMatch, ThreadPage};
 mod item;
 #[cfg(test)]
 mod tests;
-use item::Content;
 pub use item::{
     Block, Branch, BranchState, CommandRecord, Item, Lead, LeadKind, ProseAuthor, RoleReply,
     ThreadItem, ToolTally,
 };
+use item::{Content, Words};

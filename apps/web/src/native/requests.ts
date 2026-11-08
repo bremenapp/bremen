@@ -6,7 +6,7 @@ import {
   AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
   AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, ConnectionReply, CreatedTaskReply, CrewsReply, DetachReply,
   ExecutionSnapshot, HomeReply, ProjectInfoReply, RoleRevision, ShutdownReply, ShutdownStatus, StateReply,
-  StorageStatus, TaskCreation, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadMatches, TrashReply,
+  StorageStatus, TaskCreation, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadMarkdown, ThreadMatches, TrashReply,
   WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
   type AccountUse, type ClientConfiguration, type Effort, type ElicitationDecision, type ExecutionReference,
   type ModelIdentity, type ProcessOwner, type RoleDefinition, type RoleReference, type ServerReference,
@@ -130,6 +130,8 @@ export const requests = {
   threadAround: (taskID: number, ordinal: number, count = 40) =>
     request("thread_around", ThreadBatch, { task_id: taskID, ordinal, count }),
   threadFind: (taskID: number, query: string) => request("thread_find", ThreadMatches, { task_id: taskID, query }),
+  threadMarkdown: (taskID: number, leadName: string) =>
+    request("thread_markdown", ThreadMarkdown, { task_id: taskID, lead_name: leadName }),
   action: (taskID: number, action: TaskAction) => request("action", ActionReply, { task_id: taskID, action }),
   connect: (client: ClientConfiguration, workspace: string | undefined, maxPercent: number) =>
     request("connect", ConnectionReply, { client, workspace, max_percent: maxPercent }),

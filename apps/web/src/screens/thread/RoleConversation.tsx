@@ -8,7 +8,7 @@ import { clock } from "../../app/format";
 import type { TaskView } from "../../app/taskView";
 import { useCanAct } from "../paneHooks";
 import { useStore, useStoreKeys } from "../../app/store";
-import { steps } from "../../app/thread";
+import { proseWords, steps } from "../../app/thread";
 import type { ReviewBasis } from "../../app/review";
 import type { CommandRecord, FileChange, RunningCommandData as RunningCommand, ThreadRender, TrunkBranch } from "../../native/types";
 import { RoleTile } from "../../ui/RoleTile";
@@ -38,7 +38,6 @@ function Conversation({ task, branch, render, openFile, back }: {
   const [actions, setActions] = useState(true);
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const words = useMemo(() => steps(branch.blocks).filter((b) => "prose" in b), [branch.blocks]);
-  const said = words.flatMap((b) => ("prose" in b && b.prose.text.trim() ? [b.prose.text.trim()] : [])).join("\n\n");
   const commands = render.work.all?.commands ?? [];
   const checkpoint = files.snapshots?.attempt_id === branch.attemptID ? files.snapshots.checkpoint_id : null;
   const rowState: RowState = useMemo(() => ({
@@ -71,7 +70,7 @@ function Conversation({ task, branch, render, openFile, back }: {
             ) : null}
           </div>
           <AuthorRow symbol="compass" name="Lead">
-            <Copyable text={branch.title}><div class="role-ask selectable">{branch.title}</div></Copyable>
+            <Copyable class="role-ask selectable" text={branch.title} />
           </AuthorRow>
           {render.activity.length > 0 || commands.length > 0 ? (
             <div class="role-actions">
@@ -90,8 +89,8 @@ function Conversation({ task, branch, render, openFile, back }: {
               </RowContext.Provider>
             </AuthorRow>
           ) : null}
-          {branch.state !== "now" && said ? (
-            <div class="turn-footer"><CopyButton text={() => said} tip="Copy as Markdown" /></div>
+          {branch.state !== "now" && words.length > 0 ? (
+            <div class="turn-footer"><CopyButton text={() => proseWords(words).join("\n\n")} tip="Copy as Markdown" /></div>
           ) : null}
           <AttemptFilesView files={files} open={(file) => {
             const diff = files.diff;
