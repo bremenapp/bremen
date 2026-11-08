@@ -73,3 +73,81 @@ test("each finished turn gets its time, words and files; a running turn gets not
   assert.equal(stopped.get("l3")?.ms, null);
   assert.equal(stopped.get("l3")?.markdown, "On it.");
 });
+
+const item = (ordinal: number, revision: number, text = "Saved") => userItem(`item-${ordinal}`, ordinal, text, revision);
+const page = (items: unknown[], head: number, extra: Partial<ThreadBatch> = {}) =>
+  batch(items, { head_revision: head, total: 20, has_earlier: null, ...extra });
+const text = (store: ThreadStore, id: string) => (store.entries.get(id)?.value as { user?: { text: string } }).user?.text;
+
+test("an opening page has no first revisions; a live item keeps the revision it first arrived at", () => {
+  const store = new ThreadStore();
+  store.apply(page([item(9, 9), item(10, 10)], 10, { has_earlier: true }), "open");
+  assert.deepEqual(store.order, ["item-9", "item-10"]);
+  assert.equal(store.headRevision, 10);
+  assert.ok(store.items.every((e) => e.firstRevision === 0));
+  store.apply(page([item(9, 11, "Updated"), item(11, 11)], 11), "changes");
+  assert.equal(text(store, "item-9"), "Updated");
+  assert.equal(store.entries.get("item-9")?.firstRevision, 0);
+  assert.equal(store.entries.get("item-11")?.firstRevision, 11);
+});
+
+test("an earlier page cannot consume unseen changes past the head, nor replace a newer item", () => {
+  const store = new ThreadStore();
+  store.apply(page([item(9, 9), item(10, 10)], 10, { has_earlier: true }), "open");
+  store.apply(page([item(9, 11, "Updated"), item(11, 11)], 11), "changes");
+  store.apply(page([item(7, 7), item(8, 12), item(9, 9)], 12, { has_earlier: true }), "earlier");
+  assert.deepEqual(store.order, ["item-7", "item-8", "item-9", "item-10", "item-11"]);
+  assert.equal(store.headRevision, 11);
+  assert.equal(store.entries.get("item-9")?.revision, 11);
+  assert.equal(store.entries.get("item-8")?.firstRevision, 0);
+});
+
+test("a delayed earlier page cannot resurrect a deleted item, and an older delta is ignored", () => {
+  const store = new ThreadStore();
+  store.apply(page([item(9, 9), item(10, 10)], 10, { has_earlier: true }), "open");
+  store.apply(page([item(9, 11)], 11), "changes");
+  store.apply(page([], 13, { deleted: ["item-9"] }), "changes");
+  store.apply(page([item(9, 12)], 12, { has_earlier: true }), "earlier");
+  assert.equal(store.entries.get("item-9"), undefined);
+  store.apply(page([item(15, 10)], 10), "changes");
+  assert.equal(store.entries.get("item-15"), undefined);
+  assert.equal(store.headRevision, 13);
+});
+
+test("a delta older than an earlier page cannot shrink the known total", () => {
+  const store = new ThreadStore();
+  store.apply(page([item(9, 9), item(10, 10)], 10, { has_earlier: true, total: 3 }), "open");
+  store.apply(page([item(7, 7), item(8, 8)], 12, { has_earlier: true, total: 6 }), "earlier");
+  assert.equal(store.hasEarlier, true);
+  assert.equal(store.total, 6);
+  assert.equal(store.headRevision, 10);
+  store.apply(page([], 11, { total: 3 }), "changes");
+  assert.equal(store.hasEarlier, true);
+  assert.equal(store.total, 6);
+});
+
+test("a row's opened folds survive its revisions and clear when it is deleted", () => {
+  const store = new ThreadStore();
+  store.apply(page([item(10, 10)], 10), "open");
+  const state = store.opened_("item-10");
+  state.add("work");
+  state.add("instructions");
+  store.apply(page([item(10, 14, "More")], 14), "changes");
+  assert.equal(store.opened_("item-10"), state);
+  assert.deepEqual([...state], ["work", "instructions"]);
+  store.apply(page([], 15, { deleted: ["item-10"] }), "changes");
+  assert.notEqual(store.opened_("item-10"), state);
+  assert.equal(store.opened_("item-10").size, 0);
+});
+
+test("an unchanged delta keeps the same items, so screens do not redraw", () => {
+  const store = new ThreadStore();
+  store.apply(page([item(1, 1)], 1), "open");
+  const items = store.items;
+  const version = store.version;
+  store.apply(page([item(1, 1)], 1), "changes");
+  assert.equal(store.items, items);
+  assert.equal(store.version, version);
+});
+
+

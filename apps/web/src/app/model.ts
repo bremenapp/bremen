@@ -1,5 +1,6 @@
 // The page's app state and its link to the core: what the screens show and
 // when they read the core. The shell keeps only the window and macOS services.
+import { fly } from "./flight";
 import { call, native, NativeFailure, type ShellEvents } from "../native/host";
 import { actions, requests, type LimitChoice, type NativeRequest, type RoleBinding, type TaskAction } from "../native/requests";
 import type { JSONValue } from "../native/schema";
@@ -77,6 +78,9 @@ export interface AppState {
   readonly report: TaskUsageReport | null;
   // Bumped whenever the thread store changes.
   readonly threadVersion: number;
+  // Counts openTask calls: opening the shown task again goes back to its Lead
+  // conversation and closes any role conversation or panel file.
+  readonly selectionRevision: number;
   readonly historyLoading: boolean;
   readonly queued: readonly QueuedMessage[];
   // Right pane: where the task works and what it changed. Changes reload only
@@ -182,7 +186,7 @@ export class AppModel {
     home: null, older: { rows: [], chats: new Set(), cursor: null, pages: 0, more: false, loading: false },
     storage: null, opened: false, closing: false, busy: false, connected: false, startupFailure: null, error: null,
     errorOpensSettings: false, screen: "work", selected: null, control: null, report: null,
-    threadVersion: 0, historyLoading: false, queued: [], workspace: null, workspaceRestore: null, changes: null,
+    threadVersion: 0, selectionRevision: 0, historyLoading: false, queued: [], workspace: null, workspaceRestore: null, changes: null,
     changesError: null, taskCrew: null, taskPlan: null, draft: "", attachments: [], chatSettings: null, servers: [],
     workspaceRetry: null, retryingTask: null, crews: null, newRequest: "", newChoice: null, project: "", base: "",
     projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
@@ -195,6 +199,21 @@ export class AppModel {
   }
   private set(patch: Partial<AppState>): void {
     this.store.set(patch);
+    // The task shown to an active app clears its delivered notification as
+    // soon as it shows, not at the next Home read.
+    if (("visible" in patch || "screen" in patch || "selected" in patch || "active" in patch) && this.s.home) {
+      this.notificationsSeen(this.s.home);
+    }
+  }
+  private notificationsSeen(home: HomeReply): void {
+    const prefs = home.notifications;
+    // Ask for permission once there is work to hear about, not on an empty first run.
+    const ask = home.notification_tasks.length > 0
+      && [prefs.response_needed, prefs.completed, prefs.failed].some((delivery) => delivery !== "off");
+    void native.notificationsSeen(this.s.active ? this.showing() : null, ask);
+  }
+  private showing(): number | null {
+    return this.s.visible && this.s.screen === "work" ? this.s.selected : null;
   }
 
   private taskRefresh = new RefreshRead();
@@ -420,6 +439,14 @@ export class AppModel {
     return this.s.home?.policy.windows.find((w) => w.provider === provider && w.window === window
       && (account === null || w.account == null || w.account === account))?.percent ?? null;
   }
+  // The windows the sidebar gauge shows. Known spans come first; a reported
+  // cap remains visible without a duration. Uncapped, duration-free meters
+  // such as usage credits stay in the popover.
+  sharedWindows(usage: ProviderUsage): ProviderUsage["windows"][number][] {
+    return usage.windows
+      .filter((w) => w.scope == null && ((w.duration_minutes ?? 0) > 0 || this.cap(usage.provider, usage.account, w.window) !== null))
+      .sort((a, b) => (a.duration_minutes ?? Infinity) - (b.duration_minutes ?? Infinity));
+  }
   // Connected accounts of a usage provider (openai, anthropic, google).
   accounts(provider: string): ClientConfiguration[] {
     return (this.s.home?.clients ?? []).filter((c) => providers.usage(c.provider) === provider && c.account != null);
@@ -437,12 +464,13 @@ export class AppModel {
 
   async open(): Promise<void> {
     if (this.s.busy || this.s.opened || this.s.closing) return;
+    // Busy from the start, so a second open while the shell answers sends nothing.
+    this.set({ error: null, busy: true });
     const boot = await native.bootstrap();
     if (!boot) {
-      this.set({ startupFailure: "The app host isn't available" });
+      this.set({ busy: false, startupFailure: "The app host isn't available" });
       return;
     }
-    this.set({ error: null, busy: true });
     try {
       const home = await call(requests.open(boot.dataDirectory));
       this.finishedRequest();
@@ -567,13 +595,8 @@ export class AppModel {
   }
   // A task that starts waiting, finishes or fails posts a notification.
   private notify(home: HomeReply): void {
-    const showing = this.s.visible && this.s.screen === "work" ? this.s.selected : null;
-    const prefs = home.notifications;
-    // Ask for permission once there is work to hear about, not on an empty first run.
-    const ask = home.notification_tasks.length > 0
-      && [prefs.response_needed, prefs.completed, prefs.failed].some((delivery) => delivery !== "off");
-    void native.notificationsSeen(this.s.active ? showing : null, ask);
-    for (const alert of this.alerts.update(home.notification_tasks, prefs, showing, this.s.active)) {
+    this.notificationsSeen(home);
+    for (const alert of this.alerts.update(home.notification_tasks, home.notifications, this.showing(), this.s.active)) {
       void native.notify(alert.task, alert.title, alert.body, alert.sound);
     }
   }
@@ -732,7 +755,7 @@ export class AppModel {
     this.executionMembers = new Map();
     this.executionLoaded = null;
     this.set({
-      historyLoading: false, selected: id, screen: "work",
+      historyLoading: false, selected: id, selectionRevision: this.s.selectionRevision + 1, screen: "work",
       draft: this.drafts.get(id) ?? "", attachments: this.attachmentDrafts.get(id) ?? [], connected: false, busy: true,
       control: null, report: null, threadVersion: this.s.threadVersion + 1, workspace: null, workspaceRestore: null,
       changes: null, changesError: null, taskCrew: null, queued: [], taskPlan: null, chatSettings: null, servers: [],
@@ -778,14 +801,23 @@ export class AppModel {
       const old = this.s.queued[i]!;
       return q.id === old.id && q.text === old.text && q.editable === old.editable;
     });
+    // A delivered message moves from the queue into the thread.
+    const delivered = this.thread.items.length > 0 && this.s.queued.length > 0
+      && !next.some((q) => q.id === this.s.queued[0]!.id);
     const before = this.thread.version;
     this.thread.apply(batch, this.thread.opened ? "changes" : "open");
     // An unchanged poll wakes no screen.
-    this.set({
+    const publish = () => this.set({
       queued: same ? this.s.queued : next,
       threadVersion: this.thread.version === before ? this.s.threadVersion : this.s.threadVersion + 1,
     });
+    const flight = ++this.flights;
+    if (delivered) fly(publish, () => flight === this.flights);
+    else publish();
   }
+  // Counts thread updates, so a move that waits for its first frame never
+  // publishes over a newer update.
+  private flights = 0;
   private currentChangesKey(): string | null {
     return this.s.selected === null ? null : `${this.s.selected}-${this.thread.changesRevision}`;
   }

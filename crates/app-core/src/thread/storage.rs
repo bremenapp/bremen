@@ -932,7 +932,7 @@ fn restore_role_files(db: &Connection, task: i64) -> Result<()> {
     update.finish(&context, false)
 }
 
-// Bind an older pending card to its Lead before Swift can select it. Otherwise
+// Bind an older pending card to its Lead before the screen can select it. Otherwise
 // its first role answer would replace the old revision-based ID on return.
 fn restore_question_identity(db: &Connection, task: i64) -> Result<()> {
     let legacy: bool = db.query_row(

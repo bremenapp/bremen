@@ -105,8 +105,8 @@ export function oneOf<const S extends readonly Schema<unknown>[]>(...schemas: S)
   });
 }
 
-// A Swift-style enum with associated values: one key naming the case, holding
-// that case's fields, e.g. {"user": {"id": "…"}} or {"lead": {"_0": {…}}}.
+// An enum with associated values, in the shape the core keeps from Swift's
+// Codable: one key naming the case, holding that case's fields, e.g. {"user": {"id": "…"}} or {"lead": {"_0": {…}}}.
 type CaseOf<C extends Shape> = { [K in keyof C]: { readonly [P in K]: Infer<C[K]> } }[keyof C];
 export function cases<C extends Shape>(shape: C): Schema<CaseOf<C>> {
   return make((v, p) => {

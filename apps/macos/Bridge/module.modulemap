@@ -1,5 +1,0 @@
-module CDesktopHost {
-  header "Bridge.h"
-  link "app_desktop"
-  export *
-}

@@ -34,6 +34,7 @@ export function Thread({ model, chat, openRole, result }: {
   );
   const turns = useMemo(() => turnFacts(items, running), [items, running]);
   const lastTurn = items[items.length - 1]?.id;
+  const lastUser = useMemo(() => items.findLast((e) => "user" in e.value)?.id, [items]);
   // The Lead waits while a role works; only the role's mark moves then.
   const leadWorking = useMemo(() => {
     const working = new Set<string>();
@@ -54,6 +55,7 @@ export function Thread({ model, chat, openRole, result }: {
   const following = useRef(true);
   const programmatic = useRef(false);
   const [atEnd, setAtEnd] = useState(true);
+  const [atStart, setAtStart] = useState(false);
   // Hidden until the opened thread has reached its first place.
   const [placed, setPlaced] = useState(false);
   // The first item and height before this render, to keep the view still
@@ -130,6 +132,8 @@ export function Thread({ model, chat, openRole, result }: {
       if (element.scrollTop < NEAR_START && thread.hasEarlier) model.earlier(PAGE);
     }
     if (end !== atEnd) setAtEnd(end);
+    const start = element.scrollTop <= 2;
+    if (start !== atStart) setAtStart(start);
   };
 
   const live = livePart(items);
@@ -137,7 +141,11 @@ export function Thread({ model, chat, openRole, result }: {
     <div class="thread">
       <FindBar scope={content} />
       <div class="thread-scroll" ref={scroller} onScroll={scrolled} style={{ opacity: placed ? 1 : 0 }}
-        aria-label="Conversation">
+        aria-label="Conversation"
+        aria-description={scrollStatus({
+          opened: thread.opened, count: items.length, total: thread.total, loading: historyLoading, atEnd, atStart,
+          earlier: thread.hasEarlier,
+        })}>
         <div class="thread-column" ref={content}>
           {/* Long tasks open on their latest page; scrolling near the top
               loads the page before it, which joins above what is shown. */}
@@ -151,7 +159,7 @@ export function Thread({ model, chat, openRole, result }: {
             const row = (
               <Row key={entry.id} entry={entry} opened={thread.opened_(entry.id)} continues={continues} joined={joined}
                 doneShown={doneShown} chat={chat} hold={hold} openRole={openRole}
-                leadWorking={leadWorking.has(entry.id)} />
+                leadWorking={leadWorking.has(entry.id)} lastUser={entry.id === lastUser} />
             );
             if (!facts) return row;
             return (
@@ -175,6 +183,21 @@ export function Thread({ model, chat, openRole, result }: {
       ) : null}
     </div>
   );
+}
+
+// Where the reader is in the history, for VoiceOver.
+function scrollStatus({ opened, count, total, loading, atEnd, atStart, earlier }: {
+  opened: boolean; count: number; total: number; loading: boolean; atEnd: boolean; atStart: boolean; earlier: boolean;
+}): string {
+  if (!opened) return "Loading history.";
+  if (count === 0) return "No history yet.";
+  const loaded = `${count} of ${total} history items loaded.`;
+  if (loading) return `Loading earlier history. ${loaded}`;
+  if (atEnd) return `Latest history. ${loaded}`;
+  if (atStart) {
+    return `${earlier ? "Start of loaded history. Earlier history is available." : "Start of history."} ${loaded}`;
+  }
+  return loaded;
 }
 
 // The role at work, or the Lead while it works on its own.

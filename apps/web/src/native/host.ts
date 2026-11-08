@@ -94,7 +94,9 @@ export const native = {
   copy: (text: string) => command<void>("copy_text", { text }),
   // The window only hides; remember marks the first close's notice as seen.
   hideWindow: (remember: boolean) => command<void>("hide_window", { remember }),
-  exit: () => command<void>("exit_app"),
+  showWindow: () => command<void>("show_window"),
+  // Answers a quit request: quit after the core stopped, or keep running.
+  endQuit: (quit: boolean) => command<void>("end_quit", { quit }),
   pickFolder: async () => (await command<string | null>("pick_folder")) ?? null,
   pickFiles: async () => (await command<string[]>("pick_files")) ?? [],
   // A native menu at a point; the pick arrives through onContextMenu.
@@ -131,7 +133,8 @@ export interface ShellEvents {
   // A notification was clicked.
   "open-task": number;
   // Files dropped at a point in the page.
-  attach: { paths: string[]; x: number; y: number };
+  // Dropped files, or a dropped picture saved to a temporary file.
+  attach: { paths: string[]; temporary: boolean; x: number; y: number };
   // A note the user wrote in the browser window, for the task's composer.
   // Its pictures are temporary files, removed once imported.
   "browser-note": { task_id: number; text: string; paths: string[] };

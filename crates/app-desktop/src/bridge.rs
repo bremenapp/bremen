@@ -1,19 +1,9 @@
 use crate::host::{AppHost, Request};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
-use std::ffi::{c_char, CStr, CString};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 static APP: OnceLock<Mutex<Option<AppHost>>> = OnceLock::new();
-
-/// Borrowed, NUL-terminated metadata with process lifetime. No host, files or
-/// provider sessions are opened. The caller must not free or modify it.
-#[no_mangle]
-pub extern "C" fn app_desktop_product() -> *const c_char {
-    concat!(include_str!("../../../product.json"), "\0")
-        .as_ptr()
-        .cast()
-}
 
 /// Receives change scopes from any writer thread. It must only schedule a
 /// refresh and never call back into the host.
@@ -85,15 +75,10 @@ pub fn observe(callback: Option<ChangeCallback>) {
     }
 }
 
-/// The same registration for the C ABI.
-#[no_mangle]
-pub extern "C" fn app_desktop_observe(callback: Option<extern "C" fn(u32)>) {
-    observe(callback.map(|callback| Arc::new(move |scopes| callback(scopes)) as ChangeCallback));
-}
-
-// libdispatch workers block signals. Threads and provider subprocesses created
-// by the core would inherit that mask and could not receive SIGTERM. Scope the
-// ordinary execution mask to this call, then restore the borrowed queue thread.
+// The caller's thread may block signals (libdispatch workers and some runtime
+// pools do). Threads and provider subprocesses created by the core would
+// inherit that mask and could not receive SIGTERM. Scope the ordinary
+// execution mask to this call, then restore the borrowed thread.
 struct ThreadSignals(libc::sigset_t);
 impl ThreadSignals {
     fn unblocked() -> Result<Self> {
@@ -198,7 +183,7 @@ pub(crate) fn failure_response(error: &anyhow::Error) -> Value {
 
 /// One host request: JSON in, the `{ok, data | error}` reply out. Callers
 /// serialize calls off their UI thread; model and project content never reach
-/// this path. Both app boundaries, the shell's IPC command and the C ABI, call it.
+/// this path. The shell's IPC command calls it.
 #[must_use]
 pub fn request(input: &[u8]) -> String {
     // Acknowledge before reading. A write during this request must produce the
@@ -209,7 +194,7 @@ pub fn request(input: &[u8]) -> String {
     }
     #[expect(
         clippy::disallowed_methods,
-        reason = "Rust panics must not cross the app boundary into the shell or the C ABI."
+        reason = "Rust panics must not cross the app boundary into the shell."
     )]
     let result = std::panic::catch_unwind(|| {
         let _signals = ThreadSignals::unblocked()?;
@@ -227,36 +212,6 @@ pub fn request(input: &[u8]) -> String {
         }
     };
     response.to_string()
-}
-
-/// The C ABI over `request`. Returned JSON must be freed with `app_desktop_free`.
-///
-/// # Safety
-/// `input` is null or points to a NUL-terminated string readable for this call.
-/// Null and invalid UTF-8 inputs return an error response.
-#[no_mangle]
-pub unsafe extern "C" fn app_desktop_request(input: *const c_char) -> *mut c_char {
-    let response = if input.is_null() {
-        failure_response(&anyhow::anyhow!("The app request is empty")).to_string()
-    } else {
-        // SAFETY: the FFI caller keeps the NUL-terminated input alive for this
-        // request, and null was handled above. Parsing validates the contents.
-        request(unsafe { CStr::from_ptr(input) }.to_bytes())
-    };
-    CString::new(response)
-        .expect("JSON serialization escapes all NUL characters")
-        .into_raw()
-}
-
-/// # Safety
-/// `value` must be a live pointer returned by `app_desktop_request`, freed once.
-#[no_mangle]
-pub unsafe extern "C" fn app_desktop_free(value: *mut c_char) {
-    if !value.is_null() {
-        // SAFETY: the caller returns an unmodified live allocation produced by
-        // CString::into_raw in app_desktop_request, exactly once.
-        drop(unsafe { CString::from_raw(value) });
-    }
 }
 
 #[cfg(test)]
@@ -313,15 +268,8 @@ mod tests {
         );
     }
 
-    fn call(input: Option<&CStr>) -> Value {
-        // SAFETY: input is null or a borrowed C string that lives through the call.
-        let output =
-            unsafe { super::app_desktop_request(input.map_or(std::ptr::null(), CStr::as_ptr)) };
-        // SAFETY: request returns an owned, NUL-terminated response until freed below.
-        let result = serde_json::from_slice(unsafe { CStr::from_ptr(output) }.to_bytes()).unwrap();
-        // SAFETY: output came from request and is freed exactly once after reading.
-        unsafe { super::app_desktop_free(output) };
-        result
+    fn call(input: &str) -> Value {
+        serde_json::from_str(&super::request(input.as_bytes())).unwrap()
     }
 
     #[test]
@@ -360,22 +308,20 @@ mod tests {
     }
 
     #[test]
-    fn ffi_owns_responses_rejects_invalid_input_and_reopens_after_shutdown() -> Result<()> {
-        assert_eq!(call(None)["ok"], false);
-        let status = CString::new(r#"{"op":"shutdown_status"}"#)?;
+    fn requests_reject_invalid_input_and_reopen_after_shutdown() -> Result<()> {
         assert_eq!(
-            call(Some(&status)),
+            call(r#"{"op":"shutdown_status"}"#),
             json!({"ok": true, "data": {
                 "running_tasks": 0, "creating_task": false, "connecting": false
             }})
         );
         for input in [
+            String::new(),
             "{".to_string(),
             "x".repeat(1024 * 1024 + 1),
             r#"{"op":"shutdown","unrecognized":true}"#.into(),
         ] {
-            let input = CString::new(input)?;
-            assert_eq!(call(Some(&input))["ok"], false);
+            assert_eq!(call(&input)["ok"], false);
         }
         let project = crate::test_support::Project::try_new()?;
         let client = project.fixture(crate::test_support::Provider::Codex)?;
@@ -391,13 +337,13 @@ mod tests {
             );
         }
         let _restore_test_thread = ThreadSignals(previous);
-        let input = CString::new(json!({"op":"open","directory":project.root.path()}).to_string())?;
-        assert_eq!(call(Some(&input))["ok"], true);
-        assert_eq!(call(Some(&input))["ok"], false);
-        // Discovery starts and stops a native child. A borrowed queue mask must
+        let input = json!({"op":"open","directory":project.root.path()}).to_string();
+        assert_eq!(call(&input)["ok"], true);
+        assert_eq!(call(&input)["ok"], false);
+        // Discovery starts and stops a native child. A borrowed thread mask must
         // not leak into that child, even though the caller blocks SIGTERM.
-        let connect = CString::new(json!({"op":"connect", "client":{"provider":"codex","executable":client.executable}, "workspace":project.workspace, "max_percent":90.0}).to_string())?;
-        let connected = call(Some(&connect));
+        let connect = json!({"op":"connect", "client":{"provider":"codex","executable":client.executable}, "workspace":project.workspace, "max_percent":90.0}).to_string();
+        let connected = call(&connect);
         assert_eq!(connected["ok"], true, "{connected}");
         let mut current: libc::sigset_t = 0;
         // SAFETY: current is writable; null input queries this thread without changing it.
@@ -408,9 +354,9 @@ mod tests {
             );
             assert_eq!(libc::sigismember(&current, libc::SIGTERM), 1);
         }
-        let shutdown = CString::new(r#"{"op":"shutdown"}"#)?;
-        assert_eq!(call(Some(&shutdown))["ok"], true);
-        assert_eq!(call(Some(&shutdown))["ok"], true);
+        let shutdown = r#"{"op":"shutdown"}"#;
+        assert_eq!(call(shutdown)["ok"], true);
+        assert_eq!(call(shutdown)["ok"], true);
         // A valid database with a damaged row can open but fail its initial Home read.
         let db = rusqlite::Connection::open(project.root.path().join("tasks.sqlite"))?;
         let previous: String = db.query_row(
@@ -423,7 +369,7 @@ mod tests {
             [project.task.id],
         )?;
         for _ in 0..2 {
-            let failed = call(Some(&input));
+            let failed = call(&input);
             assert_eq!(failed["ok"], false, "{failed}");
             let error = failed["error"].as_str().unwrap();
             assert!(error.contains("tasks.sqlite"), "{error}");
@@ -433,10 +379,8 @@ mod tests {
             "UPDATE tasks SET state=?1 WHERE id=?2",
             rusqlite::params![previous, project.task.id],
         )?;
-        assert_eq!(call(Some(&input))["ok"], true);
-        assert_eq!(call(Some(&shutdown))["ok"], true);
-        // SAFETY: the bridge explicitly accepts null as a no-op.
-        unsafe { super::app_desktop_free(std::ptr::null_mut()) };
+        assert_eq!(call(&input)["ok"], true);
+        assert_eq!(call(shutdown)["ok"], true);
         Ok(())
     }
 }

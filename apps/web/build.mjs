@@ -61,7 +61,7 @@ if (args.has("--tests")) {
   });
   const files = new Map(result.outputFiles.map((file) => [relative(out, file.path), file.contents]));
   files.set("index.html", readFileSync(join(here, "index.html")));
-  const fontsFolder = join(root, "apps/macos/Fonts");
+  const fontsFolder = join(root, "apps/web/fonts");
   const fonts = readdirSync(fontsFolder);
   for (const name of fonts.filter((name) => name.endsWith(".ttf"))) {
     files.set(join("fonts", name), readFileSync(join(fontsFolder, name)));

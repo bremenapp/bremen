@@ -2,6 +2,7 @@
 // follow-ups, attachments, the Lead's stop reason, servers a role left
 // running, and how long the task worked.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { replyFlight } from "../app/flight";
 import { clock, countdown, modelTitle, tokenCount } from "../app/format";
 import { AppModel, creationActive, providers, type QueuedMessage } from "../app/model";
 import { useStore } from "../app/store";
@@ -167,8 +168,9 @@ function QueueTray({ model, queued }: { model: AppModel; queued: readonly Queued
   return (
     <div class="queue-tray" aria-busy={busy}>
       <div class="queue-count"><Icon name="clock" size={10} />Queued {queued.length}</div>
-      {queued.map((item) => (
-        <div key={item.id} class="queue-item">
+      {queued.map((item, index) => (
+        // The next message to go carries the name of the reply it becomes.
+        <div key={item.id} class="queue-item" style={index === 0 ? replyFlight(item.text) : undefined}>
           {editing === item.id ? (
             <QueueEdit item={item} close={() => setEditing(null)} save={(text) => {
               setEditing(null);

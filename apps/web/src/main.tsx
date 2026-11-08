@@ -46,12 +46,17 @@ on("command", (name) => {
 on("browser-note", (note) => model.browserNote(note));
 // Files dropped on a message box attach to it; dropped elsewhere, to the
 // screen's only message box.
-on("attach", ({ paths, x, y }) => {
+on("attach", ({ paths, temporary, x, y }) => {
   const boxes = document.querySelectorAll<HTMLElement>("[data-attach]");
   const box = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-attach]")
     ?? (boxes.length === 1 ? boxes[0] : null);
-  if (!box) return;
-  for (const path of paths) model.attach(path, box.dataset.attach === "new");
+  if (!box) {
+    if (temporary) for (const path of paths) void native.discardPasted(path);
+    return;
+  }
+  for (const path of paths) {
+    model.attach(path, box.dataset.attach === "new", temporary ? () => void native.discardPasted(path) : undefined);
+  }
 });
 
 // The first close says once that work keeps going without the window.
@@ -65,18 +70,23 @@ on("close-requested", async () => {
 });
 
 // Quit asks first while work runs: tasks, task creation or an account connection.
+// Every quit request waits for endQuit. It is refused before any question, so
+// a question never holds up a logout, and the window shows only to ask.
 let quitting = false;
 async function quit(): Promise<void> {
-  if (quitting) return;
+  // A second request while one is open does not wait on it.
+  if (quitting) return void native.endQuit(false);
   quitting = true;
   try {
     let state;
     try {
       state = await model.checkShutdown();
     } catch {
+      await tell("Couldn't check running work", model.store.state.error ?? "");
       return;
     }
     if (state.running_tasks > 0 || state.creating_task || state.connecting) {
+      refuse();
       const choice = await showDialog({
         title: state.running_tasks > 0 ? `Stop ${state.running_tasks} running tasks and quit?` : "Stop active work and quit?",
         message: "Quitting stops running tasks, task creation and account connection. Closing the window keeps them running.",
@@ -93,18 +103,24 @@ async function quit(): Promise<void> {
       }
     }
     if (await model.shutdown()) {
-      void native.exit();
+      void native.endQuit(true);
       return;
     }
     model.cancelShutdownCheck();
-    await showDialog({
-      title: "Couldn't save the full stop state",
-      message: `${model.store.state.error ?? ""}\nBremen didn't quit. Fix the cause, then choose Quit Bremen again.`,
-      buttons: [{ id: "ok", label: "OK", kind: "primary", role: "default" }],
-    });
+    await tell("Couldn't save the full stop state",
+      `${model.store.state.error ?? ""}\nBremen didn't quit. Fix the cause, then choose Quit Bremen again.`);
   } finally {
     quitting = false;
   }
+}
+// Answers the quit request no before asking, and shows the window to ask.
+function refuse(): void {
+  void native.endQuit(false);
+  void native.showWindow();
+}
+async function tell(title: string, message: string): Promise<void> {
+  refuse();
+  await showDialog({ title, message, buttons: [{ id: "ok", label: "OK", kind: "primary", role: "default" }] });
 }
 
 watchTips();

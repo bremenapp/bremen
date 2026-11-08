@@ -105,7 +105,7 @@ export class ThreadStore {
   }
 }
 
-// The case name and fields of a Swift-style enum value.
+// The case name and fields of an enum value (schema.ts CaseOf).
 export function caseOf<T extends object>(value: T): [keyof T & string, T[keyof T]] {
   const key = Object.keys(value)[0] as keyof T & string;
   return [key, value[key]];

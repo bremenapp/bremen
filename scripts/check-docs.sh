@@ -95,7 +95,7 @@ for doc in sorted(set(DOCS) & markdown):
             if sentences > 2:
                 report(doc, number, f"bullet has {sentences} sentences; keep one decision in at most two")
 
-for source in git_files("*.rs", "*.swift", "*.sh"):
+for source in git_files("*.rs", "*.ts", "*.tsx", "*.sh"):
     for number, line in enumerate(Path(source).read_text(errors="replace").splitlines(), 1):
         comment = re.search(r"//.*|^\s*#.*", line)
         for target in re.findall(r"\b(docs/[\w-]+\.md(?:#[^\s).,]+)?)", comment.group() if comment else ""):

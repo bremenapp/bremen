@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { TaskAlerts } from "../src/app/alerts";
+import { TaskAlerts, type Alert } from "../src/app/alerts";
 import type { NotificationPreferences, TaskNotificationState } from "../src/native/types";
 
 const prefs: NotificationPreferences = { response_needed: "sound", completed: "silent", failed: "silent" };
@@ -30,4 +30,82 @@ test("a wait that ends with the task running again says it continued", () => {
   alerts.update([row(1, { kind: "waiting", resets_ms: Date.now() })], prefs, null, false);
   const resumed = alerts.update([row(1, { kind: "running" })], prefs, null, false);
   assert.deepEqual(resumed.map((a) => a.body), ["Continued after the usage reset"]);
+});
+
+type Status = TaskNotificationState["status"];
+const named = (id: number, status: Status): TaskNotificationState => ({ id, request: `Task ${id}\nmore`, title: null, status });
+const running: Status = null;
+const question: Status = { kind: "response_needed", reason: "question", detail: "Keep the label?", resets_ms: null };
+const done: Status = { kind: "done", reason: "completed", detail: null, resets_ms: null };
+const failed: Status = { kind: "stopped", reason: "error", detail: null, resets_ms: null };
+const modes = (mode: NotificationPreferences["completed"]): NotificationPreferences =>
+  ({ response_needed: mode, completed: mode, failed: mode });
+
+test("changed files and ready queued messages say what to choose", () => {
+  assert.equal(TaskAlerts.body({ kind: "response_needed", reason: "workspace_changed", detail: null, resets_ms: null }),
+    "Review the changed files and choose Use current files");
+  assert.equal(TaskAlerts.body({ kind: "response_needed", reason: "queued", detail: null, resets_ms: null }),
+    "Queued messages are ready. Choose Resume.");
+});
+
+test("the oldest task still alerts once beside 54 newer rows, and only once", () => {
+  const alerts = new TaskAlerts();
+  const newer = Array.from({ length: 54 }, (_, i) => named(i + 2, running));
+  assert.deepEqual(alerts.update([named(1, running), ...newer], prefs, null, false), []);
+  assert.deepEqual(alerts.update([named(1, question), ...newer], prefs, null, false),
+    [{ task: 1, title: "Task 1", body: "Question: Keep the label?", sound: true }]);
+  assert.deepEqual(alerts.update([named(1, question), ...newer], prefs, null, false), []);
+  // The task shown to an active app stays quiet; another finished task does not.
+  assert.deepEqual(alerts.update([named(1, done), named(2, done)], prefs, 1, true),
+    [{ task: 2, title: "Task 2", body: "Finished", sound: false }]);
+  assert.deepEqual(alerts.update([named(1, done), named(2, done)], prefs, null, false), []);
+});
+
+test("every category takes every delivery mode, and a muted change is consumed", () => {
+  const alerts = new TaskAlerts();
+  for (const mode of ["off", "silent", "sound"] as const) {
+    const states: Status[] = [question, done, failed];
+    for (const state of states) {
+      alerts.update([named(1, running)], modes(mode), null, false);
+      const result: Alert[] = alerts.update([named(1, state)], modes(mode), null, false);
+      assert.equal(result.length, mode === "off" ? 0 : 1);
+      if (result[0]) assert.equal(result[0].sound, mode === "sound");
+      assert.deepEqual(alerts.update([named(1, state)], prefs, null, false), []);
+    }
+  }
+});
+
+test("turning off completions keeps questions and errors", () => {
+  const alerts = new TaskAlerts();
+  const mixed: NotificationPreferences = { response_needed: "sound", completed: "off", failed: "silent" };
+  alerts.update([named(1, running), named(2, running), named(3, running)], mixed, null, false);
+  const result = alerts.update([named(1, question), named(2, done), named(3, failed)], mixed, null, false);
+  assert.deepEqual(result.map((a) => a.task), [1, 3]);
+  assert.deepEqual(result.map((a) => a.sound), [true, false]);
+});
+
+test("enabling a category consumes a change whose muted Home update was coalesced", () => {
+  const alerts = new TaskAlerts();
+  alerts.update([named(1, running)], modes("off"), null, false);
+  assert.deepEqual(alerts.update([named(1, question)], prefs, null, false), []);
+  alerts.update([named(1, running)], prefs, null, false);
+  assert.equal(alerts.update([named(1, question)], prefs, null, false).length, 1);
+});
+
+test("waiting for a usage reset notifies, and so does continuing after it", () => {
+  const alerts = new TaskAlerts();
+  alerts.update([named(4, running)], prefs, null, false);
+  const waiting = alerts.update([named(4, { kind: "waiting", reason: "reset", detail: null, resets_ms: 1893456000000 })], prefs, null, false);
+  assert.ok(waiting[0]?.body.startsWith("Reached a usage limit. Continues after"));
+  const resumed = alerts.update([named(4, { kind: "running", reason: null, detail: null, resets_ms: null })], prefs, null, false);
+  assert.equal(resumed[0]?.body, "Continued after the usage reset");
+  assert.deepEqual(alerts.update([named(4, running)], prefs, null, false), []);
+});
+
+test("a removed task starts a fresh baseline, and a restart does not replay history", () => {
+  const alerts = new TaskAlerts();
+  alerts.update([named(1, running)], prefs, null, false);
+  assert.deepEqual(alerts.update([], prefs, null, false), []);
+  assert.deepEqual(alerts.update([named(1, done)], prefs, null, false), []);
+  assert.deepEqual(new TaskAlerts().update([named(1, failed)], prefs, null, false), []);
 });

@@ -65,7 +65,8 @@ impl Content {
     }
 }
 
-// The enum shape matches Swift's Codable representation. The desktop only
+// The enum shape is Swift's Codable representation, which the page's schema
+// (`apps/web/src/native/schema.ts`) decodes and saved rows keep. The desktop only
 // decodes these values; it never reconstructs them from provider events.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

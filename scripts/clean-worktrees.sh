@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-# Removes the Cargo and SwiftPM build output (target/, .build/) from linked
-# worktrees whose work reached main: HEAD is in origin/main, or the branch's
+# Removes the Cargo build output (target/) and any old SwiftPM output (.build/)
+# from linked worktrees whose work reached main: HEAD is in origin/main, or the branch's
 # PR merged (squash merges leave HEAD outside main). Source files, uncommitted
 # changes and the worktrees themselves stay. Pass --dry-run to only list them.
 

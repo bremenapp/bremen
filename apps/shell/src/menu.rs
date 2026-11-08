@@ -5,13 +5,7 @@ use tauri::menu::{AboutMetadata, Menu, MenuEvent, MenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Wry};
 
 // Items whose id the page receives as a command.
-const PAGE_COMMANDS: &[&str] = &[
-    "newTask",
-    "togglePane",
-    "openSettings",
-    "openBrowser",
-    "quit",
-];
+const PAGE_COMMANDS: &[&str] = &["newTask", "togglePane", "openSettings", "openBrowser"];
 
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let item =
@@ -27,8 +21,9 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .hide_others()
         .show_all()
         .separator()
-        // Quitting asks first while work runs, so this is the page's command.
-        .item(&item("quit", "Quit Bremen", "CmdOrCtrl+Q")?)
+        // Every quit, this one included, goes through applicationShouldTerminate:
+        // (native.rs), which asks the page first.
+        .quit_with_text("Quit Bremen")
         .build()?;
     let file = SubmenuBuilder::new(app, "File")
         .item(&item("newTask", "New Task", "CmdOrCtrl+N")?)

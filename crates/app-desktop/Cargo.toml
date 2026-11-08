@@ -8,9 +8,6 @@ publish = false
 [lints]
 workspace = true
 
-[lib]
-crate-type = ["staticlib", "rlib"]
-
 [target.'cfg(target_os = "macos")'.dependencies]
 app-core = { path = "../app-core" }
 anyhow = "1"

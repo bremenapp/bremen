@@ -1,0 +1,329 @@
+// Crews, roles, accounts, usage and Home pages.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { usageFor } from "../src/app/effort";
+import type { ClientConfiguration, TaskUsageReport } from "../src/native/types";
+import { providerColors } from "../src/ui/common";
+import { AppModel, hidden, opened, providers, quiet, setup, track } from "./support/app";
+import { execution, field, home, sleep, task, waitFor } from "./support/shell";
+
+const team = (id: number, revision: number) => {
+  const snapshot = execution(`T${id}`);
+  return { kind: "team", value: { ...snapshot, reference: { id, revision } } };
+};
+const crews = (ids: number[], revision: number, defaultTeam: number) =>
+  ({ crews: ids.map((id) => team(id, revision)), models: [], default_team: { id: defaultTeam, revision } });
+const definition = { name: "Review", instructions: "Keep these instructions", speed: "standard", symbol: "eye", functions: [] } as const;
+
+test("deleting a crew names its revision and the new default, and takes the host's list", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.loadCrews();
+  await host.reply("crews", crews([1, 2, 3], 4, 1));
+  const deleted = model.savedTeams()[0]!;
+  model.deleteCrew(deleted, 3);
+  const sent = host.request("delete_team");
+  assert.deepEqual(sent.expected, { id: 1, revision: 4 });
+  assert.equal(sent.replacement_default, 3);
+  await host.reply("delete_team", crews([2, 3], 4, 3));
+  assert.deepEqual(model.savedTeams().map((t) => t.reference.id), [2, 3]);
+  assert.equal(model.store.state.crews?.default_team.id, 3);
+});
+
+test("a chosen crew stays chosen when its revision changes; a saved crew is handed back", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.loadCrews();
+  await host.reply("crews", crews([1], 1, 1));
+  model.setNewChoice({ team: 1 });
+  model.loadCrews();
+  await host.reply("crews", crews([1], 2, 1));
+  assert.deepEqual(model.store.state.newChoice, { team: 1 });
+  let saved: number | undefined;
+  model.createCrew("Docs", [], (created) => { saved = created.reference.id; });
+  assert.equal(host.request("create_role_team").name, "Docs");
+  await host.reply("create_role_team", { ...execution("Docs"), reference: { id: 7, revision: 1 } });
+  assert.equal(saved, 7);
+});
+
+test("a role form finishes only once saved, and its error stays with the form", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  let error: string | undefined;
+  let completed = false;
+  const role = { reference: { id: 3, revision: 1 }, definition };
+  model.updateRole(role, definition, (message) => { error = message; }, () => { completed = true; });
+  await host.fail("update_role", "A role named Lead already exists");
+  assert.equal(completed, false);
+  assert.equal(error, "A role named Lead already exists");
+  assert.equal(model.store.state.error, null);
+  model.updateRole(role, definition, (message) => { error = message; }, () => { completed = true; });
+  await host.reply("update_role", { reference: { id: 3, revision: 2 }, definition });
+  assert.equal(completed, true);
+  completed = false;
+  model.createRole(definition, [], (message) => { error = message; }, () => { completed = true; });
+  await host.fail("create_role", "A role named Review already exists");
+  assert.equal(completed, false);
+  assert.equal(model.store.state.error, null);
+});
+
+test("removing an account previews first; confirming echoes the preview, even an empty one", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const connected: ClientConfiguration = { provider: "codex", executable: "/x/codex", account: "acct", profile: "/p/work", label: "Work" };
+  let previewed: readonly unknown[] | undefined;
+  model.removeAccount(connected, null, (uses) => { previewed = uses; });
+  const preview = host.request("remove_account");
+  assert.equal("confirmed_uses" in preview, false);
+  assert.equal("profile" in preview, false);
+  await host.reply("remove_account", { removed: false, uses: [], home: home() });
+  assert.deepEqual(previewed, []);
+  model.removeAccount(connected, []);
+  assert.deepEqual(host.request("remove_account").confirmed_uses, []);
+  await host.reply("remove_account", { removed: true, uses: [], home: home() });
+  assert.equal(host.count("crews"), 1);
+});
+
+test("an attempt keeps the account name it ran under, and one account needs no name", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const identity = (account: string) => ({ provider: "openai", account, product: "codex", model: "m" });
+  const attempt = (id: number, account: string, label: string | null) => ({
+    submitted_turns: 1, usage: [],
+    attempt: { id, account_label: label, assignment: { role: "implementation", model: identity(account), billing: "Subscription", selection: null },
+      ended_ms: 1, outcome: null, stop: null },
+  });
+  const report = (attempts: unknown[], labels: unknown[] = []) =>
+    ({ account_labels: labels, attempts, tokens: [] }) as unknown as TaskUsageReport;
+  model.store.set({ report: report([attempt(1, "a", "Work"), attempt(2, "b", "Personal")]) });
+  assert.equal(model.taskAccountLabel(identity("a"), 1), "Work");
+  assert.equal(model.taskAccountLabel(identity("b"), 2), "Personal");
+  // An unrecorded attempt falls back to the task's initial names, else nothing.
+  model.store.set({ report: report([attempt(1, "a", null), attempt(2, "b", null)],
+    [{ provider: "openai", account: "a", product: "codex", label: "Work" }]) });
+  assert.equal(model.taskAccountLabel(identity("a"), 1), "Work");
+  assert.equal(model.taskAccountLabel(identity("b"), 2), null);
+  model.store.set({ report: report([attempt(1, "a", "Work")]) });
+  assert.equal(model.taskAccountLabel(identity("a"), 1), null);
+});
+
+test("older Home pages join below the first, and survive refreshing the first page", async () => {
+  const host = quiet(setup());
+  const row = (id: number, chat = false) => task(id, chat ? { project: `/data/chats/task-${id}`, workspace: `/data/chats/task-${id}` } : {});
+  const page = (from: number, to: number, next: number | null, chats: number[] = []) => home({
+    tasks: Array.from({ length: to - from + 1 }, (_, i) => row(to - i)), chats: chats.map((id) => row(id, true)), next_before: next,
+  });
+  const first = page(51, 100, 51);
+  host.auto.home = () => first;
+  const model = await opened(host, first);
+  assert.equal(model.hasOlderTasks(), true);
+  assert.equal(model.taskRows().length, 50);
+  delete host.auto.home;
+  model.loadOlderTasks();
+  const older = (r: Record<string, unknown>) => r.before != null;
+  assert.equal(host.request("home").before, 51);
+  await host.reply("home", page(43, 50, 42, [42]), older);
+  assert.equal(model.taskRows().length, 59);
+  assert.equal(model.isChat(42), true);
+  assert.equal(model.hasOlderTasks(), false);
+  model.refreshHome();
+  await waitFor(() => host.count("home") > 0, "home");
+  while (host.count("home") > 0) await host.reply("home", first);
+  assert.equal(model.taskRows().length, 59);
+  assert.equal(model.taskRows().at(-1)?.id, 42);
+});
+
+test("a model's usage is its own account and product; summaries show only connected accounts", async () => {
+  const host = quiet(setup());
+  const window = (product: string, name: string, minutes: number, used: number | null, observed: number) =>
+    ({ product, window: name, duration_minutes: minutes, used_percent: used, resets_ms: used === null ? null : 10, observed_ms: observed });
+  const data = (catalog: unknown[]) => home({
+    catalog,
+    usage: [
+      { provider: "openai", account: "aaa-old", plan: "Old plan", windows: [window("codex", "300m", 300, 20, 1)] },
+      { provider: "openai", account: "current", plan: "Current plan", windows: [
+        window("other", "300m", 300, 10, 1), window("codex", "300m", 300, 95, 2), window("codex", "10080m", 10080, null, 1)] },
+      { provider: "anthropic", account: "current", plan: null, windows: [] },
+    ],
+  });
+  const catalog = [
+    { model: { provider: "openai", account: "current", product: "codex", model: "gpt" } },
+    { model: { provider: "openai", account: "current", product: "codex", model: "gpt-other" } },
+  ];
+  host.auto.home = () => data(catalog);
+  const model = await opened(host, data(catalog));
+  const usage = () => model.store.state.home?.usage ?? [];
+  const identity = (account: string, product = "codex") => ({ provider: "openai", account, product, model: "gpt" });
+  const selected = usageFor(usage(), identity("current"))!;
+  assert.equal(selected.plan, "Current plan");
+  assert.deepEqual(selected.windows.map((w) => w.used_percent ?? null), [95, null]);
+  // Several models share one account row; other products stay in the summary
+  // but never stand in for a model's own windows.
+  assert.equal(model.activeUsage().length, 1);
+  assert.equal(model.activeUsage()[0]?.account, "current");
+  assert.equal(model.activeUsage()[0]?.windows.length, 3);
+  assert.equal(usageFor(usage(), identity("aaa-old"))?.windows[0]?.used_percent, 20);
+  assert.equal(usageFor(usage(), identity("absent")), null);
+  assert.deepEqual(usageFor(usage(), identity("current", "absent"))?.windows, []);
+  host.auto.home = () => data([]);
+  model.refreshHome();
+  await waitFor(() => model.activeUsage().length === 0, "empty summary");
+  assert.equal(usageFor(usage(), identity("aaa-old"))?.windows[0]?.used_percent, 20);
+});
+
+test("a usage cap belongs to its account; a window without a duration keeps its observed meter", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({
+    catalog: [{ model: { provider: "anthropic", account: "a", product: "claude-code", model: "claude" } }],
+    usage: [{ provider: "anthropic", account: "a", windows: [
+      { product: "claude-code", window: "provider_new", duration_minutes: null, used_percent: 15, resets_ms: Date.now() + 3_600_000, observed_ms: 1 },
+      { product: "claude-code", window: "short", duration_minutes: 300, used_percent: 10, resets_ms: Date.now() + 3_600_000, observed_ms: 1 },
+      { product: "claude-code", window: "extra_usage", duration_minutes: null, used_percent: 25, resets_ms: Date.now() + 3_600_000, observed_ms: 1 },
+      { product: "claude-code", window: "other_account_window", duration_minutes: null, used_percent: 30, resets_ms: Date.now() + 3_600_000, observed_ms: 1 },
+    ] }],
+    policy: { revision: "fixture", models: [], windows: [
+      { provider: "anthropic", account: "a", product: "claude-code", window: "provider_new", duration_minutes: null, percent: 90 },
+      { provider: "anthropic", account: "b", product: "claude-code", window: "other_account_window", duration_minutes: null, percent: 90 },
+    ] },
+  }));
+  assert.equal(model.cap("anthropic", "a", "provider_new"), 90);
+  assert.equal(model.cap("anthropic", "a", "other_account_window"), null);
+  assert.equal(model.activeUsage()[0]?.windows.length, 4);
+  // The sidebar gauge shows known spans first, then a capped window without a duration.
+  assert.deepEqual(model.sharedWindows(model.activeUsage()[0]!).map((w) => w.window), ["short", "provider_new"]);
+});
+
+
+
+test("usage reads ask only for old accounts, once per account at a time, and never mark the model busy", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const now = Date.now();
+  const usage = (account: string, observed: number) => ({
+    provider: "openai", account,
+    windows: [{ product: "codex", window: "primary", duration_minutes: 300, used_percent: 10, resets_ms: now + 3_600_000, observed_ms: observed }],
+  });
+  const fresh = usage("fresh", now);
+  const old = usage("old", now - 10 * 60 * 1000);
+  model.refreshUsage([fresh, old]);
+  assert.equal(host.count("refresh_usage"), 1);
+  assert.equal(model.store.state.busy, false);
+  assert.equal(host.request("refresh_usage").account, "old");
+  // Asked once, an account is not asked again while its read is pending.
+  model.refreshUsage([old], true);
+  assert.equal(host.count("refresh_usage"), 1);
+  model.refreshUsage([fresh], true);
+  assert.equal(host.count("refresh_usage"), 2);
+  await host.fail("refresh_usage", "The CLI did not respond.");
+  model.refreshUsage([old]);
+  assert.equal(host.count("refresh_usage"), 1);
+  model.refreshUsage([old], true);
+  assert.equal(host.count("refresh_usage"), 2);
+});
+
+test("a second cap save while one runs is refused with a message, and saves after it ends", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const first = [{ provider: "openai", account: "first", limits: { "300m": 80 } }];
+  const second = [{ provider: "openai", account: "second", limits: { "300m": 70 } }];
+  model.setLimits(first);
+  model.setLimits(second);
+  assert.equal(host.sentCount("set_limits"), 1);
+  assert.equal(model.store.state.busy, true);
+  assert.equal(model.store.state.error, "Usage cap wasn't saved. Another request is in progress. Try again.");
+  await host.fail("set_limits", "Fixture write failure");
+  assert.equal(model.store.state.busy, false);
+  assert.equal(model.store.state.error, "Fixture write failure");
+  model.setLimits(second);
+  assert.equal(model.store.state.error, null);
+  assert.equal(host.request("set_limits").account, "second");
+  await host.reply("set_limits", home());
+  assert.equal(model.store.state.busy, false);
+  assert.equal(host.sentCount("set_limits"), 2);
+});
+
+test("caps for several accounts save one after another, even with the window hidden", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  hidden(model);
+  model.setLimits([
+    { provider: "openai", account: "first", limits: { "300m": 80 } },
+    { provider: "openai", account: "second", limits: { "300m": 70 } },
+  ]);
+  assert.equal(host.request("set_limits").account, "first");
+  await host.reply("set_limits", home());
+  assert.equal(host.request("set_limits").account, "second");
+  await host.reply("set_limits", home());
+  assert.equal(model.store.state.busy, false);
+  assert.equal(host.sentCount("set_limits"), 2);
+});
+
+test("provider names, usage IDs, order and colors come from the host, and leave with it", async () => {
+  const host = quiet(setup());
+  const connection = (provider: string, usage: string, name: string, brand: string, order: number) => ({
+    provider, usage_provider: usage, display_name: name, brand_key: brand, model_menu_order: order,
+    multiple_accounts: true, executable: null, inheritance: [],
+  });
+  const data = home({ connections: [connection("new-cli", "new-vendor", "New provider", "new-brand", 0)] });
+  const model = await opened(host, data);
+  assert.deepEqual(model.store.state.home?.connections?.map((c) => c.provider), ["new-cli"]);
+  assert.equal(providers.name("new-cli"), "New provider");
+  assert.equal(providers.name("new-vendor"), "New provider");
+  assert.equal(providers.usage("new-cli"), "new-vendor");
+  assert.equal(providers.info("new-cli")?.multiple_accounts, true);
+  assert.deepEqual(providerColors("new-cli"), ["var(--fog)"]);
+  assert.deepEqual(providerColors("unrecognized"), ["var(--fog)"]);
+  assert.equal(providers.name("unrecognized"), "unrecognized");
+  // Caps are saved under the CLI's provider ID.
+  model.setLimits([{ provider: "new-vendor", account: "a", limits: { "300m": 75 } }]);
+  const request = await host.reply("set_limits", data);
+  assert.deepEqual([request.provider, request.account], ["new-cli", "a"]);
+  // Replaced metadata must not leave removed provider IDs behind.
+  host.auto.home = () => home({ connections: [
+    connection("claude", "anthropic", "Claude", "anthropic", 0), connection("codex", "openai", "Codex", "openai", 1),
+    connection("antigravity", "google", "Antigravity", "google", 2),
+  ] });
+  model.refreshHome();
+  await waitFor(() => providers.info("new-cli") === undefined, "metadata replaced");
+  assert.deepEqual(["claude", "codex", "antigravity"].map((id) => providers.order(id)), [0, 1, 2]);
+  assert.equal(providerColors("claude").length, 1);
+  assert.equal(providerColors("codex").length, 1);
+  assert.equal(providerColors("antigravity").length, 4);
+});
+
+test("a failed start keeps recovery on screen, and a retry opens", async () => {
+  const host = setup();
+  const model = track(new AppModel());
+  const opening = model.open();
+  await waitFor(() => host.count("open") === 1, "open");
+  assert.equal(field(host.request("open"), "directory"), "/data");
+  await host.fail("open", "Could not open tasks.sqlite: file is not a database");
+  await opening;
+  assert.equal(model.store.state.opened, false);
+  assert.equal(model.store.state.busy, false);
+  assert.equal(model.store.state.error, null);
+  assert.match(model.store.state.startupFailure ?? "", /tasks\.sqlite/);
+  const retry = model.open();
+  await waitFor(() => host.count("open") === 1, "open");
+  assert.equal(model.store.state.busy, true);
+  assert.notEqual(model.store.state.startupFailure, null);
+  quiet(host);
+  await host.reply("open", home());
+  await retry;
+  assert.equal(model.store.state.opened, true);
+  assert.equal(model.store.state.startupFailure, null);
+  await model.shutdown();
+});
+
+test("a repeated open while one is starting sends one open", async () => {
+  const host = quiet(setup());
+  const model = track(new AppModel());
+  const first = model.open();
+  const second = model.open();
+  await waitFor(() => host.count("open") >= 1, "open");
+  await sleep(20);
+  assert.equal(host.sentCount("open"), 1);
+  while (host.count("open") > 0) await host.reply("open", home());
+  await Promise.all([first, second]);
+  await model.shutdown();
+});

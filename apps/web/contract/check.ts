@@ -1,6 +1,6 @@
 // Offline check of the core-owned Native contract against the page's schemas.
-// scripts/check-native-core.sh hands this checker real host replies from the
-// Rust test host::tests::bremen01::native_contract_matches_swift. It validates
+// scripts/check-contract.sh hands this checker real host replies from the
+// Rust test host::tests::bremen01::native_contract_matches_the_page. It validates
 // each reply with its full schema, asserts the facts the screens rely on, and
 // prints the requests the page builds so Rust can decode them.
 import { readFileSync } from "node:fs";

@@ -3582,8 +3582,6 @@ fn no_cap_uses_100_without_changing_saved_limits() -> Result<()> {
     Ok(())
 }
 
-// These real host replies are also decoded by the Swift contract checker.
-
 #[test]
 fn reconnection_reports_new_models_without_granting_permissions() -> Result<()> {
     let (p, mut host) = fixture()?;
