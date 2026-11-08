@@ -180,12 +180,25 @@
 .row-ghost.dropping, .row-ghost.returning { opacity: 0; }
 .row-ghost.dropping { scale: 0.9; transition: opacity var(--standard) var(--ease), scale var(--standard) var(--ease); }
 .row-ghost.returning { transition: transform var(--standard) var(--ease), opacity var(--standard) var(--ease); }
-.task-pane { flex: 1 1 0; min-width: 0; display: flex; position: relative; container-type: inline-size; }
-/* The right pane starts half the sidebar and half the gap right of the
-   window's center, under the island's right half: its title starts past it. */
+/* Each pane is sized by the window, never by its content, and is isolated:
+   a switch or a stream in one pane never makes the other recompute style,
+   layout or paint. Its responsive rules are container queries, not the
+   viewport's. Floating layers (tips, ghosts, popovers) live on the body. */
+.task-pane { flex: 1 1 0; min-width: 0; display: flex; position: relative; container-type: inline-size; contain: strict; }
+/* The island sits at the window's center. In split view the left pane ends
+   half the sidebar less one gap right of that center, so its header ends
+   short of the island and the title shrinks to fit; the right pane starts
+   half the sidebar right of the center, so its title starts past the island. */
+.task-panes.split .task-pane[data-pane="0"] {
+  --island-reach: calc(var(--sidebar) / 2 - var(--margin) + var(--island-half, 40px));
+}
+.task-panes.split .task-pane[data-pane="0"] :is(.screen-bar, .panel-bar) { padding-right: var(--island-reach); }
+/* Its panel grows by that strip, so the tabs and buttons still fit beside it. */
+.task-panes.split .task-pane[data-pane="0"] .panel:not(.reading) { width: calc(360px + var(--island-reach) - 14px); }
+.task-panes.split .task-pane[data-pane="0"] .task-title { max-width: none; }
 .task-panes.split .task-pane[data-pane="1"] .task-title {
   max-width: none;
-  margin-left: max(0px, calc(var(--island-half, 40px) - var(--sidebar) / 2 - var(--margin) / 2 - 28px));
+  margin-left: max(0px, calc(var(--island-half, 40px) - var(--sidebar) / 2 - 28px));
 }
 /* The pane the sidebar and shortcuts act on keeps its title in ink. */
 .task-panes.split .task-pane:not(.focused) .task-title { color: var(--fog); }
@@ -199,7 +212,8 @@
 .task-center { container-type: inline-size; min-width: 380px; --column-margin: max(28px, (100cqw - 680px) / 2); }
 @container (max-width: 560px) { .thread-column, .task-bottom-column { --column-margin: 18px; } }
 .thread { position: relative; flex: 1; min-height: 0; }
-.thread-scroll { position: absolute; inset: 0; overflow-y: auto; transition: opacity var(--quick) ease-out; }
+/* The scroller fills its thread box, so its own size never depends on the rows. */
+.thread-scroll { position: absolute; inset: 0; overflow-y: auto; contain: strict; transition: opacity var(--quick) ease-out; }
 /* Product decision: spacing moves in 4pt steps and is wider between pieces than
    inside them: entries 24pt apart, a Lead's blocks 16pt, a name and its text 4pt. */
 .thread-column {
@@ -459,7 +473,7 @@
 .server-endpoints { font-size: 14px; color: var(--quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .server-action { font-size: 12px; font-weight: 500; }
 /* Product decision: the header's actions are 28pt squares, like the sidebar's gear. */
-.screen-bar-action { width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--quiet); }
+.screen-bar-action { flex: none; width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--quiet); }
 
 /* ---- One sheet for everything that waits for the user ---- */
 .wait-sheet {
