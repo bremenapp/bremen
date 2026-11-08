@@ -207,14 +207,15 @@ function size(bytes: number): string {
 }
 
 // A plain folder becomes a repository after one confirmed first commit; a
-// folder inside a repository points to that repository instead.
+// folder inside a repository points to that repository instead. Send is off
+// until then, so the action is a button rather than a quiet link.
 function FolderSetup({ model, path, setup, busy }: { model: AppModel; path: string; setup: Setup; busy: boolean }) {
   const name = model.projectName(path);
   if (setup.kind === "nested") {
     return (
       <div class="folder-setup">
         <span>{name} is inside {model.projectName(setup.root)}</span>
-        <Button tactile="ghost" onClick={() => model.selectProject(setup.root)}>Use {model.projectName(setup.root)}</Button>
+        <Button tactile="ghost" class="card-button small" onClick={() => model.selectProject(setup.root)}>Use {model.projectName(setup.root)}</Button>
       </div>
     );
   }
@@ -230,7 +231,7 @@ function FolderSetup({ model, path, setup, busy }: { model: AppModel; path: stri
   return (
     <div class="folder-setup">
       <span>{name} isn't a Git repository</span>
-      <Button tactile="ghost" disabled={busy} onClick={start}>
+      <Button tactile="ghost" class="card-button small" disabled={busy} onClick={start}>
         {busy ? <Spinner size={10} /> : null}Set up Git
       </Button>
     </div>
