@@ -2151,7 +2151,10 @@ pub(super) fn copy_included_files(lock: &Lock, source: &Path, destination: &Path
         false,
         &["ls-files", "--others", "--ignored", &exclude, "-z"],
     )?;
-    let matched: Vec<&[u8]> = matched.split(|b| *b == 0).filter(|p| !p.is_empty()).collect();
+    let matched: Vec<&[u8]> = matched
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .collect();
     let mut failures = Vec::new();
     // Ask Git which matches it ignores, naming them as literal pathspecs so a
     // large ignored directory elsewhere is never listed.
@@ -2177,7 +2180,11 @@ pub(super) fn copy_included_files(lock: &Lock, source: &Path, destination: &Path
             }
         }
     }
-    ensure!(failures.is_empty(), "Could not copy {}", failures.join("; "));
+    ensure!(
+        failures.is_empty(),
+        "Could not copy {}",
+        failures.join("; ")
+    );
     Ok(())
 }
 

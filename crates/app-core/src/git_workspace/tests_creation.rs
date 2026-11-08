@@ -460,8 +460,7 @@ fn worktree_include_copies_only_matching_ignored_files() {
     let key = task.workspace.join("secrets/deep/key");
     assert_eq!(fs::read_to_string(&key).unwrap(), "nested\n");
     assert_eq!(
-        std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&key).unwrap().permissions())
-            & 0o777,
+        std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&key).unwrap().permissions()) & 0o777,
         0o750
     );
     assert_eq!(
@@ -490,7 +489,11 @@ fn worktree_include_absent_copies_nothing_extra() {
     let task = create(&mut p, &selected, &control()).unwrap();
     assert!(!task.workspace.join("local.json").exists());
     assert_eq!(
-        p.store.git_workspace(task.id).unwrap().unwrap().include_error,
+        p.store
+            .git_workspace(task.id)
+            .unwrap()
+            .unwrap()
+            .include_error,
         None
     );
 }
