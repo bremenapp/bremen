@@ -12,7 +12,9 @@ fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history(
         draft_id: Some("new-chat".into()),
     })?;
     // One model: the Lead role alone, the chat New task's role choice starts.
-    let selection = host.automatic_crew(true, false)?;
+    let selection = CrewSelection::Role {
+        role: host.default_lead()?,
+    };
     let creation = host.create_task(None, String::new(), "Discuss this image".into(), selection)?;
     if let Some(creation) = &mut host.creation {
         creation.attachments = vec![attachment["id"].as_str().unwrap().into()];

@@ -1132,25 +1132,24 @@ impl AppHost {
         self.home(None)
     }
 
-    /// `auto`: the Lead alone, proposing the team for the user to approve.
-    pub(super) fn automatic_crew(&self, chat: bool, auto: bool) -> Result<CrewSelection> {
-        let roles = self.store.roles()?;
+    /// The default team's Lead role: One model's role and Auto's proposer.
+    pub(super) fn default_lead(&self) -> Result<RoleRef> {
         let team = self.store.default_crew()?;
-        let lead = team
-            .config
+        team.config
             .roles
             .iter()
             .find(|role| Some(role.id.as_str()) == team.config.orchestrator.as_deref())
             .context("The default team has no Lead")?
             .definition
-            .context("The Lead role is missing")?;
-        if chat {
-            return Ok(CrewSelection::Role { role: lead });
-        }
-        if auto {
-            return Ok(CrewSelection::Auto { lead });
-        }
-        let selected = roles
+            .context("The Lead role is missing")
+    }
+
+    /// Every configured role, for a chat made into a task.
+    fn configured_roles(&self) -> Result<CrewSelection> {
+        let lead = self.default_lead()?;
+        let selected = self
+            .store
+            .roles()?
             .into_iter()
             .filter(|r| r.definition.model.is_some() && r.definition.effort.is_some())
             .map(|r| r.reference)
@@ -1609,7 +1608,7 @@ impl AppHost {
                     self.store.is_standalone_chat(task_id)?,
                     "This chat was already made a task"
                 );
-                let selection = self.automatic_crew(false, false)?;
+                let selection = self.configured_roles()?;
                 let project = project.canonicalize()?;
                 let control = app_core::GitCreationControl::new(crate::bridge::changed);
                 let start = self
@@ -1646,7 +1645,9 @@ impl AppHost {
                             .reference,
                     }
                 } else {
-                    self.automatic_crew(false, true)?
+                    CrewSelection::Auto {
+                        lead: self.default_lead()?,
+                    }
                 };
                 self.store.attachment_input(None, &attachments)?;
                 let mut next = self.settings.clone();

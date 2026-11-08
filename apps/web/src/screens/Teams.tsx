@@ -1,15 +1,15 @@
 // Teams are lists of roles; a role's name, instructions, model and effort live
 // on the role, and every team using it shares them. Changes apply to new tasks.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { effortForModel, effortLevel, effortLevels, level } from "../app/effort";
-import { capitalized, modelTitle, sameModel } from "../app/format";
+import { effortLevel, level } from "../app/effort";
+import { modelTitle } from "../app/format";
 import { type AppModel, bindingsOf } from "../app/model";
 import { useStoreKeys } from "../app/store";
 import type { ExecutionSnapshot, ModelIdentity, RoleDefinition, RoleRevision } from "../native/types";
-import { Chooser, modelSections } from "../ui/Chooser";
-import { Button, Icon, ProviderMark, providerColors } from "../ui/common";
+import { Chooser } from "../ui/Chooser";
+import { Button, Icon } from "../ui/common";
 import { confirm, dismiss, present } from "../ui/Modal";
-import { EffortRail, ModelName } from "../ui/RoleSettings";
+import { EffortRail, ModelChooser, ModelName, effortLevelsFor } from "../ui/RoleSettings";
 import { RoleTile } from "../ui/RoleTile";
 import { Segments } from "../ui/Segments";
 import { composingKey } from "../ui/sendsOnReturn";
@@ -189,7 +189,7 @@ function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
   }, [draft]);
   useEffect(() => () => { if (latest.current.unsaved) save(); }, []);
 
-  const levels = effortLevels(capabilities.find((c) => sameModel(c.model, draft.model))?.effort);
+  const levels = effortLevelsFor(capabilities, draft.model);
   const edit = (change: Partial<RoleDefinition>) => setDraft((current) => ({ ...current, ...change }));
   return (
     <div class="page role-page">
@@ -218,19 +218,14 @@ function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
       </div>
       <div class="role-field">
         <span class="role-label">Model</span>
-        <Chooser width={260} filterPrompt="Filter models" tactile="ghost" label={`Model, ${draft.model ? modelTitle(draft.model.model) : "none"}`}
-          sections={() => modelSections(capabilities, draft.model, (chosen) =>
-            edit({ model: chosen.model, effort: effortForModel(chosen, draft.effort) }))}>
-          <span class="model-choice">
-            <ModelName model={draft.model ?? null} />
-            <span class="quiet"><Icon name="chevronDown" size={8} weight={1.2} /></span>
-          </span>
-        </Chooser>
+        <ModelChooser capabilities={capabilities} model={draft.model ?? null} effort={draft.effort}
+          label={`Model, ${draft.model ? modelTitle(draft.model.model) : "none"}`}
+          choose={(model, effort) => edit({ model, effort })} />
       </div>
       {levels.length > 1 ? (
         <div class="role-field">
           <span class="role-label">Effort</span>
-          <EffortRail width={240} levels={levels} tint={draft.model ? (providerColors(draft.model.provider)[0] ?? "var(--ink)") : "var(--ink)"}
+          <EffortRail width={240} levels={levels} model={draft.model ?? null}
             value={effortLevel(draft.effort)} choose={(value) => edit({ effort: level(value) })} />
         </div>
       ) : null}

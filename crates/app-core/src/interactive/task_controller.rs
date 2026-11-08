@@ -486,11 +486,7 @@ impl TaskController {
             } else {
                 vec![]
             },
-            team_proposal: question
-                .as_ref()
-                .and(flow.auto_team.as_ref())
-                .filter(|auto| auto.pending())
-                .and_then(|auto| auto.proposal.clone()),
+            team_proposal: question.as_ref().and(flow.team_proposal.clone()),
             next_instruction: if !state.closed
                 && !state.running
                 && owner.is_none()

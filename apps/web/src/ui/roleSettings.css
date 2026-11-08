@@ -3,7 +3,7 @@
 .model-name-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .model-choice { display: inline-flex; align-items: center; gap: 7px; }
 
-/* The rail's width and stops are set in RoleSettings.tsx. A still rail only shows. */
+/* The rail's width, stops and tint are set in RoleSettings.tsx. A still rail only shows. */
 .effort-rail { position: relative; height: 20px; flex: none; touch-action: none; outline: none; }
 .effort-track, .effort-fill {
   position: absolute;

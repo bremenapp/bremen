@@ -142,25 +142,22 @@ pub(super) fn build(
         push("report_contract", contract);
     }
     let mut message_ids = Vec::new();
-    if lead && !store.is_standalone_chat(flow.task_id)? {
+    let chat = lead && store.is_standalone_chat(flow.task_id)?;
+    let awaiting_team = flow.awaiting_team();
+    if lead && !chat {
         // Tools name no role, so the roster travels in the input: in full for
         // a new session and again whenever the task's team changes.
         if !resumed || flow.roster != Some(flow.crew) {
-            let pending = flow.auto_team.as_ref().filter(|auto| auto.pending());
             push(
                 "roster",
-                if pending.is_some() {
+                if awaiting_team {
                     super::auto_team::library_roster(&store.roles()?)
                 } else {
                     super::auto_team::team_roster(&store.task_crew_revision(flow.task_id)?.config)
                 },
             );
         }
-        if flow
-            .auto_team
-            .as_ref()
-            .is_some_and(|auto| auto.pending() && auto.proposal.is_some())
-        {
+        if awaiting_team && flow.auto_team.as_ref().is_some_and(|auto| auto.rejected) {
             push("team_proposal", super::auto_team::REJECTED.into());
         }
     }
@@ -208,9 +205,9 @@ pub(super) fn build(
         }
         // Resumed CLIs retain the original system prompt. Put the completion
         // boundary in every Lead input as well, including a follow-up answer.
-        if flow.auto_team.as_ref().is_some_and(|auto| auto.pending()) {
+        if awaiting_team {
             push("completion", "This turn ends with team_propose. The work, and team_finish, come after the user approves the team.".into());
-        } else if !store.is_standalone_chat(flow.task_id)? {
+        } else if !chat {
             push("completion", "Complete this turn's requested work, then call team_finish before the final report. Use team_ask only if a user decision blocks the work.".into());
         }
     }

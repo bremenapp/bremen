@@ -2,19 +2,18 @@
 // who asks, what, the choices by number, and one Answer. No choice is picked
 // ahead of the user. Keys 1–9 choose, ↩ answers.
 import type { ComponentChildren } from "preact";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { AppModel, answersInCard, type ElicitationDraft, type FieldValue } from "../app/model";
 import { basename } from "../app/format";
+import { effortLevel, level } from "../app/effort";
+import { stillMotion } from "../app/flight";
 import { approvalReason, at, flag, items, questionDraft, text, toolInput } from "../app/sheet";
 import { DraftPreview } from "../ui/FilePreview";
 import { useStore } from "../app/store";
 import type { JSONValue } from "../native/schema";
 import type { ApprovalPrompt, Effort, ModelIdentity, QuestionOption, RoleReference, RoleSymbol, TeamProposal } from "../native/types";
-import { effortForModel, effortLevel, effortLevels, level } from "../app/effort";
-import { sameModel } from "../app/format";
-import { Chooser, modelSections } from "../ui/Chooser";
-import { providerColors } from "../ui/common";
-import { EffortRail, ModelName } from "../ui/RoleSettings";
+import { Chooser } from "../ui/Chooser";
+import { EffortRail, ModelChooser, ModelName, effortLevelsFor } from "../ui/RoleSettings";
 import { Button, Icon, SendButton } from "../ui/common";
 import { modal } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
@@ -556,35 +555,37 @@ function UserInputCard({ claude, detail, respond, enabled, draft }: {
 // is approved by Return alone.
 interface TeamRow {
   readonly key: string;
+  // Index into the proposal, for a role the Lead proposed.
   readonly proposed?: number;
-  readonly role?: RoleReference;
+  // A saved role; a proposed role without one is new.
+  readonly role: RoleReference | null;
   readonly name: string;
   readonly symbol: RoleSymbol;
   readonly reason: string;
-  readonly fresh: boolean;
   readonly model: ModelIdentity | null;
   readonly effort: Effort | null;
 }
 function proposalRows(proposal: TeamProposal): TeamRow[] {
   return proposal.roles.map((role, index) => ({
-    key: `p${index}`, proposed: index, name: role.name, symbol: role.symbol, reason: role.reason,
-    fresh: role.role === null, model: role.model, effort: role.effort,
+    key: `p${index}`, proposed: index, role: role.role, name: role.name, symbol: role.symbol,
+    reason: role.reason, model: role.model, effort: role.effort,
   }));
 }
+const isNew = (row: TeamRow) => row.proposed !== undefined && row.role === null;
 
+// The sheet is keyed by the proposal's revision, so rows start from it once.
 function TeamProposalCard({ model, proposal }: { model: AppModel; proposal: TeamProposal }) {
   const s = useStore(model.store, (state) => state);
   useEffect(() => { if (s.crews === null) model.loadCrews(); }, []);
-  const proposed = useMemo(() => proposalRows(proposal), [proposal]);
-  const [rows, setRows] = useState<TeamRow[]>(proposed);
+  const [rows, setRows] = useState<TeamRow[]>(() => proposalRows(proposal));
   const [editing, setEditing] = useState(false);
   const [typed, setTyped] = useState("");
   const list = useRef<HTMLDivElement>(null);
   const capabilities = model.modelChoices(s);
-  const levelsOf = (row: TeamRow) => effortLevels(capabilities.find((c) => sameModel(c.model, row.model))?.effort);
-  const ready = (row: TeamRow) => row.model !== null && (row.effort !== null || levelsOf(row).length === 0);
+  const shown = rows.map((row) => ({ row, levels: effortLevelsFor(capabilities, row.model) }));
   const canAct = model.canAct(s);
-  const approvable = canAct && rows.length > 0 && rows.every(ready);
+  const approvable = canAct && rows.length > 0
+    && shown.every(({ row, levels }) => row.model !== null && (row.effort !== null || levels.length === 0));
   const change = (key: string, update: Partial<TeamRow>) =>
     setRows((current) => current.map((row) => (row.key === key ? { ...row, ...update } : row)));
   const approve = () => {
@@ -594,8 +595,9 @@ function TeamProposalCard({ model, proposal }: { model: AppModel; proposal: Team
       kind: "approveTeam",
       team: {
         roles: rows.map((row) => ({
-          proposed: row.proposed, role: row.role, model: row.model!,
-          effort: row.effort ?? { kind: "model_defined" },
+          // The core finds a proposed role by its index alone.
+          proposed: row.proposed, role: row.proposed === undefined ? row.role ?? undefined : undefined,
+          model: row.model!, effort: row.effort ?? { kind: "model_defined" },
         })),
       },
     });
@@ -603,30 +605,26 @@ function TeamProposalCard({ model, proposal }: { model: AppModel; proposal: Team
   const reject = () => {
     if (canAct && typed.trim() !== "") model.answerText(typed.trim());
   };
-  const library = model.roleList(s).filter((role) => role.definition.name !== "Lead"
-    && !rows.some((row) => row.role?.id === role.reference.id || (row.proposed !== undefined && proposal.roles[row.proposed]?.role?.id === role.reference.id)));
+  const taken = new Set(rows.flatMap((row) => (row.role ? [row.role.id] : [])));
+  const library = model.roleList(s).filter((role) => role.definition.name !== "Lead" && !taken.has(role.reference.id));
   return (
     <div class="sheet-body team-proposal">
       <SheetTitle>Team for this task</SheetTitle>
       <div ref={list} class="proposal-rows">
-        {rows.map((row, index) => (
+        {shown.map(({ row, levels }, index) => (
           <div key={row.key} class={`proposal-row${editing ? " editing" : ""}`} style={{ "--i": index }}>
-            <ProposalTile symbol={row.symbol} fresh={row.fresh} />
+            <ProposalTile symbol={row.symbol} fresh={isNew(row)} />
             <span class="proposal-words">
-              <span class="proposal-name">{row.name}{row.fresh ? <span class="proposal-new">New</span> : null}</span>
+              <span class="proposal-name">{row.name}{isNew(row) ? <span class="proposal-new">New</span> : null}</span>
               {row.reason ? <span class="proposal-reason" title={row.reason}>{row.reason}</span> : null}
             </span>
             <span class="proposal-side">
               {editing ? (
-                <Chooser width={260} filterPrompt="Filter models" tactile="ghost" label={`Model for ${row.name}`}
-                  sections={() => modelSections(capabilities, row.model, (chosen) =>
-                    change(row.key, { model: chosen.model, effort: effortForModel(chosen, row.effort) }))}>
-                  <span class="model-choice"><ModelName model={row.model} /><span class="quiet"><Icon name="chevronDown" size={8} weight={1.2} /></span></span>
-                </Chooser>
+                <ModelChooser capabilities={capabilities} model={row.model} effort={row.effort} label={`Model for ${row.name}`}
+                  choose={(chosen, effort) => change(row.key, { model: chosen, effort })} />
               ) : <ModelName model={row.model} />}
-              {levelsOf(row).length > 1 ? (
-                <EffortRail width={72} levels={levelsOf(row)} value={effortLevel(row.effort)}
-                  tint={row.model ? (providerColors(row.model.provider)[0] ?? "var(--ink)") : "var(--ink)"}
+              {levels.length > 1 ? (
+                <EffortRail width={72} compact levels={levels} model={row.model} value={effortLevel(row.effort)}
                   choose={editing ? (value) => change(row.key, { effort: level(value) }) : undefined} />
               ) : <span class="proposal-rail-space" />}
               {editing ? (
@@ -643,7 +641,7 @@ function TeamProposalCard({ model, proposal }: { model: AppModel; proposal: Team
                 id: String(role.reference.id), title: role.definition.name,
                 pick: () => setRows((current) => [...current, {
                   key: `r${role.reference.id}`, role: role.reference, name: role.definition.name,
-                  symbol: role.definition.symbol, reason: "", fresh: false,
+                  symbol: role.definition.symbol, reason: "",
                   model: role.definition.model ?? null, effort: role.definition.effort ?? null,
                 }]),
               })),
@@ -657,7 +655,7 @@ function TeamProposalCard({ model, proposal }: { model: AppModel; proposal: Team
       )}
       <div class="proposal-actions">
         {editing ? (
-          <Button tactile="ghost" class="proposal-quiet" onClick={() => { setRows(proposed); setEditing(false); }}>Cancel edits</Button>
+          <Button tactile="ghost" class="proposal-quiet" onClick={() => { setRows(proposalRows(proposal)); setEditing(false); }}>Cancel edits</Button>
         ) : (
           <Button tactile="ghost" class="proposal-edit" disabled={!canAct} onClick={() => setEditing(true)}>Edit team</Button>
         )}
@@ -691,8 +689,7 @@ const FALL_MS = 320;
 const FALL_STAGGER_MS = 40;
 function fallIntoWhoChip(rows: HTMLElement | null): void {
   const chip = document.querySelector<HTMLElement>("[data-who-chip]");
-  const still = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? true;
-  if (!rows || !chip || still) return;
+  if (!rows || !chip || stillMotion()) return;
   const target = chip.getBoundingClientRect();
   rows.querySelectorAll<HTMLElement>(".proposal-tile").forEach((tile, index) => {
     const from = tile.getBoundingClientRect();

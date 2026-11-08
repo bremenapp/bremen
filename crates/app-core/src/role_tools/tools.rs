@@ -58,10 +58,11 @@ impl Tools {
         let lead = is_lead(store, attempt)?;
         ensure!(host_tools || !lead, "This CLI cannot lead");
         let mut specs = if lead {
-            let auto = store
-                .workflow(attempt.task_id)?
-                .is_some_and(|flow| flow.auto_team.is_some());
-            specs(auto)
+            let composition = store
+                .task_crew_revision(attempt.task_id)?
+                .config
+                .composition;
+            specs(composition == crate::CompositionKind::Auto)
         } else {
             Vec::new()
         };
@@ -111,7 +112,7 @@ pub(crate) fn specs(auto: bool) -> Vec<Value> {
     if auto {
         specs.push(json!({"name":PROPOSE,"description":"Propose this task's team, then end your turn; the user approves, edits or rejects it with a reason. Pick saved roles from the role library in your input by role_id. Only when no saved role fits, add a new role with name, instructions, symbol, and a model and effort used in the library. Give every role a one-line reason in the user's language.",
             "inputSchema":{"type":"object","properties":{
-                "roles":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{
+                "roles":{"type":"array","minItems":1,"maxItems":crate::orchestration::MOST_PROPOSED_ROLES,"items":{"type":"object","properties":{
                     "role_id":{"type":"integer","description":"A saved role's role_id"},
                     "name":{"type":"string","description":"A new role's name"},
                     "instructions":{"type":"string","description":"A new role's standing instructions"},
@@ -150,18 +151,12 @@ pub(crate) fn specs(auto: bool) -> Vec<Value> {
     specs
 }
 
+/// A role call: `team_call` names the role; a `team_role_N` call does not.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Instructions {
-    pub instructions: String,
-    pub purpose: Purpose,
-}
-
-/// `team_call` input.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RoleCall {
-    pub role: String,
+    #[serde(default)]
+    pub role: Option<String>,
     pub instructions: String,
     pub purpose: Purpose,
 }

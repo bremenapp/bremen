@@ -316,6 +316,14 @@ impl CrewConfig {
         Ok(())
     }
 
+    /// The roles the Lead can call: every role but the Lead itself.
+    pub(crate) fn callable_roles(&self) -> impl Iterator<Item = &CrewRole> {
+        let lead = self.orchestrator.as_deref();
+        self.roles
+            .iter()
+            .filter(move |r| Some(r.id.as_str()) != lead)
+    }
+
     pub(crate) fn role(&self, id: &str) -> Result<&CrewRole> {
         self.roles
             .iter()

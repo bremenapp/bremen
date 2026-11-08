@@ -267,6 +267,7 @@ impl Store {
             title: None,
             question_options: vec![],
             next_instruction: None,
+            team_proposal: None,
             auto_team: (crew.config.composition == crate::CompositionKind::Auto)
                 .then(Default::default),
             roster: None,
@@ -463,11 +464,8 @@ impl Store {
         next.user_message = Some(flow.user_message.unwrap_or(0).max(last));
         // A reply to a team proposal that was not approved rejects it; the
         // Lead reads the reply and proposes again.
-        if next
-            .auto_team
-            .as_ref()
-            .is_some_and(|auto| auto.pending() && auto.proposal.is_some())
-        {
+        if let (Some(_), Some(auto)) = (&next.team_proposal, next.auto_team.as_mut()) {
+            auto.rejected = true;
             store::audit(
                 &tx,
                 task.id,

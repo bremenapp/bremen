@@ -1231,7 +1231,7 @@ fn team_call_input_size_against_per_role_tools() -> Result<()> {
     let old = |crew: &CrewConfig| -> usize {
         let lead = crew.orchestrator.as_deref();
         let roles: Vec<_> = crew.roles.iter().enumerate().filter(|(_, r)| lead != Some(r.id.as_str())).map(|(index, role)| {
-            let instructions: String = role.instructions.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(320).collect();
+            let instructions = super::auto_team::summary(&role.instructions);
             let required = if role.required { "\nthe user marked this role as required for this team" } else { "" };
             json!({"name":format!("team_role_{index}"),"description":format!("{}: {}{}\nSpecify the result you need and the relevant paths or references.", role.name, instructions, required),
                 "inputSchema":{"type":"object","properties":{

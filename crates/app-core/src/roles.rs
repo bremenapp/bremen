@@ -156,7 +156,7 @@ impl Serialize for RoleRevision {
 }
 
 impl RoleRevision {
-    pub(crate) fn execution(&self) -> ExecutionPreferences {
+    fn execution(&self) -> ExecutionPreferences {
         ExecutionPreferences {
             speed: self.definition.speed,
             model: self
@@ -291,6 +291,14 @@ pub(crate) fn create_role_in(
         catalog,
     )?;
     insert(db, definition)
+}
+
+/// Every role not deleted, at its current revision.
+pub(crate) fn library(db: &Connection) -> Result<Vec<RoleRevision>> {
+    db.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .map(|r| store::decode(r?))
+        .collect()
 }
 
 pub(crate) fn current(db: &Connection, id: i64) -> Result<RoleRevision> {
@@ -805,7 +813,7 @@ pub(crate) fn refresh_role_crews(db: &Connection, roles: &[RoleRevision]) -> Res
 
 impl Store {
     pub fn roles(&self) -> Result<Vec<RoleRevision>> {
-        self.db.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?.query_map([], |r| r.get::<_,String>(0))?.map(|r| store::decode(r?)).collect()
+        library(&self.db)
     }
 
     pub fn role_revision(&self, reference: RoleRef) -> Result<RoleRevision> {
@@ -822,12 +830,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut q=tx.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?;
-        let mut roles = q
-            .query_map([], |r| r.get::<_, String>(0))?
-            .map(|raw| store::decode::<RoleRevision>(raw?))
-            .collect::<Result<Vec<_>>>()?;
-        drop(q);
+        let mut roles = library(&tx)?;
         let mut changed = Vec::new();
         for definition in RoleDefinition::defaults()? {
             if let Some(role) = roles

@@ -2040,7 +2040,7 @@ fn auto_proposes_a_team_the_user_rejects_then_approves_once_and_the_lead_calls_i
         .iter()
         .any(|e| e.text == "Team for this task" && e.detail.contains("Motion (new): Owns timing")));
     let flow = p.store.workflow(p.task.id)?.unwrap();
-    let proposal = flow.auto_team.as_ref().unwrap().proposal.clone().unwrap();
+    let proposal = flow.team_proposal.clone().unwrap();
     assert_eq!(proposal.roles[1].role, None);
     assert_eq!(proposal.roles[1].model.as_ref(), Some(&model));
 
@@ -2059,7 +2059,7 @@ fn auto_proposes_a_team_the_user_rejects_then_approves_once_and_the_lead_calls_i
             && second.contains("Call the timing role Design")
     );
     let flow = p.store.workflow(p.task.id)?.unwrap();
-    let proposal = flow.auto_team.as_ref().unwrap().proposal.clone().unwrap();
+    let proposal = flow.team_proposal.clone().unwrap();
     assert_eq!(
         proposal.roles[1].model, None,
         "an unknown model is left for the user"

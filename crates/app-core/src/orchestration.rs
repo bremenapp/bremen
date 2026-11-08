@@ -17,8 +17,8 @@ use crate::{
 };
 pub use activity::Activity;
 use anyhow::{ensure, Context, Result};
-pub(crate) use auto_team::Propose;
 pub use auto_team::{ApprovedRole, AutoTeam, ProposedRole, TeamApproval, TeamProposal};
+pub(crate) use auto_team::{Propose, MOST_PROPOSED_ROLES};
 use serde_json::json;
 use std::time::Duration;
 mod workflow;

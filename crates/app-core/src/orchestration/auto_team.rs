@@ -2,7 +2,7 @@
 //! and the user approves the team once. Code checks the shape and the saved
 //! state; which roles fit the task is the Lead's judgment.
 use super::storage::{read, update, writable};
-use super::{Action, Workflow};
+use super::Action;
 use crate::roles::{add_member, create_role_in, current, model_execution};
 use crate::store::{self, Store};
 use crate::{
@@ -10,7 +10,7 @@ use crate::{
     Preference, RoleDefinition, RoleRef, RoleRevision, RoleSymbol,
 };
 use anyhow::{bail, ensure, Context, Result};
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::TransactionBehavior;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
@@ -19,16 +19,19 @@ use std::collections::HashSet;
 pub const QUESTION: &str = "Team for this task";
 // Product decision: a proposal names at most eight roles, the size of the
 // default library, so the sheet stays one screen tall.
-const MOST_ROLES: usize = 8;
+pub(crate) const MOST_PROPOSED_ROLES: usize = 8;
 // Product decision: role summaries in the Lead's input keep the 320-character
 // cut the per-role tool descriptions used.
 const SUMMARY_CHARS: usize = 320;
 
-/// Saved on an Auto task's workflow. `approved` turns true exactly once.
+/// Saved on an Auto task's workflow. `approved` turns true exactly once; the
+/// open proposal itself is the question's payload, `Workflow::team_proposal`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutoTeam {
     pub approved: bool,
-    pub proposal: Option<TeamProposal>,
+    /// The user replied to the last proposal instead of approving it.
+    #[serde(default)]
+    pub rejected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,13 +53,6 @@ pub struct ProposedRole {
     pub reason: String,
 }
 
-impl AutoTeam {
-    #[must_use]
-    pub fn pending(&self) -> bool {
-        !self.approved
-    }
-}
-
 /// `team_propose` input.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,15 +72,11 @@ struct ProposeRole {
     reason: String,
 }
 
-fn is_lead_name(name: &str) -> bool {
-    name.trim().eq_ignore_ascii_case("Lead")
-}
-
 impl Propose {
     pub fn proposal(self, library: &[RoleRevision]) -> Result<TeamProposal> {
         ensure!(
-            (1..=MOST_ROLES).contains(&self.roles.len()),
-            "Propose one to {MOST_ROLES} roles besides the Lead"
+            (1..=MOST_PROPOSED_ROLES).contains(&self.roles.len()),
+            "Propose one to {MOST_PROPOSED_ROLES} roles besides the Lead"
         );
         let mut seen = HashSet::new();
         let mut roles = Vec::new();
@@ -93,7 +85,7 @@ impl Propose {
                 !item.reason.trim().is_empty(),
                 "Give each role a one-line reason"
             );
-            let reason = item.reason.split_whitespace().collect::<Vec<_>>().join(" ");
+            let reason = squash(&item.reason);
             let role = if let Some(id) = item.role_id {
                 ensure!(
                     item.name.is_none() && item.instructions.is_none() && item.symbol.is_none(),
@@ -104,7 +96,7 @@ impl Propose {
                     .find(|r| r.reference.id == id)
                     .with_context(|| format!("No saved role has role_id {id}"))?;
                 ensure!(
-                    !is_lead_name(&role.definition.name),
+                    role.definition.name != "Lead",
                     "The Lead is always on the team; propose the other roles"
                 );
                 ProposedRole {
@@ -124,7 +116,7 @@ impl Propose {
                     "A new role needs a name and instructions"
                 );
                 ensure!(
-                    !is_lead_name(&name),
+                    name != "Lead",
                     "Lead is a built-in role; give the new role another name"
                 );
                 // Only models the library already uses; the user picks otherwise.
@@ -173,13 +165,13 @@ impl TeamProposal {
     }
 }
 
-fn summary(text: &str) -> String {
-    text.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(SUMMARY_CHARS)
-        .collect()
+fn squash(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A role's instructions on one line, cut for the Lead's input.
+pub(super) fn summary(text: &str) -> String {
+    squash(text).chars().take(SUMMARY_CHARS).collect()
 }
 
 fn effort_name(effort: &Effort) -> &str {
@@ -191,11 +183,8 @@ fn effort_name(effort: &Effort) -> &str {
 
 /// The task's callable roles, given to the Lead whenever the team changes.
 pub(super) fn team_roster(config: &CrewConfig) -> String {
-    let lead = config.orchestrator.as_deref();
     let lines: Vec<_> = config
-        .roles
-        .iter()
-        .filter(|r| Some(r.id.as_str()) != lead)
+        .callable_roles()
         .map(|r| {
             let required = if r.required { " (required)" } else { "" };
             format!(
@@ -219,7 +208,7 @@ pub(super) fn team_roster(config: &CrewConfig) -> String {
 pub(super) fn library_roster(library: &[RoleRevision]) -> String {
     let lines: Vec<_> = library
         .iter()
-        .filter(|r| !is_lead_name(&r.definition.name))
+        .filter(|r| r.definition.name != "Lead")
         .filter_map(|r| {
             let model = r.definition.model.as_ref()?;
             let effort = r.definition.effort.as_ref()?;
@@ -260,13 +249,6 @@ pub struct ApprovedRole {
     pub effort: Effort,
 }
 
-fn library(db: &Connection) -> Result<Vec<RoleRevision>> {
-    db.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?
-        .query_map([], |r| r.get::<_, String>(0))?
-        .map(|r| store::decode(r?))
-        .collect()
-}
-
 // A new role whose name a saved role already uses gets the next free number.
 fn free_name(library: &[RoleRevision], wanted: &str) -> String {
     let taken = |name: &str| {
@@ -297,7 +279,7 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = writable(&tx, task_id)?;
-        let flow = read(&tx, task_id)?.context("Task has no workflow")?;
+        let mut flow = read(&tx, task_id)?.context("Task has no workflow")?;
         ensure!(
             flow.revision == revision,
             "The proposal changed. Review it again."
@@ -310,14 +292,10 @@ impl Store {
             crate::messages::pending(&tx, task_id)? == 0,
             "Lead has a newer message to read first"
         );
-        let auto = flow
-            .auto_team
+        ensure!(flow.awaiting_team(), "This task's team is already set");
+        let proposal = flow
+            .team_proposal
             .as_ref()
-            .context("This task's team is fixed")?;
-        ensure!(auto.pending(), "The team is already approved");
-        let proposal = auto
-            .proposal
-            .clone()
             .context("Lead has not proposed a team yet")?;
         ensure!(!approval.roles.is_empty(), "Keep at least one role");
         let reference = task.crew.context("The task has no team")?;
@@ -326,26 +304,30 @@ impl Store {
             config.composition == CompositionKind::Auto,
             "This task's team is fixed"
         );
-        let mut saved = library(&tx)?;
+        // Read only when a new role needs a free name.
+        let mut saved: Option<Vec<RoleRevision>> = None;
         let mut seen = HashSet::new();
         let mut names = Vec::new();
         let mut created = Vec::new();
         for item in &approval.roles {
-            let proposed = match item.proposed {
-                Some(index) => Some(
+            let proposed = item
+                .proposed
+                .map(|index| {
                     proposal
                         .roles
                         .get(index)
-                        .context("The proposal changed. Review it again.")?,
-                ),
-                None => None,
-            };
+                        .context("The proposal changed. Review it again.")
+                })
+                .transpose()?;
             let role = match (proposed, item.role) {
                 (Some(&ProposedRole { role: Some(r), .. }), None) | (None, Some(r)) => {
                     current(&tx, r.id)?
                 }
                 (Some(new @ ProposedRole { role: None, .. }), None) => {
-                    let name = free_name(&saved, &new.name);
+                    let library = match &mut saved {
+                        Some(library) => library,
+                        None => saved.insert(crate::roles::library(&tx)?),
+                    };
                     let role = create_role_in(
                         &tx,
                         RoleDefinition {
@@ -355,20 +337,20 @@ impl Store {
                             model: Some(item.model.clone()),
                             effort: Some(item.effort.clone()),
                             speed: Default::default(),
-                            name,
+                            name: free_name(library, &new.name),
                             instructions: new.instructions.clone(),
                             functions: vec![],
                         },
                         catalog,
                     )?;
                     created.push(role.reference);
-                    saved.push(role.clone());
+                    library.push(role.clone());
                     role
                 }
                 _ => bail!("Choose a proposed role or a saved role"),
             };
             ensure!(
-                !is_lead_name(&role.definition.name),
+                role.definition.name != "Lead",
                 "The Lead is already on the team"
             );
             ensure!(
@@ -401,12 +383,12 @@ impl Store {
             &answer,
             Some(revision),
         )?;
-        let mut next: Workflow = flow.clone();
-        next.crew = crew.reference;
-        if let Some(auto) = next.auto_team.as_mut() {
-            auto.approved = true;
-        }
-        update(&tx, &mut next)?;
+        flow.crew = crew.reference;
+        flow.auto_team = Some(AutoTeam {
+            approved: true,
+            rejected: false,
+        });
+        update(&tx, &mut flow)?;
         store::audit(
             &tx,
             task_id,
