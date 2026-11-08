@@ -82,7 +82,11 @@ Bremen 0.1의 작업 경로는 기존 실행 소유권과 공식 CLI 어댑터�
 - `crates/app-core/src/role_stop.rs`는 위임된 역할의 현재 lease를 중단한다. 정리 뒤 Lead에게 lease를 돌려주며 전체 취소가 들어오면 Lead 중단을 우선한다.
 - `crates/app-core/src/running_command.rs`는 종료하지 않은 도구의 첫 관측 시각을 제공한다. 시각은 이후 상태 갱신에도 유지하며, `crates/app-core/src/agent_tools.rs`는 시도 종료·복구 트랜잭션 안에서 결과를 관측하지 못한 명령을 Interrupted로 닫는다.
 - `crates/app-core/src/thread`는 도구 관측을 시도·턴·항목 ID로 합쳐 첫 위치에서 최신 상태를 보여 준다. 이전 캐시의 중복 행은 대화를 열 때 합치고 저널은 보존한다.
-- `crates/app-core/src/role_server.rs`와 `crates/app-core/src/server_socket.c`는 Darwin libproc으로 소유한 실행 그룹의 TCP 수신 소켓을 읽는다. 서버 중단은 프로세스 시작 식별자와 현재 소유권을 다시 확인하고 종료를 관측한다.
+- `crates/app-core/src/terminal.rs`는 사용자 전용 PTY와 셸·출력 버퍼·작업자를 소유하며, `crates/app-core/src/interactive/runtime.rs`가 작업별로 보관해 화면을 떼어도 수명을 유지한다. 터미널 바이트는 데이터베이스·타임라인·제공사 입력에 들어가지 않고, 시작·정리 메타데이터만 이벤트로 남겨 겹친 역할 스냅숏·diff의 독점 작성자 추정을 막는다.
+- `crates/app-core/src/login_shell.rs`는 `getpwuid_r`로 계정 셸을 읽으며 CLI PATH 조회와 터미널이 함께 쓴다. 터미널은 `openpty`·`setsid`·`TIOCSCTTY`로 제어 터미널을 만들고, `crates/app-core/src/supervisor.rs`가 회수하지 않은 셸 자식으로 세션 ID를 고정한 채 libproc·`getsid`로 작업 제어 그룹 전체의 시작 식별자와 종료를 확인한다.
+- 터미널의 백그라운드 읽기는 버퍼 상한을 지키며, Native의 세대 ID·바이트 커서·부분 입력 확인이 기존 직렬 Tauri 요청 경로를 지난다. 화면은 xterm.js에 원시 바이트를 쓰고 렌더 완료 뒤 다음 읽기를 요청하며, 터미널 숨기기는 소유권 해제 요청을 보내지 않는다.
+- 터미널 소유권 가드는 스냅숏 복원·폴더 이동·정리와 충돌하며 모델 작업은 함께 실행할 수 있다. 복원과 이동의 호스트 경로는 먼저 셸을 정리하고, 정상 앱 종료는 작업과 셸의 정리를 모두 확인하며 새 앱 런타임은 이전 터미널의 미종료 메타데이터만 닫고 셸·출력을 복원하지 않는다.
+- `crates/app-core/src/role_server.rs`와 `crates/app-core/src/server_socket.c`는 Darwin libproc으로 소유한 CLI 그룹과 터미널 세션의 TCP 수신 소켓을 읽는다. 서버 중단은 역할 또는 Terminal 소유자·프로세스 시작 식별자·현재 소유권을 다시 확인하고 종료를 관측한다.
 - 실행 종료는 공식 종료 상태와 소유 프로세스 정리를 모두 확인한다. 입력을 제출하지 않은 Claude 실행은 시작한 턴·도구·제공사 작업이 없다는 어댑터 상태와 소유 프로세스 종료로 확인한다. 정리 실패 중에는 lease와 종료 증거를 유지하며 취소나 호스트 종료가 정리를 건너뛰지 않는다.
 
 ## 데스크톱 연결

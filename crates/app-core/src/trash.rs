@@ -48,6 +48,8 @@ fn stopped(db: &Connection, id: i64, workspace: &Path) -> Result<()> {
         !leased,
         "Confirm execution has stopped before moving the task to Trash"
     );
+    #[cfg(target_os = "macos")]
+    crate::terminal::ensure_workspace_idle(workspace)?;
     store::workspace_writers_free(db, workspace)
 }
 

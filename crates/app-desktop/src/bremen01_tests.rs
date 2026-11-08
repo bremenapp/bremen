@@ -469,6 +469,9 @@ fn native_contract_matches_the_page() -> Result<()> {
             "plan":host.store.task_plan(p.task.id)?,"running":running,"servers":servers,
             "reconnecting":reconnecting,"workspace_retry":workspace_retry,
             "role":role,"chat":host.store.chat_settings(chat.id)?,"report":host.store.report(p.task.id)?,
+            "terminal": app_core::TerminalState { id: "offline-terminal".into(), running: true, foreground_job: false, exit_code: None, signal: None, error: None },
+            "terminal_read": app_core::TerminalRead { state: app_core::TerminalState { id: "offline-terminal".into(), running: true, foreground_job: false, exit_code: None, signal: None, error: None }, offset: 0, next_offset: 8, bytes: vec![240,159,154,128,27,91,48,109], truncated: false },
+            "terminal_write": { "written": 3 }, "terminal_close": { "closed": true },
             "reasons":[app_core::LeadStopReason::SignedOut,app_core::LeadStopReason::Disconnected,app_core::LeadStopReason::Other]
         }))?,
     )?;
@@ -479,7 +482,32 @@ fn native_contract_matches_the_page() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 17);
+    assert_eq!(requests.len(), 23);
+    assert!(matches!(
+        &requests[17],
+        Request::TerminalOpen {
+            columns: 80,
+            rows: 24,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &requests[18],
+        Request::TerminalRead { offset: 0, .. }
+    ));
+    assert!(
+        matches!(&requests[19], Request::TerminalWrite { bytes, .. } if bytes == &[240,159,154,128])
+    );
+    assert!(matches!(
+        &requests[20],
+        Request::TerminalResize {
+            columns: 100,
+            rows: 30,
+            ..
+        }
+    ));
+    assert!(matches!(&requests[21], Request::TerminalRestart { .. }));
+    assert!(matches!(&requests[22], Request::TerminalClose { .. }));
     assert!(
         matches!(&requests[16], Request::WorkspaceFiles { path } if path.as_os_str() == "/tmp/offline-contract")
     );

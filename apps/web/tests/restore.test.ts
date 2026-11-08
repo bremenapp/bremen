@@ -19,6 +19,7 @@ const receipt = (phase = "restore", o: { commit?: boolean; error?: string; pendi
   checkpoint_id: 20, checkpoint: boundary(phase, o), role: "Coding", later_calls: o.later ?? 2, execution_started: o.started ?? false,
 });
 const snapshots = (o: { running?: boolean; writes?: boolean; start?: unknown; end?: unknown; attempt?: number } = {}) => ({
+  terminal_overlap: false,
   attempt_id: o.attempt ?? 2, writes_workspace: o.writes ?? true, running: o.running ?? false, checkpoint_id: 10,
   start: o.start === undefined ? boundary("start") : o.start, end: o.end === undefined ? boundary("end") : o.end, latest_restore: null,
 });
@@ -28,6 +29,7 @@ const restoreView = (status: unknown = null, o: { running?: boolean; worktree?: 
   workspace: { mode: o.worktree === false ? "current" : "git_worktree", project: "/tmp", path: "/tmp", branch: "task", base_branch: "main", baseline_commit: "base" },
 });
 const diff = {
+  terminal_overlap: false,
   attempt_id: 2, start_commit: "snapshot", end_commit: "snapshot", patch: [], total_bytes: 0, truncated: false,
   files: [{ path: [97], display_path: "a", status: "added", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+new\n", patch_omitted: false }],
 };

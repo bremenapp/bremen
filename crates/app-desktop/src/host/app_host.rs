@@ -89,6 +89,43 @@ pub(crate) enum Request {
         task_id: i64,
         session: String,
     },
+    TerminalOpen {
+        task_id: i64,
+        session: String,
+        columns: u16,
+        rows: u16,
+    },
+    TerminalClose {
+        task_id: i64,
+        session: String,
+        terminal_id: String,
+    },
+    TerminalRead {
+        task_id: i64,
+        session: String,
+        terminal_id: String,
+        offset: u64,
+    },
+    TerminalWrite {
+        task_id: i64,
+        session: String,
+        terminal_id: String,
+        bytes: Vec<u8>,
+    },
+    TerminalResize {
+        task_id: i64,
+        session: String,
+        terminal_id: String,
+        columns: u16,
+        rows: u16,
+    },
+    TerminalRestart {
+        task_id: i64,
+        session: String,
+        terminal_id: String,
+        columns: u16,
+        rows: u16,
+    },
     StopServer {
         task_id: i64,
         session: String,
@@ -1472,7 +1509,7 @@ impl AppHost {
     pub(crate) fn dispatch(&mut self, request: Request) -> Result<Value> {
         if matches!(request, Request::ShutdownStatus {}) {
             return Ok(json!({
-                "running_tasks": self.runtime.active_task_count(),
+                "running_tasks": self.runtime.shutdown_task_count()?,
                 "creating_task": self.creation.as_ref().is_some_and(|c| c.response.is_none()),
                 "connecting": self.connection.busy(),
             }));
@@ -1619,7 +1656,7 @@ impl AppHost {
                 // Handing over in place checks this inside its own transaction.
                 let Some(project) = project else {
                     self.store.hand_to_team(task_id, revision, &selection)?;
-                    self.runtime.close_task(task_id)?;
+                    self.runtime.close_task_execution(task_id)?;
                     self.view = None;
                     let task = self.store.task(task_id)?;
                     return self.activate_created(task, None, None);
@@ -1758,7 +1795,79 @@ impl AppHost {
             }
             Request::TaskServers { task_id, session } => {
                 self.check_view(task_id, &session)?;
-                Ok(json!({"servers":self.store.role_servers(task_id)?}))
+                Ok(json!({"servers":self.runtime.task_servers(task_id)?}))
+            }
+            Request::TerminalOpen {
+                task_id,
+                session,
+                columns,
+                rows,
+            } => {
+                self.check_view(task_id, &session)?;
+                Ok(serde_json::to_value(
+                    self.runtime.open_terminal(task_id, columns, rows)?,
+                )?)
+            }
+            Request::TerminalClose {
+                task_id,
+                session,
+                terminal_id,
+            } => {
+                self.check_view(task_id, &session)?;
+                self.runtime.stop_terminal(task_id, &terminal_id)?;
+                Ok(json!({"closed": true}))
+            }
+            Request::TerminalRead {
+                task_id,
+                session,
+                terminal_id,
+                offset,
+            } => {
+                self.check_view(task_id, &session)?;
+                Ok(serde_json::to_value(self.runtime.read_terminal(
+                    task_id,
+                    &terminal_id,
+                    offset,
+                )?)?)
+            }
+            Request::TerminalWrite {
+                task_id,
+                session,
+                terminal_id,
+                bytes,
+            } => {
+                self.check_view(task_id, &session)?;
+                Ok(json!({"written": self.runtime.write_terminal(task_id, &terminal_id, bytes)?}))
+            }
+            Request::TerminalResize {
+                task_id,
+                session,
+                terminal_id,
+                columns,
+                rows,
+            } => {
+                self.check_view(task_id, &session)?;
+                Ok(serde_json::to_value(self.runtime.resize_terminal(
+                    task_id,
+                    &terminal_id,
+                    columns,
+                    rows,
+                )?)?)
+            }
+            Request::TerminalRestart {
+                task_id,
+                session,
+                terminal_id,
+                columns,
+                rows,
+            } => {
+                self.check_view(task_id, &session)?;
+                Ok(serde_json::to_value(self.runtime.restart_terminal(
+                    task_id,
+                    &terminal_id,
+                    columns,
+                    rows,
+                )?)?)
             }
             Request::StopServer {
                 task_id,
@@ -1766,8 +1875,8 @@ impl AppHost {
                 reference,
             } => {
                 self.check_view(task_id, &session)?;
-                self.store.stop_role_server(task_id, &reference)?;
-                Ok(json!({"servers":self.store.role_servers(task_id)?}))
+                self.runtime.stop_server(task_id, &reference)?;
+                Ok(json!({"servers":self.runtime.task_servers(task_id)?}))
             }
             Request::RenameTask { task_id, title } => {
                 self.store.rename_task(task_id, &title)?;
@@ -2008,7 +2117,7 @@ impl AppHost {
             Request::Action { task_id, action } => {
                 let (id, controller) = self.view.as_mut().context("Select a task")?;
                 ensure!(*id == task_id, "The task view changed");
-                controller.apply(action)?;
+                self.runtime.apply(controller, action)?;
                 Ok(json!({ "control": controller.snapshot()? }))
             }
             Request::Reference {

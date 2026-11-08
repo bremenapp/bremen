@@ -7,7 +7,7 @@ import {
   AttemptSnapshotsReply, ChatSettingsReply, ConnectionReply, CreatedTaskReply, CrewsReply, DetachReply,
   ExecutionSnapshot, HomeReply, ProjectInfoReply, RoleRevision, ShutdownReply, ShutdownStatus, StateReply,
   StorageStatus, TaskCreation, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, TrashReply,
-  WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData,
+  WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
   type AccountUse, type ClientConfiguration, type Effort, type ElicitationDecision, type ExecutionReference,
   type ModelIdentity, type ProcessOwner, type RoleDefinition, type RoleReference, type ServerReference,
   type TimelineReference, type Who,
@@ -216,6 +216,18 @@ export const requests = {
   // model. No available candidate leaves the model unset. Existing tasks keep
   // their pinned role revisions. Custom roles have no built-in default.
   resetRole: (expected: RoleReference) => request("reset_role", RoleRevision, { expected }),
+  terminalOpen: (taskID: number, session: string, columns: number, rows: number) =>
+    request("terminal_open", TerminalState, { task_id: taskID, session, columns, rows }),
+  terminalClose: (taskID: number, session: string, terminalID: string) =>
+    request("terminal_close", TerminalCloseReply, { task_id: taskID, session, terminal_id: terminalID }),
+  terminalRead: (taskID: number, session: string, terminalID: string, offset: number) =>
+    request("terminal_read", TerminalReadReply, { task_id: taskID, session, terminal_id: terminalID, offset }),
+  terminalWrite: (taskID: number, session: string, terminalID: string, bytes: readonly number[]) =>
+    request("terminal_write", TerminalWriteReply, { task_id: taskID, session, terminal_id: terminalID, bytes }),
+  terminalResize: (taskID: number, session: string, terminalID: string, columns: number, rows: number) =>
+    request("terminal_resize", TerminalState, { task_id: taskID, session, terminal_id: terminalID, columns, rows }),
+  terminalRestart: (taskID: number, session: string, terminalID: string, columns: number, rows: number) =>
+    request("terminal_restart", TerminalState, { task_id: taskID, session, terminal_id: terminalID, columns, rows }),
   taskServers: (taskID: number, session: string) => request("task_servers", TaskServersReply, { task_id: taskID, session }),
   stopServer: (taskID: number, session: string, reference: ServerReference) =>
     request("stop_server", TaskServersReply, { task_id: taskID, session, reference }),

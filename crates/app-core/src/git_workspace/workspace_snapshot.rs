@@ -189,6 +189,7 @@ fn commits(db: &Connection, task_id: i64, attempt_id: i64) -> Result<AttemptSnap
     ).optional()?.map(store::decode).transpose()?;
     let mut result = AttemptSnapshots {
         attempt_id,
+        terminal_overlap: crate::terminal::overlaps(db, task_id, attempt_id)?,
         running: attempt.ended_ms.is_none(),
         writes_workspace: attempt.assignment.writes_workspace,
         checkpoint_id: store::latest_checkpoint(db, task_id)?.map(|c| c.id),
@@ -252,6 +253,7 @@ fn compare(
     let truncated = patch.total > patch.bytes.len() as u64;
     Ok(AttemptDiff {
         attempt_id,
+        terminal_overlap: false,
         start_commit: start.into(),
         end_commit: end.into(),
         files,
@@ -474,13 +476,15 @@ impl Store {
         let workspace =
             load(&self.db, task_id)?.context("The task has no managed Git workspace")?;
         let lock = Lock::acquire(self)?;
-        compare(
+        let mut diff = compare(
             &lock,
             &workspace,
             attempt_id,
             snapshot_commit(&start)?,
             snapshot_commit(&end)?,
-        )
+        )?;
+        diff.terminal_overlap = snapshots.terminal_overlap;
+        Ok(diff)
     }
 
     /// The durable restore checkpoint holds a lease from before backup capture until
@@ -492,6 +496,16 @@ impl Store {
         attempt_id: i64,
         expected_checkpoint: i64,
     ) -> Result<Checkpoint> {
+        self.restore_attempt_cleaning(task_id, attempt_id, expected_checkpoint, None)
+    }
+
+    pub(crate) fn restore_attempt_cleaning(
+        &mut self,
+        task_id: i64,
+        attempt_id: i64,
+        expected_checkpoint: i64,
+        cleanup: Option<&mut dyn FnMut() -> Result<()>>,
+    ) -> Result<Checkpoint> {
         let snapshots = self.attempt_snapshots(task_id, attempt_id)?;
         let start = snapshots.start.context("The call has no start snapshot")?;
         self.restore_snapshot(
@@ -500,6 +514,7 @@ impl Store {
             snapshot_commit(&start)?.to_owned(),
             None,
             expected_checkpoint,
+            cleanup,
         )
     }
 
@@ -508,6 +523,16 @@ impl Store {
         task_id: i64,
         restore_checkpoint: i64,
         expected_checkpoint: i64,
+    ) -> Result<Checkpoint> {
+        self.undo_workspace_restore_cleaning(task_id, restore_checkpoint, expected_checkpoint, None)
+    }
+
+    pub(crate) fn undo_workspace_restore_cleaning(
+        &mut self,
+        task_id: i64,
+        restore_checkpoint: i64,
+        expected_checkpoint: i64,
+        cleanup: Option<&mut dyn FnMut() -> Result<()>>,
     ) -> Result<Checkpoint> {
         let checkpoint = self.checkpoint(restore_checkpoint)?;
         ensure!(
@@ -525,6 +550,7 @@ impl Store {
             snapshot_commit(&checkpoint)?.to_owned(),
             Some(restore_checkpoint),
             expected_checkpoint,
+            cleanup,
         )
     }
 
@@ -535,6 +561,7 @@ impl Store {
         target: String,
         undo_of: Option<i64>,
         expected_checkpoint: i64,
+        cleanup: Option<&mut dyn FnMut() -> Result<()>>,
     ) -> Result<Checkpoint> {
         let lock = Lock::acquire(self)?;
         let tx = self
@@ -553,6 +580,9 @@ impl Store {
         );
         crate::trash::ensure_workspace_available(&tx, &task.workspace)?;
         store::workspace_executions_free(&tx, &task.workspace)?;
+        if cleanup.is_none() {
+            crate::terminal::ensure_workspace_idle(&task.workspace)?;
+        }
         ensure_no_workspace_restore(&tx, &task.workspace, Some(task_id))?;
         let previous =
             store::latest_checkpoint(&tx, task_id)?.context("The task checkpoint is missing")?;
@@ -604,6 +634,13 @@ impl Store {
         put(&tx, &saved)?;
         tx.commit()?;
         let result = (|| {
+            // Targets, revisions and task eligibility were checked before the
+            // durable reservation. Release SQLite's writer before terminal
+            // cleanup, whose ownership receipt also needs a database write.
+            if let Some(cleanup) = cleanup {
+                cleanup()?;
+            }
+            crate::terminal::ensure_workspace_idle(&task.workspace)?;
             let revision = store::task_workspace_revision(&self.db, &task.workspace)?;
             let backup = capture(
                 &lock,
