@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { menuBarTasks, TaskAlerts, type Alert } from "../src/app/alerts";
 import type { HomeReply, NotificationPreferences, TaskNotificationState } from "../src/native/types";
-import { home, task } from "./support/shell";
+import { home } from "./support/shell";
 
 const prefs: NotificationPreferences = { response_needed: "sound", completed: "silent", failed: "silent" };
 const row = (id: number, status: TaskNotificationState["status"]): TaskNotificationState =>
@@ -117,12 +117,13 @@ test("the menu bar lists tasks the badge counts and running tasks by name", () =
       row(1, { kind: "response_needed", reason: "approval" }),
       row(2, { kind: "stopped", reason: "error" }),
       row(3, { kind: "done", reason: "completed" }),
-      row(4, null),
+      { ...row(4, { kind: "running" }), title: "Build it" },
+      row(5, { kind: "stopping" }),
+      row(6, null),
     ],
-    tasks: [task(4, { status: { kind: "running" }, title: "Build it" }), task(5, { status: { kind: "done" } })],
   }) as unknown as HomeReply;
   assert.deepEqual(menuBarTasks(value), {
     waiting: [{ id: 1, title: "Ship 1" }, { id: 2, title: "Ship 2" }],
-    running: [{ id: 4, title: "Build it" }],
+    running: [{ id: 4, title: "Build it" }, { id: 5, title: "Ship 5" }],
   });
 });

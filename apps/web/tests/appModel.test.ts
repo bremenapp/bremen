@@ -386,8 +386,9 @@ test("a new task starts empty on the default branch and keeps the last team", as
 test("a notification click waits for the window, a running request and chained writes", async () => {
   const host = quiet(setup());
   host.auto.crews = () => ({ crews: [], models: [], default_team: { id: 1, revision: 1 } });
-  host.auto.home = () => home({ tasks: [task(99), task(100), task(101)] });
-  const model = await opened(host, home({ tasks: [task(99), task(100), task(101)] }));
+  const known = () => home({ notification_tasks: [99, 100, 101].map((id) => ({ id, request: "", title: null, status: null })) });
+  host.auto.home = known;
+  const model = await opened(host, known());
   model.openTask(1);
   await host.reply("open_task", taskView("one"));
   hidden(model);
@@ -438,7 +439,7 @@ test("a notification delivered before the host opens is opened once it has", asy
   const opening = model.open();
   model.openNotificationTask(77);
   await waitFor(() => host.count("open") === 1, "open");
-  await host.reply("open", home({ tasks: [task(77)] }));
+  await host.reply("open", home({ notification_tasks: [{ id: 77, request: "", title: null, status: null }] }));
   await opening;
   assert.equal(host.request("open_task").task_id, 77);
   await host.reply("open_task", taskView("startup"));
@@ -517,7 +518,7 @@ test("approving a team proposal sends the edited team with the proposal's revisi
 
 test("a link or menu bar choice opens a known task and ignores an unknown one", async () => {
   const host = quiet(setup());
-  const model = await opened(host, home({ tasks: [task(3)] }));
+  const model = await opened(host, home({ tasks: [task(3)], notification_tasks: [{ id: 3, request: "Task 3", title: null, status: null }] }));
   shown(model);
   model.openNotificationTask(99);
   await sleep(0);

@@ -747,8 +747,7 @@ export class AppModel {
     if (!this.s.opened || !this.s.visible || this.s.busy || this.s.closing || id === null) return false;
     this.pendingNotificationTask = null;
     // A link may name a task that doesn't exist or is in the Trash.
-    const home = this.s.home;
-    if (home && !home.notification_tasks.some((row) => row.id === id) && !home.tasks.some((row) => row.id === id)) return false;
+    if (this.s.home && !this.s.home.notification_tasks.some((row) => row.id === id)) return false;
     this.reattachRequested = false;
     const prepared = this.taskRows().find((row) => row.id === id)?.prepared ?? true;
     this.openTask(id, !prepared);

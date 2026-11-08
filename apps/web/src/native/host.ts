@@ -79,8 +79,9 @@ export function assetURL(path: string): string {
   return inShell() ? convertFileSrc(path, "attachment") : path;
 }
 
-// A row in the menu bar item's menu.
+// The menu bar item's rows: tasks that need a response and running tasks.
 export interface MenuBarTask { readonly id: number; readonly title: string }
+export interface MenuBarTasks { readonly waiting: MenuBarTask[]; readonly running: MenuBarTask[] }
 
 export const native = {
   bootstrap: () => command<Bootstrap>("bootstrap"),
@@ -89,7 +90,7 @@ export const native = {
   ready: async () => (await command<number | null>("ready")) ?? null,
   // The Dock badge and the menu bar item count tasks waiting for the user;
   // running work keeps the Mac awake and shows in the menu bar item.
-  setStatus: (badge: number, active: boolean, tasks: { waiting: MenuBarTask[]; running: MenuBarTask[] }) =>
+  setStatus: (badge: number, active: boolean, tasks: MenuBarTasks) =>
     command<void>("set_status", { badge, active, tasks }),
   // Settings › Show in Menu Bar.
   menuBarShown: async () => (await command<boolean>("menu_bar_shown")) ?? true,

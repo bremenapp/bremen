@@ -103,7 +103,7 @@ pub fn set_status(
 /// Settings › Show in Menu Bar.
 #[tauri::command]
 pub fn menu_bar_shown() -> bool {
-    !native::defaults::flag(tray::HIDDEN)
+    tray::shown()
 }
 #[tauri::command]
 pub fn set_menu_bar_shown(app: AppHandle, shown: bool) {

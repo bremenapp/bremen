@@ -4,17 +4,17 @@
 //! what to show from Home, so the core stays the only source of task state.
 use crate::native::defaults;
 use serde::Deserialize;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{TrayIcon, TrayIconBuilder};
+use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Wry};
 
 const ID: &str = "status";
 /// Menu items whose id carries a task to open.
 pub const TASK_ITEM: &str = "task:";
 /// Settings › Show in Menu Bar, off. The item shows unless the user hid it.
-pub const HIDDEN: &str = "menuBarHidden";
+const HIDDEN: &str = "menuBarHidden";
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Entry {
@@ -29,7 +29,7 @@ pub struct Tasks {
     running: Vec<Entry>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 struct Shown {
     tasks: Tasks,
     badge: u64,
@@ -47,7 +47,11 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(true)
         .build(app)?;
-    tray.set_visible(!defaults::flag(HIDDEN))
+    tray.set_visible(shown())
+}
+
+pub fn shown() -> bool {
+    !defaults::flag(HIDDEN)
 }
 
 pub fn set_shown(app: &AppHandle, shown: bool) {
@@ -68,10 +72,7 @@ pub fn update(app: &AppHandle, tasks: Tasks, badge: u64, working: bool) {
         working,
     };
     let Ok(mut last) = LAST.lock() else { return };
-    let previous = last.replace(next.clone());
-    if previous.as_ref() == Some(&next) {
-        return;
-    }
+    let previous = last.take();
     if previous.as_ref().map(|p| p.working) != Some(working) {
         let _ = tray.set_icon_with_as_template(Some(mark(working)), true);
     }
@@ -79,14 +80,11 @@ pub fn update(app: &AppHandle, tasks: Tasks, badge: u64, working: bool) {
         let _ = tray.set_title((badge > 0).then(|| badge.to_string()));
     }
     if previous.as_ref().map(|p| &p.tasks) != Some(&next.tasks) {
-        set_menu(app, &tray, &next.tasks);
+        if let Ok(menu) = menu(app, &next.tasks) {
+            let _ = tray.set_menu(Some(menu));
+        }
     }
-}
-
-fn set_menu(app: &AppHandle, tray: &TrayIcon, tasks: &Tasks) {
-    if let Ok(menu) = menu(app, tasks) {
-        let _ = tray.set_menu(Some(menu));
-    }
+    *last = Some(next);
 }
 
 fn menu(app: &AppHandle, tasks: &Tasks) -> tauri::Result<Menu<Wry>> {
@@ -197,8 +195,14 @@ impl Part {
     }
 }
 
-/// The mark as a template image: black, with coverage as alpha.
+/// The mark as a template image, drawn once per state.
 fn mark(working: bool) -> Image<'static> {
+    static MARKS: OnceLock<[Image<'static>; 2]> = OnceLock::new();
+    MARKS.get_or_init(|| [draw(false), draw(true)])[usize::from(working)].clone()
+}
+
+/// Black, with coverage as alpha.
+fn draw(working: bool) -> Image<'static> {
     let scale = HEIGHT as f32 / UNITS.1;
     let width = (UNITS.0 * scale).round() as u32;
     // 4 × 4 samples per pixel smooth the edges.

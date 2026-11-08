@@ -18,7 +18,7 @@ pub fn task(url: &Url) -> Option<i64> {
         return None;
     }
     let id = url.path().strip_prefix('/')?;
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+    if !id.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     id.parse().ok().filter(|id: &i64| *id > 0)

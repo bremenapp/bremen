@@ -186,33 +186,37 @@ pub fn first_show(app: &AppHandle) {
     }
 }
 
-// A task to open that arrived before the page listened, as a link that
-// launched the app does. `ready` hands it to the page.
-static WAITING_TASK: Mutex<Option<i64>> = Mutex::new(None);
-static READY: AtomicBool = AtomicBool::new(false);
+// Before the page listens, a task to open waits here, as from a link that
+// launched the app; `ready` hands it to the page.
+enum Page {
+    Loading(Option<i64>),
+    Ready,
+}
+static PAGE: Mutex<Page> = Mutex::new(Page::Loading(None));
 
 /// Opens a task in the window, from a notification, a link or the menu bar.
 /// The page ignores a task that does not exist.
 pub fn open_task(app: &AppHandle, task: i64) {
-    // Checked under the lock, so `ready` cannot take the slot in between.
-    let Ok(mut waiting) = WAITING_TASK.lock() else {
-        return;
-    };
-    if READY.load(Ordering::Relaxed) {
-        drop(waiting);
-        show(app);
-        let _ = app.emit_to(MAIN, "open-task", task);
-    } else {
-        *waiting = Some(task);
+    let Ok(mut page) = PAGE.lock() else { return };
+    match &mut *page {
+        Page::Loading(waiting) => *waiting = Some(task),
+        Page::Ready => {
+            drop(page);
+            show(app);
+            let _ = app.emit_to(MAIN, "open-task", task);
+        }
     }
 }
 
 /// The page listens now; returns the task that waited for it, if any.
 pub fn page_ready(app: &AppHandle) -> Option<i64> {
-    let task = WAITING_TASK.lock().ok().and_then(|mut waiting| {
-        READY.store(true, Ordering::Relaxed);
-        waiting.take()
-    });
+    let task =
+        PAGE.lock().ok().and_then(
+            |mut page| match std::mem::replace(&mut *page, Page::Ready) {
+                Page::Loading(waiting) => waiting,
+                Page::Ready => None,
+            },
+        );
     first_show(app);
     task
 }
