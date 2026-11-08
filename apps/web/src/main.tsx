@@ -9,6 +9,7 @@ import { App } from "./screens/App";
 import { showDialog } from "./ui/Modal";
 import { dropTarget, markDropTarget } from "./ui/dropTarget";
 import { watchTips } from "./ui/tips";
+import { watchTitleBar } from "./ui/titleBar";
 import "./ui/theme.css";
 import "./ui/common.css";
 import "./ui/modal.css";
@@ -60,6 +61,7 @@ on("attach", ({ paths, temporary, x, y }) => {
   }
 });
 on("drag", (at) => markDropTarget(at && dropTarget(at.x, at.y)));
+watchTitleBar(document, native.dragWindow, native.zoomWindow);
 
 // The first close says once that work keeps going without the window.
 on("close-requested", async () => {

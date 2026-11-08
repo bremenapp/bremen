@@ -49,7 +49,7 @@ export function TeamsScreen({ model }: { model: AppModel }) {
   };
   return (
     <div class="sheet-screen page-screen teams-screen">
-      <div class="teams-list" data-tauri-drag-region>
+      <div class="teams-list">
         <Segments value={tab} choose={setTab} options={[["teams", "Teams"], ["roles", "Roles"]]} />
         <div class="teams-rows">
           {tab === "teams" ? (

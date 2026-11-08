@@ -95,6 +95,9 @@ export const native = {
   // The window only hides; remember marks the first close's notice as seen.
   hideWindow: (remember: boolean) => command<void>("hide_window", { remember }),
   showWindow: () => command<void>("show_window"),
+  // The title bar's drag and zoom, through the window plugin as Tauri's drag regions call it.
+  dragWindow: () => command<void>("plugin:window|start_dragging"),
+  zoomWindow: () => command<void>("plugin:window|internal_toggle_maximize"),
   // Answers a quit request: quit after the core stopped, or keep running.
   endQuit: (quit: boolean) => command<void>("end_quit", { quit }),
   pickFolder: async () => (await command<string | null>("pick_folder")) ?? null,

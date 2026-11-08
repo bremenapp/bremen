@@ -24,7 +24,6 @@ export function SettingsScreen({ model }: { model: AppModel }) {
   }, []);
   return (
     <div class="sheet-screen page-screen">
-      <div class="titlebar-strip" data-tauri-drag-region />
       <div class="page-scroll">
         <div class="page settings-page">
           <h1 class="page-title">Settings</h1>

@@ -5,9 +5,9 @@
 //
 // A picked path is drawn as a pill over the text: the textarea keeps the
 // text, its caret and the input method, and a layer above it paints each
-// @path that names an entry of the folder. The caret steps over a pill and
-// Backspace removes it whole, through the editing commands so Undo brings it
-// back. The message itself still carries only the @path text.
+// @path that names an entry of the folder. The caret steps over a pill and a
+// deletion removes it whole (see pillEditing). The message itself still
+// carries only the @path text.
 import type { RefObject } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { basename } from "../app/format";
@@ -16,6 +16,7 @@ import {
 } from "../app/mention";
 import type { AppModel } from "../app/model";
 import { Glyph, Icon } from "./common";
+import { pillEditing } from "./pillEditing";
 import { composing, composingKey } from "./sendsOnReturn";
 
 // Keys that move the caret without typing, after which the list is read again.
@@ -32,8 +33,7 @@ export interface Mentions {
   readonly update: () => void;
   // After a key that moved the caret, including ↑↓ while the list is closed.
   readonly keyup: (event: KeyboardEvent) => void;
-  // Takes ↑↓, ↩, Tab and esc while the list is open, and ←, →, Backspace and
-  // Delete at a pill's edge; returns whether it did.
+  // Takes ↑↓, ↩, Tab and esc while the list is open; returns whether it did.
   readonly keydown: (event: KeyboardEvent) => boolean;
   // The pills over the box's text.
   readonly pills: (text: string) => preact.JSX.Element | null;
@@ -59,7 +59,19 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
     setEntries([]);
     if (folder) void model.mentionFiles(folder).then(setEntries);
   }, [folder]);
-  const ranges = (): MentionRange[] => mentionRanges(field.current?.value ?? "", known);
+  const knownNow = useRef(known);
+  knownNow.current = known;
+  const ranges = (): MentionRange[] => mentionRanges(field.current?.value ?? "", knownNow.current);
+  // The new task screen swaps its box for a progress card and back, so the
+  // pill keys follow whichever box is there.
+  const editing = useRef<{ element: HTMLTextAreaElement; detach: () => void } | null>(null);
+  useEffect(() => {
+    const element = field.current;
+    if (editing.current?.element === element) return;
+    editing.current?.detach();
+    editing.current = element ? { element, detach: pillEditing(element, ranges, (caret) => (lastCaret.current = caret)) } : null;
+  });
+  useEffect(() => () => editing.current?.detach(), []);
 
   const update = () => {
     const element = field.current;
@@ -102,32 +114,10 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
     close();
     apply(next.text);
   };
-  // ← and → step over a pill, Backspace and Delete remove it whole.
-  const pillKey = (event: KeyboardEvent): boolean => {
-    const element = field.current;
-    if (!element || event.shiftKey || element.selectionStart !== element.selectionEnd) return false;
-    // ← and Backspace act on a pill that ends at the caret, → and Delete on
-    // one that starts there.
-    const back = event.key === "ArrowLeft" || event.key === "Backspace";
-    if (!back && event.key !== "ArrowRight" && event.key !== "Delete") return false;
-    const caret = element.selectionStart;
-    const range = ranges().find((r) => (back ? r.end : r.start) === caret);
-    if (!range) return false;
-    if (event.key.startsWith("Arrow")) {
-      const to = back ? range.start : range.end;
-      element.setSelectionRange(to, to);
-    } else {
-      element.setSelectionRange(range.start, range.end);
-      if (!document.execCommand("delete")) return false;
-    }
-    lastCaret.current = element.selectionStart;
-    event.preventDefault();
-    return true;
-  };
   const keydown = (event: KeyboardEvent): boolean => {
     if (composingKey(event) || event.metaKey || event.ctrlKey || event.altKey) return false;
     const now = latest.current;
-    if (!now) return pillKey(event);
+    if (!now) return false;
     if (event.key === "Escape") {
       close();
     } else if (now.rows.length === 0) {
