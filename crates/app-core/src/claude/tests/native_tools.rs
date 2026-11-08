@@ -53,9 +53,9 @@ fn task_lead_and_roles_exclude_their_overlapping_builtin_tools() {
             assert_eq!(
                 denied,
                 if lead {
-                    Some("Artifact,ArtifactCheck,ArtifactComments,ArtifactData,Workflow,ScheduleWakeup,Agent,ListAgents,ReportFindings")
+                    Some("Artifact,ArtifactCheck,ArtifactComments,ArtifactData,Workflow,ScheduleWakeup,Agent,ListAgents,SendMessage,ReportFindings")
                 } else if role {
-                    Some("Artifact,ArtifactCheck,ArtifactComments,ArtifactData,Workflow,ScheduleWakeup,ReportFindings")
+                    Some("Artifact,ArtifactCheck,ArtifactComments,ArtifactData,Workflow,ScheduleWakeup,ListAgents,SendMessage,ReportFindings")
                 } else {
                     None
                 }
@@ -74,7 +74,7 @@ fn task_lead_and_roles_exclude_their_overlapping_builtin_tools() {
             assert_eq!(session.state.lead_tools_restricted, lead);
             assert_eq!(session.state.role_tools_restricted, role);
             assert!(!p.root.path().join("submitted").exists());
-            // Roles retain Agent and ListAgents; Chat retains every built-in.
+            // Roles retain Agent; Chat retains every built-in.
             // The fixture removes only names passed via --disallowedTools.
             finish_native_turn(&mut p, &mut session);
             assert!(!session.state.protocol_failed);
@@ -191,7 +191,6 @@ fn task_role_inventory_keeps_subagents_and_rejects_malformed_lists() {
     assert!(verify_tools(
         &json!([
             "Agent",
-            "ListAgents",
             "Task",
             "Read",
             "Write",
@@ -1221,8 +1220,8 @@ fn resumed_task_role_keeps_its_original_tool_policy() {
         let args = launch_args(&p);
         assert_eq!(args.windows(2).find(|pair| pair[0] == "--disallowedTools")
             .map(|pair| pair[1].as_str()),
-            (!legacy).then_some("Artifact,ArtifactCheck,ArtifactComments,ArtifactData,Workflow,ScheduleWakeup,ReportFindings"));
-        // A legacy init may still expose all seven tools.
+            (!legacy).then_some("Artifact,ArtifactCheck,ArtifactComments,ArtifactData,Workflow,ScheduleWakeup,ListAgents,SendMessage,ReportFindings"));
+        // A legacy init may still expose all nine tools.
         finish_native_turn(&mut p, &mut resumed);
         assert!(resumed.close(&mut p.store).unwrap().confirmed());
     }

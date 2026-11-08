@@ -246,6 +246,7 @@ fn validate(requests: &Value, approvals: &Value, events: &Value, check: &Check) 
         .iter()
         .all(|m| method(requests, m)),
     )?;
+    require(check, "hook trust query", method(requests, "hooks/list"))?;
     require(
         check,
         "tool approval requests",

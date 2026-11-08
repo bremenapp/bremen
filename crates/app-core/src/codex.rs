@@ -9,6 +9,7 @@ mod compatibility;
 mod isolation;
 mod native;
 mod protocol;
+mod resume_guard;
 mod runtime;
 mod user_input;
 mod wire;

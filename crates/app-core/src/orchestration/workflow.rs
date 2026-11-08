@@ -953,7 +953,11 @@ impl<H: Host> Runner<'_, H> {
                 };
                 store.save_workflow(flow)?;
                 session.before_role_result(store)?;
-                session.role_result(&call.receipt, &report, success)?;
+                session.role_result(
+                    &call.receipt,
+                    &super::prompt::role_report(&report),
+                    success,
+                )?;
             }
         }
     }

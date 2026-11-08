@@ -37,7 +37,7 @@ if 'generate-json-schema' in sys.argv:
  def schema(methods, definitions={}):
   return {'oneOf':[{'properties':{'method':{'enum':[method]},'params':{'$ref':'#/definitions/'+{'thread/start':'ThreadStartParams','thread/resume':'ThreadResumeParams','turn/start':'TurnStartParams'}.get(method,'MetadataParams')}}} for method in methods], 'definitions':{name:{'properties':{field:({'type':'boolean'} if field in ['allowProviderModelFallback','ephemeral'] else {'type':'array','items':{'type':'string'}} if field=='runtimeWorkspaceRoots' else {'type':'string'}) for field in fields}} for name,fields in definitions.items()}}
  fields=['approvalPolicy','approvalsReviewer','permissions','model','modelProvider','runtimeWorkspaceRoots']
- requests=schema(['account/read','account/rateLimits/read','model/list','config/read','server/diagnostics','thread/start','thread/resume','turn/start','turn/interrupt','thread/read','thread/backgroundTerminals/list','thread/backgroundTerminals/clean'], {'ThreadStartParams':fields+['allowProviderModelFallback','threadSource','ephemeral'], 'ThreadResumeParams':fields, 'TurnStartParams':['permissions','approvalsReviewer','serviceTierForTurn']})
+ requests=schema(['account/read','account/rateLimits/read','model/list','config/read','hooks/list','server/diagnostics','thread/start','thread/resume','turn/start','turn/interrupt','thread/read','thread/backgroundTerminals/list','thread/backgroundTerminals/clean'], {'ThreadStartParams':fields+['allowProviderModelFallback','threadSource','ephemeral'], 'ThreadResumeParams':fields, 'TurnStartParams':['permissions','approvalsReviewer','serviceTierForTurn']})
  approvals=schema(['item/commandExecution/requestApproval','item/fileChange/requestApproval','item/permissions/requestApproval'])
  if fixture_mode != 'no-crew-tools':
   requests['definitions']['ThreadStartParams']['properties']['dynamicTools']={'type':'array'}
@@ -45,6 +45,7 @@ if 'generate-json-schema' in sys.argv:
  events=schema(['turn/completed','item/started','item/completed','thread/tokenUsage/updated','account/rateLimits/updated'])
  if fixture_mode=='missing-approval-protocol': approvals['oneOf'] = [v for v in approvals['oneOf'] if v['properties']['method']['enum'] != ['item/permissions/requestApproval']]
  if fixture_mode=='missing-stop-protocol': requests['oneOf'].pop()
+ if fixture_mode=='missing-hook-protocol': requests['oneOf'] = [v for v in requests['oneOf'] if v['properties']['method']['enum'] != ['hooks/list']]
  if fixture_mode=='missing-hidden-protocol': del requests['definitions']['ThreadStartParams']['properties']['threadSource']
  if fixture_mode=='missing-fallback-protocol': del requests['definitions']['ThreadStartParams']['properties']['allowProviderModelFallback']
  if fixture_mode=='missing-resume-model': del requests['definitions']['ThreadResumeParams']['properties']['model']
@@ -358,6 +359,15 @@ for i, arg in enumerate(sys.argv[:-1]):
     if arg == '--disable': features[sys.argv[i+1]] = False
     if arg == '--enable': features[sys.argv[i+1]] = True
 mcp_disabled = 'mcp_servers.fixture.enabled=false' in sys.argv
+# The session-flag resume_agent hook and its trust state, as Codex reads them.
+hook_group = next((a for a in sys.argv if a.startswith('hooks.PreToolUse=')), None)
+hook_state = next((a for a in sys.argv if a.startswith('hooks.state=')), '')
+hook = None
+if hook_group:
+    matcher, command, timeout = re.fullmatch(r'hooks\.PreToolUse=\[\{matcher="([^"]*)",hooks=\[\{type="command",command="([^"]*)",timeout=(\d+)\}\]\}\]', hook_group).groups()
+    hook = {'matcher':matcher, 'hooks':[{'type':'command','command':command,'timeout':int(timeout)}]}
+HOOK_KEY = '/<session-flags>/config.toml:pre_tool_use:0:0'
+HOOK_HASH = 'sha256:4bf26cbe96c4232d230ed934119ed2ba1db0ef7da5bc78762c8d1ae74504a5fc'
 for line in sys.stdin:
     message = json.loads(line)
     if 'method' not in message:
@@ -446,11 +456,24 @@ for line in sys.stdin:
         config['agents'] = {'enabled':'agents.enabled=false' not in sys.argv}
         configured = root/'configured-developer-instructions'
         config['developer_instructions'] = configured.read_text() if configured.exists() else None
+        config['hooks'] = {'PreToolUse':[hook] if hook else []}
+        if mode() == 'hooks-off': config['features'] = dict(features, hooks=False)
+        if mode() == 'hook-missing': config['hooks']['PreToolUse'] = []
         if mode() == 'agents-enabled': config['agents']['enabled'] = True
         elif mode() == 'agents-missing': del config['agents']
         elif mode() == 'agents-null': config['agents']['enabled'] = None
         elif mode() == 'agents-invalid': config['agents']['enabled'] = 'false'
         reply(i, {'config':config})
+    elif method == 'hooks/list':
+        assert p == {'cwds':[p['cwds'][0]]}, p
+        hooks = []
+        if hook and mode() != 'hooks-off':
+            trusted = f'"{HOOK_KEY}"={{enabled=true,trusted_hash="{HOOK_HASH}"}}' in hook_state
+            hooks.append({'key':HOOK_KEY,'eventName':'preToolUse','handlerType':'command',
+                'command':hook['hooks'][0]['command'],'matcher':hook['matcher'],'source':'sessionFlags',
+                'enabled':True,'isManaged':False,'currentHash':HOOK_HASH,
+                'trustStatus':'trusted' if trusted and mode() != 'hook-untrusted' else 'untrusted'})
+        reply(i, {'data':[{'cwd':p['cwds'][0],'hooks':hooks,'warnings':[],'errors':[]}]})
     elif method == 'thread/resume' and (mode() == 'archived' or (mode() == 'crew-tools' and (root/'archive-resume').exists())):
         assert 'allowProviderModelFallback' not in p
         assert 'environments' not in p
@@ -467,6 +490,11 @@ for line in sys.stdin:
         instructions = p.get('developerInstructions')
         if instructions is None and instructions_file.exists(): instructions = instructions_file.read_text()
         (root/'effective-developer-instructions').write_text(json.dumps(instructions))
+        # Which subagent boundary this execution launched with: the Lead runs
+        # without subagents and every other session with the resume_agent hook.
+        lead = any(tool.get('name') == 'team_call' for tool in p.get('dynamicTools') or [])
+        with (root/'delegation').open('a') as log:
+            log.write(json.dumps({'lead':lead,'agents_off':'agents.enabled=false' in sys.argv and features.get('multi_agent') is False and features.get('multi_agent_v2') is False,'hook':hook is not None}) + '\n')
         selected_profile = permissions.get(p.get('permissions'), {})
         thread_sandbox = ('workspace-write' if selected_profile.get('extends') == ':workspace' else 'read-only') if selected_profile else p.get('sandbox', 'workspace-write')
         native = True
