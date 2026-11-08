@@ -54,7 +54,7 @@
   --island-note: rgba(255, 255, 255, 0.58);
   /* Lines under folded detail. */
   --trunk: #18191C;
-  --branch: #C9CDD3;
+  --branch: color-mix(in srgb, var(--ink) 20%, transparent);
   /* Check output: a quiet gray panel in the light appearance, a terminal block in the dark. */
   --check-background: #F4F5F7;
   --check-edge: #E6E8EB;
@@ -125,7 +125,6 @@
     --mark-tile: #2A2B2F;
     --tile-ink: #74777E;
     --trunk: #C6C8CC;
-    --branch: #45474C;
     --check-background: #111214;
     --check-edge: #303236;
     --check-text: #C8CCD2;

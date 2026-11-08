@@ -6,7 +6,7 @@ import { restoreAction, restoreFailed, restoreText, type AppModel } from "../../
 import { useStore, useStoreKeys } from "../../app/store";
 import { native } from "../../native/host";
 import type { FileChange, TaskPullRequest } from "../../native/types";
-import { Glyph, Icon, Spinner } from "../../ui/common";
+import { Glyph, Icon, Spinner, lineWidth } from "../../ui/common";
 import { FileCounts } from "../../ui/FileRow";
 
 export function Result({ model, openFile }: { model: AppModel; openFile: (path: string | null) => void }) {
@@ -92,7 +92,7 @@ export function PullRequestGlyph({ state, size = 11 }: { state: TaskPullRequest[
   const tone = state === "open" ? "var(--added)" : state === "merged" ? "var(--merged)" : "var(--fog)";
   return (
     <svg width={size} height={size} viewBox="0 0 11 11" aria-hidden="true" fill="none" stroke={tone}
-      stroke-width={1.1 * 11 / size} stroke-linecap="round" stroke-linejoin="round">
+      stroke-width={lineWidth(size, 11)} stroke-linecap="round" stroke-linejoin="round">
       {prRings(kind === "merged").map(([x, y]) => <circle key={`${x}${y}`} cx={x} cy={y} r={1.5} />)}
       <path d={PR_PATHS[kind]} />
     </svg>

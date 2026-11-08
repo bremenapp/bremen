@@ -71,9 +71,10 @@ const ICONS = {
 export type IconName = keyof typeof ICONS;
 
 // Product decision: every line icon and glyph draws a 1.2-point stroke at any size.
-const LINE_WEIGHT = 1.2;
+// The width for a drawing `size` points wide on a `grid`-unit view box.
+export const lineWidth = (size: number, grid = 16) => (1.2 * grid) / size;
 export function Icon({ name, size = 12, color = "currentColor" }: { name: IconName; size?: number; color?: string }) {
-  const stroke = { fill: "none", stroke: color, "stroke-width": (LINE_WEIGHT * 16) / size, "stroke-linecap": "round" as const, "stroke-linejoin": "round" as const };
+  const stroke = { fill: "none", stroke: color, "stroke-width": lineWidth(size), "stroke-linecap": "round" as const, "stroke-linejoin": "round" as const };
   let body: JSX.Element;
   switch (name) {
     case "ellipsis":
@@ -120,7 +121,7 @@ export function Icon({ name, size = 12, color = "currentColor" }: { name: IconNa
   return <svg class="icon" width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">{body}</svg>;
 }
 
-// The app's own line icons, on a 16 grid, so they keep one weight across screens.
+// The app's own line icons, on a 16 grid.
 export type GlyphKind = "plus" | "people" | "clock" | "folder" | "branch" | "panel" | "globe";
 const GLYPHS: Record<GlyphKind, string> = {
   plus: "M8 3v10M3 8h10",
@@ -134,7 +135,7 @@ const GLYPHS: Record<GlyphKind, string> = {
 export function Glyph({ kind, size = 14 }: { kind: GlyphKind; size?: number }) {
   return (
     <svg class="glyph" width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
-      <path d={GLYPHS[kind]} fill="none" stroke="currentColor" stroke-width={(LINE_WEIGHT * 16) / size} stroke-linecap="round" stroke-linejoin="round" />
+      <path d={GLYPHS[kind]} fill="none" stroke="currentColor" stroke-width={lineWidth(size)} stroke-linecap="round" stroke-linejoin="round" />
     </svg>
   );
 }
