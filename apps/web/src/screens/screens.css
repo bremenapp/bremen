@@ -192,6 +192,12 @@
 .row-ghost.dropping { opacity: 0; scale: 0.9; transition: opacity var(--standard) var(--ease), scale var(--standard) var(--ease); }
 .row-ghost.returning { opacity: 0; transition: transform var(--standard) var(--ease), opacity var(--standard) var(--ease); }
 .task-pane { flex: 1 1 0; min-width: 0; display: flex; position: relative; container-type: inline-size; }
+/* The right pane starts 116pt right of the window's center (half the 232pt
+   sidebar), under the island's right half: its title starts past the island. */
+.task-panes.split .task-pane[data-pane="1"] .task-title {
+  max-width: none;
+  margin-left: max(0px, calc(var(--island-half, 40px) - 116px - 28px));
+}
 /* The pane the sidebar and shortcuts act on keeps its title in ink. */
 .task-panes.split .task-pane:not(.focused) .task-title { color: var(--fog); }
 /* A pane too narrow for its center and panel side by side lays the panel over

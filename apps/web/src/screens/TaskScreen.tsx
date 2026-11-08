@@ -26,12 +26,17 @@ export function TaskPanes({ model }: { model: AppModel }) {
   const split = panes.length > 1;
   return (
     <div class={`task-panes${split ? " split" : ""}`}>
-      {panes.map((pane, index) => (
-        <div key={pane.serial} class={`task-pane${split && index === focus ? " focused" : ""}`} data-pane={index}
-          onFocusIn={() => model.focusPane(index)} onPointerDown={() => model.focusPane(index)}>
-          <TaskScreen task={pane} close={split ? () => model.closePane(index) : null} />
-        </div>
-      ))}
+      {/* Panes keep their place in the page and take their side by order, so
+          trading sides never moves a thread and loses its scroll position. */}
+      {[...panes].sort((a, b) => a.serial - b.serial).map((pane) => {
+        const index = panes.indexOf(pane);
+        return (
+          <div key={pane.serial} class={`task-pane${split && index === focus ? " focused" : ""}`} data-pane={index}
+            style={{ order: index }} onFocusIn={() => model.focusPane(index)} onPointerDown={() => model.focusPane(index)}>
+            <TaskScreen task={pane} close={split ? () => model.closePane(index) : null} />
+          </div>
+        );
+      })}
     </div>
   );
 }
