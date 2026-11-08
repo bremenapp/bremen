@@ -14,8 +14,15 @@ export function find(action: Action): void {
   (all.find((h) => h.focused()) ?? all[0])?.act(action);
 }
 
-export function FindBar({ scope, focused }: { scope: RefObject<HTMLElement>; focused: () => boolean }) {
-  const [shown, setShown] = useState(false);
+// `onShown` hears first, so the thread can draw every row before the search reads them.
+export function FindBar({ scope, focused, onShown }: {
+  scope: RefObject<HTMLElement>; focused: () => boolean; onShown: (shown: boolean) => void;
+}) {
+  const [shown, setShownState] = useState(false);
+  const setShown = (value: boolean) => {
+    onShown(value);
+    setShownState(value);
+  };
   const [query, setQuery] = useState("");
   const [count, setCount] = useState({ current: -1, total: 0 });
   const field = useRef<HTMLInputElement>(null);
