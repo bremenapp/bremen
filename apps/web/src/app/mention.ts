@@ -42,10 +42,51 @@ export function rankEntries(entries: readonly WorkspaceEntry[], query: string, l
 }
 
 // The text with the mention replaced by the path, a folder ending in /, and
-// a space after so typing goes on. Returns the new text and caret.
-export function insertMention(text: string, mention: Mention, caret: number, entry: WorkspaceEntry): { text: string; caret: number } {
+// a space after so typing goes on. Returns the new text and caret, and where
+// the replaced old text ended.
+export function insertMention(text: string, mention: Mention, caret: number, entry: WorkspaceEntry):
+  { text: string; caret: number; replaced: number } {
   const path = entry.folder ? `${entry.path}/` : entry.path;
   const inserted = `@${path} `;
   const rest = text.slice(caret).replace(/^\S*/, "").replace(/^ /, "");
-  return { text: text.slice(0, mention.start) + inserted + rest, caret: mention.start + inserted.length };
+  return { text: text.slice(0, mention.start) + inserted + rest, caret: mention.start + inserted.length, replaced: text.length - rest.length };
+}
+
+// A picked path in the text, drawn as one piece: from its @ to its end.
+export interface MentionRange {
+  readonly start: number;
+  readonly end: number;
+  readonly path: string;
+  readonly folder: boolean;
+}
+
+// The @paths in the text that name an entry of the work folder: an @, then
+// the longest entry path (a folder's with its /) the text goes on with. Text
+// typed right against a pill leaves it whole.
+export function mentionRanges(text: string, entries: ReadonlyMap<string, boolean>): MentionRange[] {
+  const ranges: MentionRange[] = [];
+  for (const match of text.matchAll(/@(\S+)/g)) {
+    const token = match[1]!;
+    for (let length = token.length; length > 0; length--) {
+      const path = token.slice(0, length);
+      const folder = path.endsWith("/");
+      if (entries.get(folder ? path.slice(0, -1) : path) !== folder) continue;
+      ranges.push({ start: match.index, end: match.index + 1 + length, path, folder });
+      break;
+    }
+  }
+  return ranges;
+}
+
+// The range the caret sits strictly inside, if any.
+export function rangeAround(ranges: readonly MentionRange[], caret: number): MentionRange | undefined {
+  return ranges.find((range) => caret > range.start && caret < range.end);
+}
+
+// Keeps a caret out of a picked path: inside one, it goes to the edge on the
+// side it came from, so moving through the text steps over the path whole.
+export function caretOutside(ranges: readonly MentionRange[], caret: number, from: number): number {
+  const range = rangeAround(ranges, caret);
+  if (!range) return caret;
+  return from <= range.start ? range.end : range.start;
 }

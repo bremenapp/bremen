@@ -6,7 +6,7 @@ import type { TaskCreation } from "../native/types";
 import { Chooser, type ChoiceSection } from "../ui/Chooser";
 import { Button, Glyph, Icon, IconAction, SendButton, Spinner } from "../ui/common";
 import { ProductMark } from "../ui/ProductMark";
-import { CARET_KEYS, useMentions } from "../ui/Mentions";
+import { useMentions } from "../ui/Mentions";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { AttachmentChips, autosize, ErrorLine, pasteAttachments, RetryNote } from "../ui/messageBox";
 
@@ -117,7 +117,7 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
                     model.setNewRequest(event.currentTarget.value);
                     mentions.update();
                   }}
-                  onKeyUp={(event) => { if (CARET_KEYS.has(event.key)) mentions.update(); }}
+                  onKeyUp={mentions.keyup}
                   onClick={mentions.update}
                   onBlur={mentions.close}
                   onKeyDown={(event) => {
@@ -129,6 +129,7 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
                     }
                   }}
                   onPaste={(event) => pasteAttachments(event, model, true)} />
+                {mentions.pills(s.newRequest)}
               </div>
               <div class="message-row">
                 <Chooser width={372} sections={teamChoices} label={`Team, ${teamName}`}>
