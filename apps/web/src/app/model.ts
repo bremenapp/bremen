@@ -11,7 +11,7 @@ import type {
   StorageStatus, TaskCreation, TaskPlanData, TaskRow, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch,
   TrashReply, UsageAccount, WorkspaceChanges, WorkspaceLocation, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
 } from "../native/types";
-import { TaskAlerts } from "./alerts";
+import { menuBarTasks, TaskAlerts } from "./alerts";
 import { basename, sameModel, usageFresh } from "./format";
 import type { WorkspaceEntry } from "./mention";
 import { Store } from "./store";
@@ -601,8 +601,9 @@ export class AppModel {
     // A new task opens before Home lists it; its role's model is read once it does.
     const selected = this.s.selected;
     if (this.isAlone(selected) && this.s.chatSettings?.task_id !== selected) this.loadChatSettings();
-    // The Dock badge counts tasks waiting for the user; running work keeps the Mac awake.
-    void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0);
+    // The Dock badge and the menu bar item count tasks waiting for the user;
+    // running work keeps the Mac awake and shows in the menu bar item.
+    void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0, menuBarTasks(home));
     this.notify(home);
   }
   // A task that starts waiting, finishes or fails posts a notification.
@@ -745,6 +746,9 @@ export class AppModel {
     const id = this.pendingNotificationTask;
     if (!this.s.opened || !this.s.visible || this.s.busy || this.s.closing || id === null) return false;
     this.pendingNotificationTask = null;
+    // A link may name a task that doesn't exist or is in the Trash.
+    const home = this.s.home;
+    if (home && !home.notification_tasks.some((row) => row.id === id) && !home.tasks.some((row) => row.id === id)) return false;
     this.reattachRequested = false;
     const prepared = this.taskRows().find((row) => row.id === id)?.prepared ?? true;
     this.openTask(id, !prepared);

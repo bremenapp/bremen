@@ -386,7 +386,8 @@ test("a new task starts empty on the default branch and keeps the last team", as
 test("a notification click waits for the window, a running request and chained writes", async () => {
   const host = quiet(setup());
   host.auto.crews = () => ({ crews: [], models: [], default_team: { id: 1, revision: 1 } });
-  const model = await opened(host);
+  host.auto.home = () => home({ tasks: [task(99), task(100), task(101)] });
+  const model = await opened(host, home({ tasks: [task(99), task(100), task(101)] }));
   model.openTask(1);
   await host.reply("open_task", taskView("one"));
   hidden(model);
@@ -437,7 +438,7 @@ test("a notification delivered before the host opens is opened once it has", asy
   const opening = model.open();
   model.openNotificationTask(77);
   await waitFor(() => host.count("open") === 1, "open");
-  await host.reply("open", home());
+  await host.reply("open", home({ tasks: [task(77)] }));
   await opening;
   assert.equal(host.request("open_task").task_id, 77);
   await host.reply("open_task", taskView("startup"));
@@ -512,4 +513,17 @@ test("approving a team proposal sends the edited team with the proposal's revisi
   assert.deepEqual([sent.action, sent.revision, sent.workflow_revision], ["approve_team", 7, 3]);
   assert.equal(field(sent, "team", "roles", "1", "proposed"), 1);
   assert.equal(field(sent, "team", "roles", "0", "effort", "value"), "medium");
+});
+
+test("a link or menu bar choice opens a known task and ignores an unknown one", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ tasks: [task(3)] }));
+  shown(model);
+  model.openNotificationTask(99);
+  await sleep(0);
+  assert.equal(host.count("open_task"), 0);
+  assert.equal(model.store.state.selected, null);
+  model.openNotificationTask(3);
+  await waitFor(() => host.count("open_task") === 1, "open_task");
+  assert.equal(model.store.state.selected, 3);
 });

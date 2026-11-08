@@ -1,7 +1,7 @@
 //! What the page may ask of the shell. The main window's capability grants
 //! these commands alone; plugins are called from here, never from the page.
-use crate::native;
 use crate::window::hide;
+use crate::{native, tray};
 use app_desktop::Product;
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
@@ -77,21 +77,37 @@ pub fn bootstrap(app: AppHandle) -> Result<Bootstrap, String> {
 
 /// The page drew its first frame: show the window, which starts hidden so it
 /// never opens blank.
+///
+/// Returns a task to open that arrived before the page listened.
 #[tauri::command]
-pub fn ready(app: AppHandle) {
-    crate::window::first_show(&app);
+pub fn ready(app: AppHandle) -> Option<i64> {
+    crate::window::page_ready(&app)
 }
 
-/// The Dock badge counts tasks waiting for the user; running work keeps the Mac awake.
+/// The Dock badge and the menu bar item count tasks waiting for the user;
+/// running work keeps the Mac awake and shows in the menu bar item.
 #[tauri::command]
 pub fn set_status(
+    app: AppHandle,
     window: WebviewWindow,
     activity: State<'_, native::Activity>,
     badge: u64,
     active: bool,
+    tasks: tray::Tasks,
 ) {
     let _ = window.set_badge_label((badge > 0).then(|| badge.to_string()));
     activity.set(active);
+    tray::update(&app, tasks, badge, active);
+}
+
+/// Settings › Show in Menu Bar.
+#[tauri::command]
+pub fn menu_bar_shown() -> bool {
+    !native::defaults::flag(tray::HIDDEN)
+}
+#[tauri::command]
+pub fn set_menu_bar_shown(app: AppHandle, shown: bool) {
+    tray::set_shown(&app, shown);
 }
 
 /// Links from the page open in the browser; nothing else is opened from text.

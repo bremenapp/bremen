@@ -133,5 +133,7 @@ void loadSidebarChoices();
 const root = document.getElementById("app");
 if (root) render(<App model={model} />, root);
 // Tell the shell after the first frame, so the window shows drawn content.
-requestAnimationFrame(() => void native.ready());
+requestAnimationFrame(() => void native.ready().then((task) => {
+  if (task !== null) model.openNotificationTask(task);
+}));
 void model.open();

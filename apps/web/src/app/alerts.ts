@@ -1,7 +1,8 @@
 // Which task changes deserve a macOS notification: the task now waits for the
 // user, has finished, or stopped on an error. A task the window is showing to
 // an active app is left alone, and the first look at a task never notifies.
-import type { NotificationPreferences, TaskNotificationState, TaskStatus } from "../native/types";
+import type { HomeReply, NotificationPreferences, TaskNotificationState, TaskStatus } from "../native/types";
+import type { MenuBarTask } from "../native/host";
 import { rowTitle } from "./text";
 
 export interface Alert {
@@ -80,4 +81,19 @@ export class TaskAlerts {
     if (!status) return "none";
     return `${status.kind}|${status.reason ?? ""}|${status.detail ?? ""}`;
   }
+}
+
+// The menu bar item's lists, newest first. Waiting tasks are the ones the Dock
+// badge counts, from every page. Home marks running only on its task page, so
+// a running task older than that page is left out.
+export function menuBarTasks(home: HomeReply): { waiting: MenuBarTask[]; running: MenuBarTask[] } {
+  const entry = (row: { id: number; title: string | null; request: string }) => ({ id: row.id, title: rowTitle(row) });
+  return {
+    waiting: home.notification_tasks
+      .filter((row) => row.status?.kind === "response_needed" || row.status?.kind === "stopped")
+      .map(entry),
+    running: home.tasks
+      .filter((row) => row.status?.kind === "running" || row.status?.kind === "stopping")
+      .map(entry),
+  };
 }
