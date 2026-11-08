@@ -964,3 +964,138 @@ fn restore_footer_counts_saved_role_calls_and_expires_undo_on_admission() {
     assert!(status.execution_started);
     assert_eq!(status.later_calls, 1);
 }
+
+#[test]
+fn terminal_overlap_is_reported_after_admission_and_restore_waits_for_session_cleanup() -> Result<()>
+{
+    let mut p = Project::new();
+    let task = p.create();
+    let attempt = start(&mut p, &task, true);
+    assert!(
+        !p.store
+            .attempt_snapshots(task.id, attempt.id)?
+            .terminal_overlap
+    );
+    let mut terminal = crate::terminal::Terminal::spawn_shell(
+        &mut p.store,
+        task.id,
+        80,
+        24,
+        Path::new("/bin/zsh"),
+        &["-f", "-i"],
+    )?;
+    fs::write(task.workspace.join("tracked.txt"), "shared edits\n")?;
+    finish(&mut p, &attempt);
+    assert!(
+        p.store
+            .attempt_snapshots(task.id, attempt.id)?
+            .terminal_overlap
+    );
+    assert!(p.store.attempt_diff(task.id, attempt.id)?.terminal_overlap);
+    let current = checkpoint(&p, &task);
+    assert!(p
+        .store
+        .restore_attempt(task.id, attempt.id, current)
+        .is_err());
+    // A direct controller has no runtime-owned cleanup callback. Reject the
+    // live terminal before reserving a durable restore checkpoint.
+    let flow = serde_json::json!({
+        "task_id": task.id, "revision": 1, "team": {"id":1,"revision":1},
+        "checkpoint": null, "action": {"kind":"ask","question":"Ready"},
+        "source": {"role":"orchestrator", "model": {"provider":"fixture","account":"local","product":"fixture","model":"fixture"}, "effort":"low", "purpose":"work", "instructions":"Inspect", "reason":"Fixture"},
+        "active":null, "feedback":"", "verification":null
+    });
+    p.store.db.execute(
+        "INSERT INTO orchestrations(task_id,revision,data) VALUES(?1,1,?2)",
+        rusqlite::params![task.id, flow.to_string()],
+    )?;
+    let mut runtime = crate::interactive::TaskRuntime::try_new(
+        &p.store.path,
+        crate::interactive::RuntimeConfig {
+            clients: Vec::new(),
+            catalog: Vec::new(),
+            policy: Policy {
+                revision: "fixture".into(),
+                models: Vec::new(),
+            },
+        },
+    )?;
+    let mut controller = runtime.open_task(task.id)?;
+    let control = controller.snapshot()?;
+    assert!(controller
+        .apply(crate::interactive::Action::RestoreAttempt {
+            session: control.session,
+            revision: control.revision,
+            workflow_revision: control.workflow_revision,
+            checkpoint: current,
+            attempt_id: attempt.id,
+        })
+        .is_err());
+    assert_eq!(
+        checkpoint(&p, &task),
+        current,
+        "direct controller rejection must not reserve a checkpoint"
+    );
+    assert!(terminal.state()?.running);
+    drop(controller);
+    drop(runtime);
+    p.store
+        .db
+        .execute("DELETE FROM orchestrations WHERE task_id=?1", [task.id])?;
+
+    assert_eq!(
+        checkpoint(&p, &task),
+        current,
+        "rejected direct restore must not reserve a checkpoint"
+    );
+    assert!(p
+        .store
+        .restore_attempt_cleaning(
+            task.id,
+            attempt.id,
+            current + 1,
+            Some(&mut || terminal.close())
+        )
+        .is_err());
+    assert!(
+        terminal.state()?.running,
+        "a stale checkpoint must preserve the shell"
+    );
+    assert!(p
+        .store
+        .restore_attempt_cleaning(task.id, i64::MAX, current, Some(&mut || terminal.close()))
+        .is_err());
+    assert!(
+        terminal.state()?.running,
+        "an invalid target must preserve the shell"
+    );
+    p.store.restore_attempt_cleaning(
+        task.id,
+        attempt.id,
+        current,
+        Some(&mut || terminal.close()),
+    )?;
+    assert!(
+        terminal.state().is_err(),
+        "validated restore stops the terminal before backup"
+    );
+    // An abandoned metadata interval from a previous host is bounded at reopen.
+    crate::store::audit(
+        &p.store.db,
+        task.id,
+        None,
+        "terminal_opened",
+        &serde_json::json!({"id":"crashed-host", "workspace":task.workspace}),
+    )?;
+    crate::terminal::reconcile(&p.store)?;
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let next = start(&mut p, &task, true);
+    finish(&mut p, &next);
+    assert!(
+        !p.store
+            .attempt_snapshots(task.id, next.id)?
+            .terminal_overlap
+    );
+    assert!(!p.store.attempt_diff(task.id, next.id)?.terminal_overlap);
+    Ok(())
+}

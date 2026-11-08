@@ -1983,6 +1983,7 @@ impl Store {
             ensure!(marked, "The task is not marked for permanent deletion");
         }
         store::workspace_writers_free(&tx, &value.directory)?;
+        crate::terminal::ensure_workspace_idle(&value.directory)?;
         let manager = self.path.with_extension("workspaces");
         ensure!(
             manager.canonicalize()? == manager

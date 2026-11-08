@@ -57,6 +57,8 @@ mod identity;
 #[cfg(target_os = "macos")]
 pub mod interactive;
 mod limits;
+#[cfg(target_os = "macos")]
+mod login_shell;
 mod messages;
 mod metadata_policy;
 mod model;
@@ -95,6 +97,10 @@ pub use task_plan::{TaskPlan, TaskPlanDecision, TaskPlanItem};
 pub mod supervisor;
 #[cfg(target_os = "macos")]
 pub mod task_port;
+#[cfg(target_os = "macos")]
+mod terminal;
+#[cfg(target_os = "macos")]
+pub use terminal::{TerminalRead, TerminalState};
 pub mod thread;
 pub mod timeline;
 pub mod trash;
@@ -131,4 +137,4 @@ pub use role_stop::RunningRole;
 #[cfg(target_os = "macos")]
 mod role_server;
 #[cfg(target_os = "macos")]
-pub use role_server::{RoleServer, ServerEndpoint, ServerRef};
+pub use role_server::{RoleServer, ServerEndpoint, ServerOwner, ServerRef};

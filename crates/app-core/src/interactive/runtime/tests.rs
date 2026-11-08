@@ -314,3 +314,171 @@ fn policy_changes_reach_views_opened_before_the_change() -> Result<()> {
         .is_err());
     Ok(())
 }
+
+#[test]
+fn terminals_are_lazy_survive_switches_restart_and_close_before_task_or_app_cleanup() -> Result<()>
+{
+    let (_root, original, flow) = super::super::tests::fixture()?;
+    let mut app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
+    let first = original.task_id;
+    let workspace = app.store.task(first)?.workspace;
+    let other = app.store.create_task("Other task", &workspace)?;
+    let mut other_flow = flow;
+    other_flow["task_id"] = json!(other.id);
+    app.store.db.execute(
+        "INSERT INTO orchestrations(task_id,revision,data) VALUES(?1,1,?2)",
+        rusqlite::params![other.id, other_flow.to_string()],
+    )?;
+    let view = app.open_task(first)?;
+    assert!(app.terminals.is_empty());
+    let terminal = crate::terminal::Terminal::spawn_shell(
+        &mut app.store,
+        first,
+        80,
+        24,
+        Path::new("/bin/zsh"),
+        &["-f", "-i"],
+    )?;
+    let id = terminal.id.clone();
+    app.terminals.insert(first, terminal);
+    app.write_terminal(first, &id, b"print -r -- $$ > terminal-pid\n".to_vec())?;
+    let pid_path = workspace.join("terminal-pid");
+    crate::supervisor::tests::until(|| pid_path.exists());
+    let pid: i32 = std::fs::read_to_string(&pid_path)?.trim().parse()?;
+    drop(view);
+    drop(app.open_task(other.id)?);
+    let mut current = app.open_task(first)?;
+    let control = current.snapshot()?;
+    for (session, revision, workflow) in [
+        (
+            "stale".to_owned(),
+            control.revision,
+            control.workflow_revision,
+        ),
+        (
+            control.session.clone(),
+            control.revision + 1,
+            control.workflow_revision,
+        ),
+        (
+            control.session.clone(),
+            control.revision,
+            control.workflow_revision + 1,
+        ),
+    ] {
+        assert!(app
+            .apply(
+                &mut current,
+                Action::RestoreAttempt {
+                    session,
+                    revision,
+                    workflow_revision: workflow,
+                    checkpoint: 0,
+                    attempt_id: 0
+                }
+            )
+            .is_err());
+        assert!(app.read_terminal(first, &id, 0)?.state.running);
+    }
+    app.close_task_execution(first)?;
+    assert_eq!(app.open_terminal(first, 90, 30)?.id, id);
+    drop(current);
+    let current = app.open_task(first)?;
+    assert_eq!(app.shutdown_task_count()?, 0);
+    assert!(app.restart_terminal(first, &id, 80, 24).is_err());
+    app.write_terminal(first, &id, b"exit 3\n".to_vec())?;
+    crate::supervisor::tests::until(|| !app.read_terminal(first, &id, 0).unwrap().state.running);
+    assert_eq!(app.read_terminal(first, &id, 0)?.state.exit_code, Some(3));
+    // Replacing a stopped shell uses a new generation and drops old output.
+    let next_id = app.restart_terminal(first, &id, 80, 24)?.id;
+    assert_ne!(id, next_id);
+    assert!(app.write_terminal(first, &id, b"stale\n".to_vec()).is_err());
+    assert!(app.read_terminal(first, &id, 0).is_err());
+    assert!(app.stop_terminal(first, &id).is_err());
+    app.write_terminal(
+        first,
+        &next_id,
+        b"/bin/sleep 30 & print ready > child-ready\n".to_vec(),
+    )?;
+    crate::supervisor::tests::until(|| workspace.join("child-ready").exists());
+    assert_eq!(app.shutdown_task_count()?, 1);
+    current.execution.shared.lock().running = true;
+    assert_eq!(
+        app.shutdown_task_count()?,
+        1,
+        "one task with both model and terminal work"
+    );
+    current.execution.shared.lock().running = false;
+    app.close_task(first)?;
+    assert!(app.terminals.is_empty());
+    assert!(!crate::supervisor::terminal_test_alive(pid)?);
+    app.store.set_task_archived(first, true)?;
+    assert!(app.open_terminal(first, 80, 24).is_err());
+    app.store.set_task_archived(first, false)?;
+    app.store.trash_task(first)?;
+    app.store.expire_trashed(Some(first))?;
+    assert!(app.open_terminal(first, 80, 24).is_err());
+    let terminal = crate::terminal::Terminal::spawn_shell(
+        &mut app.store,
+        other.id,
+        80,
+        24,
+        Path::new("/bin/zsh"),
+        &["-f", "-i"],
+    )?;
+    let other_id = terminal.id.clone();
+    app.terminals.insert(other.id, terminal);
+    app.shutdown()?;
+    assert!(app.read_terminal(other.id, &other_id, 0).is_err());
+    assert!(app.open_terminal(other.id, 80, 24).is_err());
+    drop(app);
+    let fresh = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
+    assert!(fresh.terminals.is_empty());
+    Ok(())
+}
+
+#[test]
+fn task_close_attempts_both_owners_when_cancellation_and_terminal_receipts_fail() -> Result<()> {
+    let (_root, original, _) = super::super::tests::fixture()?;
+    let mut app = TaskRuntime::try_new(&original.store.path, original.config.snapshot())?;
+    let task_id = original.task_id;
+    let view = app.open_task(task_id)?;
+    let terminal = app.open_terminal(task_id, 80, 24)?;
+    view.execution.shared.lock().running = true;
+    app.store.db.busy_timeout(std::time::Duration::ZERO)?;
+    let mut blocker = rusqlite::Connection::open(&original.store.path)?;
+    let blocked = blocker.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // A real database writer deterministically rejects both cancellation saving
+    // and the terminal's closed receipt, after process cleanup has been tried.
+    let result = app.close_task(task_id);
+    let cancelled = {
+        let state = view.execution.shared.lock();
+        state.closed && state.cancelling
+    };
+    let execution_retained = app
+        .tasks
+        .get(&task_id)
+        .is_some_and(|task| task.cancel_pending);
+    let terminal_retained = app.terminals.contains_key(&task_id);
+    blocked.rollback()?;
+    let error = result.expect_err("Both ownership receipts must fail while the writer is held");
+    assert!(format!("{error:#}").contains("Stopping task execution"));
+    assert!(format!("{error:#}").contains("Stopping terminal"));
+    assert!(
+        cancelled,
+        "terminal failure must not skip model cancellation"
+    );
+    assert!(
+        execution_retained && terminal_retained,
+        "failed owners remain reachable for retry"
+    );
+    assert!(
+        !app.read_terminal(task_id, &terminal.id, 0)?.state.running,
+        "cancellation saving failure must not skip terminal process cleanup"
+    );
+    view.execution.shared.lock().running = false;
+    app.close_task(task_id)?;
+    assert!(!app.tasks.contains_key(&task_id));
+    assert!(!app.terminals.contains_key(&task_id));
+    Ok(())
+}

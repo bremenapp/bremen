@@ -309,6 +309,7 @@ impl Store {
         control: &GitCreationControl,
     ) -> Result<Task> {
         let original = self.task(id)?;
+        crate::terminal::ensure_workspace_idle(&original.workspace)?;
         let task = self.create_git_task_with_configuration(
             &original.request,
             source,

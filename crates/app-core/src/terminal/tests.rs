@@ -1,0 +1,298 @@
+use super::*;
+use std::fs;
+use std::time::Instant;
+
+fn fixture() -> Result<(tempfile::TempDir, Store, crate::Task)> {
+    let root = tempfile::tempdir()?;
+    let folder = root.path().join("workspace");
+    fs::create_dir(&folder)?;
+    let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
+    let task = store.create_task("Terminal", &folder)?;
+    Ok((root, store, task))
+}
+fn shell(store: &mut Store, task_id: i64) -> Result<Terminal> {
+    // Never read user startup files or run a subscription CLI in these tests.
+    Terminal::spawn_shell(store, task_id, 80, 24, Path::new("/bin/zsh"), &["-f", "-i"])
+}
+fn until(mut check: impl FnMut() -> Result<bool>) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !check()? {
+        ensure!(
+            Instant::now() < deadline,
+            "Terminal fixture did not become ready"
+        );
+        thread::sleep(TICK);
+    }
+    Ok(())
+}
+fn send(terminal: &Terminal, bytes: &[u8]) -> Result<()> {
+    let mut offset = 0;
+    until(|| {
+        offset += terminal.write(bytes[offset..].to_vec())?;
+        Ok(offset == bytes.len())
+    })
+}
+
+#[test]
+fn output_is_bounded_raw_bytes_with_stale_cursor_and_restart_separation() -> Result<()> {
+    let state = TerminalState {
+        id: "one".into(),
+        running: true,
+        foreground_job: false,
+        exit_code: None,
+        signal: None,
+        error: None,
+    };
+    let mut output = Output::default();
+    let bytes: Vec<_> = (0..OUTPUT_LIMIT * 3).map(|n| (n % 256) as u8).collect();
+    output.append(&bytes);
+    assert_eq!(output.bytes.len(), OUTPUT_LIMIT);
+    let first = output.read(state.clone(), 0)?;
+    assert!(first.truncated);
+    assert_eq!(first.offset, (bytes.len() - OUTPUT_LIMIT) as u64);
+    assert_eq!(first.bytes, bytes[bytes.len() - OUTPUT_LIMIT..][..IO_LIMIT]);
+    let next = output.read(state.clone(), first.next_offset)?;
+    assert!(!next.truncated);
+    assert_eq!(next.offset, first.next_offset);
+    assert_eq!(
+        next.bytes,
+        bytes[next.offset as usize..next.next_offset as usize]
+    );
+    assert!(output.read(state, output.total + 1).is_err());
+    Ok(())
+}
+
+#[test]
+fn foreground_background_and_stopped_jobs_are_owned_beyond_the_shell_group() -> Result<()> {
+    let (_root, mut store, task) = fixture()?;
+    let mut terminal = shell(&mut store, task.id)?;
+    send(
+        &terminal,
+        b"print -r -- $$ > shell; /bin/sleep 30 & print -r -- $! > background\n",
+    )?;
+    until(|| Ok(task.workspace.join("background").exists()))?;
+    until(|| terminal.has_work())?;
+    let background: i32 = fs::read_to_string(task.workspace.join("background"))?
+        .trim()
+        .parse()?;
+    let shell: i32 = fs::read_to_string(task.workspace.join("shell"))?
+        .trim()
+        .parse()?;
+    // SAFETY: getpgid/getsid inspect PIDs and do not retain memory.
+    assert_ne!(unsafe { libc::getpgid(background) }, shell);
+    // SAFETY: getsid takes only the fixture PID.
+    assert_eq!(unsafe { libc::getsid(background) }, shell);
+    // SAFETY: the fixture owns this live PID; SIGSTOP exercises job cleanup.
+    assert_eq!(unsafe { libc::kill(background, libc::SIGSTOP) }, 0);
+    assert!(terminal.has_work()?);
+    send(&terminal, b"/bin/sleep 30\n")?;
+    until(|| Ok(terminal.state()?.foreground_job))?;
+    terminal.close()?;
+    // No shell PID can be reused while its child handle remains owned. After
+    // cleanup both original identities must be gone or unreaped zombies.
+    assert!(!supervisor::terminal_test_alive(background)?);
+    assert!(!supervisor::terminal_test_alive(shell)?);
+    assert!(ensure_workspace_idle(&task.workspace).is_ok());
+    Ok(())
+}
+
+#[test]
+fn shell_exit_cleans_background_jobs_and_reports_exit_status() -> Result<()> {
+    let (_root, mut store, task) = fixture()?;
+    let mut terminal = shell(&mut store, task.id)?;
+    send(
+        &terminal,
+        b"unsetopt HUP CHECK_JOBS; /bin/sleep 30 & print -r -- $! > child; exit 7\n",
+    )?;
+    until(|| Ok(task.workspace.join("child").exists()))?;
+    let child: i32 = fs::read_to_string(task.workspace.join("child"))?
+        .trim()
+        .parse()?;
+    until(|| Ok(!terminal.state()?.running))?;
+    assert_eq!(terminal.state()?.exit_code, Some(7));
+    assert!(!terminal.state()?.foreground_job);
+    assert!(!supervisor::terminal_test_alive(child)?);
+    assert!(terminal.write(b"echo stale\n".to_vec()).is_err());
+    terminal.close()?;
+    Ok(())
+}
+
+#[test]
+fn terminal_servers_have_an_owner_and_reject_stale_process_identities() -> Result<()> {
+    let (_root, mut store, task) = fixture()?;
+    fs::write(task.workspace.join("server.py"), "import socket,time\ns=socket.socket();s.bind(('127.0.0.1',0));s.listen()\nopen('port','w').write(str(s.getsockname()[1]))\nwhile True: time.sleep(.05)\n")?;
+    let mut terminal = shell(&mut store, task.id)?;
+    send(&terminal, b"/usr/bin/python3 server.py &\n")?;
+    until(|| Ok(task.workspace.join("port").exists()))?;
+    let port: u16 = fs::read_to_string(task.workspace.join("port"))?.parse()?;
+    let servers = terminal.servers()?;
+    let server = servers
+        .iter()
+        .find(|s| s.endpoints.iter().any(|e| e.port == port))
+        .context("missing server")?;
+    assert!(matches!(server.owner, crate::ServerOwner::Terminal));
+    assert!(server.reference.attempt_id.is_none() && server.role.is_none());
+    assert_eq!(
+        server.reference.terminal_id.as_deref(),
+        Some(terminal.id.as_str())
+    );
+    let mut stale = server.reference.process.clone();
+    stale.started_microseconds += 1;
+    assert!(terminal.stop_server(stale).is_err());
+    terminal.stop_server(server.reference.process.clone())?;
+    assert!(terminal.servers()?.is_empty());
+    terminal.close()?;
+    Ok(())
+}
+
+#[test]
+fn hidden_output_drains_with_a_bound_and_never_enters_agent_history() -> Result<()> {
+    let (_root, mut store, task) = fixture()?;
+    let mut terminal = shell(&mut store, task.id)?;
+    send(&terminal, br#"print -r -- 'private-terminal-payload'; /usr/bin/python3 -c 'import os; os.write(1, b"Z" * 1800000)'; print done > ready
+"#)?;
+    // No output reads while the command runs: the worker must drain it itself.
+    if let Err(error) = until(|| Ok(task.workspace.join("ready").exists())) {
+        let output = terminal.read(0)?;
+        anyhow::bail!(
+            "{error}; state={:?}; tail={}",
+            output.state,
+            String::from_utf8_lossy(&output.bytes[..output.bytes.len().min(256)])
+        );
+    }
+    let output = terminal.read(0)?;
+    assert!(output.truncated && output.bytes.len() <= IO_LIMIT);
+    assert!(output.next_offset > OUTPUT_LIMIT as u64);
+    assert!(terminal.write(vec![0; IO_LIMIT + 1]).is_err());
+    let history = serde_json::to_string(&store.thread_open(task.id, 50)?)?;
+    let events: String = store.db.query_row(
+        "SELECT coalesce(group_concat(data),'') FROM events",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(!history.contains("private-terminal-payload"));
+    assert!(!events.contains("private-terminal-payload"));
+    terminal.close()?;
+    Ok(())
+}
+
+#[test]
+fn workspace_mutation_waits_for_cleanup_and_unmatched_lifetimes_reconcile() -> Result<()> {
+    let (_root, mut store, task) = fixture()?;
+    let mut terminal = shell(&mut store, task.id)?;
+    assert!(ensure_workspace_idle(&task.workspace).is_err());
+    assert!(store.trash_task(task.id).is_err());
+    terminal.close()?;
+    store.trash_task(task.id)?;
+    store.restore_task(task.id)?;
+    store::audit(
+        &store.db,
+        task.id,
+        None,
+        "terminal_opened",
+        &serde_json::json!({"id":"old-host", "workspace":task.workspace}),
+    )?;
+    reconcile(&store)?;
+    reconcile(&store)?;
+    let closed: i64 = store.db.query_row("SELECT count(*) FROM events WHERE kind='terminal_closed' AND json_extract(data,'$.id')='old-host'", [], |r| r.get(0))?;
+    assert_eq!(closed, 1);
+    Ok(())
+}
+
+#[test]
+fn exec_replacement_is_foreground_work_without_a_new_pid_or_group() -> Result<()> {
+    let (_root, mut store, task) = fixture()?;
+    let mut terminal = shell(&mut store, task.id)?;
+    send(&terminal, b"print -r -- $$ > pid; exec /bin/sleep 30\n")?;
+    until(|| Ok(task.workspace.join("pid").exists()))?;
+    until(|| Ok(terminal.state()?.foreground_job))?;
+    assert!(
+        terminal.has_work()?,
+        "exec replacement must ask for quit confirmation"
+    );
+    let pid: i32 = fs::read_to_string(task.workspace.join("pid"))?
+        .trim()
+        .parse()?;
+    // SAFETY: both functions inspect the fixture's retained, unreaped PID.
+    assert_eq!(unsafe { libc::getpgid(pid) }, pid);
+    // SAFETY: getsid only inspects the fixture PID.
+    assert_eq!(unsafe { libc::getsid(pid) }, pid);
+    terminal.close()?;
+    Ok(())
+}
+
+#[test]
+fn hardlink_aliases_of_the_shell_executable_are_idle_at_the_prompt() -> Result<()> {
+    let (_root, mut store, task) = fixture()?;
+    let executable = task.workspace.join("shell-binary");
+    let alias = task.workspace.join("shell-alias");
+    crate::test_support::fixture_cache::compiled_copy(
+        &executable,
+        r#"
+#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+    FILE *ready = fopen("prompt-ready", "w");
+    if (!ready) return 1;
+    fclose(ready);
+    char bytes[256];
+    while (read(STDIN_FILENO, bytes, sizeof bytes) > 0) {}
+    return 0;
+}
+"#,
+    )?;
+    fs::hard_link(&executable, &alias)?;
+    let mut terminal = Terminal::spawn_shell(&mut store, task.id, 80, 24, &alias, &[])?;
+    if let Err(error) = until(|| Ok(task.workspace.join("prompt-ready").exists())) {
+        let output = terminal.read(0)?;
+        anyhow::bail!(
+            "{error}: {:?} {}",
+            output.state,
+            String::from_utf8_lossy(&output.bytes[..output.bytes.len().min(512)])
+        );
+    }
+    assert!(!terminal.has_work()?);
+    assert!(!terminal.state()?.foreground_job);
+    terminal.close()?;
+    Ok(())
+}
+
+#[test]
+fn an_unlinked_exec_program_remains_interruptible_and_reaped() -> Result<()> {
+    let (_root, mut store, task) = fixture()?;
+    let executable = task.workspace.join("waiting");
+    crate::test_support::fixture_cache::compiled_copy(
+        &executable,
+        r#"
+#include <signal.h>
+#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+    signal(SIGINT, SIG_DFL);
+    FILE *ready = fopen("unlinked-ready", "w");
+    if (!ready) return 1;
+    fclose(ready);
+    for (;;) pause();
+}
+"#,
+    )?;
+    let mut terminal = shell(&mut store, task.id)?;
+    send(&terminal, b"exec ./waiting\n")?;
+    until(|| Ok(task.workspace.join("unlinked-ready").exists()))?;
+    assert!(terminal.has_work()?);
+    fs::remove_file(executable)?;
+    thread::sleep(EXECUTABLE_INTERVAL + TICK);
+    assert!(
+        terminal.has_work()?,
+        "unknown executable remains active for quit"
+    );
+    assert_eq!(
+        terminal.write(vec![3])?,
+        1,
+        "advisory lookup must not block Ctrl-C"
+    );
+    until(|| Ok(!terminal.state()?.running))?;
+    assert_eq!(terminal.state()?.signal, Some(libc::SIGINT));
+    terminal.close()?;
+    Ok(())
+}
