@@ -9,7 +9,7 @@ import { effortLevel, level } from "../app/effort";
 import { stillMotion } from "../app/flight";
 import { approvalReason, at, flag, items, questionDraft, text, toolInput } from "../app/sheet";
 import { DraftPreview } from "../ui/FilePreview";
-import { useStore } from "../app/store";
+import { useStore, useStoreKeys } from "../app/store";
 import type { JSONValue } from "../native/schema";
 import type { ApprovalPrompt, Effort, ModelIdentity, QuestionOption, RoleReference, RoleSymbol, TeamProposal } from "../native/types";
 import { Chooser } from "../ui/Chooser";
@@ -21,6 +21,7 @@ import { composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { native } from "../native/host";
 import { autosize } from "../ui/messageBox";
 import { LimitCard } from "./LimitCard";
+import { useCanAct, useFocusedKey } from "./paneHooks";
 import type { TaskView } from "../app/taskView";
 
 
@@ -47,17 +48,18 @@ export function WaitSheet({ task }: { task: TaskView }) {
 
 function SheetContent({ task }: { task: TaskView }) {
   const s = useStore(task.store, (state) => state);
+  const canAct = useCanAct(task);
   const control = s.control;
   const prompt = control?.pending ?? null;
   const respond = (decision: "accept" | "decline", content?: JSONValue | null) =>
     task.action({ kind: "respondElicitation", decision, content });
   if (prompt && prompt.kind === "mcp_elicitation") {
-    return <ElicitationCard detail={prompt.detail} respond={respond} enabled={task.canAct(s)}
+    return <ElicitationCard detail={prompt.detail} respond={respond} enabled={canAct}
       draft={task.app.elicitationDraft(task.id, prompt)} />;
   }
   if (prompt && prompt.kind !== "mcp_elicitation" && answersInCard(prompt.kind)) {
     return <UserInputCard claude={prompt.kind === "claude_user_input"} detail={prompt.detail} respond={respond}
-      enabled={task.canAct(s)} draft={task.app.elicitationDraft(task.id, prompt)} />;
+      enabled={canAct} draft={task.app.elicitationDraft(task.id, prompt)} />;
   }
   if (prompt && prompt.kind.includes("cleanup")) return <StopChoices task={task} detail={prompt.detail} recovery={false} />;
   if (!prompt && control?.recovery && control.running !== true) {
@@ -73,22 +75,16 @@ function SheetContent({ task }: { task: TaskView }) {
 }
 
 // Keys 1–9 pick a row while the sheet, not a text field, has the keyboard.
-// Only the focused pane's sheet answers number keys.
-export function useNumberKeys(task: TaskView, count: number, choose: (index: number) => void): void {
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target?.closest("input, textarea, [contenteditable]") || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (task.app.focused() !== task) return;
-      const number = Number(event.key);
-      if (Number.isInteger(number) && number >= 1 && number <= count) {
-        event.preventDefault();
-        choose(number - 1);
-      }
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, [count, choose]);
+function useNumberKeys(count: number, choose: (index: number) => void): void {
+  useFocusedKey((event) => {
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("input, textarea, [contenteditable]") || event.metaKey || event.ctrlKey || event.altKey) return;
+    const number = Number(event.key);
+    if (Number.isInteger(number) && number >= 1 && number <= count) {
+      event.preventDefault();
+      choose(number - 1);
+    }
+  });
 }
 
 // Product decision: reserve at least one 22pt line plus 22pt padding for the
@@ -151,18 +147,14 @@ function OwnAnswerRow({ index, prompt, value, set, secret, submit }: {
 function SheetFooter({ skip, skipTitle = "Skip", title = "Answer", enabled, answer }: {
   skip?: () => void; skipTitle?: string; title?: string; enabled: boolean; answer: () => void;
 }) {
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      // A dialog over the sheet answers its own Return.
-      if (event.key !== "Enter" || event.defaultPrevented || modal.state.card !== null || composingKey(event) || event.metaKey || target?.closest("input, textarea, button")) return;
-      if (!enabled) return;
-      event.preventDefault();
-      answer();
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, [enabled, answer]);
+  useFocusedKey((event) => {
+    const target = event.target as HTMLElement | null;
+    // A dialog over the sheet answers its own Return.
+    if (event.key !== "Enter" || event.defaultPrevented || modal.state.card !== null || composingKey(event) || event.metaKey || target?.closest("input, textarea, button")) return;
+    if (!enabled) return;
+    event.preventDefault();
+    answer();
+  });
   return (
     <div class="sheet-footer">
       {skip ? <Button tactile="ghost" class="sheet-skip" onClick={skip}>{skipTitle}</Button> : null}
@@ -184,7 +176,7 @@ function SheetFooter({ skip, skipTitle = "Skip", title = "Answer", enabled, answ
 }
 
 function QuestionChoices({ task, question, options }: { task: TaskView; question: string; options: readonly QuestionOption[] }) {
-  const canAct = useStore(task.store, (s) => task.canAct(s));
+  const canAct = useCanAct(task);
   const [chosen, setChosen] = useState<number | null>(null);
   const [typed, setTyped] = useState("");
   const own = typed.trim();
@@ -194,7 +186,7 @@ function QuestionChoices({ task, question, options }: { task: TaskView; question
     if (chosen !== null && options[chosen]) task.answer(options[chosen]);
     else task.answerText(own);
   };
-  useNumberKeys(task, options.length, (index) => { setChosen(index); setTyped(""); });
+  useNumberKeys(options.length, (index) => { setChosen(index); setTyped(""); });
   const root = useStore(task.store, (s) => s.workspace?.path ?? null);
   const draft = questionDraft(options, chosen);
   return (
@@ -216,6 +208,7 @@ function QuestionChoices({ task, question, options }: { task: TaskView; question
 
 function ApprovalChoices({ task, prompt }: { task: TaskView; prompt: ApprovalPrompt }) {
   const s = useStore(task.store, (state) => state);
+  const canAct = useCanAct(task);
   const [chosen, setChosen] = useState<number | null>(null);
   const [typed, setTyped] = useState("");
   const choices = items(at(prompt.detail, "choices")).map((c) => ({ label: text(at(c, "label")), response: at(c, "response") ?? null }));
@@ -248,7 +241,7 @@ function ApprovalChoices({ task, prompt }: { task: TaskView; prompt: ApprovalPro
     if (choices.length === 0) task.action({ kind: "respond", accept: chosen === 0 });
     else task.action({ kind: "respondNative", response: choices[chosen]!.response });
   };
-  useNumberKeys(task, titles.length, (index) => { setChosen(index); setTyped(""); });
+  useNumberKeys(titles.length, (index) => { setChosen(index); setTyped(""); });
   const said = approvalReason(prompt.detail);
   return (
     <div class="sheet-body">
@@ -271,7 +264,7 @@ function ApprovalChoices({ task, prompt }: { task: TaskView; prompt: ApprovalPro
         <OwnAnswerRow index={titles.length + 1} prompt={`Tell ${task.askingRole(s).name} what to do instead`} value={typed}
           set={(value) => { setTyped(value); if (value) setChosen(null); }} submit={answer} />
       ) : null}
-      <SheetFooter enabled={task.canAct(s) && (chosen !== null || own !== "")} answer={answer} />
+      <SheetFooter enabled={canAct && (chosen !== null || own !== "")} answer={answer} />
     </div>
   );
 }
@@ -279,7 +272,7 @@ function ApprovalChoices({ task, prompt }: { task: TaskView; prompt: ApprovalPro
 // A run that may still be writing: what was seen running and whether it stopped.
 // A blocked recovery has one way on, stopping what is left and checking again.
 function StopChoices({ task, detail, recovery }: { task: TaskView; detail: JSONValue; recovery: boolean }) {
-  const canAct = useStore(task.store, (s) => task.canAct(s));
+  const canAct = useCanAct(task);
   const [chosen, setChosen] = useState<number | null>(null);
   const targets = items(at(detail, "targets"));
   const titles = recovery ? ["Stop and check"] : ["It stopped", "Not sure"];
@@ -289,7 +282,7 @@ function StopChoices({ task, detail, recovery }: { task: TaskView; detail: JSONV
     if (chosen === null) return;
     task.action(recovery ? { kind: "recover" } : { kind: "respond", accept: chosen === 0 });
   };
-  useNumberKeys(task, titles.length, setChosen);
+  useNumberKeys(titles.length, setChosen);
   const record = (command: string, directory: string, truncated: boolean, reference: { kind: "tool" | "command"; id: number } | null, key: number) => {
     const folder = basename(directory);
     const block = (
@@ -332,13 +325,14 @@ function StopChoices({ task, detail, recovery }: { task: TaskView; detail: JSONV
 // shows them; using them keeps queued messages for the next run.
 function OutsideChangesChoices({ task }: { task: TaskView }) {
   const s = useStore(task.store, (state) => state);
+  const canAct = useCanAct(task);
   const [chosen, setChosen] = useState<number | null>(null);
-  useNumberKeys(task, 1, setChosen);
+  useNumberKeys(1, setChosen);
   return (
     <div class="sheet-body">
       <SheetTitle tip="Queued messages stay; Resume sends them when you're ready.">Files changed outside this task</SheetTitle>
       <ChoiceRow index={1} title="Use current files" selected={chosen === 0} action={() => setChosen(0)} />
-      <SheetFooter enabled={task.canAct(s) && s.control?.running !== true && chosen !== null}
+      <SheetFooter enabled={canAct && s.control?.running !== true && chosen !== null}
         answer={() => task.action({ kind: "reconcileWorkspace" })} />
     </div>
   );
@@ -579,8 +573,7 @@ const isNew = (row: TeamRow) => row.proposed !== undefined && row.role === null;
 // The sheet is keyed by the proposal's revision, so rows start from it once.
 function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamProposal }) {
   const model = task.app;
-  const app = useStore(model.store, (state) => state);
-  const s = useStore(task.store, (state) => state);
+  const app = useStoreKeys(model.store, ["crews"]);
   useEffect(() => { if (app.crews === null) model.loadCrews(); }, []);
   const [rows, setRows] = useState<TeamRow[]>(() => proposalRows(proposal));
   const [editing, setEditing] = useState(false);
@@ -588,7 +581,7 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
   const list = useRef<HTMLDivElement>(null);
   const capabilities = model.modelChoices(app);
   const shown = rows.map((row) => ({ row, levels: effortLevelsFor(capabilities, row.model) }));
-  const canAct = task.canAct(s);
+  const canAct = useCanAct(task);
   const approvable = canAct && rows.length > 0
     && shown.every(({ row, levels }) => row.model !== null && (row.effort !== null || levels.length === 0));
   const change = (key: string, update: Partial<TeamRow>) =>

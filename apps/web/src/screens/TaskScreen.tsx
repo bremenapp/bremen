@@ -1,20 +1,21 @@
 // A task: its header, the conversation or a role's, what sits under it, and
 // the panel beside it. Split view shows two, side by side, each with its own.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { AppModel } from "../app/model";
 import { showPaneFile, type PanelFile } from "../app/pane";
 import { pathMatcher } from "../app/paths";
-import { useStore } from "../app/store";
+import { Store, useStore } from "../app/store";
 import type { TaskView } from "../app/taskView";
 import { rowTitle } from "../app/text";
 import { Button, Glyph, Icon } from "../ui/common";
-import { PathLinksContext } from "../ui/Markdown";
+import { PathLinksContext, type PathLinks } from "../ui/Markdown";
 import { ErrorLine } from "../ui/messageBox";
 import { Composer, LeadStopRow, ServerStrip, UsageStrip } from "./Composer";
 import { PaneButton, TaskPanel } from "./panel/Panel";
 import { Result } from "./thread/Result";
 import { RoleConversation } from "./thread/RoleConversation";
 import { Thread } from "./thread/Thread";
+import { PaneContext } from "./paneHooks";
 import { WaitSheet } from "./WaitSheet";
 
 // The window's task panes. A pane takes the focus when the user clicks or
@@ -51,40 +52,42 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
   const [role, setRole] = useState<string | null>(null);
   const show = (next: PanelFile) => showPaneFile(task.panel, next);
   const shows = open && !bare;
-  usePathLinks(task, bare ? null : show);
+  const links = usePathLinks(task, bare ? null : show);
   return (
-    <PathLinksContext.Provider value={task.pathLinks}>
-      <div class="task-screen">
-        <div class="task-center sheet-screen" data-drop-zone>
-          {/* Product decision: a screen's header is 52pt; the title stops short of the island. */}
-          <header class="screen-bar">
-            <span class="task-title">{title}</span>
-            <span class="spacer" />
-            {bare ? null : (
-              <Button tactile="ghost" class="screen-bar-action" tip="Open Browser (⇧⌘B)" aria-label="Open Browser"
-                onClick={() => task.openBrowser()}>
-                <Glyph kind="globe" />
-              </Button>
+    <PaneContext.Provider value={task}>
+      <PathLinksContext.Provider value={links}>
+        <div class="task-screen">
+          <div class="task-center sheet-screen" data-drop-zone>
+            {/* Product decision: a screen's header is 52pt; the title stops short of the island. */}
+            <header class="screen-bar">
+              <span class="task-title">{title}</span>
+              <span class="spacer" />
+              {bare ? null : (
+                <Button tactile="ghost" class="screen-bar-action" tip="Open Browser (⇧⌘B)" aria-label="Open Browser"
+                  onClick={() => task.openBrowser()}>
+                  <Glyph kind="globe" />
+                </Button>
+              )}
+              {/* Open, the panel's header holds this button in the same window corner. */}
+              {!bare && !open ? <PaneButton panel={task.panel} open={false} /> : null}
+              {close ? (
+                <Button tactile="ghost" class="screen-bar-action" tip="Close" aria-label={`Close ${title}`} onClick={close}>
+                  <Icon name="xmark" size={11} />
+                </Button>
+              ) : null}
+            </header>
+            {role !== null ? (
+              <RoleConversation task={task} entryID={role} openFile={(call, basis) => show({ call, basis })} back={() => setRole(null)} />
+            ) : (
+              <Thread task={task} alone={alone} openRole={setRole}
+                result={<Result task={task} openFile={(path) => show(path === null ? null : { path })} />} />
             )}
-            {/* Open, the panel's header holds this button in the same window corner. */}
-            {!bare && !open ? <PaneButton panel={task.panel} open={false} /> : null}
-            {close ? (
-              <Button tactile="ghost" class="screen-bar-action" tip="Close" aria-label={`Close ${title}`} onClick={close}>
-                <Icon name="xmark" size={11} />
-              </Button>
-            ) : null}
-          </header>
-          {role !== null ? (
-            <RoleConversation task={task} entryID={role} openFile={(call, basis) => show({ call, basis })} back={() => setRole(null)} />
-          ) : (
-            <Thread task={task} alone={alone} openRole={setRole}
-              result={<Result task={task} openFile={(path) => show(path === null ? null : { path })} />} />
-          )}
-          <TaskBottom task={task} strip={role === null} />
+            <TaskBottom task={task} strip={role === null} />
+          </div>
+          {shows ? <TaskPanel view={task} file={file} select={(next) => task.panel.set({ file: next })} /> : null}
         </div>
-        {shows ? <TaskPanel view={task} file={file} select={(next) => task.panel.set({ file: next })} /> : null}
-      </div>
-    </PathLinksContext.Provider>
+      </PathLinksContext.Provider>
+    </PaneContext.Provider>
   );
 }
 
@@ -93,11 +96,12 @@ function TaskBottom({ task, strip }: { task: TaskView; strip: boolean }) {
   const model = task.app;
   const waits = useStore(task.store, (s) => task.waitsForUser(s));
   const limitWaiting = useStore(task.store, (s) => s.control?.limit_question?.waiting === true);
-  // One error line serves the window; it sits under the focused pane.
+  // The task's own failures sit under it; the app's sit under the focused pane.
   const focused = useStore(model.store, (s) => model.focused(s) === task);
   return (
     <div class={`task-bottom${waits ? " waits" : ""}`}>
       <div class="task-bottom-column">
+        <ErrorLine model={task} />
         {focused ? <ErrorLine model={model} /> : null}
         {strip && !waits ? <ServerStrip task={task} /> : null}
         <LeadStopRow task={task} />
@@ -116,7 +120,8 @@ function TaskBottom({ task, strip }: { task: TaskView; strip: boolean }) {
 // its diff, another workspace file as itself. Known files are the work
 // folder's files (as @ lists them) and the changed ones, deleted included.
 // Links are set again only when that list changes, not on every refresh.
-function usePathLinks(task: TaskView, show: ((file: PanelFile) => void) | null): void {
+function usePathLinks(task: TaskView, show: ((file: PanelFile) => void) | null): Store<{ links: PathLinks | null }> {
+  const links = useMemo(() => new Store<{ links: PathLinks | null }>({ links: null }), []);
   const root = useStore(task.store, (s) => task.openWorkspacePath(s));
   const changed = useStore(task.store, (s) => (s.changes?.files ?? []).map((f) => f.display_path).join("\n"));
   const [files, setFiles] = useState<ReadonlySet<string>>(new Set());
@@ -134,11 +139,12 @@ function usePathLinks(task: TaskView, show: ((file: PanelFile) => void) | null):
   useEffect(() => {
     if (!on) return;
     const changes = new Set(changed === "" ? [] : changed.split("\n"));
-    task.pathLinks.set({
+    links.set({
       links: {
         match: pathMatcher(root, (path) => changes.has(path) || files.has(path)),
         open: ({ path, line }) => open.current?.(changes.has(path) ? { path, line } : { view: path, line }),
       },
     });
   }, [root, changed, files, on]);
+  return links;
 }

@@ -6,7 +6,7 @@ import { replyFlight } from "../app/flight";
 import { clock, countdown, modelTitle, tokenCount } from "../app/format";
 import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
-import { useStore } from "../app/store";
+import { useStore, useStoreKeys } from "../app/store";
 import { Chooser, modelSections, type ChoiceSection } from "../ui/Chooser";
 import { Button, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, useNow } from "../ui/common";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
@@ -15,6 +15,7 @@ import { RoleTile } from "../ui/RoleTile";
 import { AutoChip, RoleChip, TeamChip } from "../ui/Who";
 import type { RoleIdentity } from "../native/types";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
+import { useCanAct, useFocusedKey } from "./paneHooks";
 
 // The message box. Who works sits on the line under it; where lives in the panel.
 export function Composer({ task }: { task: TaskView }) {
@@ -32,16 +33,12 @@ function MessageField({ task }: { task: TaskView }) {
   const s = useStore(task.store, (state) => state);
   const alone = useStore(model.store, (state) => model.aloneRole(task.id, state));
   const bare = useStore(model.store, (state) => model.isBare(task.id, state));
-  // Redraw when the app starts or ends a request, which canAct reads.
-  useStore(model.store, (state) => model.canAct(state));
   const field = useRef<HTMLTextAreaElement>(null);
-  const canAct = task.canAct(s);
+  const canAct = useCanAct(task);
   const sendable = canAct && (s.draft.trim() !== "" || s.attachments.length > 0);
   const stoppable = s.control?.can_cancel === true;
   // The Lead's suggested next message takes the placeholder's place; Tab fills it in.
   const suggestion = s.draft === "" && s.control?.next_instruction ? s.control.next_instruction : null;
-  const latest = useRef({ sendable, stoppable, canAct });
-  latest.current = { sendable, stoppable, canAct };
   // @ lists the task's work folder.
   const mentions = useMentions(model, bare ? null : s.workspace?.path ?? null, field, (text) => task.setDraft(text));
   const mentionsNow = useRef(mentions);
@@ -70,18 +67,13 @@ function MessageField({ task }: { task: TaskView }) {
   useEffect(() => {
     requestAnimationFrame(() => field.current?.focus());
   }, []);
-  // ⌘. stops what can be stopped in the focused pane.
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => {
-      if (event.metaKey && event.key === "." && model.focused() === task && latest.current.stoppable
-        && !latest.current.sendable && latest.current.canAct) {
-        event.preventDefault();
-        task.action({ kind: "cancel" });
-      }
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, []);
+  // ⌘. stops what can be stopped.
+  useFocusedKey((event) => {
+    if (event.metaKey && event.key === "." && stoppable && !sendable && canAct) {
+      event.preventDefault();
+      task.action({ kind: "cancel" });
+    }
+  });
 
   const keydown = (event: KeyboardEvent) => {
     if (mentions.keydown(event)) return;
@@ -125,7 +117,7 @@ function MessageField({ task }: { task: TaskView }) {
         onKeyUp={mentions.keyup}
         onClick={mentions.update}
         onBlur={mentions.close}
-        onPaste={(event) => pasteAttachments(event, model, false, task.id)}
+        onPaste={(event) => pasteAttachments(event, model, task.id)}
       />
       {mentions.pills(s.draft)}
     </div>
@@ -235,7 +227,7 @@ function WhoRow({ task }: { task: TaskView }) {
 
 function AloneActions({ task, role, noFolder }: { task: TaskView; role: RoleIdentity; noFolder: boolean }) {
   const model = task.app;
-  const app = useStore(model.store, (state) => state);
+  const app = useStoreKeys(model.store, ["crews", "home"]);
   const s = useStore(task.store, (state) => state);
   const capabilities = model.modelChoices(app);
   const chosen = s.chatSettings?.task_id === task.id ? s.chatSettings.model : null;
@@ -296,20 +288,21 @@ export function UsageStrip({ task }: { task: TaskView }) {
 // When the Lead stops: its tile, what happened and the one thing to do.
 export function LeadStopRow({ task: view }: { task: TaskView }) {
   const model = view.app;
-  const s = useStore(model.store, (state) => state);
-  const t = useStore(view.store, (state) => state);
+  const s = useStoreKeys(model.store, ["home", "older", "busy", "creation", "retryingTask", "workspaceRetry"]);
+  const control = useStore(view.store, (state) => state.control);
+  const waits = useStore(view.store, (state) => view.waitsForUser(state));
+  const canAct = useCanAct(view);
   const id = view.id;
   const task = model.taskRow(id, s);
   useEffect(() => {
     if (task?.prepared === false || task?.status?.kind === "stopped") model.loadWorkspaceRetry(id);
   }, [task?.status?.kind, s.creation?.state]);
-  const control = t.control;
   const limit = control?.limit_question;
   const waitingUntil = control?.waiting_until ?? (limit?.waiting ? limit.resets_ms : null);
   const provider = limit?.model.provider ?? view.chatModel()?.provider ?? null;
   const providerName = provider ? providers.name(provider) : "Lead";
   const resume = (title: "Resume" | "Try again") => (
-    <IconAction icon={title === "Resume" ? "play" : "refresh"} title={title} disabled={!view.canAct(t)}
+    <IconAction icon={title === "Resume" ? "play" : "refresh"} title={title} disabled={!canAct}
       onClick={() => view.action({ kind: control?.can_resume ? "resume" : "run" })} />
   );
   if (s.creation && creationActive(s.creation) && s.retryingTask === id) {
@@ -337,7 +330,7 @@ export function LeadStopRow({ task: view }: { task: TaskView }) {
         action={<span class="stop-countdown"><Glyph kind="clock" size={12} /><Countdown until={waitingUntil} /></span>} />
     );
   }
-  if (control?.running || view.waitsForUser(t)) return null;
+  if (control?.running || waits) return null;
   if (control?.lead_stop_reason === "signed_out") {
     return (
       <StopRow line={<><ProblemMark />{provider ? <ProviderMark provider={provider} size={6} /> : null}<span>{providerName} signed out</span></>}

@@ -6,6 +6,7 @@ import {
 } from "../../app/attemptFiles";
 import { clock } from "../../app/format";
 import type { TaskView } from "../../app/taskView";
+import { useCanAct } from "../paneHooks";
 import { useStore, useStoreKeys } from "../../app/store";
 import { steps } from "../../app/thread";
 import type { ReviewBasis } from "../../app/review";
@@ -31,7 +32,7 @@ function Conversation({ task, branch, render, openFile, back }: {
   task: TaskView; branch: TrunkBranch; render: ThreadRender; openFile: (file: FileChange, basis: ReviewBasis) => void; back: () => void;
 }) {
   const s = useStoreKeys(task.store, ["control", "connected", "busy", "workspace", "workspaceRestore"]);
-  useStore(task.app.store, (state) => task.app.canAct(state));
+  useCanAct(task);
   const control = s.control;
   const files = useAttemptFiles(task, branch.attemptID);
   const [actions, setActions] = useState(true);

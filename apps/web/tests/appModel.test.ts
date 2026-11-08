@@ -194,7 +194,7 @@ test("an invalid reply changes nothing on screen, blocks actions and keeps the d
   await host.reply("poll", { ...good, control: control({ session: "must-not-apply" }), thread: { entries: [] } });
   assert.equal(pane(model).store.state.connected, false);
   assert.equal(pane(model).canAct(), false);
-  assert.notEqual(model.store.state.error, null);
+  assert.notEqual(pane(model).store.state.error, null);
   assert.equal(pane(model).store.state.control, before);
   assert.equal(pane(model).thread.items, items);
   assert.equal(pane(model).thread.headRevision, 1);
@@ -551,9 +551,8 @@ test("split view: each pane opens, polls and sends for its own task; the sidebar
   const left = pane(model);
   // ⌥-click opens the right pane beside the left one, which keeps its view.
   model.openInSplit(2);
-  const opening = host.request("open_task");
-  assert.equal(opening.task_id, 2);
-  assert.equal(opening.replace, undefined);
+  assert.equal(host.request("open_task").task_id, 2);
+  assert.equal(host.sentCount("close_view"), 0);
   await host.reply("open_task", taskView("two"));
   const right = pane(model);
   assert.deepEqual(model.store.state.panes, [left, right]);
@@ -580,14 +579,15 @@ test("split view: each pane opens, polls and sends for its own task; the sidebar
   model.openTask(1);
   assert.equal(model.store.state.focus, 0);
   assert.equal(host.count("open_task"), 0);
+  // The left pane shows task 3 and the core closes task 1's view.
   model.openTask(3);
-  const replacing = host.request("open_task");
-  assert.deepEqual([replacing.task_id, replacing.replace], [3, 1]);
+  assert.equal(host.request("open_task").task_id, 3);
+  await waitFor(() => host.sentCount("close_view") === 1, "close_view");
   await host.reply("open_task", taskView("three"));
   assert.deepEqual(model.store.state.panes.map((p) => p.id), [3, 2]);
   // Closing a pane closes its view in the core; the other takes the window.
   model.closePane(0);
-  await waitFor(() => host.sentCount("close_view") === 1, "close_view");
+  await waitFor(() => host.sentCount("close_view") === 2, "close_view");
   assert.deepEqual(model.store.state.panes, [right]);
   assert.equal(model.store.state.selected, 2);
   assert.equal(split(), false);

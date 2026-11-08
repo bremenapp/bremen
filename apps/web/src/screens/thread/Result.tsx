@@ -4,6 +4,7 @@
 import { basename, dirname } from "../../app/format";
 import { restoreAction, restoreFailed, restoreText } from "../../app/model";
 import type { TaskView } from "../../app/taskView";
+import { useCanAct } from "../paneHooks";
 import { useStore, useStoreKeys } from "../../app/store";
 import { native } from "../../native/host";
 import type { FileChange, TaskPullRequest } from "../../native/types";
@@ -102,7 +103,7 @@ export function PullRequestGlyph({ state, size = 11 }: { state: TaskPullRequest[
 
 function WorkspaceRestoreLine({ task }: { task: TaskView }) {
   const s = useStoreKeys(task.store, ["workspaceRestore", "control", "busy", "connected", "workspace"]);
-  useStore(task.app.store, (state) => task.app.canAct(state));
+  useCanAct(task);
   const failure = task.rewindFailure;
   const status = task.workspaceRestoreNotice(s);
   if (!task.restoringFiles && !failure && !status) return null;

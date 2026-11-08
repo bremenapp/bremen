@@ -82,7 +82,7 @@ fn quota_fixture(mode: &str, limits: BTreeMap<String, f64>) -> Result<(Project, 
         })?;
     }
     p.pin_fixture_team(host.store.default_crew()?.reference)?;
-    host.dispatch(Request::PrepareTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::PrepareTask { task_id: p.task.id })?;
     Ok((p, host))
 }
 fn snapshot(host: &AppHost) -> Result<Snapshot> {
@@ -273,7 +273,7 @@ fn settings_tasks_and_teams_survive_restart_without_execution() -> Result<()> {
         reopened.settings.projects,
         vec![p.workspace.canonicalize()?]
     );
-    reopened.dispatch(Request::OpenTask { task_id: id, replace: None })?;
+    reopened.dispatch(Request::OpenTask { task_id: id })?;
     // Reopening the app never runs a task again.
     assert!(!snapshot(&reopened)?.running);
     assert_eq!(reopened.store.report(id)?.attempts.len(), attempts);
@@ -328,7 +328,10 @@ fn project_preferences_preserve_tasks_menu_and_history_across_restart() -> Resul
     for field in ["tasks", "projects", "response_needed"] {
         assert_eq!(hidden[field], before[field]);
     }
-    assert_eq!(host.current(host.views.last().unwrap().0, None, None)?["thread"], timeline);
+    assert_eq!(
+        host.current(host.views.last().unwrap().0, None, None)?["thread"],
+        timeline
+    );
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
     host.dispatch(Request::Shutdown {})?;
     drop(host);
@@ -343,8 +346,11 @@ fn project_preferences_preserve_tasks_menu_and_history_across_restart() -> Resul
         host.home(Some(1))?["project_preferences"],
         hidden["project_preferences"]
     );
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
-    assert_eq!(host.current(host.views.last().unwrap().0, None, None)?["thread"], timeline);
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
+    assert_eq!(
+        host.current(host.views.last().unwrap().0, None, None)?["thread"],
+        timeline
+    );
     assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
     for name in [Some(" \n\t".into()), None] {
@@ -490,7 +496,7 @@ fn detached_approval_requires_new_session_and_shutdown_stops_hidden_writer() -> 
             limits: BTreeMap::new(),
         })
         .is_err());
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     let fresh = snapshot(&host)?;
     assert_ne!(old.session, fresh.session);
     assert_eq!(
@@ -525,7 +531,7 @@ fn detached_approval_requires_new_session_and_shutdown_stops_hidden_writer() -> 
     std::thread::sleep(Duration::from_millis(2200));
     assert!(!p.workspace.join("late-write").exists());
     let mut host = AppHost::open(p.root.path())?;
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     assert!(!snapshot(&host)?.running);
     assert!(snapshot(&host)?.recovery.is_none());
     assert_eq!(host.store.report(p.task.id)?.attempts.len(), 1);
@@ -585,7 +591,7 @@ fn failed_shutdown_keeps_claim_and_retries_persistence() -> Result<()> {
     assert!(!snapshot(&host)?.running);
     assert!(host.runtime.has_active_work()); // Cancellation still needs saving.
     assert!(host
-        .dispatch(Request::OpenTask { task_id: p.task.id, replace: None })
+        .dispatch(Request::OpenTask { task_id: p.task.id })
         .is_err());
     db.execute_batch("DROP TRIGGER reject_cancel;")?;
     host.dispatch(Request::Shutdown {})?;
@@ -625,7 +631,7 @@ fn followup_is_persisted_and_cancel_survives_restart() -> Result<()> {
     wait(&host, |s| !s.running)?;
     drop(host);
     let mut host = AppHost::open(p.root.path())?;
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     assert!(!snapshot(&host)?.running);
     assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
     assert!(host.store.commands(p.task.id)?.is_empty());
@@ -720,7 +726,7 @@ fn web_ui_fixture() -> Result<()> {
     let created = host.finish_creation(operation, true)?;
     ensure!(created["state"] == "ready", "{created}");
     approve_fixture_file(&mut host)?;
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     command(&p, &host, "import time; time.sleep(600)")?;
     let s = snapshot(&host)?;
     apply(
@@ -752,7 +758,7 @@ fn web_ui_limit_fixture() -> Result<()> {
         max_percent: 90.0,
         limits: BTreeMap::new(),
     })?;
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     p.mode(FixtureProvider::Codex, "quota-high")?;
     run(&mut host)?;
     wait(&host, |s| s.waiting_until.is_some())?;
@@ -860,11 +866,10 @@ fn web_panel_fixture() -> Result<()> {
         ]))?,
     )?;
     for task in &tasks {
-        host.dispatch(Request::PrepareTask { task_id: task.id, replace: None })?;
+        host.dispatch(Request::PrepareTask { task_id: task.id })?;
     }
     host.dispatch(Request::OpenTask {
         task_id: tasks[0].id,
-        replace: None,
     })?;
     run(&mut host)?;
     approve_fixture_file(&mut host)?;
@@ -891,7 +896,6 @@ fn web_panel_fixture() -> Result<()> {
     )?;
     host.dispatch(Request::OpenTask {
         task_id: tasks[1].id,
-        replace: None,
     })?;
     run(&mut host)?;
     approve_fixture_file(&mut host)?;
@@ -914,7 +918,7 @@ fn trash_detaches_controllers_and_restore_does_not_execute() -> Result<()> {
     let home = host.dispatch(Request::TrashTask { task_id: p.task.id })?;
     assert!(home["tasks"].as_array().unwrap().is_empty());
     assert!(host
-        .dispatch(Request::OpenTask { task_id: p.task.id, replace: None })
+        .dispatch(Request::OpenTask { task_id: p.task.id })
         .is_err());
     assert!(host
         .dispatch(Request::Poll {
@@ -928,7 +932,7 @@ fn trash_detaches_controllers_and_restore_does_not_execute() -> Result<()> {
     let trash = host.dispatch(Request::Trash { before: None })?;
     assert_eq!(trash["tasks"][0]["task"]["id"], p.task.id);
     host.dispatch(Request::RestoreTask { task_id: p.task.id })?;
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     assert!(!snapshot(&host)?.running);
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
     Ok(())
@@ -965,7 +969,7 @@ fn trash_cancels_a_pending_approval_before_hiding_the_task() -> Result<()> {
     assert!(!host.runtime.has_active_work());
     assert!(!p.workspace.join("must-not-run").exists());
     host.dispatch(Request::RestoreTask { task_id: p.task.id })?;
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     assert!(!snapshot(&host)?.running);
     assert!(respond(&mut host, &pending).is_err());
     assert!(host.store.commands(p.task.id)?.is_empty());
@@ -991,10 +995,10 @@ fn failed_trash_can_reopen_without_losing_cancellation_or_replaying_approval() -
         .connect(client, Some(&p.workspace), 90.0, &BTreeMap::new())
         .is_err());
     assert!(host
-        .dispatch(Request::OpenTask { task_id: p.task.id, replace: None })
+        .dispatch(Request::OpenTask { task_id: p.task.id })
         .is_err());
     db.execute_batch("DROP TRIGGER reject_cancel;")?;
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     // The joined worker could not finish the attempt: the cancellation is
     // saved, and recovery settles the owned process before trashing.
     assert_eq!(host.store.task(p.task.id)?.state, TaskState::Stopping);
@@ -1021,7 +1025,7 @@ fn failed_trash_can_reopen_without_losing_cancellation_or_replaying_approval() -
     assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
     host.dispatch(Request::TrashTask { task_id: p.task.id })?;
     host.dispatch(Request::RestoreTask { task_id: p.task.id })?;
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     assert_eq!(host.store.task(p.task.id)?.state, TaskState::Interrupted);
     assert!(!snapshot(&host)?.running);
     Ok(())
@@ -1275,7 +1279,7 @@ fn native_host_answers_limit_questions_through_text_and_structured_requests() ->
             let waiting = wait(&host, |s| {
                 s.waiting_until.is_some() && s.pending_messages == 0
             })?;
-            host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+            host.dispatch(Request::OpenTask { task_id: p.task.id })?;
             let reopened = wait(&host, |s| s.waiting_until.is_some())?;
             assert_eq!(reopened.workflow_revision, waiting.workflow_revision);
             assert_eq!(reopened.waiting_until, waiting.waiting_until);
@@ -1299,7 +1303,7 @@ fn native_host_answers_limit_questions_through_text_and_structured_requests() ->
         host.dispatch(Request::Shutdown {})?;
         drop(host);
         let mut reopened = AppHost::open(p.root.path())?;
-        reopened.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+        reopened.dispatch(Request::OpenTask { task_id: p.task.id })?;
         let restored = snapshot(&reopened)?;
         assert!(!restored.running);
         assert!(restored.waiting_until.is_none());
@@ -1322,7 +1326,7 @@ fn a_limit_offers_connected_models_without_reading_other_accounts_before_the_run
         max_percent: 90.0,
         limits: BTreeMap::new(),
     })?;
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     // From here on, every launch of the Claude CLI leaves a line.
     let claude = other.executable.parent().unwrap();
     fs::write(claude.join("trace-metadata"), "")?;
@@ -1364,7 +1368,7 @@ fn connecting_a_model_refreshes_the_pending_limit_question_without_execution() -
         max_percent: 90.0,
         limits: BTreeMap::new(),
     })?;
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     let refreshed = snapshot(&host)?;
     let choices = host.store.limit_question(p.task.id)?.unwrap();
     assert!(!choices.models.is_empty());
@@ -1380,7 +1384,7 @@ fn connecting_a_model_refreshes_the_pending_limit_question_without_execution() -
             Some(original.workflow_revision)
         )
         .is_err());
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     assert_eq!(
         snapshot(&host)?.workflow_revision,
         refreshed.workflow_revision
@@ -1456,7 +1460,7 @@ fn handled_limit_reply_does_not_leave_a_completed_task_cancellable() -> Result<(
     // Pause the automatic wait as closing the app does, then let the reset
     // pass; dispatch must still use fresh admission.
     host.runtime.end_limit_waits()?;
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     let question = snapshot(&host)?;
     let db = rusqlite::Connection::open(&p.db)?;
     db.execute(
@@ -1611,7 +1615,7 @@ fn role_and_team_requests_preserve_models_revisions_and_task_history() -> Result
             session: "wrong".into()
         })
         .is_err());
-    host.dispatch(Request::PrepareTask { task_id: task.id, replace: None })?;
+    host.dispatch(Request::PrepareTask { task_id: task.id })?;
     let session = snapshot(&host)?.session;
     let pinned: CrewRevision = serde_json::from_value(host.dispatch(Request::TaskExecution {
         task_id: task.id,
@@ -1764,7 +1768,7 @@ fn structured_limit_switch_uses_current_choices_and_preserves_starting_team() ->
         max_percent: 90.,
         limits: BTreeMap::new(),
     })?;
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     let current = snapshot(&host)?;
     let model = current.limit_question.as_ref().unwrap().models[0]
         .model
@@ -1866,7 +1870,7 @@ fn task_view_exposes_only_current_native_steps() -> Result<()> {
     assert_eq!(plan.steps[1].status, NativePlanStatus::InProgress);
     assert_eq!(plan.steps[2].status, NativePlanStatus::Pending);
     host.dispatch(Request::Detach {})?;
-    let reattached = host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    let reattached = host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     assert_eq!(reattached["control"]["running"], true);
     assert_eq!(
         reattached["control"]["native_plan"],
@@ -1875,7 +1879,7 @@ fn task_view_exposes_only_current_native_steps() -> Result<()> {
     fs::write(p.root.path().join("codex/turn-release"), "")?;
     let done = wait(&host, |s| !s.running && s.question.is_some())?;
     assert!(done.native_plan.is_none());
-    let reopened = host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    let reopened = host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     assert!(reopened["control"].get("task_plan").is_none());
     assert!(reopened["control"]["native_plan"].is_null());
     host.dispatch(Request::Shutdown {})?;
@@ -2237,7 +2241,7 @@ fn crew_and_task_replies_expose_core_tool_availability_for_each_role() -> Result
         &workspace,
         Some(crew.reference.id),
     )?;
-    host.dispatch(Request::PrepareTask { task_id: task.id, replace: None })?;
+    host.dispatch(Request::PrepareTask { task_id: task.id })?;
     let session = snapshot(&host)?.session;
     let task_reply = host.dispatch(Request::TaskExecution {
         task_id: task.id,
@@ -2261,7 +2265,7 @@ fn crew_and_task_replies_expose_core_tool_availability_for_each_role() -> Result
 fn usage_contract_replies() -> Result<Vec<Value>> {
     let (p, mut host) = fixture()?;
     let db = rusqlite::Connection::open(&p.db)?;
-    let mut replies = vec![host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?];
+    let mut replies = vec![host.dispatch(Request::OpenTask { task_id: p.task.id })?];
     assert_eq!(replies[0]["report"]["tokens"], json!([]));
     for (index, (provider, role, outcome)) in [
         ("primary", "implementation", Outcome::Failed),
@@ -2405,7 +2409,7 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
             "UPDATE attempts SET data=?1 WHERE id=?2",
             rusqlite::params![serde_json::to_string(&attempt)?, attempt.id],
         )?;
-        let opened = host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+        let opened = host.dispatch(Request::OpenTask { task_id: p.task.id })?;
         for state_only in [Some(false), Some(true)] {
             let polled = host.dispatch(Request::Poll {
                 task_id: p.task.id,
@@ -2731,7 +2735,7 @@ fn automatic_creation_uses_default_or_chosen_branch_and_reopening_reuses_workspa
         )?;
         assert_eq!(finish_creation(&mut host, &id)?, done);
         host.dispatch(Request::Detach {})?;
-        host.dispatch(Request::OpenTask { task_id, replace: None })?;
+        host.dispatch(Request::OpenTask { task_id })?;
         assert_eq!(host.store.task(task_id)?.workspace, task.workspace);
         wait(&host, |s| !s.running)?;
     }
@@ -2878,14 +2882,14 @@ fn pending_creation_cannot_be_prepared_or_trashed_through_saved_task_routes() ->
         // The home list can see this saved task before the creation result is accepted.
         assert!(host.store.task(task_id).is_ok());
         assert!(
-            host.dispatch(Request::PrepareTask { task_id, replace: None }).is_err(),
+            host.dispatch(Request::PrepareTask { task_id }).is_err(),
             "pending creation was prepared through the saved-task route"
         );
-        assert!(host.dispatch(Request::OpenTask { task_id, replace: None }).is_err());
+        assert!(host.dispatch(Request::OpenTask { task_id }).is_err());
         assert!(host.dispatch(Request::TrashTask { task_id }).is_err());
         assert!(host.store.workflow(task_id)?.is_none());
         // Existing tasks remain available while a different task is being created.
-        host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+        host.dispatch(Request::OpenTask { task_id: p.task.id })?;
         host.dispatch(Request::CancelTaskCreation {
             operation_id: id.clone(),
         })?;
@@ -3415,7 +3419,7 @@ fn legacy_cleanup_cannot_block_saved_connections_or_traverse_a_relocated_cache()
 #[test]
 fn polls_omit_only_unchanged_reports_and_still_reject_stale_views() -> Result<()> {
     let (p, mut host) = fixture()?;
-    let opened = host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    let opened = host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     let session = opened["control"]["session"].as_str().unwrap().to_owned();
     let revision = opened["report_revision"].as_i64().unwrap();
     for state_only in [None, Some(true)] {
@@ -4277,8 +4281,8 @@ fn retired_antigravity_settings_and_task_history_open_without_the_cli() -> Resul
     Ok(())
 }
 
-/// Split view: each pane's task keeps its own view, and replacing or closing
-/// one pane leaves the other pane's session valid.
+/// Split view: each pane's task keeps its own view, and closing one pane's
+/// view leaves the other pane's session valid.
 #[test]
 fn split_views_keep_the_other_pane() -> Result<()> {
     let (p, mut host) = fixture()?;
@@ -4311,21 +4315,14 @@ fn split_views_keep_the_other_pane() -> Result<()> {
             report_revision: None,
         })
     };
-    let a_session = session(&host.dispatch(Request::OpenTask {
-        task_id: a,
-        replace: None,
-    })?);
-    let b_session = session(&host.dispatch(Request::PrepareTask {
-        task_id: b,
-        replace: None,
-    })?);
+    let a_session = session(&host.dispatch(Request::OpenTask { task_id: a })?);
+    let b_session = session(&host.dispatch(Request::PrepareTask { task_id: b })?);
     poll(&mut host, a, &a_session)?;
     poll(&mut host, b, &b_session)?;
 
-    let c_session = session(&host.dispatch(Request::PrepareTask {
-        task_id: c,
-        replace: Some(a),
-    })?);
+    // The left pane shows c instead of a.
+    host.dispatch(Request::CloseView { task_id: a })?;
+    let c_session = session(&host.dispatch(Request::PrepareTask { task_id: c })?);
     assert!(poll(&mut host, a, &a_session).is_err());
     poll(&mut host, b, &b_session)?;
     poll(&mut host, c, &c_session)?;

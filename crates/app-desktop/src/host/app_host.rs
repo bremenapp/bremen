@@ -252,17 +252,12 @@ pub(crate) enum Request {
     },
     PrepareTask {
         task_id: i64,
-        #[serde(default)]
-        replace: Option<i64>,
     },
-    /// Opens a task view. `replace` is the task the same pane showed before,
-    /// whose view closes; the other split pane's view stays.
+    /// Opens a view of a task beside any other open view, one per split pane.
     OpenTask {
         task_id: i64,
-        #[serde(default)]
-        replace: Option<i64>,
     },
-    /// Closes one task view, as when its split pane closes.
+    /// Closes one task view, as when its pane closes or shows another task.
     CloseView {
         task_id: i64,
     },
@@ -1465,15 +1460,6 @@ impl AppHost {
         self.current(task_id, None, None)
     }
 
-    // A pane that showed `replace` now shows `task_id`; the other pane's view stays.
-    fn open_task_in_pane(&mut self, task_id: i64, replace: Option<i64>) -> Result<Value> {
-        let view = self.open_task(task_id)?;
-        if let Some(previous) = replace.filter(|previous| *previous != task_id) {
-            self.close_view(previous);
-        }
-        Ok(view)
-    }
-
     pub(super) fn close_view(&mut self, task_id: i64) {
         self.views.retain(|(id, _)| *id != task_id);
     }
@@ -1483,7 +1469,7 @@ impl AppHost {
             .iter()
             .find(|(id, _)| *id == task_id)
             .map(|(_, controller)| controller)
-            .context("Reopen the task view")
+            .context(VIEW_CLOSED)
     }
 
     fn project_info(&self, project: &Path) -> Result<Value> {
@@ -1496,11 +1482,7 @@ impl AppHost {
     }
 
     pub(super) fn run_current(&mut self, task_id: i64) -> Result<()> {
-        let (_, controller) = self
-            .views
-            .iter_mut()
-            .find(|(id, _)| *id == task_id)
-            .context("Reopen the task view")?;
+        let controller = view_mut(&mut self.views, task_id)?;
         let snapshot = controller.snapshot()?;
         controller.apply(interactive::Action::Run {
             session: snapshot.session,
@@ -2105,11 +2087,11 @@ impl AppHost {
             }
             Request::PollTaskCreation { operation_id } => self.poll_creation(&operation_id),
             Request::CancelTaskCreation { operation_id } => self.stop_creation(&operation_id),
-            Request::PrepareTask { task_id, replace } => {
+            Request::PrepareTask { task_id } => {
                 self.prepare(task_id)?;
-                self.open_task_in_pane(task_id, replace)
+                self.open_task(task_id)
             }
-            Request::OpenTask { task_id, replace } => self.open_task_in_pane(task_id, replace),
+            Request::OpenTask { task_id } => self.open_task(task_id),
             Request::CloseView { task_id } => {
                 self.close_view(task_id);
                 Ok(json!({ "closed": true }))
@@ -2141,11 +2123,7 @@ impl AppHost {
                 }
             }
             Request::Action { task_id, action } => {
-                let (_, controller) = self
-                    .views
-                    .iter_mut()
-                    .find(|(id, _)| *id == task_id)
-                    .context("The task view changed")?;
+                let controller = view_mut(&mut self.views, task_id)?;
                 self.runtime.apply(controller, action)?;
                 Ok(json!({ "control": controller.snapshot()? }))
             }
@@ -2195,4 +2173,15 @@ pub(super) fn ensure_percent(value: f64) -> Result<()> {
         "The usage cap must be greater than 0 and at most 100"
     );
     Ok(())
+}
+
+const VIEW_CLOSED: &str = "Reopen the task view";
+
+// A free function, so a request can borrow one view and the runtime at once.
+fn view_mut(views: &mut [(i64, TaskController)], task_id: i64) -> Result<&mut TaskController> {
+    views
+        .iter_mut()
+        .find(|(id, _)| *id == task_id)
+        .map(|(_, controller)| controller)
+        .context(VIEW_CLOSED)
 }

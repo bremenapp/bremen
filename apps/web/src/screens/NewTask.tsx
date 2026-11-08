@@ -157,7 +157,7 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
                       send();
                     }
                   }}
-                  onPaste={(event) => pasteAttachments(event, model, true)} />
+                  onPaste={(event) => pasteAttachments(event, model, "new")} />
                 {mentions.pills(s.newRequest)}
               </div>
               <div class="message-row">

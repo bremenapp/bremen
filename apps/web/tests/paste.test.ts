@@ -28,7 +28,7 @@ test("a long paste is saved, attached, and its temporary copy removed", async ()
     clipboardData: { getData: () => text, items: [], types: ["text/plain"] },
     preventDefault: () => { prevented = true; },
   };
-  pasteAttachments(event as never, model as never, false);
+  pasteAttachments(event as never, model as never, 1);
   await settle();
   assert.equal(prevented, true);
   assert.deepEqual(attached, ["/tmp/bremen-paste-1/9/Pasted text, 200 lines.txt"]);
@@ -42,6 +42,6 @@ test("short text pastes into the box as usual", () => {
     clipboardData: { getData: () => "hello", items: [], types: ["text/plain"] },
     preventDefault: () => { prevented = true; },
   };
-  pasteAttachments(event as never, {} as never, false);
+  pasteAttachments(event as never, {} as never, 1);
   assert.equal(prevented, false);
 });

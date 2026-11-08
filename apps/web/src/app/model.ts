@@ -1,18 +1,17 @@
 // The page's app state and its link to the core: what the screens show and
 // when they read the core. The shell keeps only the window and macOS services.
-import { fly } from "./flight";
 import { call, native, NativeFailure, type ShellEvents } from "../native/host";
-import { actions, requests, type LimitChoice, type NativeRequest, type RoleBinding, type TaskAction, type TeamApproval } from "../native/requests";
+import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type TeamApproval } from "../native/requests";
 import type { JSONValue } from "../native/schema";
 import type {
-  AccountUse, ApprovalPrompt, ArchiveReply, ChatSettingsReply, ClientConfiguration, ControlSnapshot, CreatedTaskReply,
+  AccountUse, ApprovalPrompt, ArchiveReply, ClientConfiguration, ControlSnapshot, CreatedTaskReply,
   CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
-  ProviderConnectionInfo, ProviderUsage, QuestionOption, RoleDefinition, RoleIdentity, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
-  StorageStatus, TaskCreation, TaskPlanData, TaskRow, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch,
-  TrashReply, UsageAccount, WorkspaceChanges, WorkspaceLocation, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
+  ProviderConnectionInfo, ProviderUsage, RoleDefinition, RoleIdentity, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
+  StorageStatus, TaskCreation, TaskRow, TaskViewReply,
+  TrashReply, UsageAccount, WorkspaceChanges, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
 } from "../native/types";
 import { menuBarTasks, TaskAlerts } from "./alerts";
-import { basename, sameModel, usageFresh } from "./format";
+import { basename, usageFresh } from "./format";
 import type { WorkspaceEntry } from "./mention";
 import { Store } from "./store";
 import { TaskView } from "./taskView";
@@ -134,6 +133,35 @@ export class RefreshRead {
   }
 }
 
+// One timer for a set of reads: it fires at the earliest time a read is due,
+// and never sooner than 100 ms from now, so bursts of change notices share one
+// pass. Earlier schedules win; a later one leaves the timer as it is.
+export class RefreshTimer {
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private deadline: number | null = null;
+  schedule(deadlines: readonly number[], run: () => void): void {
+    if (deadlines.length === 0) return;
+    const deadline = Math.max(Math.min(...deadlines), performance.now() + 100);
+    if (this.deadline !== null && this.deadline <= deadline) return;
+    this.stop();
+    this.deadline = deadline;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.deadline = null;
+      run();
+    }, deadline - performance.now());
+  }
+  // Every read that is wanted and not on its way.
+  static due(reads: readonly RefreshRead[]): number[] {
+    return reads.filter((r) => r.needed && !r.inFlight).map((r) => r.readyAt);
+  }
+  stop(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    this.deadline = null;
+  }
+}
+
 const usageKey = (provider: string, account: string) => `${provider}/${account}`;
 
 // Metadata from the latest host response, shared by model menus and usage marks.
@@ -175,12 +203,12 @@ export class AppModel {
     return this.store.state;
   }
   private set(patch: Partial<AppState>): void {
+    const before = this.s;
     this.store.set(patch);
     // The tasks shown to an active app clear their delivered notifications as
     // soon as they show, not at the next Home read.
-    if (("visible" in patch || "screen" in patch || "panes" in patch || "active" in patch) && this.s.home) {
-      this.notificationsSeen(this.s.home);
-    }
+    const seen = (["visible", "screen", "panes", "active"] as const).some((key) => before[key] !== this.s[key]);
+    if (seen && this.s.home) this.notificationsSeen(this.s.home);
   }
   private notificationsSeen(home: HomeReply): void {
     const prefs = home.notifications;
@@ -200,8 +228,7 @@ export class AppModel {
 
   private homeRefresh = new RefreshRead();
   private storageRefresh = new RefreshRead();
-  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
-  private refreshDeadline: number | null = null;
+  private refreshTimer = new RefreshTimer();
   private reattachRequested = false;
   private drafts = new Map<number, string>();
   private attachmentDrafts = new Map<number, TaskAttachment[]>();
@@ -460,27 +487,19 @@ export class AppModel {
   private scheduleRefresh(): void {
     const s = this.s;
     if (!s.opened || s.closing || s.busy) return;
-    const reads = [this.homeRefresh, this.storageRefresh];
-    const deadlines = reads.filter((r) => r.needed && !r.inFlight).map((r) => r.readyAt);
+    const deadlines = RefreshTimer.due([this.homeRefresh, this.storageRefresh]);
     const usage = this.nextUsageRead();
     if (usage !== null) deadlines.push(usage);
-    if (deadlines.length === 0) return;
-    const deadline = Math.max(Math.min(...deadlines), performance.now() + 100);
-    if (this.refreshDeadline !== null && this.refreshDeadline <= deadline) return;
-    if (this.refreshTimer !== null) clearTimeout(this.refreshTimer);
-    this.refreshDeadline = deadline;
-    // One timer and at most one outstanding read of each scope. Failed reads
-    // back off independently; a missing task view cannot freeze the app summary.
-    this.refreshTimer = setTimeout(() => {
-      this.refreshTimer = null;
-      this.refreshDeadline = null;
+    // At most one outstanding read of each scope. Failed reads back off
+    // independently; a missing task view cannot freeze the app summary.
+    this.refreshTimer.schedule(deadlines, () => {
       const s = this.s;
       if (!s.opened || s.closing || s.busy) return;
       if (s.visible && s.active) this.refreshUsage(this.scheduledUsage());
       if (this.homeRefresh.ready) this.readHome();
       if (this.storageRefresh.ready) this.readStorage();
       this.scheduleRefresh();
-    }, deadline - performance.now());
+    });
   }
   private readStorage(): void {
     this.storageRefresh.begin();
@@ -685,34 +704,28 @@ export class AppModel {
   closePane(index: number): void {
     const pane = this.s.panes[index];
     if (!pane || this.s.panes.length < 2) return;
-    pane.close();
     void call(requests.closeView(pane.id)).catch(() => {});
-    this.setPanes(this.s.panes.filter((_, i) => i !== index), 0);
+    this.dropPane(pane.id);
   }
   private setPanes(panes: readonly TaskView[], focus: number): void {
     const split = panes.length > 1;
     if (split !== this.s.panes.length > 1) void native.setSplit(split);
-    this.set({ panes, focus, selected: panes[focus]?.id ?? null });
+    this.set({ panes, focus, selected: panes[focus]?.id ?? null, screen: "work" });
   }
-  // A pane shows a new view of `id`, keeping its panel's place.
-  private showInPane(index: number, id: number, prepare: boolean, view?: TaskViewReply): TaskView {
+  // A pane shows a new view of `id`, keeping its panel's place. The core
+  // closes the old task's view unless the same task opens again.
+  private showInPane(index: number, id: number, prepare: boolean, view?: TaskViewReply): void {
     const old = this.s.panes[index];
     old?.close();
+    if (old && old.id !== id) void call(requests.closeView(old.id)).catch(() => {});
     const pane = new TaskView(this, id, old?.panel.state);
     const panes = [...this.s.panes];
     panes[index] = pane;
     this.setPanes(panes, index);
-    this.set({ screen: "work" });
-    if (view) {
-      // The core opened this view itself; the old one closes unless it is the same task.
-      if (old && old.id !== id) void call(requests.closeView(old.id)).catch(() => {});
-      pane.adopt(view);
-    } else {
-      pane.open(prepare, old?.id);
-    }
-    return pane;
+    if (view) pane.adopt(view);
+    else pane.open(prepare);
   }
-  // Removes a task's pane after it leaves the list.
+  // Removes a task's pane; the first pane left takes the focus.
   private dropPane(id: number): void {
     const index = this.s.panes.findIndex((pane) => pane.id === id);
     if (index === -1) return;
@@ -728,8 +741,9 @@ export class AppModel {
   dismissError(): void {
     this.set({ error: null, errorOpensSettings: false });
   }
+  // Every task poll carries the storage status; an unchanged one wakes no screen.
   applyStorage(storage: StorageStatus): void {
-    this.set({ storage });
+    if (JSON.stringify(storage) !== JSON.stringify(this.s.storage)) this.set({ storage });
   }
   showDetail(detail: Detail): void {
     this.set({ detail });
@@ -1094,19 +1108,18 @@ export class AppModel {
     this.folderFiles.set(folder, { at: Date.now(), list });
     return list;
   }
-  // A task's attachment joins its draft, in the pane that shows it.
-  attach(source: string, newTask: boolean, done: () => void = () => {}, task = this.s.selected): void {
-    const owner = newTask ? { draftID: this.attachmentDraftID } : { taskID: task ?? undefined };
-    call(requests.importAttachment(source, owner)).then(
+  // An attachment joins the new task's draft, or a task's draft in the pane that shows it.
+  attach(source: string, owner: number | "new", done: () => void = () => {}): void {
+    call(requests.importAttachment(source, owner === "new" ? { draftID: this.attachmentDraftID } : { taskID: owner })).then(
       (record) => {
         done();
         const item = { id: record.id, name: record.name, path: record.path };
-        if (newTask) {
+        if (owner === "new") {
           this.set({ newAttachments: [...this.s.newAttachments, item] });
-        } else if (task !== null) {
-          const list = [...(this.attachmentDrafts.get(task) ?? []), item];
-          this.attachmentDrafts.set(task, list);
-          this.pane(task)?.attached(list);
+        } else {
+          const list = [...(this.attachmentDrafts.get(owner) ?? []), item];
+          this.attachmentDrafts.set(owner, list);
+          this.pane(owner)?.attached(list);
         }
       },
       (error) => {
@@ -1130,8 +1143,8 @@ export class AppModel {
   }
   // Opens the in-app browser for a task: at a server's port on this Mac, or
   // with the task's own development server as its suggested address.
-  openBrowser(id = this.s.selected, port?: number): void {
-    const row = this.taskRows().find((r) => r.id === id);
+  openBrowser(id: number, port?: number): void {
+    const row = this.taskRow(id);
     if (!row || this.isBare(row.id)) return;
     const url = port === undefined ? undefined : `http://localhost:${port}`;
     native.openBrowser(row.id, row.project, url).catch((error) => this.failed(error));
@@ -1150,7 +1163,7 @@ export class AppModel {
       this.drafts.set(task, add(this.drafts.get(task) ?? ""));
       this.openTask(task);
     }
-    for (const path of note.paths) this.attach(path, false, () => void native.discardPasted(path), task);
+    for (const path of note.paths) this.attach(path, task, () => void native.discardPasted(path));
   }
 
   // ---- Platform question drafts ----------------------------------------------------
@@ -1182,9 +1195,7 @@ export class AppModel {
   async checkShutdown(): Promise<ShutdownStatus> {
     while (this.s.busy || this.s.panes.some((pane) => pane.store.state.busy)) await new Promise((done) => setTimeout(done, 100));
     this.set({ closing: true });
-    if (this.refreshTimer !== null) clearTimeout(this.refreshTimer);
-    this.refreshTimer = null;
-    this.refreshDeadline = null;
+    this.refreshTimer.stop();
     try {
       return await call(requests.shutdownStatus());
     } catch (error) {
@@ -1201,9 +1212,7 @@ export class AppModel {
     this.set({ closing: true });
     for (const pane of this.s.panes) pane.close();
     if (this.creationRetry !== null) clearTimeout(this.creationRetry);
-    if (this.refreshTimer !== null) clearTimeout(this.refreshTimer);
-    this.refreshTimer = null;
-    this.refreshDeadline = null;
+    this.refreshTimer.stop();
     try {
       await call(requests.shutdown());
       return true;

@@ -12,6 +12,7 @@ import {
 import { modelTitle, sameModel, stamp, usageWindowLabel } from "../app/format";
 import { providers } from "../app/model";
 import type { TaskView } from "../app/taskView";
+import { useCanAct } from "./paneHooks";
 import { useStore, useStoreKeys } from "../app/store";
 import type { Effort, LimitQuestion, ModelIdentity, ProviderUsage } from "../native/types";
 import { Chooser } from "../ui/Chooser";
@@ -21,8 +22,9 @@ import { RoleMark } from "../ui/RoleTile";
 // A changed question starts over with nothing picked (WaitSheet keys it).
 export function LimitCard({ task, question }: { task: TaskView; question: LimitQuestion }) {
   const model = task.app;
-  const s = useStoreKeys(model.store, ["home", "busy", "closing", "opened"]);
-  const t = useStore(task.store, (state) => state);
+  const s = useStoreKeys(model.store, ["home"]);
+  const waitingUntil = useStore(task.store, (state) => state.control?.waiting_until ?? null);
+  const canAct = useCanAct(task);
   const [pick, setPick] = useState<LimitPick | null>(null);
   const [effort, setEffort] = useState<Effort | null>(null);
 
@@ -34,7 +36,7 @@ export function LimitCard({ task, question }: { task: TaskView; question: LimitQ
     question,
     used: hit?.used_percent ?? null,
     cap: question.window ? capOf(question.window) : null,
-    waitingNow: question.waiting && t.control?.waiting_until != null,
+    waitingNow: question.waiting && waitingUntil != null,
   };
   const below = usageBelowLimit(facts);
   const others = question.models.filter((c) => !sameModel(c.model, question.model));
@@ -136,7 +138,7 @@ export function LimitCard({ task, question }: { task: TaskView; question: LimitQ
       <div class="limit-footer">
         <span class="fog">Your saved cap stays the same</span>
         <span class="spacer" />
-        <Button tactile="solid" class="limit-answer" disabled={answer === null || !task.canAct(t)}
+        <Button tactile="solid" class="limit-answer" disabled={answer === null || !canAct}
           onClick={() => { if (answer) task.action({ kind: "answerLimit", choice: answer }); }}>
           {limitActionTitle(pick, below)}
         </Button>

@@ -2,7 +2,7 @@
 // attachments waiting to go, the error above it, and a retry's terms.
 import { useState } from "preact/hooks";
 import type { AppModel, TaskAttachment } from "../app/model";
-import { useStore } from "../app/store";
+import { useStore, type Store } from "../app/store";
 import { assetURL, native } from "../native/host";
 import { Button, Icon } from "./common";
 
@@ -28,14 +28,14 @@ export function longPaste(text: string): boolean {
 // Edit › Paste and ⌘V: a message box takes copied files and pictures as
 // attachments; text with a picture beside it pastes as text, unless it is long.
 // A saved copy waits in a temporary folder until Bremen imports it.
-export function pasteAttachments(event: ClipboardEvent, model: AppModel, newTask: boolean, task?: number): void {
+export function pasteAttachments(event: ClipboardEvent, model: AppModel, owner: number | "new"): void {
   const data = event.clipboardData;
   if (!data) return;
   const text = data.getData("text/plain");
   if (longPaste(text)) {
     event.preventDefault();
     void native.pasteText(text).then(
-      (path) => { if (path) model.attach(path, newTask, () => void native.discardPasted(path), task); },
+      (path) => { if (path) model.attach(path, owner, () => void native.discardPasted(path)); },
       (error) => model.failed(error),
     );
     return;
@@ -45,7 +45,7 @@ export function pasteAttachments(event: ClipboardEvent, model: AppModel, newTask
   event.preventDefault();
   void native.pasteAttachments().then((pasted) => {
     for (const path of pasted?.paths ?? []) {
-      model.attach(path, newTask, pasted?.temporary ? () => void native.discardPasted(path) : undefined, task);
+      model.attach(path, owner, pasted?.temporary ? () => void native.discardPasted(path) : undefined);
     }
   });
 }
@@ -76,7 +76,10 @@ function AttachmentThumb({ path }: { path: string }) {
   );
 }
 
-export function ErrorLine({ model }: { model: AppModel }) {
+// The latest failure of the app, or of one task under its own conversation.
+export function ErrorLine({ model }: {
+  model: { store: Store<{ error: string | null; errorOpensSettings: boolean }>; dismissError: () => void };
+}) {
   const error = useStore(model.store, (s) => s.error);
   const settings = useStore(model.store, (s) => s.errorOpensSettings);
   if (!error) return null;

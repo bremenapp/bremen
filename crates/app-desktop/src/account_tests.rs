@@ -138,7 +138,7 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
         .unwrap()
         .model
         .clone();
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     command(&p, &host, "print('permission pending')")?;
     run(&mut host)?;
     wait(&host, |s| s.pending.is_some())?;
@@ -148,7 +148,7 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
     p.task = host
         .store
         .create_task("Keep the original name", &p.workspace)?;
-    host.dispatch(Request::PrepareTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::PrepareTask { task_id: p.task.id })?;
     response(
         &p,
         &host,
@@ -498,7 +498,7 @@ fn account_removal_rejects_running_use_and_keeps_unrelated_workers() -> Result<(
     let (p, mut host) = fixture()?;
     let first = host.settings.runtime.clients[0].clone();
     let second = register_second(&mut host, &first.executable, Provider::Codex)?;
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     command(&p, &host, "print('approved')")?;
     run(&mut host)?;
     let pending = wait(&host, |s| s.pending.is_some())?;
@@ -519,7 +519,7 @@ fn failed_account_removal_keeps_other_task_stop_controls_available() -> Result<(
     let (p, mut host) = fixture()?;
     let first = host.settings.runtime.clients[0].clone();
     let second = register_second(&mut host, &first.executable, Provider::Codex)?;
-    host.dispatch(Request::OpenTask { task_id: p.task.id, replace: None })?;
+    host.dispatch(Request::OpenTask { task_id: p.task.id })?;
     command(&p, &host, "print('must not run')")?;
     run(&mut host)?;
     let pending = wait(&host, |s| s.pending.is_some())?;

@@ -115,9 +115,8 @@ export const requests = {
   // Existing task snapshots and running executions keep their original value.
   setTaskExtensions: (enabled: boolean) => request("set_task_extensions", HomeReply, { enabled }),
   storage: () => request("storage", StorageStatus),
-  // `replace` is the task the same pane showed before; its view closes. The other split pane's view stays.
-  openTask: (taskID: number, replace?: number) => request("open_task", TaskViewReply, { task_id: taskID, replace }),
-  prepareTask: (taskID: number, replace?: number) => request("prepare_task", TaskViewReply, { task_id: taskID, replace }),
+  openTask: (taskID: number) => request("open_task", TaskViewReply, { task_id: taskID }),
+  prepareTask: (taskID: number) => request("prepare_task", TaskViewReply, { task_id: taskID }),
   poll: (taskID: number, session: string, sinceRevision?: number, reportRevision?: number) =>
     request("poll", TaskViewReply, {
       task_id: taskID, session, since_revision: sinceRevision, report_revision: reportRevision,

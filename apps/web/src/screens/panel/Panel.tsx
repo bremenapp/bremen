@@ -4,6 +4,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { basename, dirname } from "../../app/format";
 import type { TaskView } from "../../app/taskView";
+import { useCanAct } from "../paneHooks";
 import { showPaneTab, togglePane, type Panel, type PaneTab, type PanelFile } from "../../app/pane";
 import { previewKind, previewURL } from "../../app/preview";
 import { removeComments, reviewMessage, reviews, type ReviewBasis } from "../../app/review";
@@ -63,7 +64,7 @@ export function TaskPanel({ view, file, select }: {
   } else if (file && "view" in file && root !== null) {
     body = <FileView key={`${file.view}:${file.line ?? ""}`} root={root} path={file.view} line={file.line ?? null} back={() => select(null)} />;
   } else {
-    body = <ChangesList view={view} root={root} task={task} open={(f) => select({ path: f.display_path })} />;
+    body = <ChangesList view={view} root={root} open={(f) => select({ path: f.display_path })} />;
   }
   const tabButton = (title: string, value: PaneTab, count = 0) => (
     <button type="button" class={`panel-tab${tab === value ? " on" : ""}`} aria-selected={tab === value} role="tab"
@@ -81,7 +82,7 @@ export function TaskPanel({ view, file, select }: {
         <PaneButton panel={view.panel} open />
       </header>
       {body}
-      {tab === "changes" ? <ReviewBar view={view} task={task} /> : null}
+      {tab === "changes" ? <ReviewBar view={view} /> : null}
     </aside>
   );
 }
@@ -130,8 +131,8 @@ function PlanItem({ item }: { item: TaskPlanData["items"][number] }) {
   );
 }
 
-function ChangesList({ view, root, task, open }: { view: TaskView; root: string | null; task: number; open: (file: FileChange) => void }) {
-  const marks = useStore(viewed, (v) => marksFor(task, v.marks));
+function ChangesList({ view, root, open }: { view: TaskView; root: string | null; open: (file: FileChange) => void }) {
+  const marks = useStore(viewed, (v) => marksFor(view.id, v.marks));
   const branch = useStore(view.store, (s) => s.workspace?.branch ?? "");
   const changes = useStore(view.store, (s) => s.changes);
   const error = useStore(view.store, (s) => s.changesError);
@@ -280,13 +281,13 @@ function TextView({ root, path, line }: { root: string; path: string; line: numb
 
 // The task's unsent diff comments, sent together to the Lead as one message.
 // While the Lead waits on a question, the answer comes first.
-function ReviewBar({ view, task }: { view: TaskView; task: number }) {
+function ReviewBar({ view }: { view: TaskView }) {
   const all = useStore(reviews, (r) => r.comments);
-  const comments = all.filter((c) => c.task === task);
+  const comments = all.filter((c) => c.task === view.id);
   const ids = comments.map((c) => c.id);
   const ready = useStore(view.store, (s) => view.canSendReview(s));
   const waits = useStore(view.store, (s) => view.waitsForUser(s));
-  useStore(view.app.store, (s) => view.app.canAct(s));
+  useCanAct(view);
   if (comments.length === 0) return null;
   const send = () => view.sendReview(reviewMessage(comments), () => removeComments(ids));
   return (

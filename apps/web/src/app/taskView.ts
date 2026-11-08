@@ -11,19 +11,22 @@ import type {
 } from "../native/types";
 import { sameModel } from "./format";
 import {
-  answersInCard, message, providers, RefreshRead, restoreAction, restoreFailed,
+  answersInCard, message, providers, RefreshRead, RefreshTimer, restoreAction, restoreFailed,
   type AppModel, type QueuedMessage, type TaskActionName, type TaskAttachment, type TaskCrew,
 } from "./model";
 import { newPanel, type Panel, type PanelState } from "./pane";
 import { Store } from "./store";
 import { ThreadStore } from "./thread";
-import type { PathLinks } from "../ui/Markdown";
 
 export interface TaskState {
   // The task view in the core is open and current.
   readonly connected: boolean;
   // A request of this pane runs; one runs at a time per pane.
   readonly busy: boolean;
+  // This task's latest failure, shown under its own conversation.
+  readonly error: string | null;
+  // The error is about folder access, which System Settings grants.
+  readonly errorOpensSettings: boolean;
   readonly control: ControlSnapshot | null;
   readonly report: TaskUsageReport | null;
   // Bumped whenever the thread store changes.
@@ -53,8 +56,6 @@ export class TaskView {
   readonly serial = ++views;
   readonly store: Store<TaskState>;
   readonly panel: Panel;
-  // Workspace file paths in this pane's conversation, set by its screen.
-  readonly pathLinks = new Store<{ links: PathLinks | null }>({ links: null });
   thread = new ThreadStore();
   restoringFiles = false;
   rewindFailure: { attempt: number; role: string; message: string; undo: number | null } | null = null;
@@ -62,8 +63,7 @@ export class TaskView {
   private taskRefresh = new RefreshRead();
   private changesRefresh = new RefreshRead();
   private executionRefresh = new RefreshRead();
-  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
-  private refreshDeadline: number | null = null;
+  private refreshTimer = new RefreshTimer();
   // Bumped when the view is reopened, detached or closed: replies to older
   // requests no longer apply.
   private generation = 0;
@@ -83,7 +83,7 @@ export class TaskView {
   constructor(readonly app: AppModel, readonly id: number, panel?: PanelState) {
     this.panel = newPanel(panel);
     this.store = new Store<TaskState>({
-      connected: false, busy: false, control: null, report: null, threadVersion: 0, historyLoading: false, queued: [],
+      connected: false, busy: false, error: null, errorOpensSettings: false, control: null, report: null, threadVersion: 0, historyLoading: false, queued: [],
       workspace: null, workspaceRestore: null, changes: null, changesError: null, taskCrew: null, taskPlan: null,
       draft: app.savedDraft(id), attachments: app.savedAttachments(id), chatSettings: null, servers: [],
     });
@@ -180,13 +180,12 @@ export class TaskView {
 
   // ---- Opening, closing and the refresh schedule -----------------------------
 
-  // Opens the task's view in the core. `replace` is the task this pane showed
-  // before, whose view the core closes.
-  open(prepare = false, replace?: number): void {
+  // Opens the task's view in the core, beside the other pane's.
+  open(prepare = false): void {
     if (this.closed) return;
     // A request of this pane is on its way: the view opens once it answers.
     if (this.s.busy) {
-      this.reopen = { prepare, replace };
+      this.reopen = { prepare };
       return;
     }
     const epoch = ++this.generation;
@@ -207,7 +206,7 @@ export class TaskView {
       threadVersion: this.s.threadVersion + 1, workspace: null, workspaceRestore: null, changes: null, changesError: null,
       taskCrew: null, queued: [], taskPlan: null, chatSettings: null, servers: [],
     });
-    const request = prepare ? requests.prepareTask(this.id, replace) : requests.openTask(this.id, replace);
+    const request = prepare ? requests.prepareTask(this.id) : requests.openTask(this.id);
     call(request).then(
       (value) => {
         if (this.finished() || this.generation !== epoch || !this.live) return;
@@ -224,7 +223,7 @@ export class TaskView {
     // The plan is read once the task's state arrives (applyState).
     if (this.app.isAlone(this.id)) this.loadChatSettings();
   }
-  private reopen: { prepare: boolean; replace?: number } | null = null;
+  private reopen: { prepare: boolean } | null = null;
   // A request ended. True when an open waited for it and now starts instead,
   // so the request's reply no longer applies.
   private finished(): boolean {
@@ -232,7 +231,7 @@ export class TaskView {
     const reopen = this.reopen;
     if (!reopen) return false;
     this.reopen = null;
-    this.open(reopen.prepare, reopen.replace);
+    this.open(reopen.prepare);
     return true;
   }
   // A task the core opened while creating it, or after a chat was handed to a team.
@@ -245,7 +244,6 @@ export class TaskView {
   }
   // The window hid: the core drops every view, so this one reattaches when shown.
   detach(): void {
-    this.app.rememberDraft(this.id, this.s.draft);
     this.generation++;
     this.needsReattach = true;
     this.taskRefresh.needed = false;
@@ -255,9 +253,7 @@ export class TaskView {
   close(): void {
     this.detach();
     this.closed = true;
-    if (this.refreshTimer !== null) clearTimeout(this.refreshTimer);
-    this.refreshTimer = null;
-    this.refreshDeadline = null;
+    this.refreshTimer.stop();
   }
   requestRefresh(): void {
     if (!this.live) return;
@@ -268,17 +264,8 @@ export class TaskView {
     if (!this.live || this.s.busy) return;
     const reads = [this.taskRefresh];
     if (this.s.connected && this.s.control) reads.push(this.changesRefresh, this.executionRefresh);
-    const deadlines = reads.filter((r) => r.needed && !r.inFlight).map((r) => r.readyAt);
-    if (deadlines.length === 0) return;
-    const deadline = Math.max(Math.min(...deadlines), performance.now() + 100);
-    if (this.refreshDeadline !== null && this.refreshDeadline <= deadline) return;
-    if (this.refreshTimer !== null) clearTimeout(this.refreshTimer);
-    this.refreshDeadline = deadline;
-    // One timer and at most one outstanding read of each kind. Failed reads
-    // back off independently.
-    this.refreshTimer = setTimeout(() => {
-      this.refreshTimer = null;
-      this.refreshDeadline = null;
+    // At most one outstanding read of each kind. Failed reads back off independently.
+    this.refreshTimer.schedule(RefreshTimer.due(reads), () => {
       if (!this.live || this.s.busy) return;
       if (this.taskRefresh.ready) this.poll();
       const control = this.s.control;
@@ -287,7 +274,7 @@ export class TaskView {
         if (this.executionRefresh.ready) this.loadExecution(control.session);
       }
       this.scheduleRefresh();
-    }, deadline - performance.now());
+    });
   }
 
   private applyState(value: ControlSnapshot, storage: StorageStatus): void {
@@ -443,7 +430,11 @@ export class TaskView {
       this.set({ connected: false });
       this.requestRefresh();
     }
-    this.app.failed(failure, formError);
+    if (formError) formError(failure.message);
+    else this.set({ error: failure.message, errorOpensSettings: failure.detail.folderAccess !== undefined });
+  }
+  dismissError(): void {
+    this.set({ error: null, errorOpensSettings: false });
   }
   poll(): void {
     if (!this.live || this.s.busy || this.taskRefresh.inFlight) return;
@@ -541,8 +532,7 @@ export class TaskView {
     success: (value: Reply) => void,
   ): void {
     if (this.s.busy || !this.live) return;
-    this.set({ busy: true });
-    this.app.dismissError();
+    this.set({ busy: true, error: null, errorOpensSettings: false });
     const epoch = this.generation;
     call(request).then(
       (value) => {
@@ -628,8 +618,10 @@ export class TaskView {
       this.poll();
     });
   }
+  // The draft is kept with the task too, so it outlives the pane.
   setDraft(text: string): void {
     this.set({ draft: text });
+    this.app.rememberDraft(this.id, text);
   }
   sendMessage(): void {
     const { draft, attachments } = this.s;
@@ -799,9 +791,6 @@ export class TaskView {
     if (!control) return;
     this.submit(requests.stopServer(this.id, control.session, server.reference), {}, (value) => this.set({ servers: value.servers }));
   }
-  clearServers(): void {
-    this.set({ servers: [] });
-  }
 
   // ---- Detail and plan ----------------------------------------------------------
 
@@ -837,8 +826,6 @@ export class TaskView {
   removeAttachment(id: string): void {
     this.set({ attachments: this.app.removeTaskAttachment(this.id, id) });
   }
-  // Opens the in-app browser for this task: at a server's port on this Mac, or
-  // with the task's own development server as its suggested address.
   openBrowser(port?: number): void {
     this.app.openBrowser(this.id, port);
   }
