@@ -122,7 +122,7 @@ export function Icon({ name, size = 12, color = "currentColor" }: { name: IconNa
 }
 
 // The app's own line icons, on a 16 grid.
-export type GlyphKind = "plus" | "people" | "clock" | "folder" | "branch" | "panel" | "globe";
+export type GlyphKind = "plus" | "people" | "clock" | "folder" | "branch" | "panel" | "terminal" | "globe";
 const GLYPHS: Record<GlyphKind, string> = {
   plus: "M8 3v10M3 8h10",
   people: "M6 3a2.4 2.4 0 1 1 0 4.8A2.4 2.4 0 0 1 6 3zM1.8 13C2.1 10.5 3.8 9.2 6 9.2s3.9 1.3 4.2 3.8M10.4 3.2a2.4 2.4 0 0 1 0 4.4M11.7 9.5c1.5.4 2.3 1.6 2.5 3.5",
@@ -130,6 +130,7 @@ const GLYPHS: Record<GlyphKind, string> = {
   folder: "M2 4h4.2l1.5 1.6H14V13H2z",
   branch: "M4.5 1.9a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2zM4.5 10.9a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2zM11.5 3.9a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2zM4.5 5.1v5.8M11.5 7.1c0 2.5-3 2.6-7 3.8",
   panel: "M4 3h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM10 3.4v9.2",
+  terminal: "M4 3h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM5 6.6l1.9 1.4L5 9.4M8.6 10.2h2.4",
   globe: "M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2zM2 8h12M8 2c-1.8 1.7-2.6 3.7-2.6 6s.8 4.3 2.6 6M8 2c1.8 1.7 2.6 3.7 2.6 6s-.8 4.3-2.6 6",
 };
 export function Glyph({ kind, size = 14 }: { kind: GlyphKind; size?: number }) {

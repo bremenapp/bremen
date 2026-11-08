@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { replyFlight } from "../app/flight";
 import { clock, countdown, modelTitle, tokenCount } from "../app/format";
 import { AppModel, creationActive, providers, type QueuedMessage } from "../app/model";
+import { pane } from "../app/pane";
 import { useStore } from "../app/store";
 import { Chooser, modelSections, type ChoiceSection } from "../ui/Chooser";
 import { Button, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, useNow } from "../ui/common";
@@ -372,7 +373,8 @@ export function ServerStrip({ model }: { model: AppModel }) {
   useEffect(() => {
     model.clearServers();
     const read = () => {
-      if (model.store.state.control?.running === true || model.store.state.servers.length > 0) model.loadServers();
+      // A shell on screen can start a server while the model is idle.
+      if (model.store.state.control?.running === true || model.store.state.servers.length > 0 || pane.state.terminal) model.loadServers();
     };
     read();
     const timer = setInterval(read, 5000);
@@ -383,8 +385,10 @@ export function ServerStrip({ model }: { model: AppModel }) {
     <div class="server-strip">
       {servers.map((server, index) => (
         <div key={index} class="server-row">
-          <RoleTile symbol={server.role?.symbol ?? "code"} size={22} />
-          <span class="server-name">{server.role?.name ?? "Server"}</span>
+          {server.owner === "terminal" ? (
+            <span class="server-terminal"><Glyph kind="terminal" size={13} /></span>
+          ) : <RoleTile symbol={server.role?.symbol ?? "code"} size={22} />}
+          <span class="server-name">{server.owner === "terminal" ? "Terminal" : server.role?.name ?? "Server"}</span>
           <span class="server-endpoints selectable">{server.endpoints.map((e) => `${e.address}:${e.port}`).join(", ")}</span>
           <span class="spacer" />
           {server.endpoints[0] ? (
