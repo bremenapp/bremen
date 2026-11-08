@@ -80,7 +80,9 @@ impl Propose {
         );
         let mut seen = HashSet::new();
         let mut roles = Vec::new();
+        let mut asked = Vec::new();
         for item in self.roles {
+            asked.push(item.symbol);
             ensure!(
                 !item.reason.trim().is_empty(),
                 "Give each role a one-line reason"
@@ -131,7 +133,8 @@ impl Propose {
                     role: None,
                     name,
                     instructions,
-                    symbol: item.symbol.unwrap_or_default(),
+                    // Settled by mark_new_roles once the whole team is known.
+                    symbol: RoleSymbol::default(),
                     effort: model
                         .as_ref()
                         .and(item.effort.filter(|e| !e.trim().is_empty()))
@@ -147,8 +150,62 @@ impl Propose {
             );
             roles.push(role);
         }
+        mark_new_roles(&mut roles, &asked, library)?;
         Ok(TeamProposal { roles })
     }
+}
+
+/// Product decision: a role Lead makes shows a mark no other role on its team
+/// shows, and none a saved role shows while one is free, so the sheet and the
+/// role list tell it apart. A refused mark goes back to Lead to pick again; a
+/// role proposed without one takes the first free mark.
+fn mark_new_roles(
+    roles: &mut [ProposedRole],
+    asked: &[Option<RoleSymbol>],
+    library: &[RoleRevision],
+) -> Result<()> {
+    let mut team: HashSet<RoleSymbol> = std::iter::once(RoleSymbol::Compass)
+        .chain(roles.iter().filter(|r| r.role.is_some()).map(|r| r.symbol))
+        .collect();
+    let saved: HashSet<RoleSymbol> = library.iter().map(|r| r.definition.symbol).collect();
+    for (role, asked) in roles.iter_mut().zip(asked) {
+        if role.role.is_some() {
+            continue;
+        }
+        let free: Vec<RoleSymbol> = RoleSymbol::ALL
+            .into_iter()
+            .filter(|s| !team.contains(s) && !saved.contains(s))
+            .collect();
+        role.symbol = match *asked {
+            Some(symbol) => {
+                ensure!(
+                    !team.contains(&symbol) && (free.is_empty() || !saved.contains(&symbol)),
+                    "Another role already shows the {} mark. Give {} one of: {}",
+                    mark_name(symbol),
+                    role.name,
+                    free.iter()
+                        .map(|s| mark_name(*s))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                );
+                symbol
+            }
+            None => free
+                .first()
+                .copied()
+                .or_else(|| RoleSymbol::ALL.into_iter().find(|s| !team.contains(s)))
+                .unwrap_or_default(),
+        };
+        team.insert(role.symbol);
+    }
+    Ok(())
+}
+
+fn mark_name(symbol: RoleSymbol) -> String {
+    serde_json::to_value(symbol)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 impl TeamProposal {
@@ -398,5 +455,70 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Propose;
+    use crate::roles::RoleSymbol;
+    use crate::store::Store;
+    use serde_json::json;
+
+    fn library() -> (tempfile::TempDir, Vec<crate::RoleRevision>) {
+        let root = tempfile::tempdir().expect("a test directory");
+        let store = Store::open(&root.path().join("tasks.sqlite")).expect("a store");
+        let roles = store.roles().expect("the role library");
+        (root, roles)
+    }
+
+    fn id(roles: &[crate::RoleRevision], name: &str) -> i64 {
+        roles
+            .iter()
+            .find(|r| r.definition.name == name)
+            .expect("a default role")
+            .reference
+            .id
+    }
+
+    fn propose(value: serde_json::Value) -> Propose {
+        serde_json::from_value(value).expect("a proposal")
+    }
+
+    #[test]
+    fn a_new_role_cannot_take_a_mark_another_role_shows() {
+        let (_root, roles) = library();
+        let design = id(&roles, "Design");
+        let taken = propose(json!({"roles": [
+            {"role_id": design, "reason": "Builds the switcher"},
+            {"name": "Localization", "instructions": "Write the Korean text", "symbol": "pen", "reason": "Owns the wording"},
+        ]}));
+        let error = taken
+            .proposal(&roles)
+            .expect_err("Design already shows the pen");
+        assert!(error.to_string().contains("pen"), "{error}");
+
+        let free = propose(json!({"roles": [
+            {"role_id": design, "reason": "Builds the switcher"},
+            {"name": "Localization", "instructions": "Write the Korean text", "symbol": "brush", "reason": "Owns the wording"},
+        ]}));
+        let proposal = free.proposal(&roles).expect("brush is free");
+        assert_eq!(proposal.roles[1].symbol, RoleSymbol::Brush);
+    }
+
+    #[test]
+    fn a_new_role_without_a_mark_takes_the_first_free_one() {
+        let (_root, roles) = library();
+        let proposal = propose(json!({"roles": [
+            {"name": "Localization", "instructions": "Write the Korean text", "reason": "Owns the wording"},
+            {"name": "Copy", "instructions": "Edit the English text", "reason": "Tightens the source text"},
+        ]}))
+        .proposal(&roles)
+        .expect("marks are assigned");
+        let used: Vec<RoleSymbol> = roles.iter().map(|r| r.definition.symbol).collect();
+        let first = proposal.roles[0].symbol;
+        let second = proposal.roles[1].symbol;
+        assert!(!used.contains(&first) && !used.contains(&second));
+        assert_ne!(first, second);
     }
 }

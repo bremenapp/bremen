@@ -1379,6 +1379,7 @@ impl Store {
             base_reference: base_branch.as_ref().map(|_| base_name.to_owned()),
             base_branch,
             fetch_error: None,
+            include_error: None,
             initial_revision: None,
             phase: GitWorkspacePhase::Preparing,
             directory_identity: identity(&directory)?,
@@ -1494,7 +1495,7 @@ impl Store {
                 }
             }
         }
-        copy_environment_files(lock, &value.source, &value.directory)?;
+        copy_local_files(lock, value)?;
         #[cfg(test)]
         tests::after_checkout(value);
         value.initial_revision = Some(crate::workspace::revision_with_baseline(
@@ -1739,7 +1740,7 @@ impl Store {
                 }
             }
         }
-        copy_environment_files(&lock, &value.source, &value.directory)?;
+        copy_local_files(&lock, &mut value)?;
         value.phase = GitWorkspacePhase::Ready;
         save(&self.db, &value)?;
         store::audit(&self.db, task_id, None, "git_workspace_restored", &value)?;
@@ -2086,6 +2087,19 @@ impl Store {
     }
 }
 
+/// Copy ignored local files into a new worktree. A `.worktreeinclude` failure
+/// is recorded rather than failing the task; cancellation still stops it.
+fn copy_local_files(lock: &Lock, value: &mut GitWorkspace) -> Result<()> {
+    copy_environment_files(lock, &value.source, &value.directory)?;
+    value.include_error = copy_included_files(lock, &value.source, &value.directory)
+        .err()
+        .map(|error| format!("{error:#}"));
+    if let Some(control) = &lock.creation {
+        control.check()?;
+    }
+    Ok(())
+}
+
 /// Copy ignored .env files only. Ordinary dirty or untracked source files never
 /// enter the task, and a link cannot turn this into an arbitrary directory copy.
 fn copy_environment_files(lock: &Lock, source: &Path, destination: &Path) -> Result<()> {
@@ -2109,48 +2123,125 @@ fn copy_environment_files(lock: &Lock, source: &Path, destination: &Path) -> Res
         if let Some(control) = &lock.creation {
             control.check()?;
         }
-        let relative = relative(raw)?;
-        let Some((path, info)) = entry(source, &relative)? else {
-            continue;
-        };
-        if !info.is_file() || info.file_type().is_symlink() {
-            continue;
-        }
-        let mut parent = destination.to_path_buf();
-        for part in relative.parent().unwrap_or(Path::new("")).components() {
-            parent.push(part);
-            match fs::symlink_metadata(&parent) {
-                Ok(info) => ensure!(
-                    info.is_dir() && !info.file_type().is_symlink(),
-                    "The environment file destination crosses a link"
-                ),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    fs::create_dir(&parent)?
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-        let target = destination.join(&relative);
-        if fs::symlink_metadata(&target).is_ok() {
-            continue;
-        }
-        let mut input = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)?;
-        ensure!(
-            input.metadata()?.is_file(),
-            "The environment file changed while copying"
-        );
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(target)?;
-        std::io::copy(&mut input, &mut output)?;
-        output.sync_all()?;
+        copy_ignored_file(source, destination, &relative(raw)?, Some(0o600))?;
     }
+    Ok(())
+}
+
+const WORKTREE_INCLUDE: &str = ".worktreeinclude";
+
+/// Copy the untracked files that match the source root's `.worktreeinclude`
+/// (gitignore syntax) and that Git also ignores. Tracked files and files Git
+/// would show as untracked never enter the task. One failed file does not stop
+/// the others; the error names every failure.
+pub(super) fn copy_included_files(lock: &Lock, source: &Path, destination: &Path) -> Result<()> {
+    let list = source.join(WORKTREE_INCLUDE);
+    match fs::symlink_metadata(&list) {
+        Ok(info) => ensure!(
+            info.is_file() && !info.file_type().is_symlink(),
+            "{WORKTREE_INCLUDE} is not a regular file"
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    }
+    let exclude = format!(
+        "--exclude-from={}",
+        list.to_str().context("The project path must be UTF-8")?
+    );
+    let matched = metadata(
+        lock,
+        source,
+        false,
+        &["ls-files", "--others", "--ignored", &exclude, "-z"],
+    )?;
+    // `--directory` lists a wholly ignored folder as one `dir/` entry, so this
+    // listing stays short even when a large build folder is ignored.
+    let ignored = metadata(
+        lock,
+        source,
+        false,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+    )?;
+    let ignored: BTreeSet<&[u8]> = ignored.split(|b| *b == 0).collect();
+    let is_ignored = |path: &[u8]| {
+        ignored.contains(path)
+            || (0..path.len()).any(|end| path[end] == b'/' && ignored.contains(&path[..=end]))
+    };
+    let mut failures = Vec::new();
+    for raw in matched.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        if let Some(control) = &lock.creation {
+            control.check()?;
+        }
+        if !is_ignored(raw) {
+            continue;
+        }
+        let copied =
+            relative(raw).and_then(|path| copy_ignored_file(source, destination, &path, None));
+        if let Err(error) = copied {
+            failures.push(format!("{}: {error:#}", String::from_utf8_lossy(raw)));
+        }
+    }
+    ensure!(
+        failures.is_empty(),
+        "Could not copy {}",
+        failures.join("; ")
+    );
+    Ok(())
+}
+
+/// Copy one ignored regular file without following links or replacing a file
+/// the worktree already has. `mode` defaults to the source file's permissions.
+fn copy_ignored_file(
+    source: &Path,
+    destination: &Path,
+    relative: &Path,
+    mode: Option<u32>,
+) -> Result<()> {
+    let Some((path, info)) = entry(source, relative)? else {
+        return Ok(());
+    };
+    if !info.is_file() || info.file_type().is_symlink() {
+        return Ok(());
+    }
+    let mut parent = destination.to_path_buf();
+    for part in relative.parent().unwrap_or(Path::new("")).components() {
+        parent.push(part);
+        match fs::symlink_metadata(&parent) {
+            Ok(info) => ensure!(
+                info.is_dir() && !info.file_type().is_symlink(),
+                "The copied file destination crosses a link"
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::create_dir(&parent)?,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let target = destination.join(relative);
+    if fs::symlink_metadata(&target).is_ok() {
+        return Ok(());
+    }
+    let mut input = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    ensure!(
+        input.metadata()?.is_file(),
+        "The copied file changed while copying"
+    );
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode.unwrap_or(info.mode() & 0o777))
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(target)?;
+    std::io::copy(&mut input, &mut output)?;
+    output.sync_all()?;
     Ok(())
 }
 

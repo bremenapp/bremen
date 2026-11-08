@@ -144,6 +144,10 @@ pub struct GitWorkspace {
     /// local commit, which may be behind the remote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetch_error: Option<String>,
+    /// Why copying files named by the source's `.worktreeinclude` failed; the
+    /// worktree exists without them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_error: Option<String>,
     pub initial_revision: Option<String>,
     pub phase: GitWorkspacePhase,
     pub directory_identity: FileIdentity,

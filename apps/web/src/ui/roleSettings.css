@@ -25,12 +25,13 @@
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: var(--card);
+  background: var(--knob);
   box-shadow: var(--elevation-knob);
   transition: transform var(--standard) var(--ease), width var(--standard) var(--ease), height var(--standard) var(--ease), left var(--standard) var(--ease), top var(--standard) var(--ease);
 }
 .effort-rail.dragging .effort-thumb { left: -10px; top: 0; width: 20px; height: 20px; }
-.effort-rail:focus-visible .effort-thumb { box-shadow: var(--elevation-knob), inset 0 0 0 1.5px var(--ink); }
+/* The focus ring sits outside the knob, as the app's own focus ring does, so it shows on a light knob in both appearances. */
+.effort-rail:focus-visible .effort-thumb { box-shadow: var(--elevation-knob), 0 0 0 2px color-mix(in srgb, var(--ink) 40%, transparent); }
 .effort-name { position: absolute; top: 34px; transform: translate(-50%, -50%); font-size: 12px; color: var(--fog); white-space: nowrap; }
 .effort-name.on { color: var(--ink); font-weight: 600; }
 .effort-rail.still { pointer-events: none; }

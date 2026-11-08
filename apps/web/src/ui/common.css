@@ -52,8 +52,10 @@
 .chevron.open { transform: rotate(90deg); }
 
 /* A role's mark on its tile. */
+/* A mark without a two-ink drawing is an outline in --role-ink. */
 .role-tile {
   --tile-bg: var(--role-tile);
+  --role-ink: var(--quiet);
   display: inline-grid;
   place-items: center;
   flex: none;
@@ -68,7 +70,7 @@
 .role-tile .sb { stroke: var(--tile-ink); }
 .role-tile .cut { fill: var(--tile-bg); }
 /* Inside the island the tile is dark in both appearances. */
-.role-tile.solid { --tile-bg: var(--island-tile); box-shadow: none; }
+.role-tile.solid { --tile-bg: var(--island-tile); --role-ink: #fff; box-shadow: none; }
 .role-tile.solid.lead { --tile-bg: var(--brass); }
 .role-tile.solid .a { fill: #fff; }
 .role-tile.solid .sa { stroke: #fff; }
