@@ -4,10 +4,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { control, execution, home, sleep, storage, task, userItem, view, waitFor } from "./support/shell";
-import { Scope, changes, hidden, opened, quiet, setup, shown, shutdownStatus, taskView, usageReport, pane } from "./support/app";
+import { Scope, every, changes, hidden, opened, quiet, setup, shown, shutdownStatus, taskView, usageReport, pane, type Model } from "./support/app";
 
-const burst = (model: { changed(scopes: number): void }, scope: number) => {
-  for (let i = 0; i < 1000; i++) model.changed(scope);
+const burst = (model: Model, scope: number) => {
+  for (let i = 0; i < 1000; i++) model.changed(every(scope));
 };
 
 test("a burst of task changes shares one poll, and a change during a poll is not lost", async () => {
@@ -28,7 +28,7 @@ test("a burst of task changes shares one poll, and a change during a poll is not
   assert.equal(host.count("poll"), 0);
   // A request in progress holds the poll back.
   pane(model).action({ kind: "run" });
-  model.changed(Scope.task);
+  model.changed(every(Scope.task));
   await sleep(150);
   assert.equal(host.count("poll"), 0);
   await host.reply("action", { control: taskView("one").control });
@@ -68,7 +68,7 @@ test("Home and storage changes read only those, retry a failed read on their own
   });
   burst(model, Scope.home);
   await waitFor(() => host.count("home") === 1, "home");
-  model.changed(Scope.home);
+  model.changed(every(Scope.home));
   await host.reply("home", changed);
   const state = () => model.store.state;
   assert.equal(state().home?.response_needed, 3);
@@ -82,7 +82,7 @@ test("Home and storage changes read only those, retry a failed read on their own
   assert.equal(host.sentCount("poll"), 0);
 
   // A failed last read recovers with no further change.
-  model.changed(Scope.home);
+  model.changed(every(Scope.home));
   await waitFor(() => host.count("home") === 1, "home");
   await host.fail("home", "database temporarily unavailable");
   await sleep(150);
@@ -91,7 +91,7 @@ test("Home and storage changes read only those, retry a failed read on their own
   await waitFor(() => host.count("home") === 1, "the retried Home read");
   await host.reply("home", { ...changed, response_needed: 4 });
   assert.equal(state().home?.response_needed, 4);
-  model.changed(Scope.storage);
+  model.changed(every(Scope.storage));
   await waitFor(() => host.count("storage") === 1, "storage");
   await host.reply("storage", { bytes: 123, measured_ms: 12, error: null });
   assert.equal(state().storage?.bytes, 123);
@@ -101,7 +101,7 @@ test("Home and storage changes read only those, retry a failed read on their own
   await host.reply("home", changed);
   model.openTask(1);
   await host.reply("open_task", taskView("scope"));
-  model.changed(Scope.task);
+  model.changed(every(Scope.task));
   await waitFor(() => host.count("poll") === 1, "poll");
   await host.reply("poll", taskView("scope"));
   await sleep(200);
@@ -273,7 +273,7 @@ test("a quit check waits for chained saves, freezes new work, and a cancel or fa
   assert.equal(model.store.state.closing, true);
   assert.equal(model.canAct(), false);
   assert.equal(host.sentCount("shutdown"), 0);
-  model.changed(Scope.all);
+  model.changed(every(Scope.all));
   model.cancelShutdownCheck();
   assert.equal(model.store.state.closing, false);
   assert.equal(model.canAct(), true);

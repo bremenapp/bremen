@@ -5,6 +5,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ContractError, validate } from "./schema";
 import type { NativeRequest } from "./requests";
+import type { CoreChange } from "./types";
 
 declare const __VALIDATE__: boolean;
 
@@ -135,8 +136,8 @@ export const native = {
 
 // What the shell tells the page.
 export interface ShellEvents {
-  // Change scopes from the core, as bits of Scope in app/model.ts.
-  "core-changed": number;
+  // What changed in the core.
+  "core-changed": CoreChange;
   // The window was shown or hidden, or the app changed activity.
   visibility: { visible: boolean; active: boolean };
   // Menu commands.
