@@ -63,7 +63,6 @@ export function home(extra: Record<string, unknown> = {}): Record<string, unknow
     notifications: { response_needed: "sound", completed: "silent", failed: "silent" },
     usage: [],
     tasks: [],
-    chats: [],
     next_before: null,
     teams: [],
     default_team: { id: 1, revision: 1 },
@@ -79,7 +78,8 @@ export function home(extra: Record<string, unknown> = {}): Record<string, unknow
 export function task(id: number, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     project: "/projects/demo", workspace: "/projects/demo", status: null, last_activity_ms: 1, id,
-    request: `Task ${id}`, title: null, prepared: true, state: "Ready", pull_requests: [], ...extra,
+    request: `Task ${id}`, title: null, prepared: true, state: "Ready", pull_requests: [], alone: null, no_folder: false,
+    ...extra,
   };
 }
 export function control(extra: Record<string, unknown> = {}): Record<string, unknown> {

@@ -774,9 +774,17 @@ pub enum CrewSelection {
     },
 }
 
+impl CrewSelection {
+    /// One role works alone: it writes files itself and has no team tools.
+    #[must_use]
+    pub fn alone(&self) -> bool {
+        matches!(self, Self::Role { .. })
+    }
+}
+
 pub(crate) fn select(db: &Connection, crew: &CrewSelection) -> Result<CrewRef> {
     match crew {
-        CrewSelection::Role { role } => crate::roles::snapshot(db, &[*role], None),
+        CrewSelection::Role { role } => crate::roles::alone(db, *role),
         CrewSelection::Saved { crew } => {
             ensure!(
                 crate::crews::choose(db, Some(crew.id))? == *crew,
@@ -856,10 +864,9 @@ impl Store {
             "INSERT INTO chat_workspaces(task_id,data) VALUES(?1,?2)",
             params![task.id, serde_json::to_string(&ownership)?],
         )?;
-        tx.execute(
-            "INSERT INTO task_details(task_id,chat) VALUES(?1,?2)",
-            params![task.id, matches!(crew, CrewSelection::Role { .. })],
-        )?;
+        if crew.alone() {
+            crate::task_plan::mark_alone(&tx, task.id)?;
+        }
         crate::task_settings::pin(&tx, task.id, settings)?;
         created(Some(task.id));
         if let Err(error) = tx.commit() {

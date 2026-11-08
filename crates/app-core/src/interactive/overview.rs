@@ -69,6 +69,10 @@ pub struct TaskListItem {
     /// Oldest first, one per PR URL.
     pub pull_requests: Vec<TaskPullRequest>,
     pub last_activity_ms: Option<i64>,
+    /// The role when one role works alone; nil when a team (Lead) works.
+    pub alone: Option<crate::RoleIdentity>,
+    /// The task runs in a folder Bremen made for it, not the user's.
+    pub no_folder: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct TaskOverview {
@@ -321,6 +325,23 @@ impl TaskRuntime {
             }
             let task = self.store.task(id)?;
             let location = self.store.workspace_location(id)?;
+            let alone = if crate::task_plan::is_chat(&tx, id)? {
+                let lead = task
+                    .crew
+                    .map(|crew| self.store.crew_revision(crew))
+                    .transpose()?
+                    .and_then(|crew| crew.config.orchestrator);
+                lead.map(|role| self.store.task_role_identity(id, &role))
+                    .transpose()?
+                    .flatten()
+            } else {
+                None
+            };
+            let no_folder: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM chat_workspaces WHERE task_id=?1)",
+                [id],
+                |r| r.get(0),
+            )?;
             let journal: Option<i64> = tx
                 .query_row(
                     "SELECT at_ms FROM timeline_entries WHERE task_id=?1 ORDER BY seq DESC LIMIT 1",
@@ -341,6 +362,8 @@ impl TaskRuntime {
                 title,
                 workspace: task.workspace,
                 project: location.project,
+                alone,
+                no_folder,
                 state: task.state,
                 crew: task.crew,
                 prepared: saved.prepared,

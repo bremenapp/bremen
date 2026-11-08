@@ -1,6 +1,6 @@
 use crate::{
-    store, Effort, ExecutionPreferences, ExecutionSelection, ModelCapabilities, ModelId,
-    Preference, Speed, Store, TaskModelChange,
+    store, CrewSelection, Effort, ExecutionPreferences, ExecutionSelection, ModelCapabilities,
+    ModelId, Preference, Speed, Store, TaskModelChange,
 };
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, TransactionBehavior};
@@ -106,5 +106,69 @@ impl Store {
         store::audit(&tx, id, None, "chat_model_changed", &change)?;
         tx.commit()?;
         self.chat_settings(id)
+    }
+
+    /// Hand a task where one role worked alone to a team in the same folder.
+    /// The conversation, history and work folder stay; the next Lead turn
+    /// starts a new read-only session because its assignment changes.
+    pub fn hand_to_team(&mut self, id: i64, expected: i64, crew: &CrewSelection) -> Result<()> {
+        ensure!(!crew.alone(), "Choose a team");
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = store::task(&tx, id)?;
+        store::workspace_free(&tx, &task.workspace)?;
+        ensure!(
+            crate::task_plan::is_chat(&tx, id)?,
+            "A team already works on this task"
+        );
+        ensure!(
+            matches!(
+                task.state,
+                crate::TaskState::Ready | crate::TaskState::Waiting | crate::TaskState::Completed
+            ),
+            "Resume or finish the stopped turn before handing the task to a team"
+        );
+        let mut flow =
+            crate::orchestration::storage::read(&tx, id)?.context("The task is not prepared")?;
+        ensure!(
+            flow.revision == expected && flow.active.is_none(),
+            "Finish or stop the turn before handing the task to a team"
+        );
+        let reference = crate::crews::select(&tx, crew)?;
+        crate::crews::attach(&tx, id, reference)?;
+        let config = crate::crews::revision(&tx, reference)?;
+        crate::accounts::capture_labels(&tx, id, &config.config)?;
+        tx.execute("UPDATE task_details SET chat=0 WHERE task_id=?1", [id])?;
+        // No step is active, so the idle or finished task reopens for the Lead.
+        tx.execute(
+            "UPDATE tasks SET state=?2 WHERE id=?1",
+            params![id, store::encode(&crate::TaskState::Ready)?],
+        )?;
+        let lead = config
+            .config
+            .orchestrator
+            .as_deref()
+            .context("The team has no Lead")?;
+        flow.crew = reference;
+        flow.feedback = "Continue the saved conversation as the Lead of this task. Choose the needed roles from the team.".into();
+        flow.source = crate::orchestration::ModelRequest::configured(
+            &config,
+            lead,
+            None,
+            flow.feedback.clone(),
+            "The user handed the task to a team".into(),
+        )?;
+        flow.orchestration_request = Some(flow.source.clone());
+        flow.action = crate::orchestration::Action::Model {
+            request: flow.source.clone(),
+        };
+        flow.workspace_conflict = None;
+        flow.question_options.clear();
+        flow.next_instruction = None;
+        crate::orchestration::storage::update(&tx, &mut flow)?;
+        store::audit(&tx, id, None, "handed_to_team", &reference)?;
+        tx.commit()?;
+        Ok(())
     }
 }

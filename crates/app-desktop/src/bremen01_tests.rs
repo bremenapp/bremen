@@ -14,7 +14,7 @@ fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history(
     let creation = host.dispatch(Request::NewTask {
         project: None,
         base: String::new(),
-        team_id: None,
+        who: lead_alone(&host)?,
         request: "Discuss this image".into(),
         attachments: vec![attachment["id"].as_str().unwrap().into()],
     })?;
@@ -71,7 +71,7 @@ fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history(
         task_id: id,
         session: before.session,
         revision: before.workflow_revision,
-        project: p.workspace.clone(),
+        project: Some(p.workspace.clone()),
         base: "main".into(),
     })?;
     assert_eq!(promoted["task_id"], id);
@@ -135,7 +135,7 @@ fn explicit_team_without_a_folder_remains_a_task_and_defaults_survive_reopen() -
     let creation = host.dispatch(Request::NewTask {
         project: None,
         base: String::new(),
-        team_id: Some(team),
+        who: Who::Team { id: team },
         request: "A folderless team task".into(),
         attachments: vec![],
     })?;
@@ -147,7 +147,10 @@ fn explicit_team_without_a_folder_remains_a_task_and_defaults_survive_reopen() -
     host.dispatch(Request::Shutdown {})?;
     drop(host);
     let mut reopened = AppHost::open(p.root.path())?;
-    assert_eq!(reopened.home(None)?["new_task_defaults"]["team_id"], team);
+    assert_eq!(
+        reopened.home(None)?["new_task_defaults"]["who"],
+        json!({"kind": "team", "id": team})
+    );
     reopened.dispatch(Request::Shutdown {})?;
     Ok(())
 }
@@ -411,11 +414,11 @@ fn native_contract_matches_the_page() -> Result<()> {
     )?;
     host.prepare(chat.id)?;
     let home = host.home(None)?;
-    assert!(home["chats"]
+    assert!(home["tasks"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|r| r["id"] == chat.id));
+        .any(|r| r["id"] == chat.id && r["alone"]["name"] == "Lead"));
     respond(&mut host, &pending)?;
     let running = wait(&host, |s| {
         !s.running_commands.is_empty() && host.store.task(p.task.id).is_ok()
@@ -475,10 +478,24 @@ fn native_contract_matches_the_page() -> Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let requests: Vec<Request> = serde_json::from_slice(&output.stdout)?;
-    assert_eq!(requests.len(), 15);
+    assert_eq!(requests.len(), 17);
     assert!(
-        matches!(&requests[14], Request::WorkspaceFiles { path } if path.as_os_str() == "/tmp/offline-contract")
+        matches!(&requests[16], Request::WorkspaceFiles { path } if path.as_os_str() == "/tmp/offline-contract")
     );
+    assert!(
+        matches!(&requests[14], Request::NewTask { project: None, who: Who::Role { id }, .. } if *id == role.reference.id)
+    );
+    assert!(matches!(
+        &requests[15],
+        Request::PromoteChat { project: None, .. }
+    ));
+    assert!(matches!(
+        &requests[4],
+        Request::PromoteChat {
+            project: Some(_),
+            ..
+        }
+    ));
     assert!(matches!(&requests[10], Request::AttemptSnapshots { .. }));
     assert!(matches!(&requests[11], Request::AttemptDiff { .. }));
     assert!(matches!(
@@ -859,7 +876,7 @@ fn extension_setting_defaults_persists_and_is_pinned_at_creation() -> Result<()>
     let creation = host.dispatch(Request::NewTask {
         project: None,
         base: String::new(),
-        team_id: None,
+        who: Who::Auto,
         request: "Keep the creation settings".into(),
         attachments: vec![],
     })?;
@@ -1209,5 +1226,191 @@ fn native_rewind_role_footer_survives_reopen() -> Result<()> {
         );
         let _ = p.root.keep();
     }
+    Ok(())
+}
+
+/// A saved role other than the Lead, with its model chosen.
+fn working_role(host: &AppHost) -> Result<app_core::RoleRevision> {
+    host.store
+        .roles()?
+        .into_iter()
+        .find(|r| {
+            r.definition.name != "Lead"
+                && r.definition.model.is_some()
+                && r.definition.effort.is_some()
+        })
+        .context("No saved role besides the Lead has a model")
+}
+
+#[test]
+fn new_task_names_who_works_and_reads_older_team_defaults() -> Result<()> {
+    let request: Request = serde_json::from_value(json!({
+        "op": "new_task", "project": null, "base": "", "request": "Go",
+        "who": {"kind": "role", "id": 7},
+    }))?;
+    assert!(matches!(
+        request,
+        Request::NewTask {
+            who: Who::Role { id: 7 },
+            ..
+        }
+    ));
+    for (who, expected) in [
+        (json!({"kind": "auto"}), Who::Auto),
+        (json!({"kind": "team", "id": 3}), Who::Team { id: 3 }),
+    ] {
+        let request: Request = serde_json::from_value(
+            json!({"op": "new_task", "project": null, "base": "", "request": "Go", "who": who}),
+        )?;
+        assert!(matches!(request, Request::NewTask { who, .. } if who == expected));
+    }
+    // The old team_id field is gone from requests.
+    assert!(serde_json::from_value::<Request>(json!({
+        "op": "new_task", "project": null, "base": "", "request": "Go", "team_id": 3,
+    }))
+    .is_err());
+    // Settings saved before who existed keep their team.
+    let (_p, host) = fixture()?;
+    let mut old = serde_json::to_value(&host.settings)?;
+    old["new_task_defaults"] = json!({"team_id": 3, "project": null});
+    let settings: Settings = serde_json::from_value(old)?;
+    assert_eq!(settings.new_task_defaults.who(), Who::Team { id: 3 });
+    assert!(serde_json::to_value(&settings)?["new_task_defaults"]
+        .get("team_id")
+        .is_none());
+    Ok(())
+}
+
+#[test]
+fn one_role_works_alone_in_a_git_folder_then_hands_to_a_team_in_place() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    init_creation_project(&p)?;
+    let role = working_role(&host)?;
+    let creation = host.dispatch(Request::NewTask {
+        project: Some(p.workspace.as_path().into()),
+        base: "main".into(),
+        who: Who::Role {
+            id: role.reference.id,
+        },
+        request: "Write the result".into(),
+        attachments: vec![],
+    })?;
+    let created = finish_creation(&mut host, creation["operation_id"].as_str().unwrap())?;
+    assert_eq!(created["state"], "ready", "{created}");
+    let id = created["result"]["task_id"].as_i64().unwrap();
+    approve_fixture_file(&mut host)?;
+    assert!(host.store.is_standalone_chat(id)?);
+    let crew = host.store.task_crew_revision(id)?;
+    assert_eq!(crew.config.roles.len(), 1);
+    assert_eq!(crew.config.roles[0].name, role.definition.name);
+    assert_eq!(
+        crew.config.orchestrator.as_deref(),
+        Some(crew.config.roles[0].id.as_str())
+    );
+    let git = host.store.git_workspace(id)?.context("No worktree")?;
+    assert!(git.worktree.is_some());
+    let workspace = host.store.task(id)?.workspace;
+    assert_eq!(workspace, git.directory);
+    assert!(workspace.join("result.txt").exists());
+    let report = host.store.report(id)?;
+    assert_eq!(report.attempts.len(), 1);
+    let attempt = &report.attempts[0].attempt;
+    assert!(attempt.assignment.writes_workspace);
+    let snapshots = host.store.attempt_snapshots(id, attempt.id)?;
+    assert!(snapshots.start.is_some() && snapshots.end.is_some());
+    assert!(host
+        .store
+        .attempt_diff(id, attempt.id)?
+        .files
+        .iter()
+        .any(|f| f.path.ends_with(b"result.txt")));
+    let home = host.home(None)?;
+    let row = home["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id)
+        .context("The task is not listed")?
+        .clone();
+    assert_eq!(row["alone"]["name"], role.definition.name.as_str());
+    assert_eq!(row["no_folder"], false);
+
+    let before = snapshot(&host)?;
+    let handed = host.dispatch(Request::PromoteChat {
+        task_id: id,
+        session: before.session,
+        revision: before.workflow_revision,
+        project: None,
+        base: String::new(),
+    })?;
+    assert_eq!(handed["task_id"], id);
+    assert!(handed["run_error"].is_null(), "{handed}");
+    approve_fixture_file(&mut host)?;
+    assert!(!host.store.is_standalone_chat(id)?);
+    assert!(host.store.task_crew_revision(id)?.config.roles.len() > 1);
+    assert_eq!(host.store.task(id)?.workspace, workspace);
+    assert_eq!(
+        host.store.git_workspace(id)?.unwrap().directory,
+        git.directory
+    );
+    let report = host.store.report(id)?;
+    assert!(report.attempts.len() > 1);
+    assert!(report.attempts[1..]
+        .iter()
+        .all(|run| !run.attempt.assignment.writes_workspace));
+    host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+#[test]
+fn one_role_without_a_folder_works_in_its_own_folder() -> Result<()> {
+    let (_p, mut host) = fixture()?;
+    let role = working_role(&host)?;
+    let creation = host.dispatch(Request::NewTask {
+        project: None,
+        base: String::new(),
+        who: Who::Role {
+            id: role.reference.id,
+        },
+        request: "Write the result".into(),
+        attachments: vec![],
+    })?;
+    let created = finish_creation(&mut host, creation["operation_id"].as_str().unwrap())?;
+    assert_eq!(created["state"], "ready", "{created}");
+    let id = created["result"]["task_id"].as_i64().unwrap();
+    approve_fixture_file(&mut host)?;
+    assert!(host.store.is_standalone_chat(id)?);
+    assert!(host.store.git_workspace(id)?.is_none());
+    let workspace = host.store.task(id)?.workspace;
+    assert!(workspace.starts_with(host.directory.join("chats")));
+    assert!(workspace.join("result.txt").exists());
+    assert!(
+        host.store.report(id)?.attempts[0]
+            .attempt
+            .assignment
+            .writes_workspace
+    );
+    let home = host.home(None)?;
+    assert!(home["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == id
+            && t["no_folder"] == true
+            && t["alone"]["name"] == role.definition.name.as_str()));
+    // Auto without a folder is a team now, not the Lead alone.
+    let creation = host.dispatch(Request::NewTask {
+        project: None,
+        base: String::new(),
+        who: Who::Auto,
+        request: "Plan the work".into(),
+        attachments: vec![],
+    })?;
+    let created = finish_creation(&mut host, creation["operation_id"].as_str().unwrap())?;
+    assert_eq!(created["state"], "ready", "{created}");
+    let auto = created["result"]["task_id"].as_i64().unwrap();
+    assert!(!host.store.is_standalone_chat(auto)?);
+    assert!(host.store.task_crew_revision(auto)?.config.roles.len() > 1);
+    host.dispatch(Request::Shutdown {})?;
     Ok(())
 }

@@ -35,10 +35,10 @@ test("a chosen crew stays chosen when its revision changes; a saved crew is hand
   const model = await opened(host);
   model.loadCrews();
   await host.reply("crews", crews([1], 1, 1));
-  model.setNewChoice({ team: 1 });
+  model.setNewChoice({ kind: "team", id: 1 });
   model.loadCrews();
   await host.reply("crews", crews([1], 2, 1));
-  assert.deepEqual(model.store.state.newChoice, { team: 1 });
+  assert.deepEqual(model.store.state.newChoice, { kind: "team", id: 1 });
   let saved: number | undefined;
   model.createCrew("Docs", [], (created) => { saved = created.reference.id; });
   assert.equal(host.request("create_role_team").name, "Docs");
@@ -109,9 +109,10 @@ test("an attempt keeps the account name it ran under, and one account needs no n
 
 test("older Home pages join below the first, and survive refreshing the first page", async () => {
   const host = quiet(setup());
-  const row = (id: number, chat = false) => task(id, chat ? { project: `/data/chats/task-${id}`, workspace: `/data/chats/task-${id}` } : {});
-  const page = (from: number, to: number, next: number | null, chats: number[] = []) => home({
-    tasks: Array.from({ length: to - from + 1 }, (_, i) => row(to - i)), chats: chats.map((id) => row(id, true)), next_before: next,
+  const lead = { id: "role-1", name: "Lead", symbol: "compass" };
+  const row = (id: number, alone = false) => task(id, alone ? { alone: lead, no_folder: true } : {});
+  const page = (from: number, to: number, next: number | null, alone: number[] = []) => home({
+    tasks: Array.from({ length: to - from + 1 }, (_, i) => row(to - i, alone.includes(to - i))), next_before: next,
   });
   const first = page(51, 100, 51);
   host.auto.home = () => first;
@@ -122,9 +123,9 @@ test("older Home pages join below the first, and survive refreshing the first pa
   model.loadOlderTasks();
   const older = (r: Record<string, unknown>) => r.before != null;
   assert.equal(host.request("home").before, 51);
-  await host.reply("home", page(43, 50, 42, [42]), older);
+  await host.reply("home", page(42, 50, null, [42]), older);
   assert.equal(model.taskRows().length, 59);
-  assert.equal(model.isChat(42), true);
+  assert.equal(model.isAlone(42), true);
   assert.equal(model.hasOlderTasks(), false);
   model.refreshHome();
   await waitFor(() => host.count("home") > 0, "home");

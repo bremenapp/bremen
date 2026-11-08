@@ -319,6 +319,7 @@ impl Store {
                 Ok((
                     crate::crews::select(db, crew)?,
                     crate::TaskSettings::default(),
+                    false,
                 ))
             },
         )?;
@@ -373,7 +374,13 @@ impl Store {
             &start.commit,
             Some(control),
             None,
-            |db| Ok((crate::crews::select(db, crew)?, settings.clone())),
+            |db| {
+                Ok((
+                    crate::crews::select(db, crew)?,
+                    settings.clone(),
+                    crew.alone(),
+                ))
+            },
         )?;
         let mut workspace = self
             .git_workspace(task.id)?

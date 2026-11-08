@@ -18,7 +18,9 @@ import { Thread } from "./thread/Thread";
 import { WaitSheet } from "./WaitSheet";
 
 export function TaskScreen({ model, id }: { model: AppModel; id: number }) {
-  const chat = useStore(model.store, (s) => model.isChat(id, s));
+  const alone = useStore(model.store, (s) => model.aloneRole(id, s));
+  // One role with no folder has no Changes or Browser, as a plain conversation.
+  const bare = useStore(model.store, (s) => model.isAlone(id, s) && model.taskRows(s).some((r) => r.id === id && r.no_folder));
   const title = useStore(model.store, (s) => {
     const row = model.taskRows(s).find((r) => r.id === id);
     return row ? rowTitle(row) : "";
@@ -36,14 +38,14 @@ export function TaskScreen({ model, id }: { model: AppModel; id: number }) {
     setRole(null);
     setFile(null);
   }, [revision]);
-  const shows = open && !chat;
+  const shows = open && !bare;
   // A file closes with the panel, however it closes.
   if (!shows && file !== null) setFile(null);
   const show = (next: PanelFile) => {
     setFile(next);
     pane.set({ open: true });
   };
-  usePathLinks(model, chat ? null : show);
+  usePathLinks(model, bare ? null : show);
   return (
     <div class="task-screen">
       <div class="task-center sheet-screen" data-drop-zone>
@@ -51,19 +53,19 @@ export function TaskScreen({ model, id }: { model: AppModel; id: number }) {
         <header class="screen-bar">
           <span class="task-title">{title}</span>
           <span class="spacer" />
-          {chat ? null : (
+          {bare ? null : (
             <Button tactile="ghost" class="screen-bar-action" tip="Open Browser (⇧⌘B)" aria-label="Open Browser"
               onClick={() => model.openBrowser()}>
               <Glyph kind="globe" />
             </Button>
           )}
           {/* Open, the panel's header holds this button in the same window corner. */}
-          {!chat && !open ? <PaneButton open={false} /> : null}
+          {!bare && !open ? <PaneButton open={false} /> : null}
         </header>
         {role !== null ? (
           <RoleConversation model={model} entryID={role} openFile={(call, basis) => show({ call, basis })} back={() => setRole(null)} />
         ) : (
-          <Thread model={model} chat={chat} openRole={setRole}
+          <Thread model={model} alone={alone} openRole={setRole}
             result={<Result model={model} openFile={(path) => show(path === null ? null : { path })} />} />
         )}
         <TaskBottom model={model} strip={role === null} />

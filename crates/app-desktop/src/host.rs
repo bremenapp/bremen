@@ -16,6 +16,8 @@ mod quota_settings;
 #[path = "tests.rs"]
 mod tests;
 use app_host::Settings;
+#[cfg(test)]
+pub(super) use app_host::Who;
 pub(super) use app_host::{AppHost, Request};
 
 /// Maintenance needs current launchers for saved provider sessions.

@@ -5,14 +5,14 @@ import type { ComponentChildren, JSX } from "preact";
 import { memo } from "preact/compat";
 import { useContext, useMemo, useReducer, useState } from "preact/hooks";
 import { replyFlight } from "../../app/flight";
-import { basename, clock, modelTitle } from "../../app/format";
+import { basename, clock } from "../../app/format";
 import { questionHeadingLength, type TrunkEntry } from "../../app/thread";
 import { assetURL } from "../../native/host";
-import type { RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
-import { Icon, ProviderMark, useNow } from "../../ui/common";
+import type { RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
+import { Icon, useNow } from "../../ui/common";
 import { Folded } from "../../ui/Folded";
 import { Markdown } from "../../ui/Markdown";
-import { RoleTile, WorkingArc } from "../../ui/RoleTile";
+import { RoleTile } from "../../ui/RoleTile";
 import { BlockList, leadsIn, shownBlocks } from "./blocks";
 import { RowContext, type RowState } from "./context";
 
@@ -25,7 +25,8 @@ export interface RowProps {
   // A Lead entry followed by a relay or more of its words.
   readonly joined: boolean;
   readonly doneShown: boolean;
-  readonly chat: boolean;
+  // The role when one role works alone; it signs the replies instead of Lead.
+  readonly alone: RoleIdentity | null;
   // A live Lead entry while the Lead itself thinks or works, not while it
   // waits on a role.
   readonly leadWorking: boolean;
@@ -58,10 +59,10 @@ export const Row = memo(function Row(props: RowProps) {
     </RowContext.Provider>
   );
 }, (a, b) => a.entry.revision === b.entry.revision && a.entry.id === b.entry.id && a.continues === b.continues
-  && a.joined === b.joined && a.doneShown === b.doneShown && a.chat === b.chat && a.opened === b.opened
+  && a.joined === b.joined && a.doneShown === b.doneShown && a.alone?.id === b.alone?.id && a.alone?.name === b.alone?.name && a.opened === b.opened
   && a.leadWorking === b.leadWorking && a.lastUser === b.lastUser);
 
-function content({ entry, continues, joined, chat, leadWorking, openRole, lastUser }: RowProps): JSX.Element {
+function content({ entry, continues, joined, alone, leadWorking, openRole, lastUser }: RowProps): JSX.Element {
   const value = entry.value;
   if ("gap" in value) {
     return <div class="gap-line"><Icon name="triangle" size={11} />{value.gap.text}</div>;
@@ -76,18 +77,18 @@ function content({ entry, continues, joined, chat, leadWorking, openRole, lastUs
     const words = <Markdown text={text} keepLines={text.length <= questionHeadingLength} />;
     return continues ? <div class="continuing">{words}</div> : <AuthorRow symbol="compass" name="Lead">{words}</AuthorRow>;
   }
-  if ("lead" in value) return <LeadView lead={value.lead._0} continues={continues} joined={joined} chat={chat} working={leadWorking} />;
+  if ("lead" in value) return <LeadView lead={value.lead._0} continues={continues} joined={joined} alone={alone} working={leadWorking} />;
   return <BranchView id={entry.id} branch={value.branch._0} summary={entry.summaryText} render={entry.render} openRole={openRole} />;
 }
 
 // A message: the tile, the name beside it, and the words under the name.
-export function AuthorRow({ symbol, tile, name, accessory, pulled, working, children }: {
-  symbol?: RoleSymbol; tile?: ComponentChildren; name: string; accessory?: ComponentChildren; pulled?: boolean;
+export function AuthorRow({ symbol, name, accessory, pulled, working, children }: {
+  symbol?: RoleSymbol; name: string; accessory?: ComponentChildren; pulled?: boolean;
   working?: boolean; children: ComponentChildren;
 }) {
   return (
     <div class={`author-row${pulled ? " pulled" : ""}`}>
-      <span class="author-tile">{tile ?? <RoleTile symbol={symbol ?? "compass"} size={28} working={working} />}</span>
+      <span class="author-tile"><RoleTile symbol={symbol ?? "compass"} size={28} working={working} /></span>
       <div class="author-body">
         <div class="author-head">
           <span class="author-name">{name}</span>
@@ -100,8 +101,8 @@ export function AuthorRow({ symbol, tile, name, accessory, pulled, working, chil
   );
 }
 
-function LeadView({ lead, continues, joined, chat, working }: {
-  lead: TrunkLead; continues: boolean; joined: boolean; chat: boolean; working: boolean;
+function LeadView({ lead, continues, joined, alone, working }: {
+  lead: TrunkLead; continues: boolean; joined: boolean; alone: RoleIdentity | null; working: boolean;
 }) {
   const row = useContext(RowContext);
   const list = (part: "all" | "leadIn" | "afterLeadIn") => (
@@ -114,16 +115,9 @@ function LeadView({ lead, continues, joined, chat, working }: {
   // A turn with no words under its name keeps what joins it at the name-to-text gap.
   const pulled = joined && shownBlocks(lead.blocks, below, lead.live, row.opened, row.render, row.doneShown).length === 0;
   const accessory = leadIn ? list("leadIn") : null;
-  if (chat) {
-    // In a chat the answer is signed by its model; there is no Lead.
-    return (
-      // A chat has no Lead mark to breathe, so its model's tile carries the arc.
-      <AuthorRow tile={<span class="author-provider"><ProviderMark provider={lead.provider} size={7} />
-        {working ? <WorkingArc size={28} radius={7} breathing={false} /> : null}</span>}
-        name={modelTitle(lead.model)} accessory={accessory} pulled={pulled}>
-        {list(below)}
-      </AuthorRow>
-    );
+  if (alone) {
+    // One role working alone signs its own replies; there is no Lead.
+    return <AuthorRow symbol={alone.symbol} name={alone.name} accessory={accessory} pulled={pulled} working={working}>{list(below)}</AuthorRow>;
   }
   return <AuthorRow symbol="compass" name="Lead" accessory={accessory} pulled={pulled} working={working}>{list(below)}</AuthorRow>;
 }
