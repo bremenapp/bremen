@@ -1,11 +1,13 @@
-//! In-process display hints. SQLite remains the source of truth; hints contain
-//! no event payload, execution authority or queue of retained history.
+//! In-process display hints. SQLite remains the source of truth; hints name
+//! what changed but carry no rows, execution authority or retained history.
 use crate::Store;
 use anyhow::Result;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{ffi, Connection};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::{c_char, c_int, c_void, CStr};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -16,7 +18,16 @@ pub enum ChangeKind {
     Task,
     Overview,
 }
-type Listener = dyn Fn(ChangeKind) + Send + Sync;
+/// One committed change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub kind: ChangeKind,
+    /// The tasks whose rows changed, in ascending order. None when the change
+    /// may show in any task's view: rows of teams, accounts or workspace
+    /// leases, rows with no task, or a commit no trigger saw.
+    pub tasks: Option<Vec<i64>>,
+}
+type Listener = dyn Fn(&Change) + Send + Sync;
 static SIGNALS: OnceLock<Mutex<HashMap<PathBuf, Weak<Signal>>>> = OnceLock::new();
 
 #[derive(Default)]
@@ -38,7 +49,7 @@ impl Signal {
         signal
     }
 
-    pub(crate) fn notify(&self, kind: ChangeKind) {
+    pub(crate) fn notify(&self, change: &Change) {
         let listeners = {
             let mut listeners = self
                 .listeners
@@ -56,7 +67,7 @@ impl Signal {
                 clippy::disallowed_methods,
                 reason = "An observer panic must not unwind a committed write or a SQLite callback."
             )]
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(kind)));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(change)));
         }
     }
 }
@@ -72,7 +83,7 @@ pub struct ChangeSubscription {
 impl Store {
     pub fn observe_changes(
         &self,
-        listener: impl Fn(ChangeKind) + Send + Sync + 'static,
+        listener: impl Fn(&Change) + Send + Sync + 'static,
     ) -> ChangeSubscription {
         let listener: Arc<Listener> = Arc::new(listener);
         let mut listeners = self
@@ -111,13 +122,100 @@ pub(crate) struct DatabaseNotifications {
     signal: Arc<Signal>,
     checkpoint_pages: c_int,
     overview_dirty: Cell<bool>,
+    touched: Arc<Mutex<Touched>>,
 }
+
+// The tasks whose rows the open transaction changed. The touch triggers fill
+// it; the WAL hook takes it. A rollback leaves its tasks for the next commit,
+// which costs at most an extra refresh.
+#[derive(Default)]
+struct Touched {
+    shared: bool,
+    tasks: BTreeSet<i64>,
+}
+impl Touched {
+    fn take(&mut self) -> Option<Vec<i64>> {
+        let Self { shared, tasks } = std::mem::take(self);
+        (!shared && !tasks.is_empty()).then(|| tasks.into_iter().collect())
+    }
+}
+
+const TOUCH: &str = "bremen_touch";
+// These rows name a task but describe what other tasks also show, such as
+// which task holds a workspace.
+const SHARED_TABLES: [&str; 2] = ["leases", "command_leases"];
+
+// Each table gets temporary triggers on this connection that report the task
+// a changed row belongs to, or NULL when it belongs to none. Triggers also see
+// WITHOUT ROWID tables, which update_hook does not. Tables created after this
+// have no triggers, so a commit that only changes them names no task.
+fn install_touch_triggers(db: &Connection, touched: Arc<Mutex<Touched>>) -> Result<()> {
+    db.create_scalar_function(TOUCH, 1, FunctionFlags::SQLITE_UTF8, move |context| {
+        let task = context.get::<Option<i64>>(0)?;
+        if let Ok(mut touched) = touched.lock() {
+            match task {
+                Some(task) => {
+                    touched.tasks.insert(task);
+                }
+                None => touched.shared = true,
+            }
+        }
+        Ok(None::<i64>)
+    })?;
+    let tables = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut sql = String::new();
+    for table in tables {
+        let columns = db
+            .prepare("SELECT name FROM pragma_table_info(?1)")?
+            .query_map([&table], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let has = |column: &str| columns.iter().any(|c| c == column);
+        let owner = |row: &str| {
+            if SHARED_TABLES.contains(&table.as_str()) {
+                "NULL".to_owned()
+            } else if table == "tasks" {
+                format!("{row}.id")
+            } else if has("task_id") {
+                format!("{row}.task_id")
+            } else if has("attempt_id") {
+                format!("(SELECT task_id FROM attempts WHERE id={row}.attempt_id)")
+            } else if has("command_id") {
+                format!("(SELECT task_id FROM commands WHERE id={row}.command_id)")
+            } else {
+                "NULL".to_owned()
+            }
+        };
+        for (event, rows) in [
+            ("INSERT", &["NEW"][..]),
+            ("UPDATE", &["OLD", "NEW"]),
+            ("DELETE", &["OLD"]),
+        ] {
+            let touches = rows
+                .iter()
+                .map(|row| format!("{TOUCH}({})", owner(row)))
+                .collect::<Vec<_>>()
+                .join(",");
+            write!(
+                sql,
+                "CREATE TEMP TRIGGER IF NOT EXISTS \"touch_{table}_{event}\" AFTER {event} ON main.\"{table}\" BEGIN SELECT {touches}; END;"
+            )?;
+        }
+    }
+    db.execute_batch(&sql)?;
+    Ok(())
+}
+
 pub(crate) fn install(db: &Connection, path: &Path) -> Result<Box<DatabaseNotifications>> {
     let notifications = Box::new(DatabaseNotifications {
         signal: Signal::for_path(path),
         overview_dirty: Cell::new(false),
         checkpoint_pages: db.pragma_query_value(None, "wal_autocheckpoint", |row| row.get(0))?,
+        touched: Arc::default(),
     });
+    install_touch_triggers(db, notifications.touched.clone())?;
     // The WAL hook runs after commit and release of the writer lock. A commit
     // hook runs too early and could leave a reader permanently one event behind.
     // Installing it replaces SQLite's default auto-checkpoint hook, so retain
@@ -147,7 +245,7 @@ pub(crate) fn install(db: &Connection, path: &Path) -> Result<Box<DatabaseNotifi
 // These rowid tables supply Home's task status, account usage and crew data.
 // update_hook runs before commit: only mark dirty here and publish from WAL.
 // A rollback may leave a harmless extra overview hint at the next commit.
-// Every WAL commit still emits Task, including WITHOUT ROWID timeline tables.
+// Every WAL commit still emits a change, with the tasks the touch triggers saw.
 unsafe extern "C" fn updated(
     context: *mut c_void,
     _operation: c_int,
@@ -201,7 +299,13 @@ unsafe extern "C" fn committed(
         } else {
             ChangeKind::Task
         };
-        notifications.signal.notify(kind);
+        // A poisoned set cannot say which tasks changed; every view reads again.
+        let tasks = notifications
+            .touched
+            .lock()
+            .ok()
+            .and_then(|mut touched| touched.take());
+        notifications.signal.notify(&Change { kind, tasks });
     }));
     if notifications.checkpoint_pages > 0 && pages >= notifications.checkpoint_pages {
         // Match SQLite's default hook: PASSIVE, no busy wait, ignore its result.
@@ -226,7 +330,8 @@ mod tests {
         let task = store.create_task("Original request", &workspace)?;
         let seen = Arc::new(Mutex::new(Vec::new()));
         let recorded = seen.clone();
-        let _subscription = store.observe_changes(move |kind| recorded.lock().unwrap().push(kind));
+        let _subscription =
+            store.observe_changes(move |change| recorded.lock().unwrap().push(change.kind));
 
         let tx = store.db.transaction()?;
         tx.execute(
@@ -270,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn streamed_timeline_and_provider_state_commits_only_invalidate_the_task() -> Result<()> {
+    fn streamed_timeline_and_provider_state_commits_only_invalidate_their_task() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
         let workspace = root.path().join("workspace");
@@ -287,10 +392,16 @@ mod tests {
         )?;
         let seen = Arc::new(Mutex::new(Vec::new()));
         let recorded = seen.clone();
-        let _subscription = store.observe_changes(move |kind| recorded.lock().unwrap().push(kind));
+        let _subscription =
+            store.observe_changes(move |change| recorded.lock().unwrap().push(change.clone()));
+        let only_task = [Change {
+            kind: ChangeKind::Task,
+            tasks: Some(vec![task.id]),
+        }];
 
         // This is a WITHOUT ROWID table: update_hook cannot observe its writes,
-        // so task invalidation must come from the post-commit WAL hook.
+        // so the change comes from the post-commit WAL hook and its task from
+        // the touch trigger.
         let schema: String = store.db.query_row(
             "SELECT sql FROM sqlite_master WHERE name='timeline_entries'",
             [],
@@ -303,14 +414,78 @@ mod tests {
                 [task.id]
             )? > 0
         );
-        assert_eq!(*seen.lock().unwrap(), [ChangeKind::Task]);
+        assert_eq!(*seen.lock().unwrap(), only_task);
         seen.lock().unwrap().clear();
 
+        // Rows of an attempt belong to the attempt's task.
         store.db.execute(
             "UPDATE provider_states SET data='{\"plan\":[]}' WHERE attempt_id=?1",
             [attempt],
         )?;
-        assert_eq!(*seen.lock().unwrap(), [ChangeKind::Task]);
+        assert_eq!(*seen.lock().unwrap(), only_task);
+        Ok(())
+    }
+
+    #[test]
+    fn changes_name_their_tasks_unless_any_task_may_show_them() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let first = store.create_task("First", &workspace)?.id;
+        let second = store.create_task("Second", &workspace)?.id;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = seen.clone();
+        let _subscription = store
+            .observe_changes(move |change| recorded.lock().unwrap().push(change.tasks.clone()));
+        let mut changed = |sql: &str| -> Result<Option<Vec<i64>>> {
+            store.db.execute_batch(sql)?;
+            let mut seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1, "{sql}");
+            Ok(seen.pop().unwrap())
+        };
+
+        let both = format!(
+            "BEGIN; UPDATE timeline_entries SET at_ms=at_ms+1 WHERE task_id={second}; UPDATE tasks SET request='x' WHERE id={first}; COMMIT;"
+        );
+        assert_eq!(changed(&both)?, Some(vec![first, second]));
+        // A rollback's tasks may join the next commit, never drop it.
+        store.db.execute_batch(&format!(
+            "BEGIN; UPDATE tasks SET request='y' WHERE id={second}; ROLLBACK;"
+        ))?;
+        assert_eq!(
+            changed(&format!("UPDATE tasks SET request='z' WHERE id={first}"))?,
+            Some(vec![first, second])
+        );
+        for shared in [
+            "INSERT INTO provider_snapshots(provider,account,data) VALUES('fixture','local','{}')",
+            "INSERT INTO account_labels(provider,account,product,label) VALUES('p','a','x','Work')",
+            "UPDATE task_sequence SET value=value+1",
+        ] {
+            assert_eq!(changed(shared)?, None, "{shared}");
+        }
+        // Who holds a workspace shows in every task that wants it.
+        let lease = format!(
+            "BEGIN; INSERT INTO attempts(id,task_id,data) VALUES(900,{first},'{{}}'); INSERT INTO leases(workspace,task_id,attempt_id) VALUES('w',{first},900); COMMIT;"
+        );
+        assert_eq!(changed(&lease)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn every_table_reports_inserts_updates_and_deletes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(&root.path().join("tasks.sqlite"))?;
+        let untouched: Vec<String> = store
+            .db
+            .prepare(
+                "SELECT t.name FROM sqlite_master t WHERE t.type='table' AND t.name NOT LIKE 'sqlite_%'
+                 AND (SELECT count(*) FROM sqlite_temp_master g WHERE g.type='trigger' AND g.tbl_name=t.name
+                      AND g.sql LIKE '%' || ?1 || '(%') != 3",
+            )?
+            .query_map([TOUCH], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        assert!(untouched.is_empty(), "{untouched:?}");
         Ok(())
     }
 

@@ -43,8 +43,8 @@ pub fn run() {
             let handle = app.handle().clone();
             // Rust may call from any writer thread. The callback only schedules
             // a refresh in the page; it never reenters the host.
-            app_desktop::observe(Some(Arc::new(move |scopes| {
-                let _ = handle.emit_to(MAIN, "core-changed", scopes);
+            app_desktop::observe(Some(Arc::new(move |notice| {
+                let _ = handle.emit_to(MAIN, "core-changed", notice);
             })));
             // Roles reach the in-app browser through the core.
             let driver = Arc::new(browser::ShellDriver::new(

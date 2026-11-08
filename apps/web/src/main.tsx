@@ -35,7 +35,7 @@ if (__VALIDATE__) {
 }
 
 const model = new AppModel();
-on("core-changed", (scopes) => model.changed(scopes));
+on("core-changed", (change) => model.changed(change));
 on("visibility", ({ visible, active }) => model.visibility(visible, active));
 on("find", find);
 on("open-task", (id) => model.openNotificationTask(id));

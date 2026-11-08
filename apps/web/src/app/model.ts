@@ -4,7 +4,7 @@ import { call, native, NativeFailure, type ShellEvents } from "../native/host";
 import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type TeamApproval } from "../native/requests";
 import type { JSONValue } from "../native/schema";
 import type {
-  AccountUse, ApprovalPrompt, ArchiveReply, ClientConfiguration, ControlSnapshot, CreatedTaskReply,
+  AccountUse, ApprovalPrompt, ArchiveReply, ClientConfiguration, ControlSnapshot, CoreChange, CreatedTaskReply,
   CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
   ProviderConnectionInfo, ProviderUsage, RoleDefinition, RoleIdentity, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   StorageStatus, TaskCreation, TaskRow, TaskViewReply,
@@ -471,14 +471,16 @@ export class AppModel {
     this.scheduleRefresh();
   }
 
-  changed(scopes: number): void {
-    this.requestRefresh(scopes);
+  changed(change: CoreChange): void {
+    this.requestRefresh(change.scopes, change.tasks);
   }
-  private requestRefresh(scopes: number): void {
+  // Tasks null: every pane reads its task again.
+  private requestRefresh(scopes: number, tasks: readonly number[] | null = null): void {
     if (!this.s.opened || this.s.closing) return;
     if (scopes & Scope.task) {
+      // A task being created has no pane yet.
       this.pollCreation();
-      for (const pane of this.s.panes) pane.requestRefresh();
+      for (const pane of this.s.panes) if (tasks === null || tasks.includes(pane.id)) pane.requestRefresh();
     }
     if (scopes & Scope.home) this.homeRefresh.needed = true;
     if (scopes & Scope.storage) this.storageRefresh.needed = true;

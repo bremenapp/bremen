@@ -8,6 +8,8 @@ export const shell = installShell();
 const module = await import("../../src/app/model");
 export const { AppModel, Scope, providers } = module;
 export type Model = InstanceType<typeof AppModel>;
+// A core-changed notice for every task.
+export const every = (scopes: number) => ({ scopes, tasks: null });
 
 const live: Model[] = [];
 afterEach(async () => {

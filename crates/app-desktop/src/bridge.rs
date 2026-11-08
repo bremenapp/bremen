@@ -1,61 +1,104 @@
 use crate::host::{AppHost, Request};
 use anyhow::{Context, Result};
+use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 static APP: OnceLock<Mutex<Option<AppHost>>> = OnceLock::new();
 
-/// Receives change scopes from any writer thread. It must only schedule a
+/// Receives change notices from any writer thread. It must only schedule a
 /// refresh and never call back into the host.
-pub type ChangeCallback = Arc<dyn Fn(u32) + Send + Sync>;
+pub type ChangeCallback = Arc<dyn Fn(Notice) + Send + Sync>;
+
+/// What the page reads again: the shell's `core-changed` event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Notice {
+    /// Bits of TASK, HOME and STORAGE.
+    pub scopes: u32,
+    /// With TASK, the tasks whose views changed; None for every view.
+    pub tasks: Option<Vec<i64>>,
+}
 
 #[derive(Default)]
 struct Observer {
     callback: Option<ChangeCallback>,
     pending: u32,
+    // With TASK pending: the tasks already notified, or None for every task.
+    pending_tasks: Option<BTreeSet<i64>>,
 }
 impl Observer {
-    fn queue(&mut self, scopes: u32) -> Option<(ChangeCallback, u32)> {
+    fn queue(&mut self, notice: Notice) -> Option<(ChangeCallback, Notice)> {
         let callback = self.callback.clone()?;
-        let fresh = scopes & !self.pending;
-        if fresh == 0 {
+        let mut fresh = Notice {
+            scopes: notice.scopes & !TASK & !self.pending,
+            tasks: None,
+        };
+        let every_task_pending = self.pending & TASK != 0 && self.pending_tasks.is_none();
+        if notice.scopes & TASK != 0 && !every_task_pending {
+            match notice.tasks {
+                None => {
+                    self.pending_tasks = None;
+                    fresh.scopes |= TASK;
+                }
+                Some(tasks) => {
+                    let pending = self.pending_tasks.get_or_insert_default();
+                    let tasks = tasks
+                        .into_iter()
+                        .filter(|task| pending.insert(*task))
+                        .collect::<Vec<_>>();
+                    if !tasks.is_empty() {
+                        fresh.scopes |= TASK;
+                        fresh.tasks = Some(tasks);
+                    }
+                }
+            }
+        }
+        if fresh.scopes == 0 {
             return None;
         }
-        self.pending |= fresh;
+        self.pending |= fresh.scopes;
         Some((callback, fresh))
+    }
+    fn clear(&mut self) {
+        self.pending = 0;
+        self.pending_tasks = None;
     }
 }
 static OBSERVER: Mutex<Observer> = Mutex::new(Observer {
     callback: None,
     pending: 0,
+    pending_tasks: None,
 });
 
 pub(crate) const TASK: u32 = 1;
 pub(crate) const HOME: u32 = 2;
 pub(crate) const STORAGE: u32 = 4;
 
-// The callback carries its bits; an unrelated request cannot erase an already
-// queued hint. A new scope must be delivered even while another is pending.
-fn notify(scopes: u32) {
+// The callback carries its notice; an unrelated request cannot erase an
+// already queued hint. A new scope or task must be delivered even while
+// another is pending.
+fn notify(scopes: u32, tasks: Option<Vec<i64>>) {
     let dispatch = OBSERVER
         .lock()
         .ok()
-        .and_then(|mut observer| observer.queue(scopes));
+        .and_then(|mut observer| observer.queue(Notice { scopes, tasks }));
     if let Some((callback, fresh)) = dispatch {
         callback(fresh);
     }
 }
 pub(crate) fn changed() {
-    notify(TASK | HOME);
+    notify(TASK | HOME, None);
 }
 pub(crate) fn storage_changed() {
-    notify(STORAGE);
+    notify(STORAGE, None);
 }
-pub(crate) fn store_changed(kind: app_core::changes::ChangeKind) {
-    notify(match kind {
+pub(crate) fn store_changed(change: &app_core::changes::Change) {
+    let scopes = match change.kind {
         app_core::changes::ChangeKind::Task => TASK,
         app_core::changes::ChangeKind::Overview => TASK | HOME,
-    });
+    };
+    notify(scopes, change.tasks.clone());
 }
 
 /// Register a function that only schedules a screen refresh. Passing None
@@ -68,10 +111,10 @@ pub fn observe(callback: Option<ChangeCallback>) {
             return;
         };
         observer.callback = callback;
-        observer.pending = 0;
+        observer.clear();
     }
     if attached {
-        notify(TASK | HOME | STORAGE);
+        notify(TASK | HOME | STORAGE, None);
     }
 }
 
@@ -190,7 +233,7 @@ pub fn request(input: &[u8]) -> String {
     // next hint, even if this request's snapshot does not include that write.
     // A damaged hint queue must not prevent request handling or owned-child cleanup.
     if let Ok(mut observer) = OBSERVER.lock() {
-        observer.pending = 0;
+        observer.clear();
     }
     #[expect(
         clippy::disallowed_methods,
@@ -220,21 +263,51 @@ mod tests {
 
     #[test]
     fn independent_scopes_survive_coalescing_and_request_acknowledgement() {
+        let notice = |scopes, tasks: Option<&[i64]>| Notice {
+            scopes,
+            tasks: tasks.map(<[i64]>::to_vec),
+        };
         let mut observer = Observer {
             callback: Some(Arc::new(|_| {})),
-            pending: 0,
+            ..Observer::default()
         };
-        let (_, task) = observer.queue(TASK).unwrap();
-        assert!(observer.queue(TASK).is_none());
-        let (_, home) = observer.queue(TASK | HOME).unwrap();
-        let (_, storage) = observer.queue(STORAGE).unwrap();
-        assert_eq!((task, home, storage), (TASK, HOME, STORAGE));
-        assert!(observer.queue(TASK | HOME | STORAGE).is_none());
-        observer.pending = 0; // Request starts; queued callback payloads remain valid.
-        assert_eq!(task | home | storage, TASK | HOME | STORAGE);
-        assert_eq!(observer.queue(HOME).unwrap().1, HOME);
+        let mut queue = |scopes, tasks| observer.queue(notice(scopes, tasks)).map(|(_, n)| n);
+        assert_eq!(queue(TASK, Some(&[3])), Some(notice(TASK, Some(&[3]))));
+        assert_eq!(queue(TASK, Some(&[3])), None);
+        // Another task is news while the first one's hint waits.
+        assert_eq!(queue(TASK, Some(&[3, 4])), Some(notice(TASK, Some(&[4]))));
+        assert_eq!(queue(TASK | HOME, Some(&[4])), Some(notice(HOME, None)));
+        assert_eq!(queue(TASK, None), Some(notice(TASK, None)));
+        // Every task's hint covers each single one.
+        assert_eq!(queue(TASK, Some(&[5])), None);
+        assert_eq!(queue(STORAGE, None), Some(notice(STORAGE, None)));
+        assert_eq!(queue(TASK | HOME | STORAGE, None), None);
+        observer.clear(); // Request starts; queued callback payloads remain valid.
+        let mut queue = |scopes, tasks| observer.queue(notice(scopes, tasks)).map(|(_, n)| n);
+        assert_eq!(queue(HOME, None), Some(notice(HOME, None)));
+        assert_eq!(queue(TASK, Some(&[3])), Some(notice(TASK, Some(&[3]))));
         observer.callback = None;
-        assert!(observer.queue(STORAGE).is_none());
+        assert!(observer.queue(notice(STORAGE, None)).is_none());
+    }
+
+    #[test]
+    fn notices_reach_the_page_as_scopes_and_task_ids() {
+        let notice = Notice {
+            scopes: TASK | HOME,
+            tasks: Some(vec![3, 4]),
+        };
+        assert_eq!(
+            serde_json::to_value(notice).unwrap(),
+            json!({ "scopes": 3, "tasks": [3, 4] })
+        );
+        let every = Notice {
+            scopes: TASK,
+            tasks: None,
+        };
+        assert_eq!(
+            serde_json::to_value(every).unwrap(),
+            json!({ "scopes": 1, "tasks": null })
+        );
     }
 
     #[test]

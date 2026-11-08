@@ -292,6 +292,7 @@ impl Action {
 
 #[derive(Default)]
 pub(super) struct State {
+    pub(super) task_id: i64,
     pub(super) changes: Option<Arc<crate::changes::Signal>>,
     pub(super) changed_ms: Option<i64>,
     pub(super) result_reason: Option<TaskStatusReason>,
@@ -315,7 +316,10 @@ impl State {
         self.revision += 1;
         self.changed_ms = crate::store::now().ok();
         if let Some(changes) = &self.changes {
-            changes.notify(crate::changes::ChangeKind::Overview);
+            changes.notify(&crate::changes::Change {
+                kind: crate::changes::ChangeKind::Overview,
+                tasks: Some(vec![self.task_id]),
+            });
         }
     }
 }
