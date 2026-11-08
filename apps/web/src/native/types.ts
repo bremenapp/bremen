@@ -1323,3 +1323,14 @@ export type TerminalWriteReply = Infer<typeof TerminalWriteReply>;
 // Explicitly ends the shell/session and releases its buffered output. Hiding
 // the terminal pane must not call this. A later open starts a fresh shell.
 export const TerminalCloseReply = obj({ closed: isTrue });
+
+// The shell's core-changed event: what the page reads again. A hint only; the
+// replies it leads to carry the data.
+export interface CoreChange {
+  // Bits of Scope in app/model.ts. Task: open task views. Home: the sidebar's
+  // tasks, accounts, usage and teams. Storage: the storage status.
+  readonly scopes: number;
+  // With the task bit, the tasks whose views changed; null for every view, as
+  // when rows of teams or accounts changed.
+  readonly tasks: readonly number[] | null;
+}

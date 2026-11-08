@@ -342,6 +342,7 @@ impl TaskRuntime {
             execution: Arc::new(Execution {
                 shared: Arc::new(Shared {
                     state: Mutex::new(State {
+                        task_id,
                         changes: Some(self.store.change_signal()),
                         ..State::default()
                     }),

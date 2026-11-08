@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { home, sleep, task, waitFor } from "./support/shell";
-import { Scope, hidden, opened, quiet, setup, shutdownStatus, taskView, pane } from "./support/app";
+import { Scope, every, hidden, opened, quiet, setup, shutdownStatus, taskView, pane } from "./support/app";
 
 const creation = (id: string, state: string, extra: Record<string, unknown> = {}, phase = "preparing") =>
   ({ operation_id: id, state, progress: { phase, task_id: 9 }, ...extra });
@@ -30,10 +30,10 @@ test("a new task is created in the background and opens only when it is ready", 
   // The reserved task is hidden from the sidebar until it can be opened.
   assert.equal(model.taskRows().some((row) => row.id === 9), false);
   model.setNewRequest("edited while creation was pending");
-  model.changed(Scope.task);
+  model.changed(every(Scope.task));
   await host.reply("poll_task_creation", creation("c1", "creating", {}, "checking_out"));
   assert.equal(state().creation?.progress?.phase, "checking_out");
-  model.changed(Scope.task);
+  model.changed(every(Scope.task));
   await host.reply("poll_task_creation", creation("c1", "ready", { result: created }));
   assert.equal(state().selected, 1);
   assert.equal(pane(model).store.state.connected, true);
@@ -48,7 +48,7 @@ test("a new task is created in the background and opens only when it is ready", 
   model.cancelCreation();
   await host.reply("cancel_task_creation", creation("c2", "stopping"));
   assert.equal(state().creation?.state, "stopping");
-  model.changed(Scope.task);
+  model.changed(every(Scope.task));
   await host.reply("poll_task_creation", creation("c2", "cancelled", { retained_task_id: 9 }));
   assert.equal(state().creation, null);
   assert.equal(state().newRequest, "edited while creation was pending");
@@ -58,7 +58,7 @@ test("a new task is created in the background and opens only when it is ready", 
   model.setNewRequest("again");
   model.createTask(() => {});
   await host.reply("new_task", creation("c4", "creating"));
-  model.changed(Scope.task);
+  model.changed(every(Scope.task));
   await host.reply("poll_task_creation", creation("c4", "failed", { error: "git failed", retained_task_id: 9 }));
   assert.equal(state().creation?.state, "failed");
   assert.equal(state().creation?.retained_task_id, 9);
@@ -100,10 +100,10 @@ test("a failed creation read retries on its own, once, after a pause, even with 
   model.createTask(() => {});
   await host.reply("new_task", { operation_id: "retry-creation", state: "creating" });
   hidden(model);
-  for (let i = 0; i < 1000; i++) model.changed(Scope.task);
+  for (let i = 0; i < 1000; i++) model.changed(every(Scope.task));
   assert.equal(host.count("poll_task_creation"), 1);
   await host.fail("poll_task_creation", "Temporary creation status failure");
-  for (let i = 0; i < 1000; i++) model.changed(Scope.task);
+  for (let i = 0; i < 1000; i++) model.changed(every(Scope.task));
   await sleep(150);
   assert.equal(host.count("poll_task_creation"), 0);
   assert.equal(model.store.state.creation?.state, "creating");
@@ -125,7 +125,7 @@ test("cancelling Quit restores a creation retry that failed while quitting", asy
   model.setNewRequest("Keep preparing after cancelling Quit");
   model.createTask(() => {});
   await host.reply("new_task", { operation_id: "quit-creation", state: "creating" });
-  model.changed(Scope.task);
+  model.changed(every(Scope.task));
   assert.equal(host.count("poll_task_creation"), 1);
   const check = model.checkShutdown();
   assert.equal(model.store.state.closing, true);

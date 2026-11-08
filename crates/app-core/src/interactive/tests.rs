@@ -84,8 +84,12 @@ fn memory_only_approval_and_runtime_close_notify_observers() -> Result<()> {
     let mut controller = runtime.open_task(original.task_id)?;
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
-    let _subscription = original.store.observe_changes(move |_| {
-        seen.fetch_add(1, Ordering::Relaxed);
+    let task_id = original.task_id;
+    let _subscription = original.store.observe_changes(move |change| {
+        // Memory-only state belongs to its task, whatever the commit hints say.
+        if change.tasks.as_deref() == Some(&[task_id]) {
+            seen.fetch_add(1, Ordering::Relaxed);
+        }
     });
     let mut host = InteractiveHost {
         shared: controller.execution.shared.clone(),

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { control, execution, field, home, sleep, storage, task, userItem, view, waitFor } from "./support/shell";
-import { AppModel, changes, hidden, opened, quiet, setup, shell, shown, taskView, track, usageReport, pane } from "./support/app";
+import { AppModel, Scope, changes, hidden, opened, quiet, setup, shell, shown, taskView, track, usageReport, pane } from "./support/app";
 
 const actionOf = (request: unknown) => field(request, "action") as Record<string, unknown>;
 const withQuestion = (session: string, question: string | null, revision: number) =>
@@ -622,6 +622,28 @@ test("split view: each pane opens, polls and sends for its own task; the sidebar
   assert.deepEqual(model.store.state.panes, [right]);
   assert.equal(model.store.state.selected, 2);
   assert.equal(split(), false);
+});
+
+test("split view: a change to one task polls only its pane; a change for every task polls both", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ tasks: [task(1), task(2)] }));
+  model.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  model.openInSplit(2);
+  await host.reply("open_task", taskView("two"));
+  const polls = () => host.sent.filter((r) => r.op === "poll").map((r) => r.task_id);
+  const before = polls().length;
+  model.changed({ scopes: Scope.task, tasks: [2] });
+  await waitFor(() => host.count("poll") === 1, "the right pane's poll");
+  await host.reply("poll", taskView("two"));
+  await sleep(150);
+  assert.deepEqual(polls().slice(before), [2]);
+  model.changed({ scopes: Scope.task, tasks: [9] });
+  await sleep(150);
+  assert.deepEqual(polls().slice(before), [2]);
+  model.changed({ scopes: Scope.task, tasks: null });
+  await waitFor(() => host.count("poll") === 2, "both panes' polls");
+  assert.deepEqual(polls().slice(before + 1).sort(), [1, 2]);
 });
 
 test("a row dropped on a half of the panes opens there, opening or rearranging the split", async () => {
