@@ -9,7 +9,9 @@ import { byLead, replyAttempts, turnFacts, type TrunkEntry } from "../../app/thr
 import type { RoleIdentity, RoleSymbol } from "../../native/types";
 import { RoleTile } from "../../ui/RoleTile";
 import { Spinner } from "../../ui/common";
+import { stillMotion } from "../../app/flight";
 import { FindBar } from "./FindBar";
+import { Outline, outlineMarks, outlineShown, readingMark } from "./Outline";
 import { TurnFooter } from "./TurnFooter";
 import { Row } from "./rows";
 
@@ -50,6 +52,9 @@ export function Thread({ model, alone, openRole, result }: {
     return working;
   }, [items]);
 
+  const marks = useMemo(() => outlineMarks(items), [items]);
+  const markKey = marks.map((mark) => mark.id).join(" ");
+
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -58,6 +63,33 @@ export function Thread({ model, alone, openRole, result }: {
   const [atStart, setAtStart] = useState(false);
   // Hidden until the opened thread has reached its first place.
   const [placed, setPlaced] = useState(false);
+  // Where each of the user's messages starts, and which one is being read.
+  const tops = useRef<number[]>([]);
+  const [outlined, setOutlined] = useState(false);
+  const [reading, setReading] = useState(-1);
+  const read = useCallback((end: boolean) => {
+    const element = scroller.current;
+    if (element) setReading(readingMark(tops.current, element.scrollTop, element.clientHeight, end));
+  }, []);
+  const measure = useCallback(() => {
+    const element = scroller.current;
+    const inner = content.current;
+    if (!element || !inner) return;
+    tops.current = marks.map((mark) => inner.querySelector<HTMLElement>(`.entry[data-id="${CSS.escape(mark.id)}"]`)?.offsetTop ?? 0);
+    setOutlined(outlineShown(element.scrollHeight, element.clientHeight, marks.length));
+    read(element.scrollTop + element.clientHeight >= element.scrollHeight - 2);
+  }, [markKey]);
+  const measureRef = useRef(measure);
+  measureRef.current = measure;
+  useLayoutEffect(measure, [measure]);
+  // A tick moves the reader to its message; the view stops following the end.
+  const jump = (id: string) => {
+    const element = scroller.current;
+    const target = content.current?.querySelector<HTMLElement>(`.entry[data-id="${CSS.escape(id)}"]`);
+    if (!element || !target) return;
+    following.current = false;
+    element.scrollTo({ top: Math.max(target.offsetTop - 16, 0), behavior: stillMotion() ? "auto" : "smooth" });
+  };
   // The first item and height before this render, to keep the view still
   // when history joins above it.
   const before = useRef<{ first?: string; height: number; top: number }>({ height: 0, top: 0 });
@@ -114,7 +146,10 @@ export function Thread({ model, alone, openRole, result }: {
     const element = scroller.current;
     const inner = content.current;
     if (!element || !inner) return;
-    const observer = new ResizeObserver(() => { if (following.current) toEnd(); });
+    const observer = new ResizeObserver(() => {
+      if (following.current) toEnd();
+      measureRef.current();
+    });
     observer.observe(element);
     observer.observe(inner);
     return () => observer.disconnect();
@@ -132,6 +167,7 @@ export function Thread({ model, alone, openRole, result }: {
       if (element.scrollTop < NEAR_START && thread.hasEarlier) model.earlier(PAGE);
     }
     if (end !== atEnd) setAtEnd(end);
+    read(end);
     const start = element.scrollTop <= 2;
     if (start !== atStart) setAtStart(start);
   };
@@ -173,6 +209,7 @@ export function Thread({ model, alone, openRole, result }: {
           {result}
         </div>
       </div>
+      {placed && outlined ? <Outline marks={marks} reading={reading} jump={jump} /> : null}
       {/* Away from the end while work goes on, the work floats above the message box. */}
       {placed && !atEnd && live ? (
         <button type="button" class="tactile live-chip" onClick={backToLatest} aria-label={`Back to latest, ${live.name}`}>

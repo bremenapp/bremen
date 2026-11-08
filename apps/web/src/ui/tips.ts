@@ -26,7 +26,12 @@ function show(element: Element): void {
   let top = anchor.bottom + 6;
   // Above the control when there is no room below it.
   if (top + size.height > window.innerHeight - 4) top = anchor.top - size.height - 6;
-  const left = Math.min(Math.max(anchor.left + anchor.width / 2 - size.width / 2, 4), window.innerWidth - size.width - 4);
+  let left = Math.min(Math.max(anchor.left + anchor.width / 2 - size.width / 2, 4), window.innerWidth - size.width - 4);
+  // A control on the window's right edge, like the outline, tips to its left.
+  if (element.getAttribute("data-tip-side") === "left") {
+    top = anchor.top + anchor.height / 2 - size.height / 2;
+    left = Math.max(anchor.left - size.width - 8, 4);
+  }
   tip.style.top = `${top}px`;
   tip.style.left = `${left}px`;
   owner = element;
