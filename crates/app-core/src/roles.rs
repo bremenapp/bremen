@@ -156,6 +156,11 @@ impl Serialize for RoleRevision {
 }
 
 impl RoleRevision {
+    /// A task can pin this role: its model and effort are chosen.
+    #[must_use]
+    pub fn runnable(&self) -> bool {
+        self.definition.model.is_some() && self.definition.effort.is_some()
+    }
     fn execution(&self) -> ExecutionPreferences {
         ExecutionPreferences {
             speed: self.definition.speed,

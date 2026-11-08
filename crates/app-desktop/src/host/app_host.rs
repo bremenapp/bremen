@@ -1166,7 +1166,7 @@ impl AppHost {
             .context("The Lead role is missing")?;
         let selected = roles
             .into_iter()
-            .filter(|r| r.definition.model.is_some() && r.definition.effort.is_some())
+            .filter(app_core::RoleRevision::runnable)
             .map(|r| r.reference)
             .collect::<Vec<_>>();
         ensure!(
@@ -1619,11 +1619,8 @@ impl AppHost {
                         && snapshot.workflow_revision == revision,
                     "Finish the chat turn and reload it before making it a task"
                 );
-                ensure!(
-                    self.store.is_standalone_chat(task_id)?,
-                    "A team already works on this task"
-                );
                 let selection = self.automatic_crew()?;
+                // Handing over in place checks this inside its own transaction.
                 let Some(project) = project else {
                     self.store.hand_to_team(task_id, revision, &selection)?;
                     self.runtime.close_task(task_id)?;
@@ -1631,6 +1628,10 @@ impl AppHost {
                     let task = self.store.task(task_id)?;
                     return self.activate_created(task, None, None);
                 };
+                ensure!(
+                    self.store.is_standalone_chat(task_id)?,
+                    "A team already works on this task"
+                );
                 ensure!(
                     self.store.git_workspace(task_id)?.is_none(),
                     "This task already works in a Git folder"
@@ -1679,7 +1680,7 @@ impl AppHost {
                             .find(|r| r.reference.id == id)
                             .context("Select a saved role")?;
                         ensure!(
-                            role.definition.model.is_some() && role.definition.effort.is_some(),
+                            role.runnable(),
                             "Choose a model for {} in Teams",
                             role.definition.name
                         );

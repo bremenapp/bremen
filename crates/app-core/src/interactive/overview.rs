@@ -325,17 +325,20 @@ impl TaskRuntime {
             }
             let task = self.store.task(id)?;
             let location = self.store.workspace_location(id)?;
-            let alone = if crate::task_plan::is_chat(&tx, id)? {
-                let lead = task
-                    .crew
-                    .map(|crew| self.store.crew_revision(crew))
-                    .transpose()?
-                    .and_then(|crew| crew.config.orchestrator);
-                lead.map(|role| self.store.task_role_identity(id, &role))
-                    .transpose()?
-                    .flatten()
-            } else {
-                None
+            let alone = match task.crew {
+                Some(crew) if crate::task_plan::is_chat(&tx, id)? => {
+                    let config = self.store.crew_revision(crew)?.config;
+                    config
+                        .roles
+                        .iter()
+                        .find(|r| config.orchestrator.as_deref() == Some(r.id.as_str()))
+                        .map(|r| crate::RoleIdentity {
+                            id: r.id.clone(),
+                            name: r.name.clone(),
+                            symbol: r.symbol,
+                        })
+                }
+                _ => None,
             };
             let no_folder: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM chat_workspaces WHERE task_id=?1)",

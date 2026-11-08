@@ -23,11 +23,12 @@
   }
 }
 
+:root { --plate: repeating-linear-gradient(90deg, var(--plate-grain) 0 1px, transparent 1px 3px), var(--plate-face); }
 .brass-plate {
   position: relative;
   overflow: hidden;
   isolation: isolate;
-  background: repeating-linear-gradient(90deg, var(--plate-grain) 0 1px, transparent 1px 3px), var(--plate-face);
+  background: var(--plate);
   box-shadow: var(--plate-edge);
   color: var(--plate-quiet);
 }
@@ -64,12 +65,9 @@
 
 /* Chips: the plate, the glyph and team name, and one plain role. */
 /* Chip and chooser fills would cover the plate's face; it keeps its own. */
-.chip.brass-plate, .chooser-row.brass-plate, .chooser-row.brass-plate.active {
-  background: repeating-linear-gradient(90deg, var(--plate-grain) 0 1px, transparent 1px 3px), var(--plate-face);
-}
+.chip.brass-plate, .chooser-row.brass-plate, .chooser-row.brass-plate.active { background: var(--plate); }
 .chip.brass-plate { padding: 0 11px; }
 .chip.role-chip { background: transparent; padding-left: 2px; gap: 8px; }
-.role-chip-model { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fog); white-space: nowrap; }
 .chip.team-chip { max-width: 240px; }
 
 /* Chooser rows: Auto's plate on top, then teams with their members, then roles. */
@@ -81,7 +79,7 @@
 .chooser-title:has(+ .chooser-note) { flex: none; }
 .chooser-note { font-size: 12px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
 .chooser-note + .chooser-tag, .chooser-note + .spacer { flex: 0 0 0; }
-.chooser-model { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fog); white-space: nowrap; }
+.model-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fog); white-space: nowrap; }
 
 /* Under the message box: who works, then how long the task worked. */
 .who-row { display: flex; align-items: center; gap: 12px; min-width: 0; }

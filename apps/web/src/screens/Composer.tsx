@@ -12,7 +12,7 @@ import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/me
 import { useMentions } from "../ui/Mentions";
 import { RoleTile } from "../ui/RoleTile";
 import { AutoChip, RoleChip, TeamChip } from "../ui/Who";
-import type { RoleSymbol } from "../native/types";
+import type { RoleIdentity } from "../native/types";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 
 // The message box. Who works sits on the line under it; where lives in the panel.
@@ -29,8 +29,7 @@ export function Composer({ model }: { model: AppModel }) {
 function MessageField({ model }: { model: AppModel }) {
   const s = useStore(model.store, (state) => state);
   const alone = model.aloneRole(s.selected, s);
-  // One role with no folder has no work folder to list.
-  const bare = alone !== null && model.taskRows(s).some((row) => row.id === s.selected && row.no_folder);
+  const bare = model.isBare(s.selected, s);
   const field = useRef<HTMLTextAreaElement>(null);
   const canAct = model.canAct(s);
   const sendable = canAct && (s.draft.trim() !== "" || s.attachments.length > 0);
@@ -217,10 +216,9 @@ function QueueEdit({ item, close, save }: { item: QueuedMessage; close: () => vo
 // role alone also picks its model and can hand the task to a team, keeping the
 // conversation.
 function WhoRow({ model }: { model: AppModel }) {
-  const s = useStore(model.store, (state) => state);
-  const alone = model.aloneRole(s.selected, s);
-  if (alone) return <AloneActions model={model} symbol={alone.symbol} name={alone.name} />;
-  const crew = s.taskCrew;
+  const row = useStore(model.store, (s) => model.taskRow(s.selected, s));
+  const crew = useStore(model.store, (s) => s.taskCrew);
+  if (row?.alone) return <AloneActions model={model} role={row.alone} noFolder={row.no_folder} />;
   if (!crew) return null;
   // A saved team keeps its name. Auto's team is ad hoc and has no name; once it
   // holds more than the Lead, the team is set.
@@ -228,15 +226,10 @@ function WhoRow({ model }: { model: AppModel }) {
   return <AutoChip approved={crew.members.length > 1} menu={false} />;
 }
 
-function AloneActions({ model, symbol, name }: { model: AppModel; symbol: RoleSymbol; name: string }) {
+function AloneActions({ model, role, noFolder }: { model: AppModel; role: RoleIdentity; noFolder: boolean }) {
   const s = useStore(model.store, (state) => state);
-  // A new task opens before Home lists its row, so its model is read here.
-  useEffect(() => {
-    if (s.chatSettings?.task_id !== s.selected) model.loadChatSettings();
-  }, [s.selected, s.control?.workflow_revision]);
   const capabilities = model.modelChoices(s);
   const chosen = s.chatSettings?.task_id === s.selected ? s.chatSettings.model : null;
-  const row = model.taskRows(s).find((r) => r.id === s.selected);
   const idle = s.control?.running !== true;
   // A task with no folder can move into a Git folder as the team takes over.
   const places = (): ChoiceSection[] => [
@@ -256,11 +249,11 @@ function AloneActions({ model, symbol, name }: { model: AppModel; symbol: RoleSy
   return (
     <>
       <Chooser width={260} filterPrompt="Filter models" disabled={!idle} tactile="plain"
-        label={`${name}, ${chosen ? modelTitle(chosen.model) : ""}`}
+        label={`${role.name}, ${chosen ? modelTitle(chosen.model) : ""}`}
         sections={() => modelSections(capabilities, chosen, (c) => model.setChatModel(c.model))}>
-        <RoleChip symbol={symbol} name={name} model={chosen} />
+        <RoleChip symbol={role.symbol} name={role.name} model={chosen} />
       </Chooser>
-      {row?.no_folder ? (
+      {noFolder ? (
         <Chooser width={260} sections={places} tactile="plain" disabled={!idle} label="Add a team">
           <span class="make-task">Add a team<Icon name="chevronDown" size={8} weight={1.2} /></span>
         </Chooser>

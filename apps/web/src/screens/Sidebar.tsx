@@ -253,9 +253,10 @@ function askRename(current: string, save: (title: string) => void): void {
 
 // A yes/no question; the task header and the sidebar row both move a task here.
 export function confirmTrash(model: AppModel, id: number): void {
-  if (!model.taskRows().some((row) => row.id === id)) return;
+  // A task still being created is not listed and cannot be trashed yet.
   const row = model.taskRows().find((r) => r.id === id);
-  confirm("Move the task to Trash?", row?.no_folder
+  if (!row) return;
+  confirm("Move the task to Trash?", row.no_folder
     ? "A running task stops. It can be restored for 30 days."
     : "A running task stops. History and Bremen's worktrees can be restored for 30 days; your project folder stays as it is.",
   "Move to Trash", () => model.trashTask(id));

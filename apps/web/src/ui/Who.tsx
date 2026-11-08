@@ -8,9 +8,9 @@ import { Icon, ProviderMark } from "./common";
 import { RoleTile } from "./RoleTile";
 
 // Three seats, fixed in size however many roles the team has.
-export function TeamGlyph({ size = 15 }: { size?: number }) {
+export function TeamGlyph() {
   return (
-    <svg class="team-glyph" width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+    <svg class="team-glyph" width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
       <rect x="1.4" y="1.4" width="5.6" height="5.6" rx="1.6" />
       <rect x="9" y="1.4" width="5.6" height="5.6" rx="1.6" />
       <rect x="5.2" y="9" width="5.6" height="5.6" rx="1.6" />
@@ -57,8 +57,13 @@ export function RoleChip({ symbol, name, model, menu = true }: {
     <span class="chip role-chip" data-who-chip="role">
       <RoleTile symbol={symbol} size={22} />
       <span class="chip-title">{name}</span>
-      {model ? <span class="role-chip-model"><ProviderMark provider={model.provider} size={6} />{modelTitle(model.model)}</span> : null}
+      {model ? <ModelLabel model={model} /> : null}
       {menu ? caret : null}
     </span>
   );
+}
+
+// A provider dot and the model's name, for a role chip or a role row.
+export function ModelLabel({ model }: { model: ModelIdentity }) {
+  return <span class="model-label"><ProviderMark provider={model.provider} size={6} />{modelTitle(model.model)}</span>;
 }

@@ -256,13 +256,22 @@ export class AppModel {
     const shown = new Set(first.map((row) => row.id));
     return [...first, ...state.older.rows.filter((row) => !shown.has(row.id))].filter((row) => row.id !== reserved);
   }
+  // One listed task, found without building the whole list.
+  taskRow(id: number | null, state = this.s): TaskRow | undefined {
+    if (id === null) return undefined;
+    return state.home?.tasks.find((row) => row.id === id) ?? state.older.rows.find((row) => row.id === id);
+  }
   // The role when one role works alone on the task; null when a team works.
   aloneRole(id: number | null, state = this.s): RoleIdentity | null {
-    if (id === null) return null;
-    return this.taskRows(state).find((row) => row.id === id)?.alone ?? null;
+    return this.taskRow(id, state)?.alone ?? null;
   }
   isAlone(id: number | null, state = this.s): boolean {
     return this.aloneRole(id, state) !== null;
+  }
+  // One role with no folder: a plain conversation with no Changes, Browser or @ list.
+  isBare(id: number | null, state = this.s): boolean {
+    const row = this.taskRow(id, state);
+    return !!row?.alone && row.no_folder;
   }
   // A full page may have more behind it; Home pages hold 50 tasks.
   static readonly homePage = 50;
@@ -589,6 +598,9 @@ export class AppModel {
       const project = home.new_task_defaults?.project ?? this.s.project;
       if (project !== this.s.project || (project !== "" && this.s.projectInfo === null)) this.selectProject(project, false);
     }
+    // A new task opens before Home lists it; its role's model is read once it does.
+    const selected = this.s.selected;
+    if (this.isAlone(selected) && this.s.chatSettings?.task_id !== selected) this.loadChatSettings();
     // The Dock badge counts tasks waiting for the user; running work keeps the Mac awake.
     void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0);
     this.notify(home);
@@ -1415,28 +1427,32 @@ export class AppModel {
 
   // The model of a role working alone, and handing its task to a team. The
   // conversation and its history stay.
+  private chatSettingsLoading: number | null = null;
   loadChatSettings(): void {
     const selected = this.s.selected;
     if (selected === null || !this.isAlone(selected)) {
       this.set({ chatSettings: null });
       return;
     }
+    if (this.chatSettingsLoading === selected) return;
+    this.chatSettingsLoading = selected;
     call(requests.chatSettings(selected)).then(
       (value) => { if (this.s.selected === selected) this.set({ chatSettings: value }); },
       (error) => { if (this.s.selected === selected) this.failed(error); },
-    );
+    ).finally(() => { if (this.chatSettingsLoading === selected) this.chatSettingsLoading = null; });
   }
   setChatModel(model: ModelIdentity): void {
-    const { selected, control, chatSettings } = this.s;
-    if (selected === null || !control || !chatSettings) return;
-    this.submit(requests.setChatModel({ taskID: selected, session: control.session, revision: chatSettings.revision, model }), {},
+    // The live snapshot's workflow revision; settings read earlier may be a turn old.
+    const { selected, control } = this.s;
+    if (selected === null || !control) return;
+    this.submit(requests.setChatModel({ taskID: selected, session: control.session, revision: control.workflow_revision, model }), {},
       (value) => this.set({ chatSettings: value }));
   }
   // Without a project the team works where the role worked.
   promoteChat(project?: string): void {
-    const { selected, control, chatSettings } = this.s;
-    if (selected === null || !control || !chatSettings) return;
-    this.submit(requests.promoteChat({ taskID: selected, session: control.session, revision: chatSettings.revision, project }), {},
+    const { selected, control } = this.s;
+    if (selected === null || !control) return;
+    this.submit(requests.promoteChat({ taskID: selected, session: control.session, revision: control.workflow_revision, project }), {},
       (value) => {
         this.set({ chatSettings: null });
         this.adoptCreated(value, null, () => {});
@@ -1667,7 +1683,7 @@ export class AppModel {
   // Mac, or with the task's own development server as its suggested address.
   openBrowser(port?: number): void {
     const row = this.taskRows().find((r) => r.id === this.s.selected);
-    if (!row || (row.alone && row.no_folder)) return;
+    if (!row || this.isBare(row.id)) return;
     const url = port === undefined ? undefined : `http://localhost:${port}`;
     native.openBrowser(row.id, row.project, url).catch((error) => this.failed(error));
   }

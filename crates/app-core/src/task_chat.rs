@@ -139,36 +139,51 @@ impl Store {
         crate::crews::attach(&tx, id, reference)?;
         let config = crate::crews::revision(&tx, reference)?;
         crate::accounts::capture_labels(&tx, id, &config.config)?;
-        tx.execute("UPDATE task_details SET chat=0 WHERE task_id=?1", [id])?;
+        crate::task_plan::mark_team(&tx, id)?;
         // No step is active, so the idle or finished task reopens for the Lead.
-        tx.execute(
-            "UPDATE tasks SET state=?2 WHERE id=?1",
-            params![id, store::encode(&crate::TaskState::Ready)?],
-        )?;
-        let lead = config
-            .config
-            .orchestrator
-            .as_deref()
-            .context("The team has no Lead")?;
-        flow.crew = reference;
-        flow.feedback = "Continue the saved conversation as the Lead of this task. Choose the needed roles from the team.".into();
-        flow.source = crate::orchestration::ModelRequest::configured(
+        store::state(&tx, id, crate::TaskState::Ready)?;
+        seat_lead(
+            &mut flow,
             &config,
-            lead,
-            None,
-            flow.feedback.clone(),
-            "The user handed the task to a team".into(),
+            "Continue the saved conversation as the Lead of this task. Choose the needed roles from the team.",
+            "The user handed the task to a team",
         )?;
-        flow.orchestration_request = Some(flow.source.clone());
-        flow.action = crate::orchestration::Action::Model {
-            request: flow.source.clone(),
-        };
-        flow.workspace_conflict = None;
-        flow.question_options.clear();
-        flow.next_instruction = None;
         crate::orchestration::storage::update(&tx, &mut flow)?;
         store::audit(&tx, id, None, "handed_to_team", &reference)?;
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Seat the team's Lead on a conversation one role had alone: the next turn
+/// is the Lead's, with the given instruction and no leftover question.
+pub(crate) fn seat_lead(
+    flow: &mut crate::orchestration::Workflow,
+    crew: &crate::CrewRevision,
+    feedback: &str,
+    reason: &str,
+) -> Result<()> {
+    let lead = crew
+        .config
+        .orchestrator
+        .as_deref()
+        .context("The team has no Lead")?;
+    flow.crew = crew.reference;
+    flow.feedback = feedback.into();
+    flow.source = crate::orchestration::ModelRequest::configured(
+        crew,
+        lead,
+        None,
+        flow.feedback.clone(),
+        reason.into(),
+    )?;
+    flow.orchestration_request = Some(flow.source.clone());
+    flow.action = crate::orchestration::Action::Model {
+        request: flow.source.clone(),
+    };
+    flow.active = None;
+    flow.workspace_conflict = None;
+    flow.question_options.clear();
+    flow.next_instruction = None;
+    Ok(())
 }

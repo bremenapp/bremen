@@ -1,15 +1,14 @@
 // New task: the goal, who works and where it works. Who and where are
 // independent: Auto, a saved team or one saved role, with or without a folder.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { modelTitle } from "../app/format";
 import { AppModel, AUTO, creationActive, type AppState } from "../app/model";
 import { useStore } from "../app/store";
-import type { ProjectInfoReply, TaskCreation } from "../native/types";
+import type { ExecutionSnapshot, ProjectInfoReply, TaskCreation } from "../native/types";
 import { showDialog } from "../ui/Modal";
 import { Chooser, type ChoiceSection } from "../ui/Chooser";
-import { Button, Glyph, Icon, IconAction, ProviderMark, SendButton, Spinner } from "../ui/common";
+import { Button, Glyph, Icon, IconAction, SendButton, Spinner } from "../ui/common";
 import { RoleTile } from "../ui/RoleTile";
-import { AutoChip, RoleChip, TeamChip, TeamGlyph } from "../ui/Who";
+import { AutoChip, ModelLabel, RoleChip, TeamChip, TeamGlyph } from "../ui/Who";
 import { ProductMark } from "../ui/ProductMark";
 import { useMentions } from "../ui/Mentions";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
@@ -80,7 +79,7 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
         const chosen = r.definition.model;
         return {
           id: `role-${r.reference.id}`, title: r.definition.name, leading: <RoleTile symbol={r.definition.symbol} size={22} />,
-          trailing: chosen ? <span class="chooser-model"><ProviderMark provider={chosen.provider} size={6} />{modelTitle(chosen.model)}</span> : undefined,
+          trailing: chosen ? <ModelLabel model={chosen} /> : undefined,
           detail: chosen ? undefined : "No model", enabled: chosen != null && r.definition.effort != null,
           selected: who.kind === "role" && who.id === r.reference.id,
           pick: () => model.setNewChoice({ kind: "role", id: r.reference.id }),
@@ -239,7 +238,6 @@ function FolderSetup({ model, path, setup, busy }: { model: AppModel; path: stri
 }
 
 // A team's members besides the Lead, in one line the chooser cuts short.
-function teamMembers(config: unknown): string {
-  const team = config as { orchestrator?: string | null; roles?: readonly { id: string; name: string }[] };
-  return (team.roles ?? []).filter((member) => member.id !== team.orchestrator).map((member) => member.name).join(", ");
+function teamMembers(config: ExecutionSnapshot["config"]): string {
+  return config.roles.filter((member) => member.id !== config.orchestrator).map((member) => member.name).join(", ");
 }

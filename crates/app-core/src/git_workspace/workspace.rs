@@ -1343,7 +1343,7 @@ impl Store {
                 "UPDATE tasks SET workspace=?2,state=?3 WHERE id=?1",
                 params![id, directory.to_str(), store::encode(&TaskState::Blocked)?],
             )?;
-            tx.execute("UPDATE task_details SET chat=0 WHERE task_id=?1", [id])?;
+            crate::task_plan::mark_team(&tx, id)?;
             id
         } else {
             tx.execute(

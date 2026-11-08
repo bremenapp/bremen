@@ -85,6 +85,10 @@ pub(crate) fn mark_alone(db: &Connection, id: i64) -> Result<()> {
     )?;
     Ok(())
 }
+pub(crate) fn mark_team(db: &Connection, id: i64) -> Result<()> {
+    db.execute("UPDATE task_details SET chat=0 WHERE task_id=?1", [id])?;
+    Ok(())
+}
 pub(crate) fn is_chat(db: &Connection, id: i64) -> Result<bool> {
     Ok(db
         .query_row(

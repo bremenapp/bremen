@@ -19,10 +19,9 @@ import { WaitSheet } from "./WaitSheet";
 
 export function TaskScreen({ model, id }: { model: AppModel; id: number }) {
   const alone = useStore(model.store, (s) => model.aloneRole(id, s));
-  // One role with no folder has no Changes or Browser, as a plain conversation.
-  const bare = useStore(model.store, (s) => model.isAlone(id, s) && model.taskRows(s).some((r) => r.id === id && r.no_folder));
+  const bare = useStore(model.store, (s) => model.isBare(id, s));
   const title = useStore(model.store, (s) => {
-    const row = model.taskRows(s).find((r) => r.id === id);
+    const row = model.taskRow(id, s);
     return row ? rowTitle(row) : "";
   });
   const open = useStore(pane, (s) => s.open);
