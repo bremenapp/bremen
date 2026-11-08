@@ -9,7 +9,7 @@ const notice = (id: string) => ({ id, value: { notice: { text: "n" } } }) as unk
 test("marks name each user message by its first line or its first file", () => {
   const files = "\n\nAttached files (saved local copies):\n" + JSON.stringify([{ name: "shot.png", path: "/a/shot.png" }]);
   const marks = outlineMarks([
-    user("a", "\n## Goal\nFix the sidebar\nmore"), notice("n"), user("b", `Look${files}`), user("c", files.trimStart() && files),
+    user("a", "\n## Goal\nFix the sidebar\nmore"), notice("n"), user("b", `Look${files}`), user("c", files),
     user("d", "x".repeat(100)),
   ]);
   assert.deepEqual(marks.map((m) => m.id), ["a", "b", "c", "d"]);

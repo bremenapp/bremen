@@ -1,6 +1,7 @@
 // Hints are Bremen's own tip: one ink line under the control after a short
 // rest, gone on leaving or clicking. Any element with data-tip gets one; the
-// text is its accessible description too.
+// text is its accessible description too. data-tip-side="left" or "right"
+// puts it beside the control instead of under it.
 let tip: HTMLDivElement | null = null;
 let owner: Element | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -23,15 +24,25 @@ function show(element: Element): void {
   document.body.append(tip);
   const anchor = element.getBoundingClientRect();
   const size = tip.getBoundingClientRect();
-  let top = anchor.bottom + 6;
-  // Above the control when there is no room below it.
-  if (top + size.height > window.innerHeight - 4) top = anchor.top - size.height - 6;
-  let left = Math.min(Math.max(anchor.left + anchor.width / 2 - size.width / 2, 4), window.innerWidth - size.width - 4);
-  // A control on the window's right edge, like the outline, tips to its left.
-  if (element.getAttribute("data-tip-side") === "left") {
+  const side = element.getAttribute("data-tip-side");
+  let top: number;
+  let left: number;
+  if (side === "left" || side === "right") {
+    // Controls stacked in a column ask for a side, so the tip leaves their
+    // neighbours visible; it takes the other side when there is no room.
+    const before = anchor.left - size.width - 8;
+    const after = anchor.right + 8;
+    const fitsAfter = after + size.width <= window.innerWidth - 4;
+    left = side === "left" ? (before >= 4 || !fitsAfter ? before : after) : (fitsAfter || before < 4 ? after : before);
     top = anchor.top + anchor.height / 2 - size.height / 2;
-    left = Math.max(anchor.left - size.width - 8, 4);
+  } else {
+    top = anchor.bottom + 6;
+    // Above the control when there is no room below it.
+    if (top + size.height > window.innerHeight - 4) top = anchor.top - size.height - 6;
+    left = anchor.left + anchor.width / 2 - size.width / 2;
   }
+  left = Math.min(Math.max(left, 4), window.innerWidth - size.width - 4);
+  top = Math.min(Math.max(top, 4), window.innerHeight - size.height - 4);
   tip.style.top = `${top}px`;
   tip.style.left = `${left}px`;
   owner = element;

@@ -1,6 +1,7 @@
 // The thread's outline: a tick on the conversation's right edge for each
 // message the user sent, drawn from the items on screen. Only loaded pages
 // have ticks; an earlier page adds its ticks above when it joins.
+import { memo } from "preact/compat";
 import type { TrunkEntry } from "../../app/thread";
 import { taskTitle } from "../../app/text";
 import { attachedMessage } from "./rows";
@@ -41,12 +42,10 @@ export function readingMark(tops: readonly number[], scrollTop: number, clientHe
   if (tops.length === 0) return -1;
   if (atEnd) return tops.length - 1;
   const line = scrollTop + clientHeight * READING_LINE;
-  let reading = 0;
-  tops.forEach((top, index) => { if (top <= line) reading = index; });
-  return reading;
+  return Math.max(tops.findLastIndex((top) => top <= line), 0);
 }
 
-export function Outline({ marks, reading, jump }: {
+export const Outline = memo(function Outline({ marks, reading, jump }: {
   marks: readonly Mark[]; reading: number; jump: (id: string) => void;
 }) {
   return (
@@ -58,4 +57,4 @@ export function Outline({ marks, reading, jump }: {
       ))}
     </nav>
   );
-}
+});

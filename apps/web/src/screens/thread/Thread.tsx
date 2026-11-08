@@ -52,8 +52,11 @@ export function Thread({ model, alone, openRole, result }: {
     return working;
   }, [items]);
 
-  const marks = useMemo(() => outlineMarks(items), [items]);
-  const markKey = marks.map((mark) => mark.id).join(" ");
+  // A sent message never changes, so the marks change only with the set of messages.
+  const markKey = useMemo(() => items.filter((e) => "user" in e.value).map((e) => e.id).join(" "), [items]);
+  const marks = useMemo(() => outlineMarks(items), [markKey]);
+  const marksNow = useRef(marks);
+  marksNow.current = marks;
 
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -67,29 +70,29 @@ export function Thread({ model, alone, openRole, result }: {
   const tops = useRef<number[]>([]);
   const [outlined, setOutlined] = useState(false);
   const [reading, setReading] = useState(-1);
-  const read = useCallback((end: boolean) => {
+  const read = () => {
     const element = scroller.current;
-    if (element) setReading(readingMark(tops.current, element.scrollTop, element.clientHeight, end));
-  }, []);
-  const measure = useCallback(() => {
+    if (element) setReading(readingMark(tops.current, element.scrollTop, element.clientHeight, atEndOf(element)));
+  };
+  // Runs when the messages change and whenever the column changes size.
+  const measure = () => {
     const element = scroller.current;
     const inner = content.current;
     if (!element || !inner) return;
-    tops.current = marks.map((mark) => inner.querySelector<HTMLElement>(`.entry[data-id="${CSS.escape(mark.id)}"]`)?.offsetTop ?? 0);
-    setOutlined(outlineShown(element.scrollHeight, element.clientHeight, marks.length));
-    read(element.scrollTop + element.clientHeight >= element.scrollHeight - 2);
-  }, [markKey]);
-  const measureRef = useRef(measure);
-  measureRef.current = measure;
-  useLayoutEffect(measure, [measure]);
+    const entries = new Map([...inner.querySelectorAll<HTMLElement>(".entry[data-id]")].map((e) => [e.dataset.id, e]));
+    tops.current = marksNow.current.map((mark) => entries.get(mark.id)?.offsetTop ?? 0);
+    setOutlined(outlineShown(element.scrollHeight, element.clientHeight, marksNow.current.length));
+    read();
+  };
+  useLayoutEffect(measure, [markKey]);
   // A tick moves the reader to its message; the view stops following the end.
-  const jump = (id: string) => {
+  const jump = useCallback((id: string) => {
     const element = scroller.current;
     const target = content.current?.querySelector<HTMLElement>(`.entry[data-id="${CSS.escape(id)}"]`);
     if (!element || !target) return;
     following.current = false;
     element.scrollTo({ top: Math.max(target.offsetTop - 16, 0), behavior: stillMotion() ? "auto" : "smooth" });
-  };
+  }, []);
   // The first item and height before this render, to keep the view still
   // when history joins above it.
   const before = useRef<{ first?: string; height: number; top: number }>({ height: 0, top: 0 });
@@ -148,7 +151,7 @@ export function Thread({ model, alone, openRole, result }: {
     if (!element || !inner) return;
     const observer = new ResizeObserver(() => {
       if (following.current) toEnd();
-      measureRef.current();
+      measure();
     });
     observer.observe(element);
     observer.observe(inner);
@@ -158,7 +161,7 @@ export function Thread({ model, alone, openRole, result }: {
   const scrolled = () => {
     const element = scroller.current;
     if (!element) return;
-    const end = element.scrollTop + element.clientHeight >= element.scrollHeight - 2;
+    const end = atEndOf(element);
     if (programmatic.current) {
       programmatic.current = false;
     } else {
@@ -167,7 +170,7 @@ export function Thread({ model, alone, openRole, result }: {
       if (element.scrollTop < NEAR_START && thread.hasEarlier) model.earlier(PAGE);
     }
     if (end !== atEnd) setAtEnd(end);
-    read(end);
+    read();
     const start = element.scrollTop <= 2;
     if (start !== atStart) setAtStart(start);
   };
@@ -220,6 +223,10 @@ export function Thread({ model, alone, openRole, result }: {
       ) : null}
     </div>
   );
+}
+
+function atEndOf(element: HTMLElement): boolean {
+  return element.scrollTop + element.clientHeight >= element.scrollHeight - 2;
 }
 
 // Where the reader is in the history, for VoiceOver.
