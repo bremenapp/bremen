@@ -218,12 +218,13 @@ function QueueEdit({ item, close, save }: { item: QueuedMessage; close: () => vo
 function WhoRow({ model }: { model: AppModel }) {
   const row = useStore(model.store, (s) => model.taskRow(s.selected, s));
   const crew = useStore(model.store, (s) => s.taskCrew);
+  const awaiting = useStore(model.store, (s) => s.control?.awaiting_team === true);
   if (row?.alone) return <AloneActions model={model} role={row.alone} noFolder={row.no_folder} />;
   if (!crew) return null;
-  // A saved team keeps its name. Auto's team is ad hoc and has no name; once it
-  // holds more than the Lead, the team is set.
+  // A saved team keeps its name. Auto's team is ad hoc and has no name; the
+  // core says whether it is approved yet.
   if (crew.name !== null) return <TeamChip name={crew.name} menu={false} />;
-  return <AutoChip approved={crew.members.length > 1} menu={false} />;
+  return <AutoChip approved={!awaiting} menu={false} />;
 }
 
 function AloneActions({ model, role, noFolder }: { model: AppModel; role: RoleIdentity; noFolder: boolean }) {

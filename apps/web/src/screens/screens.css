@@ -542,3 +542,6 @@
 @media (prefers-reduced-motion: reduce) {
   .proposal-row, .proposal-edge rect { animation: none; }
 }
+
+/* A team or Auto in the sidebar: the who chip's group glyph in a tile-sized seat. */
+.task-team { width: 18px; height: 18px; flex: none; display: grid; place-items: center; }
