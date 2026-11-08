@@ -1,6 +1,6 @@
 /* The task window: sizes come from the native views and their Product
    decision comments, which travel with the code that applies them. */
-.window { --sidebar: 232px; position: fixed; inset: 0; display: flex; background: var(--paper); }
+.window { position: fixed; inset: 0; display: flex; background: var(--paper); }
 .screens { flex: 1; min-width: 0; padding: var(--margin) var(--margin) var(--margin) 0; display: flex; }
 .sheet-screen {
   flex: 1;
@@ -31,7 +31,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   /* The title stops short of the island, at any width. */
-  max-width: calc(50vw - var(--island-half, 40px) - var(--sidebar) - 28px);
+  max-width: calc(50vw - var(--island-half, 40px) - 232px - 28px);
 }
 .startup-failure { padding: 32px; gap: 16px; }
 .startup-failure h1 { margin: 0; font-size: 24px; font-weight: 600; }
@@ -62,7 +62,7 @@
 .clamp-6 { -webkit-line-clamp: 6; }
 
 /* ---- Sidebar. Product decision: a fixed 232pt sidebar with 10pt sides. ---- */
-.sidebar { width: var(--sidebar); flex: none; padding: 0 10px; display: flex; flex-direction: column; background: var(--paper); }
+.sidebar { width: 232px; flex: none; padding: 0 10px; display: flex; flex-direction: column; background: var(--paper); }
 .sidebar-lights { height: 44px; flex: none; margin-bottom: 2px; display: flex; align-items: center; justify-content: flex-end; }
 .sidebar-gear { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; color: var(--quiet); }
 .sidebar-gear.on { background: var(--selection); color: var(--ink); }
@@ -185,21 +185,6 @@
    layout or paint. Its responsive rules are container queries, not the
    viewport's. Floating layers (tips, ghosts, popovers) live on the body. */
 .task-pane { flex: 1 1 0; min-width: 0; display: flex; position: relative; container-type: inline-size; contain: strict; }
-/* The island sits at the window's center. In split view the left pane ends
-   half the sidebar less one gap right of that center, so its header ends
-   short of the island and the title shrinks to fit; the right pane starts
-   half the sidebar right of the center, so its title starts past the island. */
-.task-panes.split .task-pane[data-pane="0"] {
-  --island-reach: calc(var(--sidebar) / 2 - var(--margin) + var(--island-half, 40px));
-}
-.task-panes.split .task-pane[data-pane="0"] :is(.screen-bar, .panel-bar) { padding-right: var(--island-reach); }
-/* Its panel grows by that strip, so the tabs and buttons still fit beside it. */
-.task-panes.split .task-pane[data-pane="0"] .panel:not(.reading) { width: calc(360px + var(--island-reach) - 14px); }
-.task-panes.split .task-pane[data-pane="0"] .task-title { max-width: none; }
-.task-panes.split .task-pane[data-pane="1"] .task-title {
-  max-width: none;
-  margin-left: max(0px, calc(var(--island-half, 40px) - var(--sidebar) / 2 - 28px));
-}
 /* The pane the sidebar and shortcuts act on keeps its title in ink. */
 .task-panes.split .task-pane:not(.focused) .task-title { color: var(--fog); }
 /* A pane too narrow for its center and panel side by side lays the panel over

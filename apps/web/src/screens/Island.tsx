@@ -19,13 +19,12 @@ const FINISH_SHOWN = 6000;
 
 export function Island({ model, quiet }: { model: AppModel; quiet: boolean }) {
   const home = useStore(model.store, (s) => s.home);
-  // The tasks on screen, one or two.
-  const panes = useStore(model.store, (s) => s.panes);
+  const selected = useStore(model.store, (s) => s.selected);
   const [seen, setSeen] = useState<ReadonlySet<number>>(new Set());
   // The pill or the quiet mark, whichever is shown.
   const [shape, setShape] = useState<HTMLElement | null>(null);
   const rows = (home?.notification_tasks ?? []).filter((row) => {
-    if (panes.some((pane) => pane.id === row.id)) return false;
+    if (row.id === selected) return false;
     // A failure calls; a task the user stopped keeps only its dot in the sidebar.
     return needsUser(row) || (row.status?.kind === "done" && !seen.has(row.id));
   });
