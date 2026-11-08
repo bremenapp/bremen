@@ -35,13 +35,16 @@ function box(value: string) {
     field.value = field.value.slice(0, start) + field.value.slice(end);
     field.setSelectionRange(start, start);
   };
-  let caret = -1;
-  pillEditing(field as never, () => mentionRanges(field.value, known), (at) => (caret = at));
+  pillEditing(field as never, () => mentionRanges(field.value, known));
   sendsOnReturn(field as never, () => {});
   return {
     field,
     undo,
-    moved: () => caret,
+    // WebKit moves the caret, then says so.
+    caretTo(at: number) {
+      field.setSelectionRange(at, at);
+      field.dispatchEvent(new Event("selectionchange"));
+    },
     // One Backspace with the Korean input source and nothing composed: the
     // input method takes the key, so keydown says 229 and the deletion follows.
     backspace() {
@@ -101,11 +104,11 @@ test("Backspace from the end of @README.md 안녕 with the Korean input source t
 });
 
 test("Delete at a pill's start takes it whole, and a deletion away from a pill is left alone", () => {
-  const { field, forwardDelete, backspace, moved } = box("go @README.md now");
+  const { field, forwardDelete, backspace } = box("go @README.md now");
   field.setSelectionRange(3, 3);
   forwardDelete();
   assert.equal(field.value, "go  now");
-  assert.equal(moved(), 3);
+  assert.equal(field.selectionStart, 3);
   backspace();
   assert.equal(field.value, "go now");
 });
@@ -118,20 +121,26 @@ test("a deletion while a syllable is composed is the input method's", () => {
   assert.equal(deletion.defaultPrevented, false);
 });
 
-test("← and → step over a pill; a key the input method took is left to the caret check", () => {
-  const { field, moved } = box("go @README.md now");
-  field.setSelectionRange(13, 13);
-  const left = key({ key: "ArrowLeft", keyCode: 37 });
-  field.dispatchEvent(left);
-  assert.equal(left.defaultPrevented, true);
+test("the caret never stops inside a pill, from arrows, clicks or keys the input method took", () => {
+  const { field, caretTo } = box("go @README.md now");
+  // ← from the pill's end lands inside, and leaves at its start.
+  caretTo(12);
   assert.equal(field.selectionStart, 3);
-  const right = key({ key: "ArrowRight", keyCode: 39 });
-  field.dispatchEvent(right);
+  // → from its start leaves at its end.
+  caretTo(4);
   assert.equal(field.selectionStart, 13);
-  assert.equal(moved(), 13);
-  const taken = key({ key: "ArrowLeft", keyCode: 229 });
-  field.dispatchEvent(taken);
-  assert.equal(taken.defaultPrevented, false);
+  // A click in the middle from after the pill goes to the start, and from
+  // before it to the end.
+  caretTo(16);
+  caretTo(8);
+  assert.equal(field.selectionStart, 3);
+  caretTo(0);
+  caretTo(8);
+  assert.equal(field.selectionStart, 13);
+  // While a syllable is composed the caret is the input method's.
+  field.dataset.composing = "true";
+  caretTo(8);
+  assert.equal(field.selectionStart, 8);
 });
 
 test("a deletion that would cut into a pill grows to cover it", () => {

@@ -482,7 +482,6 @@
 
 /* Settings and Teams: pages without a header. The top 24pt of Settings and
    the whole list column of Teams move the window, as the native title bar did. */
-.page-screen { position: relative; }
 .page-scroll { flex: 1; min-height: 0; overflow-y: auto; }
 .page-title { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.2; }
 

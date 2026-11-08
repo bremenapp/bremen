@@ -12,12 +12,12 @@ import type { RefObject } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { basename } from "../app/format";
 import {
-  caretOutside, insertMention, mentionAt, mentionRanges, rankEntries, type Mention, type MentionRange, type WorkspaceEntry,
+  insertMention, mentionAt, mentionRanges, rankEntries, type Mention, type MentionRange, type WorkspaceEntry,
 } from "../app/mention";
 import type { AppModel } from "../app/model";
 import { Glyph, Icon } from "./common";
 import { pillEditing } from "./pillEditing";
-import { composing, composingKey } from "./sendsOnReturn";
+import { composingKey } from "./sendsOnReturn";
 
 // Keys that move the caret without typing, after which the list is read again.
 const CARET_KEYS = new Set(["ArrowLeft", "ArrowRight", "Home", "End"]);
@@ -53,8 +53,6 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
   // cached list while it is fresh, so an unchanged list draws nothing new.
   const [entries, setEntries] = useState<readonly WorkspaceEntry[]>([]);
   const known = useMemo(() => new Map(entries.map((e) => [e.path, e.folder])), [entries]);
-  // Where the caret was, so one moved into a pill leaves on the side it came from.
-  const lastCaret = useRef(0);
   useEffect(() => {
     setEntries([]);
     if (folder) void model.mentionFiles(folder).then(setEntries);
@@ -69,7 +67,7 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
     const element = field.current;
     if (editing.current?.element === element) return;
     editing.current?.detach();
-    editing.current = element ? { element, detach: pillEditing(element, ranges, (caret) => (lastCaret.current = caret)) } : null;
+    editing.current = element ? { element, detach: pillEditing(element, ranges) } : null;
   });
   useEffect(() => () => editing.current?.detach(), []);
 
@@ -79,13 +77,7 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
       if (latest.current) setShown(null);
       return;
     }
-    let caret = element.selectionStart;
-    if (!composing(element)) {
-      caret = caretOutside(ranges(), caret, lastCaret.current);
-      if (caret !== element.selectionStart) element.setSelectionRange(caret, caret);
-      lastCaret.current = caret;
-    }
-    const mention = folder ? mentionAt(element.value, caret) : null;
+    const mention = folder ? mentionAt(element.value, element.selectionStart) : null;
     if (!mention) {
       if (latest.current) setShown(null);
       return;
@@ -110,7 +102,6 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
     element.setSelectionRange(now.mention.start, next.replaced);
     if (!document.execCommand("insertText", false, next.text.slice(now.mention.start, next.caret))) element.value = next.text;
     element.setSelectionRange(next.caret, next.caret);
-    lastCaret.current = next.caret;
     close();
     apply(next.text);
   };

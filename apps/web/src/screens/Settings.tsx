@@ -23,7 +23,7 @@ export function SettingsScreen({ model }: { model: AppModel }) {
     model.refreshTrash();
   }, []);
   return (
-    <div class="sheet-screen page-screen">
+    <div class="sheet-screen">
       <div class="page-scroll">
         <div class="page settings-page">
           <h1 class="page-title">Settings</h1>

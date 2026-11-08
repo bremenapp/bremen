@@ -48,7 +48,7 @@ export function TeamsScreen({ model }: { model: AppModel }) {
     confirm(`Delete ${item.config.name}?`, "Tasks that used it keep their roles.", "Delete", () => model.deleteCrew(item, replacement));
   };
   return (
-    <div class="sheet-screen page-screen teams-screen">
+    <div class="sheet-screen teams-screen">
       <div class="teams-list">
         <Segments value={tab} choose={setTab} options={[["teams", "Teams"], ["roles", "Roles"]]} />
         <div class="teams-rows">
