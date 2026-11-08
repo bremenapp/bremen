@@ -512,6 +512,14 @@ impl TaskController {
         })
     }
     pub fn apply(&mut self, action: Action) -> Result<()> {
+        self.apply_with_restore_cleanup(action, None)
+    }
+
+    pub(super) fn apply_with_restore_cleanup(
+        &mut self,
+        action: Action,
+        cleanup: Option<&mut dyn FnMut() -> Result<()>>,
+    ) -> Result<()> {
         ensure!(
             action.session() == self.session,
             "This request belongs to an earlier runtime. Refresh the view."
@@ -842,7 +850,7 @@ impl TaskController {
                     saved.revision == *workflow_revision,
                     "The task changed. Reload it before restoring files"
                 );
-                store.restore_attempt(self.task_id, *attempt_id, *checkpoint)?;
+                store.restore_attempt_cleaning(self.task_id, *attempt_id, *checkpoint, cleanup)?;
                 state.status = None;
                 state.result_reason = None;
                 state.changed();
@@ -858,7 +866,12 @@ impl TaskController {
                     saved.revision == *workflow_revision,
                     "The task changed. Reload it before restoring files"
                 );
-                store.undo_workspace_restore(self.task_id, *restore_checkpoint, *checkpoint)?;
+                store.undo_workspace_restore_cleaning(
+                    self.task_id,
+                    *restore_checkpoint,
+                    *checkpoint,
+                    cleanup,
+                )?;
                 state.status = None;
                 state.result_reason = None;
                 state.changed();

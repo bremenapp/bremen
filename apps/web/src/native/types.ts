@@ -934,7 +934,7 @@ export type FileChange = Infer<typeof FileChange>;
 // Call boundaries exist only for workspace-writing attempts in managed Git
 // worktrees. A missing end is not an empty diff. A boundary with a null commit
 // and an error cannot be restored; old checkpoints omit workspace_snapshot.
-// Restore and undo require an idle task. They write only paths changed between
+// Restore and undo require an idle task and stop its terminal before backup. They write only paths changed between
 // the backup and target snapshots, reset the index to HEAD, and keep snapshot-only
 // files untracked. HEAD and branch positions stay put; admission waits for the
 // resulting checkpoint. Lead and resumed writing sessions receive a Bremen notice
@@ -967,6 +967,9 @@ export const WorkspaceSnapshotCheckpoint = obj({
 export type WorkspaceSnapshotCheckpoint = Infer<typeof WorkspaceSnapshotCheckpoint>;
 
 export const AttemptSnapshotsReply = obj({
+  // True means the snapshots may include terminal/user writes. Show shared
+  // workspace changes, without attributing the whole diff to this role.
+  terminal_overlap: bool,
   // Show call changes only after a writing attempt ends, with a saved boundary
   // including a failed capture. No boundaries means read-only, unmanaged or older
   // history; it must not appear as an unrecorded change.
@@ -985,6 +988,7 @@ export const AttemptSnapshotsReply = obj({
 export type AttemptSnapshotsReply = Infer<typeof AttemptSnapshotsReply>;
 
 export const AttemptDiffReply = obj({
+  terminal_overlap: bool,
   attempt_id: int,
   start_commit: str,
   end_commit: str,
@@ -1187,6 +1191,9 @@ export const DetachReply = obj({ detached: bool });
 // A pending approval still owns a running worker. Creation and connection work
 // can also be interrupted by shutdown, even before a task is ready to display.
 // Confirmation is needed when any of the three is set.
+// running_tasks includes terminals with foreground children, background jobs or
+// stopped jobs. An empty shell prompt does not ask for quit confirmation. Shell
+// builtins and exec of the same executable cannot be distinguished from idle.
 export const ShutdownStatus = obj({ running_tasks: int, creating_task: bool, connecting: bool });
 export type ShutdownStatus = Infer<typeof ShutdownStatus>;
 
@@ -1209,17 +1216,21 @@ export type TaskPlanData = Infer<typeof TaskPlanData>;
 // Echo the complete process identity when stopping a server; the start time
 // prevents a reused PID from authorizing termination of another process.
 export const ServerReference = obj({
-  attempt_id: int,
+  // Exactly one owner is present. Echo both fields unchanged.
+  attempt_id: optional(int),
+  terminal_id: optional(str),
   process: obj({ pid: int, started_seconds: int, started_microseconds: int }),
 });
 export type ServerReference = Infer<typeof ServerReference>;
-// Only live TCP listeners inside an owned CLI group. Detached/remote processes
+// Live TCP listeners inside owned CLI groups and terminal job-control sessions.
+// owner=terminal displays Terminal; role is absent. Detached/remote processes
 // are outside ownership. StopServer terminates this process, including its other
 // listeners, and verifies its exit. Never send a PID assembled by the screen.
 export const TaskServersReply = obj({
   servers: arr(obj({
     reference: ServerReference,
     role: optional(RoleIdentity),
+    owner: lit("role", "terminal"),
     endpoints: arr(obj({ address: str, port: int })),
   })),
 });
@@ -1258,3 +1269,44 @@ export const WorkspaceRetryInfoData = obj({
 export type WorkspaceRetryInfoData = Infer<typeof WorkspaceRetryInfoData>;
 
 export type { JSONValue };
+
+// User-only PTY contract. Opening a terminal lazily starts one login shell in
+// its task/Chat workspace. Detaching the task or hiding the window keeps it.
+// Archive, Trash, Delete, workspace restore/move and app exit stop its session.
+// Shell exit is retained until an explicit restart; app restart retains neither
+// shell nor output. id changes after restart and rejects stale input/cursors.
+// Bytes never enter task history, provider input, Lead or role tools.
+export const TerminalState = obj({
+  id: str,
+  running: bool,
+  // The PTY foreground group differs from the shell's group, or exec has
+  // replaced the configured shell with a different executable identity.
+  foreground_job: bool,
+  exit_code: optional(int),
+  signal: optional(int),
+  error: optional(str),
+});
+export type TerminalState = Infer<typeof TerminalState>;
+export const TerminalReadReply = obj({
+  state: TerminalState,
+  // At most 64 KiB of raw PTY bytes, including escape sequences and split UTF-8.
+  // Feed Uint8Array to xterm.write and request again only after its callback.
+  // Keep one read in flight. Poll only while attached; hidden terminals drain
+  // into a 512 KiB ring independently. There is no unbounded event backlog.
+  offset: int,
+  next_offset: int,
+  bytes: arr(int),
+  // Older bytes were discarded; reset the emulator before applying this chunk.
+  // The retained suffix need not begin at an escape sequence/UTF-8 boundary.
+  truncated: bool,
+});
+export type TerminalReadReply = Infer<typeof TerminalReadReply>;
+// Partial writes acknowledge only bytes accepted by the PTY. Keep one write in
+// flight and retry its unaccepted suffix; never resend an acknowledged prefix.
+// Each write accepts at most 64 KiB. onData uses UTF-8; onBinary uses byte values.
+export const TerminalWriteReply = obj({ written: int });
+export type TerminalWriteReply = Infer<typeof TerminalWriteReply>;
+
+// Explicitly ends the shell/session and releases its buffered output. Hiding
+// the terminal pane must not call this. A later open starts a fresh shell.
+export const TerminalCloseReply = obj({ closed: isTrue });

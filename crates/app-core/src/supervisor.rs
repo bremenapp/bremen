@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::mem::{self, MaybeUninit};
 use std::net::Shutdown;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
@@ -296,6 +296,107 @@ fn group(pgid: i32) -> Result<Vec<Observed>> {
         }
     }
     Ok(result)
+}
+
+/// A PTY shell owns a session, including the separate groups made by job
+/// control. Keep the original child unreaped until every session member stops:
+/// its allocated PID anchors the session ID against reuse. A process that calls
+/// setsid leaves this ownership boundary, just as a detached CLI child does.
+pub(crate) fn terminal_members(child: &Child) -> Result<Vec<ProcessIdentity>> {
+    peek_exit(child)?;
+    let session = child.id() as i32;
+    let mut members = Vec::new();
+    for pid in list_pids(1, 0)? {
+        // SAFETY: getsid takes a PID and retains no memory. The child's PID is
+        // still allocated, so this session ID cannot belong to a new session.
+        if unsafe { libc::getsid(pid) } != session {
+            continue;
+        }
+        let Some(before) = observe(pid)? else {
+            continue;
+        };
+        // SAFETY: getsid takes only a PID. Rechecking between identity
+        // observations prevents classifying a reused PID from another session.
+        let still_owned = unsafe { libc::getsid(pid) } == session;
+        if !before.zombie
+            && still_owned
+            && observe(pid)?.is_some_and(|after| after.identity == before.identity)
+        {
+            members.push(before.identity);
+        }
+    }
+    Ok(members)
+}
+
+/// The configured shell's executable can be replaced by exec without changing
+/// PID or job-control group. Compare filesystem identities so hardlink aliases
+/// of the same executable do not look like a replacement.
+pub(crate) fn terminal_executable(child: &Child) -> Result<Option<(u64, u64)>> {
+    if peek_exit(child)?.is_some() {
+        return Ok(None);
+    }
+    let path = survivors::executable(child.id() as i32)
+        .context("Could not inspect the terminal executable")?;
+    let metadata = fs::metadata(path).context("Could not identify the terminal executable")?;
+    Ok(Some((metadata.dev(), metadata.ino())))
+}
+
+#[cfg(test)]
+pub(crate) fn terminal_test_alive(pid: i32) -> Result<bool> {
+    Ok(observe(pid)?.is_some_and(|p| !p.zombie))
+}
+
+pub(crate) fn stop_terminal(child: &mut Child) -> Result<()> {
+    // Interactive shells commonly ignore SIGTERM while awaiting input. HUP is
+    // the terminal's normal hangup signal; give it a short graceful first pass.
+    for (signal, wait) in [
+        (libc::SIGHUP, Duration::from_millis(200)),
+        (libc::SIGTERM, TERM_WAIT),
+        (libc::SIGKILL, KILL_WAIT),
+    ] {
+        let deadline = Instant::now() + wait;
+        loop {
+            let members = terminal_members(child)?;
+            if members.is_empty() && peek_exit(child)?.is_some() {
+                // A second enumeration rejects a fork that raced the first.
+                if terminal_members(child)?.is_empty() {
+                    child.wait().context("Could not reap the terminal shell")?;
+                    return Ok(());
+                }
+            }
+            for identity in members {
+                // Recheck start time and session immediately before signalling.
+                // macOS has no pidfd: inspection and kill are not atomic.
+                if observe(identity.pid)?.is_some_and(|p| p.identity == identity && !p.zombie)
+                    // SAFETY: getsid takes only a PID and retains no memory.
+                    && unsafe { libc::getsid(identity.pid) } == child.id() as i32
+                {
+                    // SAFETY: kill has no pointer arguments; the same process
+                    // identity and owned session were checked immediately above.
+                    if unsafe { libc::kill(identity.pid, signal) } != 0 {
+                        let error = io::Error::last_os_error();
+                        if error.raw_os_error() != Some(libc::ESRCH) {
+                            return Err(error).context("Could not stop a terminal process");
+                        }
+                    }
+                    // Wake stopped jobs so their termination is observable.
+                    if signal == libc::SIGTERM {
+                        // SAFETY: the identity is rechecked before this signal too.
+                        if observe(identity.pid)?.is_some_and(|p| p.identity == identity) {
+                            // SAFETY: kill takes no pointers; this process's
+                            // original start identity was just checked.
+                            unsafe { libc::kill(identity.pid, libc::SIGCONT) };
+                        }
+                    }
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(STOP_POLL);
+        }
+    }
+    bail!("Could not confirm that the terminal processes stopped")
 }
 
 fn group_stopped(pgid: i32, observed: &[Observed], pinned_terminal: Option<i32>) -> Result<bool> {
