@@ -22,7 +22,7 @@ pub struct RoleRef {
 }
 
 /// Stable asset identifiers; rendering belongs to the client.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoleSymbol {
     Compass,
@@ -42,6 +42,23 @@ pub enum RoleSymbol {
     Bug,
 }
 impl RoleSymbol {
+    /// Every mark, in the order a role Lead makes takes a free one.
+    pub(crate) const ALL: [Self; 14] = [
+        Self::Compass,
+        Self::MagnifyingGlass,
+        Self::Layers,
+        Self::Nodes,
+        Self::Code,
+        Self::ShieldCheck,
+        Self::Cursor,
+        Self::Sparkles,
+        Self::Pen,
+        Self::Brush,
+        Self::Eye,
+        Self::Flask,
+        Self::Book,
+        Self::Bug,
+    ];
     pub(crate) fn for_name(name: &str) -> Self {
         match name {
             "Lead" => Self::Compass,
