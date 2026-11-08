@@ -85,7 +85,7 @@ export function TaskPanel({ model, file, select }: {
   );
   return (
     <aside class={`panel sheet-screen${file ? " reading" : ""}`} aria-label="Panel">
-      <header class="panel-bar" data-tauri-drag-region="deep" role="tablist">
+      <header class="panel-bar" role="tablist">
         {tabButton("Plan", "plan")}
         {tabButton("Changes", "changes", files.length)}
         <span class="spacer" />

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { insertMention, mentionAt, rankEntries } from "../src/app/mention";
+import { caretOutside, insertMention, mentionAt, mentionRanges, rangeAround, rankEntries } from "../src/app/mention";
 
 const entries = [
   { path: "apps", folder: true },
@@ -28,6 +28,34 @@ test("names that start with the query come first, then names holding it, then pa
 test("picking puts the relative path in, a folder with a slash, and a space after", () => {
   const text = "see @arc please";
   const mention = mentionAt(text, 8)!;
-  assert.deepEqual(insertMention(text, mention, 8, entries[4]!), { text: "see @docs/architecture.md please", caret: 26 });
-  assert.deepEqual(insertMention("@ap", mentionAt("@ap", 3)!, 3, entries[0]!), { text: "@apps/ ", caret: 7 });
+  assert.deepEqual(insertMention(text, mention, 8, entries[4]!), { text: "see @docs/architecture.md please", caret: 26, replaced: 9 });
+  assert.deepEqual(insertMention("@ap", mentionAt("@ap", 3)!, 3, entries[0]!), { text: "@apps/ ", caret: 7, replaced: 3 });
+});
+
+const known = new Map(entries.map((entry) => [entry.path, entry.folder]));
+
+test("picked paths are found by their @ and only when the folder has them", () => {
+  const text = "@apps/web/ and @README.md, @nope.md and @docs";
+  assert.deepEqual(mentionRanges(text, known), [
+    { start: 0, end: 10, path: "apps/web/", folder: true },
+    { start: 15, end: 25, path: "README.md", folder: false },
+  ]);
+  assert.deepEqual(mentionRanges("see @README.md\n@scripts/check.sh", known).map((r) => [r.start, r.end]), [[4, 14], [15, 32]]);
+  // A folder needs its trailing slash.
+  assert.deepEqual(mentionRanges("@docs/ @docs", known).map((r) => r.path), ["docs/"]);
+  // Text typed right against a pill leaves it whole.
+  assert.deepEqual(mentionRanges("Z@docs/architecture.mdZ", known).map((r) => [r.start, r.end, r.path]),
+    [[1, 22, "docs/architecture.md"]]);
+});
+
+test("a caret inside a picked path moves to the edge it came from", () => {
+  const ranges = mentionRanges("go @README.md now", known);
+  assert.equal(rangeAround(ranges, 3), undefined);
+  assert.equal(rangeAround(ranges, 13), undefined);
+  assert.equal(rangeAround(ranges, 5)?.path, "README.md");
+  assert.equal(caretOutside(ranges, 4, 3), 13);
+  assert.equal(caretOutside(ranges, 12, 13), 3);
+  assert.equal(caretOutside(ranges, 8, 0), 13);
+  assert.equal(caretOutside(ranges, 8, 17), 3);
+  assert.equal(caretOutside(ranges, 15, 3), 15);
 });

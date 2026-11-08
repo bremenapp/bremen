@@ -295,25 +295,65 @@
 .task-bottom-column { box-sizing: content-box; max-width: 680px; margin: 0 auto; padding: 0 var(--column-margin); display: flex; flex-direction: column; gap: 6px; }
 .composer { display: flex; flex-direction: column; gap: 8px; margin-bottom: 2px; }
 /* The rounded card that holds a message: the task's message box and the new-task request. */
-.input-card { position: relative; background: var(--card); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--rule); }
+.input-card { position: relative; background: var(--card); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--rule);
+  transition: box-shadow var(--quick) ease-out; }
+/* Files dragged over a center panel: the box they will drop into takes a brass
+   edge and a paper clip slides onto its top edge. Reduce Motion zeroes --quick
+   and --standard, so the marks appear without moving. */
+/* The box sits above its panel's film, so it stays crisp. */
+.input-card[data-dropping] { z-index: 21; box-shadow: inset 0 0 0 1.5px var(--brass); }
+.input-card[data-dropping]::after {
+  content: ""; position: absolute; top: -9px; right: 18px; width: 16px; height: 22px; pointer-events: none;
+  background: var(--brass);
+  -webkit-mask: var(--clip-mark) center / contain no-repeat;
+  animation: clip-on var(--standard) ease-out;
+}
+@keyframes clip-on { from { opacity: 0; transform: translateY(-6px); } }
+/* The panel the files drop into takes a brass film inside a dashed edge, with
+   the same clip, larger, at its center; where the box covers the center, as on
+   the new task screen, the box's own clip stands for it. Both leave at once
+   when the files go. */
+[data-drop-zone] { position: relative; --clip-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 22' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M10.5 7v8.5a2.5 2.5 0 0 1-5 0V4.5a3.5 3.5 0 0 1 7 0V16a4.5 4.5 0 0 1-9 0V8'/%3E%3C/svg%3E"); }
+[data-drop-zone][data-dropping]::before {
+  content: ""; position: absolute; inset: 8px; z-index: 20; pointer-events: none;
+  border-radius: calc(var(--radius) - 4px); border: 1.5px dashed color-mix(in srgb, var(--brass) 70%, transparent);
+  background: color-mix(in srgb, var(--brass) 7%, transparent);
+  animation: film-on var(--quick) ease-out;
+}
+[data-drop-zone][data-dropping]::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 32px; height: 44px; margin: -22px 0 0 -16px; z-index: 20;
+  pointer-events: none; background: var(--brass);
+  -webkit-mask: var(--clip-mark) center / contain no-repeat;
+  animation: clip-on var(--standard) ease-out;
+}
+@keyframes film-on { from { opacity: 0; } }
 .message-card { padding: 10px 10px 10px 9px; display: flex; flex-direction: column; gap: 10px; }
 .message-row { display: flex; align-items: center; gap: 10px; }
 .message-row.bottom { align-items: flex-end; }
-.editor { position: relative; flex: 1; min-width: 0; padding: 4px 0; }
+.editor { position: relative; flex: 1; min-width: 0; padding: 4px 0; display: grid; }
+/* The pills layer shares the textarea's cell and type, so it wraps the same. */
+.editor textarea, .mention-pills { grid-area: 1 / 1; padding: 0 0 0 5px; font: 14px/20px var(--text); }
 .editor textarea {
   display: block;
   width: 100%;
   min-height: 20px;
-  padding: 0 0 0 5px;
   border: 0;
   outline: none;
   resize: none;
   background: transparent;
   color: var(--ink);
-  font: 14px/20px var(--text);
   -webkit-user-select: text;
   user-select: text;
 }
+/* Picked @paths, drawn over the textarea in its exact box and wrapping. Plain
+   text stays clear so the textarea shows through; a pill covers its @path. */
+.mention-pills {
+  overflow: hidden; pointer-events: none; contain: size;
+  white-space: pre-wrap; overflow-wrap: break-word; color: transparent;
+}
+.mention-pill { background: var(--soft); color: var(--ink); border-radius: 4px; }
+.mention-mark { position: relative; color: transparent; }
+.mention-mark svg { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: var(--fog); }
 .editor-hint { position: absolute; left: 5px; right: 0; top: 4px; font-size: 14px; line-height: 20px; color: var(--fog); pointer-events: none; }
 .editor-hint.suggestion { display: flex; gap: 8px; align-items: baseline; }
 .suggestion-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -435,7 +475,8 @@
 .new-task-column { width: 100%; max-width: 680px; padding: 0 28px; box-sizing: content-box; display: flex; flex-direction: column; gap: 10px; }
 .new-task-card { padding: 14px 10px 10px 14px; display: flex; flex-direction: column; gap: 12px; }
 .new-task-editor { margin-left: -5px; }
-.new-task-editor textarea { min-height: 40px; font-size: 16px; line-height: 22px; }
+.new-task-editor textarea { min-height: 40px; }
+.new-task-editor textarea, .new-task-editor .mention-pills { font-size: 16px; line-height: 22px; }
 .new-task-editor .editor-hint { font-size: 16px; line-height: 22px; }
 .new-task-card .message-row { gap: 14px; }
 .chip-title.strong { font-weight: 500; }
@@ -462,10 +503,7 @@
 @keyframes chip-arrive { from { opacity: 0; transform: translateY(6px) scale(0.92); } }
 @media (prefers-reduced-motion: reduce) { .attachment-chip { animation: none; } }
 
-/* Settings and Teams: pages without a header. The top 24pt of Settings and
-   the whole list column of Teams move the window, as the native title bar did. */
-.page-screen { position: relative; }
-.titlebar-strip { position: absolute; top: 0; left: 0; right: 0; height: 24px; z-index: 1; }
+/* Settings and Teams: pages without a header. */
 .page-scroll { flex: 1; min-height: 0; overflow-y: auto; }
 .page-title { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.2; }
 

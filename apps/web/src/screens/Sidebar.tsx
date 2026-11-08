@@ -86,7 +86,7 @@ export function Sidebar({ model }: { model: AppModel }) {
   const usage = model.activeUsage(s);
   return (
     <nav class="sidebar">
-      <div class="sidebar-lights" data-tauri-drag-region>
+      <div class="sidebar-lights">
         <Button
           tactile="ghost"
           class={`sidebar-gear${s.screen === "settings" ? " on" : ""}`}

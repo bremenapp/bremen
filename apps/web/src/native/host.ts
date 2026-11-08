@@ -95,6 +95,9 @@ export const native = {
   // The window only hides; remember marks the first close's notice as seen.
   hideWindow: (remember: boolean) => command<void>("hide_window", { remember }),
   showWindow: () => command<void>("show_window"),
+  // The title bar's drag and zoom, through the window plugin as Tauri's drag regions call it.
+  dragWindow: () => command<void>("plugin:window|start_dragging"),
+  zoomWindow: () => command<void>("plugin:window|internal_toggle_maximize"),
   // Answers a quit request: quit after the core stopped, or keep running.
   endQuit: (quit: boolean) => command<void>("end_quit", { quit }),
   pickFolder: async () => (await command<string | null>("pick_folder")) ?? null,
@@ -132,9 +135,11 @@ export interface ShellEvents {
   "close-requested": null;
   // A notification was clicked.
   "open-task": number;
-  // Files dropped at a point in the page.
-  // Dropped files, or a dropped picture saved to a temporary file.
+  // Dropped files, or a dropped picture saved to a temporary file, at a
+  // point in the page.
   attach: { paths: string[]; temporary: boolean; x: number; y: number };
+  // Files dragged over the window, at a point in the page; null once they leave.
+  drag: { x: number; y: number } | null;
   // A note the user wrote in the browser window, for the task's composer.
   // Its pictures are temporary files, removed once imported.
   "browser-note": { task_id: number; text: string; paths: string[] };

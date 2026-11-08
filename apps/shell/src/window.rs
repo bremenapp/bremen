@@ -101,6 +101,10 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             _ => None,
         })
         .center()
+        // The click that brings the window forward also reaches the page, so
+        // its title bar moves the window at once instead of after a second
+        // click, as the native title bar does.
+        .accept_first_mouse(true)
         .build()?;
     let events = window.clone();
     window.on_window_event(move |event| match event {
@@ -116,10 +120,18 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         }
         WindowEvent::Focused(focused) => visibility(&events, *focused),
         WindowEvent::Resized(_) => visibility(&events, events.is_focused().unwrap_or(false)),
+        // wry 0.57 reports drag positions in points, which tauri-runtime-wry
+        // 2.12 labels physical; converting with the scale would halve them on
+        // Retina. Points are the page's CSS pixels at zoom 1.
+        WindowEvent::DragDrop(
+            tauri::DragDropEvent::Enter { position, .. } | tauri::DragDropEvent::Over { position },
+        ) => {
+            let _ = events.emit_to(MAIN, "drag", serde_json::json!({ "x": position.x, "y": position.y }));
+        }
+        WindowEvent::DragDrop(tauri::DragDropEvent::Leave) => {
+            let _ = events.emit_to(MAIN, "drag", ());
+        }
         WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }) => {
-            // wry 0.57 reports the drop in points, which tauri-runtime-wry
-            // 2.12 labels physical; converting with the scale would halve it
-            // on Retina. Points are the page's CSS pixels at zoom 1.
             let mut paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
             // A picture that is not a file waits in the paste folder until imported.
             let temporary = paths.is_empty();

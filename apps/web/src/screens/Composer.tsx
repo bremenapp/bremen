@@ -9,7 +9,7 @@ import { useStore } from "../app/store";
 import { Chooser, modelSections, type ChoiceSection } from "../ui/Chooser";
 import { Button, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, useNow } from "../ui/common";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
-import { CARET_KEYS, useMentions } from "../ui/Mentions";
+import { useMentions } from "../ui/Mentions";
 import { RoleTile } from "../ui/RoleTile";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 
@@ -113,11 +113,12 @@ function MessageField({ model }: { model: AppModel }) {
           mentions.update();
         }}
         onKeyDown={keydown}
-        onKeyUp={(event) => { if (CARET_KEYS.has(event.key)) mentions.update(); }}
+        onKeyUp={mentions.keyup}
         onClick={mentions.update}
         onBlur={mentions.close}
         onPaste={(event) => pasteAttachments(event, model, false)}
       />
+      {mentions.pills(s.draft)}
     </div>
   );
   // One button: it sends what is typed and otherwise stops what can be stopped.
