@@ -1032,10 +1032,10 @@ export class AppModel {
     call(requests.threadEarlier(s.selected, before, count)).then(
       (page) => {
         if (this.generation !== epoch) return;
-        this.set({ historyLoading: false });
-        if (this.s.closing) return;
+        if (this.s.closing) return this.set({ historyLoading: false });
+        // One update, so the spinner leaves in the render the page joins.
         this.thread.apply(page, "earlier");
-        this.set({ threadVersion: this.s.threadVersion + 1 });
+        this.set({ historyLoading: false, threadVersion: this.s.threadVersion + 1 });
       },
       (error) => {
         if (this.generation !== epoch) return;

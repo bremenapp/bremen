@@ -12,9 +12,8 @@ import { Spinner } from "../../ui/common";
 import { FindBar } from "./FindBar";
 import { TurnFooter } from "./TurnFooter";
 import { Row } from "./rows";
+import { atEnd as endOf, ThreadScroll } from "./scroll";
 
-// Scrolling up within this distance of the start asks for the page before it.
-const NEAR_START = 300;
 // Product decision: a task opens on its latest 40 items, and each page adds 40.
 const PAGE = 40;
 
@@ -54,41 +53,34 @@ export function Thread({ model, alone, openRole, result }: {
 
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
-  const programmatic = useRef(false);
+  const view = useMemo(() => new ThreadScroll(), []);
   const [atEnd, setAtEnd] = useState(true);
   const [atStart, setAtStart] = useState(false);
   // Hidden until the opened thread has reached its first place.
   const [placed, setPlaced] = useState(false);
-  // The first item and height before this render, to keep the view still
-  // when history joins above it.
-  const before = useRef<{ first?: string; height: number; top: number }>({ height: 0, top: 0 });
-  before.current = {
-    first: content.current?.querySelector<HTMLElement>(".entry")?.dataset.id,
-    height: scroller.current?.scrollHeight ?? 0,
-    top: scroller.current?.scrollTop ?? 0,
-  };
+  // The row at the top of the view before this render and where it was, to
+  // keep it still when the spinner or history joins above it, or a row above
+  // it changes. A following view goes to the end instead, so it measures nothing.
+  const before = useRef<{ row: HTMLElement; top: number } | null>(null);
+  before.current = view.following ? null : anchorOf(content.current, scroller.current);
 
-  const toEnd = useCallback(() => {
-    const element = scroller.current;
-    if (!element) return;
-    programmatic.current = true;
-    element.scrollTop = element.scrollHeight;
-  }, []);
+  const toEnd = () => {
+    if (scroller.current) view.toEnd(scroller.current);
+  };
   // The reader opened or closed part of a row: it grows or shrinks below what
   // they clicked, and the view stays where it is.
   const hold = useCallback(() => {
-    following.current = false;
+    view.following = false;
   }, []);
   // At once rather than animated: a role at work keeps adding rows.
   const backToLatest = () => {
-    following.current = true;
+    view.following = true;
     toEnd();
   };
 
   // A new task starts at its end.
   useEffect(() => {
-    following.current = true;
+    view.following = true;
     setPlaced(false);
     // Never leave the thread hidden, even if no frame settles.
     const timer = setTimeout(() => setPlaced(true), thread.opened ? 1000 : 3000);
@@ -98,17 +90,17 @@ export function Thread({ model, alone, openRole, result }: {
   useLayoutEffect(() => {
     const element = scroller.current;
     if (!element) return;
-    const first = items[0]?.id;
-    if (following.current) {
-      toEnd();
-    } else if (before.current.first && first !== before.current.first) {
-      // History joined above: keep the rows the reader sees where they were.
-      programmatic.current = true;
-      element.scrollTop = before.current.top + element.scrollHeight - before.current.height;
-    }
+    // Keyed rows keep their element, so the row measured before is the same one now.
+    const anchor = before.current;
+    view.settle(element, anchor?.row.isConnected ? placeOf(anchor.row, element) - anchor.top : 0);
     if (thread.opened && items.length > 0 && !placed) setPlaced(true);
-    // Fill a thread shorter than the window; otherwise wait for the reader.
-    if (element.scrollHeight <= element.clientHeight && thread.hasEarlier) model.earlier(PAGE);
+  }, [version, doneShown, historyLoading]);
+  // Fill a thread shorter than the window, and keep loading while the reader
+  // is still near the start. Not on the spinner's renders: only a new page
+  // asks again, so a failed read waits for the reader instead of retrying.
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (element && view.wantsEarlier(element, thread.hasEarlier)) model.earlier(PAGE);
   }, [version, doneShown]);
 
   // Content or window size changes keep a following view at its end.
@@ -116,7 +108,7 @@ export function Thread({ model, alone, openRole, result }: {
     const element = scroller.current;
     const inner = content.current;
     if (!element || !inner) return;
-    const observer = new ResizeObserver(() => { if (following.current) toEnd(); });
+    const observer = new ResizeObserver(() => { if (view.following) toEnd(); });
     observer.observe(element);
     observer.observe(inner);
     return () => observer.disconnect();
@@ -125,14 +117,8 @@ export function Thread({ model, alone, openRole, result }: {
   const scrolled = () => {
     const element = scroller.current;
     if (!element) return;
-    const end = element.scrollTop + element.clientHeight >= element.scrollHeight - 2;
-    if (programmatic.current) {
-      programmatic.current = false;
-    } else {
-      // Only the reader's own scrolling decides whether the view follows.
-      following.current = end;
-      if (element.scrollTop < NEAR_START && thread.hasEarlier) model.earlier(PAGE);
-    }
+    if (view.scrolled(element) && view.wantsEarlier(element, thread.hasEarlier)) model.earlier(PAGE);
+    const end = endOf(element);
     if (end !== atEnd) setAtEnd(end);
     const start = element.scrollTop <= 2;
     if (start !== atStart) setAtStart(start);
@@ -185,6 +171,29 @@ export function Thread({ model, alone, openRole, result }: {
       ) : null}
     </div>
   );
+}
+
+// The first row whose bottom is below the top of the view. Rows are in order,
+// so a binary search reads a few of them instead of every one.
+function anchorOf(column: HTMLElement | null, element: HTMLElement | null): { row: HTMLElement; top: number } | null {
+  if (!column || !element) return null;
+  const rows = column.querySelectorAll<HTMLElement>(".entry");
+  const top = element.getBoundingClientRect().top;
+  let low = 0;
+  let high = rows.length - 1;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (rows[middle]!.getBoundingClientRect().bottom > top) high = middle;
+    else low = middle + 1;
+  }
+  const row = rows[low];
+  return row ? { row, top: placeOf(row, element) } : null;
+}
+
+// A row's place in the scrolled content, unrounded: rounding would add up
+// over many pages.
+function placeOf(row: HTMLElement, element: HTMLElement): number {
+  return row.getBoundingClientRect().top - element.getBoundingClientRect().top + element.scrollTop;
 }
 
 // Where the reader is in the history, for VoiceOver.
