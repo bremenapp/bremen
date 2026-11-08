@@ -8,8 +8,10 @@ use crate::{CrewSelection, Task};
 use anyhow::{ensure, Context, Result};
 use std::path::Path;
 mod creation;
+mod git_setup;
 mod workspace_retry;
 pub use creation::*;
+pub use git_setup::GitSetup;
 pub(crate) use workspace_retry::install as install_retries;
 pub use workspace_retry::{WorkspaceRetry, WorkspaceRetryInfo};
 #[cfg(test)]

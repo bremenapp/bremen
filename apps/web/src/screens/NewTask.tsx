@@ -2,7 +2,8 @@
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { AppModel, creationActive, type AppState } from "../app/model";
 import { useStore } from "../app/store";
-import type { TaskCreation } from "../native/types";
+import type { ProjectInfoReply, TaskCreation } from "../native/types";
+import { showDialog } from "../ui/Modal";
 import { Chooser, type ChoiceSection } from "../ui/Chooser";
 import { Button, Glyph, Icon, IconAction, SendButton, Spinner } from "../ui/common";
 import { ProductMark } from "../ui/ProductMark";
@@ -154,11 +155,53 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
           )}
           {s.home?.clients.length === 0 ? (
             <Button tactile="ghost" class="connect-hint" onClick={connect}>Connect Claude or Codex</Button>
-          ) : s.project !== "" && s.projectInfo !== null && s.projectInfo.git === null ? (
-            <div class="folder-error">Choose a folder that is a Git repository.</div>
+          ) : s.project !== "" && s.projectInfo?.setup ? (
+            <FolderSetup model={model} path={s.project} setup={s.projectInfo.setup} busy={s.busy} />
           ) : null}
         </div>
       </div>
+    </div>
+  );
+}
+
+type Setup = NonNullable<ProjectInfoReply["setup"]>;
+
+const count = new Intl.NumberFormat("en-US");
+function size(bytes: number): string {
+  const units = ["bytes", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit += 1; }
+  return unit === 0 ? `${bytes} bytes` : `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+}
+
+// A plain folder becomes a repository after one confirmed first commit; a
+// folder inside a repository points to that repository instead.
+function FolderSetup({ model, path, setup, busy }: { model: AppModel; path: string; setup: Setup; busy: boolean }) {
+  const name = model.projectName(path);
+  if (setup.kind === "nested") {
+    return (
+      <div class="folder-setup">
+        <span>{name} is inside {model.projectName(setup.root)}</span>
+        <Button tactile="ghost" onClick={() => model.selectProject(setup.root)}>Use {model.projectName(setup.root)}</Button>
+      </div>
+    );
+  }
+  const holds = setup.files === 0 ? "Makes an empty first commit."
+    : `Commits ${count.format(setup.files)} ${setup.files === 1 ? "file" : "files"} (${size(setup.bytes)}). .env files stay out.`;
+  const start = () => void showDialog({
+    title: `Set up Git in ${name}?`, message: holds,
+    buttons: [
+      { id: "cancel", label: "Cancel", kind: "secondary", role: "cancel" },
+      { id: "go", label: "Set up Git", kind: "primary", role: "default" },
+    ],
+  }).then((choice) => { if (choice === "go") model.setUpGit(path); });
+  return (
+    <div class="folder-setup">
+      <span>{name} isn't a Git repository</span>
+      <Button tactile="ghost" disabled={busy} onClick={start}>
+        {busy ? <Spinner size={10} /> : null}Set up Git
+      </Button>
     </div>
   );
 }

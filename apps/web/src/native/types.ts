@@ -839,6 +839,12 @@ export const ProjectInfoReply = obj({
     // do not display a warning or offer to import them.
     uncommitted: int,
   })),
+  // With no repository: what Set up Git would commit, or the repository the
+  // folder already belongs to.
+  setup: nullable(oneOf(
+    obj({ kind: lit("new"), files: int, bytes: int }),
+    obj({ kind: lit("nested"), root: str }),
+  )),
 });
 export type ProjectInfoReply = Infer<typeof ProjectInfoReply>;
 

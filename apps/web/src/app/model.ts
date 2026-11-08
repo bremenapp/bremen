@@ -690,12 +690,8 @@ export class AppModel {
       (info) => {
         if (this.s.project !== path) return;
         if (this.s.errorOpensSettings) this.set({ error: null, errorOpensSettings: false });
-        if (!info.git) {
-          this.set({ project: "", error: "Choose a Git repository folder.", errorOpensSettings: false });
-          return;
-        }
         this.set({ projectInfo: info });
-        if (!info.git.branches.some((b) => b.reference === this.s.base)) this.set({ base: "" });
+        if (info.git && !info.git.branches.some((b) => b.reference === this.s.base)) this.set({ base: "" });
       },
       (error) => {
         if (this.s.project !== path) return;
@@ -706,6 +702,15 @@ export class AppModel {
         }
       },
     );
+  }
+  // Commit a plain folder once, then use it like any repository.
+  setUpGit(path: string): void {
+    if (this.s.project !== path || this.s.busy) return;
+    this.set({ busy: true });
+    call(requests.setUpGit(path)).then(
+      (info) => { if (this.s.project === path) this.set({ projectInfo: info, base: "" }); },
+      (error) => this.failed(error),
+    ).finally(() => this.set({ busy: false }));
   }
   // A new task without a folder starts as a chat.
   selectNoFolder(): void {

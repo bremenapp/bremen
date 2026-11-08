@@ -49,7 +49,7 @@ mod git_protection;
 mod git_workspace;
 #[cfg(target_os = "macos")]
 pub use git_workspace::{
-    GitCreationControl, GitCreationPhase, GitCreationSnapshot, GitStart, WorkspaceRetry,
+    GitCreationControl, GitCreationPhase, GitCreationSnapshot, GitSetup, GitStart, WorkspaceRetry,
     WorkspaceRetryInfo,
 };
 #[cfg(target_os = "macos")]

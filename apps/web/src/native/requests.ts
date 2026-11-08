@@ -132,6 +132,7 @@ export const requests = {
   setLimits: (provider: string, account: string | undefined, limits: Readonly<Record<string, number>>) =>
     request("set_limits", HomeReply, { provider, account, limits }),
   projectInfo: (project: string) => request("project_info", ProjectInfoReply, { project }),
+  setUpGit: (project: string) => request("set_up_git", ProjectInfoReply, { project }),
   workspaceFiles: (path: string) => request("workspace_files", WorkspaceFilesReply, { path }),
   crews: () => request("crews", CrewsReply),
   pollTaskCreation: (operationID: string) => request("poll_task_creation", TaskCreation, { operation_id: operationID }),

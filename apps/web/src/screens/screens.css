@@ -445,7 +445,10 @@
 .creation { min-height: 44px; padding: 0 14px; display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .creation-words { display: flex; flex-direction: column; gap: 2px; }
 .connect-hint { align-self: flex-start; font-size: 12px; color: var(--quiet); }
-.folder-error { font-size: 12px; color: var(--red); }
+.folder-setup { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 0 4px 0 14px; font-size: 12px; color: var(--quiet); }
+.folder-setup > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-setup .tactile { gap: 6px; flex: none; }
 
 /* Under a finished Lead turn, aligned with its words. */
 .turn-footer { display: flex; align-items: center; gap: 8px; padding-left: 40px; margin-top: -10px; min-height: 22px;

@@ -53,6 +53,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 ## 워크트리와 정리
 
 - `crates/app-core/src/git_workspace`는 선택 브랜치의 커밋에서 Git의 공식 worktree 명령으로 브랜치와 폴더를 만든다. 원본 index·dirty 파일은 입력으로 사용하지 않는다.
+- `crates/app-core/src/git_workspace/git_setup.rs`는 저장소가 아닌 폴더의 첫 커밋 내용을 임시 Git 디렉터리로 세고, 확인받은 뒤 `git init`과 첫 커밋을 만든다. 호스트의 `project_info`가 그 미리보기를, `set_up_git`이 실행을 맡는다.
 - 소유 경로·디렉터리 정체성·Git 관리 경로·실행 lease를 확인한 뒤 생성·복원·제거한다. 중단된 체크아웃은 자동 재실행으로 부분 파일을 덮어쓰지 않는다.
 - `crates/app-core/src/git_workspace/workspace_retry.rs`는 중단된 체크아웃의 명시적 재시도를 맡는다. 경로·소유권·시작 커밋을 확인한 사본에 토큰을 붙이고, 같은 작업에 새 경로와 브랜치를 배정한다. 이전 경로와 Git 등록은 별도 기록으로 보존하고, 복원할 커밋과 전체 변경의 기준 커밋을 구분한다.
 - `.env` 복사는 Git의 ignored 목록에서 일반 파일만 고르며 링크를 따라 읽거나 목적지 파일을 덮어쓰지 않는다. 환경 파일 내용은 모델 입력이나 데이터베이스에 복제하지 않는다.
