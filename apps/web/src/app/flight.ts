@@ -37,3 +37,16 @@ export function fly(update: () => void, current: () => boolean): void {
   // still runs; only the animation is dropped.
   transition.ready.catch(() => {});
 }
+
+// An approved Auto team's tiles fall into the task's who chip; the chip names
+// the team only once they land. Without a fall the chip changes at once.
+const landings = new Map<number, Promise<void>>();
+export function landTeam(task: number, landed: Promise<void>): void {
+  const settled = landed.catch(() => {}).finally(() => {
+    if (landings.get(task) === settled) landings.delete(task);
+  });
+  landings.set(task, settled);
+}
+export function teamLanded(task: number): Promise<void> {
+  return landings.get(task) ?? Promise.resolve();
+}
