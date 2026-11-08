@@ -23,6 +23,16 @@ Bremen 0.1은 Lead와 팀 작업, 혼자 일하는 역할 하나에 하나의 �
 2. Lead에게 지시한다. Lead가 역할에 일을 맡기고 결과를 받는 동안 역할 대화를 읽고, 저장된 Plan과 파일 변경을 확인한다.
 3. 실행 중 추가한 지시는 다음 안전한 입력 경계에서 전달한다. 필요하면 중단하거나 재개하며, 혼자 일하는 역할 하나는 메시지와 이력을 유지한 채 모델을 바꾸거나 팀에 넘길 수 있다.
 
+## 설치
+
+Apple silicon Mac과 macOS 26이 필요하다. 터미널에서 다음을 실행한다.
+
+```sh
+curl -fsSL https://github.com/bremenapp/bremen/releases/latest/download/install.sh | sh
+```
+
+스크립트는 최신 릴리스를 `/Applications`에 설치하고 연다. Bremen은 Apple Developer ID가 아닌 자체 인증서로 서명하고 공증하지 않는다. curl로 받은 파일에는 격리 표시가 붙지 않아 앱이 바로 열린다. [Releases](https://github.com/bremenapp/bremen/releases)에서 `Bremen.app.tar.gz`를 브라우저로 받으면 첫 실행을 Gatekeeper가 막으니, 시스템 설정 › 개인정보 보호 및 보안 › 그래도 열기로 허용한다. Bremen은 하루 한 번 새 버전을 확인하고, Settings에서 Update and Restart를 고르면 실행 중인 작업이 끝난 뒤 설치한다.
+
 ## 빌드와 실행
 
 macOS 26, Xcode 26 또는 그 Command Line Tools, [고정한 Rust 툴체인](rust-toolchain.toml), 웹 화면을 빌드할 Node.js 20 이상과 npm이 필요하다.

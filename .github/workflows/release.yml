@@ -1,0 +1,64 @@
+name: Release
+
+# A pushed vX.Y.Z tag builds, signs and publishes that version. Secrets:
+# APP_SIGN_CERTIFICATE (the release certificate as a base64 .p12),
+# APP_SIGN_CERTIFICATE_PASSWORD, TAURI_SIGNING_PRIVATE_KEY and
+# TAURI_SIGNING_PRIVATE_KEY_PASSWORD (the updater key).
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '26.0'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Check the tag against the version
+        run: ./scripts/check-version.sh --release "$GITHUB_REF_NAME"
+      - name: Install pinned Rust toolchain
+        run: rustup show
+      - name: Import the release certificate
+        env:
+          CERTIFICATE: ${{ secrets.APP_SIGN_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APP_SIGN_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          password=$(openssl rand -hex 16)
+          printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/release.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/release.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/release.p12"
+          # The self-signed certificate is not trusted here, which codesign
+          # does not need; sign with it by its hash.
+          identity=$(security find-identity -p codesigning "$keychain" | awk '/\)/ { print $2; exit }')
+          [ -n "$identity" ]
+          echo "APP_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+      - name: Build and sign the app
+        run: ./scripts/build-macos.sh
+      - name: Package the release
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: ./scripts/package-macos.sh "$GITHUB_REPOSITORY"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "Bremen ${GITHUB_REF_NAME#v}" target/macos/assets/*

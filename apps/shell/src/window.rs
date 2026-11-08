@@ -1,5 +1,5 @@
 //! The app's life: the one window, its events, and quitting.
-use crate::{attachments, browser, commands, link, menu, native, preview, tray};
+use crate::{attachments, browser, commands, link, menu, native, preview, tray, updates};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::utils::config::BackgroundThrottlingPolicy;
@@ -30,8 +30,10 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(commands::Host::start())
         .manage(native::Activity::default())
+        .manage(updates::Updates::new())
         .invoke_handler(app_commands!(handlers))
         .register_asynchronous_uri_scheme_protocol(attachments::SCHEME, attachments::serve)
         .register_asynchronous_uri_scheme_protocol(preview::SCHEME, preview::serve)
@@ -56,6 +58,7 @@ pub fn run() {
             native::notifications::start();
             native::terminate::install();
             tray::install(app.handle())?;
+            updates::start(app.handle());
             // Show the window even if the page never says it drew.
             let late = app.handle().clone();
             tauri::async_runtime::spawn(async move {

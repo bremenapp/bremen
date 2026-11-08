@@ -3,7 +3,8 @@ set -eu
 
 # Usage: scripts/check.sh [--all]
 #
-# Both modes first run scripts/check-docs.sh, which reads only text files.
+# Both modes first run scripts/check-docs.sh and scripts/check-version.sh,
+# which read only text files.
 # Without --all, checks only what changed from origin/main (commits, staged,
 # unstaged and untracked files): Rust edits run fmt, Clippy and the unit tests
 # of the changed modules plus changed integration test files; desktop host
@@ -145,6 +146,7 @@ if [ -n "$all" ]; then
   if passed; then printf '%s\n' "already passed: $key"; exit 0; fi
 
   step docs ./scripts/check-docs.sh
+  step version ./scripts/check-version.sh
   step context-report python3 scripts/analyze-claude-context.py --self-test
   step fmt cargo fmt --all --check
   step rust-style cargo run -p rust-style --locked --quiet
@@ -169,6 +171,8 @@ rust= contract= web= core_lib= core_tests= desktop=
 for path in $changed; do
   case $path in
     *.md | docs/* | .claude/* | .gitignore | scripts/check-docs.sh) ;;
+    # The version step reads these; the release workflow alone runs the rest.
+    scripts/check-version.sh | scripts/package-macos.sh | scripts/install.sh | .github/workflows/release.yml) ;;
     product.json) rust=1 core_lib=all desktop=1 contract=1 ;;
     Cargo.toml | Cargo.lock | rust-toolchain.toml | rustfmt.toml | clippy.toml)
       rust=1 core_lib=all desktop=1 ;;
@@ -195,7 +199,7 @@ for path in $changed; do
       esac ;;
     crates/app-desktop/*) rust=1 desktop=1 contract=1 ;;
     scripts/check-contract.sh) contract=1 ;;
-    apps/shell/* | scripts/build-macos.sh) rust=1 ;;
+    apps/shell/* | scripts/build-macos.sh | scripts/sign-macos.sh) rust=1 ;;
     # The Native contract check reads these.
     apps/web/src/native/* | apps/web/contract/* | apps/web/package.json | apps/web/package-lock.json)
       web=1 contract=1 ;;
@@ -207,6 +211,7 @@ for path in $changed; do
 done
 
 step docs ./scripts/check-docs.sh
+step version ./scripts/check-version.sh
 step context-report python3 scripts/analyze-claude-context.py --self-test
 if [ -z "$rust$contract$web" ]; then
   printf '%s\n' 'Nothing to check: no code changed from origin/main. Run with --all for every check.'

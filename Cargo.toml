@@ -2,6 +2,11 @@
 members = ["crates/app-core", "crates/app-desktop", "apps/shell", "tools/rust-style"]
 resolver = "2"
 
+# The app's one version, major.minor.patch. scripts/build-macos.sh writes it to
+# Info.plist and scripts/check-version.sh keeps every other mention equal.
+[workspace.package]
+version = "0.1.0"
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"

@@ -23,6 +23,16 @@ Bremen 0.1 uses one task execution path for Lead and team work and for one role 
 2. Send instructions to the Lead. Read role conversations as the Lead delegates work and collects results; follow the saved Plan and file changes.
 3. Add instructions during execution for delivery at the next safe input boundary, or stop and resume the work. One role working alone can change models or hand the task to a team while keeping its messages and history.
 
+## Install
+
+Requires a Mac with Apple silicon and macOS 26. Run this in Terminal:
+
+```sh
+curl -fsSL https://github.com/bremenapp/bremen/releases/latest/download/install.sh | sh
+```
+
+The script installs the latest release in `/Applications` and opens it. Bremen is signed with its own certificate rather than an Apple Developer ID and is not notarized. A download made with curl is not marked, so the app opens. If you download `Bremen.app.tar.gz` from [Releases](https://github.com/bremenapp/bremen/releases) in a browser, Gatekeeper blocks the first launch; allow it in System Settings › Privacy & Security › Open Anyway. Bremen checks for a new version daily and installs it when you choose Update and Restart in Settings, once running tasks finish.
+
 ## Build and run
 
 Requires macOS 26, Xcode 26 or its Command Line Tools, the [pinned Rust toolchain](rust-toolchain.toml), and Node.js 20 or later with npm for the web screens.

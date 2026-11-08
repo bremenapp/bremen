@@ -1,7 +1,7 @@
 //! What the page may ask of the shell. The main window's capability grants
 //! these commands alone; plugins are called from here, never from the page.
 use crate::window::hide;
-use crate::{native, tray};
+use crate::{native, tray, updates};
 use app_desktop::Product;
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
@@ -98,6 +98,9 @@ pub fn set_status(
     let _ = window.set_badge_label((badge > 0).then(|| badge.to_string()));
     activity.set(active);
     tray::update(&app, tasks, badge, active);
+    if !active {
+        updates::work_stopped(&app);
+    }
 }
 
 /// Settings › Show in Menu Bar.
@@ -386,6 +389,21 @@ pub fn open_privacy_settings(app: AppHandle) -> Result<(), String> {
             None::<&str>,
         )
         .map_err(text)
+}
+
+/// Settings › Version: the running version and where an update stands.
+#[tauri::command]
+pub fn update_status(app: AppHandle) -> updates::UpdateStatus {
+    updates::status(&app)
+}
+#[tauri::command]
+pub async fn check_update(app: AppHandle) {
+    updates::check(&app).await;
+}
+/// The user's yes to the available update.
+#[tauri::command]
+pub async fn install_update(app: AppHandle) {
+    updates::download(&app).await;
 }
 
 #[tauri::command]

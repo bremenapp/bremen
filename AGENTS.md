@@ -21,6 +21,10 @@ PR·커밋, 문서·이슈·릴리스 노트, UI·오류·도움말 문구는 `$
 
 Bremen 실험 작업이 연 PR은 Bremen이 기록·rebase·리뷰·병합까지 마친다. 다른 에이전트는 그 PR을 읽고 진단만 하며, rebase·push·병합이나 대체 PR은 하지 않는다. Bremen이 끝내지 못하면 Bremen을 고친 뒤 앱에서 작업을 이어 간다.
 
+## 릴리스
+
+버전은 루트 `Cargo.toml`의 `[workspace.package]`에만 두고, PR마다가 아니라 릴리스 PR에서만 올린다. 릴리스 PR을 쓰는 에이전트는 직전 `v*` 태그 이후 커밋의 Conventional Commits를 읽고 단계를 정한다. 깨지는 변경(`!`, `BREAKING CHANGE`)은 major, `feat`는 minor, 나머지는 patch를 올리되 1.0 전에는 깨지는 변경도 minor로 올린다. 버전을 바꾸면 `cargo update --workspace`로 `Cargo.lock`을 맞춘다. 병합한 커밋에 `vX.Y.Z` 태그를 올리면 `.github/workflows/release.yml`이 빌드·서명해 GitHub Release로 공개한다.
+
 ## Rust
 
 [Google Rust 스타일 가이드](https://google.github.io/styleguide/rustguide.html)를 따르되 다음을 더하거나 뺀다.

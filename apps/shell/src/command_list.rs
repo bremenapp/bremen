@@ -30,6 +30,9 @@ macro_rules! app_commands {
             defaults_get,
             defaults_set,
             open_privacy_settings,
+            update_status,
+            check_update,
+            install_update,
             log
         ]
     };

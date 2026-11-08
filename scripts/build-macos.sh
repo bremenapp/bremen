@@ -9,20 +9,9 @@ set -eu
 # validates every host reply.
 #
 # product.json supplies the display name and fixed installation IDs. Keep its
-# bundle/storage IDs and signing identity across future renames.
-#
-# macOS ties folder access to the code signature. The app is signed with the
-# APP_SIGN_IDENTITY identity (default "Bremen Dev") when the keychain has it,
-# so access granted once survives rebuilds; otherwise it is signed ad hoc and
-# macOS asks again after each build. To create the local identity once, keeping
-# the key out of the repository:
-#
-#   openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 3650 -subj "/CN=Bremen Dev" -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
-#   openssl pkcs12 -export -legacy -inkey key.pem -in cert.pem -name "Bremen Dev" -passout pass:bremen -out bremen-dev.p12
-#   security import bremen-dev.p12 -k ~/Library/Keychains/login.keychain-db -P bremen -T /usr/bin/codesign
-#   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -l "Bremen Dev" ~/Library/Keychains/login.keychain-db
-#   security add-trusted-cert -r trustRoot -p codeSign -k ~/Library/Keychains/login.keychain-db cert.pem
-#   rm key.pem bremen-dev.p12
+# bundle/storage IDs and signing identity across future renames. The version
+# comes from the root Cargo.toml (scripts/check-version.sh), and
+# scripts/sign-macos.sh signs the bundle.
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] || { printf '%s\n' 'Build the native app on macOS.' >&2; exit 1; }
 export MACOSX_DEPLOYMENT_TARGET=26.0
@@ -44,25 +33,23 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 python3 -I - "$app/Contents/Info.plist" <<'PY'
 import json
 import plistlib
+import re
 import sys
 from pathlib import Path
 
 product = json.loads(Path("product.json").read_text())
+cargo = Path("Cargo.toml").read_text()
+version = re.search(r'^\[workspace\.package\]\n(?:[^\[\n].*\n)*?version = "([^"]*)"', cargo, re.M).group(1)
 info = plistlib.loads(Path("apps/shell/Info.plist").read_bytes())
 info.update(CFBundleName=product["display_name"],
             CFBundleDisplayName=product["display_name"],
-            CFBundleIdentifier=product["bundle_id"])
+            CFBundleIdentifier=product["bundle_id"],
+            CFBundleShortVersionString=version,
+            CFBundleVersion=version)
 Path(sys.argv[1]).write_bytes(plistlib.dumps(info, sort_keys=False))
 PY
 # The shell embeds the page and its fonts.
 cp apps/shell/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 cp "target/$profile/DesktopApp" "$app/Contents/MacOS/DesktopApp"
-# A stable identity keeps the designated requirement, and the folder access
-# macOS ties to it, across rebuilds; an ad hoc signature changes on every build.
-identity="${APP_SIGN_IDENTITY:-$(python3 -I -c 'import json; print(json.load(open("product.json"))["signing_identity"])')}"
-if ! security find-identity -v -p codesigning | grep -qF "\"$identity\""; then
-  printf '%s\n' "No \"$identity\" signing identity; signing ad hoc, so macOS asks for folder access again after each build." >&2
-  identity=-
-fi
-codesign --force --sign "$identity" --timestamp=none "$app"
+./scripts/sign-macos.sh "$app"
 printf '%s\n' "$PWD/$app"

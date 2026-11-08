@@ -1,10 +1,12 @@
-// Accounts, two switches, and the tasks taken out of the sidebar: Archive and Trash.
+// Accounts, two switches, the version and its updates, and the tasks taken out
+// of the sidebar: Archive and Trash.
 import { useEffect, useState } from "preact/hooks";
 import { capitalized, day } from "../app/format";
 import { type AppModel, connectionRunning, providers } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
 import { rowTitle } from "../app/text";
-import { native } from "../native/host";
+import { updateLine } from "../app/update";
+import { type UpdateStatus, native, on } from "../native/host";
 import type { ClientConfiguration, TrashReply } from "../native/types";
 import { Button, Copyable, Icon, ProviderMark, Spinner } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
@@ -49,6 +51,7 @@ export function SettingsScreen({ model }: { model: AppModel }) {
                 void native.setMenuBarShown(shown);
               }} />
           </label>
+          <Version />
           <div class="settings-lists">
             <Segments width={126} value={list} choose={setList} options={[["archive", "Archive"], ["trash", "Trash"]]} />
             <span class="spacer" />
@@ -62,6 +65,30 @@ export function SettingsScreen({ model }: { model: AppModel }) {
           <div class="settings-error"><ErrorLine model={model} /></div>
         </div>
       </div>
+    </div>
+  );
+}
+
+// Product decision: the version row sits below the switches, and the update
+// is the user's choice; it never installs while a task runs.
+function Version() {
+  const [status, setStatus] = useState<UpdateStatus | null>(null);
+  useEffect(() => {
+    void native.updateStatus().then(setStatus);
+    return on("update", setStatus);
+  }, []);
+  if (status === null) return null;
+  const line = updateLine(status);
+  const act = line.action?.kind === "install" ? native.installUpdate : native.checkUpdate;
+  return (
+    <div class="settings-version">
+      <span>Version {status.current}</span>
+      <span class="spacer" />
+      {line.busy ? <Spinner size={11} /> : null}
+      {line.text ? <span class="account-state">{line.text}</span> : null}
+      {line.action ? (
+        <Button tactile="ghost" class="settings-action" onClick={() => void act()}>{line.action.label}</Button>
+      ) : null}
     </div>
   );
 }

@@ -1,7 +1,9 @@
-// Crews, roles, accounts, usage and Home pages.
+// Crews, roles, accounts, usage, the version row and Home pages.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { usageFor } from "../src/app/effort";
+import { updateLine } from "../src/app/update";
+import type { UpdateStatus } from "../src/native/host";
 import type { ClientConfiguration, TaskUsageReport } from "../src/native/types";
 import { providerColors } from "../src/ui/common";
 import { AppModel, hidden, opened, providers, quiet, setup, track, pane } from "./support/app";
@@ -328,4 +330,17 @@ test("a repeated open while one is starting sends one open", async () => {
   while (host.count("open") > 0) await host.reply("open", home());
   await Promise.all([first, second]);
   await model.shutdown();
+});
+
+test("the version row offers one update action and never an install while one runs", () => {
+  const line = (state: string, version?: string) => updateLine({ current: "0.1.0", state, version } as UpdateStatus);
+  assert.deepEqual(line("current").action, { kind: "check", label: "Check for Updates" });
+  assert.equal(line("checkFailed").text, "Couldn't check for updates");
+  assert.deepEqual(line("available", "0.2.0"), {
+    text: "0.2.0 is available", busy: false, action: { kind: "install", label: "Update and Restart" },
+  });
+  assert.equal(line("downloading", "0.2.0").action, null);
+  assert.deepEqual(line("ready", "0.2.0"), { text: "Restarts with 0.2.0 when running tasks finish", busy: false, action: null });
+  assert.equal(line("installFailed", "0.2.0").action?.kind, "install");
+  assert.equal(line("off").action, null);
 });

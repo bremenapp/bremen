@@ -84,6 +84,13 @@ export function assetURL(path: string): string {
 export interface MenuBarTask { readonly id: number; readonly title: string }
 export interface MenuBarTasks { readonly waiting: MenuBarTask[]; readonly running: MenuBarTask[] }
 
+// Settings › Version: the running version and where an update stands
+// (apps/shell/src/updates.rs).
+export type UpdateStatus = { readonly current: string } & (
+  | { readonly state: "off" | "notChecked" | "checking" | "current" | "checkFailed" }
+  | { readonly state: "available" | "downloading" | "ready" | "installFailed"; readonly version: string }
+);
+
 export const native = {
   bootstrap: () => command<Bootstrap>("bootstrap"),
   // The page drew its first frame; the window shows now, so it never opens blank.
@@ -131,6 +138,10 @@ export const native = {
   defaultsGet: async (key: DefaultsKey) => (await command<string | null>("defaults_get", { key })) ?? null,
   defaultsSet: (key: DefaultsKey, value: string) => command<void>("defaults_set", { key, value }),
   openPrivacySettings: () => command<void>("open_privacy_settings"),
+  updateStatus: () => command<UpdateStatus>("update_status").then((v) => v ?? null),
+  checkUpdate: () => command<void>("check_update"),
+  // The user's yes: download, then install and restart once no task runs.
+  installUpdate: () => command<void>("install_update"),
   log: (text: string) => command<void>("log", { text }),
 };
 
@@ -161,8 +172,12 @@ export interface ShellEvents {
   "browser-note": { task_id: number; text: string; paths: string[] };
   // A context menu item was picked.
   "context-menu": string;
+  // The update state changed.
+  update: UpdateStatus;
 }
-export function on<K extends keyof ShellEvents>(name: K, handle: (payload: ShellEvents[K]) => void): void {
-  if (!inShell()) return;
-  void listen<ShellEvents[K]>(name, (event) => handle(event.payload));
+// Returns a function that stops listening, for a screen that comes and goes.
+export function on<K extends keyof ShellEvents>(name: K, handle: (payload: ShellEvents[K]) => void): () => void {
+  if (!inShell()) return () => {};
+  const listening = listen<ShellEvents[K]>(name, (event) => handle(event.payload));
+  return () => void listening.then((stop) => stop());
 }

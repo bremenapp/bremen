@@ -34,6 +34,11 @@ impl Activity {
             _ => {}
         }
     }
+
+    /// Whether tasks run now, as the page last said.
+    pub fn working(&self) -> bool {
+        self.0.lock().is_ok_and(|token| token.is_some())
+    }
 }
 
 /// The keys the native app kept in user defaults, under the same names.

@@ -2,6 +2,7 @@
 //! handles go to it as events; Find has no built-in item for a web view, so
 //! its items do too.
 use crate::tray::TASK_ITEM;
+use crate::updates;
 use crate::window::{open_task, send_command, show, MAIN};
 use tauri::menu::{AboutMetadata, Menu, MenuEvent, MenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Wry};
@@ -30,12 +31,20 @@ const PAGE_COMMANDS: &[&str] = &[
 ];
 const TASK_KEYS: usize = 9;
 const GO: &str = "go";
+const CHECK_FOR_UPDATES: &str = "checkForUpdates";
 
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let item =
         |id: &str, title: &str, key: &str| MenuItem::with_id(app, id, title, true, Some(key));
     let app_menu = SubmenuBuilder::new(app, "Bremen")
         .about_with_text("About Bremen", Some(AboutMetadata::default()))
+        .item(&MenuItem::with_id(
+            app,
+            CHECK_FOR_UPDATES,
+            "Check for Updates…",
+            true,
+            None::<&str>,
+        )?)
         .separator()
         .item(&item("openSettings", "Settings…", "CmdOrCtrl+,")?)
         .separator()
@@ -115,6 +124,11 @@ pub fn handle(app: &AppHandle, event: MenuEvent) {
     let id = event.id().as_ref();
     if id == "openWindow" {
         show(app);
+    } else if id == CHECK_FOR_UPDATES {
+        // Settings shows the result.
+        send_command(app, "openSettings");
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { updates::check(&app).await });
     } else if PAGE_COMMANDS.contains(&id) {
         send_command(app, id);
     } else if let Some(n) = id
