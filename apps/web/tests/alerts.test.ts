@@ -41,11 +41,11 @@ const failed: Status = { kind: "stopped", reason: "error", detail: null, resets_
 const modes = (mode: NotificationPreferences["completed"]): NotificationPreferences =>
   ({ response_needed: mode, completed: mode, failed: mode });
 
-test("changed files and ready queued messages say what to choose", () => {
+test("changed files and ready queued messages get short notices", () => {
   assert.equal(TaskAlerts.body({ kind: "response_needed", reason: "workspace_changed", detail: null, resets_ms: null }),
-    "Review the changed files and choose Use current files");
+    "Files changed outside this task");
   assert.equal(TaskAlerts.body({ kind: "response_needed", reason: "queued", detail: null, resets_ms: null }),
-    "Queued messages are ready. Choose Resume.");
+    "Queued messages are waiting");
 });
 
 test("the oldest task still alerts once beside 54 newer rows, and only once", () => {
@@ -96,7 +96,7 @@ test("waiting for a usage reset notifies, and so does continuing after it", () =
   const alerts = new TaskAlerts();
   alerts.update([named(4, running)], prefs, null, false);
   const waiting = alerts.update([named(4, { kind: "waiting", reason: "reset", detail: null, resets_ms: 1893456000000 })], prefs, null, false);
-  assert.ok(waiting[0]?.body.startsWith("Reached a usage limit. Continues after"));
+  assert.ok(waiting[0]?.body.startsWith("Usage limit reached. Resumes"));
   const resumed = alerts.update([named(4, { kind: "running", reason: null, detail: null, resets_ms: null })], prefs, null, false);
   assert.equal(resumed[0]?.body, "Continued after the usage reset");
   assert.deepEqual(alerts.update([named(4, running)], prefs, null, false), []);

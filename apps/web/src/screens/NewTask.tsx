@@ -48,9 +48,9 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
 
   const teams = model.savedTeams(s);
   const team = s.newChoice ? teams.find((t) => t.reference.id === s.newChoice?.team) : undefined;
-  const teamName = team?.config.name ?? "Let Lead choose";
+  const teamName = team?.config.name ?? "Auto";
   const teamChoices = (): ChoiceSection[] => [
-    { choices: [{ id: "lead", title: "Let Lead choose", selected: s.newChoice === null, lead: true, pick: () => model.setNewChoice(null) }] },
+    { choices: [{ id: "lead", title: "Auto", selected: s.newChoice === null, lead: true, pick: () => model.setNewChoice(null) }] },
     {
       choices: teams.map((t) => ({
         id: String(t.reference.id), title: t.config.name, selected: s.newChoice?.team === t.reference.id, strong: true,

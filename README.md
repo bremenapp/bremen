@@ -19,7 +19,7 @@ Bremen 0.1 uses one Task execution path for Lead and team work. See the [product
 
 ## Workflow
 
-1. Start with a goal, a team and an optional Git folder. With Let Lead choose and no folder, start a single-model Chat.
+1. Start with a goal, a team and an optional Git folder. With Auto and no folder, start a single-model Chat.
 2. Send instructions to the Lead. Read role conversations as the Lead delegates work and collects results; follow the saved Plan and file changes.
 3. Add instructions during execution for delivery at the next safe input boundary, or stop and resume the work. A Chat can change models or become a Task while keeping its messages and history.
 
