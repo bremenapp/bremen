@@ -123,7 +123,9 @@ export function Thread({ task, alone, openRole, result }: {
     if (!element || !inner) return;
     const current = now.current;
     const rows = inner.querySelectorAll<HTMLElement>(":scope > .entry");
-    heights.fit(inner.clientWidth);
+    // Rows take the column's text width; its margins grow with a wide window
+    // without changing any row.
+    if (rows[0]) heights.fit(rows[0].clientWidth);
     current.gap ||= parseFloat(getComputedStyle(inner).rowGap) || 0;
     // An item's height runs to the next item's top, so it holds its turn
     // footer and the gap after it.
@@ -150,9 +152,10 @@ export function Thread({ task, alone, openRole, result }: {
     let next = view.following
       ? lastSpan(current.tops, element.clientHeight + over)
       : spanOf(current.tops, top - over, top + element.clientHeight + over);
-    // Rows holding the reader's selection stay drawn.
+    // Rows holding the reader's selection or keyboard focus stay drawn.
     const selection = getSelection();
-    if (selection && !selection.isCollapsed && (inner.contains(selection.anchorNode) || inner.contains(selection.focusNode))) {
+    const selected = selection && !selection.isCollapsed && (inner.contains(selection.anchorNode) || inner.contains(selection.focusNode));
+    if (selected || inner.contains(document.activeElement)) {
       next = union(next, current.span);
     }
     if (!sameSpan(next, current.span)) draw(next);
