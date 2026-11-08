@@ -58,7 +58,7 @@ export function FilePreview({ root, path }: { root: string; path: string }) {
 }
 
 function Missing() {
-  return <div class="preview-missing">No preview. The file is missing or not an image, page, Markdown or patch.</div>;
+  return <div class="preview-missing">Can't preview this file.</div>;
 }
 
 // Product decision: a page lays out at 1200 CSS px, a desktop browser's width,

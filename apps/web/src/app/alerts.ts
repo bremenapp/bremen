@@ -56,19 +56,19 @@ export class TaskAlerts {
       switch (reason) {
         case "question": return status.detail ? "Question: " + status.detail.replaceAll("\n", " ") : "The Lead has a question";
         case "approval": return "Waiting for your approval";
-        case "limit": return "Reached a usage cap. Choose how to continue";
-        case "workspace_changed": return "Review the changed files and choose Use current files";
-        case "queued": return "Queued messages are ready. Choose Resume.";
+        case "limit": return "Usage cap reached";
+        case "workspace_changed": return "Files changed outside this task";
+        case "queued": return "Queued messages are waiting";
         default: return "Confirm the previous run stopped";
       }
     }
     if (kind === "done") return reason === "pull_request_open" ? "Finished with a pull request" : "Finished";
     if (kind === "stopped" && reason === "error") return "Stopped on an error";
     if (kind === "waiting") {
-      if (status.resets_ms == null) return "Reached a usage limit. Continues after the reset";
+      if (status.resets_ms == null) return "Usage limit reached. Resumes after the reset";
       const date = new Date(status.resets_ms);
       const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-      return `Reached a usage limit. Continues after the ${time} reset`;
+      return `Usage limit reached. Resumes at ${time}`;
     }
     return null;
   }

@@ -177,7 +177,7 @@ export const requests = {
   // Native sends stable saved paths; callers need not format or parse paths.
   attachmentInput: (taskID: number | undefined, ids: readonly string[]) =>
     request("attachment_input", AttachmentInputReply, { task_id: taskID, ids }),
-  // teamID undefined means Let Lead choose. With no project this creates a Chat;
+  // teamID undefined means Auto. With no project this creates a Chat;
   // an explicit team without a project creates a folderless task. attachments
   // are draft record IDs from importAttachment; the host claims them before run.
   newTask: (a: { project?: string; base?: string; teamID?: number; request: string; attachments?: readonly string[] }) =>

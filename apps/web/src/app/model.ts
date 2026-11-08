@@ -30,7 +30,7 @@ export interface TaskAttachment {
   readonly name: string;
   readonly path: string;
 }
-// What the crew picker chose: a saved crew; null means Let Lead choose.
+// What the crew picker chose: a saved crew; null means Auto.
 export type CrewChoice = { readonly team: number } | null;
 
 export interface TaskCrew {
@@ -1276,7 +1276,7 @@ export class AppModel {
 
   // ---- Task creation -----------------------------------------------------------
 
-  // A saved crew or Let Lead choose. The host prepares the workspace in the background.
+  // A saved crew or Auto. The host prepares the workspace in the background.
   createTask(done: () => void): void {
     if (this.s.creation && creationActive(this.s.creation)) return;
     const { newRequest: request, newChoice, project, base, newAttachments } = this.s;

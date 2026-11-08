@@ -75,7 +75,7 @@ export function LimitCard({ model, question }: { model: AppModel; question: Limi
         ))}
       </div>
       {question.can_continue && !below ? (
-        <Option on={pick?.kind === "continueTo100"} title="Continue to 100% for this task"
+        <Option on={pick?.kind === "continueTo100"} title="Continue to 100%"
           detail={used !== null ? `Current usage ${used}%` : undefined} choose={() => setPick({ kind: "continueTo100" })}>
           {used !== null ? <span class="limit-trailing mono">{used} → 100%</span> : null}
         </Option>

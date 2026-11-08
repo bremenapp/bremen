@@ -773,7 +773,7 @@ export const HomeReply = obj({
   // Desktop preference copied when a task is created. Missing saved preferences
   // default to true in the host. This currently controls Claude extensions only.
   task_execution: obj({ inherit_cli_extensions: bool }),
-  // nil selects Let Lead choose or no folder, respectively.
+  // nil selects Auto or no folder, respectively.
   new_task_defaults: optional(obj({ team_id: optional(int), project: optional(str) })),
   recommendations: optional(RoleRecommendations),
   connections: optional(arr(ProviderConnectionInfo)),
