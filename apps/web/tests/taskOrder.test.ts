@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { nextNeedingUser, shownTasks } from "../src/app/shortcuts";
+import { nextNeedingUser, shownTasks } from "../src/app/taskOrder";
 import type { TaskNotificationState, TaskRow } from "../src/native/types";
 
 const waiting = (id: number, status: TaskNotificationState["status"]): TaskNotificationState =>

@@ -129,7 +129,9 @@ export interface ShellEvents {
   visibility: { visible: boolean; active: boolean };
   // Menu commands.
   command: "newTask" | "togglePane" | "showPlan" | "showChanges" | "openSettings" | "openBrowser"
-    | "nextNeedingUser" | "focusMessage" | `task${number}` | "quit";
+    | "nextNeedingUser" | "focusMessage" | "quit";
+  // ⌘1–9: the nth task the sidebar shows, from 1.
+  "open-shown-task": number;
   // Edit > Find.
   find: "show" | "next" | "previous" | "selection";
   // The first close of the window, before its notice was seen.

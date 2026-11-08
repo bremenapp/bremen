@@ -4,7 +4,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { basename, dirname } from "../../app/format";
 import type { AppModel } from "../../app/model";
-import { pane, togglePane, type PaneTab } from "../../app/pane";
+import { pane, showPaneTab, togglePane, type PaneTab, type PanelFile } from "../../app/pane";
 import { previewKind, previewURL } from "../../app/preview";
 import { removeComments, reviewMessage, reviews, type ReviewBasis } from "../../app/review";
 import { useStore } from "../../app/store";
@@ -19,15 +19,6 @@ import { Button, Glyph, Icon, Spinner } from "../../ui/common";
 import { showMenu } from "../../ui/menu";
 
 const NO_FILES: readonly FileChange[] = [];
-
-// What the panel's Changes tab shows: the list, a changed file, a role call's
-// file, or another workspace file named in the conversation. A line, from a
-// path such as main.rs:42, is where the diff or file opens.
-export type PanelFile =
-  | { readonly path: string; readonly line?: number | null }
-  | { readonly call: FileChange; readonly basis: ReviewBasis }
-  | { readonly view: string; readonly line?: number | null }
-  | null;
 
 // The button at the right end of the header opens and closes the panel: on the
 // task's header while the panel is closed, on the panel's while it is open, so it
@@ -76,7 +67,7 @@ export function TaskPanel({ model, file, select }: {
   }
   const tabButton = (title: string, value: PaneTab, count = 0) => (
     <button type="button" class={`panel-tab${tab === value ? " on" : ""}`} aria-selected={tab === value} role="tab"
-      onClick={() => { pane.set({ tab: value }); select(null); }}>
+      onClick={() => showPaneTab(value)}>
       <span>{title}</span>
       {count > 0 ? <span class="panel-tab-count">{count}</span> : null}
     </button>

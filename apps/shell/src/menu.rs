@@ -4,8 +4,18 @@ use crate::window::{send_command, show, MAIN};
 use tauri::menu::{AboutMetadata, Menu, MenuEvent, MenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Wry};
 
-// Items whose id the page receives as a command. ⌘1–9 are task1…task9. The
-// shortcut set is a product decision in apps/web/src/app/shortcuts.ts.
+// Product decision: a fixed set of shortcuts, all in this menu bar and not
+// remappable. The page answers the menu; it reads no keys itself apart from
+// the message box's ⌘Return and ⌘. and the question sheet's 1–9.
+//   ⌘N New Task · ⌘, Settings · ⌘0 Open Task Window · ⌘W Close Window
+//   ⌘1–⌘9 the first nine tasks the sidebar shows · ⌥⌘L next task needing a
+//   response, in the island's order · ⌘L the message box
+//   ⌥⌘0 right panel · ⌥⌘1 Plan · ⌥⌘2 Changes · ⇧⌘B Browser
+//   ⌘F Find · ⌘G and ⇧⌘G next and previous · ⌘E use selection
+// None takes a key that macOS or WebKit text editing uses, and menu keys act
+// before the input method, so Korean composing keeps its own keys.
+
+// Items whose id the page receives as a command.
 const PAGE_COMMANDS: &[&str] = &[
     "newTask",
     "togglePane",
@@ -83,7 +93,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .separator();
     for n in 1..=TASK_KEYS {
         go = go.item(&item(
-            &format!("task{n}"),
+            &format!("task:{n}"),
             &format!("Task {n}"),
             &format!("CmdOrCtrl+{n}"),
         )?);
@@ -103,17 +113,17 @@ pub fn handle(app: &AppHandle, event: MenuEvent) {
     let id = event.id().as_ref();
     if id == "openWindow" {
         show(app);
-    } else if PAGE_COMMANDS.contains(&id) || is_task_key(id) {
+    } else if PAGE_COMMANDS.contains(&id) {
         send_command(app, id);
+    } else if let Some(n) = id
+        .strip_prefix("task:")
+        .and_then(|n| n.parse::<usize>().ok())
+    {
+        show(app);
+        let _ = app.emit_to(MAIN, "open-shown-task", n);
     } else if let Some(action) = id.strip_prefix("find:") {
         let _ = app.emit_to(MAIN, "find", action);
     } else if let Some(item) = id.strip_prefix("context:") {
         let _ = app.emit_to(MAIN, "context-menu", item);
     }
-}
-
-fn is_task_key(id: &str) -> bool {
-    id.strip_prefix("task")
-        .and_then(|n| n.parse::<usize>().ok())
-        .is_some_and(|n| (1..=TASK_KEYS).contains(&n))
 }

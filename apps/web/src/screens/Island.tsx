@@ -5,7 +5,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { AppModel } from "../app/model";
 import { useStore } from "../app/store";
-import { needsUser } from "../app/shortcuts";
+import { needsUser } from "../app/taskOrder";
 import { rowTitle } from "../app/text";
 import type { TaskNotificationState } from "../native/types";
 import { Icon, TurnDot } from "../ui/common";
@@ -29,7 +29,7 @@ export function Island({ model, quiet }: { model: AppModel; quiet: boolean }) {
     return needsUser(row) || (row.status?.kind === "done" && !seen.has(row.id));
   });
   // What needs the user comes before a finish.
-  const first = rows.find((row) => row.status?.kind !== "done") ?? rows[0];
+  const first = rows.find(needsUser) ?? rows[0];
   useEffect(() => {
     if (!first || first.status?.kind !== "done") return;
     const id = first.id;

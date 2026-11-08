@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { capitalized, countdown, stamp, usageAge, usageStale, usageWindowLabel } from "../app/format";
 import { AppModel, providers } from "../app/model";
 import { Store, useStore, useStoreKeys } from "../app/store";
-import { shownTasks, sidebarGroups } from "../app/shortcuts";
+import { shownTasks, sidebarGroups } from "../app/taskOrder";
 import { rowTitle } from "../app/text";
 import { native } from "../native/host";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
@@ -201,12 +201,8 @@ export function StatusIcon({ status }: { status: TaskStatus | null }) {
     case "running":
     case "stopping":
       return <span class="mark-in" key="arc"><Spinner size={10.5} color="var(--quiet)" /></span>;
-    case "response_needed":
-    case "stopped":
-    case "waiting":
-      return <span class="mark-in" key="dot"><TurnDot /></span>;
     default:
-      return null;
+      return waits(status) ? <span class="mark-in" key="dot"><TurnDot /></span> : null;
   }
 }
 
