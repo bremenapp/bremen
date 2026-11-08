@@ -15,67 +15,64 @@ export function dropSide(panes: { left: number; top: number; width: number; heig
   return x < panes.left + panes.width / 2 ? 0 : 1;
 }
 
-let dragged = false;
-// A drag that just ended swallows the click its release sends to the row.
-export function endedDrag(): boolean {
-  const was = dragged;
-  dragged = false;
-  return was;
-}
-
 // Follows a press on `row`. Past the threshold a ghost of the row lifts from
 // where it was pressed and follows the pointer; the half it is over is marked.
-// Release on a half drops the task there; anywhere else, or Escape, sends the
-// ghost back to its row.
+// Release on a half drops the task there; anywhere else, Escape or a cancelled
+// pointer sends the ghost back to its row. A drag never also clicks the row.
 export function followRowDrag(event: PointerEvent, row: HTMLElement, title: string, drop: (side: Side) => void): void {
   if (event.button !== 0 || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
   const start = { x: event.clientX, y: event.clientY };
   // Moves and the release reach the page even outside the window.
   row.setPointerCapture?.(event.pointerId);
-  const origin = row.getBoundingClientRect();
-  let ghost: HTMLElement | null = null;
+  // Set once the drag starts; the panes do not move while a row is dragged.
+  let drag: { ghost: HTMLElement; panes: HTMLElement | null; bounds: DOMRect | null } | null = null;
   let side: Side | null = null;
-  const panes = () => document.querySelector<HTMLElement>(".task-panes");
   const mark = (next: Side | null) => {
-    if (next === side) return;
+    if (next === side || !drag?.panes) return;
     side = next;
-    const element = panes();
-    if (!element) return;
-    if (next === null) delete element.dataset.rowDrop;
-    else element.dataset.rowDrop = next === 0 ? "left" : "right";
+    if (next === null) delete drag.panes.dataset.rowDrop;
+    else drag.panes.dataset.rowDrop = next === 0 ? "left" : "right";
   };
   const move = (moved: PointerEvent) => {
     const dx = moved.clientX - start.x;
     const dy = moved.clientY - start.y;
-    if (!ghost) {
+    if (!drag) {
       if (Math.hypot(dx, dy) < THRESHOLD) return;
-      ghost = document.createElement("div");
+      const origin = row.getBoundingClientRect();
+      const ghost = document.createElement("div");
       ghost.className = "row-ghost";
       ghost.textContent = title;
       Object.assign(ghost.style, { left: `${origin.left}px`, top: `${origin.top}px`, width: `${origin.width}px` });
       document.body.append(ghost);
-      dragged = true;
+      const panes = document.querySelector<HTMLElement>(".task-panes");
+      drag = { ghost, panes, bounds: panes?.getBoundingClientRect() ?? null };
     }
-    ghost.style.transform = `translate(${dx}px, ${dy}px)`;
-    const element = panes();
-    mark(element ? dropSide(element.getBoundingClientRect(), moved.clientX, moved.clientY) : null);
+    drag.ghost.style.transform = `translate(${dx}px, ${dy}px)`;
+    mark(drag.bounds ? dropSide(drag.bounds, moved.clientX, moved.clientY) : null);
   };
   const finish = (dropped: boolean) => {
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", cancel);
     window.removeEventListener("keydown", escape, true);
     const target = dropped ? side : null;
     mark(null);
-    if (!ghost) return;
-    const leaving = ghost;
+    if (!drag) return;
+    // The release's click belongs to the drag, not to the row under it.
+    const swallow = (click: MouseEvent) => click.stopPropagation();
+    window.addEventListener("click", swallow, { capture: true, once: true });
+    setTimeout(() => window.removeEventListener("click", swallow, { capture: true }));
+    const { ghost } = drag;
     // The ghost settles where it went: into its half, or back onto its row.
-    leaving.classList.add(target === null ? "returning" : "dropping");
-    if (target === null) leaving.style.transform = "";
-    leaving.addEventListener("transitionend", () => leaving.remove(), { once: true });
-    setTimeout(() => leaving.remove(), 400);
+    ghost.classList.add(target === null ? "returning" : "dropping");
+    if (target === null) ghost.style.transform = "";
+    // Reduce Motion leaves no transition to end, so a timer removes it too.
+    ghost.addEventListener("transitionend", () => ghost.remove(), { once: true });
+    setTimeout(() => ghost.remove(), 400);
     if (target !== null) drop(target);
   };
   const up = () => finish(true);
+  const cancel = () => finish(false);
   const escape = (key: KeyboardEvent) => {
     if (key.key !== "Escape") return;
     key.preventDefault();
@@ -83,5 +80,6 @@ export function followRowDrag(event: PointerEvent, row: HTMLElement, title: stri
   };
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", cancel);
   window.addEventListener("keydown", escape, true);
 }

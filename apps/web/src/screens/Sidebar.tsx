@@ -10,7 +10,7 @@ import { native } from "../native/host";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
 import { Button, Glyph, Icon, ProviderMark, providerColors, Spinner, TurnDot, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
-import { endedDrag, followRowDrag, type Side } from "./rowDrag";
+import { followRowDrag, type Side } from "./rowDrag";
 import { confirm, dismiss, present } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
 import { TeamGlyph } from "../ui/Who";
@@ -50,6 +50,10 @@ function openTask(model: AppModel, task: TaskRow, split = false): void {
   markSeen(task);
   if (split) model.openInSplit(task.id, !task.prepared);
   else model.openTask(task.id, !task.prepared);
+}
+function dropTask(model: AppModel, task: TaskRow, side: Side): void {
+  markSeen(task);
+  model.dropTask(task.id, side, !task.prepared);
 }
 // ⌘1–9: the nth task the sidebar shows.
 export function openShownTask(model: AppModel, index: number): void {
@@ -91,7 +95,7 @@ export function Sidebar({ model }: { model: AppModel }) {
             unread={unread(task)}
             disabled={s.closing || s.busy}
             open={(split) => openTask(model, task, split)}
-            drop={(side) => { markSeen(task); model.dropTask(task.id, side, !task.prepared); }}
+            drop={(side) => dropTask(model, task, side)}
             rename={(title) => model.renameTask(task.id, title)}
             archive={() => model.archiveTask(task.id)}
             trash={() => confirmTrash(model, task.id)}
@@ -189,7 +193,7 @@ function TaskRowView({ task, selected, shown, unread, disabled, open, drop, rena
       <Button
         class={`task-row${selected ? " selected" : ""}${shown ? " shown" : ""}${unread ? " unread" : ""}${task.title === null ? " provisional" : ""}`}
         disabled={disabled}
-        onClick={(event: MouseEvent) => { if (!endedDrag()) open(event.altKey); }}
+        onClick={(event: MouseEvent) => open(event.altKey)}
         // Dragged onto the left or right half of the task panes, the row opens there.
         onPointerDown={(event: PointerEvent) => { if (!disabled) followRowDrag(event, event.currentTarget as HTMLElement, name, drop); }}
         // Hover swaps the dot for the menu button, so the tip names why the task waits.

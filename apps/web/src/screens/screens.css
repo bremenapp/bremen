@@ -1,6 +1,6 @@
 /* The task window: sizes come from the native views and their Product
    decision comments, which travel with the code that applies them. */
-.window { position: fixed; inset: 0; display: flex; background: var(--paper); }
+.window { --sidebar: 232px; position: fixed; inset: 0; display: flex; background: var(--paper); }
 .screens { flex: 1; min-width: 0; padding: var(--margin) var(--margin) var(--margin) 0; display: flex; }
 .sheet-screen {
   flex: 1;
@@ -31,7 +31,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   /* The title stops short of the island, at any width. */
-  max-width: calc(50vw - var(--island-half, 40px) - 232px - 28px);
+  max-width: calc(50vw - var(--island-half, 40px) - var(--sidebar) - 28px);
 }
 .startup-failure { padding: 32px; gap: 16px; }
 .startup-failure h1 { margin: 0; font-size: 24px; font-weight: 600; }
@@ -62,7 +62,7 @@
 .clamp-6 { -webkit-line-clamp: 6; }
 
 /* ---- Sidebar. Product decision: a fixed 232pt sidebar with 10pt sides. ---- */
-.sidebar { width: 232px; flex: none; padding: 0 10px; display: flex; flex-direction: column; background: var(--paper); }
+.sidebar { width: var(--sidebar); flex: none; padding: 0 10px; display: flex; flex-direction: column; background: var(--paper); }
 .sidebar-lights { height: 44px; flex: none; margin-bottom: 2px; display: flex; align-items: center; justify-content: flex-end; }
 .sidebar-gear { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; color: var(--quiet); }
 .sidebar-gear.on { background: var(--selection); color: var(--ink); }
@@ -169,34 +169,23 @@
 /* Product decision: split view gives each pane an equal half; a pane's center
    keeps its 380pt minimum, and the window's minimum widens to fit two. */
 .task-panes { position: relative; flex: 1; min-width: 0; display: flex; gap: var(--margin); }
-/* A sidebar row dragged over the panes marks the half it will open in with
-   the file drop's brass film and dashed edge, sliding in from that side.
-   Files never set this mark, and a row drag never sets theirs. */
-.task-panes[data-row-drop]::before {
-  content: ""; position: absolute; top: 8px; bottom: 8px; width: calc(50% - 16px); z-index: 20; pointer-events: none;
-  border-radius: calc(var(--radius) - 4px); border: 1.5px dashed color-mix(in srgb, var(--brass) 70%, transparent);
-  background: color-mix(in srgb, var(--brass) 7%, transparent);
-}
-.task-panes[data-row-drop="left"]::before { left: 8px; animation: half-from-left var(--quick) ease-out; }
-.task-panes[data-row-drop="right"]::before { right: 8px; animation: half-from-right var(--quick) ease-out; }
-@keyframes half-from-left { from { opacity: 0; transform: translateX(-12px); } }
-@keyframes half-from-right { from { opacity: 0; transform: translateX(12px); } }
 /* The dragged row lifts from where it was pressed and follows the pointer.
    Dropped, it sinks into its half; let go elsewhere, it slides back to its
    row. Reduce Motion zeroes --standard, so it simply goes. */
 .row-ghost {
-  position: fixed; z-index: 30; height: 30px; padding: 0 10px; display: flex; align-items: center; pointer-events: none;
+  position: fixed; z-index: 30; will-change: transform; height: 30px; padding: 0 10px; display: flex; align-items: center; pointer-events: none;
   border-radius: 7px; background: var(--card); box-shadow: var(--elevation-floating), inset 0 0 0 1px var(--rule);
   font-size: 14px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.row-ghost.dropping { opacity: 0; scale: 0.9; transition: opacity var(--standard) var(--ease), scale var(--standard) var(--ease); }
-.row-ghost.returning { opacity: 0; transition: transform var(--standard) var(--ease), opacity var(--standard) var(--ease); }
+.row-ghost.dropping, .row-ghost.returning { opacity: 0; }
+.row-ghost.dropping { scale: 0.9; transition: opacity var(--standard) var(--ease), scale var(--standard) var(--ease); }
+.row-ghost.returning { transition: transform var(--standard) var(--ease), opacity var(--standard) var(--ease); }
 .task-pane { flex: 1 1 0; min-width: 0; display: flex; position: relative; container-type: inline-size; }
-/* The right pane starts 116pt right of the window's center (half the 232pt
-   sidebar), under the island's right half: its title starts past the island. */
+/* The right pane starts half the sidebar and half the gap right of the
+   window's center, under the island's right half: its title starts past it. */
 .task-panes.split .task-pane[data-pane="1"] .task-title {
   max-width: none;
-  margin-left: max(0px, calc(var(--island-half, 40px) - 116px - 28px));
+  margin-left: max(0px, calc(var(--island-half, 40px) - var(--sidebar) / 2 - var(--margin) / 2 - 28px));
 }
 /* The pane the sidebar and shortcuts act on keeps its title in ink. */
 .task-panes.split .task-pane:not(.focused) .task-title { color: var(--fog); }
@@ -374,7 +363,8 @@
    the new task screen, the box's own clip stands for it. Both leave at once
    when the files go. */
 [data-drop-zone] { position: relative; --clip-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 22' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M10.5 7v8.5a2.5 2.5 0 0 1-5 0V4.5a3.5 3.5 0 0 1 7 0V16a4.5 4.5 0 0 1-9 0V8'/%3E%3C/svg%3E"); }
-[data-drop-zone][data-dropping]::before {
+/* A sidebar row dragged over the task panes takes the same film on its half. */
+[data-drop-zone][data-dropping]::before, .task-panes[data-row-drop]::before {
   content: ""; position: absolute; inset: 8px; z-index: 20; pointer-events: none;
   border-radius: calc(var(--radius) - 4px); border: 1.5px dashed color-mix(in srgb, var(--brass) 70%, transparent);
   background: color-mix(in srgb, var(--brass) 7%, transparent);
@@ -387,6 +377,13 @@
   animation: clip-on var(--standard) ease-out;
 }
 @keyframes film-on { from { opacity: 0; } }
+/* A sidebar row dragged over the panes marks the half it will open in with
+   that film, sliding in from its side. Files never set this mark, and a row
+   drag never sets theirs. */
+.task-panes[data-row-drop]::before { inset: 8px auto; width: calc(50% - 16px); animation: half-in var(--quick) ease-out; }
+.task-panes[data-row-drop="left"]::before { left: 8px; --from: -12px; }
+.task-panes[data-row-drop="right"]::before { right: 8px; --from: 12px; }
+@keyframes half-in { from { opacity: 0; transform: translateX(var(--from)); } }
 .message-card { padding: 10px 10px 10px 9px; display: flex; flex-direction: column; gap: 10px; }
 .message-row { display: flex; align-items: center; gap: 10px; }
 .message-row.bottom { align-items: flex-end; }

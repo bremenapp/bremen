@@ -701,11 +701,12 @@ export class AppModel {
     const panes = this.s.panes;
     if (panes.length === 0 || this.s.screen !== "work") return this.openTask(id, prepare);
     const shown = panes.findIndex((pane) => pane.id === id);
-    if (shown === side || (panes.length === 1 && shown === 0)) return this.focusPane(shown);
+    if (shown !== -1 && (shown === side || panes.length === 1)) return this.focusPane(shown);
     if (shown !== -1) return this.setPanes([panes[1]!, panes[0]!], side);
-    if (panes.length === 2) return this.showInPane(side, id, prepare);
+    if (panes.length === 2 || side === 1) return this.showInPane(side, id, prepare);
+    // Left of the one pane: it moves right.
     const pane = new TaskView(this, id);
-    this.setPanes(side === 0 ? [pane, ...panes] : [...panes, pane], side);
+    this.setPanes([pane, ...panes], 0);
     pane.open(prepare);
   }
   focusPane(index: number): void {
