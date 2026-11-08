@@ -25,13 +25,12 @@
   border-bottom: 1px solid var(--rule);
 }
 .task-title {
+  min-width: 0;
   font-size: 16px;
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  /* The title stops short of the island, at any width. */
-  max-width: calc(50vw - var(--island-half, 40px) - 232px - 28px);
 }
 .startup-failure { padding: 32px; gap: 16px; }
 .startup-failure h1 { margin: 0; font-size: 24px; font-weight: 600; }
@@ -141,28 +140,6 @@
 .usage-popover-label { width: 52px; flex: none; white-space: nowrap; overflow: hidden; }
 .usage-popover-percent { width: 36px; flex: none; text-align: right; }
 .usage-popover-reset { width: 104px; flex: none; text-align: right; color: var(--fog); }
-
-/* ---- Island: one black shape at the window's top center. ---- */
-.island-layer { position: fixed; top: 11px; left: 0; right: 0; display: flex; justify-content: center; pointer-events: none; z-index: 50; }
-.island {
-  pointer-events: auto;
-  height: 30px;
-  border-radius: 15px;
-  background: var(--island-fill);
-  display: flex;
-  align-items: center;
-  animation: island-in 320ms cubic-bezier(0.34, 1.4, 0.64, 1);
-}
-@keyframes island-in { from { transform: scale(0.85); opacity: 0.6; } }
-.island.quiet { width: 52px; justify-content: center; }
-.island-mark { width: 15px; height: 15px; display: block; }
-.island.pill { all: unset; pointer-events: auto; box-sizing: border-box; height: 30px; max-width: 420px; padding: 0 12px 0 5px; gap: 8px;
-  border-radius: 15px; background: var(--island-fill); display: flex; align-items: center; }
-.island.pill.done { padding-left: 12px; }
-.island-check { display: inline-flex; color: var(--brass-fill); }
-.island-title { font-size: 12px; font-weight: 500; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.island-note { font-size: 12px; color: var(--island-note); white-space: nowrap; }
-.island .turn-dot { margin-left: 2px; }
 
 /* ---- Task screen ---- */
 .task-screen { flex: 1; min-width: 0; display: flex; gap: var(--margin); }

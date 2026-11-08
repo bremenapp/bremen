@@ -44,7 +44,7 @@
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 
 /* The user's turn: a filled amber dot. */
-.turn-dot { display: inline-block; flex: none; border-radius: 50%; background: var(--turn); }
+.turn-dot { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--turn); }
 .provider-mark { display: inline-block; flex: none; border-radius: 50%; }
 .problem-mark { flex: none; }
 
@@ -69,13 +69,6 @@
 .role-tile .sa { stroke: var(--quiet); }
 .role-tile .sb { stroke: var(--tile-ink); }
 .role-tile .cut { fill: var(--tile-bg); }
-/* Inside the island the tile is dark in both appearances. */
-.role-tile.solid { --tile-bg: var(--island-tile); --role-ink: #fff; box-shadow: none; }
-.role-tile.solid.lead { --tile-bg: var(--brass); }
-.role-tile.solid .a { fill: #fff; }
-.role-tile.solid .sa { stroke: #fff; }
-.role-tile.solid .b { fill: rgba(255, 255, 255, 0.42); }
-.role-tile.solid .sb { stroke: rgba(255, 255, 255, 0.42); }
 
 /* The square button at the end of a message box.
    Product decision: only Send is solid ink. Stop is a soft button with an ink square. */

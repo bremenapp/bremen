@@ -20,8 +20,8 @@ export function Spinner({ size = 10, color = "var(--ink)", pulse = false }: { si
 }
 
 // The user's turn: a filled amber dot.
-export function TurnDot({ size = 7 }: { size?: number }) {
-  return <span class="turn-dot" style={{ width: size, height: size }} />;
+export function TurnDot() {
+  return <span class="turn-dot" />;
 }
 
 // A problem: a red triangle.
