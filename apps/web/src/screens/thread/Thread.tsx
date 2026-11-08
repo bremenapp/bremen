@@ -203,13 +203,13 @@ export function Thread({ task, alone, openRole, result }: {
   // loaded items, then drawn, then moved into view.
   const [, poke] = useState(0);
   const reveal = useCallback((match: { id: string; ordinal: number }) => {
-    view.following = false;
     const go = () => {
       target.current = { id: match.id, by: "find" };
       poke((n) => n + 1);
     };
-    if (now.current.indexOf.has(match.id)) go();
-    else void task.around(match.ordinal, PAGE).then((loaded) => {
+    if (now.current.indexOf.has(match.id)) return go();
+    view.following = false;
+    void task.around(match.ordinal, PAGE).then((loaded) => {
       if (loaded && finds.current?.id === match.id) go();
     });
   }, []);
@@ -234,10 +234,11 @@ export function Thread({ task, alone, openRole, result }: {
     repaint();
     const box = element.getBoundingClientRect();
     const rect = current.getBoundingClientRect();
-    if (current instanceof HTMLElement) view.move(element, tickTop(current, element));
-    else if (rect.top < box.top + FIND_MARGIN || rect.bottom > box.bottom - FIND_MARGIN) {
-      view.move(element, element.scrollTop + rect.top - box.top - (element.clientHeight - rect.height) / 2);
-    }
+    if (rect.top >= box.top + FIND_MARGIN && rect.bottom <= box.bottom - FIND_MARGIN) return;
+    view.following = false;
+    view.move(element, current instanceof HTMLElement
+      ? tickTop(current, element)
+      : element.scrollTop + rect.top - box.top - (element.clientHeight - rect.height) / 2);
   };
   // The row at the top of the view before this render and where it was, to
   // keep it still when the spinner or history joins above it, a row above it
