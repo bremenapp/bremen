@@ -648,7 +648,7 @@ fn history_recovers_the_full_saved_report_in_bounded_pages() -> Result<()> {
 }
 
 #[test]
-fn fresh_lead_receives_saved_fetch_fallback_without_repeating_it() -> Result<()> {
+fn fresh_lead_receives_saved_workspace_notices_without_repeating_them() -> Result<()> {
     let f = Fixture::try_new()?;
     let task = f.store.task(f.flow.task_id)?;
     let build = |lead, resumed| {
@@ -670,6 +670,7 @@ fn fresh_lead_receives_saved_fetch_fallback_without_repeating_it() -> Result<()>
         base_branch: Some("main".into()),
         base_reference: Some("refs/heads/main".into()),
         fetch_error: None,
+        include_error: None,
         initial_revision: None,
         phase: GitWorkspacePhase::Ready,
         directory_identity: FileIdentity {
@@ -706,6 +707,19 @@ fn fresh_lead_receives_saved_fetch_fallback_without_repeating_it() -> Result<()>
         assert!(!prompt.input.pieces.contains_key("starting_commit"));
         assert!(!prompt.text.contains(&reason));
     }
+    assert!(!fresh.input.pieces.contains_key("worktree_include"));
+    git.include_error = Some("secrets/key: Permission denied".into());
+    f.store.db.execute(
+        "UPDATE git_workspaces SET data=?2 WHERE task_id=?1",
+        rusqlite::params![task.id, store::encode(&git)?],
+    )?;
+    let fresh = build(true, false)?;
+    assert!(fresh.input.pieces.contains_key("worktree_include"));
+    assert!(fresh.text.contains("secrets/key: Permission denied"));
+    assert!(!build(false, false)?
+        .input
+        .pieces
+        .contains_key("worktree_include"));
     Ok(())
 }
 

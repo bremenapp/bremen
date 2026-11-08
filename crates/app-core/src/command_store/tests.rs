@@ -309,6 +309,7 @@ fn final_scan_rejects_a_changed_managed_baseline_binding() {
             base_branch: None,
             base_reference: None,
             fetch_error: None,
+            include_error: None,
             task_id: task.id,
             source: PathBuf::from("/fixture"),
             directory: task.workspace,

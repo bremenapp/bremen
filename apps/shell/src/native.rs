@@ -1,5 +1,5 @@
 //! macOS services the shell calls through objc2: the sleep assertion, user
-//! defaults, the pasteboard, the source editor and notifications.
+//! defaults, the pasteboard, the source editor, the Dock icon and notifications.
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSActivityOptions, NSObjectProtocol, NSProcessInfo, NSString};
@@ -128,6 +128,31 @@ pub mod pasteboard {
                 .map(|d| d.to_vec())
         }
     }
+}
+
+/// Sets the Dock icon for an appearance: porcelain in the light one, ink in the
+/// dark one. The bundle has one AppIcon.icns, the ink tile, so Finder and a quit
+/// app's Dock tile keep it; a running Bremen follows its window. Tauri also sets
+/// the Dock icon from icons/icon.png when the app is ready, so call this after.
+pub fn dock_icon(theme: tauri::Theme) {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::{MainThreadMarker, NSData};
+    static LIGHT: &[u8] = include_bytes!("../icons/icon-light.png");
+    static DARK: &[u8] = include_bytes!("../icons/icon.png");
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    let png = if matches!(theme, tauri::Theme::Light) {
+        LIGHT
+    } else {
+        DARK
+    };
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png)) else {
+        return;
+    };
+    // SAFETY: on the main thread, with an image that lives for the call.
+    unsafe { NSApplication::sharedApplication(main).setApplicationIconImage(Some(&image)) };
 }
 
 /// The app the page names "finder", "editor" or "terminal", as an app path:

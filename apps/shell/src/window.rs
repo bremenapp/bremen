@@ -67,6 +67,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("the Tauri app must build from its checked-in configuration");
     app.run(|app, event| match event {
+        RunEvent::Ready => {
+            if let Some(theme) = app.get_webview_window(MAIN).and_then(|w| w.theme().ok()) {
+                native::dock_icon(theme);
+            }
+        }
         // Clicking the Dock icon brings the window back.
         RunEvent::Reopen { .. } => show(app),
         RunEvent::Opened { urls } => {
@@ -129,6 +134,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
                 let _ = events.emit_to(MAIN, "close-requested", ());
             }
         }
+        WindowEvent::ThemeChanged(theme) => native::dock_icon(*theme),
         WindowEvent::Focused(focused) => visibility(&events, *focused),
         WindowEvent::Resized(_) => visibility(&events, events.is_focused().unwrap_or(false)),
         // wry 0.57 reports drag positions in points, which tauri-runtime-wry
