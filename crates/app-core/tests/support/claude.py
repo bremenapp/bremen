@@ -59,7 +59,7 @@ if session!='metadata':
 native='--permission-prompt-tool' in sys.argv
 permission_mode = sys.argv[len(sys.argv)-1-list(reversed(sys.argv)).index('--permission-mode')+1] if '--permission-mode' in sys.argv else 'default'
 disallowed_tools=sys.argv[sys.argv.index('--disallowedTools')+1].split(',') if '--disallowedTools' in sys.argv else []
-native_tools=[name for name in ['Read','Write','Edit','Glob','Grep','Bash','Agent','Skill','ToolSearch','AskUserQuestion','WebFetch','WebSearch','Artifact','ArtifactCheck','ArtifactComments','ArtifactData','Workflow','ScheduleWakeup','ListAgents','ReportFindings'] if name not in disallowed_tools]
+native_tools=[name for name in ['Read','Write','Edit','Glob','Grep','Bash','Agent','Skill','ToolSearch','AskUserQuestion','WebFetch','WebSearch','Artifact','ArtifactCheck','ArtifactComments','ArtifactData','Workflow','ScheduleWakeup','ListAgents','SendMessage','ReportFindings'] if name not in disallowed_tools]
 sdk_servers=[]
 model='fixture-model';turn=int(saved.read_text()) if resumed else 0;local_turn=0;active=False;turn_id=None;final_answer='';usage_reads=0;cancel_file_sent=False
 def workflow():
