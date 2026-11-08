@@ -2002,7 +2002,7 @@ fn auto_proposes_a_team_the_user_rejects_then_approves_once_and_the_lead_calls_i
                     propose(json!([{"role_id":lead.id,"reason":"Coordinates"}])),
                     propose(json!([
                         {"role_id":coding.id,"reason":"Builds the screens"},
-                        {"name":"Motion","instructions":"Tune how screens enter","symbol":"pen","model":model.model,"effort":"high","reason":"Owns timing"}]))
+                        {"name":"Motion","instructions":"Tune how screens enter","symbol":"eye","model":model.model,"effort":"high","reason":"Owns timing"}]))
                 ],"record_input":true,"text":"Proposed"},
                 {"calls":[propose(json!([
                     {"role_id":coding.id,"reason":"Builds the screens"},

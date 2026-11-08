@@ -110,7 +110,7 @@ pub(crate) fn specs(auto: bool) -> Vec<Value> {
             "required":["role","instructions","purpose"],"additionalProperties":false}}),
     ];
     if auto {
-        specs.push(json!({"name":PROPOSE,"description":"Propose this task's team, then end your turn without restating the roles: the user sees them with your reasons in a sheet and approves, edits or rejects them with a reason. Pick saved roles from the role library in your input by role_id. Only when no saved role fits, add a new role with name, instructions, symbol, and a model and effort used in the library. Give every role a one-line reason in the user's language.",
+        specs.push(json!({"name":PROPOSE,"description":"Propose this task's team, then end your turn; the user approves, edits or rejects it with a reason. Pick saved roles from the role library in your input by role_id. Only when no saved role fits, add a new role with name, instructions, a symbol no other role uses, and a model and effort used in the library. Give every role a one-line reason in the user's language.",
             "inputSchema":{"type":"object","properties":{
                 "roles":{"type":"array","minItems":1,"maxItems":crate::orchestration::MOST_PROPOSED_ROLES,"items":{"type":"object","properties":{
                     "role_id":{"type":"integer","description":"A saved role's role_id"},
