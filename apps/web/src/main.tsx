@@ -4,7 +4,7 @@ import { AppModel } from "./app/model";
 import { native, on } from "./native/host";
 import { loadSidebarChoices, openShownTask } from "./screens/Sidebar";
 import { find } from "./screens/thread/FindBar";
-import { showPaneTab, togglePane } from "./app/pane";
+import { showPaneTab, togglePane, toggleTerminal } from "./app/pane";
 import { nextNeedingUser } from "./app/taskOrder";
 import { App } from "./screens/App";
 import { showDialog } from "./ui/Modal";
@@ -46,6 +46,7 @@ on("command", (name) => {
     case "openSettings": model.setScreen("settings"); break;
     case "openBrowser": model.openBrowser(); break;
     case "togglePane": togglePane(); break;
+    case "toggleTerminal": if (model.store.state.screen === "work" && model.store.state.selected !== null) toggleTerminal(); break;
     case "showPlan": showPaneTab("plan"); break;
     case "showChanges": showPaneTab("changes"); break;
     case "focusMessage": focusMessageBox(); break;

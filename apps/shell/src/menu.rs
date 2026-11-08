@@ -8,11 +8,12 @@ use tauri::{AppHandle, Emitter, Wry};
 
 // Product decision: a fixed set of shortcuts, all in this menu bar and not
 // remappable. The page answers the menu; it reads no keys itself apart from
-// the message box's ⌘Return and ⌘. and the question sheet's 1–9.
+// the message box's ⌘Return and ⌘. and the question sheet's 1–9, and the
+// terminal, which sends the shell every key the menu does not take.
 //   ⌘N New Task · ⌘, Settings · ⌘0 Open Task Window · ⌘W Close Window
 //   ⌘1–⌘9 the first nine tasks the sidebar shows, by title · ⌥⌘L next task needing a
 //   response, in the island's order · ⌘L the message box
-//   ⌥⌘0 right panel · ⌥⌘1 Plan · ⌥⌘2 Changes · ⇧⌘B Browser
+//   ⌥⌘0 right panel · ⌥⌘1 Plan · ⌥⌘2 Changes · ⌃` Terminal · ⇧⌘B Browser
 //   ⌘F Find · ⌘G and ⇧⌘G next and previous · ⌘E use selection
 // None takes a key that macOS or WebKit text editing uses, and menu keys act
 // before the input method, so Korean composing keeps its own keys.
@@ -21,6 +22,7 @@ use tauri::{AppHandle, Emitter, Wry};
 const PAGE_COMMANDS: &[&str] = &[
     "newTask",
     "togglePane",
+    "toggleTerminal",
     "showPlan",
     "showChanges",
     "openSettings",
@@ -84,6 +86,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .item(&item("togglePane", "Right Panel", "CmdOrCtrl+Alt+0")?)
         .item(&item("showPlan", "Plan", "CmdOrCtrl+Alt+1")?)
         .item(&item("showChanges", "Changes", "CmdOrCtrl+Alt+2")?)
+        .item(&item("toggleTerminal", "Terminal", "Ctrl+Backquote")?)
         .item(&item("openBrowser", "Browser", "CmdOrCtrl+Shift+B")?)
         .build()?;
     let mut go = SubmenuBuilder::with_id(app, GO, "Go")

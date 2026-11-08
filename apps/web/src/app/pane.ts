@@ -1,6 +1,7 @@
-// The right panel: whether it is open, its tab and the file it shows. Open and
-// tab are one setting for the window, across tasks; the file belongs to the
-// open task and closes with the panel.
+// The right column: whether the panel is open, its tab and the file it shows,
+// and whether the terminal shows under it. Open, tab and terminal are one
+// setting for the window, across tasks; the file belongs to the open task and
+// closes with the panel.
 import type { FileChange } from "../native/types";
 import type { ReviewBasis } from "./review";
 import { Store } from "./store";
@@ -15,7 +16,9 @@ export type PanelFile =
   | { readonly view: string; readonly line?: number | null }
   | null;
 
-export const pane = new Store<{ open: boolean; tab: PaneTab; file: PanelFile }>({ open: false, tab: "changes", file: null });
+export const pane = new Store<{ open: boolean; tab: PaneTab; file: PanelFile; terminal: boolean }>({
+  open: false, tab: "changes", file: null, terminal: false,
+});
 export function togglePane(): void {
   pane.set({ open: !pane.state.open, file: null });
 }
@@ -25,4 +28,8 @@ export function showPaneTab(tab: PaneTab): void {
 }
 export function showPaneFile(file: PanelFile): void {
   pane.set({ open: true, file });
+}
+// Hiding the terminal keeps its shell; only the task's end closes it.
+export function toggleTerminal(): void {
+  pane.set({ terminal: !pane.state.terminal });
 }

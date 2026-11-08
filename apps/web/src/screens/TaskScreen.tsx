@@ -1,5 +1,5 @@
 // A task: its header, the conversation or a role's, what sits under it, and
-// the panel beside it.
+// the right column beside it with the panel, the terminal or both.
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AppModel } from "../app/model";
 import { pane, showPaneFile, type PanelFile } from "../app/pane";
@@ -11,7 +11,7 @@ import { pathLinks } from "../ui/Markdown";
 import { ErrorLine } from "../ui/messageBox";
 import { Composer, LeadStopRow, ServerStrip, UsageStrip } from "./Composer";
 import { useDetailCard } from "./DetailCard";
-import { PaneButton, TaskPanel } from "./panel/Panel";
+import { ColumnButtons, TaskPanel } from "./panel/Panel";
 import { Result } from "./thread/Result";
 import { RoleConversation } from "./thread/RoleConversation";
 import { Thread } from "./thread/Thread";
@@ -26,6 +26,7 @@ export function TaskScreen({ model, id }: { model: AppModel; id: number }) {
   });
   const open = useStore(pane, (s) => s.open);
   const file = useStore(pane, (s) => s.file);
+  const terminal = useStore(pane, (s) => s.terminal);
   useDetailCard(model);
   // The role conversation in the center column, by its thread entry. It belongs
   // to this task: the screen remounts per task.
@@ -37,7 +38,8 @@ export function TaskScreen({ model, id }: { model: AppModel; id: number }) {
     setRole(null);
     pane.set({ file: null });
   }, [revision]);
-  const shows = open && !bare;
+  const panel = open && !bare;
+  const shows = panel || terminal;
   usePathLinks(model, bare ? null : showPaneFile);
   return (
     <div class="task-screen">
@@ -52,8 +54,8 @@ export function TaskScreen({ model, id }: { model: AppModel; id: number }) {
               <Glyph kind="globe" />
             </Button>
           )}
-          {/* Open, the panel's header holds this button in the same window corner. */}
-          {!bare && !open ? <PaneButton open={false} /> : null}
+          {/* Open, the column's header holds these buttons in the same window corner. */}
+          {shows ? null : <ColumnButtons panel={false} terminal={false} bare={bare} />}
         </header>
         {role !== null ? (
           <RoleConversation model={model} entryID={role} openFile={(call, basis) => showPaneFile({ call, basis })} back={() => setRole(null)} />
@@ -63,7 +65,10 @@ export function TaskScreen({ model, id }: { model: AppModel; id: number }) {
         )}
         <TaskBottom model={model} strip={role === null} />
       </div>
-      {shows ? <TaskPanel model={model} file={file} select={(next) => pane.set({ file: next })} /> : null}
+      {shows ? (
+        <TaskPanel model={model} file={panel ? file : null} select={(next) => pane.set({ file: next })}
+          panel={panel} terminal={terminal} bare={bare} />
+      ) : null}
     </div>
   );
 }

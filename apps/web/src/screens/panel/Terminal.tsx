@@ -1,0 +1,130 @@
+// The terminal under the panel: the task's own shell in its work folder, drawn
+// by xterm.js. Only the user reads and types here; nothing reaches the Lead or
+// a role. The screen remounts per task and redraws what the core kept.
+import { FitAddon } from "@xterm/addon-fit";
+import { Terminal, type ITheme } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
+import { useEffect, useRef, useState } from "preact/hooks";
+import type { AppModel } from "../../app/model";
+import { useStore } from "../../app/store";
+import { TerminalLink } from "../../app/terminal";
+import type { TerminalState } from "../../native/types";
+import { Button } from "../../ui/common";
+
+const encoder = new TextEncoder();
+const dark = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
+
+// Product decision: ink on the sheet, the app's own red, green and brass for the
+// ANSI colors, and no blinking cursor, so an idle terminal draws nothing.
+function theme(): ITheme {
+  const root = getComputedStyle(document.documentElement);
+  const token = (name: string) => root.getPropertyValue(name).trim();
+  const ink = token("--ink");
+  const night = dark?.matches === true;
+  const ansi = night
+    ? { black: "#5A5B5F", red: "#E8503A", green: "#52C985", yellow: "#D9B26B", blue: "#6AA0F0", magenta: "#A371F7", cyan: "#5BBFC7", white: "#ECECEA" }
+    : { black: "#18191C", red: "#C8321A", green: "#2F8F5B", yellow: "#A2742A", blue: "#2F6FBF", magenta: "#7A5AC8", cyan: "#2A8A93", white: "#8A8B8E" };
+  return {
+    background: token("--sheet"),
+    foreground: ink,
+    cursor: ink,
+    cursorAccent: token("--sheet"),
+    selectionBackground: `${ink}33`,
+    ...ansi,
+    brightBlack: night ? "#8A8B8E" : "#6B7079",
+    brightRed: ansi.red,
+    brightGreen: ansi.green,
+    brightYellow: ansi.yellow,
+    brightBlue: ansi.blue,
+    brightMagenta: ansi.magenta,
+    brightCyan: ansi.cyan,
+    brightWhite: night ? "#FFFFFF" : "#5C5C5C",
+  };
+}
+
+export function TerminalView({ model, task, below }: { model: AppModel; task: number; below: boolean }) {
+  const session = useStore(model.store, (s) => s.control?.session ?? null);
+  const host = useRef<HTMLDivElement>(null);
+  const link = useRef<TerminalLink | null>(null);
+  const [state, setState] = useState<TerminalState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const element = host.current;
+    if (session === null || !element) return;
+    let gone = false;
+    let term: Terminal | null = null;
+    let observer: ResizeObserver | null = null;
+    const repaint = () => { if (term) term.options.theme = theme(); };
+    void (async () => {
+      const mono = getComputedStyle(document.documentElement).getPropertyValue("--mono").trim();
+      // xterm measures its cell once, so the font must be ready first.
+      await document.fonts.load(`12px ${mono}`).catch(() => []);
+      if (gone) return;
+      term = new Terminal({
+        // Shell prompts draw their icons from a Nerd Font. The user's own one
+        // fills those glyphs before the Korean font, whose private-use glyphs
+        // differ, while Geist Mono keeps the cell size.
+        fontFamily: mono.replace(/^("Geist Mono"),/, '$1, "MesloLGS NF", "Symbols Nerd Font Mono",'),
+        fontSize: 12,
+        lineHeight: 1.4,
+        cursorBlink: false,
+        scrollback: 5000,
+        theme: theme(),
+      });
+      const fit = new FitAddon();
+      term.loadAddon(fit);
+      term.open(element);
+      fit.fit();
+      const shown = term;
+      const next = new TerminalLink(task, session, {
+        write: (bytes, done) => shown.write(bytes, done),
+        reset: () => shown.reset(),
+        show: (value, message) => { setState(value); setError(message); },
+      }, { columns: shown.cols, rows: shown.rows });
+      link.current = next;
+      shown.onData((text) => next.input([...encoder.encode(text)]));
+      shown.onBinary((text) => next.input(Array.from(text, (c) => c.charCodeAt(0) & 0xff)));
+      let frame = 0;
+      observer = new ResizeObserver(() => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(() => {
+          if (gone || element.clientWidth === 0) return;
+          fit.fit();
+          void next.resize({ columns: shown.cols, rows: shown.rows });
+        });
+      });
+      observer.observe(element);
+      dark?.addEventListener("change", repaint);
+      void next.start();
+      shown.focus();
+    })();
+    return () => {
+      gone = true;
+      link.current?.stop();
+      link.current = null;
+      observer?.disconnect();
+      dark?.removeEventListener("change", repaint);
+      term?.dispose();
+    };
+  }, [task, session]);
+  const ended = state !== null && !state.running;
+  return (
+    <section class={`terminal-pane${below ? " below" : ""}`} aria-label="Terminal">
+      <div class="terminal-screen" ref={host} />
+      {ended || error !== null ? (
+        <div class="terminal-note">
+          <span class="terminal-note-text selectable">{error ?? state?.error ?? endLine(state)}</span>
+          <Button tactile="ghost" class="terminal-action" onClick={() => void link.current?.restart()}>
+            {error !== null && !ended ? "Try again" : "Restart"}
+          </Button>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function endLine(state: TerminalState | null): string {
+  if (state?.signal != null) return `Shell stopped by signal ${state.signal}`;
+  if (state?.exit_code != null) return `Shell exited with code ${state.exit_code}`;
+  return "Shell exited";
+}

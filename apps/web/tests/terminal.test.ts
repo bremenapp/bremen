@@ -1,0 +1,133 @@
+// The terminal's link to the core's shell: reads in order, partial writes,
+// a shell's end and Restart.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { TerminalLink, type TerminalScreen } from "../src/app/terminal";
+import type { NativeRequest } from "../src/native/requests";
+
+type Body = Record<string, unknown> & { op: string };
+const state = (id: string, running = true, exit_code: number | null = null) =>
+  ({ id, running, foreground_job: false, exit_code, signal: null, error: null });
+const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+function fake(reply: (body: Body) => unknown) {
+  const sent: Body[] = [];
+  const send = (async (request: NativeRequest<unknown>) => {
+    const body = request.body as Body;
+    sent.push(body);
+    const value = reply(body);
+    if (value instanceof Error) throw value;
+    return value;
+  }) as never;
+  return { sent, send };
+}
+function screen() {
+  const drawn: number[][] = [];
+  let resets = 0;
+  let shown: unknown = null;
+  const value: TerminalScreen = {
+    write: (bytes, done) => { drawn.push([...bytes]); done(); },
+    reset: () => { resets += 1; },
+    show: (s, e) => { shown = e ?? s; },
+  };
+  return { value, drawn, resets: () => resets, shown: () => shown };
+}
+
+test("reads from the start, then from where the last read ended", async () => {
+  const output = [[104, 105], [], []];
+  const { sent, send } = fake((body) => {
+    if (body.op === "terminal_open") return state("a");
+    const bytes = output.shift() ?? [];
+    const offset = body.offset as number;
+    return { state: state("a"), offset, next_offset: offset + bytes.length, bytes, truncated: false };
+  });
+  const view = screen();
+  const link = new TerminalLink(1, "s", view.value, { columns: 80, rows: 24 }, send, () => false);
+  await link.start();
+  await settle();
+  link.stop();
+  const reads = sent.filter((b) => b.op === "terminal_read").map((b) => b.offset);
+  assert.deepEqual(reads.slice(0, 2), [0, 2]);
+  assert.deepEqual(view.drawn, [[104, 105]]);
+});
+
+test("sends only the rest of a partial write", async () => {
+  let first = true;
+  const { sent, send } = fake((body) => {
+    if (body.op === "terminal_open") return state("a");
+    if (body.op === "terminal_write") {
+      const written = first ? 1 : (body.bytes as number[]).length;
+      first = false;
+      return { written };
+    }
+    return { state: state("a"), offset: 0, next_offset: 0, bytes: [], truncated: false };
+  });
+  const link = new TerminalLink(1, "s", screen().value, { columns: 80, rows: 24 }, send, () => false);
+  await link.start();
+  link.input([1, 2, 3]);
+  await settle();
+  link.stop();
+  assert.deepEqual(sent.filter((b) => b.op === "terminal_write").map((b) => b.bytes), [[1, 2, 3], [2, 3]]);
+});
+
+test("an ended shell stops reading and Restart starts a new one from the top", async () => {
+  let shell = state("a", false, 1);
+  const { sent, send } = fake((body) => {
+    if (body.op === "terminal_open") return shell;
+    if (body.op === "terminal_restart") {
+      shell = state("b");
+      return shell;
+    }
+    return { state: shell, offset: body.offset, next_offset: body.offset, bytes: [], truncated: false };
+  });
+  const view = screen();
+  const link = new TerminalLink(1, "s", view.value, { columns: 80, rows: 24 }, send, () => false);
+  await link.start();
+  await settle();
+  assert.equal(sent.filter((b) => b.op === "terminal_read").length, 1);
+  link.input([97]);
+  assert.equal(sent.filter((b) => b.op === "terminal_write").length, 0, "no input to an ended shell");
+  await link.restart();
+  await settle();
+  link.stop();
+  assert.equal(view.resets(), 2, "each shell starts on a clean screen");
+  assert.deepEqual(sent.filter((b) => b.op === "terminal_restart").map((b) => b.terminal_id), ["a"]);
+  assert.ok(sent.some((b) => b.op === "terminal_read" && b.terminal_id === "b" && b.offset === 0));
+});
+
+test("a shell restarted elsewhere is rejoined once", async () => {
+  let opens = 0;
+  const { send } = fake((body) => {
+    if (body.op === "terminal_open") {
+      opens += 1;
+      return state(opens === 1 ? "a" : "b");
+    }
+    if (body.terminal_id === "a") return new Error("The terminal restarted. Reopen it before continuing.");
+    return { state: state("b"), offset: 0, next_offset: 0, bytes: [], truncated: false };
+  });
+  const view = screen();
+  const link = new TerminalLink(1, "s", view.value, { columns: 80, rows: 24 }, send, () => false);
+  await link.start();
+  await settle();
+  link.stop();
+  assert.equal(opens, 2);
+  assert.deepEqual(view.shown(), state("b"));
+});
+
+test("dropped output resets the screen before the rest is drawn", async () => {
+  let reads = 0;
+  const { send } = fake((body) => {
+    if (body.op === "terminal_open") return state("a");
+    reads += 1;
+    return reads === 1
+      ? { state: state("a"), offset: 100, next_offset: 101, bytes: [120], truncated: true }
+      : { state: state("a"), offset: 101, next_offset: 101, bytes: [], truncated: false };
+  });
+  const view = screen();
+  const link = new TerminalLink(1, "s", view.value, { columns: 80, rows: 24 }, send, () => false);
+  await link.start();
+  await settle();
+  link.stop();
+  assert.equal(view.resets(), 2);
+  assert.deepEqual(view.drawn, [[120]]);
+});
