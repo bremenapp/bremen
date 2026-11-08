@@ -11,8 +11,9 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Wry};
 
 const ID: &str = "status";
-/// Menu items whose id carries a task to open.
-pub const TASK_ITEM: &str = "task:";
+/// Menu items whose id carries a task to open; the Go menu's `task:<n>`
+/// items name a sidebar position instead.
+pub const TASK_ITEM: &str = "open-task:";
 /// Settings › Show in Menu Bar, off. The item shows unless the user hid it.
 const HIDDEN: &str = "menuBarHidden";
 
@@ -262,6 +263,11 @@ mod tests {
         assert_eq!(alpha(&working, 22.5, 28.5), 0);
         assert_eq!(alpha(&working, 10.5, 10.0), 255);
         assert_ne!(working.rgba(), mark(false).rgba());
+    }
+
+    #[test]
+    fn task_rows_never_look_like_go_menu_positions() {
+        assert!(!format!("{TASK_ITEM}3").starts_with("task:"));
     }
 
     #[test]

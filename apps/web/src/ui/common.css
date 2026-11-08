@@ -146,6 +146,7 @@
 }
 .card-button.primary { background: var(--brand); color: var(--on-brand); box-shadow: none; }
 .card-button:disabled { opacity: 0.4; }
+.card-button.small { height: 26px; padding: 0 10px; border-radius: 7px; }
 
 /* An icon button that copies; it shows a check for a moment after. */
 .copy-button { width: 22px; height: 22px; display: inline-grid; place-items: center; color: var(--fog); }

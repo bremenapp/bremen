@@ -26,6 +26,7 @@ import { useLayoutEffect, useRef } from "preact/hooks";
 import type { PathMatcher, PathTarget } from "../app/paths";
 import { Store, useStore } from "../app/store";
 import { native } from "../native/host";
+import { lineWidth } from "./common";
 
 for (const [name, language] of Object.entries({
   bash, css, diff, go, java, javascript, json, kotlin, markdown, python, rust, shell, sql, swift, typescript, xml, yaml,
@@ -52,7 +53,7 @@ const replies = new MarkdownIt({ html: false, linkify: true, breaks: true, highl
 const documents = new MarkdownIt({ html: false, linkify: true, breaks: false, highlight });
 // Wide tables scroll sideways instead of widening the column.
 // Code blocks carry a copy button, the same copy icon as everywhere else.
-const COPY_ICON = '<svg class="icon" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5h7.2v8.2H5.5zM3.3 10.5V2.3h7.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const COPY_ICON = `<svg class="icon" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5h7.2v8.2H5.5zM3.3 10.5V2.3h7.2" fill="none" stroke="currentColor" stroke-width="${lineWidth(12)}" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 for (const parser of [replies, documents]) {
   parser.renderer.rules.table_open = () => '<div class="md-table"><table>';
   parser.renderer.rules.table_close = () => "</table></div>";

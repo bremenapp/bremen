@@ -95,6 +95,7 @@ export const native = {
   // Settings › Show in Menu Bar.
   menuBarShown: async () => (await command<boolean>("menu_bar_shown")) ?? true,
   setMenuBarShown: (shown: boolean) => command<void>("set_menu_bar_shown", { shown }),
+  setTaskTitles: (titles: readonly string[]) => command<void>("set_task_titles", { titles }),
   // Links from the page open in the browser; nothing else is opened from text.
   openURL: (url: string) => command<void>("open_url", { url }),
   // Opens a file or folder in Finder, the default source editor, Terminal or its default app.
@@ -138,7 +139,10 @@ export interface ShellEvents {
   // The window was shown or hidden, or the app changed activity.
   visibility: { visible: boolean; active: boolean };
   // Menu commands.
-  command: "newTask" | "togglePane" | "openSettings" | "openBrowser" | "quit";
+  command: "newTask" | "togglePane" | "showPlan" | "showChanges" | "openSettings" | "openBrowser"
+    | "nextNeedingUser" | "focusMessage" | "quit";
+  // ⌘1–9: the nth task the sidebar shows, from 1.
+  "open-shown-task": number;
   // Edit > Find.
   find: "show" | "next" | "previous" | "selection";
   // The first close of the window, before its notice was seen.

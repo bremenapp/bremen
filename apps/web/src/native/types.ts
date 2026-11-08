@@ -279,6 +279,10 @@ export const ControlSnapshot = obj({
   // Set while `question` is an Auto team proposal. Approve with the
   // approve_team action; any reply to the question rejects it with a reason.
   team_proposal: optional(TeamProposal),
+  // The task's pinned team copy; a new id or revision means the team changed.
+  crew: obj({ id: int, revision: int }),
+  // Auto's Lead has no approved team yet, so its work is choosing one.
+  awaiting_team: bool,
   // Optional one-line team_finish suggestion, exposed only after completion
   // with no execution, pending message, limit or cleanup. Empty input yields nil.
   // Accepting fills the composer; sending still requires a user action.
