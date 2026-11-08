@@ -11,13 +11,12 @@ fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history(
         task_id: None,
         draft_id: Some("new-chat".into()),
     })?;
-    let creation = host.dispatch(Request::NewTask {
-        project: None,
-        base: String::new(),
-        team_id: None,
-        request: "Discuss this image".into(),
-        attachments: vec![attachment["id"].as_str().unwrap().into()],
-    })?;
+    // One model: the Lead role alone, the chat New task's role choice starts.
+    let selection = host.automatic_crew(true, false)?;
+    let creation = host.create_task(None, String::new(), "Discuss this image".into(), selection)?;
+    if let Some(creation) = &mut host.creation {
+        creation.attachments = vec![attachment["id"].as_str().unwrap().into()];
+    }
     let created = finish_creation(&mut host, creation["operation_id"].as_str().unwrap())?;
     assert_eq!(created["state"], "ready", "{created}");
     let id = created["result"]["task_id"].as_i64().unwrap();

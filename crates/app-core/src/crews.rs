@@ -772,6 +772,10 @@ pub enum CrewSelection {
         roles: Vec<RoleRef>,
         planner: Option<i64>,
     },
+    /// The Lead alone; it proposes the team and the user approves it.
+    Auto {
+        lead: RoleRef,
+    },
 }
 
 pub(crate) fn select(db: &Connection, crew: &CrewSelection) -> Result<CrewRef> {
@@ -785,6 +789,9 @@ pub(crate) fn select(db: &Connection, crew: &CrewSelection) -> Result<CrewRef> {
             Ok(*crew)
         }
         CrewSelection::AdHoc { roles, planner } => crate::roles::snapshot(db, roles, *planner),
+        CrewSelection::Auto { lead } => {
+            crate::roles::snapshot_as(db, &[*lead], Some(lead.id), CompositionKind::Auto)
+        }
     }
 }
 

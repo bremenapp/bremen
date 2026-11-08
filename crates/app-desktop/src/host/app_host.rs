@@ -1132,7 +1132,8 @@ impl AppHost {
         self.home(None)
     }
 
-    fn automatic_crew(&self, chat: bool) -> Result<CrewSelection> {
+    /// `auto`: the Lead alone, proposing the team for the user to approve.
+    pub(super) fn automatic_crew(&self, chat: bool, auto: bool) -> Result<CrewSelection> {
         let roles = self.store.roles()?;
         let team = self.store.default_crew()?;
         let lead = team
@@ -1145,6 +1146,9 @@ impl AppHost {
             .context("The Lead role is missing")?;
         if chat {
             return Ok(CrewSelection::Role { role: lead });
+        }
+        if auto {
+            return Ok(CrewSelection::Auto { lead });
         }
         let selected = roles
             .into_iter()
@@ -1605,7 +1609,7 @@ impl AppHost {
                     self.store.is_standalone_chat(task_id)?,
                     "This chat was already made a task"
                 );
-                let selection = self.automatic_crew(false)?;
+                let selection = self.automatic_crew(false, false)?;
                 let project = project.canonicalize()?;
                 let control = app_core::GitCreationControl::new(crate::bridge::changed);
                 let start = self
@@ -1642,7 +1646,7 @@ impl AppHost {
                             .reference,
                     }
                 } else {
-                    self.automatic_crew(project.is_none())?
+                    self.automatic_crew(false, true)?
                 };
                 self.store.attachment_input(None, &attachments)?;
                 let mut next = self.settings.clone();

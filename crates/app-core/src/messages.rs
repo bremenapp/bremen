@@ -320,111 +320,126 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        crate::trash::ensure_active(&tx, task_id)?;
-        let previous: Option<(String, Option<i64>)> = tx
-            .query_row(
-                "SELECT text,reply_to FROM user_messages WHERE task_id=?1 AND client_id=?2",
-                params![task_id, client_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        if let Some(previous) = previous {
-            ensure!(
-                previous.0 == text && previous.1 == reply_to,
-                "message identity already belongs to another message"
-            );
-            return Ok(false);
-        }
-        let configured: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM orchestrations WHERE task_id=?1)",
-            [task_id],
-            |r| r.get(0),
-        )?;
-        ensure!(configured, "task orchestration has not been initialized");
-        let limit = crate::limits::read(&tx, task_id)?;
-        ensure!(limit.is_none() || reply_to.is_some(), StaleMessageQuestion);
-        let question = if let Some(revision) = reply_to {
-            let (current, data): (i64, String) = tx.query_row(
-                "SELECT revision,data FROM orchestrations WHERE task_id=?1",
-                [task_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            let flow: serde_json::Value = serde_json::from_str(&data)?;
-            ensure!(
-                current == revision
-                    && flow["active"].is_null()
-                    && (flow["action"]["kind"] == "ask" || limit.is_some())
-                    && matches!(
-                        store::task(&tx, task_id)?.state,
-                        crate::TaskState::Ready | crate::TaskState::Waiting
-                    ),
-                StaleMessageQuestion
-            );
-            Some(if let Some(limit) = &limit {
-                limit.text()
-            } else {
-                let question = flow["action"]["question"]
-                    .as_str()
-                    .context("missing question")?;
-                let options = &flow["action"]["options"];
-                // A label alone may be ambiguous after an unsent edit, another
-                // message or a model switch replaces the workflow's feedback.
-                // Keep choices in the existing durable reply context and budget.
-                if options
-                    .as_array()
-                    .is_some_and(|options| !options.is_empty())
-                {
-                    format!("{question}\nOptions: {options}")
-                } else {
-                    question.to_owned()
-                }
-            })
-        } else {
-            None
-        };
-        let queued: i64 = tx.query_row("SELECT (SELECT coalesce(sum(context_bytes),0) FROM user_messages WHERE task_id=?1 AND status='pending') + (SELECT coalesce(sum(context_bytes),0) FROM user_messages WHERE task_id=?1 AND status='applied' AND id>?2)", params![task_id, consumed(&tx, task_id)?], |r| r.get(0))?;
-        // Limit answers are handled in this transaction, not delivered to a
-        // model. Zero context bytes marks these receipts as already handled
-        // without advancing past any older, still-unseen user instructions.
-        let context_bytes = if limit.is_some() {
-            0
-        } else {
-            serde_json::to_vec(&(client_id, text, reply_to, &question))?.len() + 192
-        };
-        ensure!(
-            queued + context_bytes as i64 <= CONTEXT_LIMIT as i64,
-            "unconsumed messages exceed 64 KiB of context; wait for a model decision or cancel the outstanding work"
-        );
-        tx.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,reply_to,question,context_bytes,status,delivery) VALUES(?1,?2,?3,?4,?5,?6,?7,'pending','pending')", params![task_id,client_id,store::now()?,text,reply_to,question,context_bytes as i64])?;
-        let id = tx.last_insert_rowid();
-        store::audit(
-            &tx,
-            task_id,
-            None,
-            "user_message",
-            &serde_json::json!({"id":id}),
-        )?;
-        #[cfg(target_os = "macos")]
-        if limit.is_some() {
-            crate::limits::answer_text_in(
-                &tx,
-                task_id,
-                reply_to.context("limit reply needs a revision")?,
-                text,
-            )?;
-            tx.execute(
-                "UPDATE user_messages SET status='applied',delivery='handled' WHERE id=?1",
-                [id],
-            )?;
-        }
+        let inserted = insert(&tx, task_id, client_id, text, reply_to)?;
         tx.commit()?;
-        Ok(true)
+        Ok(inserted)
     }
 
     pub fn pending_messages(&self, task_id: i64) -> Result<usize> {
         pending(&self.db, task_id)
     }
+}
 
+/// Save one user message inside the caller's transaction. A reply carries the
+/// displayed question revision and is checked against the saved workflow.
+pub(crate) fn insert(
+    tx: &Connection,
+    task_id: i64,
+    client_id: &str,
+    text: &str,
+    reply_to: Option<i64>,
+) -> Result<bool> {
+    crate::trash::ensure_active(tx, task_id)?;
+    let previous: Option<(String, Option<i64>)> = tx
+        .query_row(
+            "SELECT text,reply_to FROM user_messages WHERE task_id=?1 AND client_id=?2",
+            params![task_id, client_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some(previous) = previous {
+        ensure!(
+            previous.0 == text && previous.1 == reply_to,
+            "message identity already belongs to another message"
+        );
+        return Ok(false);
+    }
+    let configured: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM orchestrations WHERE task_id=?1)",
+        [task_id],
+        |r| r.get(0),
+    )?;
+    ensure!(configured, "task orchestration has not been initialized");
+    let limit = crate::limits::read(tx, task_id)?;
+    ensure!(limit.is_none() || reply_to.is_some(), StaleMessageQuestion);
+    let question = if let Some(revision) = reply_to {
+        let (current, data): (i64, String) = tx.query_row(
+            "SELECT revision,data FROM orchestrations WHERE task_id=?1",
+            [task_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let flow: serde_json::Value = serde_json::from_str(&data)?;
+        ensure!(
+            current == revision
+                && flow["active"].is_null()
+                && (flow["action"]["kind"] == "ask" || limit.is_some())
+                && matches!(
+                    store::task(tx, task_id)?.state,
+                    crate::TaskState::Ready | crate::TaskState::Waiting
+                ),
+            StaleMessageQuestion
+        );
+        Some(if let Some(limit) = &limit {
+            limit.text()
+        } else {
+            let question = flow["action"]["question"]
+                .as_str()
+                .context("missing question")?;
+            let options = &flow["action"]["options"];
+            // A label alone may be ambiguous after an unsent edit, another
+            // message or a model switch replaces the workflow's feedback.
+            // Keep choices in the existing durable reply context and budget.
+            if options
+                .as_array()
+                .is_some_and(|options| !options.is_empty())
+            {
+                format!("{question}\nOptions: {options}")
+            } else {
+                question.to_owned()
+            }
+        })
+    } else {
+        None
+    };
+    let queued: i64 = tx.query_row("SELECT (SELECT coalesce(sum(context_bytes),0) FROM user_messages WHERE task_id=?1 AND status='pending') + (SELECT coalesce(sum(context_bytes),0) FROM user_messages WHERE task_id=?1 AND status='applied' AND id>?2)", params![task_id, consumed(tx, task_id)?], |r| r.get(0))?;
+    // Limit answers are handled in this transaction, not delivered to a
+    // model. Zero context bytes marks these receipts as already handled
+    // without advancing past any older, still-unseen user instructions.
+    let context_bytes = if limit.is_some() {
+        0
+    } else {
+        serde_json::to_vec(&(client_id, text, reply_to, &question))?.len() + 192
+    };
+    ensure!(
+            queued + context_bytes as i64 <= CONTEXT_LIMIT as i64,
+            "unconsumed messages exceed 64 KiB of context; wait for a model decision or cancel the outstanding work"
+        );
+    tx.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,reply_to,question,context_bytes,status,delivery) VALUES(?1,?2,?3,?4,?5,?6,?7,'pending','pending')", params![task_id,client_id,store::now()?,text,reply_to,question,context_bytes as i64])?;
+    let id = tx.last_insert_rowid();
+    store::audit(
+        tx,
+        task_id,
+        None,
+        "user_message",
+        &serde_json::json!({"id":id}),
+    )?;
+    #[cfg(target_os = "macos")]
+    if limit.is_some() {
+        crate::limits::answer_text_in(
+            tx,
+            task_id,
+            reply_to.context("limit reply needs a revision")?,
+            text,
+        )?;
+        tx.execute(
+            "UPDATE user_messages SET status='applied',delivery='handled' WHERE id=?1",
+            [id],
+        )?;
+    }
+    Ok(true)
+}
+
+impl Store {
     /// Accepted messages not yet covered by a persisted model decision.
     pub fn outstanding_messages(&self, task_id: i64) -> Result<usize> {
         outstanding(&self.db, task_id)

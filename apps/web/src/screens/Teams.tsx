@@ -9,6 +9,7 @@ import type { ExecutionSnapshot, ModelIdentity, RoleDefinition, RoleRevision } f
 import { Chooser, modelSections } from "../ui/Chooser";
 import { Button, Icon, ProviderMark, providerColors } from "../ui/common";
 import { confirm, dismiss, present } from "../ui/Modal";
+import { EffortRail, ModelName } from "../ui/RoleSettings";
 import { RoleTile } from "../ui/RoleTile";
 import { Segments } from "../ui/Segments";
 import { composingKey } from "../ui/sendsOnReturn";
@@ -163,16 +164,6 @@ function TeamDetail({ model, team, remove }: { model: AppModel; team: ExecutionS
   );
 }
 
-function ModelName({ model }: { model: ModelIdentity | null }) {
-  if (!model) return <span class="model-name red">Choose a model</span>;
-  return (
-    <span class="model-name">
-      <ProviderMark provider={model.provider} size={6} />
-      <span class="model-name-title">{modelTitle(model.model)}</span>
-    </span>
-  );
-}
-
 // A role's fields save as they change; there is no Save.
 function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
   const [draft, setDraft] = useState<RoleDefinition>(role.definition);
@@ -239,7 +230,7 @@ function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
       {levels.length > 1 ? (
         <div class="role-field">
           <span class="role-label">Effort</span>
-          <EffortRail levels={levels} tint={draft.model ? (providerColors(draft.model.provider)[0] ?? "var(--ink)") : "var(--ink)"}
+          <EffortRail width={240} levels={levels} tint={draft.model ? (providerColors(draft.model.provider)[0] ?? "var(--ink)") : "var(--ink)"}
             value={effortLevel(draft.effort)} choose={(value) => edit({ effort: level(value) })} />
         </div>
       ) : null}
@@ -255,50 +246,4 @@ function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
   );
 }
 
-// Product decision: effort is a 240pt rail with a stop per level. Names show only
-// while it is being changed; at rest it stays still and unlabeled.
-const RAIL = 240;
-function EffortRail({ levels, tint, value, choose }: {
-  levels: readonly string[]; tint: string; value: string | null; choose: (value: string) => void;
-}) {
-  const [dragging, setDragging] = useState(false);
-  const index = Math.max(0, levels.indexOf(value ?? ""));
-  const step = RAIL / Math.max(1, levels.length - 1);
-  const x = (stop: number) => step * stop;
-  const pick = (stop: number) => {
-    const bounded = Math.min(levels.length - 1, Math.max(0, stop));
-    if (levels[bounded] !== value) choose(levels[bounded]!);
-  };
-  const track = (event: PointerEvent) => {
-    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    pick(Math.round((event.clientX - box.left) / step));
-  };
-  return (
-    <div class={`effort-rail${dragging ? " dragging" : ""}`} role="slider" tabIndex={0} aria-label="Effort"
-      aria-valuemin={0} aria-valuemax={levels.length - 1} aria-valuenow={index} aria-valuetext={capitalized(value ?? "")}
-      style={{ width: RAIL }}
-      onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); setDragging(true); track(event); }}
-      onPointerMove={(event) => { if (dragging) track(event); }}
-      onPointerUp={() => setDragging(false)}
-      onPointerCancel={() => setDragging(false)}
-      onKeyDown={(event) => {
-        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-          event.preventDefault();
-          pick(index + (event.key === "ArrowRight" ? 1 : -1));
-        }
-      }}>
-      <span class="effort-track" />
-      <span class="effort-fill" style={{ width: Math.max(4, x(index)), background: tint }} />
-      {levels.map((_, stop) => (
-        <span key={stop} class={`effort-stop${stop < index ? " passed" : ""}`} style={{ left: x(stop) - 2, opacity: stop === index ? 0 : 1 }} />
-      ))}
-      <span class="effort-thumb" style={{ transform: `translateX(${x(index)}px)` }} />
-      {dragging ? levels.map((name, stop) => (
-        <span key={name} class={`effort-name${stop === index ? " on" : ""}`} style={{ left: Math.min(Math.max(x(stop), 18), RAIL - 18) }}>
-          {capitalized(name)}
-        </span>
-      )) : null}
-    </div>
-  );
-}
 

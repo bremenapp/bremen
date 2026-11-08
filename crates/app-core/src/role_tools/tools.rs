@@ -1,4 +1,4 @@
-use crate::{Attempt, CrewConfig, Purpose, Store};
+use crate::{Attempt, Purpose, Store};
 use anyhow::{ensure, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -9,6 +9,8 @@ pub(crate) const FINISH: &str = "team_finish";
 pub(crate) const TITLE: &str = "team_title";
 pub(crate) const PLAN: &str = "team_plan";
 pub(crate) const ASK: &str = "team_ask";
+pub(crate) const CALL: &str = "team_call";
+pub(crate) const PROPOSE: &str = "team_propose";
 pub(crate) const CAPABILITY: &str = "Team tools";
 
 #[derive(Clone, Debug)]
@@ -37,8 +39,13 @@ pub(crate) fn is_lead(store: &Store, attempt: &Attempt) -> Result<bool> {
             == Some(attempt.assignment.role.as_str()))
 }
 
-pub(crate) fn name(index: usize) -> String {
-    format!("team_role_{index}")
+/// `team_role_N`: the per-role tools of sessions started before `team_call`.
+/// Codex fixes a thread's tools at start, so resumed sessions still call them.
+pub(crate) fn legacy_index(name: &str) -> Option<usize> {
+    name.strip_prefix("team_role_")
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))?
+        .parse()
+        .ok()
 }
 
 impl Tools {
@@ -51,7 +58,10 @@ impl Tools {
         let lead = is_lead(store, attempt)?;
         ensure!(host_tools || !lead, "This CLI cannot lead");
         let mut specs = if lead {
-            specs(&store.task_crew_revision(attempt.task_id)?.config)
+            let auto = store
+                .workflow(attempt.task_id)?
+                .is_some_and(|flow| flow.auto_team.is_some());
+            specs(auto)
         } else {
             Vec::new()
         };
@@ -74,7 +84,7 @@ impl Tools {
         !self.specs.is_empty()
     }
     pub fn contains(&self, name: &str) -> bool {
-        self.specs.iter().any(|s| s["name"] == name)
+        self.specs.iter().any(|s| s["name"] == name) || (self.lead && legacy_index(name).is_some())
     }
     pub fn enqueue(&mut self, receipt: Value, name: &str, arguments: &Value) -> Result<()> {
         ensure!(self.contains(name), "This team tool is unavailable");
@@ -87,18 +97,31 @@ impl Tools {
     }
 }
 
-pub(crate) fn specs(crew: &CrewConfig) -> Vec<Value> {
-    // The lead works directly; it never calls itself as a role.
-    let lead = crew.orchestrator.as_deref();
-    let mut specs: Vec<_> = crew.roles.iter().enumerate().filter(|(_, role)| lead != Some(role.id.as_str())).map(|(index, role)| {
-        let instructions: String = role.instructions.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(320).collect();
-        let required = if role.required { "\nthe user marked this role as required for this team" } else { "" };
-        json!({"name":name(index),"description":format!("{}: {}{}\nSpecify the result you need and the relevant paths or references.", role.name, instructions, required),
+/// The Lead's tools. They name no role, so a session keeps working when the
+/// task's team changes; the roster arrives in the Lead's input instead.
+pub(crate) fn specs(auto: bool) -> Vec<Value> {
+    let mut specs = vec![
+        json!({"name":CALL,"description":"Call a role from the team roster in your input by its role id or name. Specify the result you need and the relevant paths or references. purpose: work changes files, builds and tests; read_only investigates; review checks finished work independently.",
+        "inputSchema":{"type":"object","properties":{
+            "role":{"type":"string","description":"Role id or name from the team roster"},
+            "instructions":{"type":"string","description":"Instructions for this role"},
+            "purpose":{"type":"string","enum":["work","read_only","review"]}},
+            "required":["role","instructions","purpose"],"additionalProperties":false}}),
+    ];
+    if auto {
+        specs.push(json!({"name":PROPOSE,"description":"Propose this task's team, then end your turn; the user approves, edits or rejects it with a reason. Pick saved roles from the role library in your input by role_id. Only when no saved role fits, add a new role with name, instructions, symbol, and a model and effort used in the library. Give every role a one-line reason in the user's language.",
             "inputSchema":{"type":"object","properties":{
-                "instructions":{"type":"string","description":"Instructions for this role"},
-                "purpose":{"type":"string","enum":["work","read_only","review"]}},
-                "required":["instructions","purpose"],"additionalProperties":false}})
-    }).collect();
+                "roles":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{
+                    "role_id":{"type":"integer","description":"A saved role's role_id"},
+                    "name":{"type":"string","description":"A new role's name"},
+                    "instructions":{"type":"string","description":"A new role's standing instructions"},
+                    "symbol":{"type":"string","enum":["compass","magnifying_glass","layers","nodes","code","shield_check","cursor","sparkles","pen","brush","eye","flask","book","bug"]},
+                    "model":{"type":"string","description":"A new role's model, as shown in the library"},
+                    "effort":{"type":"string"},
+                    "reason":{"type":"string","description":"One line on why this task needs the role"}},
+                    "required":["reason"],"additionalProperties":false}}},
+                "required":["roles"],"additionalProperties":false}}));
+    }
     specs.push(json!({"name":super::HISTORY,"description":"Read this task's saved role instructions, reports, commands, exit codes, output tails, tools, changed files and checkpoint notes. Omit attempt_id for the whole task. Use call attempt_id values to inspect a role; continue with next_offset. Truncated fields are marked. This reads saved evidence without running a model or process, including when restoring context in a new lead session.",
         "inputSchema":{"type":"object","properties":{
             "attempt_id":{"type":"integer"},"offset":{"type":"integer","minimum":0},
@@ -130,6 +153,15 @@ pub(crate) fn specs(crew: &CrewConfig) -> Vec<Value> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Instructions {
+    pub instructions: String,
+    pub purpose: Purpose,
+}
+
+/// `team_call` input.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RoleCall {
+    pub role: String,
     pub instructions: String,
     pub purpose: Purpose,
 }

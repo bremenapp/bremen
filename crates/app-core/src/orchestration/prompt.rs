@@ -142,6 +142,28 @@ pub(super) fn build(
         push("report_contract", contract);
     }
     let mut message_ids = Vec::new();
+    if lead && !store.is_standalone_chat(flow.task_id)? {
+        // Tools name no role, so the roster travels in the input: in full for
+        // a new session and again whenever the task's team changes.
+        if !resumed || flow.roster != Some(flow.crew) {
+            let pending = flow.auto_team.as_ref().filter(|auto| auto.pending());
+            push(
+                "roster",
+                if pending.is_some() {
+                    super::auto_team::library_roster(&store.roles()?)
+                } else {
+                    super::auto_team::team_roster(&store.task_crew_revision(flow.task_id)?.config)
+                },
+            );
+        }
+        if flow
+            .auto_team
+            .as_ref()
+            .is_some_and(|auto| auto.pending() && auto.proposal.is_some())
+        {
+            push("team_proposal", super::auto_team::REJECTED.into());
+        }
+    }
     if lead {
         if !resumed {
             push("reports", restored_reports(flow));
@@ -186,7 +208,9 @@ pub(super) fn build(
         }
         // Resumed CLIs retain the original system prompt. Put the completion
         // boundary in every Lead input as well, including a follow-up answer.
-        if !store.is_standalone_chat(flow.task_id)? {
+        if flow.auto_team.as_ref().is_some_and(|auto| auto.pending()) {
+            push("completion", "This turn ends with team_propose. The work, and team_finish, come after the user approves the team.".into());
+        } else if !store.is_standalone_chat(flow.task_id)? {
             push("completion", "Complete this turn's requested work, then call team_finish before the final report. Use team_ask only if a user decision blocks the work.".into());
         }
     }

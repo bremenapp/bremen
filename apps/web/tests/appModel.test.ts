@@ -489,3 +489,27 @@ test("showing a task clears its notification at once, hiding the window forgets 
   assert.equal(seen().at(-1), null);
   assert.equal(host.sentCount("home"), homes, "no Home read was needed");
 });
+
+test("approving a team proposal sends the edited team with the proposal's revision", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  const coding = { provider: "openai", account: "a", product: "codex", model: "gpt-6.1-sol" };
+  await host.reply("open_task", taskView("auto", {
+    question: "Team for this task",
+    team_proposal: { roles: [
+      { role: { id: 7, revision: 2 }, name: "Coding", instructions: "Build", symbol: "code", model: coding,
+        effort: { kind: "level", value: "high" }, reason: "Builds the screens" },
+      { role: null, name: "Motion", instructions: "Tune timing", symbol: "pen", model: null, effort: null, reason: "Owns timing" },
+    ] },
+  }));
+  assert.equal(model.store.state.control?.team_proposal?.roles[1]?.role, null);
+  model.action({ kind: "approveTeam", team: { roles: [
+    { proposed: 0, model: coding, effort: { kind: "level", value: "medium" } },
+    { proposed: 1, model: coding, effort: { kind: "level", value: "low" } },
+  ] } });
+  const sent = actionOf(host.request("action"));
+  assert.deepEqual([sent.action, sent.revision, sent.workflow_revision], ["approve_team", 7, 3]);
+  assert.equal(field(sent, "team", "roles", "1", "proposed"), 1);
+  assert.equal(field(sent, "team", "roles", "0", "effort", "value"), "medium");
+});

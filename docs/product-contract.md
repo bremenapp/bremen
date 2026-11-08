@@ -19,6 +19,7 @@
 - 기본 팀은 Product build, Bug fix, Design pass, Research다. 각각 Lead에 Product·Design·Architecture·Coding·Review, Coding·Review, Design·Coding·Review, Research·Review를 더한다.
 - Auto는 Lead가 작업에 맞는 팀을 제안하고 사용자가 승인·수정·반려한다. Lead는 저장된 역할에서 고르며, 작업에 필요하면 새 역할도 제안한다.
 - 반려에는 이유를 붙이고 Lead가 그 이유로 다시 제안한다. 승인한 팀은 작업의 설정 사본으로 고정하며, 역할 배정이나 Review 호출 순서를 앱이 고정하지 않는다.
+- 승인은 한 번만 받고, 그 전에 역할을 빼거나 더하고 모델·effort를 바꿀 수 있다. 새 역할은 승인할 때 역할 목록에 저장하며 이름이 겹치면 번호를 붙인다.
 
 ## 작업
 
@@ -42,7 +43,7 @@
 **한계**
 
 - PR 상태는 공식 도구 출력에서 마지막으로 관측한 값이며 원격을 상시 조회하지 않는다.
-- New task는 아직 폴더가 없을 때만 One model(Chat)을 실행한다. Git 폴더의 One model과 Auto의 팀 제안·승인은 구현하지 않았다.
+- New task에서는 아직 One model을 고를 수 없다. 팀을 고르지 않으면 폴더와 관계없이 Auto다.
 
 ## 전달과 판단
 

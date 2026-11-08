@@ -103,6 +103,8 @@ pub struct Snapshot {
     pub can_cancel: bool,
     pub question: Option<String>,
     pub question_options: Vec<flow::QuestionOption>,
+    /// Set while the question is an Auto team proposal awaiting approval.
+    pub team_proposal: Option<flow::TeamProposal>,
     pub next_instruction: Option<String>,
     /// Structured quota details from the same read transaction as the revisions.
     pub limit_question: Option<crate::LimitQuestion>,
@@ -155,6 +157,12 @@ pub enum Action {
         revision: u64,
         workflow_revision: i64,
         answer: String,
+    },
+    ApproveTeam {
+        session: String,
+        revision: u64,
+        workflow_revision: i64,
+        team: flow::TeamApproval,
     },
     AnswerLimit {
         session: String,
@@ -243,6 +251,7 @@ impl Action {
             | Self::Run { session, .. }
             | Self::Resume { session, .. }
             | Self::Answer { session, .. }
+            | Self::ApproveTeam { session, .. }
             | Self::AnswerLimit { session, .. }
             | Self::Recover { session, .. }
             | Self::RestoreAttempt { session, .. }
@@ -263,6 +272,7 @@ impl Action {
             | Self::Run { revision, .. }
             | Self::Resume { revision, .. }
             | Self::Answer { revision, .. }
+            | Self::ApproveTeam { revision, .. }
             | Self::AnswerLimit { revision, .. }
             | Self::Recover { revision, .. }
             | Self::RestoreAttempt { revision, .. }
@@ -476,6 +486,11 @@ impl TaskController {
             } else {
                 vec![]
             },
+            team_proposal: question
+                .as_ref()
+                .and(flow.auto_team.as_ref())
+                .filter(|auto| auto.pending())
+                .and_then(|auto| auto.proposal.clone()),
             next_instruction: if !state.closed
                 && !state.running
                 && owner.is_none()
@@ -910,6 +925,18 @@ impl TaskController {
                 ..
             } => {
                 store.answer_limit(self.task_id, workflow_revision, choice)?;
+                saved = store
+                    .workflow(self.task_id)?
+                    .context("The task execution record was not found")?;
+            }
+            Action::ApproveTeam {
+                workflow_revision,
+                team,
+                ..
+            } => {
+                // The approval saves its answer as a message, which starts the turn.
+                let catalog = self.config.snapshot().catalog;
+                store.approve_team(self.task_id, workflow_revision, &team, &catalog)?;
                 saved = store
                     .workflow(self.task_id)?
                     .context("The task execution record was not found")?;

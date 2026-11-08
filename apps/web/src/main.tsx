@@ -12,6 +12,7 @@ import "./ui/theme.css";
 import "./ui/common.css";
 import "./ui/modal.css";
 import "./ui/chooser.css";
+import "./ui/roleSettings.css";
 import "./ui/markdown.css";
 import "./screens/screens.css";
 import "./screens/settings.css";

@@ -2,14 +2,19 @@
 // who asks, what, the choices by number, and one Answer. No choice is picked
 // ahead of the user. Keys 1–9 choose, ↩ answers.
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AppModel, answersInCard, type ElicitationDraft, type FieldValue } from "../app/model";
 import { basename } from "../app/format";
 import { approvalReason, at, flag, items, questionDraft, text, toolInput } from "../app/sheet";
 import { DraftPreview } from "../ui/FilePreview";
 import { useStore } from "../app/store";
 import type { JSONValue } from "../native/schema";
-import type { ApprovalPrompt, QuestionOption } from "../native/types";
+import type { ApprovalPrompt, Effort, ModelIdentity, QuestionOption, RoleReference, RoleSymbol, TeamProposal } from "../native/types";
+import { effortForModel, effortLevel, effortLevels, level } from "../app/effort";
+import { sameModel } from "../app/format";
+import { Chooser, modelSections } from "../ui/Chooser";
+import { providerColors } from "../ui/common";
+import { EffortRail, ModelName } from "../ui/RoleSettings";
 import { Button, Icon, SendButton } from "../ui/common";
 import { modal } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
@@ -61,6 +66,8 @@ function SheetContent({ model }: { model: AppModel }) {
   if (prompt) return <ApprovalChoices model={model} prompt={prompt} />;
   if (control?.workspace_conflict != null) return <OutsideChangesChoices model={model} />;
   if (control?.limit_question) return <LimitCard key={JSON.stringify(control.limit_question)} model={model} question={control.limit_question} />;
+  // Each proposal is a new question: edits never carry over to the next one.
+  if (control?.team_proposal) return <TeamProposalCard key={control.workflow_revision} model={model} proposal={control.team_proposal} />;
   if (control?.question != null) return <QuestionChoices model={model} question={control.question} options={control.question_options} />;
   return null;
 }
@@ -540,4 +547,166 @@ function UserInputCard({ claude, detail, respond, enabled, draft }: {
       <SheetFooter skip={() => respond("decline")} enabled={enabled && complete} answer={() => respond("accept", content())} />
     </div>
   );
+}
+
+// ---- Auto's team proposal ----
+// The Lead's proposed team: each role with the Lead's reason, model and effort.
+// Edit team changes models and efforts, removes and adds roles; Approve fixes
+// the team. Typing what to change and sending it rejects the proposal. Nothing
+// is approved by Return alone.
+interface TeamRow {
+  readonly key: string;
+  readonly proposed?: number;
+  readonly role?: RoleReference;
+  readonly name: string;
+  readonly symbol: RoleSymbol;
+  readonly reason: string;
+  readonly fresh: boolean;
+  readonly model: ModelIdentity | null;
+  readonly effort: Effort | null;
+}
+function proposalRows(proposal: TeamProposal): TeamRow[] {
+  return proposal.roles.map((role, index) => ({
+    key: `p${index}`, proposed: index, name: role.name, symbol: role.symbol, reason: role.reason,
+    fresh: role.role === null, model: role.model, effort: role.effort,
+  }));
+}
+
+function TeamProposalCard({ model, proposal }: { model: AppModel; proposal: TeamProposal }) {
+  const s = useStore(model.store, (state) => state);
+  useEffect(() => { if (s.crews === null) model.loadCrews(); }, []);
+  const proposed = useMemo(() => proposalRows(proposal), [proposal]);
+  const [rows, setRows] = useState<TeamRow[]>(proposed);
+  const [editing, setEditing] = useState(false);
+  const [typed, setTyped] = useState("");
+  const list = useRef<HTMLDivElement>(null);
+  const capabilities = model.modelChoices(s);
+  const levelsOf = (row: TeamRow) => effortLevels(capabilities.find((c) => sameModel(c.model, row.model))?.effort);
+  const ready = (row: TeamRow) => row.model !== null && (row.effort !== null || levelsOf(row).length === 0);
+  const canAct = model.canAct(s);
+  const approvable = canAct && rows.length > 0 && rows.every(ready);
+  const change = (key: string, update: Partial<TeamRow>) =>
+    setRows((current) => current.map((row) => (row.key === key ? { ...row, ...update } : row)));
+  const approve = () => {
+    if (!approvable) return;
+    fallIntoWhoChip(list.current);
+    model.action({
+      kind: "approveTeam",
+      team: {
+        roles: rows.map((row) => ({
+          proposed: row.proposed, role: row.role, model: row.model!,
+          effort: row.effort ?? { kind: "model_defined" },
+        })),
+      },
+    });
+  };
+  const reject = () => {
+    if (canAct && typed.trim() !== "") model.answerText(typed.trim());
+  };
+  const library = model.roleList(s).filter((role) => role.definition.name !== "Lead"
+    && !rows.some((row) => row.role?.id === role.reference.id || (row.proposed !== undefined && proposal.roles[row.proposed]?.role?.id === role.reference.id)));
+  return (
+    <div class="sheet-body team-proposal">
+      <SheetTitle>Team for this task</SheetTitle>
+      <div ref={list} class="proposal-rows">
+        {rows.map((row, index) => (
+          <div key={row.key} class={`proposal-row${editing ? " editing" : ""}`} style={{ "--i": index }}>
+            <ProposalTile symbol={row.symbol} fresh={row.fresh} />
+            <span class="proposal-words">
+              <span class="proposal-name">{row.name}{row.fresh ? <span class="proposal-new">New</span> : null}</span>
+              {row.reason ? <span class="proposal-reason" title={row.reason}>{row.reason}</span> : null}
+            </span>
+            <span class="proposal-side">
+              {editing ? (
+                <Chooser width={260} filterPrompt="Filter models" tactile="ghost" label={`Model for ${row.name}`}
+                  sections={() => modelSections(capabilities, row.model, (chosen) =>
+                    change(row.key, { model: chosen.model, effort: effortForModel(chosen, row.effort) }))}>
+                  <span class="model-choice"><ModelName model={row.model} /><span class="quiet"><Icon name="chevronDown" size={8} weight={1.2} /></span></span>
+                </Chooser>
+              ) : <ModelName model={row.model} />}
+              {levelsOf(row).length > 1 ? (
+                <EffortRail width={72} levels={levelsOf(row)} value={effortLevel(row.effort)}
+                  tint={row.model ? (providerColors(row.model.provider)[0] ?? "var(--ink)") : "var(--ink)"}
+                  choose={editing ? (value) => change(row.key, { effort: level(value) }) : undefined} />
+              ) : <span class="proposal-rail-space" />}
+              {editing ? (
+                <Button tactile="ghost" class="proposal-remove" disabled={rows.length === 1}
+                  onClick={() => setRows((current) => current.filter((r) => r.key !== row.key))}>Remove</Button>
+              ) : null}
+            </span>
+          </div>
+        ))}
+        {editing && library.length > 0 ? (
+          <Chooser width={260} filterPrompt="Filter roles" tactile="row" label="Add role"
+            sections={() => [{
+              choices: library.map((role) => ({
+                id: String(role.reference.id), title: role.definition.name,
+                pick: () => setRows((current) => [...current, {
+                  key: `r${role.reference.id}`, role: role.reference, name: role.definition.name,
+                  symbol: role.definition.symbol, reason: "", fresh: false,
+                  model: role.definition.model ?? null, effort: role.definition.effort ?? null,
+                }]),
+              })),
+            }]}>
+            <span class="proposal-add"><span class="proposal-plus"><Icon name="plus" size={10} weight={1.4} /></span>Add role</span>
+          </Chooser>
+        ) : null}
+      </div>
+      {editing ? null : (
+        <OwnAnswerRow index={null} prompt="Tell Lead what to change" value={typed} set={setTyped} submit={reject} />
+      )}
+      <div class="proposal-actions">
+        {editing ? (
+          <Button tactile="ghost" class="proposal-quiet" onClick={() => { setRows(proposed); setEditing(false); }}>Cancel edits</Button>
+        ) : (
+          <Button tactile="ghost" class="proposal-edit" disabled={!canAct} onClick={() => setEditing(true)}>Edit team</Button>
+        )}
+        <span class="spacer" />
+        <Button tactile="solid" class={`sheet-answer${approvable ? " on" : ""}`} disabled={!approvable} onClick={approve}>Approve</Button>
+      </div>
+    </div>
+  );
+}
+
+// A new role's tile has a dashed brass edge that draws in, and turns solid
+// once the team is approved.
+function ProposalTile({ symbol, fresh }: { symbol: RoleSymbol; fresh: boolean }) {
+  return (
+    <span class={`proposal-tile${fresh ? " fresh" : ""}`}>
+      <RoleTile symbol={symbol} size={28} />
+      {fresh ? (
+        <svg class="proposal-edge" width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+          <rect x="0.6" y="0.6" width="26.8" height="26.8" rx="6.6" />
+        </svg>
+      ) : null}
+    </span>
+  );
+}
+
+// Product decision: on Approve the tiles fall into the "who" chip under the
+// composer, 40ms apart on a 0.32s spring, and a new role's dashed edge turns
+// solid on the way. Another screen owns the chip; without it, or with Reduce
+// Motion, nothing moves.
+const FALL_MS = 320;
+const FALL_STAGGER_MS = 40;
+function fallIntoWhoChip(rows: HTMLElement | null): void {
+  const chip = document.querySelector<HTMLElement>("[data-who-chip]");
+  const still = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? true;
+  if (!rows || !chip || still) return;
+  const target = chip.getBoundingClientRect();
+  rows.querySelectorAll<HTMLElement>(".proposal-tile").forEach((tile, index) => {
+    const from = tile.getBoundingClientRect();
+    const ghost = tile.cloneNode(true) as HTMLElement;
+    ghost.classList.add("proposal-ghost");
+    Object.assign(ghost.style, { left: `${from.left}px`, top: `${from.top}px`, width: `${from.width}px`, height: `${from.height}px` });
+    document.body.appendChild(ghost);
+    const dx = target.left + 6 + index * 6 - from.left;
+    const dy = target.top + (target.height - from.height) / 2 - from.top;
+    const fall = ghost.animate([
+      { transform: "none", opacity: 1 },
+      { transform: `translate(${dx}px, ${dy}px) scale(0.72)`, opacity: 0.85, offset: 0.8 },
+      { transform: `translate(${dx}px, ${dy}px) scale(0.6)`, opacity: 0 },
+    ], { duration: FALL_MS, delay: index * FALL_STAGGER_MS, easing: "cubic-bezier(0.34, 1.36, 0.64, 1)", fill: "both" });
+    fall.finished.finally(() => ghost.remove());
+  });
 }

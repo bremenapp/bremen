@@ -27,6 +27,17 @@ export interface RoleBinding {
   readonly required: boolean;
 }
 
+// The team the user approves: each row is a proposed role by its index, or a
+// saved role the user added, with the model and effort it will run with.
+export interface TeamApproval {
+  readonly roles: readonly {
+    readonly proposed?: number;
+    readonly role?: RoleReference;
+    readonly model: ModelIdentity;
+    readonly effort: Effort;
+  }[];
+}
+
 // retry tries the same model again now; admission reads usage fresh.
 export type LimitChoice =
   | { readonly choice: "wait" | "stop" | "continue_to_100" | "retry" }
@@ -55,6 +66,10 @@ export const actions = {
     ({ action: "cancel", session: a.session, revision: a.revision, workflow_revision: a.workflow, owner: a.owner }),
   answerLimit: (a: Workflow & { choice: LimitChoice }): TaskAction =>
     ({ action: "answer_limit", session: a.session, revision: a.revision, workflow_revision: a.workflow, choice: a.choice }),
+  // Fix the edited team as the task's team and save its new roles to the
+  // library. Allowed once, while the proposal is the pending question.
+  approveTeam: (a: Workflow & { team: TeamApproval }): TaskAction =>
+    ({ action: "approve_team", session: a.session, revision: a.revision, workflow_revision: a.workflow, team: a.team }),
   recover: (a: Workflow & { owner: ProcessOwner }): TaskAction =>
     ({ action: "recover", session: a.session, revision: a.revision, workflow_revision: a.workflow, owner: a.owner }),
   restoreAttempt: (a: Workflow & { checkpoint: number; attempt: number }): TaskAction => ({

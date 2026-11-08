@@ -117,6 +117,12 @@ pub struct Workflow {
     #[serde(default)]
     /// One entry per PR URL in first-observed order; each holds its latest observation.
     pub pull_requests: Vec<PullRequestObservation>,
+    /// Set only on Auto tasks: the Lead's proposal and whether it was approved.
+    #[serde(default)]
+    pub auto_team: Option<super::AutoTeam>,
+    /// The team revision whose roster the Lead last received.
+    #[serde(default)]
+    pub roster: Option<CrewRef>,
 }
 pub(super) fn question_choices_text(options: &[QuestionOption]) -> String {
     options
@@ -601,7 +607,11 @@ impl<H: Host> Runner<'_, H> {
                         question.clone(),
                     );
                     entry.source = Some(crate::timeline::source(&store.db, attempt.id)?);
-                    entry.detail = question_choices_text(&flow.question_options);
+                    // A team proposal keeps its roles and reasons in the history.
+                    entry.detail = match flow.auto_team.as_ref().and_then(|a| a.proposal.as_ref()) {
+                        Some(proposal) if flow.question_options.is_empty() => proposal.text(),
+                        _ => question_choices_text(&flow.question_options),
+                    };
                     store.observe_timeline(flow.task_id, entry)?;
                 }
                 if parent.is_none() && attempt.question_for.is_none() {
@@ -686,6 +696,10 @@ impl<H: Host> Runner<'_, H> {
         }
         start?;
         store.record_message_delivery(attempt.task_id, id, messages)?;
+        if prompt.input.pieces.contains_key("roster") && flow.roster != Some(flow.crew) {
+            flow.roster = Some(flow.crew);
+            store.save_workflow(flow)?;
+        }
         let mut input = prompt.input.clone();
         input.turn = session.turns_started();
         input.resumed = session.resumed();
@@ -821,6 +835,47 @@ impl<H: Host> Runner<'_, H> {
                     stopping = true;
                     continue;
                 }
+                if call.name == crate::role_tools::PROPOSE {
+                    let result = (|| {
+                        let auto = flow
+                            .auto_team
+                            .as_ref()
+                            .context("This task's team is fixed. Call its roles with team_call.")?;
+                        ensure!(
+                            auto.pending(),
+                            "The user already approved this task's team. Call its roles with team_call."
+                        );
+                        serde_json::from_value::<super::Propose>(call.arguments)?
+                            .proposal(&store.roles()?)
+                    })();
+                    let proposal = match result {
+                        Ok(proposal) => proposal,
+                        Err(error) => {
+                            session.role_result(&call.receipt, &error.to_string(), false)?;
+                            continue;
+                        }
+                    };
+                    flow.last_response = Some(proposal.text());
+                    if let Some(auto) = flow.auto_team.as_mut() {
+                        auto.proposal = Some(proposal);
+                    }
+                    flow.question_options.clear();
+                    flow.next_instruction = None;
+                    flow.action = Action::Ask {
+                        question: super::auto_team::QUESTION.into(),
+                    };
+                    store.save_workflow(flow)?;
+                    session.role_result(
+                        &call.receipt,
+                        "Waiting for the user to approve the team.",
+                        true,
+                    )?;
+                    session.pause_for_question(store)?;
+                    question = Some(super::auto_team::QUESTION.into());
+                    finished = false;
+                    stopping = true;
+                    continue;
+                }
                 if call.name == crate::role_tools::FINISH {
                     let result = (|| {
                         let finish: crate::role_tools::Finish =
@@ -923,20 +978,54 @@ fn browser_request(
 
 pub(super) fn role_request(
     crew: &CrewRevision,
-    _flow: &Workflow,
+    flow: &Workflow,
     call: &crate::role_tools::Call,
 ) -> Result<ModelRequest> {
-    let role = crew
-        .config
-        .roles
-        .iter()
-        .enumerate()
-        .find(|(i, _)| crate::role_tools::name(*i) == call.name)
-        .map(|(_, role)| role)
-        .filter(|role| crew.config.orchestrator.as_deref() != Some(role.id.as_str()))
-        .context("Unknown team role tool")?;
-    let instructions: crate::role_tools::Instructions =
-        serde_json::from_value(call.arguments.clone())?;
+    ensure!(
+        flow.auto_team.as_ref().is_none_or(|auto| !auto.pending()),
+        "The user has not approved a team yet. Propose one with team_propose and end your turn; call roles after the approval."
+    );
+    let config = &crew.config;
+    let lead = config.orchestrator.as_deref();
+    let (role, instructions) = if call.name == crate::role_tools::CALL {
+        let input: crate::role_tools::RoleCall = serde_json::from_value(call.arguments.clone())?;
+        let wanted = input.role.trim();
+        let by_name: Vec<_> = config
+            .roles
+            .iter()
+            .filter(|r| r.name.eq_ignore_ascii_case(wanted))
+            .collect();
+        let role = config
+            .roles
+            .iter()
+            .find(|r| r.id == wanted)
+            .or_else(|| (by_name.len() == 1).then(|| by_name[0]))
+            .filter(|r| lead != Some(r.id.as_str()))
+            .with_context(|| {
+                let roster = config
+                    .roles
+                    .iter()
+                    .filter(|r| lead != Some(r.id.as_str()))
+                    .map(|r| format!("{} {}", r.id, r.name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("No single role {wanted:?} in this task's team. Call one of: {roster}")
+            })?;
+        (
+            role,
+            crate::role_tools::Instructions {
+                instructions: input.instructions,
+                purpose: input.purpose,
+            },
+        )
+    } else {
+        // A session started before team_call names roles by roster position.
+        let role = crate::role_tools::legacy_index(&call.name)
+            .and_then(|index| config.roles.get(index))
+            .filter(|role| lead != Some(role.id.as_str()))
+            .context("Unknown team role tool")?;
+        (role, serde_json::from_value(call.arguments.clone())?)
+    };
     ensure!(
         matches!(
             instructions.purpose,

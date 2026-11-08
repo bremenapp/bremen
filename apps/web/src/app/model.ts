@@ -2,7 +2,7 @@
 // when they read the core. The shell keeps only the window and macOS services.
 import { fly } from "./flight";
 import { call, native, NativeFailure, type ShellEvents } from "../native/host";
-import { actions, requests, type LimitChoice, type NativeRequest, type RoleBinding, type TaskAction } from "../native/requests";
+import { actions, requests, type LimitChoice, type NativeRequest, type RoleBinding, type TaskAction, type TeamApproval } from "../native/requests";
 import type { JSONValue } from "../native/schema";
 import type {
   AccountUse, ApprovalPrompt, ArchiveReply, ChatSettingsReply, ClientConfiguration, ControlSnapshot, CreatedTaskReply,
@@ -1093,6 +1093,10 @@ export class AppModel {
         if (!control.limit_question) return;
         action = actions.answerLimit({ ...workflow, choice: name.choice });
         break;
+      case "approveTeam":
+        if (!control.team_proposal) return;
+        action = actions.approveTeam({ ...workflow, team: name.team });
+        break;
     }
     this.submit(requests.action(selected, action), { taskScoped: true }, (value) => {
       this.set({ control: value.control });
@@ -1786,7 +1790,8 @@ export type TaskActionName =
   | { kind: "respondNative"; response: JSONValue; instructions?: string }
   | { kind: "stopRole"; attempt: number }
   | { kind: "respondElicitation"; decision: ElicitationDecision; content?: JSONValue | null }
-  | { kind: "answerLimit"; choice: LimitChoice };
+  | { kind: "answerLimit"; choice: LimitChoice }
+  | { kind: "approveTeam"; team: TeamApproval };
 
 // An answer being written to a platform's question: kept in memory for this
 // pending request, including across navigation, and never saved.

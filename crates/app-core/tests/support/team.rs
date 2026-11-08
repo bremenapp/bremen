@@ -281,8 +281,8 @@ pub fn git(p: &Project, args: &[&str]) -> Result<()> {
 
 pub fn call(p: &Project, role: &str, purpose: &str) -> serde_json::Value {
     let crew = p.store.task_crew_revision(p.task.id).unwrap();
-    let index = crew.config.roles.iter().position(|r| r.id == role).unwrap();
-    json!({"name":format!("team_role_{index}"),"arguments":{"instructions":format!("Plain instruction for {role}"),"purpose":purpose}})
+    assert!(crew.config.roles.iter().any(|r| r.id == role));
+    json!({"name":"team_call","arguments":{"role":role,"instructions":format!("Plain instruction for {role}"),"purpose":purpose}})
 }
 pub fn script(p: &Project, which: Provider, rows: serde_json::Value) -> Result<()> {
     fs::write(

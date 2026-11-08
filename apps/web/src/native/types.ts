@@ -110,7 +110,8 @@ export const ExecutionSnapshot = obj({
         speed: optional(Speed),
       })),
     })),
-    composition: lit("saved_team", "ad_hoc"),
+    // auto: started by Auto; the Lead alone until the user approves its team.
+    composition: lit("saved_team", "ad_hoc", "auto"),
     // Explicit limit-answer changes for this task; the original configuration stays pinned.
     runtime_models: optional(record(Preferences)),
   }),
@@ -191,6 +192,22 @@ export const QuestionOption = obj({
 });
 export type QuestionOption = Infer<typeof QuestionOption>;
 
+// A role in an Auto task's team proposal: a saved role (`role` set) or a new
+// one the Lead invented, saved to the library only when the user approves.
+// A new role's model is null when the Lead named no model the library uses.
+export const ProposedRole = obj({
+  role: nullable(RoleReference),
+  name: str,
+  instructions: str,
+  symbol: RoleSymbol,
+  model: nullable(ModelIdentity),
+  effort: nullable(Effort),
+  reason: str,
+});
+export type ProposedRole = Infer<typeof ProposedRole>;
+export const TeamProposal = obj({ roles: arr(ProposedRole) });
+export type TeamProposal = Infer<typeof TeamProposal>;
+
 export const RoleIdentity = obj({ id: str, name: str, symbol: RoleSymbol });
 export type RoleIdentity = Infer<typeof RoleIdentity>;
 
@@ -259,6 +276,9 @@ export const ControlSnapshot = obj({
   // question returns with its item identity; a new Lead attempt has a new identity.
   // Answered tool questions persist as Response timeline text with choices in detail.
   question_options: arr(QuestionOption),
+  // Set while `question` is an Auto team proposal. Approve with the
+  // approve_team action; any reply to the question rejects it with a reason.
+  team_proposal: optional(TeamProposal),
   // Optional one-line team_finish suggestion, exposed only after completion
   // with no execution, pending message, limit or cleanup. Empty input yields nil.
   // Accepting fills the composer; sending still requires a user action.
