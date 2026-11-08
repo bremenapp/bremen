@@ -156,6 +156,10 @@ pub(crate) enum Request {
     ProjectInfo {
         project: PathBuf,
     },
+    /// Makes a plain folder a repository with one commit; answers as `ProjectInfo`.
+    SetUpGit {
+        project: PathBuf,
+    },
     /// Paths a message may name with `@`; the model decides whether to read them.
     WorkspaceFiles {
         path: PathBuf,
@@ -1397,6 +1401,15 @@ impl AppHost {
         self.current(None, None)
     }
 
+    fn project_info(&self, project: &Path) -> Result<Value> {
+        let git = self.store.git_source_summary(project)?;
+        let setup = match git {
+            Some(_) => None,
+            None => Some(self.store.git_setup_preview(project)?),
+        };
+        Ok(json!({ "git": git, "setup": setup }))
+    }
+
     pub(super) fn run_current(&mut self) -> Result<()> {
         let (_, controller) = self.view.as_mut().context("Select a task")?;
         let snapshot = controller.snapshot()?;
@@ -1824,9 +1837,11 @@ impl AppHost {
                 account,
                 limits,
             } => self.set_limits(provider, account.as_deref(), &limits),
-            Request::ProjectInfo { project } => Ok(json!({
-                "git": self.store.git_source_summary(&project)?,
-            })),
+            Request::ProjectInfo { project } => self.project_info(&project),
+            Request::SetUpGit { project } => {
+                self.store.set_up_git(&project)?;
+                self.project_info(&project)
+            }
             Request::WorkspaceFiles { path } => {
                 ensure!(path.is_absolute(), "workspace path must be absolute");
                 Ok(serde_json::to_value(app_core::WorkspaceFiles::read(
