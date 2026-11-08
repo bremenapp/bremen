@@ -79,3 +79,52 @@ test("while a list is open, a Return that commits a syllable only commits it", a
   box.dispatchEvent(taken);
   assert.equal(sent, 0);
 });
+
+// WebKit's orders, replayed to keep today's behavior: one Return sends the
+// Hangul being composed, a modified Return adds a line, a composing keydown
+// sends nothing by itself, and the box can be emptied once the message goes.
+test("Shift- and Option-Return while composing add a line and send nothing", async () => {
+  const box = field();
+  let sent = 0;
+  sendsOnReturn(box as never, () => sent++);
+  for (const modifier of [{ shiftKey: true }, { altKey: true }]) {
+    box.dispatchEvent(new Event("compositionstart"));
+    const event = key({ isComposing: true, keyCode: 229, ...modifier });
+    box.dispatchEvent(event);
+    const lineBreak = input("insertLineBreak");
+    box.dispatchEvent(lineBreak);
+    assert.equal(lineBreak.defaultPrevented, false);
+    box.dispatchEvent(Object.assign(new Event("compositionend"), { data: "줄" }));
+  }
+  await wait();
+  assert.equal(sent, 0);
+});
+
+for (const signal of [{ isComposing: true, keyCode: 229 }, { isComposing: true }, { keyCode: 229 }]) {
+  test(`a composing keydown (${JSON.stringify(signal)}) sends nothing until the composition ends`, async () => {
+    const box = field();
+    let sent = 0;
+    sendsOnReturn(box as never, () => sent++);
+    box.dispatchEvent(new Event("compositionstart"));
+    const event = key(signal);
+    box.dispatchEvent(event);
+    // The input method keeps the key.
+    assert.equal(event.defaultPrevented, false);
+    assert.equal(sent, 0);
+    box.dispatchEvent(Object.assign(new Event("compositionend"), { data: "요" }));
+    assert.equal(sent, 0);
+    await wait();
+    assert.equal(sent, 1);
+  });
+}
+
+test("the box is no longer composing when the message is read, so it can be emptied", async () => {
+  const box = field();
+  const seen: (string | undefined)[] = [];
+  sendsOnReturn(box as never, () => seen.push(box.dataset.composing));
+  box.dispatchEvent(new Event("compositionstart"));
+  box.dispatchEvent(key({ isComposing: true, keyCode: 229 }));
+  box.dispatchEvent(Object.assign(new Event("compositionend"), { data: "ㅈ" }));
+  await wait();
+  assert.deepEqual(seen, [undefined]);
+});

@@ -7,6 +7,7 @@ import { find } from "./screens/thread/FindBar";
 import { togglePane } from "./app/pane";
 import { App } from "./screens/App";
 import { showDialog } from "./ui/Modal";
+import { dropTarget, markDropTarget } from "./ui/dropTarget";
 import { watchTips } from "./ui/tips";
 import "./ui/theme.css";
 import "./ui/common.css";
@@ -45,11 +46,11 @@ on("command", (name) => {
 });
 on("browser-note", (note) => model.browserNote(note));
 // Files dropped on a message box attach to it; dropped elsewhere, to the
-// screen's only message box.
+// screen's only message box. While files are dragged over the window, that
+// box is marked.
 on("attach", ({ paths, temporary, x, y }) => {
-  const boxes = document.querySelectorAll<HTMLElement>("[data-attach]");
-  const box = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-attach]")
-    ?? (boxes.length === 1 ? boxes[0] : null);
+  markDropTarget(null);
+  const box = dropTarget(x, y);
   if (!box) {
     if (temporary) for (const path of paths) void native.discardPasted(path);
     return;
@@ -58,6 +59,7 @@ on("attach", ({ paths, temporary, x, y }) => {
     model.attach(path, box.dataset.attach === "new", temporary ? () => void native.discardPasted(path) : undefined);
   }
 });
+on("drag", (at) => markDropTarget(at && dropTarget(at.x, at.y)));
 
 // The first close says once that work keeps going without the window.
 on("close-requested", async () => {

@@ -132,9 +132,11 @@ export interface ShellEvents {
   "close-requested": null;
   // A notification was clicked.
   "open-task": number;
-  // Files dropped at a point in the page.
-  // Dropped files, or a dropped picture saved to a temporary file.
+  // Dropped files, or a dropped picture saved to a temporary file, at a
+  // point in the page.
   attach: { paths: string[]; temporary: boolean; x: number; y: number };
+  // Files dragged over the window, at a point in the page; null once they leave.
+  drag: { x: number; y: number } | null;
   // A note the user wrote in the browser window, for the task's composer.
   // Its pictures are temporary files, removed once imported.
   "browser-note": { task_id: number; text: string; paths: string[] };
