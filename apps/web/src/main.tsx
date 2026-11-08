@@ -46,9 +46,8 @@ on("command", (name) => {
   }
 });
 on("browser-note", (note) => model.browserNote(note));
-// Files dropped on a message box attach to it; dropped elsewhere, to the
-// screen's only message box. While files are dragged over the window, that
-// box is marked.
+// Files dropped on a screen's center panel attach to its message box. While
+// files are dragged over the panel, the panel and that box are marked.
 on("attach", ({ paths, temporary, x, y }) => {
   markDropTarget(null);
   const box = dropTarget(x, y);

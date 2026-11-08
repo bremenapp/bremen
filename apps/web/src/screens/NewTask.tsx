@@ -78,7 +78,7 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
   const retryOffer = (creation: TaskCreation) =>
     creation.retained_task_id != null && s.workspaceRetry?.task === creation.retained_task_id ? s.workspaceRetry.info : null;
   return (
-    <div class="new-task sheet-screen">
+    <div class="new-task sheet-screen" data-drop-zone>
       <div class="new-task-stack">
         <span class="new-task-mark"><ProductMark fill="var(--brass-fill)" /></span>
         <h1 class="new-task-question">What should we work on?</h1>
