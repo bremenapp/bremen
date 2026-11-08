@@ -1,6 +1,8 @@
-//! The menu bar. Commands that the page handles go to it as events; Find has
-//! no built-in item for a web view, so its items do too.
-use crate::window::{send_command, show, MAIN};
+//! The app's menus and the menu bar item's choices. Commands that the page
+//! handles go to it as events; Find has no built-in item for a web view, so
+//! its items do too.
+use crate::tray::TASK_ITEM;
+use crate::window::{open_task, send_command, show, MAIN};
 use tauri::menu::{AboutMetadata, Menu, MenuEvent, MenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Wry};
 
@@ -127,6 +129,9 @@ pub fn handle(app: &AppHandle, event: MenuEvent) {
         let _ = app.emit_to(MAIN, "open-shown-task", n);
     } else if let Some(action) = id.strip_prefix("find:") {
         let _ = app.emit_to(MAIN, "find", action);
+    } else if let Some(task) = id.strip_prefix(TASK_ITEM).and_then(|t| t.parse().ok()) {
+        // The menu bar item's task rows.
+        open_task(app, task);
     } else if let Some(item) = id.strip_prefix("context:") {
         let _ = app.emit_to(MAIN, "context-menu", item);
     }

@@ -203,7 +203,7 @@ pub fn source_editor() -> Option<String> {
 /// Task notifications through the system's notification center, so a click
 /// opens the task and banners show while the app is in front, as before.
 pub mod notifications {
-    use crate::window::{show, APP, MAIN};
+    use crate::window::{open_task, APP};
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
     use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
@@ -215,7 +215,6 @@ pub mod notifications {
         UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
-    use tauri::Emitter;
 
     static ASKED: AtomicBool = AtomicBool::new(false);
 
@@ -253,8 +252,7 @@ pub mod notifications {
                     APP.get(),
                     id.strip_prefix("task-").and_then(|t| t.parse::<i64>().ok()),
                 ) {
-                    show(app);
-                    let _ = app.emit_to(MAIN, "open-task", task);
+                    open_task(app, task);
                 }
                 handler.call(());
             }

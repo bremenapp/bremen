@@ -18,11 +18,15 @@ mod command_list;
 #[cfg(target_os = "macos")]
 mod commands;
 #[cfg(target_os = "macos")]
+mod link;
+#[cfg(target_os = "macos")]
 mod menu;
 #[cfg(target_os = "macos")]
 mod native;
 #[cfg(target_os = "macos")]
 mod preview;
+#[cfg(target_os = "macos")]
+mod tray;
 #[cfg(target_os = "macos")]
 mod window;
 

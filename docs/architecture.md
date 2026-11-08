@@ -10,7 +10,7 @@ Bremen 0.1의 작업 경로는 기존 실행 소유권과 공식 CLI 어댑터�
 - `apps/web`은 TypeScript와 Preact로 쓴 페이지다. `scripts/build-web.sh`가 esbuild로 페이지와 `apps/web/fonts`의 글꼴을 묶고, `apps/shell`이 빌드할 때 묶인 페이지를 실행 파일에 넣는다. 페이지가 화면 상태를 가지며, `apps/web/src/native/requests.ts`가 호스트 요청을, `apps/web/src/native/types.ts`의 스키마 하나가 Native 응답의 타입·런타임 검사와 화면 데이터의 의미를 함께 정의한다.
 - `apps/shell`은 Tauri 껍데기다. `scripts/build-macos.sh`가 이 실행 파일에 `apps/shell/Info.plist`와 아이콘을 붙여 번들을 만들고 `product.json`의 번들 ID와 서명으로 서명한다. 창 하나에 웹뷰 하나를 앱이 끝날 때까지 두고, 페이지의 `core` 요청을 전용 스레드에서 `app-desktop`의 `request`로 그대로 넘기며, 변경 알림은 `observe`로 받아 이벤트로 전한다. 메인 창의 권한(`apps/shell/capabilities/main.json`)은 Bremen 명령과 이벤트 수신뿐이고, 플러그인은 Rust에서만 부른다.
 - 첨부 그림은 `apps/shell/src/attachments.rs`의 `attachment` 스킴이 메인 창에만, 데이터 폴더의 첨부 안 파일만 준다. 사용자 정의 스킴은 브라우저 탭을 포함한 모든 웹뷰가 보므로 Tauri의 asset 프로토콜은 쓰지 않는다.
-- 껍데기에는 창·메뉴·종료 확인·절전·Dock 배지·파일 선택·클립보드·알림·외부 링크와 경로 열기만 남긴다. tao가 처리하지 않는 `applicationShouldTerminate:`는 `apps/shell/src/native.rs`가 앱 델리게이트에 더해, 메뉴의 Quit·Dock·로그아웃의 종료가 모두 페이지의 확인을 거친다. 이 요청은 나중에 답하고, 페이지가 실행 중인 일을 확인해 질문할 것이 없으면 코어를 멈춘 뒤 `end_quit`으로 종료를 허락해 로그아웃이 이어지며, 질문할 것이 있으면 먼저 거절한 뒤 창을 띄워 묻는다. 어떤 경로로 끝나든 종료 이벤트에서 코어 종료를 끝까지 부른다.
+- 껍데기에는 창·메뉴·종료 확인·절전·Dock 배지·메뉴 막대 항목·작업 링크·파일 선택·클립보드·알림·외부 링크와 경로 열기만 남긴다. 메뉴 막대 항목(`apps/shell/src/tray.rs`)은 페이지가 Home에서 골라 `set_status`로 보낸 목록만 그리고, 알림 클릭·링크(`apps/shell/src/link.rs`)·메뉴 막대 선택은 모두 `window::open_task`로 작업을 연다. 페이지가 듣기 전에 온 작업은 `ready`가 넘긴다. tao가 처리하지 않는 `applicationShouldTerminate:`는 `apps/shell/src/native.rs`가 앱 델리게이트에 더해, 메뉴의 Quit·Dock·로그아웃의 종료가 모두 페이지의 확인을 거친다. 이 요청은 나중에 답하고, 페이지가 실행 중인 일을 확인해 질문할 것이 없으면 코어를 멈춘 뒤 `end_quit`으로 종료를 허락해 로그아웃이 이어지며, 질문할 것이 있으면 먼저 거절한 뒤 창을 띄워 묻는다. 어떤 경로로 끝나든 종료 이벤트에서 코어 종료를 끝까지 부른다.
 
 ## 웹 화면
 
