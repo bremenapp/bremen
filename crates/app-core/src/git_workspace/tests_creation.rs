@@ -1,4 +1,5 @@
 use super::*;
+use crate::git_workspace::workspace::copy_included_files;
 use crate::TaskState;
 use std::fs;
 
@@ -421,6 +422,118 @@ fn ignored_environment_files_are_copied_without_importing_dirty_source_files() {
     );
     assert!(!task.workspace.join("ignored-cache").exists());
     assert!(!task.workspace.join("untracked").exists());
+}
+
+#[test]
+fn worktree_include_copies_only_matching_ignored_files() {
+    let mut p = Project::new();
+    fs::write(
+        p.source.join(".gitignore"),
+        "local.json\nsecrets/\nbuild/\n",
+    )
+    .unwrap();
+    fs::write(
+        p.source.join(".worktreeinclude"),
+        "local.json\nsecrets/\ntracked.txt\nloose.txt\n",
+    )
+    .unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "-qm", "include local files"]);
+    fs::write(p.source.join("local.json"), "{}\n").unwrap();
+    fs::create_dir_all(p.source.join("secrets/deep")).unwrap();
+    fs::write(p.source.join("secrets/deep/key"), "nested\n").unwrap();
+    fs::set_permissions(
+        p.source.join("secrets/deep/key"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o750),
+    )
+    .unwrap();
+    fs::create_dir(p.source.join("build")).unwrap();
+    fs::write(p.source.join("build/out"), "not listed\n").unwrap();
+    fs::write(p.source.join("tracked.txt"), "uncommitted\n").unwrap();
+    fs::write(p.source.join("loose.txt"), "untracked, not ignored\n").unwrap();
+    let selected = start(&p, "");
+    let task = create(&mut p, &selected, &control()).unwrap();
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("local.json")).unwrap(),
+        "{}\n"
+    );
+    let key = task.workspace.join("secrets/deep/key");
+    assert_eq!(fs::read_to_string(&key).unwrap(), "nested\n");
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&key).unwrap().permissions())
+            & 0o777,
+        0o750
+    );
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("tracked.txt")).unwrap(),
+        "base\n"
+    );
+    assert!(!task.workspace.join("build").exists());
+    assert!(!task.workspace.join("loose.txt").exists());
+    let git = p.store.git_workspace(task.id).unwrap().unwrap();
+    assert_eq!(git.include_error, None);
+
+    assert!(p.store.retire_git_workspace(task.id).unwrap());
+    let restored = p.store.continue_git_workspace(task.id).unwrap().unwrap();
+    assert_eq!(restored.include_error, None);
+    assert_eq!(fs::read_to_string(&key).unwrap(), "nested\n");
+}
+
+#[test]
+fn worktree_include_absent_copies_nothing_extra() {
+    let mut p = Project::new();
+    fs::write(p.source.join(".gitignore"), "local.json\n").unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "-qm", "ignore local file"]);
+    fs::write(p.source.join("local.json"), "{}\n").unwrap();
+    let selected = start(&p, "");
+    let task = create(&mut p, &selected, &control()).unwrap();
+    assert!(!task.workspace.join("local.json").exists());
+    assert_eq!(
+        p.store.git_workspace(task.id).unwrap().unwrap().include_error,
+        None
+    );
+}
+
+#[test]
+fn worktree_include_never_overwrites_and_records_failures() {
+    let mut p = Project::new();
+    fs::write(p.source.join(".gitignore"), "*.local\n").unwrap();
+    fs::write(p.source.join(".worktreeinclude"), "*.local\n").unwrap();
+    p.git(&["add", "."]);
+    p.git(&["commit", "-qm", "include local files"]);
+    fs::write(p.source.join("kept.local"), "source\n").unwrap();
+    fs::write(p.source.join("locked.local"), "private\n").unwrap();
+    fs::set_permissions(
+        p.source.join("locked.local"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o000),
+    )
+    .unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    fs::write(destination.path().join("kept.local"), "worktree\n").unwrap();
+    let lock = Lock::acquire(&p.store).unwrap();
+    let error = copy_included_files(&lock, &p.source, destination.path()).unwrap_err();
+    assert!(format!("{error:#}").contains("locked.local"), "{error:#}");
+    assert_eq!(
+        fs::read_to_string(destination.path().join("kept.local")).unwrap(),
+        "worktree\n"
+    );
+    drop(lock);
+    let selected = start(&p, "");
+    let task = create(&mut p, &selected, &control()).unwrap();
+    assert_eq!(
+        fs::read_to_string(task.workspace.join("kept.local")).unwrap(),
+        "source\n"
+    );
+    assert!(!task.workspace.join("locked.local").exists());
+    let error = p
+        .store
+        .git_workspace(task.id)
+        .unwrap()
+        .unwrap()
+        .include_error
+        .unwrap();
+    assert!(error.contains("locked.local"), "{error}");
 }
 
 #[test]
