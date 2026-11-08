@@ -60,7 +60,7 @@ Bremen 0.1의 작업 경로는 기존 실행 소유권과 공식 CLI 어댑터�
 - `crates/app-core/src/git_workspace/git_setup.rs`는 저장소가 아닌 폴더의 첫 커밋 내용을 임시 Git 디렉터리로 세고, 확인받은 뒤 `git init`과 첫 커밋을 만든다. 호스트의 `project_info`가 그 미리보기를, `set_up_git`이 실행을 맡는다.
 - 소유 경로·디렉터리 정체성·Git 관리 경로·실행 lease를 확인한 뒤 생성·복원·제거한다. 중단된 체크아웃은 자동 재실행으로 부분 파일을 덮어쓰지 않는다.
 - `crates/app-core/src/git_workspace/workspace_retry.rs`는 중단된 체크아웃의 명시적 재시도를 맡는다. 경로·소유권·시작 커밋을 확인한 사본에 토큰을 붙이고, 같은 작업에 새 경로와 브랜치를 배정한다. 이전 경로와 Git 등록은 별도 기록으로 보존하고, 복원할 커밋과 전체 변경의 기준 커밋을 구분한다.
-- `.env` 복사는 Git의 ignored 목록에서 일반 파일만 고르며 링크를 따라 읽거나 목적지 파일을 덮어쓰지 않는다. 환경 파일 내용은 모델 입력이나 데이터베이스에 복제하지 않는다.
+- `.env`와 `.worktreeinclude` 복사는 Git의 ignored 목록에서 일반 파일만 고르며 링크를 따라 읽거나 목적지 파일을 덮어쓰지 않는다. `.worktreeinclude` 패턴 판정은 `git ls-files --exclude-from`에 맡기고, 그 결과 중 Git이 무시하는 파일만 복사한다. 이 복사의 실패는 작업 생성을 막지 않고 `GitWorkspace.include_error`에 남는다. 복사한 파일 내용은 모델 입력이나 데이터베이스에 복제하지 않는다.
 - 깨끗한 워크트리를 제거해도 Git 브랜치와 작업 이력을 보존한다. 새 입력이 오면 병합 전에는 같은 브랜치를 복원하고, 새 병합 관측 뒤에는 저장된 시작 브랜치에서 새 브랜치로 이어 간다.
 - `crates/app-core/src/git_workspace/workspace_snapshot.rs`는 기존 tree 생성기로 호출 시작·끝과 복원 전 백업을 만들고 숨은 ref로 고정하며 호출별 diff·복원·취소·ref 정리를 맡는다. `crates/app-core/src/store.rs`는 입장·종료 경계에서 실행 lease를 유지한 채 SQLite 쓰기 트랜잭션 밖에서 캡처하고, 짧은 트랜잭션에서 소유권을 다시 확인해 checkpoint JSON에 지문과 스냅숏을 별도로 저장한다. 시작 캡처와 저장은 CLI 실행 전에 끝낸다.
 - 복원은 Git 작업 잠금 안에서 checkpoint에 실행 배제 상태를 먼저 영속화한다. SQLite 쓰기 트랜잭션 밖에서 백업을 캡처해 파일 변경 전에 저장하고, 백업과 대상의 차이 경로만 임시 인덱스로 복원한다. 실제 인덱스를 HEAD에 맞추고 새 지문을 저장한 뒤 배제를 해제한다. 중간 종료로 남은 배제 상태는 백업을 이용한 명시적 복구까지 유지하며, 백업 저장 전에 중단됐으면 복원을 재시도한다. `crates/app-core/src/interactive/task_controller.rs`는 실행 중이거나 오래된 화면 요청을 거절하고 `crates/app-core/src/orchestration/prompt.rs`는 복원 사실을 입력에 붙이며 수신 확인은 대화별 `prompt_inputs`에 남긴다.

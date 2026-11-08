@@ -99,12 +99,16 @@ pub(super) fn build(
             format!("Task:\n{}", store.task(flow.task_id)?.request),
         );
         push("attachments", store.initial_attachment_input(flow.task_id)?);
-        if let Some(error) = store
-            .git_workspace(flow.task_id)?
-            .and_then(|git| git.fetch_error)
-        {
+        let git = store.git_workspace(flow.task_id)?;
+        if let Some(error) = git.as_ref().and_then(|git| git.fetch_error.as_ref()) {
             push("starting_commit", format!(
                 "Starting commit:\nRefreshing the starting branch from its remote failed, so the worktree starts from the local commit; the remote may have newer commits.\nReason: {}",
+                error.chars().take(500).collect::<String>(),
+            ));
+        }
+        if let Some(error) = git.as_ref().and_then(|git| git.include_error.as_ref()) {
+            push("worktree_include", format!(
+                "Local files:\nSome files named by .worktreeinclude were not copied into the worktree.\nReason: {}",
                 error.chars().take(500).collect::<String>(),
             ));
         }
