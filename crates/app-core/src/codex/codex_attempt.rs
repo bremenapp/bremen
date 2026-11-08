@@ -808,6 +808,11 @@ impl CodexAttempt {
         let workspace = store.task(attempt.task_id)?.workspace;
         let mut spec = command(&discovery.executable, false)?;
         apply_profile(&mut spec, discovery.profile.as_deref());
+        if tools.lead {
+            runtime::disable_lead_agents(&mut spec);
+        } else {
+            super::resume_guard::apply(&mut spec);
+        }
         let git = crate::git_protection::GitProtection::prepare(store, attempt.task_id)?;
         if let Some(git) = &git {
             git.environment(&mut spec)?;
@@ -903,6 +908,13 @@ impl CodexAttempt {
             .get("config")
             .context("Codex effective configuration is unavailable")?;
         runtime::settings(config, false)?;
+        if this.tools.lead {
+            runtime::lead_settings(config)?;
+        } else {
+            super::resume_guard::verify_config(config)?;
+            let hooks = this.rpc(store, "hooks/list", json!({"cwds":[&workspace]}))?;
+            super::resume_guard::verify_list(&hooks)?;
+        }
         this.state.storage = Some(super::cleanup::Storage::capture(
             &discovery.executable,
             &initialized,

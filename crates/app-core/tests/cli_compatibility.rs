@@ -45,6 +45,7 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
             "0.153.4",
             vec![
                 ("missing-account-protocol", "account and usage queries"),
+                ("missing-hook-protocol", "hook trust query"),
                 ("missing-approval-protocol", "tool approval requests"),
                 ("missing-fallback-protocol", "model fallback isolation"),
                 (
