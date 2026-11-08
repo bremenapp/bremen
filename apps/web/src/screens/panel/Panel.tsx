@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { basename, dirname } from "../../app/format";
 import type { TaskView } from "../../app/taskView";
 import { useCanAct } from "../paneHooks";
-import { showPaneTab, togglePane, type Panel, type PaneTab, type PanelFile } from "../../app/pane";
+import { showPaneTab, toggleTerminal, togglePane, type Panel, type PaneTab, type PanelFile } from "../../app/pane";
 import { previewKind, previewURL } from "../../app/preview";
 import { removeComments, reviewMessage, reviews, type ReviewBasis } from "../../app/review";
 import { useStore } from "../../app/store";
@@ -18,23 +18,34 @@ import { FilePreview } from "../../ui/FilePreview";
 import { RoleTile } from "../../ui/RoleTile";
 import { Button, Glyph, Icon, Spinner } from "../../ui/common";
 import { showMenu } from "../../ui/menu";
+import { TerminalView } from "./Terminal";
 
 const NO_FILES: readonly FileChange[] = [];
 
-// The button at the right end of the header opens and closes the panel: on the
-// task's header while the panel is closed, on the panel's while it is open, so it
-// does not move.
-export function PaneButton({ panel, open }: { panel: Panel; open: boolean }) {
+// The buttons at the right end of the header open and close the panel and the
+// terminal, each on its own: on the task's header while the right column is
+// closed, on the column's while it is open, so they do not move. A task with
+// no folder has the terminal only.
+export function ColumnButtons({ column, panel, terminal, bare }: { column: Panel; panel: boolean; terminal: boolean; bare: boolean }) {
   return (
-    <Button tactile="plain" class={`pane-button${open ? " open" : ""}`} onClick={() => togglePane(panel)}
-      tip={open ? "Hide panel, ⌥⌘0" : "Show panel, ⌥⌘0"} aria-label={open ? "Hide Panel" : "Show Panel"}>
-      <Glyph kind="panel" size={16} />
-    </Button>
+    <span class="column-buttons">
+      <Button tactile="plain" class={`pane-button${terminal ? " open" : ""}`} onClick={() => toggleTerminal(column)}
+        tip={terminal ? "Hide terminal, ⌃`" : "Show terminal, ⌃`"} aria-label={terminal ? "Hide Terminal" : "Show Terminal"}>
+        <Glyph kind="terminal" size={16} />
+      </Button>
+      {bare ? null : (
+        <Button tactile="plain" class={`pane-button panel-glyph${panel ? " open" : ""}`} onClick={() => togglePane(column)}
+          tip={panel ? "Hide panel, ⌥⌘0" : "Show panel, ⌥⌘0"} aria-label={panel ? "Hide Panel" : "Show Panel"}>
+          <Glyph kind="panel" size={16} />
+        </Button>
+      )}
+    </span>
   );
 }
 
-export function TaskPanel({ view, file, select }: {
-  view: TaskView; file: PanelFile; select: (file: PanelFile) => void;
+// The right column: the panel above, the terminal below, or either alone.
+export function TaskPanel({ view, file, select, panel, terminal, bare }: {
+  view: TaskView; file: PanelFile; select: (file: PanelFile) => void; panel: boolean; terminal: boolean; bare: boolean;
 }) {
   const files = useStore(view.store, (s) => s.changes?.files) ?? NO_FILES;
   const root = useStore(view.store, (s) => view.openWorkspacePath(s));
@@ -74,15 +85,20 @@ export function TaskPanel({ view, file, select }: {
     </button>
   );
   return (
-    <aside class={`panel sheet-screen${file ? " reading" : ""}`} aria-label="Panel">
-      <header class="panel-bar" role="tablist">
-        {tabButton("Plan", "plan")}
-        {tabButton("Changes", "changes", files.length)}
+    <aside class={`panel sheet-screen${file || terminal ? " reading" : ""}`} aria-label="Panel">
+      <header class="panel-bar" role={panel ? "tablist" : undefined}>
+        {panel ? tabButton("Plan", "plan") : null}
+        {panel ? tabButton("Changes", "changes", files.length) : null}
         <span class="spacer" />
-        <PaneButton panel={view.panel} open />
+        <ColumnButtons column={view.panel} panel={panel} terminal={terminal} bare={bare} />
       </header>
-      {body}
-      {tab === "changes" ? <ReviewBar view={view} /> : null}
+      {panel ? (
+        <div class={`panel-part${terminal ? " above" : ""}`}>
+          {body}
+          {tab === "changes" ? <ReviewBar view={view} /> : null}
+        </div>
+      ) : null}
+      {terminal ? <TerminalView view={view} below={panel} /> : null}
     </aside>
   );
 }

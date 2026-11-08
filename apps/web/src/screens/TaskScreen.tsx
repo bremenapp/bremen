@@ -1,5 +1,6 @@
 // A task: its header, the conversation or a role's, what sits under it, and
-// the panel beside it. Split view shows two, side by side, each with its own.
+// the right column beside it with the panel, the terminal or both. Split view
+// shows two, side by side, each with its own.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { AppModel } from "../app/model";
 import { showPaneFile, type PanelFile } from "../app/pane";
@@ -11,7 +12,7 @@ import { Button, Glyph, Icon } from "../ui/common";
 import { PathLinksContext, type PathLinks } from "../ui/Markdown";
 import { ErrorLine } from "../ui/messageBox";
 import { Composer, LeadStopRow, ServerStrip, UsageStrip } from "./Composer";
-import { PaneButton, TaskPanel } from "./panel/Panel";
+import { ColumnButtons, TaskPanel } from "./panel/Panel";
 import { Result } from "./thread/Result";
 import { RoleConversation } from "./thread/RoleConversation";
 import { Thread } from "./thread/Thread";
@@ -56,7 +57,9 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
   // goes back to the Lead conversation.
   const [role, setRole] = useState<string | null>(null);
   const show = (next: PanelFile) => showPaneFile(task.panel, next);
-  const shows = open && !bare;
+  const terminal = useStore(task.panel, (s) => s.terminal);
+  const panel = open && !bare;
+  const shows = panel || terminal;
   const links = usePathLinks(task, bare ? null : show);
   return (
     <PaneContext.Provider value={task}>
@@ -73,8 +76,8 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
                   <Glyph kind="globe" />
                 </Button>
               )}
-              {/* Open, the panel's header holds this button in the same window corner. */}
-              {!bare && !open ? <PaneButton panel={task.panel} open={false} /> : null}
+              {/* Open, the column's header holds these buttons in the same window corner. */}
+              {shows ? null : <ColumnButtons column={task.panel} panel={false} terminal={false} bare={bare} />}
               {close ? (
                 <Button tactile="ghost" class="screen-bar-action" tip="Close" aria-label={`Close ${title}`} onClick={close}>
                   <Icon name="xmark" size={11} />
@@ -89,7 +92,10 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
             )}
             <TaskBottom task={task} strip={role === null} />
           </div>
-          {shows ? <TaskPanel view={task} file={file} select={(next) => task.panel.set({ file: next })} /> : null}
+          {shows ? (
+            <TaskPanel view={task} file={panel ? file : null} select={(next) => task.panel.set({ file: next })}
+              panel={panel} terminal={terminal} bare={bare} />
+          ) : null}
         </div>
       </PathLinksContext.Provider>
     </PaneContext.Provider>

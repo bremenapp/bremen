@@ -1,4 +1,5 @@
-// A pane's right panel: whether it is open, its tab and the file it shows.
+// A pane's right column: whether the panel is open, its tab and the file it
+// shows, and whether the terminal shows under it.
 import type { FileChange } from "../native/types";
 import type { ReviewBasis } from "./review";
 import { Store } from "./store";
@@ -17,13 +18,15 @@ export interface PanelState {
   readonly open: boolean;
   readonly tab: PaneTab;
   readonly file: PanelFile;
+  readonly terminal: boolean;
 }
 export type Panel = Store<PanelState>;
 
-// Each split pane has its own panel. A pane that changes task keeps whether
-// the panel is open and its tab; the file belongs to the task and closes.
+// Each split pane has its own column. A pane that changes task keeps whether
+// the panel and terminal show and the panel's tab; the file belongs to the
+// task and closes.
 export function newPanel(from?: PanelState): Panel {
-  return new Store<PanelState>({ open: from?.open ?? false, tab: from?.tab ?? "changes", file: null });
+  return new Store<PanelState>({ open: from?.open ?? false, tab: from?.tab ?? "changes", file: null, terminal: from?.terminal ?? false });
 }
 export function togglePane(panel: Panel): void {
   panel.set({ open: !panel.state.open, file: null });
@@ -34,4 +37,8 @@ export function showPaneTab(panel: Panel, tab: PaneTab): void {
 }
 export function showPaneFile(panel: Panel, file: PanelFile): void {
   panel.set({ open: true, file });
+}
+// Hiding the terminal keeps its shell; only the task's end closes it.
+export function toggleTerminal(panel: Panel): void {
+  panel.set({ terminal: !panel.state.terminal });
 }

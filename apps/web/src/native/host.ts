@@ -140,7 +140,7 @@ export interface ShellEvents {
   // The window was shown or hidden, or the app changed activity.
   visibility: { visible: boolean; active: boolean };
   // Menu commands.
-  command: "newTask" | "togglePane" | "showPlan" | "showChanges" | "openSettings" | "openBrowser"
+  command: "newTask" | "togglePane" | "toggleTerminal" | "showPlan" | "showChanges" | "openSettings" | "openBrowser"
     | "nextNeedingUser" | "focusMessage" | "quit";
   // ⌘1–9: the nth task the sidebar shows, from 1.
   "open-shown-task": number;

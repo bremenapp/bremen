@@ -374,7 +374,8 @@ export function ServerStrip({ task }: { task: TaskView }) {
   const servers = useStore(task.store, (s) => s.servers);
   useEffect(() => {
     const read = () => {
-      if (task.store.state.control?.running === true || task.store.state.servers.length > 0) task.loadServers();
+      // A shell on screen can start a server while the model is idle.
+      if (task.store.state.control?.running === true || task.store.state.servers.length > 0 || task.panel.state.terminal) task.loadServers();
     };
     read();
     const timer = setInterval(read, 5000);
@@ -385,8 +386,10 @@ export function ServerStrip({ task }: { task: TaskView }) {
     <div class="server-strip">
       {servers.map((server, index) => (
         <div key={index} class="server-row">
-          <RoleTile symbol={server.role?.symbol ?? "code"} size={22} />
-          <span class="server-name">{server.role?.name ?? "Server"}</span>
+          {server.owner === "terminal" ? (
+            <span class="server-terminal"><Glyph kind="terminal" size={13} /></span>
+          ) : <RoleTile symbol={server.role?.symbol ?? "code"} size={22} />}
+          <span class="server-name">{server.owner === "terminal" ? "Terminal" : server.role?.name ?? "Server"}</span>
           <span class="server-endpoints selectable">{server.endpoints.map((e) => `${e.address}:${e.port}`).join(", ")}</span>
           <span class="spacer" />
           {server.endpoints[0] ? (
