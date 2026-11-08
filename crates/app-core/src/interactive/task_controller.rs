@@ -99,8 +99,12 @@ pub struct Snapshot {
     pub lead_stop_reason: Option<crate::LeadStopReason>,
     pub can_run: bool,
     pub can_resume: bool,
-    pub can_ask_role: bool,
     pub can_cancel: bool,
+    /// The role call whose direct conversation stopped the Lead; the task
+    /// waits for the user until a Lead message carries it.
+    pub paused_for: Option<i64>,
+    /// Direct conversations with role calls that the Lead has not received.
+    pub direct_exchanges: Vec<flow::DirectExchange>,
     pub question: Option<String>,
     pub question_options: Vec<flow::QuestionOption>,
     /// Set while the question is an Auto team proposal awaiting approval.
@@ -145,6 +149,9 @@ pub enum Action {
         text: String,
         #[serde(default)]
         reply_to: Option<i64>,
+        /// A role call to write to directly instead of the Lead.
+        #[serde(default)]
+        to_attempt: Option<i64>,
     },
     Run {
         session: String,
@@ -471,7 +478,6 @@ impl TaskController {
                     _ => None,
                 })
             },
-            can_ask_role: false,
             can_resume: !state.closed
                 && !state.running
                 && owner.is_none()
@@ -518,6 +524,8 @@ impl TaskController {
                 None
             },
             pending_messages,
+            paused_for: flow.paused_for,
+            direct_exchanges: flow::direct_exchanges(&flow),
             pull_requests: flow.pull_requests,
         })
     }
@@ -584,10 +592,15 @@ impl TaskController {
             message_id,
             text,
             reply_to,
+            to_attempt,
             ..
         } = &action
         {
-            if !store.send_message_at(self.task_id, message_id, text, *reply_to)? {
+            let saved = match to_attempt {
+                Some(call) => store.send_message_to(self.task_id, message_id, text, *call)?,
+                None => store.send_message_at(self.task_id, message_id, text, *reply_to)?,
+            };
+            if !saved {
                 return Ok(());
             }
             state.changed();

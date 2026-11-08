@@ -694,6 +694,7 @@ impl Store {
         crate::roles::install_recommendations(&db)?;
         crate::role_stop::install(&db)?;
         crate::lead_stop_reason::install(&db)?;
+        crate::messages::install(&db)?;
         #[cfg(target_os = "macos")]
         crate::git_workspace::install_retries(&db)?;
         #[cfg(target_os = "macos")]
@@ -992,7 +993,7 @@ impl Store {
         let task = task(&tx, value.task_id)?;
         crate::git_workspace::validate_managed(&tx, &task.workspace)?;
         ensure!(
-            crate::messages::pending(&tx, task.id)? == 0,
+            crate::messages::blocking(&tx, &value)? == 0,
             PendingUserMessages
         );
         if let Some(observed) = observed {
@@ -1367,13 +1368,13 @@ impl Store {
             [task_id],
         )?;
         let question = if boundary.is_some() {
-            crate::orchestration::storage::read(&tx, task_id)?.and_then(|flow| flow.role_question)
+            crate::orchestration::storage::read(&tx, task_id)?.and_then(|flow| flow.direct)
         } else {
             None
         };
         let value = Attempt {
             question_for: question.as_ref().map(|q| q.call),
-            question_id: question.and_then(|q| q.id),
+            question_id: question.map(|q| q.id),
             id: tx.last_insert_rowid(),
             task_id,
             account_label: crate::accounts::account_label(&tx, &assignment.model)?,

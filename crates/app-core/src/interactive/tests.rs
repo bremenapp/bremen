@@ -260,6 +260,7 @@ fn poisoned_policy_finishes_the_worker_without_admitting_execution() -> Result<(
         message_id: "poisoned-policy".into(),
         text: "Continue".into(),
         reply_to: None,
+        to_attempt: None,
     })?;
     let worker = controller.execution.worker.lock().unwrap().take().unwrap();
     assert!(worker.join().is_ok(), "the worker must record its failure");
@@ -846,6 +847,6 @@ fn completed_workspace_conflict_disables_role_questions() -> Result<()> {
     assert_eq!(controller.store.outstanding_messages(id)?, 0);
     let snapshot = controller.snapshot()?;
     assert!(snapshot.workspace_conflict.is_some() && snapshot.can_cancel);
-    assert!(!snapshot.can_ask_role && !snapshot.can_run);
+    assert!(!snapshot.can_run);
     Ok(())
 }

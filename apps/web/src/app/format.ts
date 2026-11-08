@@ -56,6 +56,11 @@ export function stamp(ms: number): string {
 }
 
 // Each word's first letter up, the rest down.
+// "1 message", "2 messages".
+export function counted(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
 export function capitalized(text: string): string {
   return text.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 }

@@ -5,7 +5,7 @@ import type { ComponentChildren, JSX } from "preact";
 import { memo } from "preact/compat";
 import { useContext, useMemo, useReducer, useState } from "preact/hooks";
 import { replyFlight } from "../../app/flight";
-import { basename, clock } from "../../app/format";
+import { basename, clock, counted } from "../../app/format";
 import { questionHeadingLength, type TrunkEntry } from "../../app/thread";
 import { assetURL } from "../../native/host";
 import type { RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
@@ -161,6 +161,12 @@ function BranchView({ id, branch, summary, render, openRole }: {
               : <div class={`relay-report selectable${failed ? " failed" : ""}`}>{branch.summary}</div>}
           </Folded>
         ) : null}
+        {/* The user's direct conversation with this call stays on record here. */}
+        {branch.replies && branch.replies.length > 0 ? (
+          <button type="button" class="relay-replies" onClick={() => openRole(id)}>
+            {`You talked with ${branch.role} · ${counted(branch.replies.length, "message")}`}
+          </button>
+        ) : null}
       </div>
       {branch.state !== "now" && report ? <CopyButton text={() => report} tip="Copy report" reveal corner /> : null}
     </div>
@@ -202,7 +208,7 @@ export function attachedMessage(text: string): { body: string; files: { name: st
 // Product decision: a sent message folds after 8 lines so a long paste doesn't
 // push the thread away; Show more opens it in place.
 const FOLD_LINES = 8;
-function UserBubble({ text, delivery, flight }: { text: string; delivery: string | null; flight: boolean }) {
+export function UserBubble({ text, delivery, flight }: { text: string; delivery: string | null; flight: boolean }) {
   const message = attachedMessage(text);
   return (
     <div class="user">

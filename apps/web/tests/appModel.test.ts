@@ -47,6 +47,35 @@ test("a failed send keeps the draft and retries with the same message ID; newer 
   assert.equal(pane(model).store.state.draft, "new unsent input");
 });
 
+test("a message to a role call names it, never answers the Lead and gets its own message ID", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", withQuestion("one", "Which layout?", 5));
+  pane(model).setDraft("Use ink");
+  pane(model).sendMessage(42);
+  const direct = actionOf(host.request("action"));
+  assert.deepEqual([direct.action, direct.to_attempt, direct.reply_to], ["message", 42, undefined]);
+  await host.fail("action", "temporary failure");
+  // The same words to the Lead are a different message.
+  pane(model).sendMessage();
+  const lead = actionOf(host.request("action"));
+  assert.notEqual(lead.message_id, direct.message_id);
+  assert.deepEqual([lead.to_attempt, lead.reply_to], [undefined, 5]);
+  await host.reply("action", { control: taskView("one").control });
+});
+
+test("Send to Lead sends one fixed message to the Lead", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  model.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  pane(model).sendToLead("Design");
+  const sent = actionOf(host.request("action"));
+  assert.deepEqual([sent.text, sent.to_attempt], ["Continue with what I discussed with Design.", undefined]);
+  await host.reply("action", { control: taskView("one").control });
+});
+
 test("Run carries the session, revision and workflow revision the screen last read", async () => {
   const host = quiet(setup());
   const model = await opened(host);
@@ -238,7 +267,7 @@ test("queued messages are edited and removed by ID and the text the user saw", a
       queued: deleted ? [] : [{ message_id: 7, state: "pending", text, deleted: false, editable: true, delivered_ms: null, attempt_id: null }] },
   });
   await host.reply("open_task", received("original", 1));
-  assert.deepEqual(pane(model).store.state.queued, [{ id: 7, text: "original", editable: true }]);
+  assert.deepEqual(pane(model).store.state.queued, [{ id: 7, text: "original", editable: true, to: null }]);
   pane(model).editQueued(pane(model).store.state.queued[0]!, "edited");
   const edit = actionOf(host.request("action"));
   assert.deepEqual([edit.action, edit.message_id, edit.expected_text, edit.text], ["edit_pending_message", 7, "original", "edited"]);

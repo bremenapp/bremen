@@ -254,7 +254,9 @@ impl Store {
             action: Action::Model {
                 request: bootstrap.clone(),
             },
-            role_question: None,
+            direct: None,
+            delivered_exchange: None,
+            paused_for: None,
             source: bootstrap.clone(),
             active: None,
             feedback: String::new(),
@@ -437,15 +439,36 @@ impl Store {
                 "Files changed outside the saved work. Review them and choose Use current files."
             );
         }
+        // Messages run in order. A message to a role call becomes that role's
+        // direct turn; the Lead's messages before it go to the Lead first.
+        let (first, to_attempt, text): (i64, Option<i64>, String) = tx.query_row(
+            "SELECT id,to_attempt,text FROM user_messages WHERE task_id=?1 AND status='pending' ORDER BY id LIMIT 1",
+            [task.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        if let Some(call) = to_attempt {
+            let mut next = flow.clone();
+            next.active = None;
+            super::direct::begin(&tx, &mut next, first, call, &text)?;
+            update(&tx, &mut next)?;
+            tx.commit()?;
+            *flow = next;
+            return Ok(true);
+        }
         let crew = crate::limits::effective_execution(&tx, task.id)?;
         let request = lead_request(
             &crew,
             flow,
             "Continue with the new user messages and saved work.",
         )?;
-        let last: i64 = tx.query_row(
-            "SELECT max(id) FROM user_messages WHERE task_id=?1 AND status='pending'",
+        let next_direct: Option<i64> = tx.query_row(
+            "SELECT min(id) FROM user_messages WHERE task_id=?1 AND status='pending' AND to_attempt IS NOT NULL",
             [task.id],
+            |r| r.get(0),
+        )?;
+        let last: i64 = tx.query_row(
+            "SELECT max(id) FROM user_messages WHERE task_id=?1 AND status='pending' AND to_attempt IS NULL AND id<?2",
+            params![task.id, next_direct.unwrap_or(i64::MAX)],
             |r| r.get(0),
         )?;
         let mut next = flow.clone();
@@ -457,7 +480,7 @@ impl Store {
         next.feedback.clear();
         next.source = request.clone();
         next.orchestration_request = Some(request.clone());
-        next.role_question = None;
+        next.direct = None;
         next.action = Action::Model { request };
         next.active = None;
         // Re-editing an older applied message must not hide newer unsent input.
@@ -475,8 +498,8 @@ impl Store {
             )?;
         }
         tx.execute(
-            "UPDATE user_messages SET status='applied' WHERE task_id=?1 AND status='pending'",
-            [task.id],
+            "UPDATE user_messages SET status='applied' WHERE task_id=?1 AND status='pending' AND to_attempt IS NULL AND id<=?2",
+            params![task.id, last],
         )?;
         store::state(&tx, task.id, TaskState::Waiting)?;
         update(&tx, &mut next)?;

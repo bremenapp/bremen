@@ -86,8 +86,8 @@ export function control(extra: Record<string, unknown> = {}): Record<string, unk
   return {
     session: "s1", revision: 1, workflow_revision: 1, running: false, cancelling: false, recovering: false,
     recovery: null, recovery_detail: null, workspace_conflict: null, pending: null, status: null, can_run: false,
-    can_ask_role: false, can_cancel: false, question: null, question_options: [], crew: { id: 1, revision: 1 }, awaiting_team: false, next_instruction: null,
-    limit_question: null, waiting_until: null, pending_messages: 0, ...extra,
+    can_cancel: false, question: null, question_options: [], crew: { id: 1, revision: 1 }, awaiting_team: false, next_instruction: null,
+    limit_question: null, waiting_until: null, pending_messages: 0, paused_for: null, direct_exchanges: [], ...extra,
   };
 }
 export function view(items: unknown[] = [], extra: Record<string, unknown> = {}): Record<string, unknown> {

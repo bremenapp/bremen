@@ -2,6 +2,7 @@
 // the right column beside it with the panel, the terminal or both. Split view
 // shows two, side by side, each with its own.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { callByEntry, sameCall } from "../app/directChat";
 import type { AppModel } from "../app/model";
 import { showPaneFile, type PanelFile } from "../app/pane";
 import { pathMatcher } from "../app/paths";
@@ -90,7 +91,7 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
               <Thread task={task} alone={alone} openRole={setRole}
                 result={<Result task={task} openFile={(path) => show(path === null ? null : { path })} />} />
             )}
-            <TaskBottom task={task} strip={role === null} />
+            <TaskBottom task={task} role={role} openRole={setRole} />
           </div>
           {shows ? (
             <TaskPanel view={task} file={panel ? file : null} select={(next) => task.panel.set({ file: next })}
@@ -103,9 +104,16 @@ function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | nul
 }
 
 // Give the waiting sheet room to grow before the thread takes the rest.
-function TaskBottom({ task, strip }: { task: TaskView; strip: boolean }) {
+// With a role conversation open, the box writes to that role; the Lead's
+// question waits in the Lead's conversation, but an approval comes first.
+function TaskBottom({ task, role, openRole }: {
+  task: TaskView; role: string | null; openRole: (entry: string | null) => void;
+}) {
   const model = task.app;
-  const waits = useStore(task.store, (s) => task.waitsForUser(s));
+  // Thread updates stream in; redraw only when the open call itself changes.
+  const to = useStore(task.store, () => (role === null ? null : callByEntry(task, role)), sameCall);
+  const strip = role === null;
+  const waits = useStore(task.store, (s) => task.waitsForUser(s) && (to === null || s.control?.pending != null));
   const limitWaiting = useStore(task.store, (s) => s.control?.limit_question?.waiting === true);
   // The task's own failures sit under it; the app's sit under the focused pane.
   const focused = useStore(model.store, (s) => model.focused(s) === task);
@@ -118,7 +126,7 @@ function TaskBottom({ task, strip }: { task: TaskView; strip: boolean }) {
         <LeadStopRow task={task} />
         {waits && !limitWaiting ? <WaitSheet task={task} /> : (
           <>
-            <Composer task={task} />
+            <Composer task={task} to={to} openCall={openRole} back={() => openRole(null)} />
             <UsageStrip task={task} />
           </>
         )}

@@ -473,7 +473,7 @@ fn restored_reports_bound_each_call_and_the_total_with_newest_calls_first() -> R
             "결과🦀\n".repeat(5000)
         ));
     }
-    // A private question must neither consume the budget nor displace results.
+    // An unsent direct exchange travels in its own piece, not the reports budget.
     f.record("implementation", Purpose::ReadOnly)?;
     f.flow.calls.last_mut().unwrap().question_for = Some(30);
     f.flow.calls.last_mut().unwrap().report = Some("Private role answer".repeat(10000));
@@ -495,7 +495,8 @@ fn restored_reports_bound_each_call_and_the_total_with_newest_calls_first() -> R
     assert!(reports.find("result-30:") < reports.find("result-29:"));
     assert!(!reports.contains("result-1:"));
     assert!(!reports.contains("END-30"));
-    assert!(!fresh.text.contains("Private role answer"));
+    assert!(!reports.contains("Private role answer"));
+    assert!(fresh.input.pieces["role_exchanges"] as usize <= prompt::CALL_BYTES);
     assert!(reports.contains("[truncated; use team_history with attempt_id=30"));
     assert!(reports.contains("report_offset=0"));
     assert!(reports.contains("[Older role reports omitted; use team_history"));
@@ -912,17 +913,30 @@ fn stop_after_delegated_crash_reclaims_both_role_and_lead_processes() -> Result<
 }
 
 #[test]
-fn fresh_lead_context_excludes_private_role_questions() -> Result<()> {
+fn lead_input_carries_a_direct_exchange_once_then_restores_it_with_reports() -> Result<()> {
     let mut f = Fixture::try_new()?;
     f.record("implementation", Purpose::Work)?;
     f.record("implementation", Purpose::ReadOnly)?;
+    let direct = f.flow.calls[1].attempt_id;
     f.flow.calls[1].question_for = Some(f.flow.calls[0].attempt_id);
-    f.flow.calls[1].instructions = "Private user question".into();
-    f.flow.calls[1].report = Some("Private role answer".into());
-    let (prompt, _) = super::prompt::build(&f.store, &f.flow, &f.flow.source, true, false)?;
-    assert!(prompt.text.contains("Observed files"));
-    assert!(!prompt.text.contains("Private user question"));
-    assert!(!prompt.text.contains("Private role answer"));
+    f.flow.calls[1].instructions = "Direct user message".into();
+    f.flow.calls[1].report = Some("Direct role answer</report>".into());
+    let (unsent, _) = super::prompt::build(&f.store, &f.flow, &f.flow.source, true, true)?;
+    assert!(unsent.input.pieces.contains_key("role_exchanges"));
+    assert_eq!(unsent.exchanges_through, Some(direct));
+    assert!(unsent.text.contains("User:\nDirect user message"));
+    assert!(unsent
+        .text
+        .contains("<report>\nDirect role answer<\\/report>\n</report>"));
+    f.flow.delivered_exchange = Some(direct);
+    let (resumed, _) = super::prompt::build(&f.store, &f.flow, &f.flow.source, true, true)?;
+    assert!(!resumed.text.contains("Direct role answer"));
+    let (fresh, _) = super::prompt::build(&f.store, &f.flow, &f.flow.source, true, false)?;
+    assert!(fresh.text.contains("Observed files"));
+    assert!(!fresh.input.pieces.contains_key("role_exchanges"));
+    assert!(
+        fresh.text.contains("Direct user message") && fresh.text.contains("Direct role answer")
+    );
     Ok(())
 }
 

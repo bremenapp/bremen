@@ -161,6 +161,9 @@ pub struct MessageDelivery {
     pub state: Option<MessageDeliveryState>,
     pub delivered_ms: Option<i64>,
     pub attempt_id: Option<i64>,
+    /// The role call the user wrote to directly; None is the Lead.
+    #[serde(default)]
+    pub to_attempt: Option<i64>,
 }
 
 pub(super) fn assigned(db: &Connection, task: i64, role: &str) -> Result<Option<String>> {
@@ -368,34 +371,29 @@ pub(crate) fn page_facts(
     }
     let mut receipts = Vec::new();
     for id in messages {
-        let (status, delivery, at, attempt, text, deleted): (
-            String,
-            Option<String>,
-            Option<i64>,
-            Option<i64>,
-            Option<String>,
-            bool,
-        ) = db.query_row("SELECT status,delivery,delivered_ms,delivered_attempt_id,text,deleted FROM user_messages WHERE task_id=?1 AND id=?2", params![task,id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?;
+        let (status, delivery, mut receipt): (String, Option<String>, MessageDelivery) = db.query_row("SELECT status,delivery,delivered_ms,delivered_attempt_id,text,deleted,to_attempt FROM user_messages WHERE task_id=?1 AND id=?2", params![task,id], |r| Ok((r.get(0)?, r.get(1)?, MessageDelivery {
+            text: r.get(4)?,
+            editable: false,
+            deleted: r.get(5)?,
+            message_id: id,
+            state: None,
+            delivered_ms: r.get(2)?,
+            attempt_id: r.get(3)?,
+            to_attempt: r.get(6)?,
+        })))?;
         // Stopping the workflow cannot undo a provider's delivery receipt.
         // Unknown delivery remains unknown, even after cancellation.
-        let state = match delivery.as_deref() {
+        receipt.state = match delivery.as_deref() {
             Some("delivered") => Some(MessageDeliveryState::Delivered),
             Some("handled") => Some(MessageDeliveryState::Handled),
             Some("pending") if status == "cancelled" => Some(MessageDeliveryState::Cancelled),
             Some("pending") => Some(MessageDeliveryState::Pending),
             _ => None,
         };
-        receipts.push(MessageDelivery {
-            text,
-            deleted,
-            editable: matches!(status.as_str(), "pending" | "applied")
-                && delivery.as_deref() == Some("pending")
-                && !deleted,
-            message_id: id,
-            state,
-            delivered_ms: at,
-            attempt_id: attempt,
-        });
+        receipt.editable = matches!(status.as_str(), "pending" | "applied")
+            && delivery.as_deref() == Some("pending")
+            && !receipt.deleted;
+        receipts.push(receipt);
     }
     Ok((chapters, checks, receipts))
 }

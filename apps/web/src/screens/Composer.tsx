@@ -3,7 +3,8 @@
 // running, and how long the task worked.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { replyFlight, stillMotion } from "../app/flight";
-import { clock, countdown, modelTitle, tokenCount } from "../app/format";
+import { clock, countdown, counted, modelTitle, tokenCount } from "../app/format";
+import { callByAttempt, type RoleCallEntry } from "../app/directChat";
 import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
@@ -18,17 +19,69 @@ import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 import { useCanAct, useFocusedKey } from "./paneHooks";
 
 // The message box. Who works sits on the line under it; where lives in the panel.
-export function Composer({ task }: { task: TaskView }) {
+// With a role conversation open, the box writes to that role call directly.
+export function Composer({ task, to = null, openCall, back }: {
+  task: TaskView; to?: RoleCallEntry | null; openCall: (entry: string) => void; back: () => void;
+}) {
   const queued = useStore(task.store, (s) => s.queued);
   return (
     <div class="composer">
       {queued.length > 0 ? <QueueTray task={task} queued={queued} /> : null}
-      <MessageField task={task} />
+      <HandBack task={task} to={to} back={back} />
+      <MessageField task={task} to={to} openCall={openCall} />
     </div>
   );
 }
 
-function MessageField({ task }: { task: TaskView }) {
+// Product decision: once a role answers the user directly, this line stays
+// until the conversation goes to the Lead. The app never guesses when the
+// conversation is over. A conversation that stopped the Lead's work says so,
+// in the role's conversation and in the Lead's.
+function HandBack({ task, to, back }: { task: TaskView; to: RoleCallEntry | null; back: () => void }) {
+  const control = useStore(task.store, (s) => s.control);
+  const canAct = useCanAct(task);
+  const paused = control?.paused_for ?? null;
+  const call = to ?? (paused === null ? null : callByAttempt(task, paused));
+  if (!control || !call) return null;
+  const unsent = control.direct_exchanges.some((e) => e.call === call.attempt);
+  if (!unsent && paused !== call.attempt) return null;
+  return (
+    <div class="hand-back">
+      <span class="hand-back-text">
+        {paused === call.attempt ? `Paused while you talk with ${call.role}.` : "Lead hasn't seen this conversation."}
+      </span>
+      <Button tactile="ghost" class="hand-back-send" disabled={!canAct}
+        onClick={() => task.sendToLead(call.role, back)}>Send to Lead</Button>
+    </div>
+  );
+}
+
+// Direct conversations the Lead has not received yet go with the next
+// message to the Lead; each chip opens its role conversation.
+const NO_EXCHANGES: readonly { call: number; messages: number }[] = [];
+function ExchangeChips({ task, openCall }: { task: TaskView; openCall: (entry: string) => void }) {
+  const exchanges = useStore(task.store, (s) => s.control?.direct_exchanges ?? NO_EXCHANGES);
+  const calls = exchanges.flatMap((e) => {
+    const call = callByAttempt(task, e.call);
+    return call ? [{ call, messages: e.messages }] : [];
+  });
+  if (calls.length === 0) return null;
+  return (
+    <div class="exchange-chips">
+      {calls.map(({ call, messages }) => (
+        <button key={call.attempt} type="button" class="exchange-chip" onClick={() => openCall(call.entry)}
+          data-tip={`Your conversation with ${call.role} goes with your next message to the Lead.`}>
+          <RoleTile symbol={call.symbol} size={16} />
+          <span>{call.role} · {counted(messages, "message")}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function MessageField({ task, to, openCall }: {
+  task: TaskView; to: RoleCallEntry | null; openCall: (entry: string) => void;
+}) {
   const model = task.app;
   const s = useStore(task.store, (state) => state);
   const alone = useStore(model.store, (state) => model.aloneRole(task.id, state));
@@ -43,6 +96,8 @@ function MessageField({ task }: { task: TaskView }) {
   const mentions = useMentions(model, bare ? null : s.workspace?.path ?? null, field, (text) => task.setDraft(text));
   const mentionsNow = useRef(mentions);
   mentionsNow.current = mentions;
+  const toNow = useRef(to);
+  toNow.current = to;
 
   // Return sends, Shift- or Option-Return adds a line, with a Hangul syllable
   // still being composed committed first.
@@ -52,7 +107,9 @@ function MessageField({ task }: { task: TaskView }) {
     return sendsOnReturn(element, () => {
       task.setDraft(element.value);
       const state = task.store.state;
-      if (task.canAct() && (state.draft.trim() !== "" || state.attachments.length > 0)) task.sendMessage();
+      if (task.canAct() && (state.draft.trim() !== "" || state.attachments.length > 0)) {
+        task.sendMessage(toNow.current?.attempt);
+      }
     }, () => mentionsNow.current.open());
   }, []);
   // The model's draft wins when it changes from outside: a sent message, a
@@ -82,7 +139,7 @@ function MessageField({ task }: { task: TaskView }) {
     if (event.key === "Enter" && event.metaKey && !composingKey(event)) {
       event.preventDefault();
       task.setDraft(element.value);
-      if (sendable) task.sendMessage();
+      if (sendable) task.sendMessage(to?.attempt);
       return;
     }
     // Plain Tab copies the suggestion into an empty draft; it never sends.
@@ -100,8 +157,9 @@ function MessageField({ task }: { task: TaskView }) {
           <span class="tab-key">Tab</span>
         </div>
       ) : s.draft === "" ? (
-        // The box names who reads the message: the Lead, or the one role at work.
-        <div class="editor-hint">{alone ? `Message ${alone.name}` : "Message Lead"}</div>
+        // The box names who reads the message: the Lead, the role call open
+        // here, or the one role at work.
+        <div class="editor-hint">{`Message ${to?.role ?? alone?.name ?? "Lead"}`}</div>
       ) : null}
       <textarea
         ref={field}
@@ -129,16 +187,24 @@ function MessageField({ task }: { task: TaskView }) {
       <SendButton stops on />
     </Button>
   ) : (
-    <Button tactile="solid" class="send" disabled={!sendable} tip="↩ to send, ⇧↩ for a new line" aria-label="Send"
-      onClick={() => task.sendMessage()}>
+    <Button tactile="solid" class="send" disabled={!sendable} tip="↩ to send, ⇧↩ for a new line"
+      aria-label={to ? `Send to ${to.role}` : "Send"} onClick={() => task.sendMessage(to?.attempt)}>
       <SendButton on={sendable} />
     </Button>
   );
   return (
     <div class="input-card message-card" data-attach="task" data-task={task.id}>
       {mentions.list}
+      {to ? null : <ExchangeChips task={task} openCall={openCall} />}
       <AttachmentChips items={s.attachments} remove={(id) => task.removeAttachment(id)} />
       <div class="message-row bottom">
+        {/* Product decision: the recipient sits inside the card, not only in the hint. */}
+        {to ? (
+          <span key={to.attempt} class="recipient" data-tip={`Writes to ${to.role} directly`}>
+            <RoleTile symbol={to.symbol} size={20} />
+            <span class="recipient-name">{to.role}</span>
+          </span>
+        ) : null}
         {editor}
         {button}
       </div>
@@ -169,6 +235,7 @@ function QueueTray({ task, queued }: { task: TaskView; queued: readonly QueuedMe
             }} />
           ) : (
             <div class="queue-line">
+              <QueueRecipient task={task} to={item.to} />
               <span class="queue-text">{item.text}</span>
               {item.editable ? (
                 <span class="queue-actions">
@@ -183,6 +250,17 @@ function QueueTray({ task, queued }: { task: TaskView; queued: readonly QueuedMe
         </div>
       ))}
     </div>
+  );
+}
+
+// A message to a role call carries that role's tile; the Lead's carry none.
+function QueueRecipient({ task, to }: { task: TaskView; to: number | null }) {
+  const call = to === null ? null : callByAttempt(task, to);
+  if (!call) return null;
+  return (
+    <span class="queue-recipient" data-tip={`To ${call.role}`} aria-label={`To ${call.role}`}>
+      <RoleTile symbol={call.symbol} size={16} />
+    </span>
   );
 }
 

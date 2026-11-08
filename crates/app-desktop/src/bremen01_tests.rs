@@ -1043,6 +1043,7 @@ fn native_call_snapshots_restore_undo_and_next_chat_input() -> Result<()> {
             message_id: "after-restore".into(),
             text: "Continue".into(),
             reply_to: None,
+            to_attempt: None,
         },
     )?;
     approve_fixture_file(&mut host)?;
