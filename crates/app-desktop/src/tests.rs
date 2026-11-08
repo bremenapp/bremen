@@ -3133,7 +3133,7 @@ fn connection_progress_arrives_before_metadata_finishes_and_preserves_policy() -
     fs::write(root.join("models-release"), "")?;
     let done = connection_result(&mut host)?;
     assert_eq!(done["connection"]["stage"], "connected");
-    assert_eq!(done["connection"]["cli_version"], "0.164.0");
+    assert_eq!(done["connection"]["cli_version"], "0.166.0");
     assert_eq!(
         done["connection"]["compatibility"]["status"],
         "tested_version"
@@ -3155,7 +3155,7 @@ fn connection_progress_arrives_before_metadata_finishes_and_preserves_policy() -
 fn connection_evidence_is_saved_per_account_and_home_does_not_probe_cli() -> Result<()> {
     let (p, mut host) = fixture()?;
     let initial = host.home(None)?;
-    assert_eq!(initial["clients"][0]["cli_version"], "0.164.0");
+    assert_eq!(initial["clients"][0]["cli_version"], "0.166.0");
     assert_eq!(
         initial["clients"][0]["compatibility"]["status"],
         "tested_version"

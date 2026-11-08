@@ -7,7 +7,7 @@ On a tested-version change, recapture with that release and review the diff;
 never relabel an old capture. Rust tests bind captures to the tested versions.
 
 Sources: https://developers.openai.com/codex/app-server
-https://github.com/openai/codex/tree/rust-v0.164.0/codex-rs/app-server
+https://github.com/openai/codex/tree/rust-v0.166.0/codex-rs/app-server
 https://code.claude.com/docs/en/cli-reference
 Help/version are stdout verbatim. RPC errors are decoded JSON with request IDs
 removed; messages, code and data are untouched. Only disposable local threads
