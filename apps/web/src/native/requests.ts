@@ -4,7 +4,7 @@
 import { json, str, type JSONValue, type Schema } from "./schema";
 import {
   AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
-  AttemptSnapshotsReply, ChatSettingsReply, ConnectionReply, CreatedTaskReply, CrewsReply, DetachReply,
+  AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, ConnectionReply, CreatedTaskReply, CrewsReply, DetachReply,
   ExecutionSnapshot, HomeReply, ProjectInfoReply, RoleRevision, ShutdownReply, ShutdownStatus, StateReply,
   StorageStatus, TaskCreation, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, TrashReply,
   WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
@@ -115,8 +115,9 @@ export const requests = {
   // Existing task snapshots and running executions keep their original value.
   setTaskExtensions: (enabled: boolean) => request("set_task_extensions", HomeReply, { enabled }),
   storage: () => request("storage", StorageStatus),
-  openTask: (taskID: number) => request("open_task", TaskViewReply, { task_id: taskID }),
-  prepareTask: (taskID: number) => request("prepare_task", TaskViewReply, { task_id: taskID }),
+  // `replace` is the task the same pane showed before; its view closes. The other split pane's view stays.
+  openTask: (taskID: number, replace?: number) => request("open_task", TaskViewReply, { task_id: taskID, replace }),
+  prepareTask: (taskID: number, replace?: number) => request("prepare_task", TaskViewReply, { task_id: taskID, replace }),
   poll: (taskID: number, session: string, sinceRevision?: number, reportRevision?: number) =>
     request("poll", TaskViewReply, {
       task_id: taskID, session, since_revision: sinceRevision, report_revision: reportRevision,
@@ -179,6 +180,7 @@ export const requests = {
     request("attempt_diff", AttemptDiffReply, { task_id: taskID, session, attempt_id: attemptID }),
   diff: (taskID: number, session: string) => request("diff", WorkspaceChanges, { task_id: taskID, session }),
   detach: () => request("detach", DetachReply),
+  closeView: (taskID: number) => request("close_view", CloseViewReply, { task_id: taskID }),
   shutdown: () => request("shutdown", ShutdownReply),
   taskPlan: (taskID: number) => request("task_plan", TaskPlanData, { task_id: taskID }),
   renameTask: (taskID: number, title: string) => request("rename_task", HomeReply, { task_id: taskID, title }),

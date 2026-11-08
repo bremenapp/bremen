@@ -6,13 +6,15 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { composingKey } from "../../ui/sendsOnReturn";
 
 type Action = "show" | "next" | "previous" | "selection";
-let handler: ((action: Action) => void) | null = null;
-// The shell's Find items arrive here; the thread on screen answers them.
+// One find bar per thread on screen; in split view the focused pane's answers.
+const handlers = new Set<{ focused: () => boolean; act: (action: Action) => void }>();
+// The shell's Find items arrive here.
 export function find(action: Action): void {
-  handler?.(action);
+  const all = [...handlers];
+  (all.find((h) => h.focused()) ?? all[0])?.act(action);
 }
 
-export function FindBar({ scope }: { scope: RefObject<HTMLElement> }) {
+export function FindBar({ scope, focused }: { scope: RefObject<HTMLElement>; focused: () => boolean }) {
   const [shown, setShown] = useState(false);
   const [query, setQuery] = useState("");
   const [count, setCount] = useState({ current: -1, total: 0 });
@@ -76,8 +78,10 @@ export function FindBar({ scope }: { scope: RefObject<HTMLElement> }) {
     repaint();
   };
 
+  const owner = useRef(focused);
+  owner.current = focused;
   useEffect(() => {
-    handler = (action) => {
+    const entry = { focused: () => owner.current(), act: (action: Action) => {
       if (action === "selection") {
         const selected = getSelection()?.toString().trim();
         if (selected) {
@@ -96,9 +100,10 @@ export function FindBar({ scope }: { scope: RefObject<HTMLElement> }) {
         return;
       }
       step(action === "previous" ? -1 : 1);
-    };
+    } };
+    handlers.add(entry);
     return () => {
-      handler = null;
+      handlers.delete(entry);
       CSS.highlights.delete("find");
       CSS.highlights.delete("find-now");
     };

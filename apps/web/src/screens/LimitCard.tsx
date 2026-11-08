@@ -10,16 +10,19 @@ import {
   type LimitFacts, type LimitPick,
 } from "../app/effort";
 import { modelTitle, sameModel, stamp, usageWindowLabel } from "../app/format";
-import { type AppModel, providers } from "../app/model";
-import { useStoreKeys } from "../app/store";
+import { providers } from "../app/model";
+import type { TaskView } from "../app/taskView";
+import { useStore, useStoreKeys } from "../app/store";
 import type { Effort, LimitQuestion, ModelIdentity, ProviderUsage } from "../native/types";
 import { Chooser } from "../ui/Chooser";
 import { Button, Icon, ProviderMark, UsageRefreshButton } from "../ui/common";
 import { RoleMark } from "../ui/RoleTile";
 
 // A changed question starts over with nothing picked (WaitSheet keys it).
-export function LimitCard({ model, question }: { model: AppModel; question: LimitQuestion }) {
-  const s = useStoreKeys(model.store, ["home", "control", "busy", "connected", "closing"]);
+export function LimitCard({ task, question }: { task: TaskView; question: LimitQuestion }) {
+  const model = task.app;
+  const s = useStoreKeys(model.store, ["home", "busy", "closing", "opened"]);
+  const t = useStore(task.store, (state) => state);
   const [pick, setPick] = useState<LimitPick | null>(null);
   const [effort, setEffort] = useState<Effort | null>(null);
 
@@ -31,7 +34,7 @@ export function LimitCard({ model, question }: { model: AppModel; question: Limi
     question,
     used: hit?.used_percent ?? null,
     cap: question.window ? capOf(question.window) : null,
-    waitingNow: question.waiting && s.control?.waiting_until != null,
+    waitingNow: question.waiting && t.control?.waiting_until != null,
   };
   const below = usageBelowLimit(facts);
   const others = question.models.filter((c) => !sameModel(c.model, question.model));
@@ -39,7 +42,7 @@ export function LimitCard({ model, question }: { model: AppModel; question: Limi
   const otherAccounts = question.models.some((c) => c.model.provider === provider && c.model.account !== account);
   const chosen = limitChosen(question, pick);
   const answer = limitAnswer(facts, pick, effort);
-  const role = model.roleLabel(question.role);
+  const role = task.roleLabel(question.role);
   const used = facts.used === null ? null : Math.round(facts.used);
   // Red only when this window passed the saved cap; a provider-side limit can stop work before it.
   const over = facts.cap !== null && facts.used !== null && facts.used >= facts.cap;
@@ -133,8 +136,8 @@ export function LimitCard({ model, question }: { model: AppModel; question: Limi
       <div class="limit-footer">
         <span class="fog">Your saved cap stays the same</span>
         <span class="spacer" />
-        <Button tactile="solid" class="limit-answer" disabled={answer === null || !model.canAct(s)}
-          onClick={() => { if (answer) model.action({ kind: "answerLimit", choice: answer }); }}>
+        <Button tactile="solid" class="limit-answer" disabled={answer === null || !task.canAct(t)}
+          onClick={() => { if (answer) task.action({ kind: "answerLimit", choice: answer }); }}>
           {limitActionTitle(pick, below)}
         </Button>
       </div>

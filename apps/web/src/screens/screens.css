@@ -91,6 +91,8 @@
   border-radius: 7px;
 }
 .task-row.selected { background-color: var(--selection); }
+/* The other split pane's task: selected, less strongly than the focused one. */
+.task-row.shown { background-color: color-mix(in srgb, var(--selection) 50%, transparent); }
 .status-icon { width: 12px; height: 12px; flex: none; display: grid; place-items: center; }
 .mark-in { display: inline-grid; place-items: center; animation: mark-in 320ms cubic-bezier(0.34, 1.4, 0.64, 1); }
 @keyframes mark-in { from { opacity: 0; transform: scale(0.4); } }
@@ -164,6 +166,17 @@
 
 /* ---- Task screen ---- */
 .task-screen { flex: 1; min-width: 0; display: flex; gap: var(--margin); }
+/* Product decision: split view gives each pane an equal half; a pane's center
+   keeps its 380pt minimum, and the window's minimum widens to fit two. */
+.task-panes { flex: 1; min-width: 0; display: flex; gap: var(--margin); }
+.task-pane { flex: 1 1 0; min-width: 0; display: flex; position: relative; container-type: inline-size; }
+/* The pane the sidebar and shortcuts act on keeps its title in ink. */
+.task-panes.split .task-pane:not(.focused) .task-title { color: var(--fog); }
+/* A pane too narrow for its center and panel side by side lays the panel over
+   its own conversation, never over the other pane. */
+@container (max-width: 760px) {
+  .task-pane .panel { position: absolute; top: 0; right: 0; bottom: 0; z-index: 2; max-width: 100%; box-shadow: var(--elevation-floating); }
+}
 /* Product decision: the column is 680pt with margins of at least 28pt, or 18pt
    beside a diff, when the conversation is narrower than 560pt. */
 .task-center { container-type: inline-size; min-width: 380px; --column-margin: max(28px, (100cqw - 680px) / 2); }

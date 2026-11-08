@@ -28,14 +28,14 @@ export function longPaste(text: string): boolean {
 // Edit › Paste and ⌘V: a message box takes copied files and pictures as
 // attachments; text with a picture beside it pastes as text, unless it is long.
 // A saved copy waits in a temporary folder until Bremen imports it.
-export function pasteAttachments(event: ClipboardEvent, model: AppModel, newTask: boolean): void {
+export function pasteAttachments(event: ClipboardEvent, model: AppModel, newTask: boolean, task?: number): void {
   const data = event.clipboardData;
   if (!data) return;
   const text = data.getData("text/plain");
   if (longPaste(text)) {
     event.preventDefault();
     void native.pasteText(text).then(
-      (path) => { if (path) model.attach(path, newTask, () => void native.discardPasted(path)); },
+      (path) => { if (path) model.attach(path, newTask, () => void native.discardPasted(path), task); },
       (error) => model.failed(error),
     );
     return;
@@ -45,7 +45,7 @@ export function pasteAttachments(event: ClipboardEvent, model: AppModel, newTask
   event.preventDefault();
   void native.pasteAttachments().then((pasted) => {
     for (const path of pasted?.paths ?? []) {
-      model.attach(path, newTask, pasted?.temporary ? () => void native.discardPasted(path) : undefined);
+      model.attach(path, newTask, pasted?.temporary ? () => void native.discardPasted(path) : undefined, task);
     }
   });
 }

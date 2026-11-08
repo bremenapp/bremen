@@ -45,10 +45,10 @@ on("command", (name) => {
     case "newTask": model.startNewTask(); break;
     case "openSettings": model.setScreen("settings"); break;
     case "openBrowser": model.openBrowser(); break;
-    case "togglePane": togglePane(); break;
-    case "showPlan": showPaneTab("plan"); break;
-    case "showChanges": showPaneTab("changes"); break;
-    case "focusMessage": focusMessageBox(); break;
+    case "togglePane": { const pane = model.focused(); if (pane) togglePane(pane.panel); break; }
+    case "showPlan": { const pane = model.focused(); if (pane) showPaneTab(pane.panel, "plan"); break; }
+    case "showChanges": { const pane = model.focused(); if (pane) showPaneTab(pane.panel, "changes"); break; }
+    case "focusMessage": focusMessageBox(model.store.state.focus); break;
     case "nextNeedingUser": {
       const state = model.store.state;
       const next = nextNeedingUser(state.home?.notification_tasks ?? [], state.screen === "work" ? state.selected : null);
@@ -69,7 +69,8 @@ on("attach", ({ paths, temporary, x, y }) => {
     return;
   }
   for (const path of paths) {
-    model.attach(path, box.dataset.attach === "new", temporary ? () => void native.discardPasted(path) : undefined);
+    const task = box.dataset.task === undefined ? undefined : Number(box.dataset.task);
+    model.attach(path, box.dataset.attach === "new", temporary ? () => void native.discardPasted(path) : undefined, task);
   }
 });
 on("drag", (at) => markDropTarget(at && dropTarget(at.x, at.y)));

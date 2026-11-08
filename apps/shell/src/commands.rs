@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use tauri::async_runtime::{channel, Sender};
 use tauri::ipc::Response;
 use tauri::menu::{ContextMenu, IconMenuItem, Menu, MenuItem, PredefinedMenuItem};
-use tauri::{AppHandle, LogicalPosition, Manager, State, WebviewWindow};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -114,6 +114,27 @@ pub fn set_menu_bar_shown(app: AppHandle, shown: bool) {
 #[tauri::command]
 pub fn set_task_titles(app: AppHandle, titles: Vec<String>) -> Result<(), String> {
     crate::menu::name_tasks(&app, &titles).map_err(text)
+}
+
+/// Split view needs room for two task panes beside the sidebar; one pane
+/// returns the window to its usual minimum. A narrower window widens.
+#[tauri::command]
+pub fn set_split(window: WebviewWindow, split: bool) -> Result<(), String> {
+    let width = if split {
+        crate::window::SPLIT_MIN_WIDTH
+    } else {
+        crate::window::MIN_WIDTH
+    };
+    let minimum = LogicalSize::new(width, crate::window::MIN_HEIGHT);
+    window.set_min_size(Some(minimum)).map_err(text)?;
+    let scale = window.scale_factor().map_err(text)?;
+    let size = window.inner_size().map_err(text)?.to_logical::<f64>(scale);
+    if size.width < width {
+        window
+            .set_size(LogicalSize::new(width, size.height))
+            .map_err(text)?;
+    }
+    Ok(())
 }
 
 /// Links from the page open in the browser; nothing else is opened from text.
@@ -246,10 +267,10 @@ pub fn notify(task: i64, title: String, body: String, sound: bool) {
     native::notifications::post(task, &title, &body, sound);
 }
 
-/// The task shown to an active app clears its delivered notification.
+/// The tasks shown to an active app clear their delivered notifications.
 #[tauri::command]
-pub fn notifications_seen(task: Option<i64>, ask: bool) {
-    native::notifications::seen(task, ask);
+pub fn notifications_seen(tasks: Vec<i64>, ask: bool) {
+    native::notifications::seen(&tasks, ask);
 }
 
 #[derive(Serialize)]

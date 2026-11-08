@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { approvalReason, questionDraft } from "../src/app/sheet";
 import type { QuestionOption } from "../src/native/types";
-import { opened, quiet, setup, taskView } from "./support/app";
+import { opened, quiet, setup, taskView, pane } from "./support/app";
 
 test("a typed answer and a chosen option both reply to the question; a choice leaves the draft alone", async () => {
   const host = quiet(setup());
@@ -11,18 +11,18 @@ test("a typed answer and a chosen option both reply to the question; a choice le
   model.openTask(1);
   const asking = taskView("one", { question: "Keep the old label?", workflow_revision: 7 });
   await host.reply("open_task", asking);
-  model.setDraft("Change it");
-  model.sendMessage();
+  pane(model).setDraft("Change it");
+  pane(model).sendMessage();
   const typed = host.request("action").action as Record<string, unknown>;
   assert.deepEqual([typed.text, typed.reply_to], ["Change it", 7]);
   await host.reply("action", { control: asking.control });
-  assert.equal(model.store.state.draft, "");
-  model.setDraft("Unsent thought");
-  model.answer({ label: "Keep", description: "Keep the current label", recommended: true });
+  assert.equal(pane(model).store.state.draft, "");
+  pane(model).setDraft("Unsent thought");
+  pane(model).answer({ label: "Keep", description: "Keep the current label", recommended: true });
   const choice = host.request("action").action as Record<string, unknown>;
   assert.deepEqual([choice.text, choice.reply_to], ["Keep", 7]);
   await host.reply("action", { control: asking.control });
-  assert.equal(model.store.state.draft, "Unsent thought");
+  assert.equal(pane(model).store.state.draft, "Unsent thought");
 });
 
 test("the preview follows the selected choice, and shows the first offered draft before a choice and while typing", () => {

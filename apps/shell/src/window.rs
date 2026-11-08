@@ -9,6 +9,12 @@ use tauri::{
 };
 
 pub const MAIN: &str = "main";
+// Product decision: keep the sidebar and settings readable at 820 × 620 points or larger.
+pub const MIN_WIDTH: f64 = 820.0;
+pub const MIN_HEIGHT: f64 = 620.0;
+// Product decision: split view keeps both task panes at their 380-point
+// minimum beside the 232-point sidebar.
+pub const SPLIT_MIN_WIDTH: f64 = 992.0;
 
 /// The app, for callbacks macOS makes outside any Tauri context.
 pub static APP: OnceLock<AppHandle> = OnceLock::new();
@@ -88,8 +94,7 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let window = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title("Bremen")
         .inner_size(1280.0, 800.0)
-        // Product decision: keep the sidebar and settings readable at 820 × 620 points or larger.
-        .min_inner_size(820.0, 620.0)
+        .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
         // The sidebar runs under the traffic lights, as in the canvas.
         .title_bar_style(TitleBarStyle::Overlay)
         .hidden_title(true)

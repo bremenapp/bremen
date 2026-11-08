@@ -5,7 +5,7 @@ import {
   attemptFilesKey, canRewind, loadAttemptFiles, missingReason, noAttemptFiles, showsChanges, type AttemptFiles,
 } from "../../app/attemptFiles";
 import { clock } from "../../app/format";
-import type { AppModel } from "../../app/model";
+import type { TaskView } from "../../app/taskView";
 import { useStore, useStoreKeys } from "../../app/store";
 import { steps } from "../../app/thread";
 import type { ReviewBasis } from "../../app/review";
@@ -17,22 +17,23 @@ import { BlockList } from "./blocks";
 import { RowContext, type RowState } from "./context";
 import { AuthorRow } from "./rows";
 
-export function RoleConversation({ model, entryID, openFile, back }: {
-  model: AppModel; entryID: string; openFile: (file: FileChange, basis: ReviewBasis) => void; back: () => void;
+export function RoleConversation({ task, entryID, openFile, back }: {
+  task: TaskView; entryID: string; openFile: (file: FileChange, basis: ReviewBasis) => void; back: () => void;
 }) {
-  useStore(model.store, (s) => s.threadVersion);
-  const entry = model.thread.items.find((e) => e.id === entryID);
+  useStore(task.store, (s) => s.threadVersion);
+  const entry = task.thread.items.find((e) => e.id === entryID);
   const branch = entry && "branch" in entry.value ? entry.value.branch._0 : null;
   if (!entry || !branch) return null;
-  return <Conversation model={model} branch={branch} render={entry.render} openFile={openFile} back={back} />;
+  return <Conversation task={task} branch={branch} render={entry.render} openFile={openFile} back={back} />;
 }
 
-function Conversation({ model, branch, render, openFile, back }: {
-  model: AppModel; branch: TrunkBranch; render: ThreadRender; openFile: (file: FileChange, basis: ReviewBasis) => void; back: () => void;
+function Conversation({ task, branch, render, openFile, back }: {
+  task: TaskView; branch: TrunkBranch; render: ThreadRender; openFile: (file: FileChange, basis: ReviewBasis) => void; back: () => void;
 }) {
-  const s = useStoreKeys(model.store, ["control", "selected", "connected", "busy", "closing", "workspace", "workspaceRestore"]);
+  const s = useStoreKeys(task.store, ["control", "connected", "busy", "workspace", "workspaceRestore"]);
+  useStore(task.app.store, (state) => task.app.canAct(state));
   const control = s.control;
-  const files = useAttemptFiles(model, branch.attemptID);
+  const files = useAttemptFiles(task, branch.attemptID);
   const [actions, setActions] = useState(true);
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const words = useMemo(() => steps(branch.blocks).filter((b) => "prose" in b), [branch.blocks]);
@@ -57,14 +58,14 @@ function Conversation({ model, branch, render, openFile, back }: {
             <span class="role-name">{branch.role}</span>
             <span class="role-model"><ProviderMark provider={branch.provider} size={6} /><span>{branch.model}</span></span>
             <span class="spacer" />
-            {model.canRestoreFiles(s) && canRewind(files) && checkpoint != null ? (
+            {task.canRestoreFiles(s) && canRewind(files) && checkpoint != null ? (
               <Button tactile="ghost" class="role-action" tip="Restore files to before this call, including later calls and your edits."
-                onClick={() => { model.rewindFiles(branch.attemptID, branch.role, checkpoint); back(); }}>
+                onClick={() => { task.rewindFiles(branch.attemptID, branch.role, checkpoint); back(); }}>
                 Rewind files
               </Button>
             ) : null}
             {control?.running_role?.attempt_id === branch.attemptID ? (
-              <IconAction icon="stop" title={`Stop ${branch.role}`} onClick={() => model.action({ kind: "stopRole", attempt: branch.attemptID })} />
+              <IconAction icon="stop" title={`Stop ${branch.role}`} onClick={() => task.action({ kind: "stopRole", attempt: branch.attemptID })} />
             ) : null}
           </div>
           <AuthorRow symbol="compass" name="Lead">
@@ -143,16 +144,16 @@ function CommandClock({ since }: { since: number }) {
 }
 
 // The call's files load again when its run, the task's session or the workflow moves on.
-function useAttemptFiles(model: AppModel, attempt: number): AttemptFiles {
+function useAttemptFiles(task: TaskView, attempt: number): AttemptFiles {
   const [files, setFiles] = useState<AttemptFiles>(noAttemptFiles);
   const latest = useRef(files);
   latest.current = files;
-  const key = useStore(model.store, attemptFilesKey);
+  const key = useStore(task.store, attemptFilesKey);
   useEffect(() => {
-    const { selected, control } = model.store.state;
-    if (selected === null || !control) return;
+    const { control } = task.store.state;
+    if (!control) return;
     let current = true;
-    void loadAttemptFiles(selected, control.session, attempt, latest.current, setFiles, () => current);
+    void loadAttemptFiles(task.id, control.session, attempt, latest.current, setFiles, () => current);
     return () => { current = false; };
   }, [attempt, key]);
   return files;

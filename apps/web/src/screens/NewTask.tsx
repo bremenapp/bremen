@@ -137,7 +137,7 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
           ) : (
             <div class="input-card new-task-card" data-attach="new">
               {mentions.list}
-              <AttachmentChips items={s.newAttachments} remove={(id) => model.removeAttachment(id, true)} />
+              <AttachmentChips items={s.newAttachments} remove={(id) => model.removeNewAttachment(id)} />
               <div class="editor new-task-editor">
                 {s.newRequest === "" ? <div class="editor-hint">Describe the goal</div> : null}
                 <textarea ref={field} rows={2} aria-label="Describe the goal"

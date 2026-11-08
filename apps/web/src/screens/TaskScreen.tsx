@@ -1,87 +1,110 @@
 // A task: its header, the conversation or a role's, what sits under it, and
-// the panel beside it.
+// the panel beside it. Split view shows two, side by side, each with its own.
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AppModel } from "../app/model";
-import { pane, showPaneFile, type PanelFile } from "../app/pane";
+import { showPaneFile, type PanelFile } from "../app/pane";
 import { pathMatcher } from "../app/paths";
 import { useStore } from "../app/store";
+import type { TaskView } from "../app/taskView";
 import { rowTitle } from "../app/text";
-import { Button, Glyph } from "../ui/common";
-import { pathLinks } from "../ui/Markdown";
+import { Button, Glyph, Icon } from "../ui/common";
+import { PathLinksContext } from "../ui/Markdown";
 import { ErrorLine } from "../ui/messageBox";
 import { Composer, LeadStopRow, ServerStrip, UsageStrip } from "./Composer";
-import { useDetailCard } from "./DetailCard";
 import { PaneButton, TaskPanel } from "./panel/Panel";
 import { Result } from "./thread/Result";
 import { RoleConversation } from "./thread/RoleConversation";
 import { Thread } from "./thread/Thread";
 import { WaitSheet } from "./WaitSheet";
 
-export function TaskScreen({ model, id }: { model: AppModel; id: number }) {
-  const alone = useStore(model.store, (s) => model.aloneRole(id, s));
-  const bare = useStore(model.store, (s) => model.isBare(id, s));
-  const title = useStore(model.store, (s) => {
-    const row = model.taskRow(id, s);
-    return row ? rowTitle(row) : "";
-  });
-  const open = useStore(pane, (s) => s.open);
-  const file = useStore(pane, (s) => s.file);
-  useDetailCard(model);
-  // The role conversation in the center column, by its thread entry. It belongs
-  // to this task: the screen remounts per task.
-  const [role, setRole] = useState<string | null>(null);
-  // Opening this task again, from the sidebar or a notification, goes back to
-  // the Lead conversation and closes the panel's file.
-  const revision = useStore(model.store, (s) => s.selectionRevision);
-  useEffect(() => {
-    setRole(null);
-    pane.set({ file: null });
-  }, [revision]);
-  const shows = open && !bare;
-  usePathLinks(model, bare ? null : showPaneFile);
+// The window's task panes. A pane takes the focus when the user clicks or
+// types in it; the sidebar, shortcuts and links act on that pane.
+export function TaskPanes({ model }: { model: AppModel }) {
+  const panes = useStore(model.store, (s) => s.panes);
+  const focus = useStore(model.store, (s) => s.focus);
+  const split = panes.length > 1;
   return (
-    <div class="task-screen">
-      <div class="task-center sheet-screen" data-drop-zone>
-        {/* Product decision: a screen's header is 52pt; the title stops short of the island. */}
-        <header class="screen-bar">
-          <span class="task-title">{title}</span>
-          <span class="spacer" />
-          {bare ? null : (
-            <Button tactile="ghost" class="screen-bar-action" tip="Open Browser (⇧⌘B)" aria-label="Open Browser"
-              onClick={() => model.openBrowser()}>
-              <Glyph kind="globe" />
-            </Button>
-          )}
-          {/* Open, the panel's header holds this button in the same window corner. */}
-          {!bare && !open ? <PaneButton open={false} /> : null}
-        </header>
-        {role !== null ? (
-          <RoleConversation model={model} entryID={role} openFile={(call, basis) => showPaneFile({ call, basis })} back={() => setRole(null)} />
-        ) : (
-          <Thread model={model} alone={alone} openRole={setRole}
-            result={<Result model={model} openFile={(path) => showPaneFile(path === null ? null : { path })} />} />
-        )}
-        <TaskBottom model={model} strip={role === null} />
-      </div>
-      {shows ? <TaskPanel model={model} file={file} select={(next) => pane.set({ file: next })} /> : null}
+    <div class={`task-panes${split ? " split" : ""}`}>
+      {panes.map((pane, index) => (
+        <div key={pane.serial} class={`task-pane${split && index === focus ? " focused" : ""}`} data-pane={index}
+          onFocusIn={() => model.focusPane(index)} onPointerDown={() => model.focusPane(index)}>
+          <TaskScreen task={pane} close={split ? () => model.closePane(index) : null} />
+        </div>
+      ))}
     </div>
   );
 }
 
+function TaskScreen({ task, close }: { task: TaskView; close: (() => void) | null }) {
+  const model = task.app;
+  const alone = useStore(model.store, (s) => model.aloneRole(task.id, s));
+  const bare = useStore(model.store, (s) => model.isBare(task.id, s));
+  const title = useStore(model.store, (s) => {
+    const row = model.taskRow(task.id, s);
+    return row ? rowTitle(row) : "";
+  });
+  const open = useStore(task.panel, (s) => s.open);
+  const file = useStore(task.panel, (s) => s.file);
+  // The role conversation in the center column, by its thread entry. It belongs
+  // to this task: the screen remounts per task, and opening the task again
+  // goes back to the Lead conversation.
+  const [role, setRole] = useState<string | null>(null);
+  const show = (next: PanelFile) => showPaneFile(task.panel, next);
+  const shows = open && !bare;
+  usePathLinks(task, bare ? null : show);
+  return (
+    <PathLinksContext.Provider value={task.pathLinks}>
+      <div class="task-screen">
+        <div class="task-center sheet-screen" data-drop-zone>
+          {/* Product decision: a screen's header is 52pt; the title stops short of the island. */}
+          <header class="screen-bar">
+            <span class="task-title">{title}</span>
+            <span class="spacer" />
+            {bare ? null : (
+              <Button tactile="ghost" class="screen-bar-action" tip="Open Browser (⇧⌘B)" aria-label="Open Browser"
+                onClick={() => task.openBrowser()}>
+                <Glyph kind="globe" />
+              </Button>
+            )}
+            {/* Open, the panel's header holds this button in the same window corner. */}
+            {!bare && !open ? <PaneButton panel={task.panel} open={false} /> : null}
+            {close ? (
+              <Button tactile="ghost" class="screen-bar-action" tip="Close" aria-label={`Close ${title}`} onClick={close}>
+                <Icon name="xmark" size={11} />
+              </Button>
+            ) : null}
+          </header>
+          {role !== null ? (
+            <RoleConversation task={task} entryID={role} openFile={(call, basis) => show({ call, basis })} back={() => setRole(null)} />
+          ) : (
+            <Thread task={task} alone={alone} openRole={setRole}
+              result={<Result task={task} openFile={(path) => show(path === null ? null : { path })} />} />
+          )}
+          <TaskBottom task={task} strip={role === null} />
+        </div>
+        {shows ? <TaskPanel view={task} file={file} select={(next) => task.panel.set({ file: next })} /> : null}
+      </div>
+    </PathLinksContext.Provider>
+  );
+}
+
 // Give the waiting sheet room to grow before the thread takes the rest.
-function TaskBottom({ model, strip }: { model: AppModel; strip: boolean }) {
-  const waits = useStore(model.store, (s) => model.waitsForUser(s));
-  const limitWaiting = useStore(model.store, (s) => s.control?.limit_question?.waiting === true);
+function TaskBottom({ task, strip }: { task: TaskView; strip: boolean }) {
+  const model = task.app;
+  const waits = useStore(task.store, (s) => task.waitsForUser(s));
+  const limitWaiting = useStore(task.store, (s) => s.control?.limit_question?.waiting === true);
+  // One error line serves the window; it sits under the focused pane.
+  const focused = useStore(model.store, (s) => model.focused(s) === task);
   return (
     <div class={`task-bottom${waits ? " waits" : ""}`}>
       <div class="task-bottom-column">
-        <ErrorLine model={model} />
-        {strip && !waits ? <ServerStrip model={model} /> : null}
-        <LeadStopRow model={model} />
-        {waits && !limitWaiting ? <WaitSheet model={model} /> : (
+        {focused ? <ErrorLine model={model} /> : null}
+        {strip && !waits ? <ServerStrip task={task} /> : null}
+        <LeadStopRow task={task} />
+        {waits && !limitWaiting ? <WaitSheet task={task} /> : (
           <>
-            <Composer model={model} />
-            <UsageStrip model={model} />
+            <Composer task={task} />
+            <UsageStrip task={task} />
           </>
         )}
       </div>
@@ -89,13 +112,13 @@ function TaskBottom({ model, strip }: { model: AppModel; strip: boolean }) {
   );
 }
 
-// File paths in this task's conversation open in the panel: a changed file as
+// File paths in this task's conversation open in its panel: a changed file as
 // its diff, another workspace file as itself. Known files are the work
 // folder's files (as @ lists them) and the changed ones, deleted included.
 // Links are set again only when that list changes, not on every refresh.
-function usePathLinks(model: AppModel, show: ((file: PanelFile) => void) | null): void {
-  const root = useStore(model.store, (s) => model.openWorkspacePath(s));
-  const changed = useStore(model.store, (s) => (s.changes?.files ?? []).map((f) => f.display_path).join("\n"));
+function usePathLinks(task: TaskView, show: ((file: PanelFile) => void) | null): void {
+  const root = useStore(task.store, (s) => task.openWorkspacePath(s));
+  const changed = useStore(task.store, (s) => (s.changes?.files ?? []).map((f) => f.display_path).join("\n"));
   const [files, setFiles] = useState<ReadonlySet<string>>(new Set());
   const open = useRef(show);
   open.current = show;
@@ -103,7 +126,7 @@ function usePathLinks(model: AppModel, show: ((file: PanelFile) => void) | null)
   useEffect(() => {
     if (!root || !on) return;
     let current = true;
-    void model.mentionFiles(root).then((entries) => {
+    void task.app.mentionFiles(root).then((entries) => {
       if (current) setFiles(new Set(entries.filter((e) => !e.folder).map((e) => e.path)));
     });
     return () => { current = false; };
@@ -111,12 +134,11 @@ function usePathLinks(model: AppModel, show: ((file: PanelFile) => void) | null)
   useEffect(() => {
     if (!on) return;
     const changes = new Set(changed === "" ? [] : changed.split("\n"));
-    pathLinks.set({
+    task.pathLinks.set({
       links: {
         match: pathMatcher(root, (path) => changes.has(path) || files.has(path)),
         open: ({ path, line }) => open.current?.(changes.has(path) ? { path, line } : { view: path, line }),
       },
     });
   }, [root, changed, files, on]);
-  useEffect(() => () => pathLinks.set({ links: null }), []);
 }

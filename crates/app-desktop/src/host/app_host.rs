@@ -252,10 +252,21 @@ pub(crate) enum Request {
     },
     PrepareTask {
         task_id: i64,
+        #[serde(default)]
+        replace: Option<i64>,
     },
+    /// Opens a task view. `replace` is the task the same pane showed before,
+    /// whose view closes; the other split pane's view stays.
     OpenTask {
         task_id: i64,
+        #[serde(default)]
+        replace: Option<i64>,
     },
+    /// Closes one task view, as when its split pane closes.
+    CloseView {
+        task_id: i64,
+    },
+    /// Closes every task view, as when the window hides.
     Detach {},
     Poll {
         task_id: i64,
@@ -381,7 +392,8 @@ pub(crate) struct AppHost {
     pub(super) store: Store,
     pub(super) reader: TimelineReader,
     pub(super) runtime: TaskRuntime,
-    pub(super) view: Option<(i64, TaskController)>,
+    // One view per shown task: two while the window is split.
+    pub(super) views: Vec<(i64, TaskController)>,
     pub(super) closing: bool,
     pub(super) creation: Option<crate::task_creation::Creation>,
     pub(super) connection: crate::connections::Connection,
@@ -571,7 +583,7 @@ impl AppHost {
             store,
             reader,
             runtime,
-            view: None,
+            views: Vec::new(),
             closing: false,
             creation: None,
         };
@@ -885,7 +897,7 @@ impl AppHost {
             Self::write_settings(&self.directory, &saved)
         })?;
         self.sync_account_labels(&next)?;
-        self.view = None;
+        self.views.clear();
         self.replace_settings(next)?;
         self.fill_recommended_roles()?;
         Ok(json!({ "home": self.home(None)? }))
@@ -1298,9 +1310,9 @@ impl AppHost {
         self.open_task(task.id)?;
         // Sending a new request runs it. A failed start keeps the saved task;
         // reopening a task never runs it.
-        let run_error = self.run_current().err().map(|e| format!("{e:#}"));
+        let run_error = self.run_current(task.id).err().map(|e| format!("{e:#}"));
         Ok(
-            json!({ "task_id": task.id, "view": self.current(None, None)?,
+            json!({ "task_id": task.id, "view": self.current(task.id, None, None)?,
             "home": self.home(None)?, "run_error": run_error, "git_start": start }),
         )
     }
@@ -1448,8 +1460,30 @@ impl AppHost {
             }
         }
         let controller = self.runtime.open_task(task_id)?;
-        self.view = Some((task_id, controller));
-        self.current(None, None)
+        self.close_view(task_id);
+        self.views.push((task_id, controller));
+        self.current(task_id, None, None)
+    }
+
+    // A pane that showed `replace` now shows `task_id`; the other pane's view stays.
+    fn open_task_in_pane(&mut self, task_id: i64, replace: Option<i64>) -> Result<Value> {
+        let view = self.open_task(task_id)?;
+        if let Some(previous) = replace.filter(|previous| *previous != task_id) {
+            self.close_view(previous);
+        }
+        Ok(view)
+    }
+
+    pub(super) fn close_view(&mut self, task_id: i64) {
+        self.views.retain(|(id, _)| *id != task_id);
+    }
+
+    fn view(&self, task_id: i64) -> Result<&TaskController> {
+        self.views
+            .iter()
+            .find(|(id, _)| *id == task_id)
+            .map(|(_, controller)| controller)
+            .context("Reopen the task view")
     }
 
     fn project_info(&self, project: &Path) -> Result<Value> {
@@ -1461,8 +1495,12 @@ impl AppHost {
         Ok(json!({ "git": git, "setup": setup }))
     }
 
-    pub(super) fn run_current(&mut self) -> Result<()> {
-        let (_, controller) = self.view.as_mut().context("Select a task")?;
+    pub(super) fn run_current(&mut self, task_id: i64) -> Result<()> {
+        let (_, controller) = self
+            .views
+            .iter_mut()
+            .find(|(id, _)| *id == task_id)
+            .context("Reopen the task view")?;
         let snapshot = controller.snapshot()?;
         controller.apply(interactive::Action::Run {
             session: snapshot.session,
@@ -1473,34 +1511,33 @@ impl AppHost {
 
     pub(super) fn current(
         &self,
+        task_id: i64,
         since_revision: Option<i64>,
         known_report: Option<i64>,
     ) -> Result<Value> {
-        let (task_id, controller) = self.view.as_ref().context("Select a task")?;
-        let control = controller.snapshot()?;
+        let control = self.view(task_id)?.snapshot()?;
         self.store
-            .thread_runtime(*task_id, control.running, control.question.as_deref())?;
-        let (report_revision, report) = self.store.report_update(*task_id, known_report)?;
+            .thread_runtime(task_id, control.running, control.question.as_deref())?;
+        let (report_revision, report) = self.store.report_update(task_id, known_report)?;
         let report = report
             .as_ref()
             .map(app_core::TaskReport::display_value)
             .transpose()?;
         let thread = match since_revision {
-            Some(revision) => serde_json::to_value(self.store.thread_changes(*task_id, revision)?)?,
-            None => serde_json::to_value(self.store.thread_open(*task_id, 40)?)?,
+            Some(revision) => serde_json::to_value(self.store.thread_changes(task_id, revision)?)?,
+            None => serde_json::to_value(self.store.thread_open(task_id, 40)?)?,
         };
         Ok(
             json!({ "control": control, "report": report, "report_revision": report_revision,
-            "workspace": self.store.workspace_location(*task_id)?,
-            "workspace_restore": self.store.workspace_restore_status(*task_id)?,
+            "workspace": self.store.workspace_location(task_id)?,
+            "workspace_restore": self.store.workspace_restore_status(task_id)?,
             "storage": self.maintenance.as_ref().map(|m|m.status()), "thread": thread }),
         )
     }
 
     pub(super) fn check_view(&self, task_id: i64, session: &str) -> Result<()> {
-        let (id, controller) = self.view.as_ref().context("Reopen the task view")?;
         ensure!(
-            *id == task_id && controller.session() == session,
+            self.view(task_id)?.session() == session,
             "The task view changed. Reload it."
         );
         Ok(())
@@ -1540,7 +1577,7 @@ impl AppHost {
                 self.store.trash_task(task_id)?;
             }
             self.creation = None;
-            self.view = None;
+            self.views.clear();
             self.maintenance.take();
             return Ok(json!({ "stopped": true }));
         }
@@ -1562,6 +1599,7 @@ impl AppHost {
         if !matches!(
             request,
             Request::OpenTask { .. }
+                | Request::CloseView { .. }
                 | Request::Poll { .. }
                 | Request::ThreadEarlier { .. }
                 | Request::Detach {}
@@ -1603,12 +1641,7 @@ impl AppHost {
                 effort,
             } => {
                 self.check_view(task_id, &session)?;
-                let snapshot = self
-                    .view
-                    .as_ref()
-                    .context("Reopen the chat")?
-                    .1
-                    .snapshot()?;
+                let snapshot = self.view(task_id)?.snapshot()?;
                 ensure!(
                     !snapshot.running && snapshot.pending.is_none() && snapshot.recovery.is_none(),
                     "Finish or stop the chat turn before changing its model"
@@ -1639,12 +1672,7 @@ impl AppHost {
                 base,
             } => {
                 self.check_view(task_id, &session)?;
-                let snapshot = self
-                    .view
-                    .as_ref()
-                    .context("Reopen the chat")?
-                    .1
-                    .snapshot()?;
+                let snapshot = self.view(task_id)?.snapshot()?;
                 ensure!(
                     !snapshot.running
                         && snapshot.pending.is_none()
@@ -1657,7 +1685,7 @@ impl AppHost {
                 let Some(project) = project else {
                     self.store.hand_to_team(task_id, revision, &selection)?;
                     self.runtime.close_task_execution(task_id)?;
-                    self.view = None;
+                    self.close_view(task_id);
                     let task = self.store.task(task_id)?;
                     return self.activate_created(task, None, None);
                 };
@@ -1676,7 +1704,7 @@ impl AppHost {
                     .git_task_start(&project, &base, &control)?
                     .context("Choose a Git repository folder")?;
                 self.runtime.close_task(task_id)?;
-                self.view = None;
+                self.close_view(task_id);
                 let task = self
                     .store
                     .promote_chat_to_git_task(task_id, &project, &start, &selection, &control)?;
@@ -1775,9 +1803,7 @@ impl AppHost {
                     "The worktree retry changed. Review it again."
                 );
                 self.runtime.close_task(task_id)?;
-                if self.view.as_ref().is_some_and(|(id, _)| *id == task_id) {
-                    self.view = None;
-                }
+                self.close_view(task_id);
                 let source = self
                     .store
                     .git_workspace(task_id)?
@@ -1886,9 +1912,7 @@ impl AppHost {
                 self.ensure_creation_released(task_id)?;
                 if archived {
                     self.runtime.close_task(task_id)?;
-                    if self.view.as_ref().is_some_and(|(id, _)| *id == task_id) {
-                        self.view = None;
-                    }
+                    self.close_view(task_id);
                 }
                 self.store.set_task_archived(task_id, archived)?;
                 if archived {
@@ -1900,9 +1924,7 @@ impl AppHost {
             Request::TrashTask { task_id } => {
                 self.ensure_creation_released(task_id)?;
                 self.runtime.close_task(task_id)?;
-                if self.view.as_ref().is_some_and(|(id, _)| *id == task_id) {
-                    self.view = None;
-                }
+                self.close_view(task_id);
                 self.store.trash_task(task_id)?;
                 self.store.retire_git_workspace(task_id)?;
                 self.home(None)
@@ -2083,13 +2105,17 @@ impl AppHost {
             }
             Request::PollTaskCreation { operation_id } => self.poll_creation(&operation_id),
             Request::CancelTaskCreation { operation_id } => self.stop_creation(&operation_id),
-            Request::PrepareTask { task_id } => {
+            Request::PrepareTask { task_id, replace } => {
                 self.prepare(task_id)?;
-                self.open_task(task_id)
+                self.open_task_in_pane(task_id, replace)
             }
-            Request::OpenTask { task_id } => self.open_task(task_id),
+            Request::OpenTask { task_id, replace } => self.open_task_in_pane(task_id, replace),
+            Request::CloseView { task_id } => {
+                self.close_view(task_id);
+                Ok(json!({ "closed": true }))
+            }
             Request::Detach {} => {
-                self.view = None;
+                self.views.clear();
                 Ok(json!({ "detached": true }))
             }
             Request::Poll {
@@ -2108,15 +2134,18 @@ impl AppHost {
                         .map(app_core::TaskReport::display_value)
                         .transpose()?;
                     Ok(
-                        json!({"control": self.view.as_ref().context("Select a task")?.1.snapshot()?, "report": report, "report_revision": report_revision, "storage": self.maintenance.as_ref().map(|m|m.status())}),
+                        json!({"control": self.view(task_id)?.snapshot()?, "report": report, "report_revision": report_revision, "storage": self.maintenance.as_ref().map(|m|m.status())}),
                     )
                 } else {
-                    self.current(since_revision, report_revision)
+                    self.current(task_id, since_revision, report_revision)
                 }
             }
             Request::Action { task_id, action } => {
-                let (id, controller) = self.view.as_mut().context("Select a task")?;
-                ensure!(*id == task_id, "The task view changed");
+                let (_, controller) = self
+                    .views
+                    .iter_mut()
+                    .find(|(id, _)| *id == task_id)
+                    .context("The task view changed")?;
                 self.runtime.apply(controller, action)?;
                 Ok(json!({ "control": controller.snapshot()? }))
             }

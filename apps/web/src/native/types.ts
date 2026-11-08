@@ -1190,6 +1190,7 @@ export const ConnectionReply = obj({ home: HomeReply });
 // The host acknowledges a finished shutdown; anything else is a failure.
 export const ShutdownReply = obj({ stopped: isTrue });
 export const DetachReply = obj({ detached: bool });
+export const CloseViewReply = obj({ closed: bool });
 
 // Live execution ownership across every page, project and detached view.
 // A pending approval still owns a running worker. Creation and connection work

@@ -15,7 +15,7 @@ import { menuBarTasks, TaskAlerts } from "./alerts";
 import { basename, sameModel, usageFresh } from "./format";
 import type { WorkspaceEntry } from "./mention";
 import { Store } from "./store";
-import { ThreadStore } from "./thread";
+import { TaskView } from "./taskView";
 
 export type Screen = "work" | "newTask" | "settings" | "teams";
 
@@ -66,36 +66,17 @@ export interface AppState {
   readonly closing: boolean;
   // A state-changing request is running; one runs at a time.
   readonly busy: boolean;
-  readonly connected: boolean;
   readonly startupFailure: string | null;
   readonly error: string | null;
   // The error is about folder access, which System Settings grants.
   readonly errorOpensSettings: boolean;
   readonly screen: Screen;
+  // The tasks shown side by side, one or two, and the pane the sidebar,
+  // shortcuts and links act on.
+  readonly panes: readonly TaskView[];
+  readonly focus: number;
+  // The focused pane's task.
   readonly selected: number | null;
-  readonly control: ControlSnapshot | null;
-  readonly report: TaskUsageReport | null;
-  // Bumped whenever the thread store changes.
-  readonly threadVersion: number;
-  // Counts openTask calls: opening the shown task again goes back to its Lead
-  // conversation and closes any role conversation or panel file.
-  readonly selectionRevision: number;
-  readonly historyLoading: boolean;
-  readonly queued: readonly QueuedMessage[];
-  // Right pane: where the task works and what it changed. Changes reload only
-  // when a chapter ends or the task opens, not on every poll.
-  readonly workspace: WorkspaceLocation | null;
-  readonly workspaceRestore: WorkspaceRestoreStatus | null;
-  readonly changes: WorkspaceChanges | null;
-  // Why the latest read of the changes failed; the last list stays on screen.
-  readonly changesError: string | null;
-  // The open task's crew and Lead model.
-  readonly taskCrew: TaskCrew | null;
-  readonly taskPlan: TaskPlanData | null;
-  readonly draft: string;
-  readonly attachments: readonly TaskAttachment[];
-  readonly chatSettings: ChatSettingsReply | null;
-  readonly servers: TaskServersReply["servers"];
   readonly workspaceRetry: { task: number; info: NonNullable<WorkspaceRetryInfoData["retry"]> } | null;
   readonly retryingTask: number | null;
   readonly crews: CrewsReply | null;
@@ -113,6 +94,7 @@ export interface AppState {
   readonly startNotices: Readonly<Record<number, string>>;
   readonly trash: TrashReply | null;
   readonly archive: ArchiveReply | null;
+  // A saved record or a task's changes, in a modal card over the window.
   readonly detail: Detail | null;
   // Accounts whose usage the core is reading, or that were just asked for.
   readonly usageAsked: readonly string[];
@@ -124,7 +106,7 @@ export interface AppState {
 export const Scope = { task: 1, home: 2, storage: 4, all: 7 } as const;
 
 // One scheduled read: needed, in flight, and when it may run again after a failure.
-class RefreshRead {
+export class RefreshRead {
   needed = false;
   inFlight = false;
   readyAt = 0;
@@ -183,24 +165,20 @@ export function answersInCard(kind: string): boolean {
 export class AppModel {
   readonly store = new Store<AppState>({
     home: null, older: { rows: [], cursor: null, pages: 0, more: false, loading: false },
-    storage: null, opened: false, closing: false, busy: false, connected: false, startupFailure: null, error: null,
-    errorOpensSettings: false, screen: "work", selected: null, control: null, report: null,
-    threadVersion: 0, selectionRevision: 0, historyLoading: false, queued: [], workspace: null, workspaceRestore: null, changes: null,
-    changesError: null, taskCrew: null, taskPlan: null, draft: "", attachments: [], chatSettings: null, servers: [],
+    storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
+    errorOpensSettings: false, screen: "work", panes: [], focus: 0, selected: null,
     workspaceRetry: null, retryingTask: null, crews: null, newRequest: "", newChoice: AUTO, project: "", base: "",
     projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
     usageAsked: [], visible: true, active: true,
   });
-  thread = new ThreadStore();
-  // Why a page needs this: the store holds plain values; the thread store mutates in place.
   private get s(): AppState {
     return this.store.state;
   }
   private set(patch: Partial<AppState>): void {
     this.store.set(patch);
-    // The task shown to an active app clears its delivered notification as
-    // soon as it shows, not at the next Home read.
-    if (("visible" in patch || "screen" in patch || "selected" in patch || "active" in patch) && this.s.home) {
+    // The tasks shown to an active app clear their delivered notifications as
+    // soon as they show, not at the next Home read.
+    if (("visible" in patch || "screen" in patch || "panes" in patch || "active" in patch) && this.s.home) {
       this.notificationsSeen(this.s.home);
     }
   }
@@ -209,27 +187,22 @@ export class AppModel {
     // Ask for permission once there is work to hear about, not on an empty first run.
     const ask = home.notification_tasks.length > 0
       && [prefs.response_needed, prefs.completed, prefs.failed].some((delivery) => delivery !== "off");
-    void native.notificationsSeen(this.s.active ? this.showing() : null, ask);
+    void native.notificationsSeen(this.s.active ? this.showing() : [], ask);
   }
-  private showing(): number | null {
-    return this.s.visible && this.s.screen === "work" ? this.s.selected : null;
+  // The tasks the window shows.
+  showing(state = this.s): number[] {
+    return state.visible && state.screen === "work" ? state.panes.map((pane) => pane.id) : [];
+  }
+  // The pane the sidebar, shortcuts and links act on.
+  focused(state = this.s): TaskView | null {
+    return state.panes[state.focus] ?? null;
   }
 
-  private taskRefresh = new RefreshRead();
   private homeRefresh = new RefreshRead();
   private storageRefresh = new RefreshRead();
-  private changesRefresh = new RefreshRead();
-  private executionRefresh = new RefreshRead();
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private refreshDeadline: number | null = null;
-  private needsReattach = false;
   private reattachRequested = false;
-  private generation = 0;
-  private reportRevision: number | null = null;
-  private changesKey: string | null = null;
-  // The task and team copy the execution snapshot was read for; a team change reads it again.
-  private executionLoaded: string | null = null;
-  private executionMembers = new Map<string, { name: string; symbol: RoleSymbol }>();
   private drafts = new Map<number, string>();
   private attachmentDrafts = new Map<number, TaskAttachment[]>();
   private messageReceipts = new Map<number, { text: string; reply: number | null; id: string }>();
@@ -281,57 +254,11 @@ export class AppModel {
     return state.older.pages === 0 ? state.home.tasks.length >= AppModel.homePage : state.older.more;
   }
   canAct(state = this.s): boolean {
-    return state.connected && !state.busy && !state.closing;
-  }
-  // A finished task that changed files ends on the file card.
-  showsChangedFiles(state = this.s): boolean {
-    const row = this.taskRows(state).find((r) => r.id === state.selected);
-    return state.control?.running === false && row?.status?.kind === "done" && (state.changes?.files.length ?? 0) > 0;
-  }
-  waitsForUser(state = this.s): boolean {
-    const control = state.control;
-    if (!control) return false;
-    return control.pending !== null || (control.recovery !== null && control.running !== true)
-      || control.limit_question !== null || control.workspace_conflict !== null
-      || (control.question ?? "").trim() !== "";
-  }
-  // The role a waiting request came from: the one at work, since the Lead waits on
-  // the role it called. A question in the thread is the Lead's.
-  askingRole(state = this.s): { name: string; symbol: RoleSymbol } {
-    const role = state.control?.requesting_role;
-    if (role) return { name: role.name, symbol: role.symbol };
-    const items = this.thread.items;
-    for (let i = items.length - 1; i >= 0; i--) {
-      const entry = items[i]!;
-      if ("branch" in entry.value && entry.value.branch._0.state === "now") {
-        return { name: entry.value.branch._0.role, symbol: entry.value.branch._0.symbol };
-      }
-    }
-    return { name: "Lead", symbol: "compass" };
-  }
-  roleLabel(id: string): { name: string; symbol: RoleSymbol | null } {
-    const member = this.executionMembers.get(id);
-    if (member) return member;
-    for (const entry of this.thread.entries.values()) {
-      const role = entry.render.role;
-      if (role && role.id === id) return { name: role.name ?? id, symbol: role.symbol ?? null };
-    }
-    return { name: id, symbol: null };
+    return state.opened && !state.busy && !state.closing;
   }
   // The name a project goes by: the user's, else its folder's.
   projectName(path: string): string {
     return this.s.home?.project_preferences[path]?.display_name ?? (basename(path) || path);
-  }
-  // The model a chat runs on.
-  chatModel(): { provider: string; model: string } | null {
-    const items = this.thread.items;
-    for (let i = items.length - 1; i >= 0; i--) {
-      const entry = items[i]!;
-      if ("lead" in entry.value && entry.value.lead._0.model !== "") {
-        return { provider: entry.value.lead._0.provider, model: entry.value.lead._0.model };
-      }
-    }
-    return null;
   }
   savedTeams(state = this.s): ExecutionSnapshot[] {
     return state.crews?.crews.flatMap((crew) => (crew.kind === "team" ? [crew.value] : [])) ?? [];
@@ -348,15 +275,6 @@ export class AppModel {
   }
   roleList(state = this.s): RoleRevision[] {
     return state.crews?.crews.flatMap((crew) => (crew.kind === "role" ? [crew.value] : [])) ?? [];
-  }
-  canRestoreFiles(state = this.s): boolean {
-    return this.canAct(state) && !this.restoringFiles && state.control?.running === false && state.control.recovery === null
-      && state.workspace?.mode === "git_worktree" && state.workspace.retired !== true;
-  }
-  restoringFiles = false;
-  // The work folder while it still exists on disk; a retired checkout has only its record.
-  openWorkspacePath(state = this.s): string | null {
-    return state.workspace?.retired === true ? null : state.workspace?.path ?? null;
   }
 
   // ---- Usage ---------------------------------------------------------------
@@ -505,16 +423,12 @@ export class AppModel {
     this.refreshHome();
     if (!this.openPendingNotificationTask()) {
       if (this.s.busy) this.reattachRequested = true;
-      else if (this.s.selected !== null) this.openTask(this.s.selected);
+      else for (const pane of this.s.panes) pane.open();
     }
     this.requestRefresh(Scope.all);
   }
   private detached(): void {
-    this.rememberDraft();
-    this.generation++;
-    this.needsReattach = true;
-    this.taskRefresh.needed = false;
-    this.set({ connected: false });
+    for (const pane of this.s.panes) pane.detach();
     void call(requests.detach()).catch(() => {});
   }
   private finishedRequest(): void {
@@ -525,7 +439,7 @@ export class AppModel {
     } else if (this.reattachRequested && this.s.visible && !this.s.closing) {
       this.reattachRequested = false;
       this.refreshHome();
-      if (this.s.selected !== null) this.openTask(this.s.selected);
+      for (const pane of this.s.panes) pane.open();
     }
     this.scheduleRefresh();
   }
@@ -537,7 +451,7 @@ export class AppModel {
     if (!this.s.opened || this.s.closing) return;
     if (scopes & Scope.task) {
       this.pollCreation();
-      if (this.s.visible && this.s.selected !== null) this.taskRefresh.needed = true;
+      for (const pane of this.s.panes) pane.requestRefresh();
     }
     if (scopes & Scope.home) this.homeRefresh.needed = true;
     if (scopes & Scope.storage) this.storageRefresh.needed = true;
@@ -547,8 +461,6 @@ export class AppModel {
     const s = this.s;
     if (!s.opened || s.closing || s.busy) return;
     const reads = [this.homeRefresh, this.storageRefresh];
-    if (s.visible && s.selected !== null) reads.push(this.taskRefresh);
-    if (s.visible && s.connected && s.control) reads.push(this.changesRefresh, this.executionRefresh);
     const deadlines = reads.filter((r) => r.needed && !r.inFlight).map((r) => r.readyAt);
     const usage = this.nextUsageRead();
     if (usage !== null) deadlines.push(usage);
@@ -567,11 +479,6 @@ export class AppModel {
       if (s.visible && s.active) this.refreshUsage(this.scheduledUsage());
       if (this.homeRefresh.ready) this.readHome();
       if (this.storageRefresh.ready) this.readStorage();
-      if (this.taskRefresh.ready && s.visible) this.poll();
-      if (s.visible && s.connected && s.selected !== null && s.control) {
-        if (this.changesRefresh.ready) this.loadChanges(s.control.session);
-        if (this.executionRefresh.ready) this.loadExecution(s.selected, s.control.session);
-      }
       this.scheduleRefresh();
     }, deadline - performance.now());
   }
@@ -599,9 +506,7 @@ export class AppModel {
       const project = home.new_task_defaults?.project ?? this.s.project;
       if (project !== this.s.project || (project !== "" && this.s.projectInfo === null)) this.selectProject(project, false);
     }
-    // A new task opens before Home lists it; its role's model is read once it does.
-    const selected = this.s.selected;
-    if (this.isAlone(selected) && this.s.chatSettings?.task_id !== selected) this.loadChatSettings();
+    for (const pane of this.s.panes) pane.homeChanged();
     // The Dock badge and the menu bar item count tasks waiting for the user;
     // running work keeps the Mac awake and shows in the menu bar item.
     void native.setStatus(home.response_needed, (home.active_tasks ?? 0) > 0, menuBarTasks(home));
@@ -676,15 +581,12 @@ export class AppModel {
   // with the last team and folder.
   startNewTask(): void {
     if (this.s.closing) return;
-    for (const item of this.s.newAttachments) this.removeAttachment(item.id, true);
+    for (const item of this.s.newAttachments) this.removeNewAttachment(item.id);
     this.attachmentDraftID = crypto.randomUUID();
     this.set({ newRequest: "", base: "", screen: "newTask" });
   }
   setNewRequest(text: string): void {
     this.set({ newRequest: text });
-  }
-  setDraft(text: string): void {
-    this.set({ draft: text });
   }
   setNewChoice(choice: Who): void {
     this.set({ newChoice: choice });
@@ -736,7 +638,7 @@ export class AppModel {
     if (path) this.selectProject(path);
   }
 
-  // ---- The open task ---------------------------------------------------------
+  // ---- Panes ----------------------------------------------------------------
 
   openNotificationTask(id: number): void {
     if (this.s.closing) return;
@@ -754,522 +656,135 @@ export class AppModel {
     this.openTask(id, !prepared);
     return true;
   }
-  private rememberDraft(): void {
-    if (this.s.selected !== null) this.drafts.set(this.s.selected, this.s.draft);
-  }
+  // Opens a task from the sidebar, a shortcut or a link. A pane already
+  // showing it takes the focus; otherwise the focused pane shows it. Opening
+  // the focused pane's task again starts it fresh at the Lead conversation.
   openTask(id: number, prepare = false): void {
     if (this.s.busy || this.s.closing) return;
-    this.rememberDraft();
-    const epoch = ++this.generation;
-    this.needsReattach = false;
-    this.taskRefresh.resetRetry();
-    this.changesRefresh.resetRetry();
-    this.executionRefresh.resetRetry();
-    this.reportRevision = null;
-    this.thread = new ThreadStore();
-    this.restoringFiles = false;
-    this.rewindFailure = null;
-    this.rewindFailureCheckpoint = null;
-    this.changesKey = null;
-    this.executionMembers = new Map();
-    this.executionLoaded = null;
-    this.set({
-      historyLoading: false, selected: id, selectionRevision: this.s.selectionRevision + 1, screen: "work",
-      draft: this.drafts.get(id) ?? "", attachments: this.attachmentDrafts.get(id) ?? [], connected: false, busy: true,
-      control: null, report: null, threadVersion: this.s.threadVersion + 1, workspace: null, workspaceRestore: null,
-      changes: null, changesError: null, taskCrew: null, queued: [], taskPlan: null, chatSettings: null, servers: [],
-    });
-    const request = prepare ? requests.prepareTask(id) : requests.openTask(id);
-    call(request).then(
-      (value) => {
-        this.finishedRequest();
-        if (this.generation !== epoch || !this.s.visible || this.s.closing) return;
-        this.applyView(value);
-      },
-      (error) => {
-        this.finishedRequest();
-        if (this.generation !== epoch || !this.s.visible || this.s.closing) return;
-        this.failed(error);
-        this.needsReattach = true;
-        this.taskRefresh.finish(false);
-        this.scheduleRefresh();
-      },
-    );
-    // The plan is read once the task's state arrives (applyState).
-    if (this.isAlone(id)) this.loadChatSettings();
+    const shown = this.s.panes.findIndex((pane) => pane.id === id);
+    if (shown !== -1 && shown !== this.s.focus && this.s.screen === "work") return this.focusPane(shown);
+    this.showInPane(shown !== -1 ? shown : this.s.focus, id, prepare);
   }
-  private applyState(value: ControlSnapshot, storage: StorageStatus): void {
-    // The Lead's own last edits may not open a new chapter, so a run that ends
-    // reads its changes once more for the finished-task card.
-    if (this.s.control?.running === true && !value.running) {
-      this.changesKey = null;
-      this.changesRefresh.needed = true;
-    }
-    const previous = this.s.control;
-    if (previous?.workflow_revision !== value.workflow_revision) this.refreshPlan();
-    // A new team copy (approved, handed over, or changed elsewhere) means the who chip reads it again.
-    if (previous && (previous.crew.id !== value.crew.id || previous.crew.revision !== value.crew.revision)) {
-      this.executionRefresh.needed = true;
-    }
-    this.set({ control: value, storage, connected: true });
-    this.dropStaleElicitation(value);
+  // ⌥-click or Open in Split View: the task opens in the right pane.
+  openInSplit(id: number, prepare = false): void {
+    if (this.s.busy || this.s.closing) return;
+    const panes = this.s.panes;
+    const shown = panes.findIndex((pane) => pane.id === id);
+    if (panes.length === 0 || (panes.length === 1 && shown === 0)) return this.openTask(id, prepare);
+    if (shown !== -1) return this.focusPane(shown);
+    this.showInPane(1, id, prepare);
   }
-  private applyReport(value: TaskUsageReport | null, revision: number | null | undefined): void {
-    if (value) this.set({ report: value });
-    this.reportRevision = revision ?? null;
-  }
-  private applyThread(batch: ThreadBatch): void {
-    const next = batch.queued.map((q) => ({ id: q.message_id, text: q.text ?? "", editable: q.editable === true }));
-    const same = next.length === this.s.queued.length && next.every((q, i) => {
-      const old = this.s.queued[i]!;
-      return q.id === old.id && q.text === old.text && q.editable === old.editable;
-    });
-    // A delivered message moves from the queue into the thread.
-    const delivered = this.thread.items.length > 0 && this.s.queued.length > 0
-      && !next.some((q) => q.id === this.s.queued[0]!.id);
-    const before = this.thread.version;
-    this.thread.apply(batch, this.thread.opened ? "changes" : "open");
-    // An unchanged poll wakes no screen.
-    const publish = () => this.set({
-      queued: same ? this.s.queued : next,
-      threadVersion: this.thread.version === before ? this.s.threadVersion : this.s.threadVersion + 1,
-    });
-    const flight = ++this.flights;
-    if (delivered) fly(publish, () => flight === this.flights);
-    else publish();
-  }
-  // Counts thread updates, so a move that waits for its first frame never
-  // publishes over a newer update.
-  private flights = 0;
-  private currentChangesKey(): string | null {
-    return this.s.selected === null ? null : `${this.s.selected}-${this.thread.changesRevision}`;
-  }
-  private loadChanges(session: string): void {
-    const selected = this.s.selected;
-    const key = this.currentChangesKey();
-    if (selected === null || key === null || this.changesKey === key) {
-      this.changesRefresh.needed = false;
+  focusPane(index: number): void {
+    if (index === this.s.focus || !this.s.panes[index]) {
+      if (this.s.screen !== "work") this.set({ screen: "work" });
       return;
     }
-    this.changesRefresh.needed = true;
-    if (!this.changesRefresh.ready || this.s.closing) {
-      this.scheduleRefresh();
-      return;
-    }
-    this.changesRefresh.begin();
-    const epoch = this.generation;
-    call(requests.diff(selected, session)).then(
-      (value) => {
-        this.changesRefresh.inFlight = false;
-        if (this.generation !== epoch || this.s.closing) {
-          this.changesRefresh.needed = true;
-          return;
-        }
-        // While a role writes, the comparison is not ready: keep the last files and ask again.
-        const updating = value.updating === true;
-        this.changesRefresh.finish(!updating);
-        if (key !== this.currentChangesKey() || updating) {
-          this.changesRefresh.needed = true;
-          return;
-        }
-        this.changesKey = key;
-        this.set({ changes: value, changesError: null });
-      },
-      (error) => {
-        this.changesRefresh.inFlight = false;
-        if (this.generation !== epoch || this.s.closing) {
-          this.changesRefresh.needed = true;
-          return;
-        }
-        this.changesRefresh.finish(false);
-        if (key === this.currentChangesKey()) this.set({ changesError: message(error) });
-        else this.changesRefresh.needed = true;
-      },
-    ).finally(() => this.scheduleRefresh());
+    this.set({ focus: index, selected: this.s.panes[index]!.id, screen: "work" });
   }
-  private loadExecution(id: number, session: string): void {
-    const crew = this.s.control?.crew;
-    const key = `${id}:${crew?.id}:${crew?.revision}`;
-    if (this.executionLoaded === key) {
-      this.executionRefresh.needed = false;
-      return;
-    }
-    this.executionRefresh.needed = true;
-    if (!this.executionRefresh.ready || this.s.closing) {
-      this.scheduleRefresh();
-      return;
-    }
-    this.executionRefresh.begin();
-    const epoch = this.generation;
-    call(requests.taskExecution(id, session)).then(
-      (snapshot) => {
-        this.executionRefresh.inFlight = false;
-        if (this.generation !== epoch || this.s.closing) {
-          this.executionRefresh.needed = true;
-          return;
-        }
-        this.executionRefresh.finish(true);
-        this.executionLoaded = key;
-        const config = snapshot.config;
-        const lead = config.roles.find((role) => role.id === config.orchestrator);
-        this.set({
-          taskCrew: {
-            name: config.composition === "saved_team" ? config.name : null,
-            lead: lead ? memberModel(snapshot, lead) : null,
-            members: config.roles.map((role) => ({
-              symbol: role.symbol, name: role.name, model: memberModel(snapshot, role), effort: memberEffort(snapshot, role),
-              lead: role.id === config.orchestrator,
-            })),
-          },
-        });
-        this.executionMembers = new Map(config.roles.map((role) => [role.id, { name: role.name, symbol: role.symbol }]));
-      },
-      () => {
-        this.executionRefresh.inFlight = false;
-        if (this.generation !== epoch || this.s.closing) {
-          this.executionRefresh.needed = true;
-          return;
-        }
-        this.executionRefresh.finish(false);
-      },
-    ).finally(() => this.scheduleRefresh());
+  // The other pane takes the window.
+  closePane(index: number): void {
+    const pane = this.s.panes[index];
+    if (!pane || this.s.panes.length < 2) return;
+    pane.close();
+    void call(requests.closeView(pane.id)).catch(() => {});
+    this.setPanes(this.s.panes.filter((_, i) => i !== index), 0);
   }
-  private applyView(value: TaskViewReply): void {
-    this.applyState(value.control, value.storage);
-    this.applyReport(value.report, value.report_revision);
-    this.applyThread(value.thread);
-    if (this.s.selected !== null) this.loadExecution(this.s.selected, value.control.session);
-    this.set({ workspace: value.workspace, workspaceRestore: value.workspace_restore ?? null });
-    // Keep recovery actions unavailable until the post-action read has told us
-    // whether a backup was saved, including after a failed native action.
-    if (!this.s.busy) this.restoringFiles = false;
-    const saved = value.workspace_restore;
-    if (saved && (restoreFailed(saved) || saved.checkpoint.id !== this.rewindFailureCheckpoint)) this.rewindFailure = null;
-    this.loadChanges(value.control.session);
+  private setPanes(panes: readonly TaskView[], focus: number): void {
+    const split = panes.length > 1;
+    if (split !== this.s.panes.length > 1) void native.setSplit(split);
+    this.set({ panes, focus, selected: panes[focus]?.id ?? null });
   }
+  // A pane shows a new view of `id`, keeping its panel's place.
+  private showInPane(index: number, id: number, prepare: boolean, view?: TaskViewReply): TaskView {
+    const old = this.s.panes[index];
+    old?.close();
+    const pane = new TaskView(this, id, old?.panel.state);
+    const panes = [...this.s.panes];
+    panes[index] = pane;
+    this.setPanes(panes, index);
+    this.set({ screen: "work" });
+    if (view) {
+      // The core opened this view itself; the old one closes unless it is the same task.
+      if (old && old.id !== id) void call(requests.closeView(old.id)).catch(() => {});
+      pane.adopt(view);
+    } else {
+      pane.open(prepare, old?.id);
+    }
+    return pane;
+  }
+  // Removes a task's pane after it leaves the list.
+  private dropPane(id: number): void {
+    const index = this.s.panes.findIndex((pane) => pane.id === id);
+    if (index === -1) return;
+    this.s.panes[index]!.close();
+    this.setPanes(this.s.panes.filter((_, i) => i !== index), 0);
+  }
+  // A pane's error shows under the focused pane; one line serves the window.
   failed(error: unknown, formError?: (message: string) => void): void {
     const failure = error instanceof NativeFailure ? error : new NativeFailure(message(error));
-    if (failure.detail.invalidResponse) {
-      this.needsReattach = true;
-      this.set({ connected: false });
-      if (this.s.visible && this.s.selected !== null) {
-        this.taskRefresh.needed = true;
-        this.scheduleRefresh();
-      }
-    }
     if (formError) formError(failure.message);
     else this.set({ error: failure.message, errorOpensSettings: failure.detail.folderAccess !== undefined });
   }
   dismissError(): void {
     this.set({ error: null, errorOpensSettings: false });
   }
-  poll(): void {
-    this.pollCreation();
-    const s = this.s;
-    if (!s.visible || !s.opened || s.closing || s.busy || this.taskRefresh.inFlight) return;
-    if (s.selected !== null && (this.needsReattach || !s.control)) {
-      this.reconnectTask(s.selected);
-    } else if (s.selected !== null && s.control) {
-      this.readUpdate(requests.poll(s.selected, s.control.session, this.thread.headRevision, this.reportRevision ?? undefined),
-        (value) => this.applyView(value));
-    } else {
-      this.taskRefresh.needed = false;
+  applyStorage(storage: StorageStatus): void {
+    this.set({ storage });
+  }
+  showDetail(detail: Detail): void {
+    this.set({ detail });
+  }
+  closeDetail(): void {
+    this.set({ detail: null });
+  }
+
+  // ---- Drafts kept per task, across panes ------------------------------------
+
+  savedDraft(id: number): string {
+    return this.drafts.get(id) ?? "";
+  }
+  savedAttachments(id: number): TaskAttachment[] {
+    return this.attachmentDrafts.get(id) ?? [];
+  }
+  rememberDraft(id: number, draft: string): void {
+    this.drafts.set(id, draft);
+  }
+  // A sent message leaves the draft, and its attachments with it.
+  clearDraft(id: number, sent: string, attachments: boolean): void {
+    if (this.drafts.get(id) === sent) this.drafts.set(id, "");
+    if (attachments) this.attachmentDrafts.delete(id);
+  }
+  // A failed response may follow a committed answer. Keep its original
+  // question and identity even after a refresh shows the next workflow state.
+  messageReceipt(id: number, text: string, reply: number | null): { text: string; reply: number | null; id: string } {
+    if (this.messageReceipts.get(id)?.text !== text) {
+      this.messageReceipts.set(id, { text, reply, id: crypto.randomUUID().toUpperCase() });
     }
+    return this.messageReceipts.get(id)!;
   }
-  // Reattach only the view. Never replay execution, preparation or approvals.
-  private reconnectTask(id: number): void {
-    this.taskRefresh.begin();
-    const epoch = this.generation;
-    call(requests.openTask(id)).then(
-      (value) => {
-        this.taskRefresh.inFlight = false;
-        if (this.generation !== epoch || !this.s.visible || this.s.closing) return;
-        this.taskRefresh.finish(true);
-        this.needsReattach = false;
-        if (this.thread.opened) {
-          this.applyState(value.control, value.storage);
-          this.applyReport(value.report, value.report_revision);
-          // Catch up from the last applied thread revision.
-          this.taskRefresh.needed = true;
-        } else {
-          this.applyView(value);
-        }
-      },
-      (error) => {
-        this.taskRefresh.inFlight = false;
-        if (this.generation !== epoch || !this.s.visible || this.s.closing) return;
-        this.taskRefresh.finish(false);
-        this.failed(error);
-      },
-    ).finally(() => this.scheduleRefresh());
-  }
-  private readUpdate<Reply>(request: NativeRequest<Reply>, apply: (value: Reply) => void): void {
-    this.taskRefresh.begin();
-    const epoch = this.generation;
-    call(request).then(
-      (value) => {
-        this.taskRefresh.inFlight = false;
-        if (this.generation !== epoch || !this.s.visible || this.s.closing) return;
-        this.taskRefresh.finish(true);
-        apply(value);
-      },
-      (error) => {
-        this.taskRefresh.inFlight = false;
-        if (this.generation !== epoch || !this.s.visible || this.s.closing) return;
-        this.taskRefresh.finish(false);
-        this.needsReattach = true;
-        this.set({ connected: false });
-        this.failed(error);
-      },
-    ).finally(() => this.scheduleRefresh());
-  }
-  // The reader is back at the end: the rows they read back through leave, as
-  // in a newly opened task. Not while a page is on its way: it would join
-  // above a gap.
-  keepLatest(count = 40): void {
-    if (this.s.historyLoading || !this.thread.keepLatest(count)) return;
-    this.set({ threadVersion: this.s.threadVersion + 1 });
-  }
-  // Earlier history joins the top of the thread as the user scrolls up to it.
-  // A read, so it runs beside other requests instead of waiting for them.
-  earlier(count = 40): void {
-    const s = this.s;
-    const before = this.thread.firstOrdinal;
-    if (!s.opened || s.closing || !this.thread.opened || s.historyLoading || !this.thread.hasEarlier
-      || s.selected === null || before === undefined) return;
-    this.set({ historyLoading: true });
-    const epoch = this.generation;
-    call(requests.threadEarlier(s.selected, before, count)).then(
-      (page) => {
-        if (this.generation !== epoch) return;
-        if (this.s.closing) return this.set({ historyLoading: false });
-        // One update, so the spinner leaves in the render the page joins.
-        this.thread.apply(page, "earlier");
-        this.set({ historyLoading: false, threadVersion: this.s.threadVersion + 1 });
-      },
-      (error) => {
-        if (this.generation !== epoch) return;
-        this.set({ historyLoading: false });
-        if (!this.s.closing) this.failed(error);
-      },
-    );
+  messageDelivered(id: number): void {
+    this.messageReceipts.delete(id);
   }
 
   // ---- Actions -------------------------------------------------------------
 
   // Runs a state-changing request; one runs at a time, and quitting waits for it.
   private submit<Reply>(
-    request: NativeRequest<Reply>, options: { taskScoped?: boolean; onFailure?: () => void; formError?: (m: string) => void },
+    request: NativeRequest<Reply>, options: { formError?: (m: string) => void },
     success: (value: Reply) => void,
   ): void {
     if (this.s.busy || this.s.closing) return;
     this.set({ busy: true, error: null, errorOpensSettings: false });
-    const epoch = this.generation;
     call(request).then(
       (value) => {
         this.finishedRequest();
-        if (this.s.closing || (options.taskScoped && (this.generation !== epoch || !this.s.visible))) return;
-        success(value);
+        if (!this.s.closing) success(value);
       },
       (error) => {
         this.finishedRequest();
-        if (this.s.closing || (options.taskScoped && (this.generation !== epoch || !this.s.visible))) return;
-        this.failed(error, options.formError);
-        options.onFailure?.();
+        if (!this.s.closing) this.failed(error, options.formError);
       },
     );
-  }
-
-  action(name: TaskActionName): void {
-    const { selected, control } = this.s;
-    if (!this.canAct() || selected === null || !control) return;
-    const base = { session: control.session, revision: control.revision };
-    const workflow = { ...base, workflow: control.workflow_revision };
-    let action: TaskAction;
-    switch (name.kind) {
-      case "run": action = actions.run(workflow); break;
-      case "resume": action = actions.resume(workflow); break;
-      case "reconcileWorkspace":
-        if (control.workspace_conflict === null) return;
-        action = actions.reconcileWorkspace({ ...workflow, checkpoint: control.workspace_conflict });
-        break;
-      case "cancel": action = actions.cancel({ ...workflow, owner: control.recovery ?? undefined }); break;
-      case "recover":
-        if (!control.recovery) return;
-        action = actions.recover({ ...workflow, owner: control.recovery });
-        break;
-      case "respond":
-        if (!control.pending) return;
-        action = actions.respond({ ...base, request: control.pending.id, accept: name.accept });
-        break;
-      case "respondNative":
-        if (!control.pending) return;
-        action = actions.respondNative({
-          ...base, request: control.pending.id, response: name.response, instructions: name.instructions,
-        });
-        break;
-      case "stopRole": action = actions.stopRole({ ...base, attempt: name.attempt }); break;
-      case "respondElicitation":
-        if (!control.pending || !answersInCard(control.pending.kind)) return;
-        action = actions.respondElicitation({
-          ...base, request: control.pending.id, decision: name.decision,
-          content: name.decision === "accept" ? (name.content ?? undefined) : undefined,
-        });
-        break;
-      case "answerLimit":
-        if (!control.limit_question) return;
-        action = actions.answerLimit({ ...workflow, choice: name.choice });
-        break;
-      case "approveTeam":
-        if (!control.team_proposal) return;
-        action = actions.approveTeam({ ...workflow, team: name.team });
-        break;
-    }
-    this.submit(requests.action(selected, action), { taskScoped: true }, (value) => {
-      this.set({ control: value.control });
-      this.poll();
-      this.refreshHome();
-    });
-  }
-  // expected_text makes the core refuse a change to text that moved on meanwhile.
-  editQueued(item: QueuedMessage, text: string): void {
-    const { selected, control } = this.s;
-    if (selected === null || !control || !item.editable || text === item.text || text.trim() === "") return;
-    this.submit(requests.action(selected, actions.editPendingMessage({
-      session: control.session, id: item.id, expectedText: item.text, text,
-    })), { taskScoped: true }, (value) => {
-      this.set({ control: value.control });
-      this.poll();
-    });
-  }
-  deleteQueued(item: QueuedMessage): void {
-    const { selected, control } = this.s;
-    if (selected === null || !control || !item.editable) return;
-    this.submit(requests.action(selected, actions.deletePendingMessage({
-      session: control.session, id: item.id, expectedText: item.text,
-    })), { taskScoped: true }, (value) => {
-      this.set({ control: value.control });
-      this.poll();
-    });
-  }
-  sendMessage(): void {
-    const { selected, draft, attachments } = this.s;
-    if (attachments.length === 0 || selected === null) return this.send(draft, draft);
-    const composed = draft;
-    call(requests.attachmentInput(selected, attachments.map((a) => a.id))).then(
-      (input) => { if (this.s.selected === selected) this.send(composed + input.text, composed); },
-      (error) => { if (this.s.selected === selected) this.failed(error); },
-    );
-  }
-  // A chosen option answers exactly like typing its label; the draft stays as it is.
-  answer(option: QuestionOption): void {
-    this.send(option.label);
-  }
-  answerText(text: string): void {
-    this.send(text);
-  }
-  // Diff comments go as an ordinary message: the core queues it while the task
-  // runs and starts a turn when it is idle. Never as an answer to a question.
-  canSendReview(state = this.s): boolean {
-    return this.canAct(state) && state.control !== null && !this.waitsForUser(state);
-  }
-  sendReview(text: string, sent: () => void): void {
-    if (this.canSendReview()) this.send(text, undefined, sent);
-  }
-  private send(text: string, composedDraft?: string, sent?: () => void): void {
-    const { selected, control } = this.s;
-    if (!this.canAct() || selected === null || !control || text.trim() === "") return;
-    const reply = control.question === null && control.limit_question === null ? null : control.workflow_revision;
-    // A failed response may follow a committed answer. Keep its original
-    // question and identity even after a refresh shows the next workflow state.
-    if (this.messageReceipts.get(selected)?.text !== text) {
-      this.messageReceipts.set(selected, { text, reply, id: crypto.randomUUID().toUpperCase() });
-    }
-    const receipt = this.messageReceipts.get(selected)!;
-    this.set({ busy: true });
-    const epoch = this.generation;
-    call(requests.action(selected, actions.message({
-      session: control.session, id: receipt.id, text, reply: receipt.reply ?? undefined,
-    }))).then(
-      (value) => {
-        this.finishedRequest();
-        this.messageReceipts.delete(selected);
-        sent?.();
-        const draftText = composedDraft ?? text;
-        if (this.drafts.get(selected) === draftText) this.drafts.set(selected, "");
-        if (this.s.selected === selected && this.s.draft === draftText) {
-          this.set({ draft: "" });
-          if (composedDraft !== undefined) {
-            this.attachmentDrafts.delete(selected);
-            this.set({ attachments: [] });
-          }
-        }
-        if (this.generation === epoch && this.s.visible) {
-          this.set({ control: value.control });
-          this.poll();
-          this.refreshHome();
-        }
-      },
-      (error) => {
-        this.finishedRequest();
-        const stale = error instanceof NativeFailure && error.detail.staleQuestion === true;
-        if (stale) this.messageReceipts.delete(selected);
-        this.failed(error);
-        if (stale) this.poll();
-      },
-    );
-  }
-
-  // ---- Workspace restore ------------------------------------------------------
-
-  rewindFailure: { attempt: number; role: string; message: string; undo: number | null } | null = null;
-  private rewindFailureCheckpoint: number | null = null;
-  workspaceRestoreNotice(state = this.s): WorkspaceRestoreStatus | null {
-    const status = state.workspaceRestore;
-    if (!status) return null;
-    return restoreFailed(status) || (!status.execution_started && state.control?.running !== true) ? status : null;
-  }
-  rewindFiles(attempt: number, role: string, checkpoint: number): void {
-    this.restoreFiles(attempt, role, checkpoint, null);
-  }
-  recoverFiles(): void {
-    const failure = this.rewindFailure;
-    const { selected, control } = this.s;
-    if (failure) {
-      // A rejection before a durable receipt needs fresh optimistic-lock tokens.
-      if (!this.canRestoreFiles() || selected === null || !control) return;
-      this.submit(requests.attemptSnapshots(selected, control.session, failure.attempt), { taskScoped: true }, (value) => {
-        if (value.checkpoint_id != null) this.restoreFiles(failure.attempt, failure.role, value.checkpoint_id, failure.undo);
-      });
-      return;
-    }
-    const status = this.s.workspaceRestore;
-    const restore = status?.checkpoint.workspace_snapshot?.restore;
-    if (status && restore && restoreAction(status) !== null) {
-      const undo = status.checkpoint.workspace_snapshot?.commit != null ? status.checkpoint.id : (restore.undo_of ?? null);
-      this.restoreFiles(restore.attempt_id, status.role, status.checkpoint_id, undo);
-    }
-  }
-  private restoreFiles(attempt: number, role: string, checkpoint: number, undo: number | null): void {
-    const { selected, control } = this.s;
-    if (!this.canRestoreFiles() || selected === null || !control) return;
-    const workflow = { session: control.session, revision: control.revision, workflow: control.workflow_revision };
-    const action = undo !== null
-      ? actions.undoWorkspaceRestore({ ...workflow, checkpoint, restore: undo })
-      : actions.restoreAttempt({ ...workflow, checkpoint, attempt });
-    this.restoringFiles = true;
-    this.rewindFailureCheckpoint = this.s.workspaceRestore?.checkpoint.id ?? null;
-    this.rewindFailure = null;
-    this.submit(requests.action(selected, action), {
-      taskScoped: true,
-      onFailure: () => this.poll(),
-      formError: (message) => { this.rewindFailure = { attempt, role, message, undo }; },
-    }, (value) => {
-      this.set({ control: value.control });
-      this.changesKey = null;
-      this.changesRefresh.needed = true;
-      this.poll();
-    });
   }
 
   // ---- Settings-like requests ------------------------------------------------
@@ -1405,18 +920,12 @@ export class AppModel {
         if (creationActive(value)) this.scheduleCreationPoll();
     }
   }
-  private adoptCreated(value: CreatedTaskReply, request: string | null, done: () => void): void {
-    this.rememberDraft();
-    this.generation++;
-    this.thread = new ThreadStore();
-    this.changesKey = null;
-    this.executionMembers = new Map();
-    this.executionLoaded = null;
-    this.set({
-      historyLoading: false, selected: value.task_id, draft: "",
-      attachments: [], workspace: null, changes: null, changesError: null, taskCrew: null, taskPlan: null,
-    });
-    this.applyView(value.view);
+  // A created task shows in the focused pane, or in the pane whose chat was
+  // handed to a team.
+  adoptCreated(value: CreatedTaskReply, request: string | null, done: () => void, from?: TaskView): void {
+    const index = from ? this.s.panes.indexOf(from) : this.s.focus;
+    if (from && index === -1) return;
+    this.showInPane(index, value.task_id, false, value.view);
     this.updateHome(value.home);
     if (value.run_error) this.set({ error: "Saved the task but couldn't run it: " + value.run_error, errorOpensSettings: false });
     if (this.s.newRequest === request) {
@@ -1424,8 +933,6 @@ export class AppModel {
       this.set({ newRequest: "", newAttachments: [], screen: "work" });
       done();
     }
-    this.refreshPlan();
-    if (this.isAlone(value.task_id)) this.loadChatSettings();
   }
   // A checkout that stopped partway can start over in a new folder; the old files stay.
   loadWorkspaceRetry(id: number): void {
@@ -1442,65 +949,6 @@ export class AppModel {
       this.creationDone = { request: null, done: () => {} };
       this.applyCreation(value);
     });
-  }
-
-  // ---- One role alone ----------------------------------------------------------
-
-  // The model of a role working alone, and handing its task to a team. The
-  // conversation and its history stay.
-  private chatSettingsLoading: number | null = null;
-  loadChatSettings(): void {
-    const selected = this.s.selected;
-    if (selected === null || !this.isAlone(selected)) {
-      this.set({ chatSettings: null });
-      return;
-    }
-    if (this.chatSettingsLoading === selected) return;
-    this.chatSettingsLoading = selected;
-    call(requests.chatSettings(selected)).then(
-      (value) => { if (this.s.selected === selected) this.set({ chatSettings: value }); },
-      (error) => { if (this.s.selected === selected) this.failed(error); },
-    ).finally(() => { if (this.chatSettingsLoading === selected) this.chatSettingsLoading = null; });
-  }
-  setChatModel(model: ModelIdentity): void {
-    // The live snapshot's workflow revision; settings read earlier may be a turn old.
-    const { selected, control } = this.s;
-    if (selected === null || !control) return;
-    this.submit(requests.setChatModel({ taskID: selected, session: control.session, revision: control.workflow_revision, model }), {},
-      (value) => this.set({ chatSettings: value }));
-  }
-  // Without a project the team works where the role worked.
-  promoteChat(project?: string): void {
-    const { selected, control } = this.s;
-    if (selected === null || !control) return;
-    this.submit(requests.promoteChat({ taskID: selected, session: control.session, revision: control.workflow_revision, project }), {},
-      (value) => {
-        this.set({ chatSettings: null });
-        this.adoptCreated(value, null, () => {});
-      });
-  }
-
-  // ---- Servers ---------------------------------------------------------------
-
-  // Servers a role left running. They outlive the role, so the list has its own read.
-  loadServers(): void {
-    const { selected, control } = this.s;
-    if (selected === null || !control) {
-      this.set({ servers: [] });
-      return;
-    }
-    call(requests.taskServers(selected, control.session)).then(
-      (value) => { if (this.s.selected === selected) this.set({ servers: value.servers }); },
-      () => {},
-    );
-  }
-  stopServer(server: TaskServersReply["servers"][number]): void {
-    const { selected, control } = this.s;
-    if (selected === null || !control) return;
-    this.submit(requests.stopServer(selected, control.session, server.reference), {}, (value) => this.set({ servers: value.servers }));
-  }
-  clearServers(): void {
-    this.set({ servers: [] });
   }
 
   // ---- Crews and roles --------------------------------------------------------
@@ -1582,33 +1030,6 @@ export class AppModel {
 
   // ---- Detail, plan, trash ------------------------------------------------------
 
-  inspect(reference: Parameters<typeof requests.reference>[2]): void {
-    const { selected, control } = this.s;
-    if (!this.canAct() || selected === null || !control) return;
-    this.submit(requests.reference(selected, control.session, reference), { taskScoped: true },
-      (text) => this.set({ detail: { title: "Saved run evidence", text, changes: null } }));
-  }
-  // The panel already holds the task's changes; asking again could be dropped
-  // while another request runs, leaving the button without an answer.
-  diff(): void {
-    const { changes, selected, control } = this.s;
-    if (changes) {
-      this.set({ detail: { title: "Task changes", text: "", changes } });
-      return;
-    }
-    if (!this.canAct() || selected === null || !control) return;
-    this.submit(requests.diff(selected, control.session), { taskScoped: true }, (value) => {
-      this.set({ detail: { title: "Task changes", text: "", changes: value.updating === true ? (this.s.changes ?? value) : value } });
-    });
-  }
-  closeDetail(): void {
-    this.set({ detail: null });
-  }
-  refreshPlan(): void {
-    const selected = this.s.selected;
-    if (selected === null) return;
-    call(requests.taskPlan(selected)).then((plan) => { if (this.s.selected === selected) this.set({ taskPlan: plan }); }, () => {});
-  }
   refreshTrash(before?: number): void {
     if (!this.s.opened || this.s.closing) return;
     call(requests.trash(before)).then((value) => this.set({ trash: value }), (error) => this.failed(error));
@@ -1629,18 +1050,11 @@ export class AppModel {
   trashTask(id: number): void {
     if (this.s.busy || this.s.closing) return;
     this.set({ busy: true, error: null, errorOpensSettings: false });
-    if (this.s.selected === id) {
-      this.generation++;
-      this.set({ connected: false });
-    }
     call(requests.trashTask(id)).then(
       (home) => {
-        if (this.s.selected === id) {
-          this.generation++;
-          this.reportRevision = null;
-          this.set({ selected: null, control: null, report: null, connected: false, draft: "" });
-        }
+        this.dropPane(id);
         this.drafts.delete(id);
+        this.attachmentDrafts.delete(id);
         this.elicitationDrafts.delete(id);
         this.messageReceipts.delete(id);
         this.updateHome(home);
@@ -1680,6 +1094,7 @@ export class AppModel {
     this.folderFiles.set(folder, { at: Date.now(), list });
     return list;
   }
+  // A task's attachment joins its draft, in the pane that shows it.
   attach(source: string, newTask: boolean, done: () => void = () => {}, task = this.s.selected): void {
     const owner = newTask ? { draftID: this.attachmentDraftID } : { taskID: task ?? undefined };
     call(requests.importAttachment(source, owner)).then(
@@ -1691,7 +1106,7 @@ export class AppModel {
         } else if (task !== null) {
           const list = [...(this.attachmentDrafts.get(task) ?? []), item];
           this.attachmentDrafts.set(task, list);
-          if (this.s.selected === task) this.set({ attachments: list });
+          this.pane(task)?.attached(list);
         }
       },
       (error) => {
@@ -1700,10 +1115,23 @@ export class AppModel {
       },
     );
   }
-  // Opens the in-app browser for the shown task: at a server's port on this
-  // Mac, or with the task's own development server as its suggested address.
-  openBrowser(port?: number): void {
-    const row = this.taskRows().find((r) => r.id === this.s.selected);
+  removeTaskAttachment(task: number, id: string): TaskAttachment[] {
+    const list = (this.attachmentDrafts.get(task) ?? []).filter((a) => a.id !== id);
+    this.attachmentDrafts.set(task, list);
+    return list;
+  }
+  removeNewAttachment(id: string): void {
+    this.set({ newAttachments: this.s.newAttachments.filter((a) => a.id !== id) });
+    void call(requests.discardDraftAttachment(id, this.attachmentDraftID)).catch(() => {});
+  }
+  // The pane showing a task.
+  pane(id: number): TaskView | undefined {
+    return this.s.panes.find((pane) => pane.id === id);
+  }
+  // Opens the in-app browser for a task: at a server's port on this Mac, or
+  // with the task's own development server as its suggested address.
+  openBrowser(id = this.s.selected, port?: number): void {
+    const row = this.taskRows().find((r) => r.id === id);
     if (!row || this.isBare(row.id)) return;
     const url = port === undefined ? undefined : `http://localhost:${port}`;
     native.openBrowser(row.id, row.project, url).catch((error) => this.failed(error));
@@ -1714,25 +1142,15 @@ export class AppModel {
     if (this.s.closing) return;
     const task = note.task_id;
     const add = (draft: string) => (draft.trim() ? `${draft}\n\n${note.text}` : note.text);
-    if (this.s.selected === task) {
-      this.setDraft(add(this.s.draft));
+    const pane = this.pane(task);
+    if (pane) {
+      pane.setDraft(add(pane.store.state.draft));
+      this.focusPane(this.s.panes.indexOf(pane));
     } else {
       this.drafts.set(task, add(this.drafts.get(task) ?? ""));
       this.openTask(task);
     }
     for (const path of note.paths) this.attach(path, false, () => void native.discardPasted(path), task);
-  }
-  removeAttachment(id: string, newTask: boolean): void {
-    if (!newTask) {
-      const task = this.s.selected;
-      if (task === null) return;
-      const list = (this.attachmentDrafts.get(task) ?? []).filter((a) => a.id !== id);
-      this.attachmentDrafts.set(task, list);
-      this.set({ attachments: list });
-      return;
-    }
-    this.set({ newAttachments: this.s.newAttachments.filter((a) => a.id !== id) });
-    void call(requests.discardDraftAttachment(id, this.attachmentDraftID)).catch(() => {});
   }
 
   // ---- Platform question drafts ----------------------------------------------------
@@ -1745,34 +1163,14 @@ export class AppModel {
     this.elicitationDrafts.set(task, draft);
     return draft;
   }
-  private dropStaleElicitation(control: ControlSnapshot): void {
-    const selected = this.s.selected;
-    if (selected === null) return;
-    const draft = this.elicitationDrafts.get(selected);
+  dropStaleElicitation(task: number, control: ControlSnapshot): void {
+    const draft = this.elicitationDrafts.get(task);
     if (!draft) return;
     const pending = control.pending;
     if (!pending || !answersInCard(pending.kind) || pending.id !== draft.request
       || JSON.stringify(pending.detail) !== draft.detail) {
-      this.elicitationDrafts.delete(selected);
+      this.elicitationDrafts.delete(task);
     }
-  }
-
-  // Account names saved with the open task, shown once the provider has several.
-  // Names survive renames and removal; Home's are never used.
-  taskAccountLabel(identity: ModelIdentity, attempt?: number): string | null {
-    const report = this.s.report;
-    if (!report) return null;
-    const match = [...report.attempts].reverse().find((item) =>
-      attempt !== undefined ? item.attempt.id === attempt : sameModel(item.attempt.assignment.model, identity));
-    const label = match?.attempt.account_label ?? report.account_labels?.find((l) =>
-      l.provider === identity.provider && l.account === identity.account && l.product === identity.product)?.label;
-    if (!label) return null;
-    const seen = new Set([
-      ...report.attempts.map((a) => a.attempt.assignment.model).filter((m) => m.provider === identity.provider).map((m) => m.account),
-      ...(report.account_labels ?? []).filter((l) => l.provider === identity.provider).map((l) => l.account),
-    ]);
-    const clients = (this.s.home?.clients ?? []).filter((c) => providers.usage(c.provider) === identity.provider && c.account != null);
-    return seen.size > 1 || clients.length > 1 ? label : null;
   }
 
   // ---- Quitting -----------------------------------------------------------------
@@ -1782,7 +1180,7 @@ export class AppModel {
   // freeze admission before the authoritative read, so a new Run cannot be
   // queued behind an empty snapshot but ahead of shutdown.
   async checkShutdown(): Promise<ShutdownStatus> {
-    while (this.s.busy) await new Promise((done) => setTimeout(done, 100));
+    while (this.s.busy || this.s.panes.some((pane) => pane.store.state.busy)) await new Promise((done) => setTimeout(done, 100));
     this.set({ closing: true });
     if (this.refreshTimer !== null) clearTimeout(this.refreshTimer);
     this.refreshTimer = null;
@@ -1800,8 +1198,8 @@ export class AppModel {
     this.requestRefresh(Scope.all);
   }
   async shutdown(): Promise<boolean> {
-    this.set({ closing: true, connected: false });
-    this.generation++;
+    this.set({ closing: true });
+    for (const pane of this.s.panes) pane.close();
     if (this.creationRetry !== null) clearTimeout(this.creationRetry);
     if (this.refreshTimer !== null) clearTimeout(this.refreshTimer);
     this.refreshTimer = null;
@@ -1877,18 +1275,6 @@ function restarted(usage: ProviderUsage, now: number): ProviderUsage {
     windows: usage.windows.map((w) => (w.resets_ms != null && w.resets_ms <= now && w.used_percent != null
       ? { ...w, used_percent: 0, resets_ms: null } : w)),
   };
-}
-type Member = ExecutionSnapshot["config"]["roles"][number];
-function memberModel(snapshot: ExecutionSnapshot, member: Member): ModelIdentity | null {
-  const config = snapshot.config;
-  const preference = config.runtime_models?.[member.id]?.model ?? member.execution?.model ?? config.preferences?.model;
-  return preference?.mode === "fixed" ? preference.value : null;
-}
-function memberEffort(snapshot: ExecutionSnapshot, member: Member): Effort | null {
-  if (member.effort_requires_selection) return null;
-  const config = snapshot.config;
-  const preference = config.runtime_models?.[member.id]?.effort ?? member.execution?.effort ?? config.preferences?.effort;
-  return preference?.mode === "fixed" ? preference.value : null;
 }
 export function bindingsOf(team: ExecutionSnapshot): RoleBinding[] {
   return team.config.roles.flatMap((member) => (member.definition ? [{ role: member.definition, required: member.required }] : []));

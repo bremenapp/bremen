@@ -257,7 +257,7 @@ fn native_approval_decline_with_instructions_preserves_choice_and_requester() ->
 #[test]
 fn default_role_reset_restores_renamed_preset_and_keeps_task_settings() -> Result<()> {
     let (_p, mut host) = fixture()?;
-    let task_id = host.view.as_ref().unwrap().0;
+    let task_id = host.views.last().unwrap().0;
     let pinned = host.store.task_crew_revision(task_id)?;
     let role = host
         .store
@@ -956,7 +956,7 @@ fn managed_snapshot_chat() -> Result<(Project, AppHost, app_core::Task)> {
         "INSERT INTO task_details(task_id,chat) VALUES(?1,1)",
         [task.id],
     )?;
-    host.dispatch(Request::PrepareTask { task_id: task.id })?;
+    host.dispatch(Request::PrepareTask { task_id: task.id, replace: None })?;
     p.mode(FixtureProvider::Codex, "workflow")?;
     fs::write(
         p.root.path().join("codex/workflow.json"),
@@ -1187,7 +1187,7 @@ fn native_rewind_role_footer_survives_reopen() -> Result<()> {
             {"text":"result.html contains the expected content. No files changed."}
         ]))?,
     )?;
-    host.dispatch(Request::PrepareTask { task_id: task.id })?;
+    host.dispatch(Request::PrepareTask { task_id: task.id, replace: None })?;
     run(&mut host)?;
     approve_fixture_file(&mut host)?;
     let idle = wait(&host, |s| !s.running)?;
@@ -1218,7 +1218,7 @@ fn native_rewind_role_footer_survives_reopen() -> Result<()> {
             attempt_id: attempt.id,
         },
     )?;
-    let status = host.current(None, None)?["workspace_restore"].clone();
+    let status = host.current(host.views.last().unwrap().0, None, None)?["workspace_restore"].clone();
     assert_eq!(status["role"], "Coding");
     assert_eq!(status["later_calls"], 0);
     assert_eq!(status["execution_started"], false);
@@ -1226,7 +1226,7 @@ fn native_rewind_role_footer_survives_reopen() -> Result<()> {
     host.dispatch(Request::Shutdown {})?;
     drop(host);
     let mut host = AppHost::open(p.root.path())?;
-    let reopened = host.dispatch(Request::OpenTask { task_id: task.id })?;
+    let reopened = host.dispatch(Request::OpenTask { task_id: task.id, replace: None })?;
     assert_eq!(reopened["workspace_restore"], status);
     let idle = snapshot(&host)?;
     apply(

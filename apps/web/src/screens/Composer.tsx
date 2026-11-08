@@ -4,7 +4,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { replyFlight } from "../app/flight";
 import { clock, countdown, modelTitle, tokenCount } from "../app/format";
-import { AppModel, creationActive, providers, type QueuedMessage } from "../app/model";
+import { creationActive, providers, type QueuedMessage } from "../app/model";
+import type { TaskView } from "../app/taskView";
 import { useStore } from "../app/store";
 import { Chooser, modelSections, type ChoiceSection } from "../ui/Chooser";
 import { Button, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, useNow } from "../ui/common";
@@ -16,22 +17,25 @@ import type { RoleIdentity } from "../native/types";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 
 // The message box. Who works sits on the line under it; where lives in the panel.
-export function Composer({ model }: { model: AppModel }) {
-  const queued = useStore(model.store, (s) => s.queued);
+export function Composer({ task }: { task: TaskView }) {
+  const queued = useStore(task.store, (s) => s.queued);
   return (
     <div class="composer">
-      {queued.length > 0 ? <QueueTray model={model} queued={queued} /> : null}
-      <MessageField model={model} />
+      {queued.length > 0 ? <QueueTray task={task} queued={queued} /> : null}
+      <MessageField task={task} />
     </div>
   );
 }
 
-function MessageField({ model }: { model: AppModel }) {
-  const s = useStore(model.store, (state) => state);
-  const alone = model.aloneRole(s.selected, s);
-  const bare = model.isBare(s.selected, s);
+function MessageField({ task }: { task: TaskView }) {
+  const model = task.app;
+  const s = useStore(task.store, (state) => state);
+  const alone = useStore(model.store, (state) => model.aloneRole(task.id, state));
+  const bare = useStore(model.store, (state) => model.isBare(task.id, state));
+  // Redraw when the app starts or ends a request, which canAct reads.
+  useStore(model.store, (state) => model.canAct(state));
   const field = useRef<HTMLTextAreaElement>(null);
-  const canAct = model.canAct(s);
+  const canAct = task.canAct(s);
   const sendable = canAct && (s.draft.trim() !== "" || s.attachments.length > 0);
   const stoppable = s.control?.can_cancel === true;
   // The Lead's suggested next message takes the placeholder's place; Tab fills it in.
@@ -39,7 +43,7 @@ function MessageField({ model }: { model: AppModel }) {
   const latest = useRef({ sendable, stoppable, canAct });
   latest.current = { sendable, stoppable, canAct };
   // @ lists the task's work folder.
-  const mentions = useMentions(model, bare ? null : s.workspace?.path ?? null, field, (text) => model.setDraft(text));
+  const mentions = useMentions(model, bare ? null : s.workspace?.path ?? null, field, (text) => task.setDraft(text));
   const mentionsNow = useRef(mentions);
   mentionsNow.current = mentions;
 
@@ -49,28 +53,30 @@ function MessageField({ model }: { model: AppModel }) {
     const element = field.current;
     if (!element) return;
     return sendsOnReturn(element, () => {
-      model.setDraft(element.value);
-      const state = model.store.state;
-      if (model.canAct() && (state.draft.trim() !== "" || state.attachments.length > 0)) model.sendMessage();
+      task.setDraft(element.value);
+      const state = task.store.state;
+      if (task.canAct() && (state.draft.trim() !== "" || state.attachments.length > 0)) task.sendMessage();
     }, () => mentionsNow.current.open());
   }, []);
-  // The model's draft wins when it changes from outside: a task switch, a sent
-  // message or a filled suggestion. Never while the input method composes.
+  // The model's draft wins when it changes from outside: a sent message, a
+  // browser note or a filled suggestion. Never while the input method composes.
   useLayoutEffect(() => {
     const element = field.current;
     if (element && element.value !== s.draft && !composing(element)) element.value = s.draft;
     autosize(element);
-  }, [s.draft, s.selected]);
+  }, [s.draft]);
   // Opening a task puts the cursor in the message box, not on a sidebar button.
+  // The screen remounts per task.
   useEffect(() => {
     requestAnimationFrame(() => field.current?.focus());
-  }, [s.selected]);
-  // ⌘. stops what can be stopped.
+  }, []);
+  // ⌘. stops what can be stopped in the focused pane.
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (event.metaKey && event.key === "." && latest.current.stoppable && !latest.current.sendable && latest.current.canAct) {
+      if (event.metaKey && event.key === "." && model.focused() === task && latest.current.stoppable
+        && !latest.current.sendable && latest.current.canAct) {
         event.preventDefault();
-        model.action({ kind: "cancel" });
+        task.action({ kind: "cancel" });
       }
     };
     window.addEventListener("keydown", key);
@@ -83,15 +89,15 @@ function MessageField({ model }: { model: AppModel }) {
     // ⌘Return sends from anywhere in the text.
     if (event.key === "Enter" && event.metaKey && !composingKey(event)) {
       event.preventDefault();
-      model.setDraft(element.value);
-      if (sendable) model.sendMessage();
+      task.setDraft(element.value);
+      if (sendable) task.sendMessage();
       return;
     }
     // Plain Tab copies the suggestion into an empty draft; it never sends.
     if (event.key === "Tab" && suggestion && canAct && !event.shiftKey && !event.altKey && !event.metaKey
       && !event.ctrlKey && !composingKey(event) && element.value === "") {
       event.preventDefault();
-      model.setDraft(suggestion);
+      task.setDraft(suggestion);
     }
   };
   const editor = (
@@ -112,14 +118,14 @@ function MessageField({ model }: { model: AppModel }) {
         aria-description={suggestion ? `Suggested: ${suggestion}. Press Tab to fill it in.` : undefined}
         onInput={(event) => {
           autosize(event.currentTarget);
-          model.setDraft(event.currentTarget.value);
+          task.setDraft(event.currentTarget.value);
           mentions.update();
         }}
         onKeyDown={keydown}
         onKeyUp={mentions.keyup}
         onClick={mentions.update}
         onBlur={mentions.close}
-        onPaste={(event) => pasteAttachments(event, model, false)}
+        onPaste={(event) => pasteAttachments(event, model, false, task.id)}
       />
       {mentions.pills(s.draft)}
     </div>
@@ -127,19 +133,19 @@ function MessageField({ model }: { model: AppModel }) {
   // One button: it sends what is typed and otherwise stops what can be stopped.
   const button = stoppable && !sendable ? (
     <Button tactile="solid" class="send" disabled={!canAct} tip="Stop, ⌘." aria-label="Stop"
-      onClick={() => model.action({ kind: "cancel" })}>
+      onClick={() => task.action({ kind: "cancel" })}>
       <SendButton stops on />
     </Button>
   ) : (
     <Button tactile="solid" class="send" disabled={!sendable} tip="↩ to send, ⇧↩ for a new line" aria-label="Send"
-      onClick={() => model.sendMessage()}>
+      onClick={() => task.sendMessage()}>
       <SendButton on={sendable} />
     </Button>
   );
   return (
-    <div class="input-card message-card" data-attach="task">
+    <div class="input-card message-card" data-attach="task" data-task={task.id}>
       {mentions.list}
-      <AttachmentChips items={s.attachments} remove={(id) => model.removeAttachment(id, false)} />
+      <AttachmentChips items={s.attachments} remove={(id) => task.removeAttachment(id)} />
       <div class="message-row bottom">
         {editor}
         {button}
@@ -151,8 +157,8 @@ function MessageField({ model }: { model: AppModel }) {
 // Messages sent during work, stacked on the message box in send order. The
 // Lead reads them at its next turn; then they move into the thread. Until the
 // core delivers one, it can be edited in place or dropped.
-function QueueTray({ model, queued }: { model: AppModel; queued: readonly QueuedMessage[] }) {
-  const busy = useStore(model.store, (s) => s.busy);
+function QueueTray({ task, queued }: { task: TaskView; queued: readonly QueuedMessage[] }) {
+  const busy = useStore(task.store, (s) => s.busy);
   const [editing, setEditing] = useState<number | null>(null);
   // A message delivered while being edited leaves the queue; so does its field.
   useEffect(() => {
@@ -167,7 +173,7 @@ function QueueTray({ model, queued }: { model: AppModel; queued: readonly Queued
           {editing === item.id ? (
             <QueueEdit item={item} close={() => setEditing(null)} save={(text) => {
               setEditing(null);
-              model.editQueued(item, text);
+              task.editQueued(item, text);
             }} />
           ) : (
             <div class="queue-line">
@@ -177,7 +183,7 @@ function QueueTray({ model, queued }: { model: AppModel; queued: readonly Queued
                   <Button tactile="ghost" tip="Edit" aria-label="Edit queued message" disabled={busy}
                     onClick={() => setEditing(item.id)}><Icon name="pencil" size={11} /></Button>
                   <Button tactile="ghost" tip="Remove from queue" aria-label="Remove queued message" disabled={busy}
-                    onClick={() => model.deleteQueued(item)}><Icon name="xmark" size={10} /></Button>
+                    onClick={() => task.deleteQueued(item)}><Icon name="xmark" size={10} /></Button>
                 </span>
               ) : null}
             </div>
@@ -215,11 +221,11 @@ function QueueEdit({ item, close, save }: { item: QueuedMessage; close: () => vo
 // header, which is the island's place. A team or Auto only shows its chip; one
 // role alone also picks its model and can hand the task to a team, keeping the
 // conversation.
-function WhoRow({ model }: { model: AppModel }) {
-  const row = useStore(model.store, (s) => model.taskRow(s.selected, s));
-  const crew = useStore(model.store, (s) => s.taskCrew);
-  const awaiting = useStore(model.store, (s) => s.control?.awaiting_team === true);
-  if (row?.alone) return <AloneActions model={model} role={row.alone} noFolder={row.no_folder} />;
+function WhoRow({ task }: { task: TaskView }) {
+  const row = useStore(task.app.store, (s) => task.app.taskRow(task.id, s));
+  const crew = useStore(task.store, (s) => s.taskCrew);
+  const awaiting = useStore(task.store, (s) => s.control?.awaiting_team === true);
+  if (row?.alone) return <AloneActions task={task} role={row.alone} noFolder={row.no_folder} />;
   if (!crew) return null;
   // A saved team keeps its name. Auto's team is ad hoc and has no name; the
   // core says whether it is approved yet.
@@ -227,23 +233,25 @@ function WhoRow({ model }: { model: AppModel }) {
   return <AutoChip approved={!awaiting} menu={false} />;
 }
 
-function AloneActions({ model, role, noFolder }: { model: AppModel; role: RoleIdentity; noFolder: boolean }) {
-  const s = useStore(model.store, (state) => state);
-  const capabilities = model.modelChoices(s);
-  const chosen = s.chatSettings?.task_id === s.selected ? s.chatSettings.model : null;
+function AloneActions({ task, role, noFolder }: { task: TaskView; role: RoleIdentity; noFolder: boolean }) {
+  const model = task.app;
+  const app = useStore(model.store, (state) => state);
+  const s = useStore(task.store, (state) => state);
+  const capabilities = model.modelChoices(app);
+  const chosen = s.chatSettings?.task_id === task.id ? s.chatSettings.model : null;
   const idle = s.control?.running !== true;
   // A task with no folder can move into a Git folder as the team takes over.
   const places = (): ChoiceSection[] => [
-    { choices: [{ id: "here", title: "No folder", pick: () => model.promoteChat() }] },
+    { choices: [{ id: "here", title: "No folder", pick: () => task.promoteChat() }] },
     {
-      choices: (s.home?.projects ?? []).map((path) => ({
-        id: path, title: model.projectName(path), pick: () => model.promoteChat(path),
+      choices: (app.home?.projects ?? []).map((path) => ({
+        id: path, title: model.projectName(path), pick: () => task.promoteChat(path),
       })),
     },
     {
       choices: [{
         id: "pick", title: "Choose folder…",
-        pick: () => void model.askForFolder().then((path) => { if (path) model.promoteChat(path); }),
+        pick: () => void model.askForFolder().then((path) => { if (path) task.promoteChat(path); }),
       }],
     },
   ];
@@ -251,7 +259,7 @@ function AloneActions({ model, role, noFolder }: { model: AppModel; role: RoleId
     <>
       <Chooser width={260} filterPrompt="Filter models" disabled={!idle} tactile="plain"
         label={`${role.name}, ${chosen ? modelTitle(chosen.model) : ""}`}
-        sections={() => modelSections(capabilities, chosen, (c) => model.setChatModel(c.model))}>
+        sections={() => modelSections(capabilities, chosen, (c) => task.setChatModel(c.model))}>
         <RoleChip symbol={role.symbol} name={role.name} model={chosen} />
       </Chooser>
       {noFolder ? (
@@ -259,7 +267,7 @@ function AloneActions({ model, role, noFolder }: { model: AppModel; role: RoleId
           <span class="make-task">Add a team<Icon name="chevronDown" size={8} /></span>
         </Chooser>
       ) : (
-        <Button tactile="ghost" class="make-task" disabled={!idle} onClick={() => model.promoteChat()}>Add a team</Button>
+        <Button tactile="ghost" class="make-task" disabled={!idle} onClick={() => task.promoteChat()}>Add a team</Button>
       )}
     </>
   );
@@ -267,12 +275,12 @@ function AloneActions({ model, role, noFolder }: { model: AppModel; role: RoleId
 
 // Who works, then how long the task worked and how many tokens it used. Per
 // task only; the sidebar holds the plan's windows.
-export function UsageStrip({ model }: { model: AppModel }) {
-  const totals = useStore(model.store, (s) => s.report?.totals ?? null);
+export function UsageStrip({ task }: { task: TaskView }) {
+  const totals = useStore(task.store, (s) => s.report?.totals ?? null);
   useNow(1000, totals?.running === true);
   return (
     <div class="usage-strip">
-      <span class="who-row"><WhoRow model={model} /></span>
+      <span class="who-row"><WhoRow task={task} /></span>
       <span class="spacer" />
       {totals ? (
         <span class="usage-strip-time">
@@ -286,28 +294,31 @@ export function UsageStrip({ model }: { model: AppModel }) {
 }
 
 // When the Lead stops: its tile, what happened and the one thing to do.
-export function LeadStopRow({ model }: { model: AppModel }) {
+export function LeadStopRow({ task: view }: { task: TaskView }) {
+  const model = view.app;
   const s = useStore(model.store, (state) => state);
-  const task = model.taskRows(s).find((row) => row.id === s.selected);
+  const t = useStore(view.store, (state) => state);
+  const id = view.id;
+  const task = model.taskRow(id, s);
   useEffect(() => {
-    if (s.selected !== null && (task?.prepared === false || task?.status?.kind === "stopped")) model.loadWorkspaceRetry(s.selected);
-  }, [s.selected, task?.status?.kind, s.creation?.state]);
-  const control = s.control;
+    if (task?.prepared === false || task?.status?.kind === "stopped") model.loadWorkspaceRetry(id);
+  }, [task?.status?.kind, s.creation?.state]);
+  const control = t.control;
   const limit = control?.limit_question;
   const waitingUntil = control?.waiting_until ?? (limit?.waiting ? limit.resets_ms : null);
-  const provider = limit?.model.provider ?? model.chatModel()?.provider ?? null;
+  const provider = limit?.model.provider ?? view.chatModel()?.provider ?? null;
   const providerName = provider ? providers.name(provider) : "Lead";
   const resume = (title: "Resume" | "Try again") => (
-    <IconAction icon={title === "Resume" ? "play" : "refresh"} title={title} disabled={!model.canAct(s)}
-      onClick={() => model.action({ kind: control?.can_resume ? "resume" : "run" })} />
+    <IconAction icon={title === "Resume" ? "play" : "refresh"} title={title} disabled={!view.canAct(t)}
+      onClick={() => view.action({ kind: control?.can_resume ? "resume" : "run" })} />
   );
-  if (s.creation && creationActive(s.creation) && s.retryingTask === s.selected) {
+  if (s.creation && creationActive(s.creation) && s.retryingTask === id) {
     return (
       <StopRow line={<><Spinner size={10.5} color="var(--quiet)" /><span>Creating a worktree</span></>}
         action={<IconAction icon="stop" title="Stop" onClick={() => model.cancelCreation()} />} />
     );
   }
-  if (s.workspaceRetry && s.workspaceRetry.task === s.selected) {
+  if (s.workspaceRetry && s.workspaceRetry.task === id) {
     const retry = s.workspaceRetry.info;
     return (
       <StopRow
@@ -326,7 +337,7 @@ export function LeadStopRow({ model }: { model: AppModel }) {
         action={<span class="stop-countdown"><Glyph kind="clock" size={12} /><Countdown until={waitingUntil} /></span>} />
     );
   }
-  if (control?.running || model.waitsForUser(s)) return null;
+  if (control?.running || view.waitsForUser(t)) return null;
   if (control?.lead_stop_reason === "signed_out") {
     return (
       <StopRow line={<><ProblemMark />{provider ? <ProviderMark provider={provider} size={6} /> : null}<span>{providerName} signed out</span></>}
@@ -366,18 +377,16 @@ function Countdown({ until }: { until: number }) {
 }
 // Servers a role started keep running after it finishes, so they stay on the strip with a Stop.
 // Product decision: read every five seconds while a task runs or a server is up.
-export function ServerStrip({ model }: { model: AppModel }) {
-  const servers = useStore(model.store, (s) => s.servers);
-  const selected = useStore(model.store, (s) => s.selected);
+export function ServerStrip({ task }: { task: TaskView }) {
+  const servers = useStore(task.store, (s) => s.servers);
   useEffect(() => {
-    model.clearServers();
     const read = () => {
-      if (model.store.state.control?.running === true || model.store.state.servers.length > 0) model.loadServers();
+      if (task.store.state.control?.running === true || task.store.state.servers.length > 0) task.loadServers();
     };
     read();
     const timer = setInterval(read, 5000);
     return () => clearInterval(timer);
-  }, [selected]);
+  }, []);
   if (servers.length === 0) return null;
   return (
     <div class="server-strip">
@@ -389,9 +398,9 @@ export function ServerStrip({ model }: { model: AppModel }) {
           <span class="spacer" />
           {server.endpoints[0] ? (
             <Button tactile="ghost" class="server-action"
-              onClick={() => model.openBrowser(server.endpoints[0]?.port)}>Open</Button>
+              onClick={() => task.openBrowser(server.endpoints[0]?.port)}>Open</Button>
           ) : null}
-          <Button tactile="ghost" class="server-action" onClick={() => model.stopServer(server)}>Stop</Button>
+          <Button tactile="ghost" class="server-action" onClick={() => task.stopServer(server)}>Stop</Button>
         </div>
       ))}
     </div>

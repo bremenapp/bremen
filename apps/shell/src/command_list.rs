@@ -10,6 +10,7 @@ macro_rules! app_commands {
             menu_bar_shown,
             set_menu_bar_shown,
             set_task_titles,
+            set_split,
             open_url,
             open_path,
             allow_preview,

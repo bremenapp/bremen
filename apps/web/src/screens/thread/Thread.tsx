@@ -4,7 +4,7 @@
 import { Fragment, type ComponentChildren } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { stillMotion } from "../../app/flight";
-import type { AppModel } from "../../app/model";
+import type { TaskView } from "../../app/taskView";
 import { useStore } from "../../app/store";
 import { byLead, replyAttempts, turnFacts, type TrunkEntry } from "../../app/thread";
 import type { RoleIdentity, RoleSymbol } from "../../native/types";
@@ -20,17 +20,18 @@ import { atEnd as endOf, ThreadScroll } from "./scroll";
 // and returning to the end keeps the latest 40 again.
 const PAGE = 40;
 
-export function Thread({ model, alone, openRole, result }: {
-  model: AppModel; alone: RoleIdentity | null; openRole: (id: string) => void; result?: ComponentChildren;
+export function Thread({ task, alone, openRole, result }: {
+  task: TaskView; alone: RoleIdentity | null; openRole: (id: string) => void; result?: ComponentChildren;
 }) {
-  const version = useStore(model.store, (s) => s.threadVersion);
-  const historyLoading = useStore(model.store, (s) => s.historyLoading);
-  const doneShown = useStore(model.store, (s) => model.showsChangedFiles(s));
-  const selected = useStore(model.store, (s) => s.selected);
-  const running = useStore(model.store, (s) => s.control?.running === true);
+  const version = useStore(task.store, (s) => s.threadVersion);
+  const historyLoading = useStore(task.store, (s) => s.historyLoading);
+  // Home says when the task is done; the pane holds its changes.
+  useStore(task.app.store, (s) => task.app.taskRow(task.id, s)?.status?.kind);
+  const doneShown = useStore(task.store, (s) => task.showsChangedFiles(s));
+  const running = useStore(task.store, (s) => s.control?.running === true);
   // Until Auto's team is approved, the Lead's work is choosing one.
-  const choosingTeam = useStore(model.store, (s) => s.control?.awaiting_team === true);
-  const thread = model.thread;
+  const choosingTeam = useStore(task.store, (s) => s.control?.awaiting_team === true);
+  const thread = task.thread;
   // A Lead run that ended before it wrote anything has only its name to show.
   const items = useMemo(
     () => thread.items.filter((e) => !("lead" in e.value && !e.value.lead._0.live && e.value.lead._0.blocks.length === 0)),
@@ -116,7 +117,7 @@ export function Thread({ model, alone, openRole, result }: {
     const element = scroller.current;
     const first = thread.items.length > PAGE ? thread.items.at(-PAGE) : undefined;
     const row = first && rowOf(first.id);
-    if (element && row && view.fillsFrom(element, row.offsetTop)) model.keepLatest(PAGE);
+    if (element && row && view.fillsFrom(element, row.offsetTop)) task.keepLatest(PAGE);
   };
   // At once rather than animated: a role at work keeps adding rows.
   const backToLatest = () => {
@@ -125,14 +126,14 @@ export function Thread({ model, alone, openRole, result }: {
     dropRead();
   };
 
-  // A new task starts at its end.
+  // A task starts at its end. The screen remounts per task.
   useEffect(() => {
     view.following = true;
     setPlaced(false);
     // Never leave the thread hidden, even if no frame settles.
     const timer = setTimeout(() => setPlaced(true), thread.opened ? 1000 : 3000);
     return () => clearTimeout(timer);
-  }, [selected]);
+  }, []);
 
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -147,7 +148,7 @@ export function Thread({ model, alone, openRole, result }: {
   // asks again, so a failed read waits for the reader instead of retrying.
   useLayoutEffect(() => {
     const element = scroller.current;
-    if (element && view.wantsEarlier(element, thread.hasEarlier)) model.earlier(PAGE);
+    if (element && view.wantsEarlier(element, thread.hasEarlier)) task.earlier(PAGE);
   }, [version, doneShown]);
 
   // Content or window size changes keep a following view at its end.
@@ -171,7 +172,7 @@ export function Thread({ model, alone, openRole, result }: {
     if (view.scrolled(element)) {
       // Only on the way back to the end, not on every scroll while there.
       if (view.following && !wasFollowing) dropRead();
-      else if (view.wantsEarlier(element, thread.hasEarlier)) model.earlier(PAGE);
+      else if (view.wantsEarlier(element, thread.hasEarlier)) task.earlier(PAGE);
     }
     const end = endOf(element);
     if (end !== atEnd) setAtEnd(end);
@@ -183,7 +184,7 @@ export function Thread({ model, alone, openRole, result }: {
   const live = livePart(items);
   return (
     <div class="thread">
-      <FindBar scope={content} />
+      <FindBar scope={content} focused={() => task.app.focused() === task} />
       <div class="thread-scroll" ref={scroller} onScroll={scrolled} style={{ opacity: placed ? 1 : 0 }}
         aria-label="Conversation"
         aria-description={scrollStatus({

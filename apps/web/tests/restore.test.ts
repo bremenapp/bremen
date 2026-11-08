@@ -5,7 +5,7 @@ import { attemptFilesKey, canRewind, loadAttemptFiles, missingReason, noAttemptF
 import { restoreAction, restoreFailed, restoreText } from "../src/app/model";
 import type { WorkspaceRestoreStatus } from "../src/native/types";
 import { control, view, waitFor } from "./support/shell";
-import { opened, quiet, setup, type Model } from "./support/app";
+import { opened, quiet, setup, type Model, pane } from "./support/app";
 
 const boundary = (phase: string, o: { commit?: boolean; error?: string; pending?: boolean; applied?: boolean } = {}) => ({
   id: 20, task_id: 1, attempt_id: 2, created_ms: 100, workspace_revision: "fingerprint",
@@ -112,31 +112,31 @@ async function rewindModel(): Promise<{ host: ReturnType<typeof setup>; model: M
   await host.reply("open_task", restoreView());
   return { host, model };
 }
-const notice = (model: Model) => model.workspaceRestoreNotice();
+const notice = (model: Model) => pane(model).workspaceRestoreNotice();
 const action = (model: Model) => {
-  const status = model.store.state.workspaceRestore;
+  const status = pane(model).store.state.workspaceRestore;
   return status ? restoreAction(status) : undefined;
 };
 
 test("files can be rewound only in an idle task's own worktree, and the line offers Undo", async () => {
   const { host, model } = await rewindModel();
-  assert.equal(model.canRestoreFiles(), true);
-  model.poll();
+  assert.equal(pane(model).canRestoreFiles(), true);
+  pane(model).poll();
   await host.reply("poll", restoreView(null, { running: true }));
-  assert.equal(model.canRestoreFiles(), false);
-  model.poll();
+  assert.equal(pane(model).canRestoreFiles(), false);
+  pane(model).poll();
   await host.reply("poll", restoreView(null, { worktree: false }));
-  assert.equal(model.canRestoreFiles(), false);
-  model.poll();
+  assert.equal(pane(model).canRestoreFiles(), false);
+  pane(model).poll();
   await host.reply("poll", restoreView());
-  model.rewindFiles(2, "Coding", 10);
+  pane(model).rewindFiles(2, "Coding", 10);
   const sent = actionOf(host.request("action"));
   assert.deepEqual([sent.action, sent.attempt_id, sent.checkpoint], ["restore_attempt", 2, 10]);
   await host.reply("action", { control: control({ session: "rewind" }) });
   await host.reply("poll", restoreView(receipt()));
   assert.equal(action(model), "Undo");
   assert.equal(restoreText(notice(model)!), "Files rewound before Coding's call · 2 later calls also rewound");
-  model.recoverFiles();
+  pane(model).recoverFiles();
   const undo = actionOf(host.request("action"));
   assert.deepEqual([undo.action, undo.restore_checkpoint], ["undo_workspace_restore", 20]);
   await host.reply("action", { control: control({ session: "rewind" }) });
@@ -148,10 +148,10 @@ test("files can be rewound only in an idle task's own worktree, and the line off
 test("a successful line hides once execution starts, and stays hidden after reopening", async () => {
   const { host, model } = await rewindModel();
   for (const phase of ["restore", "undo"]) {
-    model.poll();
+    pane(model).poll();
     await host.reply("poll", restoreView(receipt(phase), { running: true }));
     assert.equal(notice(model), null, "Hide the successful line as soon as control reports execution");
-    model.poll();
+    pane(model).poll();
     await host.reply("poll", restoreView(receipt(phase, { started: true })));
     assert.equal(notice(model), null, "The whole line stays hidden when execution stops");
     model.openTask(1);
@@ -167,22 +167,22 @@ test("an interrupted rewind offers recovery after reopening, waits for the saved
     model.openTask(1);
     await host.reply("open_task", restoreView(receipt("restore", { commit: backup, pending: true, applied: false })));
     assert.equal(action(model), backup ? "Undo" : "Try again");
-    assert.equal(restoreFailed(model.store.state.workspaceRestore!), true);
-    model.recoverFiles();
+    assert.equal(restoreFailed(pane(model).store.state.workspaceRestore!), true);
+    pane(model).recoverFiles();
     assert.equal(actionOf(host.request("action")).action, name);
     await host.fail("action", "Restore failed");
-    assert.equal(model.canRestoreFiles(), false, "Wait for the durable backup state before offering recovery");
+    assert.equal(pane(model).canRestoreFiles(), false, "Wait for the durable backup state before offering recovery");
     const sent = host.sentCount("action");
-    model.recoverFiles();
+    pane(model).recoverFiles();
     assert.equal(host.sentCount("action"), sent);
     await host.reply("poll", restoreView(receipt("restore", { commit: backup, error: "Restore failed", applied: false })));
     for (const running of [true, false]) {
-      model.poll();
+      pane(model).poll();
       await host.reply("poll", restoreView(receipt("restore", { commit: backup, error: "Restore failed", applied: false, started: true }), { running }));
       assert.equal(restoreFailed(notice(model)!), true, "Failed lines persist until recovery");
       assert.equal(restoreAction(notice(model)!), backup ? "Undo" : "Try again");
     }
-    model.recoverFiles();
+    pane(model).recoverFiles();
     assert.equal(actionOf(host.request("action")).action, name);
     await host.reply("action", { control: control({ session: "rewind" }) });
     await host.reply("poll", restoreView(receipt(backup ? "undo" : "restore")));
@@ -192,33 +192,34 @@ test("an interrupted rewind offers recovery after reopening, waits for the saved
 
 test("a rewind refused before a receipt stays offered and retries with a fresh checkpoint", async () => {
   const { host, model } = await rewindModel();
-  model.rewindFiles(2, "Coding", 10);
+  pane(model).rewindFiles(2, "Coding", 10);
   await host.fail("action", "The task changed");
   await host.reply("poll", restoreView());
-  assert.notEqual(model.rewindFailure, null);
+  assert.notEqual(pane(model).rewindFailure, null);
   assert.equal(model.store.state.error, null);
-  model.poll();
+  pane(model).poll();
   await host.reply("poll", restoreView(null, { running: true }));
-  assert.notEqual(model.rewindFailure, null, "A failure before a receipt also remains until recovery");
-  model.poll();
+  assert.notEqual(pane(model).rewindFailure, null, "A failure before a receipt also remains until recovery");
+  pane(model).poll();
   await host.reply("poll", restoreView());
-  model.recoverFiles();
+  pane(model).recoverFiles();
   await host.reply("attempt_snapshots", snapshots());
   assert.equal(actionOf(host.request("action")).checkpoint, 10);
   await host.reply("action", { control: control({ session: "rewind" }) });
   await host.reply("poll", restoreView(receipt()));
-  assert.equal(model.rewindFailure, null);
+  assert.equal(pane(model).rewindFailure, null);
   // Another task starts without this one's restore line.
   model.openTask(2);
   await host.reply("open_task", restoreView());
-  assert.equal(model.store.state.workspaceRestore, null);
+  assert.equal(pane(model).store.state.workspaceRestore, null);
 });
 
-test("an open role call reads its files again when the workflow moves while the Lead runs, or another task opens", () => {
-  const running = { selected: 1, control: { session: "s", running: true, workflow_revision: 3 } } as never;
+// Another task opens in a new screen, so the key needs no task.
+test("an open role call reads its files again when the workflow moves while the Lead runs", () => {
+  const running = { control: { session: "s", running: true, workflow_revision: 3 } } as never;
   const key = attemptFilesKey(running);
   assert.equal(attemptFilesKey(running), key);
-  assert.notEqual(attemptFilesKey({ selected: 1, control: { session: "s", running: true, workflow_revision: 4 } } as never), key);
-  assert.notEqual(attemptFilesKey({ selected: 1, control: { session: "s", running: false, workflow_revision: 3 } } as never), key);
-  assert.notEqual(attemptFilesKey({ selected: 2, control: { session: "s", running: true, workflow_revision: 3 } } as never), key);
+  assert.notEqual(attemptFilesKey({ control: { session: "s", running: true, workflow_revision: 4 } } as never), key);
+  assert.notEqual(attemptFilesKey({ control: { session: "s", running: false, workflow_revision: 3 } } as never), key);
+  assert.notEqual(attemptFilesKey({ control: { session: "t", running: true, workflow_revision: 3 } } as never), key);
 });

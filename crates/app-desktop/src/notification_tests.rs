@@ -59,7 +59,7 @@ fn notification_snapshot_includes_old_hidden_and_chat_tasks_without_attaching() 
         host.home(None)?["notification_tasks"],
         finished["notification_tasks"]
     );
-    assert!(host.view.is_none());
+    assert!(host.views.is_empty());
     assert_eq!(host.runtime.active_task_count(), 0);
     Ok(())
 }

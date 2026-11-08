@@ -6,6 +6,7 @@ import { control, home, installShell, settle, task, userItem, view } from "./sup
 // exits past it (--test-force-exit).
 const shell = installShell();
 const { AppModel } = await import("../src/app/model");
+const pane = (model: InstanceType<typeof AppModel>) => model.focused()!;
 
 test("opening reads Home, sets the Dock badge, and a sent message clears the draft", async () => {
   const sent: Record<string, unknown>[] = [];
@@ -30,17 +31,17 @@ test("opening reads Home, sets the Dock badge, and a sent message clears the dra
 
   model.openTask(7);
   await settle();
-  assert.deepEqual(model.thread.items.map((e) => e.id), ["u1"]);
-  assert.equal(model.store.state.connected, true);
+  assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["u1"]);
+  assert.equal(pane(model).store.state.connected, true);
 
-  model.setDraft("Again");
-  model.sendMessage();
+  pane(model).setDraft("Again");
+  pane(model).sendMessage();
   await settle();
   const message = sent.find((r) => r.op === "action") as { action: Record<string, unknown> };
   assert.equal(message.action.action, "message");
   assert.equal(message.action.text, "Again");
   assert.equal(message.action.reply_to, undefined);
-  assert.equal(model.store.state.draft, "");
+  assert.equal(pane(model).store.state.draft, "");
 });
 
 test("a folder's files for @ are read once, then again after a while", async () => {
@@ -75,14 +76,14 @@ test("a browser note joins the task's draft with its picture, and the browser op
   await settle();
   model.openTask(7);
   await settle();
-  model.setDraft("Also check the footer.");
+  pane(model).setDraft("Also check the footer.");
   model.browserNote({ task_id: 7, text: "This button overlaps.", paths: ["/tmp/bremen-paste-1/5/Browser note.jpg"] });
   await settle();
-  assert.equal(model.store.state.draft, "Also check the footer.\n\nThis button overlaps.");
-  assert.deepEqual(model.store.state.attachments.map((a) => a.name), ["Browser note.jpg"]);
+  assert.equal(pane(model).store.state.draft, "Also check the footer.\n\nThis button overlaps.");
+  assert.deepEqual(pane(model).store.state.attachments.map((a) => a.name), ["Browser note.jpg"]);
   assert.deepEqual(shell.calls.find((c) => c.cmd === "discard_pasted")?.args, { path: "/tmp/bremen-paste-1/5/Browser note.jpg" });
 
-  model.openBrowser(20060);
+  pane(model).openBrowser(20060);
   await settle();
   assert.deepEqual(shell.calls.find((c) => c.cmd === "open_browser")?.args,
     { task: 7, project: "/projects/demo", url: "http://localhost:20060" });

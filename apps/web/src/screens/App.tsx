@@ -6,7 +6,8 @@ import { Island } from "./Island";
 import { NewTaskScreen } from "./NewTask";
 import { SettingsScreen } from "./Settings";
 import { Sidebar } from "./Sidebar";
-import { TaskScreen } from "./TaskScreen";
+import { TaskPanes } from "./TaskScreen";
+import { useDetailCard } from "./DetailCard";
 import { TeamsScreen } from "./Teams";
 import { ChooserHost } from "../ui/Chooser";
 import { ModalHost } from "../ui/Modal";
@@ -16,6 +17,7 @@ export function App({ model }: { model: AppModel }) {
   const selected = useStore(model.store, (s) => s.selected);
   const failure = useStore(model.store, (s) => s.startupFailure);
   const taskShown = screen === "work" && selected !== null;
+  useDetailCard(model);
   let content;
   if (failure) {
     content = (
@@ -32,7 +34,7 @@ export function App({ model }: { model: AppModel }) {
   } else if (screen === "newTask" || selected === null) {
     content = <NewTaskScreen model={model} connect={() => model.setScreen("settings")} />;
   } else {
-    content = <TaskScreen key={selected} model={model} id={selected} />;
+    content = <TaskPanes model={model} />;
   }
   return (
     <div class="window">
