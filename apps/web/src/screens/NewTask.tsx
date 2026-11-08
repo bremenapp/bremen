@@ -173,7 +173,7 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
                   </Chooser>
                   {s.projectInfo?.git ? (
                     <Chooser width={300} filterPrompt="Filter branches" sections={branchChoices} tactile="plain" label="Starting branch">
-                      <span class="branch-choice"><span>{branch}</span><Icon name="chevronDown" size={8} weight={1.2} /></span>
+                      <span class="branch-choice"><span>{branch}</span><Icon name="chevronDown" size={8} /></span>
                     </Chooser>
                   ) : null}
                 </span>

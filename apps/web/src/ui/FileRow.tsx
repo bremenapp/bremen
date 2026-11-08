@@ -11,7 +11,7 @@ export function FileRow({ file, open, viewed = false }: { file: FileChange; open
   return (
     <button type="button" class={`file-row${viewed ? " viewed" : ""}`} onClick={open} data-tip={file.display_path}
       aria-description={viewed ? "Viewed" : undefined}>
-      <span class="file-letter">{viewed ? <Icon name="checkmark" size={10} weight={1.3} /> : statusLetter(file.status)}</span>
+      <span class="file-letter">{viewed ? <Icon name="checkmark" size={10} /> : statusLetter(file.status)}</span>
       <span class="file-names">
         <span class="file-name">{basename(file.display_path)}</span>
         {folder ? <span class="file-folder">{folder}</span> : null}

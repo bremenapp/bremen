@@ -201,7 +201,7 @@ function ChoiceList({ open }: { open: Open }) {
             {section.title ? <div class="chooser-section">{section.title}</div> : index > 0 ? <div class="chooser-rule" /> : null}
             {section.choices.map((choice) => {
               const row = `chooser-row${choice.id === active ? " active" : ""}${choice.plate ? " plate" : ""}`;
-              const check = <span class="chooser-check" style={{ opacity: choice.selected ? 1 : 0 }}><Icon name="checkmark" size={10} weight={1.2} /></span>;
+              const check = <span class="chooser-check" style={{ opacity: choice.selected ? 1 : 0 }}><Icon name="checkmark" size={10} /></span>;
               const body = choice.plate ? (
                 <>
                   <span class="chooser-stack">

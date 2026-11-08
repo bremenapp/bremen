@@ -37,7 +37,7 @@
 }
 .chooser-row.active { background: var(--soft); }
 .chooser-row:disabled { opacity: 0.45; }
-.chooser-title { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chooser-title { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chooser-title.mono { font: 12px var(--mono); }
 .chooser-title.recommended { color: var(--brass); }
 .chooser-tag { font-size: 12px; color: var(--fog); padding: 0 5px; height: 16px; line-height: 16px; border-radius: 4px; background: var(--soft); }
