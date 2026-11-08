@@ -60,7 +60,7 @@ export function AttachmentChips({ items, remove }: { items: readonly TaskAttachm
           <AttachmentThumb path={item.path} />
           <span class="attachment-name">{item.name}</span>
           <button type="button" class="attachment-remove" aria-label={`Remove ${item.name}`} onClick={() => remove(item.id)}>
-            <Icon name="xmark" size={9} weight={1.4} />
+            <Icon name="xmark" size={9} />
           </button>
         </div>
       ))}
@@ -86,7 +86,7 @@ export function ErrorLine({ model }: { model: AppModel }) {
       {/* Privacy & Security › Files & Folders, where macOS grants folder access. */}
       {settings ? <Button tactile="ghost" class="error-settings" onClick={() => void native.openPrivacySettings()}>Open Settings</Button> : null}
       <button type="button" class="error-close" aria-label="Dismiss" onClick={() => model.dismissError()}>
-        <Icon name="xmark" size={10} weight={1.3} />
+        <Icon name="xmark" size={10} />
       </button>
     </div>
   );

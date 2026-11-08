@@ -27,7 +27,7 @@ export function BrassPlate({ glint = false, class: extra, children, ...rest }: {
   return <span class={`brass-plate${glint ? " glint" : ""}${extra ? ` ${extra}` : ""}`} {...rest}>{children}</span>;
 }
 
-const caret = <Icon name="chevronDown" size={8} weight={1.2} />;
+const caret = <Icon name="chevronDown" size={8} />;
 
 // approved: Auto's team is set, so the plate names the team it made.
 export function AutoChip({ approved = false, glint = false, menu = true }: { approved?: boolean; glint?: boolean; menu?: boolean }) {

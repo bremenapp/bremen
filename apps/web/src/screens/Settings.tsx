@@ -75,7 +75,7 @@ function AccountRow({ model, provider }: { model: AppModel; provider: string }) 
   } else if (client?.account != null) {
     end = (
       <>
-        <span class="account-check"><Icon name="checkmark" size={10} weight={1.2} /></span>
+        <span class="account-check"><Icon name="checkmark" size={10} /></span>
         <span class="account-state">Connected</span>
         <Button tactile="ghost" class="account-disconnect" disabled={s.busy} onClick={() => disconnect(client)}>Disconnect</Button>
       </>
