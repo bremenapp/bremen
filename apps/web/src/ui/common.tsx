@@ -239,8 +239,13 @@ export function useNow(interval: number, on = true): number {
   return now;
 }
 
-// Copies text and shows a check for a moment.
-export function CopyButton({ text, tip, label }: { text: () => string; tip: string; label: string }) {
+// Copies text and shows a check for a moment. Every text the reader can copy
+// has one. `reveal` shows it only while the pointer is over its `.copy-host`
+// or focus is in it, for text that repeats down a list; `corner` sets it in
+// the host's top right corner over the text.
+export function CopyButton({ text, tip = "Copy", label = tip, reveal = false, corner = false }: {
+  text: () => string; tip?: string; label?: string; reveal?: boolean; corner?: boolean;
+}) {
   const [done, setDone] = useState(false);
   useEffect(() => {
     if (!done) return;
@@ -248,9 +253,21 @@ export function CopyButton({ text, tip, label }: { text: () => string; tip: stri
     return () => clearTimeout(timer);
   }, [done]);
   return (
-    <Button tactile="ghost" class="copy-button" tip={done ? "Copied" : tip} aria-label={label}
-      onClick={() => { void native.copy(text()); setDone(true); }}>
+    <Button tactile="ghost" class={`copy-button${reveal ? " reveal" : ""}${corner ? " corner" : ""}`} tip={done ? "Copied" : tip} aria-label={label}
+      onClick={(event) => { event.stopPropagation(); void native.copy(text()); setDone(true); }}>
       <Icon name={done ? "checkmark" : "copy"} size={12} />
     </Button>
+  );
+}
+
+// Text with its copy button in the top right corner, shown while the pointer
+// is over it. `class` styles the block that holds them, which shows `text`
+// unless it has children.
+export function Copyable({ text, class: extra, children }: { text: string; class?: string; children?: ComponentChildren }) {
+  return (
+    <div class={`copy-host${extra ? ` ${extra}` : ""}`}>
+      {children ?? text}
+      {text ? <CopyButton text={() => text} reveal corner /> : null}
+    </div>
   );
 }

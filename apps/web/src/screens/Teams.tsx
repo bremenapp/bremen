@@ -7,7 +7,7 @@ import { type AppModel, bindingsOf } from "../app/model";
 import { useStoreKeys } from "../app/store";
 import type { ExecutionSnapshot, ModelIdentity, RoleDefinition, RoleRevision } from "../native/types";
 import { Chooser } from "../ui/Chooser";
-import { Button, Icon } from "../ui/common";
+import { Button, CopyButton, Icon } from "../ui/common";
 import { confirm, dismiss, present } from "../ui/Modal";
 import { EffortRail, ModelChooser, ModelName, effortLevelsFor } from "../ui/RoleSettings";
 import { RoleTile } from "../ui/RoleTile";
@@ -232,6 +232,7 @@ function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
       {saveError ? (
         <div class="error-banner role-error">
           <span class="selectable">{saveError}</span>
+          <CopyButton text={() => saveError} tip="Copy error" />
           <button type="button" class="error-close" aria-label="Dismiss" onClick={() => setSaveError(null)}>
             <Icon name="xmark" size={10} />
           </button>

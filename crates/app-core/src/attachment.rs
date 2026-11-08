@@ -8,6 +8,10 @@ use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+// Joins a sent message to the list of files saved with it; the page splits
+// the message there (`attachedMessage` in rows.tsx).
+pub(crate) const ATTACHED_FILES: &str = "\n\nAttached files (saved local copies):\n";
+
 /// Files are copied into private app storage before their path is given to a
 /// model. Image paste callers first save a local file, then use the same import.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -182,7 +186,7 @@ impl Store {
             Ok(String::new())
         } else {
             Ok(format!(
-                "\n\nAttached files (saved local copies):\n{}",
+                "{ATTACHED_FILES}{}",
                 serde_json::to_string(&files)?
             ))
         }

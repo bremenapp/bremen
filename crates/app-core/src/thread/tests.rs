@@ -189,6 +189,105 @@ fn pages_count_display_items_and_deltas_keep_updates_deletions_and_revisions() {
 }
 
 #[test]
+fn find_counts_shown_words_and_pages_reach_around_and_after_a_match() {
+    let (_root, mut store, task) = project();
+    let tx = store.db.transaction().unwrap();
+    for n in 0..85 {
+        let text = match n {
+            3 => "Café CAFÉ café".to_owned(),
+            7 => "Say \"quoted\" and \\slash\\".to_owned(),
+            9 => "커밋 메시지 커밋".to_owned(),
+            n => format!("Notice {n}"),
+        };
+        timeline::append(&tx, task, timeline::entry(TimelineKind::Waiting, text)).unwrap();
+    }
+    tx.commit().unwrap();
+    store.thread_open(task, 40).unwrap();
+
+    let counts = |query: &str| -> Vec<usize> {
+        store
+            .thread_find(task, query)
+            .unwrap()
+            .iter()
+            .map(|m| m.count)
+            .collect()
+    };
+    // Case folds beyond ASCII, and JSON escapes never hide a match.
+    assert_eq!(counts(" CAFÉ "), [3]);
+    assert_eq!(counts("\"quoted\""), [1]);
+    assert_eq!(counts("\\slash"), [1]);
+    assert_eq!(counts("커밋"), [2]);
+    // LIKE's wildcards are literal words here.
+    assert!(counts("notice_1").is_empty());
+    assert!(counts("100%").is_empty());
+    // Field names in the saved JSON are not words the thread shows.
+    assert!(counts("waiting").is_empty());
+    assert!(counts("  ").is_empty());
+    let notices = store.thread_find(task, "notice 1").unwrap();
+    assert_eq!(notices.len(), 11);
+    assert!(notices
+        .windows(2)
+        .all(|pair| pair[0].ordinal < pair[1].ordinal));
+
+    let target = store.thread_find(task, "notice 52").unwrap()[0].ordinal;
+    let around = store.thread_around(task, target, 40).unwrap();
+    assert!(around.items.iter().any(|item| item.ordinal == target));
+    assert_eq!(around.items.len(), 40);
+    assert!(around.has_earlier);
+    assert_eq!(around.has_later, Some(true));
+    let last = around.items.last().unwrap().ordinal;
+    let later = store.thread_later(task, last, 200).unwrap();
+    assert!(later.items[0].ordinal > last);
+    assert_eq!(later.has_later, Some(false));
+    assert_eq!(
+        around.items.len()
+            + later.items.len()
+            + store
+                .thread_earlier(task, around.items[0].ordinal, 200)
+                .unwrap()
+                .items
+                .len(),
+        86
+    );
+    assert!(store.thread_open(task, 40).unwrap().has_later.is_none());
+}
+
+#[test]
+fn the_whole_conversation_copies_as_markdown_with_one_name_per_run_of_lead_words() {
+    let words = |json: serde_json::Value| -> Words { serde_json::from_value(json).unwrap() };
+    let lead = |id: &str, text: &str| {
+        words(serde_json::json!({"value": {"lead": {"_0": {
+        "attemptID": 1, "model": "m", "provider": "p", "kind": "conversation", "startedMs": null,
+        "endedMs": null, "segmentID": id, "live": false, "liveLabel": null,
+        "blocks": [{"prose": {"id": id, "text": text, "streaming": false, "interrupted": false, "author": null}}]}}},
+        "summary_text": null}))
+    };
+    let items = [
+        words(
+            serde_json::json!({"value": {"user": {"id": "u", "delivery": null,
+            "text": "Fix it\n\nAttached files (saved local copies):\n[{\"name\":\"a.png\",\"path\":\"/a.png\"}]"}},
+            "summary_text": null}),
+        ),
+        lead("1", "Looking."),
+        lead("2", " Done. "),
+        words(
+            serde_json::json!({"value": {"notice": {"id": "n", "text": "Stopped"}}, "summary_text": null}),
+        ),
+        lead("3", "Again."),
+    ];
+    let mut parts = vec![];
+    let mut named = false;
+    for item in &items {
+        item.markdown("Lead", &mut named, &mut parts);
+    }
+    assert_eq!(
+        parts.join("\n\n"),
+        "**You**\n\nFix it\n\n- a.png\n\n**Lead**\n\nLooking.\n\nDone.\n\nStopped\n\n**Lead**\n\nAgain."
+    );
+    assert!(items[0].shown() == ["Fix it"]);
+}
+
+#[test]
 fn item_writes_roll_back_with_the_journal_and_old_tasks_backfill_once() {
     let (_root, mut store, task) = project();
     let before = store.thread_open(task, 40).unwrap();

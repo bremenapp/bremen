@@ -60,7 +60,7 @@ for (const parser of [replies, documents]) {
   parser.renderer.rules.table_close = () => "</table></div>";
   const fence = parser.renderer.rules.fence!;
   parser.renderer.rules.fence = (...args) =>
-    `<div class="md-code"><button type="button" class="tactile ghost copy-button md-copy" data-copy-code data-tip="Copy" aria-label="Copy code">${COPY_ICON}</button>${fence(...args)}</div>`;
+    `<div class="md-code copy-host"><button type="button" class="tactile ghost copy-button reveal corner" data-copy-code data-tip="Copy" aria-label="Copy code">${COPY_ICON}</button>${fence(...args)}</div>`;
 }
 
 // Finished text is cached, the least recently shown leaving first, so history

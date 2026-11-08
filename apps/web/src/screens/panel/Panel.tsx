@@ -16,7 +16,7 @@ import { DiffView } from "../../ui/DiffView";
 import { FileCounts, FileRow } from "../../ui/FileRow";
 import { FilePreview } from "../../ui/FilePreview";
 import { RoleTile } from "../../ui/RoleTile";
-import { Button, Glyph, Icon, Spinner } from "../../ui/common";
+import { Button, Copyable, CopyButton, Glyph, Icon, Spinner } from "../../ui/common";
 import { showMenu } from "../../ui/menu";
 import { TerminalView } from "./Terminal";
 
@@ -112,7 +112,7 @@ function PlanPanel({ view }: { view: TaskView }) {
   return (
     <div class="panel-scroll plan selectable">
       <div class="panel-label">Goal</div>
-      <div class="plan-goal">{goal}</div>
+      <Copyable class="plan-goal" text={goal} />
       {plan && plan.items.length > 0 ? (
         <>
           <div class="panel-label">To-do</div>
@@ -123,9 +123,10 @@ function PlanPanel({ view }: { view: TaskView }) {
         <>
           <div class="panel-label">Decisions</div>
           {decisions.map((decision, index) => (
-            <div key={index} class="plan-decision">
+            <div key={index} class="plan-decision copy-host">
               {decision.source_role ? <RoleTile symbol={decision.source_role.symbol} size={18} /> : null}
               <span>{decision.text}</span>
+              <CopyButton text={() => decision.text} reveal corner />
             </div>
           ))}
         </>
@@ -136,13 +137,14 @@ function PlanPanel({ view }: { view: TaskView }) {
 
 function PlanItem({ item }: { item: TaskPlanData["items"][number] }) {
   return (
-    <div class="plan-item">
+    <div class="plan-item copy-host">
       <span class="plan-mark">
         {item.done ? <span class="plan-done"><Icon name="checkmark" size={8} /></span>
           : item.running === true ? <Spinner size={10.5} /> : <span class="plan-open" />}
       </span>
       <span class={`plan-text${item.done ? " done" : ""}${item.running === true ? " running" : ""}`}>{item.text}</span>
       {item.role ? <RoleTile symbol={item.role.symbol} size={22} /> : null}
+      <CopyButton text={() => item.text} reveal corner />
     </div>
   );
 }
@@ -193,6 +195,7 @@ function FileDiff({ file, root, context, back, line, review, marks }: {
           <Button tactile="ghost" class="file-mode" onClick={() => setPreviewing(!previewing)}>{previewing ? "Diff" : "Preview"}</Button>
         ) : null}
         <FileCounts file={file} />
+        {file.patch != null && !file.patch_omitted ? <CopyButton text={() => file.patch!} tip="Copy diff" /> : null}
         {marks ? (
           <label class="viewed-toggle" data-tip="Clears when the file changes again">
             <input type="checkbox" checked={seen} onChange={(event) => setViewed(task, file, event.currentTarget.checked)} />
@@ -239,6 +242,7 @@ function FileBar({ path, context, back, children }: { path: string; context?: st
         <span class="file-name">{basename(path)}</span>
         <span class="file-folder">{dirname(path)}</span>
       </button>
+      <CopyButton text={() => path} tip="Copy path" />
       <span class="spacer" />
       {children}
     </div>
@@ -286,11 +290,11 @@ function TextView({ root, path, line }: { root: string; path: string; line: numb
   const count = text.replace(/\n$/, "").split("\n").length;
   return (
     <div class="panel-scroll diff-scroll">
-      <div class="text-view">
+      <Copyable class="text-view" text={text}>
         {line !== null && line <= count ? <div class="text-line" ref={target} style={{ top: `calc(${line - 1} * var(--text-row))` }} /> : null}
         <pre class="text-numbers">{Array.from({ length: count }, (_, i) => i + 1).join("\n")}</pre>
         <pre class="text-body selectable">{text}</pre>
-      </div>
+      </Copyable>
     </div>
   );
 }

@@ -8,7 +8,7 @@ import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
 import { useStore, useStoreKeys } from "../app/store";
 import { Chooser, modelSections, type ChoiceSection } from "../ui/Chooser";
-import { Button, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, useNow } from "../ui/common";
+import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, useNow } from "../ui/common";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { useMentions } from "../ui/Mentions";
 import { RoleTile } from "../ui/RoleTile";
@@ -385,12 +385,13 @@ export function ServerStrip({ task }: { task: TaskView }) {
   return (
     <div class="server-strip">
       {servers.map((server, index) => (
-        <div key={index} class="server-row">
+        <div key={index} class="server-row copy-host">
           {server.owner === "terminal" ? (
             <span class="server-terminal"><Glyph kind="terminal" size={13} /></span>
           ) : <RoleTile symbol={server.role?.symbol ?? "code"} size={22} />}
           <span class="server-name">{server.owner === "terminal" ? "Terminal" : server.role?.name ?? "Server"}</span>
-          <span class="server-endpoints selectable">{server.endpoints.map((e) => `${e.address}:${e.port}`).join(", ")}</span>
+          <span class="server-endpoints selectable">{endpoints(server)}</span>
+          {server.endpoints.length ? <CopyButton text={() => endpoints(server)} reveal /> : null}
           <span class="spacer" />
           {server.endpoints[0] ? (
             <Button tactile="ghost" class="server-action"
@@ -401,4 +402,8 @@ export function ServerStrip({ task }: { task: TaskView }) {
       ))}
     </div>
   );
+}
+
+function endpoints(server: { endpoints: readonly { address: string; port: number }[] }): string {
+  return server.endpoints.map((e) => `${e.address}:${e.port}`).join(", ");
 }

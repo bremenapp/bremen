@@ -157,6 +157,24 @@ pub(crate) enum Request {
         before_ordinal: i64,
         count: usize,
     },
+    ThreadLater {
+        task_id: i64,
+        after_ordinal: i64,
+        count: usize,
+    },
+    ThreadAround {
+        task_id: i64,
+        ordinal: i64,
+        count: usize,
+    },
+    ThreadFind {
+        task_id: i64,
+        query: String,
+    },
+    ThreadMarkdown {
+        task_id: i64,
+        lead_name: String,
+    },
     Connect {
         client: Client,
         /// Optional: discovery runs in an empty app directory without a project.
@@ -1584,6 +1602,10 @@ impl AppHost {
                 | Request::CloseView { .. }
                 | Request::Poll { .. }
                 | Request::ThreadEarlier { .. }
+                | Request::ThreadLater { .. }
+                | Request::ThreadAround { .. }
+                | Request::ThreadFind { .. }
+                | Request::ThreadMarkdown { .. }
                 | Request::Detach {}
                 | Request::Action {
                     action: interactive::Action::Cancel { .. }
@@ -1931,6 +1953,28 @@ impl AppHost {
                 before_ordinal,
                 count,
             )?)?),
+            Request::ThreadLater {
+                task_id,
+                after_ordinal,
+                count,
+            } => Ok(serde_json::to_value(self.store.thread_later(
+                task_id,
+                after_ordinal,
+                count,
+            )?)?),
+            Request::ThreadAround {
+                task_id,
+                ordinal,
+                count,
+            } => Ok(serde_json::to_value(
+                self.store.thread_around(task_id, ordinal, count)?,
+            )?),
+            Request::ThreadMarkdown { task_id, lead_name } => Ok(serde_json::json!({
+                "markdown": self.store.thread_markdown(task_id, &lead_name)?,
+            })),
+            Request::ThreadFind { task_id, query } => Ok(serde_json::json!({
+                "matches": self.store.thread_find(task_id, &query)?,
+            })),
 
             Request::Connect {
                 client,

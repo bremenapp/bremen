@@ -538,19 +538,30 @@ export const MessageDelivery = obj({
 export type MessageDelivery = Infer<typeof MessageDelivery>;
 
 // open returns the last requested items (40 in the app). earlier returns items
-// before an exclusive ordinal. changes returns upserts and deleted IDs after an
-// exclusive revision. Only open/changes advance the client's head revision.
-// has_earlier is present on pages and null on deltas; total counts live items.
+// before an exclusive ordinal, later items after one, and around about half
+// before an ordinal and the rest from it. changes returns upserts and deleted
+// IDs after an exclusive revision. Only open/changes advance the client's head
+// revision. has_earlier is present on pages and null on deltas; has_later is
+// present only on later and around pages; total counts live items.
 export const ThreadBatch = obj({
   items: arr(ThreadItem),
   deleted: arr(str),
   total: int,
   head_revision: int,
   has_earlier: nullable(bool),
+  has_later: optional(bool),
   queued: arr(MessageDelivery),
   changes_revision: int,
 });
 export type ThreadBatch = Infer<typeof ThreadBatch>;
+
+// Find's matches over the task's saved thread, in thread order: each item that
+// shows the query, and how many times its shown words (not folded detail) hold it.
+export const ThreadMatch = obj({ id: str, ordinal: int, count: int });
+export type ThreadMatch = Infer<typeof ThreadMatch>;
+export const ThreadMatches = obj({ matches: arr(ThreadMatch) });
+// The task's whole saved conversation as Markdown, for copying it.
+export const ThreadMarkdown = obj({ markdown: str });
 
 // ---- Home ------------------------------------------------------------------
 

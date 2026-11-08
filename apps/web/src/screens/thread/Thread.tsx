@@ -10,7 +10,9 @@ import { byLead, replyAttempts, turnFacts, type TrunkEntry } from "../../app/thr
 import type { RoleIdentity, RoleSymbol } from "../../native/types";
 import { RoleTile } from "../../ui/RoleTile";
 import { Spinner } from "../../ui/common";
-import { FindBar } from "./FindBar";
+import { call, native } from "../../native/host";
+import { requests } from "../../native/requests";
+import { FindBar, FindMatches } from "./FindBar";
 import { Outline, outlineMarks, outlineShown, readingMark } from "./Outline";
 import { TurnFooter } from "./TurnFooter";
 import { Row } from "./rows";
@@ -22,6 +24,11 @@ import { lastSpan, OVERSCAN, RowHeights, sameSpan, spanOf, union, type Span } fr
 const PAGE = 40;
 // An outline tick puts its message this far below the top of the view.
 const TICK_MARGIN = 16;
+// WebKit's smooth scroll ends within this time; until then a held view aims it again.
+const SMOOTH_MS = 1000;
+// Product decision: find keeps its current match this far inside the view's
+// edges, else centres it.
+const FIND_MARGIN = 40;
 
 export function Thread({ task, alone, openRole, result }: {
   task: TaskView; alone: RoleIdentity | null; openRole: (id: string) => void; result?: ComponentChildren;
@@ -64,6 +71,8 @@ export function Thread({ task, alone, openRole, result }: {
   const marksNow = useRef(marks);
   marksNow.current = marks;
 
+  const aloneNow = useRef(alone);
+  aloneNow.current = alone;
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const below = useRef<HTMLDivElement>(null);
@@ -78,15 +87,13 @@ export function Thread({ task, alone, openRole, result }: {
   // or the oldest items leaving keep the same rows drawn.
   const heights = useMemo(() => new RowHeights(), []);
   const [drawn, setDrawn] = useState<{ from: string; to: string } | null>(null);
-  // Find reads the page's text, so every loaded item is drawn while it is open.
-  const [finding, setFinding] = useState(false);
+  const finds = useMemo(() => new FindMatches(), []);
   // The first screen draws without overscan, and widens once it has shown.
   const [wide, setWide] = useState(false);
   const ids = useMemo(() => items.map((e) => e.id), [items]);
   const indexOf = useMemo(() => new Map(ids.map((id, index) => [id, index])), [ids]);
   const tops = heights.tops(ids);
   const span = ((): Span => {
-    if (finding) return { start: 0, end: ids.length };
     const start = drawn ? indexOf.get(drawn.from) : undefined;
     const last = drawn ? indexOf.get(drawn.to) : undefined;
     if (start === undefined || last === undefined || last < start) return lastSpan(tops, innerHeight);
@@ -96,15 +103,15 @@ export function Thread({ task, alone, openRole, result }: {
   // What the scroll and resize handlers read. `base` is where the first item
   // would start in the scrolled content.
   // `gap` is the column's gap between items, read from its style.
-  const now = useRef({ ids, indexOf, tops, span, finding, wide, base: 0, gap: 0 });
-  Object.assign(now.current, { ids, indexOf, tops, span, finding, wide });
+  const now = useRef({ ids, indexOf, tops, span, wide, base: 0, gap: 0 });
+  Object.assign(now.current, { ids, indexOf, tops, span, wide });
   const positionOf = (id: string): number | undefined => {
     const { indexOf, tops, base } = now.current;
     const index = indexOf.get(id);
     return index === undefined ? undefined : base + tops[index]!;
   };
-  // The message an outline tick asked for, until it is drawn.
-  const target = useRef<string | null>(null);
+  // The message an outline tick or the find match asked for, until it is drawn.
+  const target = useRef<{ id: string; by: "tick" | "find" } | null>(null);
   const draw = (next: Span) => setDrawn({ from: now.current.ids[next.start]!, to: now.current.ids[next.end - 1]! });
 
   // Where each of the user's messages starts, and which one is being read.
@@ -136,47 +143,155 @@ export function Thread({ task, alone, openRole, result }: {
     current.tops = heights.tops(current.ids);
     if (rows[0]) current.base = placeOf(rows[0], element) - current.tops[current.span.start]!;
 
+    const going = heading.current && rowOf(heading.current.id);
+    if (going && Math.abs(tickTop(going, element) - heading.current!.top) > 1) smoothTo(going);
+
     markTops.current = marksNow.current.map((mark) => positionOf(mark.id) ?? 0);
     setOutlined(outlineShown(element.scrollHeight, element.clientHeight, marksNow.current.length));
     read();
 
-    if (target.current) {
-      const goal = rowOf(target.current);
-      if (goal || !current.indexOf.has(target.current)) target.current = null;
-      if (goal) view.move(element, tickTop(goal, element));
+    const goal = target.current;
+    if (goal) {
+      const row = rowOf(goal.id);
+      const index = current.indexOf.get(goal.id);
+      if (index === undefined) target.current = null;
+      // Not drawn yet: draw the region around it, then move there.
+      else if (!row) {
+        const top = current.tops[index]!;
+        return draw(spanOf(current.tops, top - element.clientHeight, top + element.clientHeight));
+      } else if (goal.by === "tick") {
+        target.current = null;
+        glide(row);
+      }
     }
-    // While a tick's message waits to be drawn, the rows it asked for stay.
-    if (current.finding || target.current || current.ids.length === 0) return;
+    // While a target waits to be reached, the rows it asked for stay.
+    if (target.current || current.ids.length === 0) return;
     const over = current.wide ? OVERSCAN : 0;
     const top = element.scrollTop - current.base;
     let next = view.following
       ? lastSpan(current.tops, element.clientHeight + over)
       : spanOf(current.tops, top - over, top + element.clientHeight + over);
-    // Rows holding the reader's selection or keyboard focus stay drawn.
-    const selection = getSelection();
-    const selected = selection && !selection.isCollapsed && (inner.contains(selection.anchorNode) || inner.contains(selection.focusNode));
-    if (selected || inner.contains(document.activeElement)) {
-      next = union(next, current.span);
+    // Rows from one end of the reader's selection to the other, the row
+    // holding keyboard focus and the row a smooth move heads for stay drawn,
+    // so a drag never loses its start.
+    const headed = heading.current ? current.indexOf.get(heading.current.id) : undefined;
+    for (const held of [
+      selectedSpan(inner, current.indexOf), rowSpan(document.activeElement, inner, current.indexOf),
+      headed === undefined ? null : { start: headed, end: headed + 1 },
+    ]) {
+      if (held) next = union(next, held);
     }
     if (!sameSpan(next, current.span)) draw(next);
   };
   const rowOf = (id: string) => content.current?.querySelector<HTMLElement>(`:scope > .entry[data-id="${CSS.escape(id)}"]`);
+  // An outline tick's message drawn after the jump: the view goes most of the
+  // way at once and moves the last stretch, from the side it came from.
+  const glide = (row: HTMLElement) => {
+    const element = scroller.current;
+    if (!element) return;
+    const top = tickTop(row, element);
+    if (stillMotion()) return view.move(element, top);
+    const from = element.scrollTop;
+    claim(row);
+    view.move(element, top - Math.sign(top - from) * Math.min(Math.abs(top - from), element.clientHeight / 2));
+    // A frame later, once the rows around it have their heights; by then
+    // the row may be drawn anew.
+    const id = row.dataset.id!;
+    requestAnimationFrame(() => {
+      const now = rowOf(id);
+      if (now) smoothTo(now);
+    });
+  };
+  // The row a smooth move is heading for, and where it was aimed. WebKit's
+  // smooth scroll keeps its first destination, so when rows join or take
+  // their heights and the row moves, the move is aimed again.
+  // Asks for the page before or after the loaded items when the view is near
+  // their edge. Not during a smooth move: a page joining would move its
+  // destination; it asks once the move ends.
+  const reach = () => {
+    const element = scroller.current;
+    if (!element || heading.current) return;
+    if (view.wantsEarlier(element, task.thread.hasEarlier)) task.earlier(PAGE);
+    else if (view.wantsLater(element, task.thread.hasLater)) task.later(PAGE);
+  };
+  // By entry ID: a row can be drawn anew when a page joins.
+  const heading = useRef<{ id: string; top: number } | null>(null);
+  const headingTimer = useRef<ReturnType<typeof setTimeout>>();
+  const claim = (row: HTMLElement) => {
+    const element = scroller.current;
+    if (!element) return;
+    heading.current = { id: row.dataset.id!, top: tickTop(row, element) };
+    clearTimeout(headingTimer.current);
+    headingTimer.current = setTimeout(() => {
+      heading.current = null;
+      reach();
+    }, SMOOTH_MS);
+  };
+  const smoothTo = (row: HTMLElement) => {
+    claim(row);
+    scroller.current?.scrollTo({ top: heading.current!.top, behavior: "smooth" });
+  };
   // A tick moves the reader to its message; the view stops following the end.
   const jump = useCallback((id: string) => {
     const element = scroller.current;
-    const top = positionOf(id);
-    if (!element || top === undefined) return;
+    if (!element || !now.current.indexOf.has(id)) return;
     view.following = false;
     const row = rowOf(id);
-    if (row) {
-      element.scrollTo({ top: tickTop(row, element), behavior: stillMotion() ? "auto" : "smooth" });
-      return;
-    }
-    // Not drawn yet: draw the screen it starts, then move there at once.
-    const { tops, base } = now.current;
-    target.current = id;
-    draw(spanOf(tops, top - base, top - base + element.clientHeight));
+    if (row) return stillMotion() ? view.move(element, tickTop(row, element)) : smoothTo(row);
+    target.current = { id, by: "tick" };
+    frame();
   }, []);
+  // Find's current match: loaded around it first when it is outside the
+  // loaded items, then drawn, then moved into view.
+  const reveal = useCallback((match: { id: string; ordinal: number }) => {
+    const go = () => {
+      target.current = { id: match.id, by: "find" };
+      painted.current = "";
+      frame();
+      lightFinds();
+    };
+    if (now.current.indexOf.has(match.id)) return go();
+    view.following = false;
+    void task.around(match.ordinal, PAGE).then((loaded) => {
+      if (loaded && finds.current?.id === match.id) go();
+    });
+  }, []);
+  // WebKit keeps painting a highlight after it is replaced; redrawing the
+  // thread's layer clears what no longer matches.
+  const nudge = () => {
+    const inner = content.current;
+    if (!inner) return;
+    inner.style.transform = "translateZ(0)";
+    requestAnimationFrame(() => { inner.style.transform = ""; });
+  };
+  const repaint = useCallback(() => {
+    if (content.current) finds.paint(content.current);
+    nudge();
+  }, []);
+  // What the last paint lit, so renders that change none of it paint nothing.
+  const painted = useRef("");
+  // After a render with find open: light the drawn matches, and bring the
+  // current one into view when a step asked for it.
+  const lightFinds = () => {
+    const element = scroller.current;
+    const inner = content.current;
+    if (!finds.open || !element || !inner) return;
+    const { span } = now.current;
+    const key = `${finds.serial} ${finds.at} ${span.start} ${span.end} ${task.thread.version}`;
+    if (key === painted.current && target.current?.by !== "find") return;
+    painted.current = key;
+    const current = finds.paint(inner);
+    if (target.current?.by !== "find" || !current) return;
+    target.current = null;
+    nudge();
+    const box = element.getBoundingClientRect();
+    const rect = current.getBoundingClientRect();
+    if (rect.top >= box.top + FIND_MARGIN && rect.bottom <= box.bottom - FIND_MARGIN) return;
+    view.following = false;
+    view.move(element, current instanceof HTMLElement
+      ? tickTop(current, element)
+      : element.scrollTop + rect.top - box.top - (element.clientHeight - rect.height) / 2);
+  };
   // The row at the top of the view before this render and where it was, to
   // keep it still when the spinner or history joins above it, a row above it
   // changes, rows are drawn above it, or the spacer above takes new heights.
@@ -202,8 +317,10 @@ export function Thread({ task, alone, openRole, result }: {
     const top = first && positionOf(first.id);
     if (element && top !== undefined && view.fillsFrom(element, top)) task.keepLatest(PAGE);
   };
-  // At once rather than animated: a role at work keeps adding rows.
+  // At once rather than animated: a role at work keeps adding rows. A
+  // window away from the end gives way to the latest items first.
   const backToLatest = () => {
+    if (thread.hasLater) return void task.latest(PAGE);
     view.following = true;
     toEnd();
     dropRead();
@@ -232,17 +349,19 @@ export function Thread({ task, alone, openRole, result }: {
     if (!element) return;
     // Keyed rows keep their element, so the row measured before is the same one now.
     const anchor = before.current;
+    if (thread.toLatest) {
+      thread.toLatest = false;
+      view.following = true;
+    }
     view.settle(element, anchor?.row.isConnected ? placeOf(anchor.row, element) - anchor.top : 0);
     if (thread.opened && items.length > 0 && !placed) setPlaced(true);
     frame();
+    lightFinds();
   });
   // Fill a thread shorter than the window, and keep loading while the reader
   // is still near the start. Not on the spinner's renders: only a new page
   // asks again, so a failed read waits for the reader instead of retrying.
-  useLayoutEffect(() => {
-    const element = scroller.current;
-    if (element && view.wantsEarlier(element, thread.hasEarlier)) task.earlier(PAGE);
-  }, [version, doneShown]);
+  useLayoutEffect(() => reach(), [version, doneShown]);
 
   // Content or window size changes keep a following view at its end.
   useEffect(() => {
@@ -258,14 +377,45 @@ export function Thread({ task, alone, openRole, result }: {
     return () => observer.disconnect();
   }, []);
 
+  // ⌘A in the thread selects the whole conversation, and copying that
+  // selection copies it as Markdown from the saved items, drawn or not.
+  // Text fields keep their own ⌘A.
+  useEffect(() => {
+    const selectAll = (event: KeyboardEvent) => {
+      const inner = content.current;
+      if (event.code !== "KeyA" || !event.metaKey || event.shiftKey || event.altKey || event.ctrlKey) return;
+      if (!inner || task.app.focused() !== task || editable(document.activeElement)) return;
+      event.preventDefault();
+      getSelection()?.selectAllChildren(inner);
+    };
+    const copy = (event: ClipboardEvent) => {
+      const selection = getSelection();
+      if (!selection || !content.current || !wholeSelection(selection, content.current)) return;
+      event.preventDefault();
+      const drawnText = selection.toString();
+      const lead = aloneNow.current?.name ?? "Lead";
+      call(requests.threadMarkdown(task.id, lead)).then(
+        (reply) => native.copy(reply.markdown),
+        // The drawn rows rather than nothing.
+        () => native.copy(drawnText),
+      );
+    };
+    document.addEventListener("keydown", selectAll);
+    document.addEventListener("copy", copy);
+    return () => {
+      document.removeEventListener("keydown", selectAll);
+      document.removeEventListener("copy", copy);
+    };
+  }, []);
+
   const scrolled = () => {
     const element = scroller.current;
     if (!element) return;
     const wasFollowing = view.following;
-    if (view.scrolled(element)) {
+    if (view.scrolled(element, thread.hasLater)) {
       // Only on the way back to the end, not on every scroll while there.
       if (view.following && !wasFollowing) dropRead();
-      else if (view.wantsEarlier(element, thread.hasEarlier)) task.earlier(PAGE);
+      else reach();
     }
     const end = endOf(element);
     if (end !== atEnd) setAtEnd(end);
@@ -279,8 +429,10 @@ export function Thread({ task, alone, openRole, result }: {
   const spacer = (height: number) => Math.max(height - now.current.gap, 0);
   return (
     <div class="thread">
-      <FindBar scope={content} focused={() => task.app.focused() === task} onShown={setFinding} />
-      <div class="thread-scroll" ref={scroller} onScroll={scrolled} style={{ opacity: placed ? 1 : 0 }}
+      <FindBar task={task} matches={finds} focused={() => task.app.focused() === task} reveal={reveal} repaint={repaint} />
+      <div class="thread-scroll" ref={scroller} onScroll={scrolled}
+        // The reader's own scroll ends a smooth move's claim on the view.
+        onWheel={() => { heading.current = null; }} onPointerDown={() => { heading.current = null; }} style={{ opacity: placed ? 1 : 0 }}
         aria-label="Conversation"
         aria-description={scrollStatus({
           opened: thread.opened, count: items.length, total: thread.total, loading: historyLoading, atEnd, atStart,
@@ -320,7 +472,7 @@ export function Thread({ task, alone, openRole, result }: {
       </div>
       {placed && outlined ? <Outline marks={marks} reading={reading} jump={jump} /> : null}
       {/* Away from the end while work goes on, the work floats above the message box. */}
-      {placed && !atEnd && live ? (
+      {placed && (!atEnd || thread.hasLater) && live ? (
         <button type="button" class="tactile live-chip" onClick={backToLatest} aria-label={`Back to latest, ${live.name}`}>
           <RoleTile symbol={live.symbol} size={20} />
           <span class="live-chip-name">{live.name}</span>
@@ -391,4 +543,34 @@ function livePart(items: readonly TrunkEntry[]): { symbol: RoleSymbol; name: str
     }
   }
   return null;
+}
+
+// Whether the selection is the whole conversation, as ⌘A in the thread makes it.
+function wholeSelection(selection: Selection, column: HTMLElement): boolean {
+  return !selection.isCollapsed && selection.anchorNode === column && selection.focusNode === column;
+}
+
+function editable(element: Element | null): boolean {
+  return element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+    || (element instanceof HTMLElement && element.isContentEditable);
+}
+
+// The item holding a node of the column, as a span of one.
+function rowSpan(node: Node | null, column: HTMLElement, indexOf: ReadonlyMap<string, number>): Span | null {
+  const element = node instanceof Element ? node : node?.parentElement;
+  const row = element?.closest<HTMLElement>(".entry");
+  const index = row && row.parentElement === column ? indexOf.get(row.dataset.id!) : undefined;
+  return index === undefined ? null : { start: index, end: index + 1 };
+}
+
+// The items from one end of the reader's selection to the other. Not the
+// whole conversation's: that would draw every item.
+function selectedSpan(column: HTMLElement, indexOf: ReadonlyMap<string, number>): Span | null {
+  const selection = getSelection();
+  if (!selection || selection.isCollapsed || wholeSelection(selection, column)) return null;
+  // An end on the column itself sits between two of its children.
+  const end = (node: Node | null, offset: number) => node === column ? column.childNodes[offset] ?? column.lastChild : node;
+  const a = rowSpan(end(selection.anchorNode, selection.anchorOffset), column, indexOf);
+  const b = rowSpan(end(selection.focusNode, selection.focusOffset), column, indexOf);
+  return a && b ? union(a, b) : a ?? b;
 }

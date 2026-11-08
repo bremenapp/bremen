@@ -8,7 +8,8 @@ export interface Scroller {
   readonly clientHeight: number;
 }
 
-// Scrolling up within this distance of the start asks for the page before it.
+// Scrolling within this distance of the start asks for the page before it,
+// and of the end of a window short of the latest item, for the page after it.
 export const NEAR_START = 300;
 
 export class ThreadScroll {
@@ -37,11 +38,12 @@ export class ThreadScroll {
   }
 
   // A scroll event. Returns true when the reader moved the view; only that
-  // decides whether the view follows the end.
-  scrolled(element: Scroller): boolean {
+  // decides whether the view follows the end. The end of a window that stops
+  // short of the latest item is not the thread's end.
+  scrolled(element: Scroller, hasLater = false): boolean {
     const ours = this.moved !== null && Math.abs(element.scrollTop - this.moved) < 1;
     this.moved = null;
-    if (!ours) this.following = atEnd(element);
+    if (!ours) this.following = !hasLater && atEnd(element);
     return !ours;
   }
 
@@ -50,6 +52,12 @@ export class ThreadScroll {
   wantsEarlier(element: Scroller, hasEarlier: boolean): boolean {
     if (!hasEarlier) return false;
     return element.scrollHeight <= element.clientHeight || (!this.following && element.scrollTop < NEAR_START);
+  }
+
+  // Whether to ask for the page after the last row, in a window that stops
+  // short of the latest item.
+  wantsLater(element: Scroller, hasLater: boolean): boolean {
+    return hasLater && element.scrollHeight - element.scrollTop - element.clientHeight < NEAR_START;
   }
 
   // Whether the rows from `top` down still fill the window, so dropping

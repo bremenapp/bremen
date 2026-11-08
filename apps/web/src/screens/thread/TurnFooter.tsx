@@ -15,7 +15,7 @@ export function TurnFooter({ facts, files }: { facts: TurnFacts; files: boolean 
   return (
     <div class="turn-footer">
       {facts.ms !== null ? <span class="turn-time">{seconds(Math.max(1, Math.round(facts.ms / 1000)))}</span> : null}
-      {facts.markdown !== "" ? <CopyButton text={() => facts.markdown} tip="Copy as Markdown" label="Copy as Markdown" /> : null}
+      {facts.markdown !== "" ? <CopyButton text={() => facts.markdown} tip="Copy as Markdown" /> : null}
       {changed.length > 0 ? (
         <span class="turn-files" title={changed.map((f) => f.path).join("\n")}>
           <span>{changed.length === 1 ? "1 file changed" : `${changed.length} files changed`}</span>
