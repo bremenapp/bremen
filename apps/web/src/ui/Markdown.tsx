@@ -63,8 +63,12 @@ for (const parser of [replies, documents]) {
 
 // Finished text is cached, the least recently shown leaving first, so history
 // renders once. Streaming text changes with every chunk and is never kept.
+// The cache stays alive after its task closes, so it is bounded by size:
+// highlighted code makes a reply's HTML several times its text.
 const cache = new Map<string, string>();
-const CACHE_LIMIT = 400;
+// Characters of text and HTML kept, about 2 to 4 MB.
+const CACHE_CHARACTERS = 2_000_000;
+let cached = 0;
 function renderMarkdown(text: string, keepLines: boolean, streaming: boolean): string {
   const parser = keepLines ? replies : documents;
   if (streaming) return parser.render(text);
@@ -76,8 +80,15 @@ function renderMarkdown(text: string, keepLines: boolean, streaming: boolean): s
     return hit;
   }
   const html = parser.render(text);
-  if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+  const size = key.length + html.length;
+  if (size > CACHE_CHARACTERS) return html;
+  for (const [oldKey, oldHTML] of cache) {
+    if (cached + size <= CACHE_CHARACTERS) break;
+    cache.delete(oldKey);
+    cached -= oldKey.length + oldHTML.length;
+  }
   cache.set(key, html);
+  cached += size;
   return html;
 }
 
