@@ -56,9 +56,9 @@ export function Thread({ model, alone, openRole, result }: {
   const [atStart, setAtStart] = useState(false);
   // Hidden until the opened thread has reached its first place.
   const [placed, setPlaced] = useState(false);
-  // The first row shown before this render and where it was, to keep the
-  // view still when the spinner or history joins above it. A following view
-  // goes to the end instead, so it measures nothing.
+  // The row at the top of the view before this render and where it was, to
+  // keep it still when the spinner or history joins above it, or a row above
+  // it changes. A following view goes to the end instead, so it measures nothing.
   const before = useRef<{ row: HTMLElement; top: number } | null>(null);
   before.current = view.following ? null : anchorOf(content.current, scroller.current);
 
@@ -171,9 +171,21 @@ export function Thread({ model, alone, openRole, result }: {
   );
 }
 
+// The first row whose bottom is below the top of the view. Rows are in order,
+// so a binary search reads a few of them instead of every one.
 function anchorOf(column: HTMLElement | null, element: HTMLElement | null): { row: HTMLElement; top: number } | null {
-  const row = column?.querySelector<HTMLElement>(".entry");
-  return row && element ? { row, top: placeOf(row, element) } : null;
+  if (!column || !element) return null;
+  const rows = column.querySelectorAll<HTMLElement>(".entry");
+  const top = element.getBoundingClientRect().top;
+  let low = 0;
+  let high = rows.length - 1;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (rows[middle]!.getBoundingClientRect().bottom > top) high = middle;
+    else low = middle + 1;
+  }
+  const row = rows[low];
+  return row ? { row, top: placeOf(row, element) } : null;
 }
 
 // A row's place in the scrolled content, unrounded: rounding would add up

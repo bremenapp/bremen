@@ -29,8 +29,8 @@ export class ThreadScroll {
     this.move(element, element.scrollHeight);
   }
 
-  // After a render: keep the end in view, or move by as much as joined above
-  // the first row shown, so that row stays where it was.
+  // After a render: keep the end in view, or move by as much as the row at
+  // the top of the view moved, so it stays where it was.
   settle(element: Scroller, shift: number): void {
     if (this.following) this.toEnd(element);
     else if (shift !== 0) this.move(element, element.scrollTop + shift);
