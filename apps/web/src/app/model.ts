@@ -693,6 +693,21 @@ export class AppModel {
     if (shown !== -1) return this.focusPane(shown);
     this.showInPane(1, id, prepare);
   }
+  // A sidebar row dropped on the left (0) or right (1) half of the task panes.
+  // With one pane, either half opens the split on that side. With two, the
+  // half's pane shows the task; a task already in the other pane trades places.
+  dropTask(id: number, side: 0 | 1, prepare = false): void {
+    if (this.s.busy || this.s.closing) return;
+    const panes = this.s.panes;
+    if (panes.length === 0 || this.s.screen !== "work") return this.openTask(id, prepare);
+    const shown = panes.findIndex((pane) => pane.id === id);
+    if (shown === side || (panes.length === 1 && shown === 0)) return this.focusPane(shown);
+    if (shown !== -1) return this.setPanes([panes[1]!, panes[0]!], side);
+    if (panes.length === 2) return this.showInPane(side, id, prepare);
+    const pane = new TaskView(this, id);
+    this.setPanes(side === 0 ? [pane, ...panes] : [...panes, pane], side);
+    pane.open(prepare);
+  }
   focusPane(index: number): void {
     if (index === this.s.focus || !this.s.panes[index]) {
       if (this.s.screen !== "work") this.set({ screen: "work" });

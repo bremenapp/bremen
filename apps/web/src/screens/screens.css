@@ -168,7 +168,29 @@
 .task-screen { flex: 1; min-width: 0; display: flex; gap: var(--margin); }
 /* Product decision: split view gives each pane an equal half; a pane's center
    keeps its 380pt minimum, and the window's minimum widens to fit two. */
-.task-panes { flex: 1; min-width: 0; display: flex; gap: var(--margin); }
+.task-panes { position: relative; flex: 1; min-width: 0; display: flex; gap: var(--margin); }
+/* A sidebar row dragged over the panes marks the half it will open in with
+   the file drop's brass film and dashed edge, sliding in from that side.
+   Files never set this mark, and a row drag never sets theirs. */
+.task-panes[data-row-drop]::before {
+  content: ""; position: absolute; top: 8px; bottom: 8px; width: calc(50% - 16px); z-index: 20; pointer-events: none;
+  border-radius: calc(var(--radius) - 4px); border: 1.5px dashed color-mix(in srgb, var(--brass) 70%, transparent);
+  background: color-mix(in srgb, var(--brass) 7%, transparent);
+}
+.task-panes[data-row-drop="left"]::before { left: 8px; animation: half-from-left var(--quick) ease-out; }
+.task-panes[data-row-drop="right"]::before { right: 8px; animation: half-from-right var(--quick) ease-out; }
+@keyframes half-from-left { from { opacity: 0; transform: translateX(-12px); } }
+@keyframes half-from-right { from { opacity: 0; transform: translateX(12px); } }
+/* The dragged row lifts from where it was pressed and follows the pointer.
+   Dropped, it sinks into its half; let go elsewhere, it slides back to its
+   row. Reduce Motion zeroes --standard, so it simply goes. */
+.row-ghost {
+  position: fixed; z-index: 30; height: 30px; padding: 0 10px; display: flex; align-items: center; pointer-events: none;
+  border-radius: 7px; background: var(--card); box-shadow: var(--elevation-floating), inset 0 0 0 1px var(--rule);
+  font-size: 14px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.row-ghost.dropping { opacity: 0; scale: 0.9; transition: opacity var(--standard) var(--ease), scale var(--standard) var(--ease); }
+.row-ghost.returning { opacity: 0; transition: transform var(--standard) var(--ease), opacity var(--standard) var(--ease); }
 .task-pane { flex: 1 1 0; min-width: 0; display: flex; position: relative; container-type: inline-size; }
 /* The pane the sidebar and shortcuts act on keeps its title in ink. */
 .task-panes.split .task-pane:not(.focused) .task-title { color: var(--fog); }

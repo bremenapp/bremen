@@ -592,3 +592,42 @@ test("split view: each pane opens, polls and sends for its own task; the sidebar
   assert.equal(model.store.state.selected, 2);
   assert.equal(split(), false);
 });
+
+test("a row dropped on a half of the panes opens there, opening or rearranging the split", async () => {
+  const host = quiet(setup());
+  host.auto.close_view = () => ({ closed: true });
+  const model = await opened(host, home({ tasks: [task(1), task(2), task(3)] }));
+  const ids = () => model.store.state.panes.map((p) => p.id);
+  model.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  // The left half of one pane opens the split there; the shown task moves right.
+  model.dropTask(2, 0);
+  assert.equal(host.request("open_task").task_id, 2);
+  await host.reply("open_task", taskView("two"));
+  assert.deepEqual(ids(), [2, 1]);
+  assert.equal(model.store.state.focus, 0);
+  // With two panes, a half's pane shows the dropped task.
+  model.dropTask(3, 1);
+  assert.equal(host.request("open_task").task_id, 3);
+  await waitFor(() => host.sentCount("close_view") === 1, "close_view");
+  await host.reply("open_task", taskView("three"));
+  assert.deepEqual(ids(), [2, 3]);
+  // A task in the other pane trades places, with no new view.
+  model.dropTask(2, 1);
+  assert.deepEqual(ids(), [3, 2]);
+  assert.equal(model.store.state.focus, 1);
+  assert.equal(host.count("open_task"), 0);
+  // Its own half only takes the focus.
+  model.dropTask(3, 0);
+  assert.deepEqual(ids(), [3, 2]);
+  assert.equal(model.store.state.focus, 0);
+});
+
+test("the drop side is the half of the panes under the pointer", async () => {
+  const { dropSide } = await import("../src/screens/rowDrag");
+  const panes = { left: 240, top: 10, width: 1000, height: 700 };
+  assert.equal(dropSide(panes, 300, 300), 0);
+  assert.equal(dropSide(panes, 1100, 300), 1);
+  assert.equal(dropSide(panes, 100, 300), null, "the sidebar is no drop target");
+  assert.equal(dropSide(panes, 600, 800), null);
+});
