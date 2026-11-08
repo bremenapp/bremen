@@ -1072,7 +1072,16 @@ pub(crate) struct Prompt {
 }
 pub(crate) fn session_instructions(store: &Store, attempt: &Attempt) -> Result<String> {
     let rules = if store.is_standalone_chat(attempt.task_id)? {
-        "Respond to the user's messages in their language. Use the available CLI tools when needed for their request.".into()
+        let general = "Respond to the user's messages in their language. Use the available CLI tools when needed for their request.";
+        let crew = store.task_crew_revision(attempt.task_id)?;
+        let role = crew.config.role(&attempt.assignment.role)?;
+        // A role working alone keeps its own instructions. The Lead's coordinate
+        // a team it does not have here, so the Lead alone gets only the general rule.
+        if role.name == "Lead" || role.instructions.trim().is_empty() {
+            general.into()
+        } else {
+            format!("{}\n\n{general}", role.instructions)
+        }
     } else {
         let crew = store.task_crew_revision(attempt.task_id)?;
         prompt::session_rules(&attempt.assignment, &crew.config)?

@@ -1178,6 +1178,7 @@ impl Store {
             Ok((
                 crate::crews::choose(db, crew)?,
                 crate::TaskSettings::default(),
+                false,
             ))
         })
     }
@@ -1195,6 +1196,7 @@ impl Store {
             Ok((
                 crate::roles::snapshot(db, roles, planner)?,
                 crate::TaskSettings::default(),
+                false,
             ))
         })
     }
@@ -1211,6 +1213,7 @@ impl Store {
             Ok((
                 crate::crews::select(db, crew)?,
                 crate::TaskSettings::default(),
+                crew.alone(),
             ))
         })
     }
@@ -1222,7 +1225,7 @@ impl Store {
         base: &str,
         control: Option<&GitCreationControl>,
         existing_task: Option<i64>,
-        select: impl FnOnce(&Connection) -> Result<(CrewRef, crate::TaskSettings)>,
+        select: impl FnOnce(&Connection) -> Result<(CrewRef, crate::TaskSettings, bool)>,
     ) -> Result<Task> {
         ensure!(!request.trim().is_empty(), "request is required");
         if let Some(control) = control {
@@ -1312,7 +1315,7 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::trash::ensure_workspace_available(&tx, &source)?;
-        let (reference, settings) = select(&tx)?;
+        let (reference, settings, alone) = select(&tx)?;
         let pending_directory = tempfile::Builder::new()
             .prefix("task-")
             .tempdir_in(&manager)?;
@@ -1340,7 +1343,7 @@ impl Store {
                 "UPDATE tasks SET workspace=?2,state=?3 WHERE id=?1",
                 params![id, directory.to_str(), store::encode(&TaskState::Blocked)?],
             )?;
-            tx.execute("UPDATE task_details SET chat=0 WHERE task_id=?1", [id])?;
+            crate::task_plan::mark_team(&tx, id)?;
             id
         } else {
             tx.execute(
@@ -1352,6 +1355,9 @@ impl Store {
             id
         };
         crate::crews::attach(&tx, id, reference)?;
+        if alone {
+            crate::task_plan::mark_alone(&tx, id)?;
+        }
         crate::accounts::capture_labels(&tx, id, &crate::crews::revision(&tx, reference)?.config)?;
         let mut value = GitWorkspace {
             checkout_commit: None,

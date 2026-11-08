@@ -1,0 +1,87 @@
+/* Who works: Auto's rubbed brass plate, the team glyph and the one-role chip.
+   Product decision: the plate is restrained metal, not gold. Light is an ivory
+   plate with brass letters cut in; dark is a blackened plate with bright brass
+   letters. Only the letters and a thin inset edge are brass. */
+:root {
+  --plate-face: linear-gradient(180deg, #FFFDF8 0%, #F6F0E3 100%);
+  --plate-grain: rgba(120, 90, 40, 0.02);
+  --plate-edge: inset 0 1px 0 #FFFFFF, inset 0 0 0 1px rgba(176, 132, 62, 0.42), inset 0 -1px 0 rgba(150, 108, 40, 0.18), 0 1px 2px rgba(110, 80, 30, 0.08);
+  --plate-letters: linear-gradient(180deg, #B98C42, #7C561C);
+  --plate-quiet: #9A7A48;
+  --plate-glyph: #9A6E2C;
+  --plate-glint: rgba(232, 196, 120, 0.32);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --plate-face: linear-gradient(180deg, #2B2C30 0%, #1A1B1E 100%);
+    --plate-grain: rgba(255, 255, 255, 0.025);
+    --plate-edge: inset 0 1px 0 rgba(243, 217, 154, 0.22), inset 0 0 0 1px rgba(201, 154, 78, 0.38), 0 1px 2px rgba(0, 0, 0, 0.5);
+    --plate-letters: linear-gradient(180deg, #F6DFA5, #C9974A);
+    --plate-quiet: #A88F63;
+    --plate-glyph: #C9974A;
+    --plate-glint: rgba(243, 217, 154, 0.28);
+  }
+}
+
+:root { --plate: repeating-linear-gradient(90deg, var(--plate-grain) 0 1px, transparent 1px 3px), var(--plate-face); }
+.brass-plate {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--plate);
+  box-shadow: var(--plate-edge);
+  color: var(--plate-quiet);
+}
+.plate-word {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  background: var(--plate-letters);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.brass-plate .icon, .brass-plate .chooser-check { color: var(--plate-quiet); }
+.brass-plate .team-glyph rect { stroke: var(--plate-glyph); }
+/* The glint passes once when Auto is chosen; never as an idle loop. */
+.brass-plate.glint::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: -50%;
+  bottom: -50%;
+  left: -40%;
+  width: 28%;
+  background: linear-gradient(100deg, transparent, var(--plate-glint), transparent);
+  transform: skewX(-20deg);
+  animation: plate-glint 900ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes plate-glint { from { left: -40%; } to { left: 120%; } }
+@media (prefers-reduced-motion: reduce) {
+  .brass-plate.glint::after { animation: none; display: none; }
+}
+
+.team-glyph { flex: none; display: block; }
+.team-glyph rect { fill: none; stroke: var(--quiet); stroke-width: 1.3; }
+
+/* Chips: the plate, the glyph and team name, and one plain role. */
+/* Chip and chooser fills would cover the plate's face; it keeps its own. */
+.chip.brass-plate, .chooser-row.brass-plate, .chooser-row.brass-plate.active { background: var(--plate); }
+.chip.brass-plate { padding: 0 11px; }
+.chip.role-chip { background: transparent; padding-left: 2px; gap: 8px; }
+.chip.team-chip { max-width: 240px; }
+
+/* Chooser rows: Auto's plate on top, then teams with their members, then roles. */
+.chooser-row.plate { height: 52px; margin: 2px 0 4px; padding: 0 12px; border-radius: 9px; }
+.chooser-row.plate.active { box-shadow: var(--plate-edge), 0 0 0 2px var(--soft); }
+.chooser-row.plate .chooser-title { font-size: 14px; }
+.chooser-stack { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.plate-note { font-size: 12px; color: var(--plate-quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chooser-title:has(+ .chooser-note) { flex: none; }
+.chooser-note { font-size: 12px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
+.chooser-note + .chooser-tag, .chooser-note + .spacer { flex: 0 0 0; }
+.model-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fog); white-space: nowrap; }
+
+/* Under the message box: who works, then how long the task worked. */
+.who-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.who-row .chip { height: 28px; font-size: 13px; }
+.who-row .chip.brass-plate, .who-row .chip.team-chip { padding: 0 10px; }

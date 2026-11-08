@@ -11,9 +11,11 @@ import { Button, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, Ic
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { useMentions } from "../ui/Mentions";
 import { RoleTile } from "../ui/RoleTile";
+import { AutoChip, RoleChip, TeamChip } from "../ui/Who";
+import type { RoleIdentity } from "../native/types";
 import { composing, composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
 
-// Only the message: who works on the task and where lives in the panel.
+// The message box. Who works sits on the line under it; where lives in the panel.
 export function Composer({ model }: { model: AppModel }) {
   const queued = useStore(model.store, (s) => s.queued);
   return (
@@ -26,7 +28,8 @@ export function Composer({ model }: { model: AppModel }) {
 
 function MessageField({ model }: { model: AppModel }) {
   const s = useStore(model.store, (state) => state);
-  const chat = model.isChat(s.selected, s);
+  const alone = model.aloneRole(s.selected, s);
+  const bare = model.isBare(s.selected, s);
   const field = useRef<HTMLTextAreaElement>(null);
   const canAct = model.canAct(s);
   const sendable = canAct && (s.draft.trim() !== "" || s.attachments.length > 0);
@@ -35,8 +38,8 @@ function MessageField({ model }: { model: AppModel }) {
   const suggestion = s.draft === "" && s.control?.next_instruction ? s.control.next_instruction : null;
   const latest = useRef({ sendable, stoppable, canAct });
   latest.current = { sendable, stoppable, canAct };
-  // @ lists the task's work folder; a chat has none.
-  const mentions = useMentions(model, chat ? null : s.workspace?.path ?? null, field, (text) => model.setDraft(text));
+  // @ lists the task's work folder.
+  const mentions = useMentions(model, bare ? null : s.workspace?.path ?? null, field, (text) => model.setDraft(text));
   const mentionsNow = useRef(mentions);
   mentionsNow.current = mentions;
 
@@ -99,8 +102,8 @@ function MessageField({ model }: { model: AppModel }) {
           <span class="tab-key">Tab</span>
         </div>
       ) : s.draft === "" ? (
-        // A chat names its model on the chip below, so the box says only Message.
-        <div class="editor-hint">{chat ? "Message" : "Message Lead"}</div>
+        // The box names who reads the message: the Lead, or the one role at work.
+        <div class="editor-hint">{alone ? `Message ${alone.name}` : "Message Lead"}</div>
       ) : null}
       <textarea
         ref={field}
@@ -137,21 +140,10 @@ function MessageField({ model }: { model: AppModel }) {
     <div class="input-card message-card" data-attach="task">
       {mentions.list}
       <AttachmentChips items={s.attachments} remove={(id) => model.removeAttachment(id, false)} />
-      {chat ? (
-        <>
-          {editor}
-          <div class="message-row">
-            <ChatActions model={model} />
-            <span class="spacer" />
-            {button}
-          </div>
-        </>
-      ) : (
-        <div class="message-row bottom">
-          {editor}
-          {button}
-        </div>
-      )}
+      <div class="message-row bottom">
+        {editor}
+        {button}
+      </div>
     </div>
   );
 }
@@ -219,18 +211,29 @@ function QueueEdit({ item, close, save }: { item: QueuedMessage; close: () => vo
   );
 }
 
-// Product decision: a chat's model and Make a task sit in its message box, as
-// the New task card holds its team and folder, so the header keeps only the
-// title and nothing reaches under the island when the window narrows.
-function ChatActions({ model }: { model: AppModel }) {
+// Product decision: who works sits under the message box, never in the task
+// header, which is the island's place. A team or Auto only shows its chip; one
+// role alone also picks its model and can hand the task to a team, keeping the
+// conversation.
+function WhoRow({ model }: { model: AppModel }) {
+  const row = useStore(model.store, (s) => model.taskRow(s.selected, s));
+  const crew = useStore(model.store, (s) => s.taskCrew);
+  if (row?.alone) return <AloneActions model={model} role={row.alone} noFolder={row.no_folder} />;
+  if (!crew) return null;
+  // A saved team keeps its name. Auto's team is ad hoc and has no name; once it
+  // holds more than the Lead, the team is set.
+  if (crew.name !== null) return <TeamChip name={crew.name} menu={false} />;
+  return <AutoChip approved={crew.members.length > 1} menu={false} />;
+}
+
+function AloneActions({ model, role, noFolder }: { model: AppModel; role: RoleIdentity; noFolder: boolean }) {
   const s = useStore(model.store, (state) => state);
-  // Saved teams change only through team edits, which reload them.
-  useEffect(() => {
-    if (model.store.state.crews === null) model.loadCrews();
-  }, []);
   const capabilities = model.modelChoices(s);
-  const chosen = s.chatSettings?.model;
-  const folders = (): ChoiceSection[] => [
+  const chosen = s.chatSettings?.task_id === s.selected ? s.chatSettings.model : null;
+  const idle = s.control?.running !== true;
+  // A task with no folder can move into a Git folder as the team takes over.
+  const places = (): ChoiceSection[] => [
+    { choices: [{ id: "here", title: "No folder", pick: () => model.promoteChat() }] },
     {
       choices: (s.home?.projects ?? []).map((path) => ({
         id: path, title: model.projectName(path), pick: () => model.promoteChat(path),
@@ -244,36 +247,38 @@ function ChatActions({ model }: { model: AppModel }) {
     },
   ];
   return (
-    <div class="chat-actions">
-      <Chooser width={260} filterPrompt="Filter models" disabled={s.control?.running === true}
-        label={`Model, ${chosen ? modelTitle(chosen.model) : ""}`}
+    <>
+      <Chooser width={260} filterPrompt="Filter models" disabled={!idle} tactile="plain"
+        label={`${role.name}, ${chosen ? modelTitle(chosen.model) : ""}`}
         sections={() => modelSections(capabilities, chosen, (c) => model.setChatModel(c.model))}>
-        <span class="chip">
-          {chosen ? <><ProviderMark provider={chosen.provider} size={6} /><span class="chip-title">{modelTitle(chosen.model)}</span></> : null}
-          <Icon name="chevronDown" size={8} weight={1.2} />
-        </span>
+        <RoleChip symbol={role.symbol} name={role.name} model={chosen} />
       </Chooser>
-      <Chooser width={260} sections={folders} tactile="plain">
-        <span class="make-task">Make a task<Icon name="chevronDown" size={8} weight={1.2} /></span>
-      </Chooser>
-    </div>
+      {noFolder ? (
+        <Chooser width={260} sections={places} tactile="plain" disabled={!idle} label="Add a team">
+          <span class="make-task">Add a team<Icon name="chevronDown" size={8} weight={1.2} /></span>
+        </Chooser>
+      ) : (
+        <Button tactile="ghost" class="make-task" disabled={!idle} onClick={() => model.promoteChat()}>Add a team</Button>
+      )}
+    </>
   );
 }
 
-// How long the task worked and how many tokens it used. Per task only; the
-// sidebar holds the plan's windows.
+// Who works, then how long the task worked and how many tokens it used. Per
+// task only; the sidebar holds the plan's windows.
 export function UsageStrip({ model }: { model: AppModel }) {
   const totals = useStore(model.store, (s) => s.report?.totals ?? null);
   useNow(1000, totals?.running === true);
   return (
     <div class="usage-strip">
+      <span class="who-row"><WhoRow model={model} /></span>
+      <span class="spacer" />
       {totals ? (
         <span class="usage-strip-time">
           <Glyph kind="clock" size={12} />
           {clock(totals.running ? totals.active_ms + Date.now() - totals.measured_ms : totals.active_ms)}
         </span>
       ) : null}
-      <span class="spacer" />
       {totals?.total_tokens ? <span>{tokenCount(totals.total_tokens)}{totals.tokens_incomplete ? "+" : ""} tokens</span> : null}
     </div>
   );

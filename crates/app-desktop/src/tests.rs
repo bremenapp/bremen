@@ -710,7 +710,7 @@ fn web_ui_fixture() -> Result<()> {
     let creation = host.dispatch(Request::NewTask {
         project: None,
         base: String::new(),
-        team_id: None,
+        who: lead_alone(&host)?,
         request: "Discuss the release notes".into(),
         attachments: Vec::new(),
     })?;
@@ -760,7 +760,7 @@ fn web_ui_limit_fixture() -> Result<()> {
     let creation = host.dispatch(Request::NewTask {
         project: None,
         base: String::new(),
-        team_id: None,
+        who: lead_alone(&host)?,
         request: "Discuss the release notes".into(),
         attachments: Vec::new(),
     })?;
@@ -2630,6 +2630,20 @@ fn begin_creation(host: &mut AppHost, project: &Path, base: Option<&str>) -> Res
     assert_eq!(response["progress"]["phase"], "preparing");
     Ok(response["operation_id"].as_str().unwrap().to_owned())
 }
+/// The saved Lead role, working alone.
+fn lead_alone(host: &AppHost) -> Result<Who> {
+    Ok(Who::Role {
+        id: host
+            .store
+            .roles()?
+            .into_iter()
+            .find(|r| r.definition.name == "Lead")
+            .context("The Lead role is missing")?
+            .reference
+            .id,
+    })
+}
+
 fn finish_creation(host: &mut AppHost, id: &str) -> Result<Value> {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -3474,7 +3488,9 @@ fn folderless_requests_return_chats_and_hide_internal_projects_without_rewriting
     let request = Request::NewTask {
         project: None,
         base: String::new(),
-        team_id: Some(host.store.default_crew()?.reference.id),
+        who: Who::Team {
+            id: host.store.default_crew()?.reference.id,
+        },
         request: "Start a chat".into(),
         attachments: vec![],
     };
@@ -3499,11 +3515,11 @@ fn folderless_requests_return_chats_and_hide_internal_projects_without_rewriting
         .unwrap()
         .iter()
         .any(|t| t["id"] == legacy.id));
-    assert!(!home["chats"]
+    assert!(home["tasks"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|t| t["id"] == id));
+        .any(|t| t["id"] == id && t["no_folder"] == true && t["alone"].is_null()));
     assert!(home["projects"]
         .as_array()
         .unwrap()
@@ -3997,13 +4013,12 @@ fn home_cursor_exists_only_when_an_older_visible_task_or_chat_remains() -> Resul
     host.store.set_task_archived(older, true)?;
     assert!(host.home(None)?["next_before"].is_null());
     host.store.set_task_archived(older, false)?;
-    // Partitioning must not move the cursor to the last task instead of the
-    // last entry in the combined task/chat page.
+    // A task where one role works alone stays in the same page and order.
     let db = rusqlite::Connection::open(root.path().join("tasks.sqlite"))?;
     db.execute("INSERT INTO task_details(task_id,chat) VALUES(?1,1) ON CONFLICT(task_id) DO UPDATE SET chat=1", [cursor])?;
     let mixed = host.home(None)?;
-    assert_eq!(mixed["tasks"].as_array().unwrap().len(), 49);
-    assert_eq!(mixed["chats"].as_array().unwrap().len(), 1);
+    assert_eq!(mixed["tasks"].as_array().unwrap().len(), 50);
+    assert_eq!(mixed["tasks"][49]["id"], cursor);
     assert_eq!(mixed["next_before"], cursor);
     Ok(())
 }

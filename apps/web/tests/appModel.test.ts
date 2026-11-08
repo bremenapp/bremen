@@ -375,11 +375,11 @@ test("a new task starts empty on the default branch and keeps the last team", as
   const host = quiet(setup());
   const model = await opened(host);
   model.setNewRequest("결제 재시도 막기");
-  model.setNewChoice({ team: 5 });
+  model.setNewChoice({ kind: "team", id: 5 });
   model.setBase("refs/heads/dev");
   model.startNewTask();
   assert.equal(model.store.state.newRequest, "");
-  assert.deepEqual(model.store.state.newChoice, { team: 5 });
+  assert.deepEqual(model.store.state.newChoice, { kind: "team", id: 5 });
   assert.equal(model.store.state.base, "");
 });
 

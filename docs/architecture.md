@@ -1,6 +1,6 @@
 # 구조
 
-Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑터를 재사용한다. 화면은 데스크톱 호스트와 Native 계약으로 연결하며, 사용자 결정과 알려진 한계는 [제품 기준](product-contract.md)에 둔다.
+Bremen 0.1의 작업 경로는 기존 실행 소유권과 공식 CLI 어댑터를 재사용한다. 화면은 데스크톱 호스트와 Native 계약으로 연결하며, 사용자 결정과 알려진 한계는 [제품 기준](product-contract.md)에 둔다.
 
 ## 계층과 의존 방향
 
@@ -25,18 +25,19 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - Auto의 팀 제안은 질문 시트(`apps/web/src/screens/WaitSheet.tsx`)가 Native 작업 응답의 `team_proposal`로 그리고, 승인은 `approve_team` 동작으로, 반려는 질문에 대한 답글로 보낸다. 모델 이름과 effort 레일은 Teams와 함께 `apps/web/src/ui/RoleSettings.tsx`를 쓴다. 승인 때 타일은 작성기 아래 `[data-who-chip]` 칩으로 내려가며, 칩이 없거나 동작 줄이기면 움직이지 않는다.
 - 페이지 시험은 `apps/web/tests`에 `node:test`로 쓰고 `scripts/build-web.sh --check`가 형 검사와 함께 돌린다. 껍데기와 코어가 필요한 시험은 `apps/web/tests/support/shell.ts`의 가짜 껍데기로 명령과 코어 응답을 정해 `AppModel`을 그대로 돌린다. 화면 그리기는 실제 앱에서 확인한다.
 
-## Task와 Chat
+## 작업
 
 - `crates/app-core/src/roles.rs`는 공유 역할 정의와 기본 팀을, `crates/app-core/src/crews.rs`는 저장된 팀과 작업별 설정 사본을 관리한다. 팀 수정은 이미 시작한 작업의 설정을 바꾸지 않는다.
-- `crates/app-core/src/task_settings.rs`는 데스크톱 실행 설정을 작업 생성과 같은 트랜잭션에서 한 번 저장하고, 사본이 없는 기존 작업은 상속 켬으로 읽는다. 후속 역할 실행·재개·Chat 승격은 같은 사본을 사용한다.
-- `crates/app-core/src/orchestration`은 Lead의 공식 세션과 역할 도구 호출을 이어 주며, 새 Task Lead 실행마다 읽기 전용 purpose를 적용한다. 기존 실행과 팀 설정 사본은 보존하고 Chat은 쓰기를 허용한다. 역할 선택·Review 시점·완료는 Lead의 판단이며 코드가 고정된 리뷰 순서를 강제하지 않는다.
+- `crates/app-core/src/task_settings.rs`는 데스크톱 실행 설정을 작업 생성과 같은 트랜잭션에서 한 번 저장하고, 사본이 없는 기존 작업은 상속 켬으로 읽는다. 후속 역할 실행·재개·팀으로 넘기기는 같은 사본을 사용한다.
+- `crates/app-core/src/orchestration`은 Lead의 공식 세션과 역할 도구 호출을 이어 주며, 새 Task Lead 실행마다 읽기 전용 purpose를 적용한다. 기존 실행과 팀 설정 사본은 보존하고 혼자 일하는 역할은 쓰기를 허용한다. 역할 선택·Review 시점·완료는 Lead의 판단이며 코드가 고정된 리뷰 순서를 강제하지 않는다.
 - `crates/app-core/src/role_tools`는 역할 호출(`team_call`)·질문·제목·완료·Plan 저장 도구를 제공하며 역할 호출 설명에는 필요한 결과와 관련 경로·참조를 지정하도록 안내한다. 도구 정의에는 역할 이름을 넣지 않는다. Codex의 dynamicTools는 스레드를 시작할 때만 정해지므로, 작업 중 팀이 바뀌어도 같은 도구로 부르기 위해서다. `team_call`은 역할 ID나 이름을 받고, 코드는 그 역할이 작업의 현재 팀 사본에 하나만 있는지와 Lead가 아닌지만 확인한다. `team_call` 이전에 시작한 세션의 `team_role_N` 호출도 팀 사본의 위치로 받는다. `team_history`는 호출 식별자와 보고 바이트 위치로 저장된 보고 전문을 나누어 읽되 기존 기록 조회를 유지한다.
 - 팀 명단(역할 ID·이름·지침 앞 320자)은 `crates/app-core/src/orchestration/prompt.rs`가 Lead 입력에 넣는다. 새 세션에는 늘 넣고, 재개한 세션에는 마지막으로 전한 팀 사본 revision(`Workflow.roster`)과 달라졌을 때만 다시 넣는다.
-- `crates/app-core/src/orchestration/auto_team.rs`는 Auto의 팀 제안을 맡는다. Auto 작업은 Lead만 있는 `auto` 구성으로 시작하고, 첫 Lead 턴은 명단 대신 저장된 역할 목록을 받아 `team_propose`로 저장된 역할과 새 역할을 이유와 함께 제안한다. 제안은 `team_ask`처럼 턴을 멈추고 질문의 선택지처럼 `Workflow.team_proposal`에 저장된다. 승인 여부는 `Workflow.auto_team`에 두며, 승인 전 `team_call`은 이 저장 상태를 보고 거절한다. 제안에 대한 답글은 반려로 기록하고 다음 Lead 입력에 다시 제안하라는 줄을 붙인다. `Store::approve_team`은 제안 경계에서 한 트랜잭션으로 새 역할을 역할 생성 규칙대로 저장하고, 승인한 팀을 같은 팀의 다음 revision으로 작업에 연결하며, 승인 문장을 사용자 메시지로 남긴다. 승인은 한 번만 받는다.
-- `crates/app-core/src/task_plan.rs`는 제목·Archive·Chat 구분과 Lead가 작성한 Plan 사본을 보관한다. 할 일의 역할·진행 상태와 결정의 출처는 구조화된 도구 입력을 저장하며, 역할 이름·표식은 작업에 고정된 팀에서 읽는다.
-- `crates/app-core/src/task_chat.rs`는 다음 Chat 턴의 모델 설정을 바꾼다. 설정 변경은 실행 중 허용하지 않고 기존 기록을 보존한다.
-- One model은 Lead 역할 하나를 복사한 Chat이며 조율 도구를 주지 않는다. 명시적 팀이나 Auto에 폴더 없음을 고르면 앱 관리 폴더의 Task다.
-- Chat 승격은 기존 작업 ID를 유지한 채 Git 워크트리와 팀을 연결한다. 이전 작업 폴더의 Native 세션은 재사용하지 않고 저장된 대화로 문맥을 구성한다.
+- `crates/app-core/src/orchestration/auto_team.rs`는 Auto의 팀 제안을 맡는다. Auto 작업은 Lead만 있는 `auto` 구성으로 시작하고, 첫 Lead 턴은 명단 대신 저장된 역할 목록을 받아 `team_propose`로 저장된 역할과 새 역할을 이유와 함께 제안한다. 제안은 `team_ask`처럼 턴을 멈추고 질문의 선택지처럼 `Workflow.team_proposal`에 저장된다. 승인 여부는 `Workflow.auto_team`에 두며, 승인 전 `team_call`은 이 저장 상태를 보고 거절한다. 제안에 대한 답글은 반려로 기록하고 다음 Lead 입력에 다시 제안하라는 줄을 붙인다. `Store::approve_team`은 제안 경계에서 한 트랜잭션으로 새 역할을 역할 생성 규칙대로 저장하고, 승인한 팀을 같은 팀의 다음 revision으로 작업에 연결하며, 승인 문장을 사용자 메시지로 남긴다. 승인은 한 번만 받는다. 역할 하나의 작업을 Add a team으로 넘길 때도 `task_chat::seat_lead`가 같은 Auto 상태로 Lead를 앉힌다.
+- `crates/app-core/src/task_plan.rs`는 제목·Archive·역할 하나 표시(`chat` 열, 이름은 옛것)와 Lead가 작성한 Plan 사본을 보관한다. 할 일의 역할·진행 상태와 결정의 출처는 구조화된 도구 입력을 저장하며, 역할 이름·표식은 작업에 고정된 팀에서 읽는다.
+- `crates/app-core/src/task_chat.rs`는 혼자 일하는 역할의 다음 턴 모델 설정을 바꾸고, `hand_to_team`으로 그 작업을 같은 폴더의 팀에 넘긴다. 둘 다 실행 중에는 받지 않고 기존 기록을 보존한다.
+- New task의 `who`는 Auto·저장된 팀·역할 하나이고 어디서(폴더 없음·Git 폴더)와 독립이다. 폴더가 없으면 앱 관리 폴더, Git 폴더면 같은 워크트리 생성 경로를 쓴다.
+- 역할 하나는 `roles::alone`이 그 역할만 담은 ad hoc 팀 사본을 고정하고 그 역할이 스스로 이끈다. `require_lead`는 역할이 하나뿐인 ad hoc 사본만 예외로 두고 저장된 팀에는 Lead를 요구한다.
+- 팀으로 넘기기는 작업 ID를 유지한다. 폴더가 있으면 같은 폴더에서 팀 사본만 바꾸고, 폴더가 없던 작업은 고른 Git 폴더의 새 워크트리로 옮긴다. Lead의 배정이 바뀌므로 Native 세션은 재사용하지 않고 저장된 대화로 문맥을 구성한다.
 
 ## 입력과 승인
 
@@ -93,7 +94,7 @@ Bremen 0.1의 Task·Chat 경로는 기존 실행 소유권과 공식 CLI 어댑�
 - Native 요청·응답의 필드와 화면 사용법은 Native 파일의 주석을 기준으로 한다. 새 화면은 NewTask를 사용하며 워크트리 생략 요청은 받지 않는다.
 - `workspace_files`는 작업 폴더의 Git 추적·미추적 파일(무시 파일과 지워진 파일 제외)과 그 폴더의 상대 경로만 돌려주며 `@` 목록이 쓴다. 파일 내용은 읽지 않는다.
 - 검색·파일 트리·프로젝트 이름 변경과 숨기기·역할 직접 질문·추천 역할 추가·CLI 자체 업데이트 요청은 제거한다. 파일 미리보기는 `apps/web/src/ui/FilePreview.tsx` 하나가 맡아 워크스페이스의 이미지·페이지·Markdown·patch를 질문 시트의 선택지 preview와 Changes의 파일 화면에 그린다. 파일은 `apps/shell/src/preview.rs`의 `preview` 스킴이 메인 프레임이 `allow_preview`로 등록한 폴더 안의 실제 파일만 메인 창에 내주고, 페이지는 같은 출처 권한 없이 스크립트만 허용한 sandbox iframe에 그려 창·저장소·IPC에 닿지 못한다. 응답의 CSP에는 IPC 주소가 없고, 셸이 덧붙인 스크립트가 링크·폼 이동을 막고 페이지 폭을 부모에 알린다. 저장된 프로젝트 설정과 과거 역할 질문의 재개 경로, 계정 연결 검사는 이력 호환과 복구에 남긴다.
-- 작업 생성은 `new_task`, Thread 열기와 변경 조회는 `open_task`·`poll`, 이전 페이지 조회는 `thread_earlier`로 모은다. 역할·팀·계정 상태 조회는 화면이 사용하는 Crews·Home 응답으로 제공하고, 선택한 첨부는 NewTask가 연결한다. 별도 첨부 목록·현재 폴더 변경·기본 팀 지정·옛 작업 생성 요청은 호스트 경계에서 받지 않는다.
+- 작업 생성은 `who`를 담은 `new_task`, Thread 열기와 변경 조회는 `open_task`·`poll`, 이전 페이지 조회는 `thread_earlier`로 모은다. 역할·팀·계정 상태 조회는 화면이 사용하는 Crews·Home 응답으로 제공하고, 선택한 첨부는 NewTask가 연결한다. 별도 첨부 목록·현재 폴더 변경·기본 팀 지정·옛 작업 생성 요청은 호스트 경계에서 받지 않는다.
 - `crates/app-desktop/src/connections.rs`는 기존 CLI 로그인으로 연결 메타데이터를 확인한다. 앱 안의 계정 로그인·이름 변경·연결 취소·별도 검증 요청은 받지 않으며 저장된 계정·프로필의 조회와 연결 해제는 유지한다.
 - 알림은 저장된 `NotificationPreferences`와 기본값을 읽고 변경 요청은 받지 않는다. `home.recommendations`는 Reset 표시에 남기며 자동 배정·기본 역할 복원은 개별 추천 적용 요청 없이 코어에서 수행한다.
 - 크레딧 허용 정책 키는 기존 JSON을 읽을 때 무시하고 다음 설정 저장에서 제외한다. 과금 상태 관찰과 과거 실행 기록은 유지하며 SQLite 스키마는 바꾸지 않는다.

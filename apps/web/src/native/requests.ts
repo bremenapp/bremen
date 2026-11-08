@@ -10,7 +10,7 @@ import {
   WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData,
   type AccountUse, type ClientConfiguration, type Effort, type ElicitationDecision, type ExecutionReference,
   type ModelIdentity, type ProcessOwner, type RoleDefinition, type RoleReference, type ServerReference,
-  type TimelineReference,
+  type TimelineReference, type Who,
 } from "./types";
 
 export interface NativeRequest<Reply> {
@@ -193,12 +193,12 @@ export const requests = {
   // Native sends stable saved paths; callers need not format or parse paths.
   attachmentInput: (taskID: number | undefined, ids: readonly string[]) =>
     request("attachment_input", AttachmentInputReply, { task_id: taskID, ids }),
-  // teamID undefined means Auto. With no project this creates a Chat;
-  // an explicit team without a project creates a folderless task. attachments
-  // are draft record IDs from importAttachment; the host claims them before run.
-  newTask: (a: { project?: string; base?: string; teamID?: number; request: string; attachments?: readonly string[] }) =>
+  // who and project are independent: without a project the task works in a
+  // folder Bremen makes. attachments are draft record IDs from
+  // importAttachment; the host claims them before run.
+  newTask: (a: { project?: string; base?: string; who: Who; request: string; attachments?: readonly string[] }) =>
     request("new_task", TaskCreation, {
-      project: a.project, base: a.base ?? "", team_id: a.teamID, request: a.request, attachments: a.attachments ?? [],
+      project: a.project, base: a.base ?? "", who: a.who, request: a.request, attachments: a.attachments ?? [],
     }),
   chatSettings: (taskID: number) => request("chat_settings", ChatSettingsReply, { task_id: taskID }),
   // Omit effort for the verified CLI/documented default; no extra Chat effort setting is needed.
@@ -206,7 +206,9 @@ export const requests = {
     request("set_chat_model", ChatSettingsReply, {
       task_id: a.taskID, session: a.session, revision: a.revision, model: a.model, effort: a.effort,
     }),
-  promoteChat: (a: { taskID: number; session: string; revision: number; project: string; base?: string }) =>
+  // Hands a task where one role works alone to the Auto team. Without a
+  // project it stays where it works; a project moves a no-folder task there.
+  promoteChat: (a: { taskID: number; session: string; revision: number; project?: string; base?: string }) =>
     request("promote_chat", CreatedTaskReply, {
       task_id: a.taskID, session: a.session, revision: a.revision, project: a.project, base: a.base ?? "",
     }),

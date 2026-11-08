@@ -1269,7 +1269,7 @@ fn symbols_survive_role_edits_and_legacy_snapshots_without_rewriting_history() {
 }
 
 #[test]
-fn new_crews_require_a_lead_without_reinterpreting_a_single_specialist() {
+fn new_crews_require_a_lead_but_one_chosen_role_leads_itself() {
     let mut p = Project::new();
     let original = p.store.default_crew().unwrap();
     let mut config = original.config.clone();
@@ -1284,16 +1284,23 @@ fn new_crews_require_a_lead_without_reinterpreting_a_single_specialist() {
     let specialist = user_role(&mut p.store, "Designer", "a");
     let workspace = p.root.path().join("missing-lead");
     fs::create_dir(&workspace).unwrap();
-    assert!(p
+    // Choosing one role on purpose lets it work alone and lead itself.
+    let alone = p
         .store
         .create_task_with_crew(
             "Design",
             &workspace,
             &CrewSelection::Role {
-                role: specialist.reference
-            }
+                role: specialist.reference,
+            },
         )
-        .is_err());
+        .unwrap();
+    let crew = p.store.task_crew_revision(alone.id).unwrap().config;
+    assert_eq!(crew.roles.len(), 1);
+    assert_eq!(
+        crew.orchestrator.as_deref(),
+        Some(crew.roles[0].id.as_str())
+    );
     assert!(p
         .store
         .create_task_with_roles("Design", &workspace, &[specialist.reference], None)

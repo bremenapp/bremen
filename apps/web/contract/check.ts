@@ -68,7 +68,7 @@ check(snapshots.latest_restore?.workspace_snapshot?.commit, "restore backup comm
 check(callDiff.files.some((f) => f.display_path === "result.txt"), "call diff lists result.txt");
 const changes = validate(WorkspaceChanges, fixtures.changes);
 check(changes.updating === true && changes.files.length === 0, "changes report updating without files");
-check(home.chats.some((c) => c.id === chatID), "Home lists the chat");
+check(home.tasks.some((c) => c.id === chatID && c.alone?.name === "Lead" && c.no_folder), "Home lists the Lead working alone with no folder");
 check(
   home.notification_tasks.some((t) => t.requesting_role?.name === pending.requesting_role?.name),
   "notification states name the requesting role",
@@ -135,7 +135,8 @@ const built = [
     session: running.session, revision: running.revision, workflow: running.workflow_revision,
     checkpoint, restore: latest.id,
   })),
-  // Only the web page lists files for @; it comes after the requests both apps make.
+  requests.newTask({ who: { kind: "role", id: role.reference.id }, request: "Write the notes" }),
+  requests.promoteChat({ taskID: chatID, session: running.session, revision: 1 }),
   requests.workspaceFiles("/tmp/offline-contract"),
 ];
 process.stdout.write(JSON.stringify(built.map((r) => r.body)));

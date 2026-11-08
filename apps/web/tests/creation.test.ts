@@ -66,22 +66,28 @@ test("a new task is created in the background and opens only when it is ready", 
   assert.equal(state().creation, null);
   assert.equal(state().newRequest, "again");
 
-  // No folder starts a chat: no project or base, and a later Home keeps the choice.
-  const chats = home({
-    projects: ["/dev/app"], new_task_defaults: { project: "/dev/app" },
-    chats: [task(5, { request: "Quick question", project: "/data/chats/task-5", workspace: "/data/chats/task-5" })],
+  // One role with no folder: no project or base, and a later Home keeps the choice.
+  const alone = home({
+    projects: ["/dev/app"], new_task_defaults: { who: { kind: "auto" }, project: "/dev/app" },
+    tasks: [task(5, {
+      request: "Quick question", project: "/data/chats/task-5", workspace: "/data/chats/task-5",
+      alone: { id: "role-3", name: "Research", symbol: "flask" }, no_folder: true,
+    })],
   });
-  host.auto.home = () => chats;
+  host.auto.home = () => alone;
   model.selectNoFolder();
+  model.setNewChoice({ kind: "role", id: 3 });
   model.refreshHome();
-  await waitFor(() => model.isChat(5), "the chat row");
+  await waitFor(() => model.isAlone(5), "the row of a role working alone");
   assert.equal(state().project, "");
-  assert.equal(model.isChat(1), false);
+  assert.deepEqual(state().newChoice, { kind: "role", id: 3 });
+  assert.equal(model.isAlone(1), false);
   assert.equal(model.taskRows().some((row) => row.id === 5), true);
   model.createTask(() => {});
   const chat = host.request("new_task");
   assert.equal("project" in chat, false);
   assert.equal(chat.base, "");
+  assert.deepEqual(chat.who, { kind: "role", id: 3 });
   await host.reply("new_task", creation("c5", "creating"));
   model.cancelCreation();
   await host.reply("cancel_task_creation", creation("c5", "cancelled"));

@@ -593,8 +593,21 @@ export const TaskRow = obj({
   state: str,
   // Oldest first, one per PR URL.
   pull_requests: arr(TaskPullRequest),
+  // The role when one role works alone; nil when the Lead and a team work.
+  alone: nullable(RoleIdentity),
+  // The task runs in a folder Bremen made for it instead of the user's.
+  no_folder: bool,
 });
 export type TaskRow = Infer<typeof TaskRow>;
+
+// Who works on a new task: Auto (Lead proposes a team), a saved team, or one
+// saved role alone. Independent of where it works.
+export const Who = oneOf(
+  obj({ kind: lit("auto") }),
+  obj({ kind: lit("team"), id: int }),
+  obj({ kind: lit("role"), id: int }),
+);
+export type Who = Infer<typeof Who>;
 
 export const TeamRow = obj({ reference: ExecutionReference, config: json });
 export type TeamRow = Infer<typeof TeamRow>;
@@ -794,7 +807,7 @@ export const HomeReply = obj({
   // default to true in the host. This currently controls Claude extensions only.
   task_execution: obj({ inherit_cli_extensions: bool }),
   // nil selects Auto or no folder, respectively.
-  new_task_defaults: optional(obj({ team_id: optional(int), project: optional(str) })),
+  new_task_defaults: optional(obj({ who: Who, project: optional(str) })),
   recommendations: optional(RoleRecommendations),
   connections: optional(arr(ProviderConnectionInfo)),
   // Last completed check per provider, retained while another provider connects.
@@ -811,11 +824,9 @@ export const HomeReply = obj({
   usage_refreshing: optional(arr(UsageAccount)),
   // Last background read failure; cleared by a successful read, without replacing usage values.
   usage_failures: optional(arr(UsageReadFailure)),
+  // Newest first, whoever works and wherever.
   tasks: arr(TaskRow),
-  // Standalone one-model chats. Explicit teams without a folder remain tasks.
-  chats: arr(TaskRow),
-  // Cursor for the combined tasks + chats page; nil means the page is empty.
-  // The combined task/chat page has older visible entries only when this is set.
+  // Cursor past the page's last task; the page has older entries only when set.
   next_before: nullable(int),
   teams: arr(TeamRow),
   default_team: ExecutionReference,

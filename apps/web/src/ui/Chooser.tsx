@@ -9,7 +9,6 @@ import { providers } from "../app/model";
 import { Store, useStore } from "../app/store";
 import type { ModelCapability } from "../native/types";
 import { Button, Icon, ProviderMark, type Tactile } from "./common";
-import { RoleTile } from "./RoleTile";
 import { composingKey } from "./sendsOnReturn";
 
 export interface Choice {
@@ -27,10 +26,14 @@ export interface Choice {
   readonly recommended?: boolean;
   // A row shown but not pickable; the detail says why.
   readonly enabled?: boolean;
-  // A taller row in bold, for a short list of big choices such as teams.
-  readonly strong?: boolean;
-  // The Lead's tile before the title.
-  readonly lead?: boolean;
+  // A mark before the title: a role tile or the team glyph.
+  readonly leading?: ComponentChildren;
+  // Quiet text right after the title, cut off with an ellipsis when long.
+  readonly note?: string;
+  // Content at the end of the row, before the check.
+  readonly trailing?: ComponentChildren;
+  // Auto's brass plate: a taller row with the note under the title.
+  readonly plate?: boolean;
   readonly pick: () => void;
 }
 export interface ChoiceSection {
@@ -184,26 +187,46 @@ function ChoiceList({ open }: { open: Open }) {
         {shown.map((section, index) => (
           <div key={section.title ?? index}>
             {section.title ? <div class="chooser-section">{section.title}</div> : index > 0 ? <div class="chooser-rule" /> : null}
-            {section.choices.map((choice) => (
-              <button
-                type="button"
-                key={choice.id}
-                role="option"
-                aria-selected={choice.selected === true}
-                disabled={choice.enabled === false}
-                class={`chooser-row${choice.id === active ? " active" : ""}${choice.strong || choice.lead ? " strong" : ""}`}
-                onMouseEnter={() => choice.enabled !== false && setActive(choice.id)}
-                onClick={() => choose(choice)}
-              >
-                {choice.lead ? <RoleTile symbol="compass" size={22} /> : null}
-                {choice.provider ? <ProviderMark provider={choice.provider} size={6} /> : null}
-                <span class={`chooser-title${choice.mono ? " mono" : ""}${choice.recommended ? " recommended" : ""}`}>{choice.title}</span>
-                {choice.tag ? <span class="chooser-tag">{choice.tag}</span> : null}
-                <span class="spacer" />
-                {choice.detail ? <span class="chooser-detail">{choice.detail}</span> : null}
-                <span class="chooser-check" style={{ opacity: choice.selected ? 1 : 0 }}><Icon name="checkmark" size={10} weight={1.2} /></span>
-              </button>
-            ))}
+            {section.choices.map((choice) => {
+              const row = `chooser-row${choice.id === active ? " active" : ""}${choice.plate ? " plate" : ""}`;
+              const check = <span class="chooser-check" style={{ opacity: choice.selected ? 1 : 0 }}><Icon name="checkmark" size={10} weight={1.2} /></span>;
+              const body = choice.plate ? (
+                <>
+                  <span class="chooser-stack">
+                    <span class="chooser-title plate-word">{choice.title}</span>
+                    {choice.note ? <span class="plate-note">{choice.note}</span> : null}
+                  </span>
+                  <span class="spacer" />
+                  {check}
+                </>
+              ) : (
+                <>
+                  {choice.leading ?? null}
+                  {choice.provider ? <ProviderMark provider={choice.provider} size={6} /> : null}
+                  <span class={`chooser-title${choice.mono ? " mono" : ""}${choice.recommended ? " recommended" : ""}`}>{choice.title}</span>
+                  {choice.note ? <span class="chooser-note">{choice.note}</span> : null}
+                  {choice.tag ? <span class="chooser-tag">{choice.tag}</span> : null}
+                  <span class="spacer" />
+                  {choice.detail ? <span class="chooser-detail">{choice.detail}</span> : null}
+                  {choice.trailing ?? null}
+                  {check}
+                </>
+              );
+              return (
+                <button
+                  type="button"
+                  key={choice.id}
+                  role="option"
+                  aria-selected={choice.selected === true}
+                  disabled={choice.enabled === false}
+                  class={choice.plate ? `${row} brass-plate` : row}
+                  onMouseEnter={() => choice.enabled !== false && setActive(choice.id)}
+                  onClick={() => choose(choice)}
+                >
+                  {body}
+                </button>
+              );
+            })}
           </div>
         ))}
         {shown.length === 0 ? <div class="chooser-empty">{query ? "No matches" : open.emptyMessage}</div> : null}
