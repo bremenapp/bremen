@@ -57,6 +57,7 @@ export function useMentions(model: AppModel, folder: string | null, field: RefOb
     setEntries([]);
     if (folder) void model.mentionFiles(folder).then(setEntries);
   }, [folder]);
+  // The pill listeners outlive a render, so they read the entries through a ref.
   const knownNow = useRef(known);
   knownNow.current = known;
   const ranges = (): MentionRange[] => mentionRanges(field.current?.value ?? "", knownNow.current);

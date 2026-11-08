@@ -39,7 +39,8 @@ export function inTitleBar(y: number, path: readonly EventTarget[]): boolean {
 export function watchTitleBar(document: Document, drag: () => unknown, zoom: () => unknown): void {
   let zoomAt: { x: number; y: number } | null = null;
   document.addEventListener("mousedown", (event) => {
-    if (event.button !== 0 || event.defaultPrevented || !inTitleBar(event.clientY, event.composedPath())) return;
+    if (event.button !== 0 || event.defaultPrevented || event.clientY >= TITLE_BAR_HEIGHT) return;
+    if (!inTitleBar(event.clientY, event.composedPath())) return;
     if (event.detail === 2) {
       zoomAt = { x: event.clientX, y: event.clientY };
       return;

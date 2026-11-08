@@ -7,7 +7,7 @@
 // and runs the deletion after it, whatever the keydown handler does. The
 // deletion's beforeinput comes first on every input source, and cancelling it
 // cancels the deletion.
-import { caretOutside, type MentionRange } from "../app/mention";
+import { caretOutside, rangeAround, type MentionRange } from "../app/mention";
 import { composing } from "./sendsOnReturn";
 
 const BACKWARD = new Set(["deleteContentBackward", "deleteWordBackward"]);
@@ -24,8 +24,8 @@ export function pillDeletion(ranges: readonly MentionRange[], start: number, end
     const range = ranges.find((r) => (back ? r.end : r.start) === start);
     return range ? { start: range.start, end: range.end } : null;
   }
-  const from = ranges.find((r) => start > r.start && start < r.end)?.start ?? start;
-  const to = ranges.find((r) => end > r.start && end < r.end)?.end ?? end;
+  const from = rangeAround(ranges, start)?.start ?? start;
+  const to = rangeAround(ranges, end)?.end ?? end;
   return from === start && to === end ? null : { start: from, end: to };
 }
 
@@ -43,7 +43,7 @@ export function pillEditing(field: HTMLTextAreaElement, ranges: () => readonly M
     if (last !== caret) field.setSelectionRange(last, last);
   };
   const beforeinput = (event: InputEvent) => {
-    if (event.isComposing || composing(field)) return;
+    if (!event.inputType.startsWith("delete") || event.isComposing || composing(field)) return;
     const take = pillDeletion(ranges(), field.selectionStart, field.selectionEnd, event.inputType);
     if (!take) return;
     event.preventDefault();
