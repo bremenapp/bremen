@@ -43,7 +43,6 @@ function Conversation({ model, branch, render, openFile, back }: {
     toggle: (id) => setOpened((now) => { const next = new Set(now); if (!next.delete(id)) next.add(id); return next; }),
     render,
     doneShown: false,
-    choosingTeam: false,
   }), [opened, render]);
   return (
     <div class="thread">

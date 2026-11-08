@@ -880,7 +880,7 @@ impl<H: Host> Runner<'_, H> {
                         session,
                         &call.receipt,
                         super::auto_team::QUESTION,
-                        "Waiting for the user to approve the team. The user sees the proposed roles and reasons in a sheet, so end your turn now without restating them.",
+                        "Waiting for the user to approve the team.",
                     )?;
                     question = Some(super::auto_team::QUESTION.into());
                     finished = false;

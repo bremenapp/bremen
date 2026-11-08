@@ -148,12 +148,18 @@ function ChoiceList({ open }: { open: Open }) {
     if (open.anchor.bottom + 6 + height > window.innerHeight - 8) setTop(Math.max(8, open.anchor.top - 6 - height));
     (field.current ?? list.current)?.focus();
   }, []);
+  // The current choice is in view when the list opens, and the keyboard's or
+  // filter's row stays in view; a row the pointer is on is already visible.
+  const reveal = useRef(true);
   useEffect(() => {
-    if (query) setActive(pickable[0]?.id);
+    if (query) {
+      reveal.current = true;
+      setActive(pickable[0]?.id);
+    }
   }, [query]);
-  // The current choice is in view when the list opens, and the keyboard's row stays in view.
   useEffect(() => {
-    if (active === undefined) return;
+    if (!reveal.current || active === undefined) return;
+    reveal.current = false;
     list.current?.querySelector(`[data-choice="${CSS.escape(active)}"]`)?.scrollIntoView({ block: "nearest" });
   }, [active]);
   const choose = (choice: Choice | undefined) => {
@@ -168,6 +174,7 @@ function ChoiceList({ open }: { open: Open }) {
       event.preventDefault();
       if (ids.length === 0) return;
       const step = event.key === "ArrowDown" ? 1 : -1;
+      reveal.current = true;
       const index = active === undefined ? (step > 0 ? -1 : ids.length) : ids.indexOf(active);
       setActive(ids[(index + step + ids.length) % ids.length]);
     } else if (event.key === "Enter") {

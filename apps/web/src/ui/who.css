@@ -66,7 +66,7 @@
 
 /* Chips: the plate, the glyph and team name, and one plain role. */
 /* Chip and chooser fills would cover the plate's face; it keeps its own. */
-.chip.brass-plate, .chooser-row.brass-plate, .chooser-row.brass-plate.active { background: var(--plate); }
+.chip.brass-plate, .chooser-row.brass-plate { background: var(--plate); }
 .chip.brass-plate { padding: 0 11px; }
 .chip.role-chip { background: transparent; padding-left: 2px; gap: 8px; }
 .chip.team-chip { max-width: 240px; }
@@ -74,7 +74,7 @@
 /* Chooser rows: Auto's plate on top, then teams with their members, then roles. */
 .chooser-row.plate { height: 52px; margin: 2px 0 4px; padding: 0 12px; border-radius: 9px; }
 /* The keyboard's row keeps the plate's face, so a brass ring marks it. */
-.chooser-row.plate.active { box-shadow: var(--plate-edge), inset 0 0 0 1.5px var(--plate-glyph); }
+.chooser-row.plate.active { background: var(--plate); box-shadow: var(--plate-edge), inset 0 0 0 1.5px var(--plate-glyph); }
 .chooser-row.plate .chooser-title { font-size: 14px; }
 .chooser-stack { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .plate-note { font-size: 12px; color: var(--plate-quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

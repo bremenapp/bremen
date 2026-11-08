@@ -227,7 +227,8 @@ export class AppModel {
   private generation = 0;
   private reportRevision: number | null = null;
   private changesKey: string | null = null;
-  private executionLoaded: number | null = null;
+  // The task and team copy the execution snapshot was read for; a team change reads it again.
+  private executionLoaded: string | null = null;
   private executionMembers = new Map<string, { name: string; symbol: RoleSymbol }>();
   private drafts = new Map<number, string>();
   private attachmentDrafts = new Map<number, TaskAttachment[]>();
@@ -803,6 +804,10 @@ export class AppModel {
     }
     const previous = this.s.control;
     if (previous?.workflow_revision !== value.workflow_revision) this.refreshPlan();
+    // A new team copy (approved, handed over, or changed elsewhere) means the who chip reads it again.
+    if (previous && (previous.crew.id !== value.crew.id || previous.crew.revision !== value.crew.revision)) {
+      this.executionRefresh.needed = true;
+    }
     this.set({ control: value, storage, connected: true });
     this.dropStaleElicitation(value);
   }
@@ -880,7 +885,9 @@ export class AppModel {
     ).finally(() => this.scheduleRefresh());
   }
   private loadExecution(id: number, session: string): void {
-    if (this.executionLoaded === id) {
+    const crew = this.s.control?.crew;
+    const key = `${id}:${crew?.id}:${crew?.revision}`;
+    if (this.executionLoaded === key) {
       this.executionRefresh.needed = false;
       return;
     }
@@ -899,7 +906,7 @@ export class AppModel {
           return;
         }
         this.executionRefresh.finish(true);
-        this.executionLoaded = id;
+        this.executionLoaded = key;
         const config = snapshot.config;
         const lead = config.roles.find((role) => role.id === config.orchestrator);
         this.set({
@@ -1109,12 +1116,6 @@ export class AppModel {
         break;
     }
     this.submit(requests.action(selected, action), { taskScoped: true }, (value) => {
-      // An approved team replaces the task's team copy; read it again so the
-      // who chip under the composer shows the team.
-      if (name.kind === "approveTeam") {
-        this.executionLoaded = null;
-        this.executionRefresh.needed = true;
-      }
       this.set({ control: value.control });
       this.poll();
       this.refreshHome();
