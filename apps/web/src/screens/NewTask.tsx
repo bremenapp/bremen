@@ -109,7 +109,7 @@ export function NewTaskScreen({ model, connect }: { model: AppModel; connect: ()
   return (
     <div class="new-task sheet-screen" data-drop-zone>
       <div class="new-task-stack">
-        <span class="new-task-mark"><ProductMark fill="var(--brass-fill)" /></span>
+        <span class="new-task-mark"><ProductMark fill="var(--mark-fill)" /></span>
         <h1 class="new-task-question">What should we work on?</h1>
         <div class="new-task-column">
           <ErrorLine model={model} />

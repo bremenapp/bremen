@@ -44,7 +44,17 @@
      the mark and what Bremen recommends use it, so it stays an accent. */
   --brass: #A2742A;
   --brass-fill: #D9B26B;
-  --mark-tile: #18191C;
+  /* The mark's tiles on the new task screen and in dialogs match the light app
+     icon: porcelain with a deeper brass B. The dark appearance keeps each one's
+     ink tile. */
+  --mark-tile: linear-gradient(160deg, #FFFFFF, #E7E6E2);
+  --mark-edge: rgba(0, 0, 0, 0.1);
+  --badge-tile: var(--mark-tile);
+  --badge-edge: var(--mark-edge);
+  --mark-fill: var(--brass-stop-1);
+  --brass-stop-0: #E3B86A;
+  --brass-stop-1: #B8873A;
+  --brass-stop-2: #86592A;
   --tile-ink: #BDBEC2;
   /* The user's turn: always a dot, in both appearances. */
   --turn: #E4A23A;
@@ -123,6 +133,13 @@
     --on-brand: #18191C;
     --brass: #C79A4E;
     --mark-tile: #2A2B2F;
+    --mark-edge: transparent;
+    --badge-tile: linear-gradient(#30343B, #1B1E23);
+    --badge-edge: rgba(255, 255, 255, 0.1);
+    --mark-fill: var(--brass-fill);
+    --brass-stop-0: #F3D99A;
+    --brass-stop-1: #D4A65A;
+    --brass-stop-2: #A9783A;
     --tile-ink: #74777E;
     --trunk: #C6C8CC;
     --check-background: #111214;
