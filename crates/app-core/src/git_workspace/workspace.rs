@@ -17,7 +17,6 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
@@ -1496,13 +1495,7 @@ impl Store {
                 }
             }
         }
-        copy_environment_files(lock, &value.source, &value.directory)?;
-        value.include_error = copy_included_files(lock, &value.source, &value.directory)
-            .err()
-            .map(|error| format!("{error:#}"));
-        if let Some(control) = &lock.creation {
-            control.check()?;
-        }
+        copy_local_files(lock, value)?;
         #[cfg(test)]
         tests::after_checkout(value);
         value.initial_revision = Some(crate::workspace::revision_with_baseline(
@@ -1747,10 +1740,7 @@ impl Store {
                 }
             }
         }
-        copy_environment_files(&lock, &value.source, &value.directory)?;
-        value.include_error = copy_included_files(&lock, &value.source, &value.directory)
-            .err()
-            .map(|error| format!("{error:#}"));
+        copy_local_files(&lock, &mut value)?;
         value.phase = GitWorkspacePhase::Ready;
         save(&self.db, &value)?;
         store::audit(&self.db, task_id, None, "git_workspace_restored", &value)?;
@@ -2097,6 +2087,19 @@ impl Store {
     }
 }
 
+/// Copy ignored local files into a new worktree. A `.worktreeinclude` failure
+/// is recorded rather than failing the task; cancellation still stops it.
+fn copy_local_files(lock: &Lock, value: &mut GitWorkspace) -> Result<()> {
+    copy_environment_files(lock, &value.source, &value.directory)?;
+    value.include_error = copy_included_files(lock, &value.source, &value.directory)
+        .err()
+        .map(|error| format!("{error:#}"));
+    if let Some(control) = &lock.creation {
+        control.check()?;
+    }
+    Ok(())
+}
+
 /// Copy ignored .env files only. Ordinary dirty or untracked source files never
 /// enter the task, and a link cannot turn this into an arbitrary directory copy.
 fn copy_environment_files(lock: &Lock, source: &Path, destination: &Path) -> Result<()> {
@@ -2151,33 +2154,38 @@ pub(super) fn copy_included_files(lock: &Lock, source: &Path, destination: &Path
         false,
         &["ls-files", "--others", "--ignored", &exclude, "-z"],
     )?;
-    let matched: Vec<&[u8]> = matched
-        .split(|b| *b == 0)
-        .filter(|p| !p.is_empty())
-        .collect();
-    let mut failures = Vec::new();
-    // Ask Git which matches it ignores, naming them as literal pathspecs so a
-    // large ignored directory elsewhere is never listed.
-    for chunk in matched.chunks(256) {
-        let mut values = args(&[
+    // `--directory` lists a wholly ignored folder as one `dir/` entry, so this
+    // listing stays short even when a large build folder is ignored.
+    let ignored = metadata(
+        lock,
+        source,
+        false,
+        &[
             "ls-files",
             "--others",
             "--ignored",
             "--exclude-standard",
+            "--directory",
             "-z",
-            "--",
-        ]);
-        values.extend(chunk.iter().map(|p| OsString::from_vec(p.to_vec())));
-        let ignored = git(lock, source, false, &values, None, None, METADATA_LIMIT)?;
-        for raw in ignored.bytes.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-            if let Some(control) = &lock.creation {
-                control.check()?;
-            }
-            let copied =
-                relative(raw).and_then(|path| copy_ignored_file(source, destination, &path, None));
-            if let Err(error) = copied {
-                failures.push(format!("{}: {error:#}", String::from_utf8_lossy(raw)));
-            }
+        ],
+    )?;
+    let ignored: BTreeSet<&[u8]> = ignored.split(|b| *b == 0).collect();
+    let is_ignored = |path: &[u8]| {
+        ignored.contains(path)
+            || (0..path.len()).any(|end| path[end] == b'/' && ignored.contains(&path[..=end]))
+    };
+    let mut failures = Vec::new();
+    for raw in matched.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        if let Some(control) = &lock.creation {
+            control.check()?;
+        }
+        if !is_ignored(raw) {
+            continue;
+        }
+        let copied =
+            relative(raw).and_then(|path| copy_ignored_file(source, destination, &path, None));
+        if let Err(error) = copied {
+            failures.push(format!("{}: {error:#}", String::from_utf8_lossy(raw)));
         }
     }
     ensure!(
