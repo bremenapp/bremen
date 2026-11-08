@@ -1109,6 +1109,12 @@ export class AppModel {
         break;
     }
     this.submit(requests.action(selected, action), { taskScoped: true }, (value) => {
+      // An approved team replaces the task's team copy; read it again so the
+      // who chip under the composer shows the team.
+      if (name.kind === "approveTeam") {
+        this.executionLoaded = null;
+        this.executionRefresh.needed = true;
+      }
       this.set({ control: value.control });
       this.poll();
       this.refreshHome();
