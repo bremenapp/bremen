@@ -5,7 +5,6 @@ import { native, on } from "./native/host";
 import { loadSidebarChoices, openShownTask } from "./screens/Sidebar";
 import { find } from "./screens/thread/FindBar";
 import { showPaneTab, togglePane, toggleTerminal } from "./app/pane";
-import { nextNeedingUser } from "./app/taskOrder";
 import { App } from "./screens/App";
 import { showDialog } from "./ui/Modal";
 import { dropTarget, focusMessageBox, markDropTarget } from "./ui/dropTarget";
@@ -50,12 +49,6 @@ on("command", (name) => {
     case "showPlan": { const pane = model.focused(); if (pane) showPaneTab(pane.panel, "plan"); break; }
     case "showChanges": { const pane = model.focused(); if (pane) showPaneTab(pane.panel, "changes"); break; }
     case "focusMessage": focusMessageBox(model.store.state.focus); break;
-    case "nextNeedingUser": {
-      const state = model.store.state;
-      const next = nextNeedingUser(state.home?.notification_tasks ?? [], state.screen === "work" ? state.selected : null);
-      if (next !== null) model.openNotificationTask(next);
-      break;
-    }
   }
 });
 on("open-shown-task", (n) => openShownTask(model, n - 1));

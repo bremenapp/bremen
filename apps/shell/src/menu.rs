@@ -11,8 +11,7 @@ use tauri::{AppHandle, Emitter, Wry};
 // the message box's ⌘Return and ⌘. and the question sheet's 1–9, and the
 // terminal, which sends the shell every key the menu does not take.
 //   ⌘N New Task · ⌘, Settings · ⌘0 Open Task Window · ⌘W Close Window
-//   ⌘1–⌘9 the first nine tasks the sidebar shows, by title · ⌥⌘L next task needing a
-//   response, in the island's order · ⌘L the message box
+//   ⌘1–⌘9 the first nine tasks the sidebar shows, by title · ⌘L the message box
 //   ⌥⌘0 right panel · ⌥⌘1 Plan · ⌥⌘2 Changes · ⌃` Terminal · ⇧⌘B Browser
 //   ⌘F Find · ⌘G and ⇧⌘G next and previous · ⌘E use selection
 // None takes a key that macOS or WebKit text editing uses, and menu keys act
@@ -27,7 +26,6 @@ const PAGE_COMMANDS: &[&str] = &[
     "showChanges",
     "openSettings",
     "openBrowser",
-    "nextNeedingUser",
     "focusMessage",
 ];
 const TASK_KEYS: usize = 9;
@@ -90,11 +88,6 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .item(&item("openBrowser", "Browser", "CmdOrCtrl+Shift+B")?)
         .build()?;
     let mut go = SubmenuBuilder::with_id(app, GO, "Go")
-        .item(&item(
-            "nextNeedingUser",
-            "Next Task Needing Response",
-            "CmdOrCtrl+Alt+L",
-        )?)
         .item(&item("focusMessage", "Message Box", "CmdOrCtrl+L")?)
         .separator();
     // Empty and off until the page names the tasks (set_task_titles).
