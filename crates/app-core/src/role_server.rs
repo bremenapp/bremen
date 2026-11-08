@@ -1,11 +1,12 @@
 use crate::{store, supervisor, ProcessIdentity, RoleIdentity, Store};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::ffi::CStr;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ServerRef {
-    pub attempt_id: i64,
+    pub attempt_id: Option<i64>,
+    pub terminal_id: Option<String>,
     pub process: ProcessIdentity,
 }
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -14,9 +15,17 @@ pub struct ServerEndpoint {
     pub port: u16,
 }
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerOwner {
+    Role,
+    Terminal,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct RoleServer {
     pub reference: ServerRef,
     pub role: Option<RoleIdentity>,
+    pub owner: ServerOwner,
     pub endpoints: Vec<ServerEndpoint>,
 }
 #[repr(C)]
@@ -28,7 +37,7 @@ struct Listener {
 unsafe extern "C" {
     fn bremen_listeners(pid: i32, out: *mut Listener, capacity: i32) -> i32;
 }
-fn listeners(pid: i32) -> Result<Vec<ServerEndpoint>> {
+pub(crate) fn listeners(pid: i32) -> Result<Vec<ServerEndpoint>> {
     let mut rows = vec![
         Listener {
             port: 0,
@@ -91,10 +100,12 @@ impl Store {
                 if !endpoints.is_empty() {
                     servers.push(RoleServer {
                         reference: ServerRef {
-                            attempt_id,
+                            attempt_id: Some(attempt_id),
+                            terminal_id: None,
                             process,
                         },
                         role: self.attempt_role_identity(attempt_id)?,
+                        owner: ServerOwner::Role,
                         endpoints,
                     });
                 }
@@ -103,12 +114,16 @@ impl Store {
         Ok(servers)
     }
     pub fn stop_role_server(&mut self, task_id: i64, reference: &ServerRef) -> Result<()> {
+        ensure!(reference.terminal_id.is_none(), "This is a terminal server");
+        let attempt_id = reference
+            .attempt_id
+            .context("The server owner is missing")?;
         ensure!(
-            self.attempt(reference.attempt_id)?.task_id == task_id,
+            self.attempt(attempt_id)?.task_id == task_id,
             "This server belongs to another task"
         );
         ensure!(
-            supervisor::owned_members(self, reference.attempt_id)?.contains(&reference.process)
+            supervisor::owned_members(self, attempt_id)?.contains(&reference.process)
                 && !listeners(reference.process.pid)?.is_empty(),
             "This server is no longer running"
         );
@@ -116,7 +131,7 @@ impl Store {
         store::audit(
             &self.db,
             task_id,
-            Some(reference.attempt_id),
+            Some(attempt_id),
             "server_stopped",
             reference,
         )?;

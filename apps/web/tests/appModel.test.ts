@@ -462,6 +462,18 @@ test("reading back asks for the page before once at a time, joins it above, and 
   assert.deepEqual(model.thread.items.map((e) => e.id), ["a", "b", "c"]);
   assert.equal(model.thread.headRevision, 5);
   assert.equal(model.thread.hasEarlier, false);
+  // Back at the end, the read page leaves; the next read asks for it again.
+  const version = model.store.state.threadVersion;
+  model.keepLatest(1);
+  assert.deepEqual(model.thread.items.map((e) => e.id), ["c"]);
+  assert.equal(model.store.state.threadVersion, version + 1);
+  model.earlier(40);
+  // Not while that page is on its way: it would join above a gap.
+  model.keepLatest(0);
+  assert.deepEqual(model.thread.items.map((e) => e.id), ["c"]);
+  assert.equal(host.request("thread_earlier").before_ordinal, 3);
+  await host.reply("thread_earlier", page([userItem("a", 1, "one"), userItem("b", 2, "two")], 9, false));
+  assert.deepEqual(model.thread.items.map((e) => e.id), ["a", "b", "c"]);
   // A page for the task the user left never lands in the next one.
   model.openTask(2);
   await host.reply("open_task", view([], { thread: page([userItem("z", 3, "other")], 5, true) }));

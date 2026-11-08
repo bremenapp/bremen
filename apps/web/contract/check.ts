@@ -9,7 +9,7 @@ import { actions, requests } from "../src/native/requests";
 import {
   AttemptDiffReply, AttemptSnapshotsReply, ChatSettingsReply, ControlSnapshot, HomeReply, LeadStopReason,
   RoleRevision, TaskPlanData, TaskServersReply, TaskUsageReport, WorkspaceChanges, WorkspaceRestoreStatus,
-  WorkspaceRetryInfoData,
+  WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
 } from "../src/native/types";
 
 function check(condition: unknown, what: string): asserts condition {
@@ -96,6 +96,13 @@ const server = servers.servers[0];
 check(servers.servers.length === 1 && server, "one server");
 check(server.role?.name === pending.requesting_role?.name, "server role");
 check((server.endpoints[0]?.port ?? 0) > 0, "server port");
+const terminal = validate(TerminalState, fixtures.terminal);
+check(terminal.id && terminal.running && !terminal.foreground_job, "idle terminal state");
+const terminalRead = validate(TerminalReadReply, fixtures.terminal_read);
+check(terminalRead.bytes.join(",") === "240,159,154,128,27,91,48,109", "terminal preserves UTF-8 and escape bytes");
+check(terminalRead.next_offset - terminalRead.offset === terminalRead.bytes.length, "terminal cursor counts bytes");
+check(validate(TerminalWriteReply, fixtures.terminal_write).written === 3, "terminal acknowledges partial input");
+check(validate(TerminalCloseReply, fixtures.terminal_close).closed, "explicit terminal close");
 const settings = validate(ChatSettingsReply, fixtures.chat);
 const role = validate(RoleRevision, fixtures.role);
 const rawRole = (fixtures.role as Loose).definition as Loose;
@@ -138,5 +145,11 @@ const built = [
   requests.newTask({ who: { kind: "role", id: role.reference.id }, request: "Write the notes" }),
   requests.promoteChat({ taskID: chatID, session: running.session, revision: 1 }),
   requests.workspaceFiles("/tmp/offline-contract"),
+  requests.terminalOpen(taskID, running.session, 80, 24),
+  requests.terminalRead(taskID, running.session, terminal.id, 0),
+  requests.terminalWrite(taskID, running.session, terminal.id, [240,159,154,128]),
+  requests.terminalResize(taskID, running.session, terminal.id, 100, 30),
+  requests.terminalRestart(taskID, running.session, terminal.id, 80, 24),
+  requests.terminalClose(taskID, running.session, terminal.id),
 ];
 process.stdout.write(JSON.stringify(built.map((r) => r.body)));

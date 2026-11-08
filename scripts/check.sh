@@ -94,7 +94,9 @@ git_workspace::tests::creation::cancel_hanging_fetch_stops_the_transfer_and_does
 git_workspace::tests::killed_checkout_host_never_replays_or_exposes_partial_files
 interactive::tests::blocked_tasks::application_recovery_survives_view_detach_and_shutdown_keeps_unconfirmed_input
 interactive::tests::blocked_tasks::killed_runtime_restores_the_task_without_replaying_its_command
-interactive::tests::blocked_tasks::recovery_rejects_a_live_supervisor_and_stale_owner_or_workflow'
+interactive::tests::blocked_tasks::recovery_rejects_a_live_supervisor_and_stale_owner_or_workflow
+interactive::runtime::tests::terminals_are_lazy_survive_switches_restart_and_close_before_task_or_app_cleanup
+terminal::tests::hidden_output_drains_with_a_bound_and_never_enters_agent_history'
 skip=
 for name in $serial; do skip="$skip --skip $name"; done
 serial_tests() {

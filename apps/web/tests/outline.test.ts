@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { TrunkEntry } from "../src/app/thread";
+import { ThreadStore, type TrunkEntry } from "../src/app/thread";
+import { userItem } from "./support/shell";
 import { outlineMarks, outlineShown, readingMark } from "../src/screens/thread/Outline";
 
 const user = (id: string, text: string) => ({ id, value: { user: { text } } }) as unknown as TrunkEntry;
@@ -33,4 +34,14 @@ test("the mark being read follows the reading line", () => {
   assert.equal(readingMark(tops, 1800, 900, false), 2);
   assert.equal(readingMark(tops, 100, 900, true), 2);
   assert.equal(readingMark([], 0, 900, false), -1);
+});
+
+test("after the read pages leave, the outline lists the messages that stay", () => {
+  const store = new ThreadStore();
+  store.apply({
+    items: [1, 2, 3, 4].map((n) => userItem(`m${n}`, n, `Message ${n}`)) as never, deleted: [], total: 4,
+    head_revision: 1, has_earlier: false, queued: [], changes_revision: 0,
+  }, "open");
+  store.keepLatest(2);
+  assert.deepEqual(outlineMarks(store.items).map((m) => m.line), ["Message 3", "Message 4"]);
 });

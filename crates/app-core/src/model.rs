@@ -324,6 +324,8 @@ pub struct WorkspaceRestore {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AttemptSnapshots {
     pub attempt_id: i64,
+    /// The boundary can include user edits made while a terminal was open.
+    pub terminal_overlap: bool,
     /// The call has not recorded its end; missing boundaries are not failures yet.
     pub running: bool,
     pub writes_workspace: bool,
@@ -347,6 +349,9 @@ pub struct WorkspaceRestoreStatus {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AttemptDiff {
     pub attempt_id: i64,
+    /// Changes cannot be attributed exclusively to the role when true.
+    #[serde(default)]
+    pub terminal_overlap: bool,
     pub start_commit: String,
     pub end_commit: String,
     pub files: Vec<crate::FileChange>,

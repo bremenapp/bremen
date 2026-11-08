@@ -20,6 +20,7 @@ pub struct TaskRuntime {
     pub(super) store: Store,
     config: Arc<RuntimeSettings>,
     pub(super) tasks: HashMap<i64, Task>,
+    terminals: HashMap<i64, crate::terminal::Terminal>,
     closed: bool,
 }
 
@@ -265,10 +266,13 @@ impl TaskRuntime {
         for client in &config.clients {
             client.validate()?;
         }
+        let store = Store::open(path)?;
+        crate::terminal::reconcile(&store)?;
         Ok(Self {
-            store: Store::open(path)?,
+            store,
             config: Arc::new(RuntimeSettings::new(config)),
             tasks: HashMap::new(),
+            terminals: HashMap::new(),
             closed: false,
         })
     }
@@ -307,7 +311,7 @@ impl TaskRuntime {
             .get(&task_id)
             .is_some_and(|task| task.execution.shared.lock().closed)
         {
-            self.close_task(task_id)?;
+            self.close_task_execution(task_id)?;
         }
         let session = crate::identity::fresh()?;
         // Keep running tasks even without views; release completed, detached
@@ -372,13 +376,29 @@ impl TaskRuntime {
             }
         }
         for id in waiting {
-            self.close_task(id)?;
+            self.close_task_execution(id)?;
         }
         Ok(())
     }
 
     /// Invalidate every attached controller and join the task before deletion.
     pub fn close_task(&mut self, task_id: i64) -> Result<()> {
+        // A failed owner must not prevent stopping the other. In particular,
+        // request model cancellation before terminal cleanup can wait or fail.
+        let execution = self.close_task_execution(task_id);
+        let terminal = self.close_terminal(task_id);
+        match (execution, terminal) {
+            (Err(execution), Err(terminal)) => anyhow::bail!(
+                "Stopping task execution: {execution:#}\nStopping terminal: {terminal:#}"
+            ),
+            (Err(error), _) | (_, Err(error)) => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// End the model execution while retaining the same task's user terminal.
+    /// Used for in-place handoff and settings that end only model limit waits.
+    pub fn close_task_execution(&mut self, task_id: i64) -> Result<()> {
         if let Some(task) = self.tasks.get_mut(&task_id) {
             {
                 let mut state = task.execution.shared.lock();
@@ -443,6 +463,14 @@ impl TaskRuntime {
     pub fn shutdown(&mut self) -> Result<()> {
         self.request_stop();
         let mut errors = Vec::new();
+        self.terminals.retain(|task_id, terminal| {
+            if let Err(error) = terminal.close() {
+                errors.push(format!("Stopping terminal for task {task_id}: {error:#}"));
+                true
+            } else {
+                false
+            }
+        });
         // No state locks remain held, and every worker has received the signal.
         for (&task_id, task) in &mut self.tasks {
             if task.cancel_pending {
@@ -473,6 +501,131 @@ impl TaskRuntime {
         }
         ensure!(errors.is_empty(), "{}", errors.join("\n"));
         Ok(())
+    }
+
+    /// Validate the controller action before ending a terminal for file restore.
+    /// The restore's durable lease then excludes any later terminal admission.
+    pub fn apply(&mut self, controller: &mut TaskController, action: super::Action) -> Result<()> {
+        let task_id = controller.task_id;
+        controller.apply_with_restore_cleanup(action, Some(&mut || self.close_terminal(task_id)))
+    }
+
+    /// Opening a view never starts a shell. The terminal is admitted only on
+    /// this explicit request and remains owned when controllers detach.
+    pub fn open_terminal(
+        &mut self,
+        task_id: i64,
+        columns: u16,
+        rows: u16,
+    ) -> Result<crate::TerminalState> {
+        ensure!(!self.closed, "The app runtime has shut down");
+        if !self.terminals.contains_key(&task_id) {
+            let terminal =
+                crate::terminal::Terminal::spawn(&mut self.store, task_id, columns, rows)?;
+            self.terminals.insert(task_id, terminal);
+        }
+        self.terminals
+            .get(&task_id)
+            .context("The terminal was not found")?
+            .resize(columns, rows)
+    }
+
+    fn terminal(&self, task_id: i64, id: &str) -> Result<&crate::terminal::Terminal> {
+        let terminal = self
+            .terminals
+            .get(&task_id)
+            .context("Open the terminal first")?;
+        ensure!(
+            terminal.id == id,
+            "The terminal restarted. Reopen it before continuing."
+        );
+        Ok(terminal)
+    }
+
+    pub fn read_terminal(
+        &self,
+        task_id: i64,
+        id: &str,
+        offset: u64,
+    ) -> Result<crate::TerminalRead> {
+        self.terminal(task_id, id)?.read(offset)
+    }
+
+    pub fn write_terminal(&self, task_id: i64, id: &str, bytes: Vec<u8>) -> Result<usize> {
+        self.terminal(task_id, id)?.write(bytes)
+    }
+
+    pub fn resize_terminal(
+        &self,
+        task_id: i64,
+        id: &str,
+        columns: u16,
+        rows: u16,
+    ) -> Result<crate::TerminalState> {
+        self.terminal(task_id, id)?.resize(columns, rows)
+    }
+
+    pub fn restart_terminal(
+        &mut self,
+        task_id: i64,
+        id: &str,
+        columns: u16,
+        rows: u16,
+    ) -> Result<crate::TerminalState> {
+        ensure!(
+            !self.terminal(task_id, id)?.state()?.running,
+            "The terminal shell is still running"
+        );
+        self.close_terminal(task_id)?;
+        self.open_terminal(task_id, columns, rows)
+    }
+
+    pub fn close_terminal(&mut self, task_id: i64) -> Result<()> {
+        if let Some(terminal) = self.terminals.get_mut(&task_id) {
+            terminal.close()?;
+        }
+        self.terminals.remove(&task_id);
+        Ok(())
+    }
+
+    /// Empty login shells do not ask for quit confirmation. Foreground children,
+    /// background jobs and stopped jobs do. Inspection failure blocks the quit.
+    pub fn shutdown_task_count(&self) -> Result<usize> {
+        let mut ids: std::collections::HashSet<_> = self
+            .tasks
+            .iter()
+            .filter(|(_, task)| task.cancel_pending || task.execution.shared.lock().running)
+            .map(|(&id, _)| id)
+            .collect();
+        for (&id, terminal) in &self.terminals {
+            if terminal.has_work()? {
+                ids.insert(id);
+            }
+        }
+        Ok(ids.len())
+    }
+
+    pub fn stop_terminal(&mut self, task_id: i64, id: &str) -> Result<()> {
+        self.terminal(task_id, id)?;
+        self.close_terminal(task_id)
+    }
+
+    pub fn task_servers(&mut self, task_id: i64) -> Result<Vec<crate::RoleServer>> {
+        let mut servers = self.store.role_servers(task_id)?;
+        if let Some(terminal) = self.terminals.get(&task_id) {
+            servers.extend(terminal.servers()?);
+        }
+        Ok(servers)
+    }
+
+    pub fn stop_server(&mut self, task_id: i64, reference: &crate::ServerRef) -> Result<()> {
+        match (&reference.terminal_id, reference.attempt_id) {
+            (Some(id), None) => self
+                .terminal(task_id, id)?
+                .stop_server(reference.process.clone()),
+            (None, Some(_)) => self.store.stop_role_server(task_id, reference),
+            _ => anyhow::bail!("The server owner changed. Reload the server list."),
+        }
     }
 }
 

@@ -84,7 +84,9 @@ pub fn survivors(workspace: &Path, since_ms: i64) -> Result<Vec<Survivor>> {
         };
         found.push(Survivor {
             pid,
-            command: executable(pid).unwrap_or_else(|| format!("PID {pid}")),
+            command: executable(pid)
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_else(|| format!("PID {pid}")),
             path,
             started_ms,
         });
@@ -202,7 +204,7 @@ fn vnode_path(info: &libc::vnode_info_path) -> Option<PathBuf> {
     (!bytes.is_empty()).then(|| PathBuf::from(OsString::from_vec(bytes)))
 }
 
-fn executable(pid: i32) -> Option<String> {
+pub(super) fn executable(pid: i32) -> Option<PathBuf> {
     let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: buffer is a live writable allocation of the size passed in.
     let read = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
@@ -210,7 +212,7 @@ fn executable(pid: i32) -> Option<String> {
         return None;
     }
     buffer.truncate(read as usize);
-    Some(String::from_utf8_lossy(&buffer).into_owned())
+    Some(PathBuf::from(OsString::from_vec(buffer)))
 }
 
 #[cfg(test)]
