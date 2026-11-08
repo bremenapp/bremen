@@ -16,7 +16,8 @@ import { TurnFooter } from "./TurnFooter";
 import { Row } from "./rows";
 import { atEnd as endOf, ThreadScroll } from "./scroll";
 
-// Product decision: a task opens on its latest 40 items, and each page adds 40.
+// Product decision: a task opens on its latest 40 items, each page adds 40,
+// and returning to the end keeps the latest 40 again.
 const PAGE = 40;
 
 export function Thread({ model, alone, openRole, result }: {
@@ -107,10 +108,21 @@ export function Thread({ model, alone, openRole, result }: {
   const hold = useCallback(() => {
     view.following = false;
   }, []);
+  // Back at the end, the pages read back through leave, so a long read does
+  // not keep every row. Only when the rows that stay still fill the window:
+  // otherwise the next render would ask for the page again.
+  const dropRead = () => {
+    const element = scroller.current;
+    const first = thread.latestFrom(PAGE);
+    if (!element || first === undefined) return;
+    const row = content.current?.querySelector<HTMLElement>(`.entry[data-id="${CSS.escape(first)}"]`);
+    if (row && element.scrollHeight - row.offsetTop > element.clientHeight) model.keepLatest(PAGE);
+  };
   // At once rather than animated: a role at work keeps adding rows.
   const backToLatest = () => {
     view.following = true;
     toEnd();
+    dropRead();
   };
 
   // A new task starts at its end.
@@ -155,7 +167,10 @@ export function Thread({ model, alone, openRole, result }: {
   const scrolled = () => {
     const element = scroller.current;
     if (!element) return;
-    if (view.scrolled(element) && view.wantsEarlier(element, thread.hasEarlier)) model.earlier(PAGE);
+    if (view.scrolled(element)) {
+      if (view.following) dropRead();
+      else if (view.wantsEarlier(element, thread.hasEarlier)) model.earlier(PAGE);
+    }
     const end = endOf(element);
     if (end !== atEnd) setAtEnd(end);
     read();

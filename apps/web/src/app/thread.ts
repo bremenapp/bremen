@@ -61,6 +61,9 @@ export class ThreadStore {
     }
     let reordered = false;
     let changed = delivery === "open" || !this.opened;
+    // A change above the loaded pages arrives with the page that holds it;
+    // joining now would leave a gap between it and the rows shown.
+    const above = delivery === "changes" && this.hasEarlier ? this.firstOrdinal : undefined;
     for (const id of batch.deleted) {
       const entry = this.entries.get(id);
       if (entry && entry.revision > batch.head_revision) continue;
@@ -69,6 +72,7 @@ export class ThreadStore {
       this.states.delete(id);
     }
     for (const item of batch.items) {
+      if (above !== undefined && item.ordinal < above) continue;
       const gone = this.deleted.get(item.id);
       if (gone !== undefined && gone >= item.revision) continue;
       const previous = this.entries.get(item.id);
@@ -100,6 +104,26 @@ export class ThreadStore {
     if (this.entries.size >= this.total) this.hasEarlier = false;
     this.opened = true;
     if (!changed && hadEarlier === this.hasEarlier) return;
+    this.show();
+  }
+
+  // Keeps only the latest `count` items, as a newly opened task has; the rest
+  // come back a page at a time. Folds the reader opened stay with their IDs.
+  keepLatest(count: number): boolean {
+    if (this.order.length <= count) return false;
+    for (const id of this.order.slice(0, -count)) this.entries.delete(id);
+    this.order = this.order.slice(-count);
+    this.hasEarlier = true;
+    this.show();
+    return true;
+  }
+
+  // The first item `keepLatest(count)` would keep, when it would drop any.
+  latestFrom(count: number): string | undefined {
+    return this.order.length > count ? this.order[this.order.length - count] : undefined;
+  }
+
+  private show(): void {
     this.shown = this.order.flatMap((id) => this.entries.get(id) ?? []);
     this.version++;
   }
