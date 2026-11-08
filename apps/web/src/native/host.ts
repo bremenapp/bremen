@@ -96,6 +96,7 @@ export const native = {
   menuBarShown: async () => (await command<boolean>("menu_bar_shown")) ?? true,
   setMenuBarShown: (shown: boolean) => command<void>("set_menu_bar_shown", { shown }),
   setTaskTitles: (titles: readonly string[]) => command<void>("set_task_titles", { titles }),
+  setSplit: (split: boolean) => command<void>("set_split", { split }),
   // Links from the page open in the browser; nothing else is opened from text.
   openURL: (url: string) => command<void>("open_url", { url }),
   // Opens a file or folder in Finder, the default source editor, Terminal or its default app.
@@ -118,7 +119,7 @@ export const native = {
   notify: (task: number, title: string, body: string, sound: boolean) => command<void>("notify", { task, title, body, sound }),
   // The task shown to an active app clears its notification; ask requests
   // permission once there is work to hear about.
-  notificationsSeen: (task: number | null, ask: boolean) => command<void>("notifications_seen", { task, ask }),
+  notificationsSeen: (tasks: readonly number[], ask: boolean) => command<void>("notifications_seen", { tasks, ask }),
   // Copied files or a copied picture to attach; null means paste as usual.
   pasteAttachments: () => command<{ paths: string[]; temporary: boolean } | null>("paste_attachments").then((v) => v ?? null),
   pasteText: (text: string) => command<string>("paste_text", { text }),

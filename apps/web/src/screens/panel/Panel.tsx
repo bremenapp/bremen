@@ -3,8 +3,9 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { basename, dirname } from "../../app/format";
-import type { AppModel } from "../../app/model";
-import { pane, showPaneTab, toggleTerminal, togglePane, type PaneTab, type PanelFile } from "../../app/pane";
+import type { TaskView } from "../../app/taskView";
+import { useCanAct } from "../paneHooks";
+import { showPaneTab, toggleTerminal, togglePane, type Panel, type PaneTab, type PanelFile } from "../../app/pane";
 import { previewKind, previewURL } from "../../app/preview";
 import { removeComments, reviewMessage, reviews, type ReviewBasis } from "../../app/review";
 import { useStore } from "../../app/store";
@@ -25,15 +26,15 @@ const NO_FILES: readonly FileChange[] = [];
 // terminal, each on its own: on the task's header while the right column is
 // closed, on the column's while it is open, so they do not move. A task with
 // no folder has the terminal only.
-export function ColumnButtons({ panel, terminal, bare }: { panel: boolean; terminal: boolean; bare: boolean }) {
+export function ColumnButtons({ column, panel, terminal, bare }: { column: Panel; panel: boolean; terminal: boolean; bare: boolean }) {
   return (
     <span class="column-buttons">
-      <Button tactile="plain" class={`pane-button${terminal ? " open" : ""}`} onClick={toggleTerminal}
+      <Button tactile="plain" class={`pane-button${terminal ? " open" : ""}`} onClick={() => toggleTerminal(column)}
         tip={terminal ? "Hide terminal, ⌃`" : "Show terminal, ⌃`"} aria-label={terminal ? "Hide Terminal" : "Show Terminal"}>
         <Glyph kind="terminal" size={16} />
       </Button>
       {bare ? null : (
-        <Button tactile="plain" class={`pane-button panel-glyph${panel ? " open" : ""}`} onClick={togglePane}
+        <Button tactile="plain" class={`pane-button panel-glyph${panel ? " open" : ""}`} onClick={() => togglePane(column)}
           tip={panel ? "Hide panel, ⌥⌘0" : "Show panel, ⌥⌘0"} aria-label={panel ? "Hide Panel" : "Show Panel"}>
           <Glyph kind="panel" size={16} />
         </Button>
@@ -43,27 +44,27 @@ export function ColumnButtons({ panel, terminal, bare }: { panel: boolean; termi
 }
 
 // The right column: the panel above, the terminal below, or either alone.
-export function TaskPanel({ model, file, select, panel, terminal, bare }: {
-  model: AppModel; file: PanelFile; select: (file: PanelFile) => void; panel: boolean; terminal: boolean; bare: boolean;
+export function TaskPanel({ view, file, select, panel, terminal, bare }: {
+  view: TaskView; file: PanelFile; select: (file: PanelFile) => void; panel: boolean; terminal: boolean; bare: boolean;
 }) {
-  const files = useStore(model.store, (s) => s.changes?.files) ?? NO_FILES;
-  const root = useStore(model.store, (s) => model.openWorkspacePath(s));
-  const baseline = useStore(model.store, (s) => s.workspace?.baseline_commit ?? null);
-  const baseBranch = useStore(model.store, (s) => s.workspace?.base_branch ?? null);
-  const task = useStore(model.store, (s) => s.selected) ?? 0;
+  const files = useStore(view.store, (s) => s.changes?.files) ?? NO_FILES;
+  const root = useStore(view.store, (s) => view.openWorkspacePath(s));
+  const baseline = useStore(view.store, (s) => s.workspace?.baseline_commit ?? null);
+  const baseBranch = useStore(view.store, (s) => s.workspace?.base_branch ?? null);
+  const task = view.id;
   // Kept while the file is, so its diff is not drawn again on unrelated updates.
   const review = useMemo(() => {
     if (file && "call" in file) return { task, path: file.call.display_path, basis: file.basis };
     if (file && "path" in file) return { task, path: file.path, basis: { kind: "task", baseline, baseBranch } as const };
     return undefined;
   }, [file, task, baseline, baseBranch]);
-  const chosen = useStore(pane, (p) => p.tab);
+  const chosen = useStore(view.panel, (p) => p.tab);
   // An open file shows Changes.
   const tab = file ? "changes" : chosen;
   const open = file && "path" in file ? files.find((f) => f.display_path === file.path) : undefined;
   let body;
   if (tab === "plan") {
-    body = <PlanPanel model={model} />;
+    body = <PlanPanel view={view} />;
   } else if (file && "call" in file) {
     // The call patch is historical; a live workspace preview could show later edits.
     body = <FileDiff file={file.call} root={null} context="Call changes" back={() => select(null)}
@@ -74,39 +75,38 @@ export function TaskPanel({ model, file, select, panel, terminal, bare }: {
   } else if (file && "view" in file && root !== null) {
     body = <FileView key={`${file.view}:${file.line ?? ""}`} root={root} path={file.view} line={file.line ?? null} back={() => select(null)} />;
   } else {
-    body = <ChangesList model={model} root={root} task={task} open={(f) => select({ path: f.display_path })} />;
+    body = <ChangesList view={view} root={root} open={(f) => select({ path: f.display_path })} />;
   }
   const tabButton = (title: string, value: PaneTab, count = 0) => (
     <button type="button" class={`panel-tab${tab === value ? " on" : ""}`} aria-selected={tab === value} role="tab"
-      onClick={() => showPaneTab(value)}>
+      onClick={() => showPaneTab(view.panel, value)}>
       <span>{title}</span>
       {count > 0 ? <span class="panel-tab-count">{count}</span> : null}
     </button>
   );
-  const buttons = <ColumnButtons panel={panel} terminal={terminal} bare={bare} />;
   return (
     <aside class={`panel sheet-screen${file || terminal ? " reading" : ""}`} aria-label="Panel">
       <header class="panel-bar" role={panel ? "tablist" : undefined}>
         {panel ? tabButton("Plan", "plan") : null}
         {panel ? tabButton("Changes", "changes", files.length) : null}
         <span class="spacer" />
-        {buttons}
+        <ColumnButtons column={view.panel} panel={panel} terminal={terminal} bare={bare} />
       </header>
       {panel ? (
         <div class={`panel-part${terminal ? " above" : ""}`}>
           {body}
-          {tab === "changes" ? <ReviewBar model={model} task={task} /> : null}
+          {tab === "changes" ? <ReviewBar view={view} /> : null}
         </div>
       ) : null}
-      {terminal ? <TerminalView model={model} task={task} below={panel} /> : null}
+      {terminal ? <TerminalView view={view} below={panel} /> : null}
     </aside>
   );
 }
 
-function PlanPanel({ model }: { model: AppModel }) {
-  const plan = useStore(model.store, (s) => s.taskPlan);
-  const request = useStore(model.store, (s) => model.taskRows(s).find((r) => r.id === s.selected)?.request ?? "");
-  useEffect(() => model.refreshPlan(), []);
+function PlanPanel({ view }: { view: TaskView }) {
+  const plan = useStore(view.store, (s) => s.taskPlan);
+  const request = useStore(view.app.store, (s) => view.app.taskRow(view.id, s)?.request ?? "");
+  useEffect(() => view.refreshPlan(), []);
   const goal = plan?.goal ? plan.goal : request;
   const decisions = (plan?.decisions ?? []).map((d) => typeof d === "string" ? { text: d, source_role: null } : d);
   return (
@@ -147,11 +147,11 @@ function PlanItem({ item }: { item: TaskPlanData["items"][number] }) {
   );
 }
 
-function ChangesList({ model, root, task, open }: { model: AppModel; root: string | null; task: number; open: (file: FileChange) => void }) {
-  const marks = useStore(viewed, (v) => marksFor(task, v.marks));
-  const branch = useStore(model.store, (s) => s.workspace?.branch ?? "");
-  const changes = useStore(model.store, (s) => s.changes);
-  const error = useStore(model.store, (s) => s.changesError);
+function ChangesList({ view, root, open }: { view: TaskView; root: string | null; open: (file: FileChange) => void }) {
+  const marks = useStore(viewed, (v) => marksFor(view.id, v.marks));
+  const branch = useStore(view.store, (s) => s.workspace?.branch ?? "");
+  const changes = useStore(view.store, (s) => s.changes);
+  const error = useStore(view.store, (s) => s.changesError);
   return (
     <div class="panel-changes">
       <div class="changes-branch">
@@ -297,14 +297,15 @@ function TextView({ root, path, line }: { root: string; path: string; line: numb
 
 // The task's unsent diff comments, sent together to the Lead as one message.
 // While the Lead waits on a question, the answer comes first.
-function ReviewBar({ model, task }: { model: AppModel; task: number }) {
+function ReviewBar({ view }: { view: TaskView }) {
   const all = useStore(reviews, (r) => r.comments);
-  const comments = all.filter((c) => c.task === task);
+  const comments = all.filter((c) => c.task === view.id);
   const ids = comments.map((c) => c.id);
-  const ready = useStore(model.store, (s) => model.canSendReview(s));
-  const waits = useStore(model.store, (s) => model.waitsForUser(s));
+  const ready = useStore(view.store, (s) => view.canSendReview(s));
+  const waits = useStore(view.store, (s) => view.waitsForUser(s));
+  useCanAct(view);
   if (comments.length === 0) return null;
-  const send = () => model.sendReview(reviewMessage(comments), () => removeComments(ids));
+  const send = () => view.sendReview(reviewMessage(comments), () => removeComments(ids));
   return (
     <div class="review-bar">
       <span>{comments.length === 1 ? "1 comment" : `${comments.length} comments`}</span>

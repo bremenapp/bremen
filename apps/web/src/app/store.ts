@@ -33,13 +33,16 @@ export function useStore<T extends object, S>(
   selector.current = select;
   const equalRef = useRef(equal);
   equalRef.current = equal;
-  useEffect(
-    () =>
-      store.subscribe(() => {
-        if (!equalRef.current(selector.current(store.state), last.current)) redraw(0);
-      }),
-    [store],
-  );
+  useEffect(() => {
+    const check = () => {
+      if (!equalRef.current(selector.current(store.state), last.current)) redraw(0);
+    };
+    const unsubscribe = store.subscribe(check);
+    // The effect runs after the first paint; a change that came in between,
+    // such as a new pane's first reply, would otherwise never redraw.
+    check();
+    return unsubscribe;
+  }, [store]);
   return selected;
 }
 

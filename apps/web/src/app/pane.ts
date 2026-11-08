@@ -1,7 +1,5 @@
-// The right column: whether the panel is open, its tab and the file it shows,
-// and whether the terminal shows under it. Open, tab and terminal are one
-// setting for the window, across tasks; the file belongs to the open task and
-// closes with the panel.
+// A pane's right column: whether the panel is open, its tab and the file it
+// shows, and whether the terminal shows under it.
 import type { FileChange } from "../native/types";
 import type { ReviewBasis } from "./review";
 import { Store } from "./store";
@@ -16,20 +14,31 @@ export type PanelFile =
   | { readonly view: string; readonly line?: number | null }
   | null;
 
-export const pane = new Store<{ open: boolean; tab: PaneTab; file: PanelFile; terminal: boolean }>({
-  open: false, tab: "changes", file: null, terminal: false,
-});
-export function togglePane(): void {
-  pane.set({ open: !pane.state.open, file: null });
+export interface PanelState {
+  readonly open: boolean;
+  readonly tab: PaneTab;
+  readonly file: PanelFile;
+  readonly terminal: boolean;
+}
+export type Panel = Store<PanelState>;
+
+// Each split pane has its own column. A pane that changes task keeps whether
+// the panel and terminal show and the panel's tab; the file belongs to the
+// task and closes.
+export function newPanel(from?: PanelState): Panel {
+  return new Store<PanelState>({ open: from?.open ?? false, tab: from?.tab ?? "changes", file: null, terminal: from?.terminal ?? false });
+}
+export function togglePane(panel: Panel): void {
+  panel.set({ open: !panel.state.open, file: null });
 }
 // A tab chosen from the menu or the panel shows that tab, not an open file.
-export function showPaneTab(tab: PaneTab): void {
-  pane.set({ open: true, tab, file: null });
+export function showPaneTab(panel: Panel, tab: PaneTab): void {
+  panel.set({ open: true, tab, file: null });
 }
-export function showPaneFile(file: PanelFile): void {
-  pane.set({ open: true, file });
+export function showPaneFile(panel: Panel, file: PanelFile): void {
+  panel.set({ open: true, file });
 }
 // Hiding the terminal keeps its shell; only the task's end closes it.
-export function toggleTerminal(): void {
-  pane.set({ terminal: !pane.state.terminal });
+export function toggleTerminal(panel: Panel): void {
+  panel.set({ terminal: !panel.state.terminal });
 }

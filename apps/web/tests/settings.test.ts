@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { usageFor } from "../src/app/effort";
 import type { ClientConfiguration, TaskUsageReport } from "../src/native/types";
 import { providerColors } from "../src/ui/common";
-import { AppModel, hidden, opened, providers, quiet, setup, track } from "./support/app";
+import { AppModel, hidden, opened, providers, quiet, setup, track, pane } from "./support/app";
 import { execution, field, home, sleep, task, waitFor } from "./support/shell";
 
 const team = (id: number, revision: number) => {
@@ -95,16 +95,17 @@ test("an attempt keeps the account name it ran under, and one account needs no n
   });
   const report = (attempts: unknown[], labels: unknown[] = []) =>
     ({ account_labels: labels, attempts, tokens: [] }) as unknown as TaskUsageReport;
-  model.store.set({ report: report([attempt(1, "a", "Work"), attempt(2, "b", "Personal")]) });
-  assert.equal(model.taskAccountLabel(identity("a"), 1), "Work");
-  assert.equal(model.taskAccountLabel(identity("b"), 2), "Personal");
+  model.openTask(1);
+  pane(model).store.set({ report: report([attempt(1, "a", "Work"), attempt(2, "b", "Personal")]) });
+  assert.equal(pane(model).taskAccountLabel(identity("a"), 1), "Work");
+  assert.equal(pane(model).taskAccountLabel(identity("b"), 2), "Personal");
   // An unrecorded attempt falls back to the task's initial names, else nothing.
-  model.store.set({ report: report([attempt(1, "a", null), attempt(2, "b", null)],
+  pane(model).store.set({ report: report([attempt(1, "a", null), attempt(2, "b", null)],
     [{ provider: "openai", account: "a", product: "codex", label: "Work" }]) });
-  assert.equal(model.taskAccountLabel(identity("a"), 1), "Work");
-  assert.equal(model.taskAccountLabel(identity("b"), 2), null);
-  model.store.set({ report: report([attempt(1, "a", "Work")]) });
-  assert.equal(model.taskAccountLabel(identity("a"), 1), null);
+  assert.equal(pane(model).taskAccountLabel(identity("a"), 1), "Work");
+  assert.equal(pane(model).taskAccountLabel(identity("b"), 2), null);
+  pane(model).store.set({ report: report([attempt(1, "a", "Work")]) });
+  assert.equal(pane(model).taskAccountLabel(identity("a"), 1), null);
 });
 
 test("older Home pages join below the first, and survive refreshing the first page", async () => {

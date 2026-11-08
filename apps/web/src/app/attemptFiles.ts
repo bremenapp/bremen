@@ -36,9 +36,9 @@ export function missingReason(files: AttemptFiles): string | null {
 
 // What makes an open call read its files again: another task or session, the
 // run starting or stopping, or a saved workflow update while the Lead runs.
-export function attemptFilesKey(state: { selected: number | null; control: ControlSnapshot | null }): string {
+export function attemptFilesKey(state: { control: ControlSnapshot | null }): string {
   const control = state.control;
-  return `${state.selected}:${control?.session ?? ""}:${control?.running === true}:${control?.workflow_revision ?? 0}`;
+  return `${control?.session ?? ""}:${control?.running === true}:${control?.workflow_revision ?? 0}`;
 }
 
 // Reads the call's boundaries, then its patch unless the same one is shown.

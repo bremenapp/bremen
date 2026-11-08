@@ -43,12 +43,12 @@ on("command", (name) => {
     case "quit": void quit(); break;
     case "newTask": model.startNewTask(); break;
     case "openSettings": model.setScreen("settings"); break;
-    case "openBrowser": model.openBrowser(); break;
-    case "togglePane": togglePane(); break;
-    case "toggleTerminal": if (model.store.state.screen === "work" && model.store.state.selected !== null) toggleTerminal(); break;
-    case "showPlan": showPaneTab("plan"); break;
-    case "showChanges": showPaneTab("changes"); break;
-    case "focusMessage": focusMessageBox(); break;
+    case "openBrowser": model.focused()?.openBrowser(); break;
+    case "togglePane": { const pane = model.focused(); if (pane) togglePane(pane.panel); break; }
+    case "toggleTerminal": { const pane = model.focused(); if (pane && model.store.state.screen === "work") toggleTerminal(pane.panel); break; }
+    case "showPlan": { const pane = model.focused(); if (pane) showPaneTab(pane.panel, "plan"); break; }
+    case "showChanges": { const pane = model.focused(); if (pane) showPaneTab(pane.panel, "changes"); break; }
+    case "focusMessage": focusMessageBox(model.store.state.focus); break;
   }
 });
 on("open-shown-task", (n) => openShownTask(model, n - 1));
@@ -63,7 +63,8 @@ on("attach", ({ paths, temporary, x, y }) => {
     return;
   }
   for (const path of paths) {
-    model.attach(path, box.dataset.attach === "new", temporary ? () => void native.discardPasted(path) : undefined);
+    const owner = box.dataset.attach === "new" ? "new" : Number(box.dataset.task);
+    model.attach(path, owner, temporary ? () => void native.discardPasted(path) : undefined);
   }
 });
 on("drag", (at) => markDropTarget(at && dropTarget(at.x, at.y)));

@@ -10,6 +10,7 @@ import { native } from "../native/host";
 import type { ProviderUsage, TaskRow, TaskStatus } from "../native/types";
 import { Button, Glyph, Icon, ProviderMark, providerColors, Spinner, TurnDot, UsageRefreshButton, useNow, type GlyphKind } from "../ui/common";
 import { showMenu } from "../ui/menu";
+import { followRowDrag, type Side } from "./rowDrag";
 import { confirm, dismiss, present } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
 import { TeamGlyph } from "../ui/Who";
@@ -44,9 +45,15 @@ function toggleFold(id: string): void {
   void native.defaultsSet("foldedGroups", JSON.stringify(folded));
 }
 
-function openTask(model: AppModel, task: TaskRow): void {
+// ⌥-click or Open in Split View puts the task in the right pane.
+function openTask(model: AppModel, task: TaskRow, split = false): void {
   markSeen(task);
-  model.openTask(task.id, !task.prepared);
+  if (split) model.openInSplit(task.id, !task.prepared);
+  else model.openTask(task.id, !task.prepared);
+}
+function dropTask(model: AppModel, task: TaskRow, side: Side): void {
+  markSeen(task);
+  model.dropTask(task.id, side, !task.prepared);
 }
 // ⌘1–9: the nth task the sidebar shows.
 export function openShownTask(model: AppModel, index: number): void {
@@ -57,7 +64,7 @@ export function openShownTask(model: AppModel, index: number): void {
 // What the sidebar and the model helpers it calls (taskRows,
 // refreshingUsage) read; typing in a message box redraws none of it.
 const SIDEBAR_KEYS = [
-  "busy", "closing", "home", "older", "opened", "screen", "selected", "creation", "control", "changes",
+  "busy", "closing", "home", "older", "opened", "screen", "selected", "panes", "creation",
   "workspaceRetry", "usageAsked",
 ] as const;
 
@@ -70,7 +77,9 @@ export function Sidebar({ model }: { model: AppModel }) {
   const keyed = JSON.stringify(shownTasks(model.taskRows(s), folded).slice(0, TASK_KEYS).map(rowTitle));
   useEffect(() => void native.setTaskTitles(JSON.parse(keyed) as string[]), [keyed]);
   const newTaskOpen = s.screen === "newTask" || (s.screen === "work" && s.selected === null);
-  const unread = (task: TaskRow) => s.selected !== task.id && task.status?.kind === "done"
+  // In split view both tasks look selected; the focused pane's row is stronger.
+  const shown = new Set(s.panes.map((pane) => pane.id));
+  const unread = (task: TaskRow) => !shown.has(task.id) && task.status?.kind === "done"
     && (task.last_activity_ms ?? 0) > (seen[String(task.id)] ?? 0);
   const group = (name: string, id: string, label: string, add: () => void, members: TaskRow[]) => {
     const closed = folded.includes(id);
@@ -81,10 +90,12 @@ export function Sidebar({ model }: { model: AppModel }) {
           <TaskRowView
             key={task.id}
             task={task}
-            selected={s.selected === task.id}
+            selected={s.screen === "work" && s.selected === task.id}
+            shown={s.screen === "work" && s.selected !== task.id && shown.has(task.id)}
             unread={unread(task)}
             disabled={s.closing || s.busy}
-            open={() => openTask(model, task)}
+            open={(split) => openTask(model, task, split)}
+            drop={(side) => dropTask(model, task, side)}
             rename={(title) => model.renameTask(task.id, title)}
             archive={() => model.archiveTask(task.id)}
             trash={() => confirmTrash(model, task.id)}
@@ -161,15 +172,17 @@ function GroupHeader({ name, folded, newLabel, add, fold }: {
 // One line: who works, the task's name and its one mark. The group glyph means
 // a team or Auto, as on the who chip; a role's tile, the Lead's B included,
 // means that role works alone. Bold means an unread finish.
-function TaskRowView({ task, selected, unread, disabled, open, rename, archive, trash }: {
-  task: TaskRow; selected: boolean; unread: boolean; disabled: boolean;
-  open: () => void; rename: (title: string) => void; archive: () => void; trash: () => void;
+function TaskRowView({ task, selected, shown, unread, disabled, open, drop, rename, archive, trash }: {
+  task: TaskRow; selected: boolean; shown: boolean; unread: boolean; disabled: boolean;
+  open: (split: boolean) => void; drop: (side: Side) => void; rename: (title: string) => void; archive: () => void; trash: () => void;
 }) {
   const name = rowTitle(task);
   // The row's actions, in one system menu on right-click or the end of the row.
   const menu = (event: MouseEvent) => {
     event.stopPropagation();
     showMenu(event, [
+      { title: "Open in Split View", run: () => open(true) },
+      "separator",
       { title: "Rename", run: () => askRename(name, rename) },
       { title: "Archive", run: archive },
       { title: "Move to Trash", run: trash },
@@ -178,9 +191,11 @@ function TaskRowView({ task, selected, unread, disabled, open, rename, archive, 
   return (
     <div class="task-row-wrap" onContextMenu={menu}>
       <Button
-        class={`task-row${selected ? " selected" : ""}${unread ? " unread" : ""}${task.title === null ? " provisional" : ""}`}
+        class={`task-row${selected ? " selected" : ""}${shown ? " shown" : ""}${unread ? " unread" : ""}${task.title === null ? " provisional" : ""}`}
         disabled={disabled}
-        onClick={open}
+        onClick={(event: MouseEvent) => open(event.altKey)}
+        // Dragged onto the left or right half of the task panes, the row opens there.
+        onPointerDown={(event: PointerEvent) => { if (!disabled) followRowDrag(event, event.currentTarget as HTMLElement, name, drop); }}
         // Hover swaps the dot for the menu button, so the tip names why the task waits.
         tip={waits(task.status) ? statusLabel(task.status) : undefined}
         aria-label={`${name}, ${statusLabel(task.status)}${unread ? ", unread" : ""}`}

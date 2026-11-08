@@ -21,8 +21,9 @@ import swift from "highlight.js/lib/languages/swift";
 import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
+import { createContext } from "preact";
 import { memo } from "preact/compat";
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useContext, useLayoutEffect, useRef } from "preact/hooks";
 import type { PathMatcher, PathTarget } from "../app/paths";
 import { Store, useStore } from "../app/store";
 import { native } from "../native/host";
@@ -93,14 +94,16 @@ function renderMarkdown(text: string, keepLines: boolean, streaming: boolean): s
   return html;
 }
 
-// Workspace file paths in rendered text become links once the open task's
-// files are known (app/paths.ts). The task screen sets these when its file
-// list changes, so text already drawn looks again only then.
+// Workspace file paths in rendered text become links once the task's files
+// are known (app/paths.ts). Each task pane provides its own links and sets them
+// when its file list changes, so text already drawn looks again only then.
 export interface PathLinks {
   readonly match: PathMatcher;
   readonly open: (target: PathTarget) => void;
 }
-export const pathLinks = new Store<{ links: PathLinks | null }>({ links: null });
+type PathLinksStore = Store<{ links: PathLinks | null }>;
+const noLinks: PathLinksStore = new Store<{ links: PathLinks | null }>({ links: null });
+export const PathLinksContext = createContext<PathLinksStore>(noLinks);
 
 // Marks inline code that names a file, and wraps file paths in plain text.
 // Code blocks and web links stay as they are.
@@ -134,10 +137,9 @@ function linkPaths(element: HTMLElement, links: PathLinks): void {
 
 // Links in rendered text open in the browser; nothing navigates the window.
 // A code block's button copies its code, and a file path opens in the app.
-export function openLinks(event: MouseEvent): void {
+export function openLinks(event: MouseEvent, links: PathLinks | null = null): void {
   const target = event.target as Element | null;
   const path = target?.closest?.<HTMLElement>(".path-link");
-  const links = pathLinks.state.links;
   if (path?.dataset.path && links) {
     event.preventDefault();
     links.open({ path: path.dataset.path, line: path.dataset.line ? Number(path.dataset.line) : null });
@@ -161,7 +163,7 @@ export const Markdown = memo(function Markdown({ text, keepLines = true, streami
   text: string; keepLines?: boolean; streaming?: boolean; class?: string;
 }) {
   const box = useRef<HTMLDivElement>(null);
-  const links = useStore(pathLinks, (p) => p.links);
+  const links = useStore(useContext(PathLinksContext), (p) => p.links);
   const html = renderMarkdown(text, keepLines, streaming);
   useLayoutEffect(() => {
     if (box.current && links && !streaming) linkPaths(box.current, links);
@@ -170,7 +172,7 @@ export const Markdown = memo(function Markdown({ text, keepLines = true, streami
     <div
       ref={box}
       class={`md selectable${extra ? ` ${extra}` : ""}`}
-      onClick={openLinks}
+      onClick={(event) => openLinks(event, links)}
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );

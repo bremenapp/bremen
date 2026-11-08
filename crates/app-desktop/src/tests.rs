@@ -86,11 +86,11 @@ fn quota_fixture(mode: &str, limits: BTreeMap<String, f64>) -> Result<(Project, 
     Ok((p, host))
 }
 fn snapshot(host: &AppHost) -> Result<Snapshot> {
-    host.view.as_ref().unwrap().1.snapshot()
+    host.views.last().unwrap().1.snapshot()
 }
 fn apply(host: &mut AppHost, action: Action) -> Result<Value> {
     host.dispatch(Request::Action {
-        task_id: host.view.as_ref().unwrap().0,
+        task_id: host.views.last().unwrap().0,
         action,
     })
 }
@@ -305,7 +305,7 @@ fn project_preferences_preserve_tasks_menu_and_history_across_restart() -> Resul
     let key = project.to_str().unwrap();
     host.settings.projects = vec![project.clone()];
     let before = host.home(None)?;
-    let timeline = host.current(None, None)?["thread"].clone();
+    let timeline = host.current(host.views.last().unwrap().0, None, None)?["thread"].clone();
     let renamed = project_edit_test(
         &mut host,
         ProjectEdit::RenameProject {
@@ -328,7 +328,10 @@ fn project_preferences_preserve_tasks_menu_and_history_across_restart() -> Resul
     for field in ["tasks", "projects", "response_needed"] {
         assert_eq!(hidden[field], before[field]);
     }
-    assert_eq!(host.current(None, None)?["thread"], timeline);
+    assert_eq!(
+        host.current(host.views.last().unwrap().0, None, None)?["thread"],
+        timeline
+    );
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
     host.dispatch(Request::Shutdown {})?;
     drop(host);
@@ -344,7 +347,10 @@ fn project_preferences_preserve_tasks_menu_and_history_across_restart() -> Resul
         hidden["project_preferences"]
     );
     host.dispatch(Request::OpenTask { task_id: p.task.id })?;
-    assert_eq!(host.current(None, None)?["thread"], timeline);
+    assert_eq!(
+        host.current(host.views.last().unwrap().0, None, None)?["thread"],
+        timeline
+    );
     assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
     assert!(host.store.report(p.task.id)?.attempts.is_empty());
     for name in [Some(" \n\t".into()), None] {
@@ -2379,7 +2385,7 @@ fn usage_contract_replies() -> Result<Vec<Value>> {
                 rusqlite::params![attempt.id, usage.meter, serde_json::to_string(&usage)?],
             )?;
         }
-        let running = host.current(None, None)?;
+        let running = host.current(host.views.last().unwrap().0, None, None)?;
         assert!(running["report"]["tokens"]
             .as_array()
             .unwrap()
@@ -2757,7 +2763,7 @@ fn automatic_creation_cancellation_are_scoped_to_one_request() -> Result<()> {
     let invalid = begin_creation(&mut host, &project, Some("refs/heads/missing"))?;
     assert_eq!(finish_creation(&mut host, &invalid)?["state"], "failed");
     assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
-    let original_view = host.view.as_ref().map(|v| v.0);
+    let original_view = host.views.last().map(|v| v.0);
     let id = begin_creation(&mut host, &p.workspace, None)?;
     host.dispatch(Request::CancelTaskCreation {
         operation_id: id.clone(),
@@ -2765,7 +2771,7 @@ fn automatic_creation_cancellation_are_scoped_to_one_request() -> Result<()> {
     let cancelled = finish_creation(&mut host, &id)?;
     assert_eq!(cancelled["state"], "cancelled", "{cancelled}");
     assert_eq!(host.home(None)?["project_preferences"][key]["hidden"], true);
-    assert_eq!(host.view.as_ref().map(|v| v.0), original_view);
+    assert_eq!(host.views.last().map(|v| v.0), original_view);
     assert!(!host.runtime.has_active_work());
     assert!(serde_json::from_value::<Request>(
         json!({"op":"continue_without_worktree","operation_id":id})
@@ -4272,5 +4278,58 @@ fn retired_antigravity_settings_and_task_history_open_without_the_cli() -> Resul
     assert_eq!(current["runtime"]["clients"], json!([]));
     assert_eq!(current["runtime"]["catalog"], json!([]));
     host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+/// Split view: each pane's task keeps its own view, and closing one pane's
+/// view leaves the other pane's session valid.
+#[test]
+fn split_views_keep_the_other_pane() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    init_creation_project(&p)?;
+    let roles = host.store.roles()?;
+    let lead = roles
+        .iter()
+        .find(|r| r.definition.name == "Lead")
+        .unwrap()
+        .reference;
+    let mut others = Vec::new();
+    for title in ["Second pane", "Third task"] {
+        let task = host.store.create_git_task_with_roles(
+            title,
+            &p.workspace,
+            "main",
+            &[lead],
+            Some(lead.id),
+        )?;
+        others.push(task.id);
+    }
+    let (a, b, c) = (p.task.id, others[0], others[1]);
+    let session = |view: &Value| view["control"]["session"].as_str().unwrap().to_owned();
+    let poll = |host: &mut AppHost, task_id: i64, session: &str| {
+        host.dispatch(Request::Poll {
+            task_id,
+            session: session.to_owned(),
+            since_revision: None,
+            state_only: Some(true),
+            report_revision: None,
+        })
+    };
+    let a_session = session(&host.dispatch(Request::OpenTask { task_id: a })?);
+    let b_session = session(&host.dispatch(Request::PrepareTask { task_id: b })?);
+    poll(&mut host, a, &a_session)?;
+    poll(&mut host, b, &b_session)?;
+
+    // The left pane shows c instead of a.
+    host.dispatch(Request::CloseView { task_id: a })?;
+    let c_session = session(&host.dispatch(Request::PrepareTask { task_id: c })?);
+    assert!(poll(&mut host, a, &a_session).is_err());
+    poll(&mut host, b, &b_session)?;
+    poll(&mut host, c, &c_session)?;
+    assert_eq!(host.views.len(), 2);
+
+    host.dispatch(Request::CloseView { task_id: b })?;
+    assert!(poll(&mut host, b, &b_session).is_err());
+    poll(&mut host, c, &c_session)?;
     Ok(())
 }

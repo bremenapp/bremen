@@ -325,7 +325,7 @@ pub mod notifications {
 
     /// Asks for permission once the user has work to hear about, not on an
     /// empty first run, and clears the shown task's notification.
-    pub fn seen(task: Option<i64>, ask: bool) {
+    pub fn seen(tasks: &[i64], ask: bool) {
         let Some(center) = center() else { return };
         if ask && !ASKED.swap(true, Ordering::Relaxed) {
             let done = RcBlock::new(|_: Bool, _: *mut NSError| {});
@@ -334,10 +334,11 @@ pub mod notifications {
                 &done,
             );
         }
-        if let Some(task) = task {
-            center.removeDeliveredNotificationsWithIdentifiers(&NSArray::from_retained_slice(&[
-                identifier(task),
-            ]));
+        if !tasks.is_empty() {
+            let identifiers: Vec<_> = tasks.iter().map(|task| identifier(*task)).collect();
+            center.removeDeliveredNotificationsWithIdentifiers(&NSArray::from_retained_slice(
+                &identifiers,
+            ));
         }
     }
 }

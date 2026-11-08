@@ -56,6 +56,7 @@ test("a viewed mark holds until the file's diff changes", () => {
 
 const shell = installShell();
 const { AppModel } = await import("../src/app/model");
+const pane = (model: InstanceType<typeof AppModel>) => model.focused()!;
 
 test("comments go as an ordinary message whether the task runs or not, never as an answer", async () => {
   let running = false;
@@ -79,11 +80,11 @@ test("comments go as an ordinary message whether the task runs or not, never as 
   await settle();
   for (const state of [false, true]) {
     running = state;
-    model.poll();
+    pane(model).poll();
     await settle();
     await settle();
     let done = 0;
-    model.sendReview("1. a.rs, new line 3\nFix", () => done++);
+    pane(model).sendReview("1. a.rs, new line 3\nFix", () => done++);
     await settle();
     await settle();
     const message = sent.filter((r) => r.op === "action").pop()!.action!;
@@ -95,11 +96,11 @@ test("comments go as an ordinary message whether the task runs or not, never as 
   }
   running = false;
   question = "Which one?";
-  model.poll();
+  pane(model).poll();
   await settle();
   await settle();
-  assert.equal(model.canSendReview(), false);
-  model.sendReview("ignored", () => assert.fail("must not send while the Lead asks"));
+  assert.equal(pane(model).canSendReview(), false);
+  pane(model).sendReview("ignored", () => assert.fail("must not send while the Lead asks"));
   await settle();
   assert.equal(sent.filter((r) => r.op === "action").length, 0);
 });

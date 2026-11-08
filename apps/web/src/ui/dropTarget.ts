@@ -7,9 +7,10 @@ export function dropTarget(x: number, y: number): HTMLElement | null {
   return document.elementFromPoint(x, y)?.closest("[data-drop-zone]")?.querySelector<HTMLElement>("[data-attach]") ?? null;
 }
 
-// ⌘L: the shown screen's message box takes the keyboard.
-export function focusMessageBox(): void {
-  document.querySelector<HTMLElement>("[data-attach] textarea")?.focus();
+// ⌘L: the shown screen's message box takes the keyboard; in split view, the focused pane's.
+export function focusMessageBox(pane: number): void {
+  (document.querySelector<HTMLElement>(`[data-pane="${pane}"] [data-attach] textarea`)
+    ?? document.querySelector<HTMLElement>("[data-attach] textarea"))?.focus();
 }
 
 let marked: HTMLElement | null = null;

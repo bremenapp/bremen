@@ -5,7 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { AppModel } from "../../app/model";
+import type { TaskView } from "../../app/taskView";
 import { useStore } from "../../app/store";
 import { TerminalLink } from "../../app/terminal";
 import type { TerminalState } from "../../native/types";
@@ -42,8 +42,9 @@ function theme(): ITheme {
   };
 }
 
-export function TerminalView({ model, task, below }: { model: AppModel; task: number; below: boolean }) {
-  const session = useStore(model.store, (s) => s.control?.session ?? null);
+export function TerminalView({ view, below }: { view: TaskView; below: boolean }) {
+  const task = view.id;
+  const session = useStore(view.store, (s) => s.control?.session ?? null);
   const host = useRef<HTMLDivElement>(null);
   const link = useRef<TerminalLink | null>(null);
   const [state, setState] = useState<TerminalState | null>(null);

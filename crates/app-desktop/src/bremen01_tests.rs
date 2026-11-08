@@ -249,7 +249,7 @@ fn native_approval_decline_with_instructions_preserves_choice_and_requester() ->
 #[test]
 fn default_role_reset_restores_renamed_preset_and_keeps_task_settings() -> Result<()> {
     let (_p, mut host) = fixture()?;
-    let task_id = host.view.as_ref().unwrap().0;
+    let task_id = host.views.last().unwrap().0;
     let pinned = host.store.task_crew_revision(task_id)?;
     let role = host
         .store
@@ -1210,7 +1210,8 @@ fn native_rewind_role_footer_survives_reopen() -> Result<()> {
             attempt_id: attempt.id,
         },
     )?;
-    let status = host.current(None, None)?["workspace_restore"].clone();
+    let status =
+        host.current(host.views.last().unwrap().0, None, None)?["workspace_restore"].clone();
     assert_eq!(status["role"], "Coding");
     assert_eq!(status["later_calls"], 0);
     assert_eq!(status["execution_started"], false);

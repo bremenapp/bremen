@@ -18,7 +18,7 @@ export class TaskAlerts {
   private previousPreferences: NotificationPreferences | null = null;
 
   update(
-    rows: readonly TaskNotificationState[], preferences: NotificationPreferences, showing: number | null, active: boolean,
+    rows: readonly TaskNotificationState[], preferences: NotificationPreferences, showing: readonly number[], active: boolean,
   ): Alert[] {
     const next = new Map<number, string>();
     const alerts: Alert[] = [];
@@ -29,7 +29,7 @@ export class TaskAlerts {
       const status = row.status;
       if (before === undefined || before === key || !status) continue;
       const body = TaskAlerts.body(status) ?? TaskAlerts.resumed(before, status);
-      if (body === null || (active && showing === row.id)) continue;
+      if (body === null || (active && showing.includes(row.id))) continue;
       const delivery = TaskAlerts.delivery(status, preferences);
       // Advance the baseline while muted and when enabling a category. A change
       // may have happened while muted before the previous Home refresh reached us.

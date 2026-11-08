@@ -4,7 +4,7 @@
 import { json, str, type JSONValue, type Schema } from "./schema";
 import {
   AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
-  AttemptSnapshotsReply, ChatSettingsReply, ConnectionReply, CreatedTaskReply, CrewsReply, DetachReply,
+  AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, ConnectionReply, CreatedTaskReply, CrewsReply, DetachReply,
   ExecutionSnapshot, HomeReply, ProjectInfoReply, RoleRevision, ShutdownReply, ShutdownStatus, StateReply,
   StorageStatus, TaskCreation, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, TrashReply,
   WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
@@ -179,6 +179,7 @@ export const requests = {
     request("attempt_diff", AttemptDiffReply, { task_id: taskID, session, attempt_id: attemptID }),
   diff: (taskID: number, session: string) => request("diff", WorkspaceChanges, { task_id: taskID, session }),
   detach: () => request("detach", DetachReply),
+  closeView: (taskID: number) => request("close_view", CloseViewReply, { task_id: taskID }),
   shutdown: () => request("shutdown", ShutdownReply),
   taskPlan: (taskID: number) => request("task_plan", TaskPlanData, { task_id: taskID }),
   renameTask: (taskID: number, title: string) => request("rename_task", HomeReply, { task_id: taskID, title }),

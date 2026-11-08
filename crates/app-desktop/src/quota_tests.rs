@@ -38,7 +38,7 @@ fn run_local_turn(host: &mut AppHost) -> Result<()> {
     ensure!(
         !host
             .store
-            .report(host.view.as_ref().unwrap().0)?
+            .report(host.views.last().unwrap().0)?
             .attempts
             .is_empty(),
         "The local peer never started"

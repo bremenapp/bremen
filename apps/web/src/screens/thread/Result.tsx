@@ -2,27 +2,29 @@
 // the changed files with their branch. A file opens its diff; the header opens
 // Changes, where Finder and Terminal are. Below them, a rewind's state.
 import { basename, dirname } from "../../app/format";
-import { restoreAction, restoreFailed, restoreText, type AppModel } from "../../app/model";
+import { restoreAction, restoreFailed, restoreText } from "../../app/model";
+import type { TaskView } from "../../app/taskView";
+import { useCanAct } from "../paneHooks";
 import { useStore, useStoreKeys } from "../../app/store";
 import { native } from "../../native/host";
 import type { FileChange, TaskPullRequest } from "../../native/types";
 import { Glyph, Icon, Spinner, lineWidth } from "../../ui/common";
 import { FileCounts } from "../../ui/FileRow";
 
-export function Result({ model, openFile }: { model: AppModel; openFile: (path: string | null) => void }) {
+export function Result({ task, openFile }: { task: TaskView; openFile: (path: string | null) => void }) {
   return (
     <div class="result">
-      <ResultChips model={model} openFile={openFile} />
-      <WorkspaceRestoreLine model={model} />
+      <ResultChips task={task} openFile={openFile} />
+      <WorkspaceRestoreLine task={task} />
     </div>
   );
 }
 
-function ResultChips({ model, openFile }: { model: AppModel; openFile: (path: string | null) => void }) {
-  const row = useStore(model.store, (s) => model.taskRows(s).find((r) => r.id === s.selected));
-  const stopped = useStore(model.store, (s) => s.control?.running === false);
-  const files = useStore(model.store, (s) => s.changes?.files);
-  const branch = useStore(model.store, (s) => s.workspace?.branch ?? null);
+function ResultChips({ task, openFile }: { task: TaskView; openFile: (path: string | null) => void }) {
+  const row = useStore(task.app.store, (s) => task.app.taskRow(task.id, s));
+  const stopped = useStore(task.store, (s) => s.control?.running === false);
+  const files = useStore(task.store, (s) => s.changes?.files);
+  const branch = useStore(task.store, (s) => s.workspace?.branch ?? null);
   if (!stopped || row?.status?.kind !== "done") return null;
   const prs = row.pull_requests;
   return (
@@ -99,20 +101,21 @@ export function PullRequestGlyph({ state, size = 11 }: { state: TaskPullRequest[
   );
 }
 
-function WorkspaceRestoreLine({ model }: { model: AppModel }) {
-  const s = useStoreKeys(model.store, ["workspaceRestore", "control", "busy", "connected", "closing", "workspace"]);
-  const failure = model.rewindFailure;
-  const status = model.workspaceRestoreNotice(s);
-  if (!model.restoringFiles && !failure && !status) return null;
-  const enabled = model.canRestoreFiles(s);
+function WorkspaceRestoreLine({ task }: { task: TaskView }) {
+  const s = useStoreKeys(task.store, ["workspaceRestore", "control", "busy", "connected", "workspace"]);
+  useCanAct(task);
+  const failure = task.rewindFailure;
+  const status = task.workspaceRestoreNotice(s);
+  if (!task.restoringFiles && !failure && !status) return null;
+  const enabled = task.canRestoreFiles(s);
   let body;
-  if (model.restoringFiles) {
+  if (task.restoringFiles) {
     body = <><Spinner size={10} color="var(--quiet)" /><span>Restoring files…</span></>;
   } else if (failure) {
     body = (
       <>
         <span data-tip={failure.message}>Couldn't rewind files before {failure.role}'s call</span>
-        <button type="button" class="restore-action" disabled={!enabled} onClick={() => model.recoverFiles()}>
+        <button type="button" class="restore-action" disabled={!enabled} onClick={() => task.recoverFiles()}>
           {failure.undo === null ? "Try again" : "Undo"}
         </button>
       </>
@@ -125,7 +128,7 @@ function WorkspaceRestoreLine({ model }: { model: AppModel }) {
       <>
         <span data-tip={tip}>{restoreText(status)}</span>
         {action && s.control?.running !== true ? (
-          <button type="button" class="restore-action" disabled={!enabled} onClick={() => model.recoverFiles()}>{action}</button>
+          <button type="button" class="restore-action" disabled={!enabled} onClick={() => task.recoverFiles()}>{action}</button>
         ) : null}
       </>
     );

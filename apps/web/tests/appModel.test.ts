@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { control, execution, field, home, sleep, storage, task, userItem, view, waitFor } from "./support/shell";
-import { AppModel, changes, hidden, opened, quiet, setup, shell, shown, taskView, track, usageReport } from "./support/app";
+import { AppModel, changes, hidden, opened, quiet, setup, shell, shown, taskView, track, usageReport, pane } from "./support/app";
 
 const actionOf = (request: unknown) => field(request, "action") as Record<string, unknown>;
 const withQuestion = (session: string, question: string | null, revision: number) =>
@@ -15,19 +15,19 @@ test("a close and reopen during opening reattaches fresh; stale replies never ap
   hidden(model);
   shown(model);
   await host.reply("open_task", taskView("old"));
-  assert.equal(model.store.state.connected, false);
-  assert.equal(model.store.state.busy, true);
+  assert.equal(pane(model).store.state.connected, false);
+  assert.equal(pane(model).store.state.busy, true);
   await host.reply("open_task", taskView("fresh"));
-  assert.equal(model.store.state.connected, true);
-  assert.equal(model.store.state.control?.session, "fresh");
+  assert.equal(pane(model).store.state.connected, true);
+  assert.equal(pane(model).store.state.control?.session, "fresh");
   // A poll that returns after the user moved on is dropped with its report.
-  model.poll();
+  pane(model).poll();
   model.openTask(2);
   await host.reply("poll", taskView("old-poll", {}, { report: usageReport(99) }));
-  assert.equal(model.store.state.connected, false);
-  assert.equal(model.store.state.report, null);
+  assert.equal(pane(model).store.state.connected, false);
+  assert.equal(pane(model).store.state.report, null);
   await host.reply("open_task", taskView("task-two"));
-  assert.equal(model.store.state.control?.session, "task-two");
+  assert.equal(pane(model).store.state.control?.session, "task-two");
 });
 
 test("a failed send keeps the draft and retries with the same message ID; newer typing survives", async () => {
@@ -35,16 +35,16 @@ test("a failed send keeps the draft and retries with the same message ID; newer 
   const model = await opened(host);
   model.openTask(2);
   await host.reply("open_task", taskView("task-two"));
-  model.setDraft("follow up");
-  model.sendMessage();
+  pane(model).setDraft("follow up");
+  pane(model).sendMessage();
   const first = actionOf(host.request("action"));
   await host.fail("action", "temporary failure");
-  assert.equal(model.store.state.draft, "follow up");
-  model.sendMessage();
+  assert.equal(pane(model).store.state.draft, "follow up");
+  pane(model).sendMessage();
   assert.equal(actionOf(host.request("action")).message_id, first.message_id);
-  model.setDraft("new unsent input");
+  pane(model).setDraft("new unsent input");
   await host.reply("action", { control: taskView("task-two").control });
-  assert.equal(model.store.state.draft, "new unsent input");
+  assert.equal(pane(model).store.state.draft, "new unsent input");
 });
 
 test("Run carries the session, revision and workflow revision the screen last read", async () => {
@@ -52,7 +52,7 @@ test("Run carries the session, revision and workflow revision the screen last re
   const model = await opened(host);
   model.openTask(2);
   await host.reply("open_task", taskView("task-two"));
-  model.action({ kind: "run" });
+  pane(model).action({ kind: "run" });
   const run = actionOf(host.request("action"));
   assert.deepEqual([run.action, run.session, run.revision, run.workflow_revision], ["run", "task-two", 7, 3]);
   await host.reply("action", { control: taskView("task-two").control });
@@ -87,18 +87,18 @@ test("a limit answer carries the question's revisions and the chosen model and e
       effort: { kind: "level", value: "high" }, resets_ms: 100, reason: "", models: [], waiting: false,
     },
   }));
-  assert.equal(model.store.state.control?.limit_question?.role, "writing");
+  assert.equal(pane(model).store.state.control?.limit_question?.role, "writing");
   // The card names the role from the task's pinned crew, even before it has run.
   await host.reply("task_execution", execution("T", [{ id: "writing", name: "Writing" }]));
-  assert.equal(model.roleLabel("writing").name, "Writing");
-  assert.equal(model.store.state.control?.question, null);
-  model.setDraft("기다리기");
-  model.sendMessage();
+  assert.equal(pane(model).roleLabel("writing").name, "Writing");
+  assert.equal(pane(model).store.state.control?.question, null);
+  pane(model).setDraft("기다리기");
+  pane(model).sendMessage();
   const message = actionOf(host.request("action"));
   assert.deepEqual([message.action, message.reply_to], ["message", 3]);
   await host.fail("action", "local fixture response");
   const other = { provider: "openai", account: "a", product: "codex", model: "gpt-6-astra" };
-  model.action({ kind: "answerLimit", choice: { choice: "switch", model: other, effort: { kind: "level", value: "medium" } } });
+  pane(model).action({ kind: "answerLimit", choice: { choice: "switch", model: other, effort: { kind: "level", value: "medium" } } });
   const sent = actionOf(host.request("action"));
   assert.deepEqual([sent.action, sent.revision, sent.workflow_revision], ["answer_limit", 7, 3]);
   assert.equal(field(sent, "choice", "choice"), "switch");
@@ -111,29 +111,29 @@ test("a message sent before a question appeared keeps no reply; a stale-question
   const model = await opened(host);
   model.openTask(1);
   await host.reply("open_task", taskView("one"));
-  model.setDraft("멈추기");
-  model.sendMessage();
+  pane(model).setDraft("멈추기");
+  pane(model).sendMessage();
   const first = actionOf(host.request("action"));
   assert.equal(first.reply_to, undefined);
   await host.fail("action", "Database is locked");
   const question = withQuestion("one", "Usage limit question", 5);
-  model.poll();
+  pane(model).poll();
   await host.reply("poll", question);
-  model.sendMessage();
+  pane(model).sendMessage();
   const retry = actionOf(host.request("action"));
   assert.equal(retry.message_id, first.message_id);
   assert.equal(retry.reply_to, undefined);
   await host.fail("action", "Question appeared before receipt", { staleQuestion: true });
   await host.reply("poll", question);
-  assert.equal(model.store.state.draft, "멈추기");
+  assert.equal(pane(model).store.state.draft, "멈추기");
   assert.equal(host.count("action"), 0);
-  model.sendMessage();
+  pane(model).sendMessage();
   const rebound = actionOf(host.request("action"));
   assert.notEqual(rebound.message_id, first.message_id);
   assert.equal(rebound.reply_to, 5);
   await host.reply("action", { control: taskView("one").control });
   await host.reply("poll", taskView("one"));
-  assert.equal(model.store.state.draft, "");
+  assert.equal(pane(model).store.state.draft, "");
 });
 
 test("an answer's receipt survives a changed question and another task's send", async () => {
@@ -141,38 +141,38 @@ test("an answer's receipt survives a changed question and another task's send", 
   const model = await opened(host);
   model.openTask(1);
   await host.reply("open_task", withQuestion("one", "First question", 3));
-  model.setDraft("yes");
-  model.sendMessage();
+  pane(model).setDraft("yes");
+  pane(model).sendMessage();
   const first = actionOf(host.request("action"));
   await host.fail("action", "Snapshot failed after the answer was saved");
-  model.poll();
+  pane(model).poll();
   await host.reply("poll", withQuestion("one", null, 4));
   // Sending in another task must not discard this task's ambiguous receipt.
   model.openTask(2);
   await host.reply("open_task", taskView("two"));
-  model.setDraft("another task");
-  model.sendMessage();
+  pane(model).setDraft("another task");
+  pane(model).sendMessage();
   await host.reply("action", { control: taskView("two").control });
   await host.reply("poll", taskView("two"));
   model.openTask(1);
   await host.reply("open_task", withQuestion("one", null, 4));
-  assert.equal(model.store.state.draft, "yes");
-  model.sendMessage();
+  assert.equal(pane(model).store.state.draft, "yes");
+  pane(model).sendMessage();
   const retry = actionOf(host.request("action"));
   assert.equal(retry.message_id, first.message_id);
   assert.equal(retry.reply_to, 3);
   await host.reply("action", { control: withQuestion("one", null, 4).control });
   await host.reply("poll", withQuestion("one", "Next question", 5));
-  assert.equal(model.store.state.draft, "");
+  assert.equal(pane(model).store.state.draft, "");
 
-  model.setDraft("yes");
-  model.sendMessage();
+  pane(model).setDraft("yes");
+  pane(model).sendMessage();
   const rejected = actionOf(host.request("action"));
   assert.notEqual(rejected.message_id, first.message_id);
   await host.fail("action", "Question changed before receipt", { staleQuestion: true });
   await host.reply("poll", withQuestion("one", "Current question", 6));
-  assert.equal(model.store.state.draft, "yes");
-  model.sendMessage();
+  assert.equal(pane(model).store.state.draft, "yes");
+  pane(model).sendMessage();
   const rebound = actionOf(host.request("action"));
   assert.notEqual(rebound.message_id, rejected.message_id);
   assert.equal(rebound.reply_to, 6);
@@ -187,37 +187,37 @@ test("an invalid reply changes nothing on screen, blocks actions and keeps the d
   model.openTask(1);
   const good = view([userItem("u1", 1, "Saved")]);
   await host.reply("open_task", good);
-  const before = model.store.state.control;
-  const items = model.thread.items;
-  model.setDraft("keep my input");
-  model.poll();
+  const before = pane(model).store.state.control;
+  const items = pane(model).thread.items;
+  pane(model).setDraft("keep my input");
+  pane(model).poll();
   await host.reply("poll", { ...good, control: control({ session: "must-not-apply" }), thread: { entries: [] } });
-  assert.equal(model.store.state.connected, false);
-  assert.equal(model.canAct(), false);
-  assert.notEqual(model.store.state.error, null);
-  assert.equal(model.store.state.control, before);
-  assert.equal(model.thread.items, items);
-  assert.equal(model.thread.headRevision, 1);
-  assert.equal(model.store.state.draft, "keep my input");
-  model.action({ kind: "run" });
-  model.sendMessage();
+  assert.equal(pane(model).store.state.connected, false);
+  assert.equal(pane(model).canAct(), false);
+  assert.notEqual(pane(model).store.state.error, null);
+  assert.equal(pane(model).store.state.control, before);
+  assert.equal(pane(model).thread.items, items);
+  assert.equal(pane(model).thread.headRevision, 1);
+  assert.equal(pane(model).store.state.draft, "keep my input");
+  pane(model).action({ kind: "run" });
+  pane(model).sendMessage();
   assert.equal(host.count("action"), 0);
   model.openTask(1);
   await host.reply("open_task", good);
-  model.sendMessage();
+  pane(model).sendMessage();
   const receipt = actionOf(host.request("action")).message_id;
   await host.reply("action", { control: {} });
-  assert.equal(model.canAct(), false);
-  assert.equal(model.store.state.draft, "keep my input");
+  assert.equal(pane(model).canAct(), false);
+  assert.equal(pane(model).store.state.draft, "keep my input");
   model.openTask(1);
   await host.reply("open_task", good);
-  model.sendMessage();
+  pane(model).sendMessage();
   assert.equal(actionOf(host.request("action")).message_id, receipt);
   await host.reply("action", { control: good.control });
   await waitFor(() => host.count("poll") > 0, "poll");
   while (host.count("poll") > 0) await host.reply("poll", good);
-  assert.equal(model.store.state.draft, "");
-  assert.equal(model.store.state.connected, true);
+  assert.equal(pane(model).store.state.draft, "");
+  assert.equal(pane(model).store.state.connected, true);
   // A shutdown the host does not confirm is a failure.
   delete host.auto.shutdown;
   const failing = model.shutdown();
@@ -238,21 +238,21 @@ test("queued messages are edited and removed by ID and the text the user saw", a
       queued: deleted ? [] : [{ message_id: 7, state: "pending", text, deleted: false, editable: true, delivered_ms: null, attempt_id: null }] },
   });
   await host.reply("open_task", received("original", 1));
-  assert.deepEqual(model.store.state.queued, [{ id: 7, text: "original", editable: true }]);
-  model.editQueued(model.store.state.queued[0]!, "edited");
+  assert.deepEqual(pane(model).store.state.queued, [{ id: 7, text: "original", editable: true }]);
+  pane(model).editQueued(pane(model).store.state.queued[0]!, "edited");
   const edit = actionOf(host.request("action"));
   assert.deepEqual([edit.action, edit.message_id, edit.expected_text, edit.text], ["edit_pending_message", 7, "original", "edited"]);
   await host.reply("action", { control: control() });
-  model.deleteQueued(model.store.state.queued[0]!);
+  pane(model).deleteQueued(pane(model).store.state.queued[0]!);
   const removal = actionOf(host.request("action"));
   assert.deepEqual([removal.action, removal.expected_text], ["delete_pending_message", "original"]);
   await host.reply("action", { control: control() });
   await host.reply("poll", received("edited", 2));
-  assert.equal(model.store.state.queued[0]?.text, "edited");
-  model.poll();
+  assert.equal(pane(model).store.state.queued[0]?.text, "edited");
+  pane(model).poll();
   await host.reply("poll", received("", 3, true));
-  assert.deepEqual(model.store.state.queued, []);
-  assert.equal(model.thread.items.length, 0);
+  assert.deepEqual(pane(model).store.state.queued, []);
+  assert.equal(pane(model).thread.items.length, 0);
 });
 
 test("a poll sends the report revision it holds; an unchanged report keeps the last one", async () => {
@@ -260,14 +260,14 @@ test("a poll sends the report revision it holds; an unchanged report keeps the l
   const model = await opened(host);
   model.openTask(1);
   await host.reply("open_task", taskView("one", {}, { report: usageReport(10), report_revision: 7 }));
-  model.poll();
+  pane(model).poll();
   assert.equal(host.request("poll").report_revision, 7);
   await host.reply("poll", taskView("one", {}, { report: null, report_revision: 7 }));
-  assert.equal(model.store.state.report?.tokens[0]?.tokens.input_tokens, 10);
+  assert.equal(pane(model).store.state.report?.tokens[0]?.tokens.input_tokens, 10);
   model.openTask(2);
-  assert.equal(model.store.state.report, null);
+  assert.equal(pane(model).store.state.report, null);
   await host.reply("open_task", taskView("two"));
-  model.poll();
+  pane(model).poll();
   assert.equal(host.request("poll").report_revision, undefined);
 });
 
@@ -295,19 +295,19 @@ test("an MCP form keeps its draft per task; declining never sends what was typed
   assert.equal(model.elicitationDraft(1, prompt), draft);
   assert.deepEqual(draft.values.get("name"), { kind: "text", text: "보존할 입력 QA" });
   const typed = { name: "Bremen" };
-  model.action({ kind: "respondElicitation", decision: "decline", content: typed });
+  pane(model).action({ kind: "respondElicitation", decision: "decline", content: typed });
   const declined = actionOf(host.request("action"));
   assert.deepEqual([declined.action, declined.request_id, declined.decision], ["respond_elicitation", 9, "decline"]);
   assert.equal(declined.content, undefined);
   await host.fail("action", "local fixture response");
-  model.action({ kind: "respondElicitation", decision: "accept", content: typed });
+  pane(model).action({ kind: "respondElicitation", decision: "accept", content: typed });
   const accepted = actionOf(host.request("action"));
   assert.equal(accepted.decision, "accept");
   assert.deepEqual(accepted.content, typed);
   await host.fail("action", "retryable transport failure");
   assert.equal(model.elicitationDraft(1, prompt), draft);
   // Once the prompt is gone, its draft goes too.
-  model.poll();
+  pane(model).poll();
   await host.reply("poll", taskView("finished"));
   assert.notEqual(model.elicitationDraft(1, prompt), draft);
 });
@@ -319,7 +319,7 @@ test("trashing the open task while hidden clears it, its draft and its form; res
   const model = await opened(host);
   model.openTask(1);
   await host.reply("open_task", taskView("one"));
-  model.setDraft("unsent");
+  pane(model).setDraft("unsent");
   const prompt = { id: 9, kind: "mcp_elicitation", detail: {} };
   const form = model.elicitationDraft(1, prompt);
   form.values.set("name", { kind: "text", text: "discard on trash" });
@@ -327,8 +327,8 @@ test("trashing the open task while hidden clears it, its draft and its form; res
   hidden(model);
   await host.reply("trash_task", home());
   assert.equal(model.store.state.selected, null);
-  assert.equal(model.store.state.draft, "");
-  assert.equal(model.store.state.connected, false);
+  assert.equal(model.store.state.panes.length, 0);
+  assert.equal(model.savedDraft(1), "");
   assert.notEqual(model.elicitationDraft(1, prompt), form);
   shown(model);
   assert.equal(host.count("open_task"), 0);
@@ -346,14 +346,14 @@ test("the thread shows before the task's crew arrives, and without it when that 
   const withRequest = (session: string) => view([userItem("r", 1, "Task request")], { control: control({ session }) });
   model.openTask(1);
   await host.reply("open_task", withRequest("t"));
-  assert.notEqual(model.thread.items.length, 0);
+  assert.notEqual(pane(model).thread.items.length, 0);
   await host.reply("task_execution", execution());
-  assert.notEqual(model.thread.items.length, 0);
+  assert.notEqual(pane(model).thread.items.length, 0);
   model.openTask(2);
   await host.reply("open_task", withRequest("u"));
-  assert.notEqual(model.thread.items.length, 0);
+  assert.notEqual(pane(model).thread.items.length, 0);
   await host.fail("task_execution", "snapshot unavailable");
-  assert.notEqual(model.thread.items.length, 0);
+  assert.notEqual(pane(model).thread.items.length, 0);
 });
 
 test("typing and an unchanged poll do not redraw the thread", async () => {
@@ -362,13 +362,13 @@ test("typing and an unchanged poll do not redraw the thread", async () => {
   model.openTask(1);
   const shown = view([userItem("u1", 1, "Hello")]);
   await host.reply("open_task", shown);
-  const version = model.store.state.threadVersion;
-  model.setDraft("Typing");
-  model.setDraft("Typing more");
-  assert.equal(model.store.state.threadVersion, version);
-  model.poll();
+  const version = pane(model).store.state.threadVersion;
+  pane(model).setDraft("Typing");
+  pane(model).setDraft("Typing more");
+  assert.equal(pane(model).store.state.threadVersion, version);
+  pane(model).poll();
   await host.reply("poll", shown);
-  assert.equal(model.store.state.threadVersion, version);
+  assert.equal(pane(model).store.state.threadVersion, version);
 });
 
 test("a new task starts empty on the default branch and keeps the last team", async () => {
@@ -399,15 +399,15 @@ test("a notification click waits for the window, a running request and chained w
   assert.equal(host.request("open_task").task_id, 99);
   await host.reply("open_task", taskView("notification"));
   assert.equal(model.store.state.selected, 99);
-  assert.equal(model.store.state.control?.session, "notification");
-  // A click during another request survives until that request finishes.
+  assert.equal(pane(model).store.state.control?.session, "notification");
+  // A click while another task opens shows its target at once; the older reply is dropped.
   model.openTask(2);
   model.openNotificationTask(100);
   await host.reply("open_task", taskView("stale-two"));
   await waitFor(() => host.count("open_task") === 1, "open_task");
   assert.equal(model.store.state.selected, 100);
-  assert.equal(model.store.state.busy, true);
-  assert.equal(model.store.state.control, null);
+  assert.equal(pane(model).store.state.busy, true);
+  assert.equal(pane(model).store.state.control, null);
   assert.equal(host.request("open_task").task_id, 100);
   await host.reply("open_task", taskView("hundred"));
   // A click on the shown task from another screen still brings the task back.
@@ -454,53 +454,52 @@ test("reading back asks for the page before once at a time, joins it above, and 
     ({ items, deleted: [], total: 3, head_revision: head, has_earlier: earlier, queued: [], changes_revision: 0 });
   model.openTask(1);
   await host.reply("open_task", view([], { thread: page([userItem("c", 3, "three")], 5, true) }));
-  model.earlier(40);
-  model.earlier(40);
+  pane(model).earlier(40);
+  pane(model).earlier(40);
   assert.equal(host.sentCount("thread_earlier"), 1);
   assert.deepEqual([host.request("thread_earlier").before_ordinal, host.request("thread_earlier").count], [3, 40]);
   await host.reply("thread_earlier", page([userItem("a", 1, "one"), userItem("b", 2, "two")], 9, false));
-  assert.deepEqual(model.thread.items.map((e) => e.id), ["a", "b", "c"]);
-  assert.equal(model.thread.headRevision, 5);
-  assert.equal(model.thread.hasEarlier, false);
+  assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["a", "b", "c"]);
+  assert.equal(pane(model).thread.headRevision, 5);
+  assert.equal(pane(model).thread.hasEarlier, false);
   // Back at the end, the read page leaves; the next read asks for it again.
-  const version = model.store.state.threadVersion;
-  model.keepLatest(1);
-  assert.deepEqual(model.thread.items.map((e) => e.id), ["c"]);
-  assert.equal(model.store.state.threadVersion, version + 1);
-  model.earlier(40);
+  const version = pane(model).store.state.threadVersion;
+  pane(model).keepLatest(1);
+  assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["c"]);
+  assert.equal(pane(model).store.state.threadVersion, version + 1);
+  pane(model).earlier(40);
   // Not while that page is on its way: it would join above a gap.
-  model.keepLatest(0);
-  assert.deepEqual(model.thread.items.map((e) => e.id), ["c"]);
+  pane(model).keepLatest(0);
+  assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["c"]);
   assert.equal(host.request("thread_earlier").before_ordinal, 3);
   await host.reply("thread_earlier", page([userItem("a", 1, "one"), userItem("b", 2, "two")], 9, false));
-  assert.deepEqual(model.thread.items.map((e) => e.id), ["a", "b", "c"]);
+  assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["a", "b", "c"]);
   // A page for the task the user left never lands in the next one.
   model.openTask(2);
   await host.reply("open_task", view([], { thread: page([userItem("z", 3, "other")], 5, true) }));
-  model.earlier(40);
+  pane(model).earlier(40);
   model.openTask(1);
   await host.reply("thread_earlier", page([userItem("y", 1, "late")], 9, false));
   await host.reply("open_task", view([], { thread: page([userItem("c", 3, "three")], 5, true) }));
-  assert.deepEqual(model.thread.items.map((e) => e.id), ["c"]);
-  assert.equal(model.store.state.historyLoading, false);
+  assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["c"]);
+  assert.equal(pane(model).store.state.historyLoading, false);
 });
 
 test("showing a task clears its notification at once, hiding the window forgets it, and each open counts", async () => {
   const host = quiet(setup());
   const model = await opened(host, home({ tasks: [task(1)] }));
-  const seen = () => shell.calls.filter((c) => c.cmd === "notifications_seen").map((c) => c.args.task);
+  const seen = () => shell.calls.filter((c) => c.cmd === "notifications_seen").map((c) => c.args.tasks);
   const homes = host.sentCount("home");
-  const revision = model.store.state.selectionRevision;
   model.openTask(1);
-  assert.equal(seen().at(-1), 1);
-  assert.equal(model.store.state.selectionRevision, revision + 1);
+  assert.deepEqual(seen().at(-1), [1]);
+  const first = pane(model).serial;
   await host.reply("open_task", taskView("one"));
-  // Opening the shown task again goes back to its Lead conversation.
+  // Opening the shown task again is a new screen at its Lead conversation.
   model.openTask(1);
-  assert.equal(model.store.state.selectionRevision, revision + 2);
+  assert.equal(pane(model).serial, first + 1);
   await host.reply("open_task", taskView("one"));
   hidden(model);
-  assert.equal(seen().at(-1), null);
+  assert.deepEqual(seen().at(-1), []);
   assert.equal(host.sentCount("home"), homes, "no Home read was needed");
 });
 
@@ -517,8 +516,8 @@ test("approving a team proposal sends the edited team with the proposal's revisi
       { role: null, name: "Motion", instructions: "Tune timing", symbol: "pen", model: null, effort: null, reason: "Owns timing" },
     ] },
   }));
-  assert.equal(model.store.state.control?.team_proposal?.roles[1]?.role, null);
-  model.action({ kind: "approveTeam", team: { roles: [
+  assert.equal(pane(model).store.state.control?.team_proposal?.roles[1]?.role, null);
+  pane(model).action({ kind: "approveTeam", team: { roles: [
     { proposed: 0, model: coding, effort: { kind: "level", value: "medium" } },
     { proposed: 1, model: coding, effort: { kind: "level", value: "low" } },
   ] } });
@@ -539,4 +538,96 @@ test("a link or menu bar choice opens a known task and ignores an unknown one", 
   model.openNotificationTask(3);
   await waitFor(() => host.count("open_task") === 1, "open_task");
   assert.equal(model.store.state.selected, 3);
+});
+
+test("split view: each pane opens, polls and sends for its own task; the sidebar drives the focused pane", async () => {
+  const host = quiet(setup());
+  host.auto.close_view = () => ({ closed: true });
+  const model = await opened(host, home({ tasks: [task(1), task(2), task(3)] }));
+  const seen = () => shell.calls.filter((c) => c.cmd === "notifications_seen").map((c) => c.args.tasks).at(-1);
+  const split = () => shell.calls.filter((c) => c.cmd === "set_split").map((c) => c.args.split).at(-1);
+  model.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  const left = pane(model);
+  // ⌥-click opens the right pane beside the left one, which keeps its view.
+  model.openInSplit(2);
+  assert.equal(host.request("open_task").task_id, 2);
+  assert.equal(host.sentCount("close_view"), 0);
+  await host.reply("open_task", taskView("two"));
+  const right = pane(model);
+  assert.deepEqual(model.store.state.panes, [left, right]);
+  assert.equal(model.store.state.focus, 1);
+  assert.equal(split(), true);
+  assert.deepEqual(seen(), [1, 2]);
+  assert.equal(left.store.state.control?.session, "one");
+  // Each pane sends to its own task with its own session.
+  left.setDraft("to one");
+  left.sendMessage();
+  // The right pane sends while the left one's message is on its way.
+  right.setDraft("to two");
+  right.sendMessage();
+  assert.equal(host.count("action"), 2);
+  const first = host.request("action");
+  assert.deepEqual([first.task_id, actionOf(first).session], [1, "one"]);
+  await host.reply("action", { control: taskView("one").control });
+  const second = host.request("action");
+  assert.deepEqual([second.task_id, actionOf(second).session], [2, "two"]);
+  await host.reply("action", { control: taskView("two").control });
+  assert.equal(left.store.state.draft, "");
+  assert.equal(right.store.state.draft, "");
+  // Opening the other pane's task focuses it; another task replaces the focused pane.
+  model.openTask(1);
+  assert.equal(model.store.state.focus, 0);
+  assert.equal(host.count("open_task"), 0);
+  // The left pane shows task 3 and the core closes task 1's view.
+  model.openTask(3);
+  assert.equal(host.request("open_task").task_id, 3);
+  await waitFor(() => host.sentCount("close_view") === 1, "close_view");
+  await host.reply("open_task", taskView("three"));
+  assert.deepEqual(model.store.state.panes.map((p) => p.id), [3, 2]);
+  // Closing a pane closes its view in the core; the other takes the window.
+  model.closePane(0);
+  await waitFor(() => host.sentCount("close_view") === 2, "close_view");
+  assert.deepEqual(model.store.state.panes, [right]);
+  assert.equal(model.store.state.selected, 2);
+  assert.equal(split(), false);
+});
+
+test("a row dropped on a half of the panes opens there, opening or rearranging the split", async () => {
+  const host = quiet(setup());
+  host.auto.close_view = () => ({ closed: true });
+  const model = await opened(host, home({ tasks: [task(1), task(2), task(3)] }));
+  const ids = () => model.store.state.panes.map((p) => p.id);
+  model.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  // The left half of one pane opens the split there; the shown task moves right.
+  model.dropTask(2, 0);
+  assert.equal(host.request("open_task").task_id, 2);
+  await host.reply("open_task", taskView("two"));
+  assert.deepEqual(ids(), [2, 1]);
+  assert.equal(model.store.state.focus, 0);
+  // With two panes, a half's pane shows the dropped task.
+  model.dropTask(3, 1);
+  assert.equal(host.request("open_task").task_id, 3);
+  await waitFor(() => host.sentCount("close_view") === 1, "close_view");
+  await host.reply("open_task", taskView("three"));
+  assert.deepEqual(ids(), [2, 3]);
+  // A task in the other pane trades places, with no new view.
+  model.dropTask(2, 1);
+  assert.deepEqual(ids(), [3, 2]);
+  assert.equal(model.store.state.focus, 1);
+  assert.equal(host.count("open_task"), 0);
+  // Its own half only takes the focus.
+  model.dropTask(3, 0);
+  assert.deepEqual(ids(), [3, 2]);
+  assert.equal(model.store.state.focus, 0);
+});
+
+test("the drop side is the half of the panes under the pointer", async () => {
+  const { dropSide } = await import("../src/screens/rowDrag");
+  const panes = { left: 240, top: 10, width: 1000, height: 700 };
+  assert.equal(dropSide(panes, 300, 300), 0);
+  assert.equal(dropSide(panes, 1100, 300), 1);
+  assert.equal(dropSide(panes, 100, 300), null, "the sidebar is no drop target");
+  assert.equal(dropSide(panes, 600, 800), null);
 });

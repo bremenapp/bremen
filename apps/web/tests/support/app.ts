@@ -75,3 +75,9 @@ export function shutdownStatus(running = 0, creating = false): Record<string, un
 }
 export const hidden = (model: Model) => model.visibility(false, true);
 export const shown = (model: Model) => model.visibility(true, true);
+// The focused pane's task view: what the task screen reads and acts on.
+export function pane(model: Model) {
+  const view = model.focused();
+  if (!view) throw new Error("No task is open");
+  return view;
+}
