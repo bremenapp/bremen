@@ -60,7 +60,7 @@ export function Island({ model, quiet }: { model: AppModel; quiet: boolean }) {
     return (
       <div class="island-layer">
         <button type="button" ref={setShape} class={`island pill${done ? " done" : ""}`} onClick={() => open(first)}>
-          {done ? <span class="island-check"><Icon name="checkmark" size={10} weight={1.2} /></span>
+          {done ? <span class="island-check"><Icon name="checkmark" size={10} /></span>
             : <RoleTile symbol={first.requesting_role?.symbol ?? "compass"} size={20} solid />}
           <span class="island-title">{rowTitle(first)}</span>
           <span class="island-note">{note}</span>

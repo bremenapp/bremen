@@ -30,6 +30,8 @@ export interface RowProps {
   // A live Lead entry while the Lead itself thinks or works, not while it
   // waits on a role.
   readonly leadWorking: boolean;
+  // The live Lead entry while Auto's Lead has no approved team yet.
+  readonly choosingTeam: boolean;
   // The latest user message, which a delivered queued message moves into.
   readonly lastUser: boolean;
   // Told before a fold changes height, so the thread keeps its place.
@@ -59,10 +61,10 @@ export const Row = memo(function Row(props: RowProps) {
     </RowContext.Provider>
   );
 }, (a, b) => a.entry.revision === b.entry.revision && a.entry.id === b.entry.id && a.continues === b.continues
-  && a.joined === b.joined && a.doneShown === b.doneShown && a.alone?.id === b.alone?.id && a.alone?.name === b.alone?.name && a.opened === b.opened
+  && a.joined === b.joined && a.doneShown === b.doneShown && a.choosingTeam === b.choosingTeam && a.alone?.id === b.alone?.id && a.alone?.name === b.alone?.name && a.opened === b.opened
   && a.leadWorking === b.leadWorking && a.lastUser === b.lastUser);
 
-function content({ entry, continues, joined, alone, leadWorking, openRole, lastUser }: RowProps): JSX.Element {
+function content({ entry, continues, joined, alone, leadWorking, choosingTeam, openRole, lastUser }: RowProps): JSX.Element {
   const value = entry.value;
   if ("gap" in value) {
     return <div class="gap-line"><Icon name="triangle" size={11} />{value.gap.text}</div>;
@@ -77,7 +79,7 @@ function content({ entry, continues, joined, alone, leadWorking, openRole, lastU
     const words = <Markdown text={text} keepLines={text.length <= questionHeadingLength} />;
     return continues ? <div class="continuing">{words}</div> : <AuthorRow symbol="compass" name="Lead">{words}</AuthorRow>;
   }
-  if ("lead" in value) return <LeadView lead={value.lead._0} continues={continues} joined={joined} alone={alone} working={leadWorking} />;
+  if ("lead" in value) return <LeadView lead={value.lead._0} continues={continues} joined={joined} alone={alone} working={leadWorking} choosingTeam={choosingTeam} />;
   return <BranchView id={entry.id} branch={value.branch._0} summary={entry.summaryText} render={entry.render} openRole={openRole} />;
 }
 
@@ -101,12 +103,12 @@ export function AuthorRow({ symbol, name, accessory, pulled, working, children }
   );
 }
 
-function LeadView({ lead, continues, joined, alone, working }: {
-  lead: TrunkLead; continues: boolean; joined: boolean; alone: RoleIdentity | null; working: boolean;
+function LeadView({ lead, continues, joined, alone, working, choosingTeam }: {
+  lead: TrunkLead; continues: boolean; joined: boolean; alone: RoleIdentity | null; working: boolean; choosingTeam: boolean;
 }) {
   const row = useContext(RowContext);
   const list = (part: "all" | "leadIn" | "afterLeadIn") => (
-    <BlockList blocks={lead.blocks} live={lead.live} liveLabel={lead.liveLabel} part={part} />
+    <BlockList blocks={lead.blocks} live={lead.live} liveLabel={choosingTeam ? "Choosing a team" : lead.liveLabel} part={part} />
   );
   if (continues) return <div class="continuing">{list("all")}</div>;
   // Thinking or work before the first words folds onto the name line.
