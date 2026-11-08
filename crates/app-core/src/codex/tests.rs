@@ -354,11 +354,14 @@ fn execution_requires_the_trusted_resume_agent_hook_before_any_thread() {
     let session = p.connect();
     drop(session);
     for (mode, message) in [
-        ("hooks-off", "Codex hooks are turned off"),
-        ("hook-missing", "did not load the Bremen resume_agent hook"),
+        ("hooks-off", "Codex hooks are off"),
+        (
+            "hook-missing",
+            "did not load the hook that blocks resume_agent",
+        ),
         (
             "hook-untrusted",
-            "does not run the Bremen resume_agent hook as trusted",
+            "does not trust the hook that blocks resume_agent",
         ),
     ] {
         let mut p = Project::new(mode);

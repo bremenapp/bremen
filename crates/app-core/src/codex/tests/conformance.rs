@@ -109,22 +109,26 @@ fn codex_d_task_work_runs_freely() -> Result<()> {
     Ok(())
 }
 
-/// The installed app-server runs the session-flag `resume_agent` hook as
-/// trusted with Bremen's arguments alone. The same configuration and hook list
-/// pass the checks an execution runs before any thread starts.
-#[test]
-#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
-fn codex_resume_agent_hook_blocks_other_conversations() -> Result<()> {
+/// Runs the offline subagent fixture with Bremen's arguments, checks the
+/// settings it reads back before any thread, and returns its status line.
+fn subagent_fixture(
+    lead: bool,
+    verify: impl FnOnce(&serde_json::Value) -> Result<()>,
+) -> Result<String> {
     use std::io::{BufRead, BufReader, Write};
     use std::process::Stdio;
     let mut spec = ProcessCommand::new("codex".into());
-    crate::codex::resume_guard::apply(&mut spec);
+    if lead {
+        crate::codex::runtime::disable_lead_agents(&mut spec);
+    } else {
+        crate::codex::resume_guard::apply(&mut spec);
+    }
     let args: Vec<_> = spec
         .args
         .iter()
         .map(|arg| arg.to_str().map(str::to_owned))
         .collect::<Option<_>>()
-        .context("hook arguments must be UTF-8")?;
+        .context("fixture arguments must be UTF-8")?;
     let mut child = Command::new("/usr/bin/python3")
         .args([
             "-B",
@@ -136,13 +140,41 @@ fn codex_resume_agent_hook_blocks_other_conversations() -> Result<()> {
         .spawn()?;
     let mut stdin = child.stdin.take().context("missing fixture input")?;
     let mut lines = BufReader::new(child.stdout.take().context("missing fixture output")?).lines();
-    writeln!(stdin, "{}", serde_json::json!({ "args": args }))?;
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({ "args": args, "lead": lead })
+    )?;
     let read: serde_json::Value = serde_json::from_str(&lines.next().context("no settings")??)?;
-    crate::codex::resume_guard::verify_config(&read["config"])?;
-    crate::codex::resume_guard::verify_list(&read["hooks"])?;
+    verify(&read)?;
     writeln!(stdin, "verified")?;
     let status = lines.next().context("no fixture result")??;
-    ensure!(child.wait()?.success(), "offline hook fixture failed");
+    ensure!(child.wait()?.success(), "offline subagent fixture failed");
+    Ok(status)
+}
+
+/// The installed app-server runs the session-flag `resume_agent` hook as
+/// trusted with Bremen's arguments alone. The same configuration and hook list
+/// pass the checks an execution runs before any thread starts.
+#[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
+fn codex_resume_agent_hook_blocks_other_conversations() -> Result<()> {
+    let status = subagent_fixture(false, |read| {
+        crate::codex::resume_guard::verify_config(&read["config"])?;
+        crate::codex::resume_guard::verify_list(&read["hooks"])
+    })?;
     ensure!(status.contains("blocks resume_agent"), "{status}");
+    Ok(())
+}
+
+/// The Lead's arguments remove subagents even where the model selects its own
+/// multi-agent version, and pass the check the Lead runs before any thread.
+#[test]
+#[ignore = "offline CLI compatibility; run scripts/check-cli.sh"]
+fn codex_task_lead_runs_without_subagents() -> Result<()> {
+    let status = subagent_fixture(true, |read| {
+        crate::codex::runtime::lead_settings(&read["config"])
+    })?;
+    ensure!(status.contains("remove spawn_agent"), "{status}");
     Ok(())
 }

@@ -1,6 +1,8 @@
-"""Exercise the installed app-server's resume_agent hook against a loopback Responses fixture.
+"""Exercise the installed app-server's subagent boundaries against a loopback Responses fixture.
 
-Rust supplies only the hook arguments Bremen adds to an execution. One
+With `lead`, Rust supplies the Lead's arguments, and each mock model tries to
+spawn a subagent. Otherwise Rust supplies only the hook arguments Bremen adds
+to an execution. One
 app-server stores a conversation and exits. A second app-server, started with
 those arguments in the same isolated CODEX_HOME, reports its configuration and
 hooks, then runs one turn whose mock model tries to reopen the first
@@ -143,8 +145,8 @@ class AppServer:
                 assert 'error' not in value, value
                 return value['result']
 
-    def thread(self):
-        return self.request('thread/start', {'cwd': str(workspace), 'model': MODEL,
+    def thread(self, model=MODEL):
+        return self.request('thread/start', {'cwd': str(workspace), 'model': model,
             'modelProvider': 'fixture'})['thread']['id']
 
     def turn(self, thread, text):
@@ -167,7 +169,36 @@ class AppServer:
             self.child.wait()
 
 
+def lead():
+    """The Lead's arguments remove subagents for a v1 and a v2 model."""
+    lead = AppServer(fixture['args'])
+    try:
+        config = lead.request('config/read', {'includeLayers': False, 'cwd': str(workspace)})['config']
+        print(json.dumps({'config': config}), flush=True)
+        assert sys.stdin.readline().strip() == 'verified'
+        results = {}
+        for model, namespace, arguments in [
+            ('gpt-5.6-luna', 'multi_agent_v1', {'message': 'Answer and stop.'}),
+            ('gpt-6-luna', 'collaboration', {'task_name': 'child', 'message': 'Answer and stop.'}),
+        ]:
+            plan[:] = [lambda _: {'type': 'function_call', 'namespace': namespace, 'name': 'spawn_agent',
+                'arguments': json.dumps(arguments)}]
+            requests.clear()
+            lead.turn(lead.thread(model), TASK)
+            outputs = [item.get('output') for request in requests for item in request.get('input', [])
+                if item.get('type') == 'function_call_output']
+            results[model] = outputs
+            assert outputs == ['unsupported call: ' + namespace + 'spawn_agent'], results
+        assert lead.request('thread/loaded/list', {})['data'].__len__() == 2
+    finally:
+        lead.stop()
+    print(json.dumps({'status': 'Official app-server: the Lead arguments remove spawn_agent for multi-agent v1 and v2 models.'}))
+
+
 try:
+    if fixture.get('lead'):
+        lead()
+        sys.exit(0)
     other = AppServer([])
     try:
         foreign = other.thread()

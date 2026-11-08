@@ -49,15 +49,15 @@ pub(super) fn apply(spec: &mut ProcessCommand) {
 pub(super) fn verify_config(config: &Value) -> Result<()> {
     ensure!(
         config.pointer("/features/hooks").and_then(Value::as_bool) != Some(false),
-        "Codex hooks are turned off (features.hooks = false). Bremen needs them to block resume_agent, which can open and delete conversations outside this task. Turn Codex hooks back on, then retry."
+        "Codex hooks are off (features.hooks = false). Bremen needs hooks to block resume_agent, which can open and delete conversations outside this task. Turn Codex hooks on, then try again."
     );
     let declared = config
         .pointer("/hooks/PreToolUse/0")
-        .context("Codex did not load the Bremen resume_agent hook")?;
+        .context("Codex did not load the hook that blocks resume_agent")?;
     ensure!(
         declared.get("matcher").and_then(Value::as_str) == Some(MATCHER)
             && declared.pointer("/hooks/0/command").and_then(Value::as_str) == Some(COMMAND),
-        "Codex changed the Bremen resume_agent hook"
+        "Codex changed the hook that blocks resume_agent"
     );
     Ok(())
 }
@@ -72,14 +72,14 @@ pub(super) fn verify_list(list: &Value) -> Result<()> {
         .flatten()
         .flat_map(|entry| entry.get("hooks").and_then(Value::as_array).into_iter().flatten())
         .find(|hook| hook.get("key").and_then(Value::as_str) == Some(KEY))
-        .context("Codex did not list the Bremen resume_agent hook. Managed settings may allow only managed hooks.")?;
+        .context("Codex did not load the hook that blocks resume_agent. Turn Codex hooks on for this project and allow non-managed hooks, then try again.")?;
     ensure!(
         hook.get("enabled").and_then(Value::as_bool) == Some(true)
             && hook.get("trustStatus").and_then(Value::as_str) == Some("trusted")
             && hook.get("currentHash").and_then(Value::as_str) == Some(HASH)
             && hook.get("matcher").and_then(Value::as_str) == Some(MATCHER)
             && hook.get("command").and_then(Value::as_str) == Some(COMMAND),
-        "Codex does not run the Bremen resume_agent hook as trusted"
+        "Codex does not trust the hook that blocks resume_agent"
     );
     Ok(())
 }
