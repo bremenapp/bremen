@@ -90,7 +90,8 @@ fn standalone_chat_attachments_model_change_and_promotion_keep_the_same_history(
     assert_eq!(host.store.task_attachments(id)?.len(), 1);
     assert!(host.store.report(id)?.attempts.len() > old_attempts);
     assert!(host.store.report(id)?.totals.active_ms >= old_work_ms);
-    assert!(host.store.task_crew_revision(id)?.config.roles.len() > 1);
+    // Auto's Lead takes over alone and proposes the team.
+    assert_auto_awaits_approval(&host, id)?;
     assert_eq!(
         host.store
             .git_workspace(id)?
@@ -1347,7 +1348,8 @@ fn one_role_works_alone_in_a_git_folder_then_hands_to_a_team_in_place() -> Resul
     assert!(handed["run_error"].is_null(), "{handed}");
     approve_fixture_file(&mut host)?;
     assert!(!host.store.is_standalone_chat(id)?);
-    assert!(host.store.task_crew_revision(id)?.config.roles.len() > 1);
+    // Auto's Lead takes over alone and proposes the team.
+    assert_auto_awaits_approval(&host, id)?;
     assert_eq!(host.store.task(id)?.workspace, workspace);
     assert_eq!(
         host.store.git_workspace(id)?.unwrap().directory,
@@ -1398,7 +1400,7 @@ fn one_role_without_a_folder_works_in_its_own_folder() -> Result<()> {
         .any(|t| t["id"] == id
             && t["no_folder"] == true
             && t["alone"]["name"] == role.definition.name.as_str()));
-    // Auto without a folder is a team now, not the Lead alone.
+    // Auto without a folder is a task whose Lead proposes the team.
     let creation = host.dispatch(Request::NewTask {
         project: None,
         base: String::new(),
@@ -1410,7 +1412,20 @@ fn one_role_without_a_folder_works_in_its_own_folder() -> Result<()> {
     assert_eq!(created["state"], "ready", "{created}");
     let auto = created["result"]["task_id"].as_i64().unwrap();
     assert!(!host.store.is_standalone_chat(auto)?);
-    assert!(host.store.task_crew_revision(auto)?.config.roles.len() > 1);
+    assert_auto_awaits_approval(&host, auto)?;
     host.dispatch(Request::Shutdown {})?;
+    Ok(())
+}
+
+fn assert_auto_awaits_approval(host: &AppHost, id: i64) -> Result<()> {
+    let crew = host.store.task_crew_revision(id)?.config;
+    assert_eq!(crew.composition, app_core::CompositionKind::Auto);
+    assert_eq!(
+        crew.roles.len(),
+        1,
+        "the Lead alone until the user approves"
+    );
+    let flow = host.store.workflow(id)?.unwrap();
+    assert!(flow.auto_team.is_some_and(|auto| !auto.approved));
     Ok(())
 }

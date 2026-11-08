@@ -17,10 +17,14 @@ type Transitions = { startViewTransition?: (update: () => Promise<void>) => unkn
 // Runs `update`, which changes the page's state, as one animated move. The
 // update runs once the old page is captured, and only if `current` still says
 // it applies.
+// Reduce Motion, or no way to tell, keeps the page still.
+export function stillMotion(): boolean {
+  return globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? true;
+}
+
 export function fly(update: () => void, current: () => boolean): void {
   const page = globalThis.document as (Document & Transitions) | undefined;
-  const still = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? true;
-  if (!page?.startViewTransition || still) {
+  if (!page?.startViewTransition || stillMotion()) {
     update();
     return;
   }

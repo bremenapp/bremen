@@ -1,0 +1,42 @@
+/* A role's model and effort: Teams and the team proposal. */
+.model-name { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; min-width: 0; }
+.model-name-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.model-choice { display: inline-flex; align-items: center; gap: 7px; }
+
+/* The rail's width, stops and tint are set in RoleSettings.tsx. A still rail only shows. */
+.effort-rail { position: relative; height: 20px; flex: none; touch-action: none; outline: none; }
+.effort-track, .effort-fill {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  height: 4px;
+  border-radius: 4px;
+  transform: translateY(-50%);
+  transition: height var(--standard) var(--ease), width var(--standard) var(--ease);
+}
+.effort-track { width: 100%; background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.effort-rail.dragging .effort-track, .effort-rail.dragging .effort-fill { height: 8px; }
+.effort-stop { position: absolute; top: 8px; width: 4px; height: 4px; border-radius: 50%; background: color-mix(in srgb, var(--ink) 22%, transparent); }
+.effort-stop.passed { background: rgba(255, 255, 255, 0.9); }
+.effort-thumb {
+  position: absolute;
+  left: -8px;
+  top: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: var(--elevation-knob);
+  transition: transform var(--standard) var(--ease), width var(--standard) var(--ease), height var(--standard) var(--ease), left var(--standard) var(--ease), top var(--standard) var(--ease);
+}
+.effort-rail.dragging .effort-thumb { left: -10px; top: 0; width: 20px; height: 20px; }
+.effort-rail:focus-visible .effort-thumb { box-shadow: var(--elevation-knob), inset 0 0 0 1.5px var(--ink); }
+.effort-name { position: absolute; top: 34px; transform: translate(-50%, -50%); font-size: 12px; color: var(--fog); white-space: nowrap; }
+.effort-name.on { color: var(--ink); font-weight: 600; }
+.effort-rail.still { pointer-events: none; }
+.effort-rail.compact { height: 16px; }
+.effort-rail.compact .effort-track, .effort-rail.compact .effort-fill { height: 2px; }
+.effort-rail.compact .effort-stop { top: 6px; }
+.effort-rail.compact .effort-thumb { left: -5px; top: 3px; width: 10px; height: 10px; }
+.effort-rail.compact.dragging .effort-thumb { left: -6px; top: 2px; width: 12px; height: 12px; }
+.effort-rail.compact .effort-name { top: 28px; }

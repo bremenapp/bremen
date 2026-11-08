@@ -21,7 +21,7 @@ pub(crate) fn read(db: &rusqlite::Connection, id: i64) -> Result<Option<Workflow
     .transpose()
 }
 
-fn writable(db: &rusqlite::Connection, id: i64) -> Result<Task> {
+pub(super) fn writable(db: &rusqlite::Connection, id: i64) -> Result<Task> {
     let task = store::task(db, id)?;
     ensure!(matches!(task.state, TaskState::Ready | TaskState::Waiting),
         "stop and reconcile work, and explicitly resume cancellation before continuing orchestration");
@@ -267,6 +267,10 @@ impl Store {
             title: None,
             question_options: vec![],
             next_instruction: None,
+            team_proposal: None,
+            auto_team: (crew.config.composition == crate::CompositionKind::Auto)
+                .then(Default::default),
+            roster: None,
         };
         tx.execute(
             "INSERT INTO orchestrations VALUES(?1,1,?2)",
@@ -458,6 +462,18 @@ impl Store {
         next.active = None;
         // Re-editing an older applied message must not hide newer unsent input.
         next.user_message = Some(flow.user_message.unwrap_or(0).max(last));
+        // A reply to a team proposal that was not approved rejects it; the
+        // Lead reads the reply and proposes again.
+        if let (Some(_), Some(auto)) = (&next.team_proposal, next.auto_team.as_mut()) {
+            auto.rejected = true;
+            store::audit(
+                &tx,
+                task.id,
+                None,
+                "team_proposal_rejected",
+                &json!({"through": last}),
+            )?;
+        }
         tx.execute(
             "UPDATE user_messages SET status='applied' WHERE task_id=?1 AND status='pending'",
             [task.id],

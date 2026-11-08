@@ -194,6 +194,9 @@ pub enum CompositionKind {
     #[serde(rename = "saved_team")]
     Saved,
     AdHoc,
+    /// Started by Auto: the Lead alone until the user approves its proposed
+    /// team, then the approved roles as the next revision of the same team.
+    Auto,
 }
 
 fn definition(config: &CrewConfig, role: &CrewRole) -> Result<RoleDefinition> {
@@ -267,7 +270,43 @@ fn insert(db: &Connection, definition: RoleDefinition) -> Result<RoleRevision> {
     Ok(role)
 }
 
-fn current(db: &Connection, id: i64) -> Result<RoleRevision> {
+/// The rules for a new library role, shared by Teams and Auto's approval.
+pub(crate) fn create_role_in(
+    db: &Connection,
+    definition: RoleDefinition,
+    catalog: &[ModelCapabilities],
+) -> Result<RoleRevision> {
+    ensure!(
+        definition.name != "Lead",
+        "Lead is a built-in role. Edit the existing Lead role."
+    );
+    model_execution(
+        definition
+            .model
+            .as_ref()
+            .context("choose a model for the role")?,
+        &ExecutionPreferences {
+            speed: definition.speed,
+            model: Preference::Auto,
+            effort: definition
+                .effort
+                .clone()
+                .map_or(Preference::Auto, Preference::Fixed),
+        },
+        catalog,
+    )?;
+    insert(db, definition)
+}
+
+/// Every role not deleted, at its current revision.
+pub(crate) fn library(db: &Connection) -> Result<Vec<RoleRevision>> {
+    db.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .map(|r| store::decode(r?))
+        .collect()
+}
+
+pub(crate) fn current(db: &Connection, id: i64) -> Result<RoleRevision> {
     store::decode(db.query_row("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.id=?1 AND a.deleted=0", [id], |r| r.get(0)).context("role is missing or deleted")?)
 }
 
@@ -527,38 +566,14 @@ fn compose_revisions(
                 "choose a model for each selected role before creating an ad-hoc task"
             );
         }
-        let id = format!("role-{}", reference.id);
         if lead_id == reference.id {
-            config.orchestrator = Some(id.clone());
+            config.orchestrator = Some(format!("role-{}", reference.id));
         }
-        let mut functions = Vec::new();
-        for function in &role.definition.functions {
-            let function = CrewFunction {
-                id: format!("{id}/{}", function.id),
-                name: function.name.clone(),
-                instructions: function.instructions.clone(),
-                execution: function.calls_model.then(ExecutionOverrides::default),
-            };
-            functions.push(function.id.clone());
-            config.functions.push(function);
-        }
-        config.roles.push(CrewRole {
-            requires_computer_use: role.definition.requires_computer_use,
-            fresh_session: role.definition.fresh_session,
-
-            symbol: role.definition.symbol,
-            definition: Some(*reference),
-            effort_requires_selection: false,
-            id,
-            name: role.definition.name,
-            instructions: role.definition.instructions,
-            required: lead_id == reference.id
-                || models
-                    .and_then(|values| values.iter().find(|v| v.role == *reference))
-                    .is_some_and(|v| v.required),
-            execution: overrides(execution),
-            functions,
-        });
+        let required = lead_id == reference.id
+            || models
+                .and_then(|values| values.iter().find(|v| v.role == *reference))
+                .is_some_and(|v| v.required);
+        add_member(&mut config, role, execution, required);
     }
     ensure!(
         config.orchestrator.is_some(),
@@ -566,6 +581,40 @@ fn compose_revisions(
     );
     config.validate()?;
     Ok(config)
+}
+
+/// Add a library role to a composition with the given execution values.
+pub(crate) fn add_member(
+    config: &mut CrewConfig,
+    role: RoleRevision,
+    execution: ExecutionPreferences,
+    required: bool,
+) {
+    let id = format!("role-{}", role.reference.id);
+    let mut functions = Vec::new();
+    for function in &role.definition.functions {
+        let function = CrewFunction {
+            id: format!("{id}/{}", function.id),
+            name: function.name.clone(),
+            instructions: function.instructions.clone(),
+            execution: function.calls_model.then(ExecutionOverrides::default),
+        };
+        functions.push(function.id.clone());
+        config.functions.push(function);
+    }
+    config.roles.push(CrewRole {
+        requires_computer_use: role.definition.requires_computer_use,
+        fresh_session: role.definition.fresh_session,
+        symbol: role.definition.symbol,
+        definition: Some(role.reference),
+        effort_requires_selection: false,
+        id,
+        name: role.definition.name,
+        instructions: role.definition.instructions,
+        required,
+        execution: overrides(execution),
+        functions,
+    });
 }
 
 #[derive(Serialize, Deserialize)]
@@ -635,17 +684,32 @@ pub(crate) fn snapshot(
     selected: &[RoleRef],
     planner: Option<i64>,
 ) -> Result<CrewRef> {
-    ad_hoc(db, selected, Leader::Lead(planner))
+    ad_hoc(db, selected, Leader::Lead(planner), CompositionKind::AdHoc)
 }
 
 /// One role working alone, pinned like an ad hoc selection.
 pub(crate) fn alone(db: &Connection, role: RoleRef) -> Result<CrewRef> {
-    ad_hoc(db, &[role], Leader::Alone)
+    ad_hoc(db, &[role], Leader::Alone, CompositionKind::AdHoc)
 }
 
-fn ad_hoc(db: &Connection, selected: &[RoleRef], lead: Leader) -> Result<CrewRef> {
+/// Auto: the Lead alone until the user approves the team it proposes.
+pub(crate) fn auto(db: &Connection, lead: RoleRef) -> Result<CrewRef> {
+    ad_hoc(
+        db,
+        &[lead],
+        Leader::Lead(Some(lead.id)),
+        CompositionKind::Auto,
+    )
+}
+
+fn ad_hoc(
+    db: &Connection,
+    selected: &[RoleRef],
+    lead: Leader,
+    composition: CompositionKind,
+) -> Result<CrewRef> {
     let mut config = compose(db, "Ad hoc roles".into(), selected, lead, None, &[])?;
-    config.composition = CompositionKind::AdHoc;
+    config.composition = composition;
     let crew = crate::crews::insert(db, config)?;
     db.execute("UPDATE teams SET ad_hoc=1 WHERE id=?1", [crew.reference.id])?;
     Ok(crew.reference)
@@ -787,7 +851,7 @@ pub(crate) fn refresh_role_crews(db: &Connection, roles: &[RoleRevision]) -> Res
 
 impl Store {
     pub fn roles(&self) -> Result<Vec<RoleRevision>> {
-        self.db.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?.query_map([], |r| r.get::<_,String>(0))?.map(|r| store::decode(r?)).collect()
+        library(&self.db)
     }
 
     pub fn role_revision(&self, reference: RoleRef) -> Result<RoleRevision> {
@@ -804,12 +868,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut q=tx.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?;
-        let mut roles = q
-            .query_map([], |r| r.get::<_, String>(0))?
-            .map(|raw| store::decode::<RoleRevision>(raw?))
-            .collect::<Result<Vec<_>>>()?;
-        drop(q);
+        let mut roles = library(&tx)?;
         let mut changed = Vec::new();
         for definition in RoleDefinition::defaults()? {
             if let Some(role) = roles
@@ -930,29 +989,10 @@ impl Store {
         definition: RoleDefinition,
         catalog: &[ModelCapabilities],
     ) -> Result<RoleRevision> {
-        ensure!(
-            definition.name != "Lead",
-            "Lead is a built-in role. Edit the existing Lead role."
-        );
-        model_execution(
-            definition
-                .model
-                .as_ref()
-                .context("choose a model for the role")?,
-            &ExecutionPreferences {
-                speed: definition.speed,
-                model: Preference::Auto,
-                effort: definition
-                    .effort
-                    .clone()
-                    .map_or(Preference::Auto, Preference::Fixed),
-            },
-            catalog,
-        )?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let role = insert(&tx, definition)?;
+        let role = create_role_in(&tx, definition, catalog)?;
         tx.commit()?;
         Ok(role)
     }

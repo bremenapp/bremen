@@ -163,6 +163,8 @@ fn a_resumed_lead_does_not_resend_its_previous_report_as_instructions() -> Resul
     f.store
         .send_message(f.flow.task_id, "smoke-answer", answer)?;
     assert!(f.store.apply_pending_messages(&mut f.flow)?);
+    // The resumed session already received the team roster.
+    f.flow.roster = Some(f.flow.crew);
     let crew = f.store.task_crew_revision(f.flow.task_id)?;
     let request = storage::lead_request(&crew, &f.flow, &f.flow.feedback)?;
     let (after, ids) = prompt::build(&f.store, &f.flow, &request, true, true)?;
@@ -204,7 +206,7 @@ fn completion_protocol_is_attached_to_the_lead_not_delegated_roles() -> Result<(
     assert!(
         !prompt::session_rules(&assignment, &crew.config)?.contains("Task completion protocol:")
     );
-    let finish = crate::role_tools::specs(&crew.config)
+    let finish = crate::role_tools::specs(false)
         .into_iter()
         .find(|spec| spec["name"] == crate::role_tools::FINISH)
         .unwrap();
@@ -229,43 +231,36 @@ fn completion_protocol_is_attached_to_the_lead_not_delegated_roles() -> Result<(
 }
 
 #[test]
-fn review_is_optional_and_required_is_only_a_tool_description() -> Result<()> {
+fn review_is_optional_and_required_is_only_a_roster_mark() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let crew = f.store.task_crew_revision(f.flow.task_id)?;
-    let specs = crate::role_tools::specs(&crew.config);
+    let specs = crate::role_tools::specs(false);
     let lead = crew.config.orchestrator.as_deref().unwrap();
     let roles: Vec<_> = crew.config.roles.iter().filter(|r| r.id != lead).collect();
     assert!(
         roles.len() < crew.config.roles.len(),
         "The fixture crew has a lead"
     );
-    assert_eq!(
-        specs.len(),
-        roles.len() + 5,
-        "The lead is not its own role tool"
-    );
-    let lead_tool =
-        crate::role_tools::name(crew.config.roles.iter().position(|r| r.id == lead).unwrap());
-    assert!(specs.iter().all(|s| s["name"] != lead_tool.as_str()));
+    // One role tool however large the team; no spec names a role.
+    assert_eq!(specs.len(), 6);
+    assert!(specs
+        .iter()
+        .all(|s| roles.iter().all(|r| !s.to_string().contains(&r.name))));
     let call = crate::role_tools::Call {
         receipt: json!(1),
-        name: lead_tool,
-        arguments: json!({"instructions":"Do the whole task", "purpose":"work"}),
+        name: crate::role_tools::CALL.into(),
+        arguments: json!({"role":lead,"instructions":"Do the whole task", "purpose":"work"}),
     };
     assert!(crate::orchestration::workflow::role_request(&crew, &f.flow, &call).is_err());
-    for (role, spec) in roles.into_iter().zip(&specs) {
-        assert_eq!(
-            spec["description"]
-                .as_str()
-                .unwrap()
-                .contains("the user marked this role as required for this team"),
-            role.required
-        );
-        assert_eq!(
-            spec["inputSchema"]["required"],
-            json!(["instructions", "purpose"])
-        );
+    let roster = super::auto_team::team_roster(&crew.config);
+    for role in roles {
+        let line = roster
+            .lines()
+            .find(|l| l.starts_with(&format!("- {} ", role.id)))
+            .unwrap();
+        assert_eq!(line.contains("(required)"), role.required);
     }
+    assert!(!roster.contains(&format!("- {lead} ")));
     f.store.finish_workflow(&mut f.flow)?;
     assert_eq!(f.store.task(f.flow.task_id)?.state, TaskState::Completed);
     Ok(())
@@ -277,8 +272,8 @@ fn lead_can_choose_a_review_role_and_the_app_only_validates_its_settings() -> Re
     let crew = f.store.task_crew_revision(f.flow.task_id)?;
     let call = |role: &str, purpose: &str| crate::role_tools::Call {
         receipt: json!(1),
-        name: crate::role_tools::name(crew.config.roles.iter().position(|r| r.id == role).unwrap()),
-        arguments: json!({"instructions":"Keep the actual report", "purpose":purpose}),
+        name: crate::role_tools::CALL.into(),
+        arguments: json!({"role":role,"instructions":"Keep the actual report", "purpose":purpose}),
     };
     crate::orchestration::workflow::role_request(
         &crew,
@@ -430,7 +425,7 @@ fn role_inputs_apply_the_current_report_contract_without_rewriting_instructions(
     for purpose in [Purpose::ReadOnly, Purpose::Review, Purpose::Work] {
         let call = crate::role_tools::Call {
             receipt: json!(1),
-            name: crate::role_tools::name(index),
+            name: format!("team_role_{index}"),
             arguments: json!({"instructions":instructions,"purpose":purpose}),
         };
         let request = workflow::role_request(&crew, &f.flow, &call)?;
@@ -1160,5 +1155,123 @@ fn restored_files_continue_with_a_notice_once_per_lead_and_writer_conversation()
         .contains("[Bremen workspace restore] Undid the file restore"));
     assert_eq!(prompt.input.workspace_restore_checkpoint, Some(undo.id));
     assert_eq!(fs::read(task.workspace.join("file"))?, b"after\n");
+    Ok(())
+}
+
+#[test]
+fn team_call_resolves_one_team_role_by_id_or_name_and_keeps_legacy_calls() -> Result<()> {
+    let f = Fixture::try_new()?;
+    let crew = f.store.task_crew_revision(f.flow.task_id)?;
+    let call = |name: &str, role: &str| crate::role_tools::Call {
+        receipt: json!(1),
+        name: name.into(),
+        arguments: json!({"role":role,"instructions":"Build it","purpose":"work"}),
+    };
+    let request = |c| workflow::role_request(&crew, &f.flow, &c);
+    let tool = crate::role_tools::CALL;
+    assert_eq!(
+        request(call(tool, "implementation"))?.role,
+        "implementation"
+    );
+    assert_eq!(request(call(tool, "coding"))?.role, "implementation");
+    let error = request(call(tool, "Motion")).unwrap_err().to_string();
+    assert!(error.contains("implementation Coding") && !error.contains("orchestrator"));
+    assert!(request(call(tool, "orchestrator")).is_err());
+    assert!(request(call(tool, "Lead")).is_err());
+    let mut twice = crew.clone();
+    twice.config.roles[2].name = "Coding".into();
+    assert!(workflow::role_request(&twice, &f.flow, &call(tool, "Coding")).is_err());
+    // A session started before team_call still calls roles by position.
+    let index = crew
+        .config
+        .roles
+        .iter()
+        .position(|r| r.id == "verification")
+        .unwrap();
+    let legacy = crate::role_tools::Call {
+        receipt: json!(1),
+        name: format!("team_role_{index}"),
+        arguments: json!({"instructions":"Check it","purpose":"review"}),
+    };
+    assert_eq!(request(legacy)?.role, "verification");
+    assert!(crate::role_tools::legacy_index("team_role_").is_none());
+    assert!(crate::role_tools::legacy_index("team_role_x1").is_none());
+    Ok(())
+}
+
+#[test]
+fn the_lead_gets_the_roster_in_full_and_again_only_when_the_team_changes() -> Result<()> {
+    let mut f = Fixture::try_new()?;
+    let request = f.flow.source.clone();
+    let (fresh, _) = prompt::build(&f.store, &f.flow, &request, true, false)?;
+    assert!(
+        fresh.input.pieces.contains_key("roster") && fresh.text.contains("- implementation Coding")
+    );
+    f.flow.roster = Some(f.flow.crew);
+    let (resumed, _) = prompt::build(&f.store, &f.flow, &request, true, true)?;
+    assert!(!resumed.input.pieces.contains_key("roster"));
+    // A changed team copy reaches a resumed session on its next input.
+    f.flow.roster = Some(crate::CrewRef {
+        id: f.flow.crew.id,
+        revision: f.flow.crew.revision - 1,
+    });
+    let (changed, _) = prompt::build(&f.store, &f.flow, &request, true, true)?;
+    assert!(changed.input.pieces.contains_key("roster"));
+    let (worker, _) = prompt::build(&f.store, &f.flow, &request, false, false)?;
+    assert!(!worker.input.pieces.contains_key("roster"));
+    Ok(())
+}
+
+/// Bytes the Lead receives about its team on a first request: the tool specs
+/// plus the roster, against the per-role tools this replaced. Run with
+/// `--nocapture` to read the numbers.
+#[test]
+fn team_call_input_size_against_per_role_tools() -> Result<()> {
+    let f = Fixture::try_new()?;
+    let old = |crew: &CrewConfig| -> usize {
+        let lead = crew.orchestrator.as_deref();
+        let roles: Vec<_> = crew.roles.iter().enumerate().filter(|(_, r)| lead != Some(r.id.as_str())).map(|(index, role)| {
+            let instructions = super::auto_team::summary(&role.instructions);
+            let required = if role.required { "\nthe user marked this role as required for this team" } else { "" };
+            json!({"name":format!("team_role_{index}"),"description":format!("{}: {}{}\nSpecify the result you need and the relevant paths or references.", role.name, instructions, required),
+                "inputSchema":{"type":"object","properties":{
+                    "instructions":{"type":"string","description":"Instructions for this role"},
+                    "purpose":{"type":"string","enum":["work","read_only","review"]}},
+                    "required":["instructions","purpose"],"additionalProperties":false}})
+        }).collect();
+        let shared = crate::role_tools::specs(false)
+            .into_iter()
+            .skip(1)
+            .collect::<Vec<_>>();
+        serde_json::to_vec(&roles).unwrap().len() + serde_json::to_vec(&shared).unwrap().len()
+    };
+    let new = |crew: &CrewConfig| -> usize {
+        serde_json::to_vec(&crate::role_tools::specs(false))
+            .unwrap()
+            .len()
+            + super::auto_team::team_roster(crew).len()
+    };
+    let all = CrewConfig::starter("All".into(), true)?;
+    assert!(
+        new(&all) < old(&all),
+        "a full team costs less than per-role tools"
+    );
+    for crew in f
+        .store
+        .saved_crews()?
+        .into_iter()
+        .map(|c| c.config)
+        .chain([all])
+    {
+        println!(
+            "{}: per-role tools {} bytes, team_call + roster {} bytes",
+            crew.name,
+            old(&crew),
+            new(&crew)
+        );
+    }
+    let auto = serde_json::to_vec(&crate::role_tools::specs(true))?.len()
+        + super::auto_team::library_roster(&f.store.roles()?).len();
+    println!("Auto before approval: team_call + team_propose + library {auto} bytes");
     Ok(())
 }

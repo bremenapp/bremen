@@ -316,6 +316,14 @@ impl CrewConfig {
         Ok(())
     }
 
+    /// The roles the Lead can call: every role but the Lead itself.
+    pub(crate) fn callable_roles(&self) -> impl Iterator<Item = &CrewRole> {
+        let lead = self.orchestrator.as_deref();
+        self.roles
+            .iter()
+            .filter(move |r| Some(r.id.as_str()) != lead)
+    }
+
     pub(crate) fn role(&self, id: &str) -> Result<&CrewRole> {
         self.roles
             .iter()
@@ -772,6 +780,10 @@ pub enum CrewSelection {
         roles: Vec<RoleRef>,
         planner: Option<i64>,
     },
+    /// The Lead alone; it proposes the team and the user approves it.
+    Auto {
+        lead: RoleRef,
+    },
 }
 
 impl CrewSelection {
@@ -793,6 +805,7 @@ pub(crate) fn select(db: &Connection, crew: &CrewSelection) -> Result<CrewRef> {
             Ok(*crew)
         }
         CrewSelection::AdHoc { roles, planner } => crate::roles::snapshot(db, roles, *planner),
+        CrewSelection::Auto { lead } => crate::roles::auto(db, *lead),
     }
 }
 

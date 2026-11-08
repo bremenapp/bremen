@@ -1,7 +1,7 @@
 //! Account removal edits current settings only; task and attempt history is immutable.
 use crate::store;
 use crate::store::Store;
-use crate::{CrewConfig, ModelId, Preference, RoleRef, RoleRevision};
+use crate::{CrewConfig, ModelId, Preference, RoleRef};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -60,15 +60,10 @@ impl CrewConfig {
     }
 }
 
-fn roles(db: &Connection) -> Result<Vec<RoleRevision>> {
-    db.prepare("SELECT r.data FROM roles a JOIN role_revisions r ON r.role_id=a.id AND r.revision=a.revision WHERE a.deleted=0 ORDER BY a.id")?
-        .query_map([], |r| r.get::<_, String>(0))?.map(|r| store::decode(r?)).collect()
-}
-
 fn uses(db: &Connection, provider: &str, account: &str) -> Result<Vec<AccountUse>> {
     let mut uses = Vec::new();
     let belongs = |model: &&ModelId| matches(model, provider, account);
-    for role in roles(db)? {
+    for role in crate::roles::library(db)? {
         if let Some(model) = role.definition.model.as_ref().filter(belongs) {
             uses.push(AccountUse::RoleModel {
                 role: role.reference,
@@ -156,7 +151,7 @@ impl Store {
             );
         }
         let mut revisions = Vec::new();
-        for mut role in roles(&tx)? {
+        for mut role in crate::roles::library(&tx)? {
             let before = role.definition.clone();
             if role
                 .definition

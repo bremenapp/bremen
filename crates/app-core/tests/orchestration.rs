@@ -1946,3 +1946,195 @@ fn quota_authorization_fallback_reaches_the_lead_and_saved_role_report() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn auto_proposes_a_team_the_user_rejects_then_approves_once_and_the_lead_calls_it() -> Result<()> {
+    let which = Provider::Codex;
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[which])?;
+    let model = models.catalog[0].model.clone();
+    let effort = Effort::Level("high".into());
+    for role in p.store.roles()? {
+        let mut definition = role.definition;
+        definition.model = Some(model.clone());
+        definition.effort = Some(effort.clone());
+        p.store
+            .update_role(role.reference, definition, &models.catalog)?;
+    }
+    let library = p.store.roles()?;
+    let id = |name: &str| {
+        library
+            .iter()
+            .find(|r| r.definition.name == name)
+            .unwrap()
+            .reference
+    };
+    let (lead, coding) = (id("Lead"), id("Coding"));
+    let workspace = p.root.path().join("auto");
+    fs::create_dir(&workspace)?;
+    p.task = p.store.create_task_with_crew(
+        "Redo the onboarding animation",
+        &workspace,
+        &app_core::CrewSelection::Auto { lead },
+    )?;
+    p.workspace = workspace;
+    let crew = p.store.task_crew_revision(p.task.id)?;
+    assert_eq!(
+        crew.config.roles.len(),
+        1,
+        "Auto starts with the Lead alone"
+    );
+    let lead_id = crew.config.orchestrator.clone().unwrap();
+    p.store.start_workflow(
+        p.task.id,
+        flow::ModelRequest::configured(&crew, &lead_id, None, "Go".into(), "User request".into())?,
+    )?;
+    let coding_id = format!("role-{}", coding.id);
+    let propose =
+        |roles: serde_json::Value| json!({"name":"team_propose","arguments":{"roles":roles}});
+    script(
+        &p,
+        which,
+        json!({
+            lead_id: [
+                {"calls":[
+                    {"name":"team_call","arguments":{"role":"Coding","instructions":"Start","purpose":"work"}},
+                    propose(json!([{"role_id":lead.id,"reason":"Coordinates"}])),
+                    propose(json!([
+                        {"role_id":coding.id,"reason":"Builds the screens"},
+                        {"name":"Motion","instructions":"Tune how screens enter","symbol":"pen","model":model.model,"effort":"high","reason":"Owns timing"}]))
+                ],"record_input":true,"text":"Proposed"},
+                {"calls":[propose(json!([
+                    {"role_id":coding.id,"reason":"Builds the screens"},
+                    {"name":"Design","instructions":"Tune how screens enter","symbol":"brush","model":"unknown","reason":"Owns timing"}]))
+                ],"record_input":true,"text":"Proposed again"},
+                {"calls":[
+                    {"name":"team_propose","arguments":{"roles":[{"role_id":coding.id,"reason":"Late"}]}},
+                    {"name":"team_call","arguments":{"role":"Coding","instructions":"Build it","purpose":"work"}},
+                    {"name":"team_finish","arguments":{}}
+                ],"record_input":true,"text":"Done"}
+            ],
+            coding_id: [{"text":"Built"}]
+        }),
+    )?;
+    let question = flow::Status::AwaitingInput("Team for this task".into());
+    assert_eq!(models.advance(&mut p, &mut Host::new())?, question);
+    let replies = results(&p, which)?;
+    assert_eq!(
+        replies
+            .iter()
+            .map(|r| succeeded(which, r))
+            .collect::<Vec<_>>(),
+        [false, false, true],
+        "team_call waits for approval and the Lead cannot be proposed: {replies:?}"
+    );
+    let inputs = evidence(&p, which, "crew-inputs")?;
+    assert!(inputs.contains("Role library") && inputs.contains(&format!("role_id={}", coding.id)));
+    assert!(
+        inputs.contains("This turn ends with team_propose")
+            && !inputs.contains("call team_finish before")
+    );
+    let history = p.store.timeline(p.task.id, None, 200)?;
+    assert!(history
+        .entries
+        .iter()
+        .any(|e| e.text == "Team for this task" && e.detail.contains("Motion (new): Owns timing")));
+    let flow = p.store.workflow(p.task.id)?.unwrap();
+    let proposal = flow.team_proposal.clone().unwrap();
+    assert_eq!(proposal.roles[1].role, None);
+    assert_eq!(proposal.roles[1].model.as_ref(), Some(&model));
+
+    // Rejecting is a reply with the reason; the Lead proposes again.
+    p.store.send_message_at(
+        p.task.id,
+        "reject",
+        "Call the timing role Design",
+        Some(flow.revision),
+    )?;
+    assert_eq!(models.advance(&mut p, &mut Host::new())?, question);
+    let second = evidence(&p, which, "crew-inputs")?;
+    let second = second.lines().nth(1).unwrap();
+    assert!(
+        second.contains("did not approve the proposed team")
+            && second.contains("Call the timing role Design")
+    );
+    let flow = p.store.workflow(p.task.id)?.unwrap();
+    let proposal = flow.team_proposal.clone().unwrap();
+    assert_eq!(
+        proposal.roles[1].model, None,
+        "an unknown model is left for the user"
+    );
+    let rejected: i64 = rusqlite::Connection::open(&p.db)?.query_row(
+        "SELECT count(*) FROM events WHERE task_id=?1 AND kind='team_proposal_rejected'",
+        [p.task.id],
+        |r| r.get(0),
+    )?;
+    assert_eq!(rejected, 1);
+
+    // Approve once: the new role joins the library under a free name.
+    let approval: flow::TeamApproval = serde_json::from_value(json!({"roles":[
+        {"proposed":0,"model":model,"effort":effort},
+        {"proposed":1,"model":model,"effort":effort}]}))?;
+    let missing: flow::TeamApproval = serde_json::from_value(json!({"roles":[
+        {"proposed":1,"model":{"provider":"none","account":"none","product":"none","model":"none"},"effort":effort}]}))?;
+    assert!(p
+        .store
+        .approve_team(p.task.id, flow.revision, &missing, &models.catalog)
+        .is_err());
+    assert!(
+        p.store
+            .roles()?
+            .iter()
+            .all(|r| r.definition.name != "Design 2"),
+        "a failed approval saves nothing"
+    );
+    p.store
+        .approve_team(p.task.id, flow.revision, &approval, &models.catalog)?;
+    let revision = p.store.workflow(p.task.id)?.unwrap().revision;
+    assert!(p
+        .store
+        .approve_team(p.task.id, revision, &approval, &models.catalog)
+        .is_err());
+    assert!(p
+        .store
+        .roles()?
+        .iter()
+        .any(|r| r.definition.name == "Design 2"));
+    let team = p.store.task_crew_revision(p.task.id)?;
+    assert_eq!(
+        team.config
+            .roles
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Lead", "Coding", "Design 2"]
+    );
+    assert_eq!(
+        team.reference.id, crew.reference.id,
+        "the approval is the task team's next revision"
+    );
+
+    // The resumed Lead gets the new roster and the approval, then calls the team.
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Completed
+    );
+    let third = evidence(&p, which, "crew-inputs")?;
+    let third = third.lines().nth(2).unwrap();
+    assert!(
+        third.contains("Team roster")
+            && third.contains("Design 2")
+            && third.contains("Approved team: Coding, Design 2")
+    );
+    assert!(!third.contains("Role library"));
+    let replies = results(&p, which)?;
+    assert_eq!(
+        replies[replies.len() - 3..]
+            .iter()
+            .map(|r| succeeded(which, r))
+            .collect::<Vec<_>>(),
+        [false, true, true],
+        "a second proposal is refused once the team is approved: {replies:?}"
+    );
+    Ok(())
+}

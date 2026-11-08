@@ -1153,30 +1153,26 @@ impl AppHost {
         self.home(None)
     }
 
-    fn automatic_crew(&self) -> Result<CrewSelection> {
-        let roles = self.store.roles()?;
+    /// The default team's Lead role: One model's role and Auto's proposer.
+    pub(super) fn default_lead(&self) -> Result<RoleRef> {
         let team = self.store.default_crew()?;
-        let lead = team
-            .config
+        team.config
             .roles
             .iter()
             .find(|role| Some(role.id.as_str()) == team.config.orchestrator.as_deref())
             .context("The default team has no Lead")?
             .definition
-            .context("The Lead role is missing")?;
-        let selected = roles
-            .into_iter()
-            .filter(app_core::RoleRevision::runnable)
-            .map(|r| r.reference)
-            .collect::<Vec<_>>();
+            .context("The Lead role is missing")
+    }
+
+    /// Auto: the Lead alone, proposing the team for the user to approve.
+    fn auto_crew(&self) -> Result<CrewSelection> {
+        let lead = self.default_lead()?;
         ensure!(
-            selected.iter().any(|r| r.id == lead.id),
+            self.store.role_revision(lead)?.runnable(),
             "Connect Claude or Codex to configure the Lead model"
         );
-        Ok(CrewSelection::AdHoc {
-            roles: selected,
-            planner: Some(lead.id),
-        })
+        Ok(CrewSelection::Auto { lead })
     }
 
     pub(super) fn create_task(
@@ -1619,7 +1615,7 @@ impl AppHost {
                         && snapshot.workflow_revision == revision,
                     "Finish the chat turn and reload it before making it a task"
                 );
-                let selection = self.automatic_crew()?;
+                let selection = self.auto_crew()?;
                 // Handing over in place checks this inside its own transaction.
                 let Some(project) = project else {
                     self.store.hand_to_team(task_id, revision, &selection)?;
@@ -1662,7 +1658,7 @@ impl AppHost {
                         .context("Choose a Git repository folder")?;
                 }
                 let selection = match who {
-                    Who::Auto => self.automatic_crew()?,
+                    Who::Auto => self.auto_crew()?,
                     Who::Team { id } => CrewSelection::Saved {
                         crew: self
                             .store
