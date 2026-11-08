@@ -24,6 +24,8 @@ import { lastSpan, OVERSCAN, RowHeights, sameSpan, spanOf, union, type Span } fr
 const PAGE = 40;
 // An outline tick puts its message this far below the top of the view.
 const TICK_MARGIN = 16;
+// WebKit's smooth scroll ends within this time; until then a held view aims it again.
+const SMOOTH_MS = 1000;
 // Product decision: find keeps its current match this far inside the view's
 // edges, else centres it.
 const FIND_MARGIN = 40;
@@ -141,6 +143,9 @@ export function Thread({ task, alone, openRole, result }: {
     current.tops = heights.tops(current.ids);
     if (rows[0]) current.base = placeOf(rows[0], element) - current.tops[current.span.start]!;
 
+    const going = heading.current && rowOf(heading.current.id);
+    if (going && Math.abs(tickTop(going, element) - heading.current!.top) > 1) smoothTo(going);
+
     markTops.current = marksNow.current.map((mark) => positionOf(mark.id) ?? 0);
     setOutlined(outlineShown(element.scrollHeight, element.clientHeight, marksNow.current.length));
     read();
@@ -166,9 +171,14 @@ export function Thread({ task, alone, openRole, result }: {
     let next = view.following
       ? lastSpan(current.tops, element.clientHeight + over)
       : spanOf(current.tops, top - over, top + element.clientHeight + over);
-    // Rows from one end of the reader's selection to the other, and the row
-    // holding keyboard focus, stay drawn, so a drag never loses its start.
-    for (const held of [selectedSpan(inner, current.indexOf), rowSpan(document.activeElement, inner, current.indexOf)]) {
+    // Rows from one end of the reader's selection to the other, the row
+    // holding keyboard focus and the row a smooth move heads for stay drawn,
+    // so a drag never loses its start.
+    const headed = heading.current ? current.indexOf.get(heading.current.id) : undefined;
+    for (const held of [
+      selectedSpan(inner, current.indexOf), rowSpan(document.activeElement, inner, current.indexOf),
+      headed === undefined ? null : { start: headed, end: headed + 1 },
+    ]) {
       if (held) next = union(next, held);
     }
     if (!sameSpan(next, current.span)) draw(next);
@@ -182,9 +192,44 @@ export function Thread({ task, alone, openRole, result }: {
     const top = tickTop(row, element);
     if (stillMotion()) return view.move(element, top);
     const from = element.scrollTop;
+    claim(row);
     view.move(element, top - Math.sign(top - from) * Math.min(Math.abs(top - from), element.clientHeight / 2));
-    // A frame later, once the rows around it have their heights.
-    requestAnimationFrame(() => element.scrollTo({ top: tickTop(row, element), behavior: "smooth" }));
+    // A frame later, once the rows around it have their heights; by then
+    // the row may be drawn anew.
+    const id = row.dataset.id!;
+    requestAnimationFrame(() => {
+      const now = rowOf(id);
+      if (now) smoothTo(now);
+    });
+  };
+  // The row a smooth move is heading for, and where it was aimed. WebKit's
+  // smooth scroll keeps its first destination, so when rows join or take
+  // their heights and the row moves, the move is aimed again.
+  // Asks for the page before or after the loaded items when the view is near
+  // their edge. Not during a smooth move: a page joining would move its
+  // destination; it asks once the move ends.
+  const reach = () => {
+    const element = scroller.current;
+    if (!element || heading.current) return;
+    if (view.wantsEarlier(element, task.thread.hasEarlier)) task.earlier(PAGE);
+    else if (view.wantsLater(element, task.thread.hasLater)) task.later(PAGE);
+  };
+  // By entry ID: a row can be drawn anew when a page joins.
+  const heading = useRef<{ id: string; top: number } | null>(null);
+  const headingTimer = useRef<ReturnType<typeof setTimeout>>();
+  const claim = (row: HTMLElement) => {
+    const element = scroller.current;
+    if (!element) return;
+    heading.current = { id: row.dataset.id!, top: tickTop(row, element) };
+    clearTimeout(headingTimer.current);
+    headingTimer.current = setTimeout(() => {
+      heading.current = null;
+      reach();
+    }, SMOOTH_MS);
+  };
+  const smoothTo = (row: HTMLElement) => {
+    claim(row);
+    scroller.current?.scrollTo({ top: heading.current!.top, behavior: "smooth" });
   };
   // A tick moves the reader to its message; the view stops following the end.
   const jump = useCallback((id: string) => {
@@ -192,10 +237,7 @@ export function Thread({ task, alone, openRole, result }: {
     if (!element || !now.current.indexOf.has(id)) return;
     view.following = false;
     const row = rowOf(id);
-    if (row) {
-      element.scrollTo({ top: tickTop(row, element), behavior: stillMotion() ? "auto" : "smooth" });
-      return;
-    }
+    if (row) return stillMotion() ? view.move(element, tickTop(row, element)) : smoothTo(row);
     target.current = { id, by: "tick" };
     frame();
   }, []);
@@ -319,12 +361,7 @@ export function Thread({ task, alone, openRole, result }: {
   // Fill a thread shorter than the window, and keep loading while the reader
   // is still near the start. Not on the spinner's renders: only a new page
   // asks again, so a failed read waits for the reader instead of retrying.
-  useLayoutEffect(() => {
-    const element = scroller.current;
-    if (!element) return;
-    if (view.wantsEarlier(element, thread.hasEarlier)) task.earlier(PAGE);
-    if (view.wantsLater(element, thread.hasLater)) task.later(PAGE);
-  }, [version, doneShown]);
+  useLayoutEffect(() => reach(), [version, doneShown]);
 
   // Content or window size changes keep a following view at its end.
   useEffect(() => {
@@ -378,8 +415,7 @@ export function Thread({ task, alone, openRole, result }: {
     if (view.scrolled(element, thread.hasLater)) {
       // Only on the way back to the end, not on every scroll while there.
       if (view.following && !wasFollowing) dropRead();
-      else if (view.wantsEarlier(element, thread.hasEarlier)) task.earlier(PAGE);
-      else if (view.wantsLater(element, thread.hasLater)) task.later(PAGE);
+      else reach();
     }
     const end = endOf(element);
     if (end !== atEnd) setAtEnd(end);
@@ -394,7 +430,9 @@ export function Thread({ task, alone, openRole, result }: {
   return (
     <div class="thread">
       <FindBar task={task} matches={finds} focused={() => task.app.focused() === task} reveal={reveal} repaint={repaint} />
-      <div class="thread-scroll" ref={scroller} onScroll={scrolled} style={{ opacity: placed ? 1 : 0 }}
+      <div class="thread-scroll" ref={scroller} onScroll={scrolled}
+        // The reader's own scroll ends a smooth move's claim on the view.
+        onWheel={() => { heading.current = null; }} onPointerDown={() => { heading.current = null; }} style={{ opacity: placed ? 1 : 0 }}
         aria-label="Conversation"
         aria-description={scrollStatus({
           opened: thread.opened, count: items.length, total: thread.total, loading: historyLoading, atEnd, atStart,
