@@ -92,7 +92,8 @@ pub struct TaskNotificationState {
     pub id: i64,
     pub request: String,
     pub title: Option<String>,
-    /// Only actionable/terminal alert states; other states are null baselines.
+    /// Running, actionable and terminal states, for alerts and the menu bar
+    /// item; other states are null baselines.
     pub status: Option<TaskStatus>,
 }
 
@@ -313,7 +314,9 @@ impl TaskRuntime {
                     .filter(|status| {
                         matches!(
                             status.kind,
-                            TaskStatusKind::ResponseNeeded
+                            TaskStatusKind::Running
+                                | TaskStatusKind::Stopping
+                                | TaskStatusKind::ResponseNeeded
                                 | TaskStatusKind::Done
                                 | TaskStatusKind::Stopped
                         )

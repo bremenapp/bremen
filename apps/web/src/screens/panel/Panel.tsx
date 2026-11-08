@@ -4,7 +4,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { basename, dirname } from "../../app/format";
 import type { AppModel } from "../../app/model";
-import { togglePane } from "../../app/pane";
+import { pane, showPaneTab, togglePane, type PaneTab, type PanelFile } from "../../app/pane";
 import { previewKind, previewURL } from "../../app/preview";
 import { removeComments, reviewMessage, reviews, type ReviewBasis } from "../../app/review";
 import { useStore } from "../../app/store";
@@ -20,15 +20,6 @@ import { showMenu } from "../../ui/menu";
 
 const NO_FILES: readonly FileChange[] = [];
 
-// What the panel's Changes tab shows: the list, a changed file, a role call's
-// file, or another workspace file named in the conversation. A line, from a
-// path such as main.rs:42, is where the diff or file opens.
-export type PanelFile =
-  | { readonly path: string; readonly line?: number | null }
-  | { readonly call: FileChange; readonly basis: ReviewBasis }
-  | { readonly view: string; readonly line?: number | null }
-  | null;
-
 // The button at the right end of the header opens and closes the panel: on the
 // task's header while the panel is closed, on the panel's while it is open, so it
 // does not move.
@@ -40,8 +31,6 @@ export function PaneButton({ open }: { open: boolean }) {
     </Button>
   );
 }
-
-type Tab = "plan" | "changes";
 
 export function TaskPanel({ model, file, select }: {
   model: AppModel; file: PanelFile; select: (file: PanelFile) => void;
@@ -57,7 +46,7 @@ export function TaskPanel({ model, file, select }: {
     if (file && "path" in file) return { task, path: file.path, basis: { kind: "task", baseline, baseBranch } as const };
     return undefined;
   }, [file, task, baseline, baseBranch]);
-  const [chosen, setChosen] = useState<Tab>("changes");
+  const chosen = useStore(pane, (p) => p.tab);
   // An open file shows Changes.
   const tab = file ? "changes" : chosen;
   const open = file && "path" in file ? files.find((f) => f.display_path === file.path) : undefined;
@@ -76,9 +65,9 @@ export function TaskPanel({ model, file, select }: {
   } else {
     body = <ChangesList model={model} root={root} task={task} open={(f) => select({ path: f.display_path })} />;
   }
-  const tabButton = (title: string, value: Tab, count = 0) => (
+  const tabButton = (title: string, value: PaneTab, count = 0) => (
     <button type="button" class={`panel-tab${tab === value ? " on" : ""}`} aria-selected={tab === value} role="tab"
-      onClick={() => { setChosen(value); select(null); }}>
+      onClick={() => showPaneTab(value)}>
       <span>{title}</span>
       {count > 0 ? <span class="panel-tab-count">{count}</span> : null}
     </button>
@@ -132,7 +121,7 @@ function PlanItem({ item }: { item: TaskPlanData["items"][number] }) {
   return (
     <div class="plan-item">
       <span class="plan-mark">
-        {item.done ? <span class="plan-done"><Icon name="checkmark" size={8} weight={1} /></span>
+        {item.done ? <span class="plan-done"><Icon name="checkmark" size={8} /></span>
           : item.running === true ? <Spinner size={10.5} /> : <span class="plan-open" />}
       </span>
       <span class={`plan-text${item.done ? " done" : ""}${item.running === true ? " running" : ""}`}>{item.text}</span>
@@ -217,8 +206,8 @@ function WorkspaceOpenMenu({ path }: { path: string | null }) {
         { title: "Editor", app: "editor", run: () => open("editor") },
         { title: "Terminal", app: "terminal", run: () => open("terminal") },
       ])}>
-      <Icon name="external" size={12} weight={1.3} />
-      <Icon name="chevronDown" size={7} weight={1.2} />
+      <Icon name="external" size={12} />
+      <Icon name="chevronDown" size={7} />
     </Button>
   );
 }
@@ -228,7 +217,7 @@ function FileBar({ path, context, back, children }: { path: string; context?: st
   return (
     <div class="file-diff-bar">
       <button type="button" class="file-back" onClick={back} aria-label="Back to changes">
-        <Icon name="chevronLeft" size={9} weight={1.2} />
+        <Icon name="chevronLeft" size={9} />
         {context ? <span class="fog small">{context}</span> : null}
         <span class="file-name">{basename(path)}</span>
         <span class="file-folder">{dirname(path)}</span>

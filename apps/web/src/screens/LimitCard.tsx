@@ -122,7 +122,7 @@ export function LimitCard({ model, question }: { model: AppModel; question: Limi
               }]}>
                 <span class="limit-effort-chip">
                   <span class={effort === null ? "fog" : undefined}>{effortLevel(effort) ?? "Choose"}</span>
-                  <span class="fog"><Icon name="chevronUpDown" size={9} weight={1.2} /></span>
+                  <span class="fog"><Icon name="chevronUpDown" size={9} /></span>
                 </span>
               </Chooser>
               {effort === null ? <span class="fog">Choose an effort this model supports</span> : null}

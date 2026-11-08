@@ -1,9 +1,10 @@
-// Accounts, and the tasks taken out of the sidebar: Archive and Trash.
+// Accounts, two switches, and the tasks taken out of the sidebar: Archive and Trash.
 import { useEffect, useState } from "preact/hooks";
 import { capitalized, day } from "../app/format";
 import { type AppModel, connectionRunning, providers } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
 import { rowTitle } from "../app/text";
+import { native } from "../native/host";
 import type { ClientConfiguration, TrashReply } from "../native/types";
 import { Button, Icon, ProviderMark, Spinner } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
@@ -18,9 +19,12 @@ export function SettingsScreen({ model }: { model: AppModel }) {
   const inherit = useStore(model.store, (s) => s.home?.task_execution.inherit_cli_extensions ?? true);
   const switchOff = useStore(model.store, (s) => s.busy || s.home === null);
   const trashFull = useStore(model.store, (s) => (s.trash?.tasks.length ?? 0) > 0);
+  // The shell keeps this choice; the page only shows and changes it.
+  const [menuBar, setMenuBar] = useState(true);
   useEffect(() => {
     model.refreshArchive();
     model.refreshTrash();
+    void native.menuBarShown().then(setMenuBar);
   }, []);
   return (
     <div class="sheet-screen">
@@ -30,11 +34,20 @@ export function SettingsScreen({ model }: { model: AppModel }) {
           <div class="settings-heading">Accounts</div>
           <AccountRow model={model} provider="claude" />
           <AccountRow model={model} provider="codex" />
-          {/* Product decision: one switch below Accounts, without a description. */}
+          {/* Product decision: switches below Accounts, without descriptions. */}
           <label class="settings-switch">
             <span>Use my Claude Code plugins, skills and MCP</span>
             <input type="checkbox" {...{ switch: true }} checked={inherit} disabled={switchOff}
               onChange={(event) => model.setTaskExtensions(event.currentTarget.checked)} />
+          </label>
+          <label class="settings-switch">
+            <span>Show in Menu Bar</span>
+            <input type="checkbox" {...{ switch: true }} checked={menuBar}
+              onChange={(event) => {
+                const shown = event.currentTarget.checked;
+                setMenuBar(shown);
+                void native.setMenuBarShown(shown);
+              }} />
           </label>
           <div class="settings-lists">
             <Segments width={126} value={list} choose={setList} options={[["archive", "Archive"], ["trash", "Trash"]]} />
@@ -75,7 +88,7 @@ function AccountRow({ model, provider }: { model: AppModel; provider: string }) 
   } else if (client?.account != null) {
     end = (
       <>
-        <span class="account-check"><Icon name="checkmark" size={10} weight={1.2} /></span>
+        <span class="account-check"><Icon name="checkmark" size={10} /></span>
         <span class="account-state">Connected</span>
         <Button tactile="ghost" class="account-disconnect" disabled={s.busy} onClick={() => disconnect(client)}>Disconnect</Button>
       </>

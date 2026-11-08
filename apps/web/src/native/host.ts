@@ -79,12 +79,23 @@ export function assetURL(path: string): string {
   return inShell() ? convertFileSrc(path, "attachment") : path;
 }
 
+// The menu bar item's rows: tasks that need a response and running tasks.
+export interface MenuBarTask { readonly id: number; readonly title: string }
+export interface MenuBarTasks { readonly waiting: MenuBarTask[]; readonly running: MenuBarTask[] }
+
 export const native = {
   bootstrap: () => command<Bootstrap>("bootstrap"),
   // The page drew its first frame; the window shows now, so it never opens blank.
-  ready: () => command<void>("ready"),
-  // The Dock badge counts tasks waiting for the user; running work keeps the Mac awake.
-  setStatus: (badge: number, active: boolean) => command<void>("set_status", { badge, active }),
+  // Returns a task to open that arrived before the page listened, from a link.
+  ready: async () => (await command<number | null>("ready")) ?? null,
+  // The Dock badge and the menu bar item count tasks waiting for the user;
+  // running work keeps the Mac awake and shows in the menu bar item.
+  setStatus: (badge: number, active: boolean, tasks: MenuBarTasks) =>
+    command<void>("set_status", { badge, active, tasks }),
+  // Settings › Show in Menu Bar.
+  menuBarShown: async () => (await command<boolean>("menu_bar_shown")) ?? true,
+  setMenuBarShown: (shown: boolean) => command<void>("set_menu_bar_shown", { shown }),
+  setTaskTitles: (titles: readonly string[]) => command<void>("set_task_titles", { titles }),
   // Links from the page open in the browser; nothing else is opened from text.
   openURL: (url: string) => command<void>("open_url", { url }),
   // Opens a file or folder in Finder, the default source editor, Terminal or its default app.
@@ -128,12 +139,15 @@ export interface ShellEvents {
   // The window was shown or hidden, or the app changed activity.
   visibility: { visible: boolean; active: boolean };
   // Menu commands.
-  command: "newTask" | "togglePane" | "openSettings" | "openBrowser" | "quit";
+  command: "newTask" | "togglePane" | "showPlan" | "showChanges" | "openSettings" | "openBrowser"
+    | "nextNeedingUser" | "focusMessage" | "quit";
+  // ⌘1–9: the nth task the sidebar shows, from 1.
+  "open-shown-task": number;
   // Edit > Find.
   find: "show" | "next" | "previous" | "selection";
   // The first close of the window, before its notice was seen.
   "close-requested": null;
-  // A notification was clicked.
+  // A notification, a bremen://task link or the menu bar item chose a task.
   "open-task": number;
   // Dropped files, or a dropped picture saved to a temporary file, at a
   // point in the page.

@@ -6,7 +6,7 @@ import { restoreAction, restoreFailed, restoreText, type AppModel } from "../../
 import { useStore, useStoreKeys } from "../../app/store";
 import { native } from "../../native/host";
 import type { FileChange, TaskPullRequest } from "../../native/types";
-import { Glyph, Icon, Spinner } from "../../ui/common";
+import { Glyph, Icon, Spinner, lineWidth } from "../../ui/common";
 import { FileCounts } from "../../ui/FileRow";
 
 export function Result({ model, openFile }: { model: AppModel; openFile: (path: string | null) => void }) {
@@ -52,7 +52,7 @@ function ChangedFiles({ files, branch, open }: { files: readonly FileChange[]; b
     <div class="changed-files">
       <button type="button" class="tactile row changed-head" onClick={() => open(null)} aria-description="Opens Changes">
         {/* The task's closing line leads the card instead of a line of its own above it. */}
-        <Icon name="checkmark" size={10} weight={1.2} />
+        <Icon name="checkmark" size={10} />
         <span class="changed-title">Task complete</span>
         <span class="changed-count">{files.length === 1 ? "1 file changed" : `${files.length} files changed`}</span>
         <FileCounts file={{ additions: added, deletions: removed }} />
@@ -92,7 +92,7 @@ export function PullRequestGlyph({ state, size = 11 }: { state: TaskPullRequest[
   const tone = state === "open" ? "var(--added)" : state === "merged" ? "var(--merged)" : "var(--fog)";
   return (
     <svg width={size} height={size} viewBox="0 0 11 11" aria-hidden="true" fill="none" stroke={tone}
-      stroke-width={1.1 * 11 / size} stroke-linecap="round" stroke-linejoin="round">
+      stroke-width={lineWidth(size, 11)} stroke-linecap="round" stroke-linejoin="round">
       {prRings(kind === "merged").map(([x, y]) => <circle key={`${x}${y}`} cx={x} cy={y} r={1.5} />)}
       <path d={PR_PATHS[kind]} />
     </svg>

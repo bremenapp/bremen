@@ -12,15 +12,17 @@
   --sheet: #FBFBFA;
   --card: #FFFFFF;
   --ink: #18191C;
-  /* Second-level text: what a role is doing, a choice's note. */
-  --quiet: #50535A;
+  /* Product decision: secondary text and lines are the ink at a fixed alpha, so
+     they keep one strength on paper, sheet, card and selection in both
+     appearances. Second-level text: what a role is doing, a choice's note. */
+  --quiet: color-mix(in srgb, var(--ink) 74%, transparent);
   /* Third-level text: labels, times and placeholders. */
-  --fog: #6C6F76;
-  --rule: #E6E6E6;
+  --fog: color-mix(in srgb, var(--ink) 62%, transparent);
+  --rule: color-mix(in srgb, var(--ink) 10%, transparent);
   /* Lines between rows, lighter than the rule. */
-  --hair: #EEEEEE;
+  --hair: color-mix(in srgb, var(--ink) 6%, transparent);
   /* Below fog: facts about the conversation rather than its content. */
-  --faint: #9AA0A8;
+  --faint: color-mix(in srgb, var(--ink) 42%, transparent);
   --soft: #F0F0ED;
   /* The chosen row on the sidebar and on a sheet: one tint on two papers. */
   --selection: #E4E4E2;
@@ -52,7 +54,7 @@
   --island-note: rgba(255, 255, 255, 0.58);
   /* Lines under folded detail. */
   --trunk: #18191C;
-  --branch: #C9CDD3;
+  --branch: color-mix(in srgb, var(--ink) 20%, transparent);
   /* Check output: a quiet gray panel in the light appearance, a terminal block in the dark. */
   --check-background: #F4F5F7;
   --check-edge: #E6E8EB;
@@ -94,6 +96,8 @@
      and Pretendard carries Hangul; numbers are tabular, as on the canvas.
      Product decision: text uses three sizes, 12 for secondary lines, 14 for body
      and 16 for headings; 20 and 24 are only for empty-state and error titles.
+     Mono uses 12 for commands and paths in a line and 11 for dense blocks:
+     output, logs, details and key labels.
      Names and emphasis are medium. Semibold is only for titles of 20pt and up and
      for an unread task's title in the sidebar. */
   --text: "Geist", "Pretendard Variable", -apple-system, system-ui, sans-serif;
@@ -106,11 +110,6 @@
     --sheet: #1B1C1F;
     --card: #232428;
     --ink: #ECECEA;
-    --quiet: #B4B6BB;
-    --fog: #969AA1;
-    --rule: #2F3033;
-    --hair: #27282B;
-    --faint: #6E7178;
     --soft: #2A2B2F;
     --selection: #222325;
     --sheet-selection: #2A2B2D;
@@ -126,7 +125,6 @@
     --mark-tile: #2A2B2F;
     --tile-ink: #74777E;
     --trunk: #C6C8CC;
-    --branch: #45474C;
     --check-background: #111214;
     --check-edge: #303236;
     --check-text: #C8CCD2;
@@ -169,4 +167,9 @@ body {
 /* Prose and code can be selected; chrome cannot. */
 .selectable { -webkit-user-select: text; user-select: text; cursor: auto; }
 button { font: inherit; color: inherit; }
+/* Product decision: tracking follows the size, wider below 14 and tighter above
+   it (12 +0.01em, 16 -0.0075em, 24 -0.025em), clamped at the ends. It is set on
+   every element because letter-spacing inherits as a length; 14px body text,
+   and so Korean prose, keeps 0. */
+* { letter-spacing: clamp(-0.025em, calc((14px - 1em) * 0.06), 0.03em); }
 :focus-visible { outline: 2px solid color-mix(in srgb, var(--ink) 40%, transparent); outline-offset: 1px; }
