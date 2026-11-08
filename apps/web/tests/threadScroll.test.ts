@@ -160,3 +160,12 @@ test("a following view keeps to the end as live rows arrive", () => {
   element.readerTo(view, element.scrollHeight);
   assert.equal(view.following, true);
 });
+
+test("dropping the rows read back through waits until the rows that stay fill the window", () => {
+  const view = new ThreadScroll();
+  const element = new FakeScroller(4_000);
+  // The latest page starts 3,000pt down: 1,000pt of it fill the 600pt window.
+  assert.equal(view.fillsFrom(element, 3_000), true);
+  // Starting 3,500pt down, it would be shorter than the window and ask again.
+  assert.equal(view.fillsFrom(element, 3_500), false);
+});

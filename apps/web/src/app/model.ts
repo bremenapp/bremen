@@ -1023,8 +1023,6 @@ export class AppModel {
       },
     ).finally(() => this.scheduleRefresh());
   }
-  // Earlier history joins the top of the thread as the user scrolls up to it.
-  // A read, so it runs beside other requests instead of waiting for them.
   // The reader is back at the end: the rows they read back through leave, as
   // in a newly opened task. Not while a page is on its way: it would join
   // above a gap.
@@ -1032,7 +1030,8 @@ export class AppModel {
     if (this.s.historyLoading || !this.thread.keepLatest(count)) return;
     this.set({ threadVersion: this.s.threadVersion + 1 });
   }
-
+  // Earlier history joins the top of the thread as the user scrolls up to it.
+  // A read, so it runs beside other requests instead of waiting for them.
   earlier(count = 40): void {
     const s = this.s;
     const before = this.thread.firstOrdinal;

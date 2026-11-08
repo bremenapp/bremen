@@ -157,13 +157,11 @@ test("back at the end, only the latest items stay and the rest come back a page 
   store.apply(batch([3, 4, 5].map((n) => userItem(`i${n}`, n, `${n}`)), { head_revision: 5, total: 5, has_earlier: true }), "open");
   store.apply(batch([1, 2].map((n) => userItem(`i${n}`, n, `${n}`)), { head_revision: 5, total: 5, has_earlier: false }), "earlier");
   store.opened_("i1").add("fold");
-  assert.equal(store.latestFrom(2), "i4");
   assert.equal(store.keepLatest(2), true);
   assert.deepEqual(store.items.map((e) => e.id), ["i4", "i5"]);
   assert.equal(store.hasEarlier, true);
   assert.equal(store.firstOrdinal, 4);
   // Nothing more to drop.
-  assert.equal(store.latestFrom(2), undefined);
   assert.equal(store.keepLatest(2), false);
   // A change to a dropped item waits for its page instead of joining above a gap.
   store.apply(batch([userItem("i2", 2, "two again", 6), userItem("i6", 6, "six", 6)], { head_revision: 6, total: 6 }), "changes");

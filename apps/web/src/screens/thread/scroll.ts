@@ -51,6 +51,12 @@ export class ThreadScroll {
     if (!hasEarlier) return false;
     return element.scrollHeight <= element.clientHeight || (!this.following && element.scrollTop < NEAR_START);
   }
+
+  // Whether the rows from `top` down still fill the window, so dropping
+  // those above would not make `wantsEarlier` ask for them again.
+  fillsFrom(element: Scroller, top: number): boolean {
+    return element.scrollHeight - top > element.clientHeight;
+  }
 }
 
 export function atEnd(element: Scroller): boolean {

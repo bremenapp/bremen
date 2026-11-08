@@ -111,16 +111,10 @@ export class ThreadStore {
   // come back a page at a time. Folds the reader opened stay with their IDs.
   keepLatest(count: number): boolean {
     if (this.order.length <= count) return false;
-    for (const id of this.order.slice(0, -count)) this.entries.delete(id);
-    this.order = this.order.slice(-count);
+    for (const id of this.order.splice(0, this.order.length - count)) this.entries.delete(id);
     this.hasEarlier = true;
     this.show();
     return true;
-  }
-
-  // The first item `keepLatest(count)` would keep, when it would drop any.
-  latestFrom(count: number): string | undefined {
-    return this.order.length > count ? this.order[this.order.length - count] : undefined;
   }
 
   private show(): void {

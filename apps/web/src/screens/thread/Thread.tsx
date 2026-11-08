@@ -87,9 +87,10 @@ export function Thread({ model, alone, openRole, result }: {
   };
   useLayoutEffect(measure, [markKey]);
   // A tick moves the reader to its message; the view stops following the end.
+  const rowOf = (id: string) => content.current?.querySelector<HTMLElement>(`.entry[data-id="${CSS.escape(id)}"]`);
   const jump = useCallback((id: string) => {
     const element = scroller.current;
-    const target = content.current?.querySelector<HTMLElement>(`.entry[data-id="${CSS.escape(id)}"]`);
+    const target = rowOf(id);
     if (!element || !target) return;
     view.following = false;
     element.scrollTo({ top: Math.max(target.offsetTop - 16, 0), behavior: stillMotion() ? "auto" : "smooth" });
@@ -113,10 +114,9 @@ export function Thread({ model, alone, openRole, result }: {
   // otherwise the next render would ask for the page again.
   const dropRead = () => {
     const element = scroller.current;
-    const first = thread.latestFrom(PAGE);
-    if (!element || first === undefined) return;
-    const row = content.current?.querySelector<HTMLElement>(`.entry[data-id="${CSS.escape(first)}"]`);
-    if (row && element.scrollHeight - row.offsetTop > element.clientHeight) model.keepLatest(PAGE);
+    const first = thread.items.length > PAGE ? thread.items.at(-PAGE) : undefined;
+    const row = first && rowOf(first.id);
+    if (element && row && view.fillsFrom(element, row.offsetTop)) model.keepLatest(PAGE);
   };
   // At once rather than animated: a role at work keeps adding rows.
   const backToLatest = () => {
@@ -167,8 +167,10 @@ export function Thread({ model, alone, openRole, result }: {
   const scrolled = () => {
     const element = scroller.current;
     if (!element) return;
+    const wasFollowing = view.following;
     if (view.scrolled(element)) {
-      if (view.following) dropRead();
+      // Only on the way back to the end, not on every scroll while there.
+      if (view.following && !wasFollowing) dropRead();
       else if (view.wantsEarlier(element, thread.hasEarlier)) model.earlier(PAGE);
     }
     const end = endOf(element);
