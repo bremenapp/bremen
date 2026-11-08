@@ -99,7 +99,7 @@ Bremen 0.1의 작업 경로는 기존 실행 소유권과 공식 CLI 어댑터�
 - Native 요청·응답의 필드와 화면 사용법은 Native 파일의 주석을 기준으로 한다. 새 화면은 NewTask를 사용하며 워크트리 생략 요청은 받지 않는다.
 - `workspace_files`는 작업 폴더의 Git 추적·미추적 파일(무시 파일과 지워진 파일 제외)과 그 폴더의 상대 경로만 돌려주며 `@` 목록이 쓴다. 파일 내용은 읽지 않는다.
 - 검색·파일 트리·프로젝트 이름 변경과 숨기기·역할 직접 질문·추천 역할 추가·CLI 자체 업데이트 요청은 제거한다. 파일 미리보기는 `apps/web/src/ui/FilePreview.tsx` 하나가 맡아 워크스페이스의 이미지·페이지·Markdown·patch를 질문 시트의 선택지 preview와 Changes의 파일 화면에 그린다. 파일은 `apps/shell/src/preview.rs`의 `preview` 스킴이 메인 프레임이 `allow_preview`로 등록한 폴더 안의 실제 파일만 메인 창에 내주고, 페이지는 같은 출처 권한 없이 스크립트만 허용한 sandbox iframe에 그려 창·저장소·IPC에 닿지 못한다. 응답의 CSP에는 IPC 주소가 없고, 셸이 덧붙인 스크립트가 링크·폼 이동을 막고 페이지 폭을 부모에 알린다. 저장된 프로젝트 설정과 과거 역할 질문의 재개 경로, 계정 연결 검사는 이력 호환과 복구에 남긴다.
-- 작업 생성은 `who`를 담은 `new_task`, Thread 열기와 변경 조회는 `open_task`·`poll`, 이전 페이지 조회는 `thread_earlier`로 모은다. 역할·팀·계정 상태 조회는 화면이 사용하는 Crews·Home 응답으로 제공하고, 선택한 첨부는 NewTask가 연결한다. 별도 첨부 목록·현재 폴더 변경·기본 팀 지정·옛 작업 생성 요청은 호스트 경계에서 받지 않는다.
+- 작업 생성은 `who`를 담은 `new_task`, Thread 열기와 변경 조회는 `open_task`·`poll`, 페이지 조회는 `thread_earlier`·`thread_later`·`thread_around`, 대화 찾기는 `thread_find`로 모은다. 역할·팀·계정 상태 조회는 화면이 사용하는 Crews·Home 응답으로 제공하고, 선택한 첨부는 NewTask가 연결한다. 별도 첨부 목록·현재 폴더 변경·기본 팀 지정·옛 작업 생성 요청은 호스트 경계에서 받지 않는다.
 - `crates/app-desktop/src/connections.rs`는 기존 CLI 로그인으로 연결 메타데이터를 확인한다. 앱 안의 계정 로그인·이름 변경·연결 취소·별도 검증 요청은 받지 않으며 저장된 계정·프로필의 조회와 연결 해제는 유지한다.
 - 알림은 저장된 `NotificationPreferences`와 기본값을 읽고 변경 요청은 받지 않는다. `home.recommendations`는 Reset 표시에 남기며 자동 배정·기본 역할 복원은 개별 추천 적용 요청 없이 코어에서 수행한다.
 - 크레딧 허용 정책 키는 기존 JSON을 읽을 때 무시하고 다음 설정 저장에서 제외한다. 과금 상태 관찰과 과거 실행 기록은 유지하며 SQLite 스키마는 바꾸지 않는다.
