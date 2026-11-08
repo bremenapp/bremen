@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ThreadStore } from "../src/app/thread";
+import type { ThreadBatch, ThreadItem } from "../src/native/types";
+import { FindMatches } from "../src/screens/thread/FindBar";
+import { conversationMarkdown } from "../src/screens/thread/markdown";
+import { ThreadScroll } from "../src/screens/thread/scroll";
+import { userItem } from "./support/shell";
+
+const item = (id: string, ordinal: number, revision = 1) => userItem(id, ordinal, id, revision) as unknown as ThreadItem;
+const batch = (items: ThreadItem[], head: number, more: Partial<ThreadBatch> = {}): ThreadBatch =>
+  ({ items, deleted: [], total: 100, head_revision: head, has_earlier: true, queued: [], changes_revision: 0, ...more });
+
+test("a window away from the end takes no later items until its pages reach them", () => {
+  const thread = new ThreadStore();
+  thread.apply(batch([item("x", 90), item("y", 91)], 20), "open");
+  thread.apply(batch([item("m", 50), item("n", 51)], 15, { has_later: true }), "window");
+  assert.deepEqual(thread.items.map((e) => e.id), ["m", "n"]);
+  assert.equal(thread.hasLater, true);
+  // The page was read before the last delta: the next poll asks again from it.
+  assert.equal(thread.headRevision, 15);
+  // A new item below the window would leave a gap; one inside it updates.
+  thread.apply(batch([item("n", 51, 2), item("z", 92, 21)], 21, { has_earlier: null }), "changes");
+  assert.deepEqual(thread.items.map((e) => e.id), ["m", "n"]);
+  assert.equal(thread.entries.get("n")!.revision, 2);
+  // Only the latest pages drop on the way back to the end.
+  assert.equal(thread.keepLatest(1), false);
+  thread.apply(batch([item("o", 52), item("z", 92, 21)], 21, { has_later: false }), "later");
+  assert.deepEqual(thread.items.map((e) => e.id), ["m", "n", "o", "z"]);
+  assert.equal(thread.hasLater, false);
+  thread.apply(batch([item("q", 93, 22)], 22, { has_earlier: null }), "changes");
+  assert.deepEqual(thread.items.map((e) => e.id), ["m", "n", "o", "z", "q"]);
+});
+
+test("find counts every match over the thread and keeps an item's place when searched again", () => {
+  const finds = new FindMatches();
+  finds.set([{ id: "a", ordinal: 1, count: 2 }, { id: "b", ordinal: 7, count: 3 }]);
+  assert.equal(finds.total, 5);
+  finds.at = 3;
+  assert.deepEqual(finds.current, { id: "b", ordinal: 7, nth: 1 });
+  finds.at = -1;
+  assert.equal(finds.current, null);
+  finds.set([{ id: "a", ordinal: 1, count: 2 }, { id: "c", ordinal: 5, count: 1 }, { id: "b", ordinal: 7, count: 1 }]);
+  // Fewer matches in the item now: its last.
+  assert.equal(finds.indexOf("b", 1), 3);
+  assert.equal(finds.indexOf("gone", 0), -1);
+});
+
+test("the whole conversation copies as Markdown under one name per run of Lead entries", () => {
+  const lead = (id: string, text: string) => ({ value: { lead: { _0: { blocks: [{ prose: { id, text } }] } } }, summary_text: null });
+  const items = [
+    { value: { user: { id: "u", text: "Fix it\n\nAttached files (saved local copies):\n[{\"name\":\"a.png\",\"path\":\"/a.png\"}]" } }, summary_text: null },
+    lead("1", "Looking."),
+    lead("2", "Done."),
+    { value: { branch: { _0: { role: "Reviewer", title: "Check the fix\nmore", endReason: null, summary: "raw" } } }, summary_text: "Looks right." },
+    { value: { notice: { id: "n", text: "Stopped" } }, summary_text: null },
+  ] as unknown as ThreadItem[];
+  assert.equal(conversationMarkdown(items, "Lead"),
+    "**You**\n\nFix it\n\n- a.png\n\n**Lead**\n\nLooking.\n\nDone.\n\n**Reviewer**: Check the fix\n\nLooks right.\n\nStopped");
+});
+
+test("the end of a window short of the latest item is not the thread's end", () => {
+  const view = new ThreadScroll();
+  const element = { scrollTop: 900, scrollHeight: 1500, clientHeight: 600 };
+  assert.equal(view.scrolled(element, true), true);
+  assert.equal(view.following, false);
+  assert.equal(view.wantsLater(element, true), true);
+  assert.equal(view.wantsLater(element, false), false);
+  assert.equal(view.wantsLater({ ...element, scrollTop: 0 }, true), false);
+  view.scrolled(element);
+  assert.equal(view.following, true);
+});

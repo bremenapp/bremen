@@ -12,7 +12,7 @@ import { steps } from "../../app/thread";
 import type { ReviewBasis } from "../../app/review";
 import type { CommandRecord, FileChange, RunningCommandData as RunningCommand, ThreadRender, TrunkBranch } from "../../native/types";
 import { RoleTile } from "../../ui/RoleTile";
-import { Button, Icon, IconAction, ProviderMark, Spinner, useNow } from "../../ui/common";
+import { Button, Copyable, CopyButton, Icon, IconAction, ProviderMark, Spinner, useNow } from "../../ui/common";
 import { FileRow } from "../../ui/FileRow";
 import { BlockList } from "./blocks";
 import { RowContext, type RowState } from "./context";
@@ -38,6 +38,7 @@ function Conversation({ task, branch, render, openFile, back }: {
   const [actions, setActions] = useState(true);
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const words = useMemo(() => steps(branch.blocks).filter((b) => "prose" in b), [branch.blocks]);
+  const said = words.flatMap((b) => ("prose" in b && b.prose.text.trim() ? [b.prose.text.trim()] : [])).join("\n\n");
   const commands = render.work.all?.commands ?? [];
   const checkpoint = files.snapshots?.attempt_id === branch.attemptID ? files.snapshots.checkpoint_id : null;
   const rowState: RowState = useMemo(() => ({
@@ -70,7 +71,7 @@ function Conversation({ task, branch, render, openFile, back }: {
             ) : null}
           </div>
           <AuthorRow symbol="compass" name="Lead">
-            <div class="role-ask selectable">{branch.title}</div>
+            <Copyable text={branch.title}><div class="role-ask selectable">{branch.title}</div></Copyable>
           </AuthorRow>
           {render.activity.length > 0 || commands.length > 0 ? (
             <div class="role-actions">
@@ -88,6 +89,9 @@ function Conversation({ task, branch, render, openFile, back }: {
                 <BlockList blocks={words} live={branch.state === "now"} />
               </RowContext.Provider>
             </AuthorRow>
+          ) : null}
+          {branch.state !== "now" && said ? (
+            <div class="turn-footer"><CopyButton text={() => said} tip="Copy as Markdown" /></div>
           ) : null}
           <AttemptFilesView files={files} open={(file) => {
             const diff = files.diff;
@@ -123,7 +127,7 @@ function ActionList({ render, commands, root, running }: {
       {commands.map((record) => {
         const started = running.find((c) => c.record_id === record.id)?.started_ms;
         return (
-          <div key={record.id} class="role-action-line">
+          <div key={record.id} class="role-action-line copy-host">
             <span class="role-action-mark">
               {record.running ? <Spinner size={11} />
                 : <span class={record.failed ? "failed" : ""}><Icon name={record.failed ? "xmark" : "checkmark"} size={9} /></span>}
@@ -132,6 +136,7 @@ function ActionList({ render, commands, root, running }: {
               {record.running ? "Running" : "Ran"} <span class="mono">{record.command ?? "a command"}</span>
             </span>
             {started != null ? <CommandClock since={started} /> : null}
+            {record.command ? <CopyButton text={() => record.command!} reveal /> : null}
           </div>
         );
       })}

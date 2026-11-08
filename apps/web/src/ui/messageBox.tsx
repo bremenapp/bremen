@@ -4,7 +4,7 @@ import { useState } from "preact/hooks";
 import type { AppModel, TaskAttachment } from "../app/model";
 import { useStore, type Store } from "../app/store";
 import { assetURL, native } from "../native/host";
-import { Button, Icon } from "./common";
+import { Button, CopyButton, Icon } from "./common";
 
 // Grows with its text up to a limit, then scrolls.
 export function autosize(element: HTMLTextAreaElement | null, max = 160): void {
@@ -86,6 +86,7 @@ export function ErrorLine({ model }: {
   return (
     <div class="error-banner">
       <span class="selectable">{error}</span>
+      <CopyButton text={() => error} tip="Copy error" />
       {/* Privacy & Security › Files & Folders, where macOS grants folder access. */}
       {settings ? <Button tactile="ghost" class="error-settings" onClick={() => void native.openPrivacySettings()}>Open Settings</Button> : null}
       <button type="button" class="error-close" aria-label="Dismiss" onClick={() => model.dismissError()}>
@@ -97,9 +98,11 @@ export function ErrorLine({ model }: {
 
 // What a checkout retry keeps and where it starts, shown before the user agrees.
 export function RetryNote({ retry }: { retry: { preserved_path?: string | null; checkout_commit: string } }) {
+  const note = (retry.preserved_path ? `Keeps ${retry.preserved_path}. ` : "") + `Starts from ${retry.checkout_commit.slice(0, 7)}.`;
   return (
-    <span class="retry-note selectable">
-      {(retry.preserved_path ? `Keeps ${retry.preserved_path}. ` : "") + `Starts from ${retry.checkout_commit.slice(0, 7)}.`}
+    <span class="retry-note copy-host">
+      <span class="selectable">{note}</span>
+      <CopyButton text={() => note} reveal />
     </span>
   );
 }

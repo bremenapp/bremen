@@ -6,7 +6,7 @@ import { call, NativeFailure } from "../native/host";
 import { actions, requests, type NativeRequest, type TaskAction } from "../native/requests";
 import type {
   ChatSettingsReply, ControlSnapshot, Effort, ExecutionSnapshot, ModelIdentity, QuestionOption, RoleSymbol, StorageStatus,
-  TaskPlanData, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch, WorkspaceChanges, WorkspaceLocation,
+  TaskPlanData, TaskServersReply, TaskUsageReport, TaskViewReply, ThreadBatch, ThreadItem, WorkspaceChanges, WorkspaceLocation,
   WorkspaceRestoreStatus,
 } from "../native/types";
 import { sameModel } from "./format";
@@ -506,19 +506,74 @@ export class TaskView {
     const before = this.thread.firstOrdinal;
     if (!this.live || !this.thread.opened || this.s.historyLoading || !this.thread.hasEarlier || before === undefined) return;
     this.set({ historyLoading: true });
+    void this.page(requests.threadEarlier(this.id, before, count), "earlier");
+  }
+  // A window opened away from the end grows downward as the reader scrolls there.
+  later(count = 40): void {
+    const after = this.thread.lastOrdinal;
+    if (!this.live || this.reading || !this.thread.hasLater || after === undefined) return;
+    void this.page(requests.threadLater(this.id, after, count), "later");
+  }
+  // Loads the items around an ordinal in place of the loaded ones, for a find
+  // match or message far from them. Resolves once they are in the thread.
+  around(ordinal: number, count = 40): Promise<boolean> {
+    if (!this.live || !this.thread.opened) return Promise.resolve(false);
+    return this.page(requests.threadAround(this.id, ordinal, count), "window");
+  }
+  // Back from a window away from the end: the latest items again.
+  latest(count = 40): Promise<boolean> {
+    if (!this.live || !this.thread.hasLater) return Promise.resolve(false);
+    return this.page(requests.threadEarlier(this.id, Number.MAX_SAFE_INTEGER, count), "window", true);
+  }
+  // Every item of the task's thread, read a page at a time, for copying the
+  // whole conversation. The loaded items stay as they are.
+  async everything(): Promise<ThreadItem[]> {
+    const items: ThreadItem[] = [];
+    for (let after = Number.MIN_SAFE_INTEGER; ;) {
+      const page = await call(requests.threadLater(this.id, after, 200));
+      items.push(...page.items);
+      const last = page.items.at(-1);
+      if (!page.has_later || !last) return items;
+      after = last.ordinal;
+    }
+  }
+  // A window replaces the items an earlier or later page would join, so a
+  // page asked for before a window lands no longer applies; nor does a window
+  // asked for before the latest one.
+  private reading = false;
+  private windowsAsked = 0;
+  private windowsShown = 0;
+  private page(request: NativeRequest<ThreadBatch>, delivery: "earlier" | "later" | "window", toLatest = false): Promise<boolean> {
     const epoch = this.generation;
-    call(requests.threadEarlier(this.id, before, count)).then(
+    const asked = delivery === "window" ? ++this.windowsAsked : this.windowsAsked;
+    const shown = this.windowsShown;
+    if (delivery === "later") this.reading = true;
+    const stale = () => this.generation !== epoch
+      || (delivery === "window" ? this.windowsAsked !== asked : this.windowsShown !== shown);
+    return call(request).then(
       (page) => {
-        if (this.generation !== epoch) return;
-        if (!this.live) return this.set({ historyLoading: false });
+        if (delivery === "later") this.reading = false;
+        if (stale()) {
+          if (delivery === "earlier" && this.generation === epoch) this.set({ historyLoading: false });
+          return false;
+        }
+        if (!this.live) {
+          this.set({ historyLoading: false });
+          return false;
+        }
+        if (delivery === "window") this.windowsShown++;
         // One update, so the spinner leaves in the render the page joins.
-        this.thread.apply(page, "earlier");
-        this.set({ historyLoading: false, threadVersion: this.s.threadVersion + 1 });
+        this.thread.apply(page, delivery);
+        if (toLatest) this.thread.toLatest = true;
+        this.set({ historyLoading: delivery === "earlier" ? false : this.s.historyLoading, threadVersion: this.s.threadVersion + 1 });
+        return true;
       },
       (error) => {
-        if (this.generation !== epoch) return;
-        this.set({ historyLoading: false });
+        if (delivery === "later") this.reading = false;
+        if (this.generation !== epoch) return false;
+        if (delivery === "earlier") this.set({ historyLoading: false });
         if (this.live) this.failed(error);
+        return false;
       },
     );
   }
@@ -669,6 +724,8 @@ export class TaskView {
         }
         if (!reopened && this.generation === epoch && this.live) {
           this.set({ control: value.control });
+          // A window away from the end would leave the message out of it.
+          void this.latest();
           this.poll();
           this.app.refreshHome();
         }

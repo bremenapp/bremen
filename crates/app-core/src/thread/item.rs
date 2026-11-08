@@ -1,4 +1,5 @@
 use super::render::RenderFacts;
+use crate::attachment::ATTACHED_FILES;
 use crate::timeline::{AttemptEndReason, TimelineCheck, TimelineReference, ToolTarget};
 use crate::Effort;
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,32 @@ impl Content {
             value,
             summary_text,
             render,
+        }
+    }
+    // The words the thread shows for the item without opening a fold, as the
+    // page draws them (rows.tsx, blocks.tsx): what find counts.
+    pub(super) fn shown_text(&self) -> Vec<&str> {
+        match &self.value {
+            Item::Gap { text, .. }
+            | Item::Notice { text, .. }
+            | Item::Problem { text, .. }
+            | Item::Question { text, .. } => vec![text],
+            Item::User { text, .. } => {
+                vec![text.rfind(ATTACHED_FILES).map_or(text.as_str(), |at| &text[..at])]
+            }
+            Item::Lead { lead } => lead.blocks.iter().filter_map(Block::shown_text).collect(),
+            Item::Branch { branch } => {
+                let mut shown = vec![branch.role.as_str()];
+                if let Some(ask) = branch.title.split('\n').find(|line| !line.is_empty()) {
+                    if ask != branch.role {
+                        shown.push(ask);
+                    }
+                }
+                let failed = branch.end_reason == Some(AttemptEndReason::Error);
+                let report = if failed { None } else { self.summary_text.as_deref() };
+                shown.extend(report.or(branch.summary.as_deref()));
+                shown
+            }
         }
     }
     pub(super) fn item(self, id: String, ordinal: i64, revision: i64) -> ThreadItem {
@@ -242,6 +269,18 @@ pub enum Block {
     },
 }
 impl Block {
+    // An error shows its first line; the rest opens under Log.
+    fn shown_text(&self) -> Option<&str> {
+        match self {
+            Self::Prose { text, .. } | Self::Status { text, .. } | Self::ModelChange { text, .. } => {
+                Some(text)
+            }
+            Self::Error { text, .. } => {
+                Some(text.trim().split('\n').find(|line| !line.is_empty()).unwrap_or(text))
+            }
+            _ => None,
+        }
+    }
     pub(super) fn id(&self) -> String {
         match self {
             Self::Prose { id, .. }

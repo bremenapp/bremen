@@ -6,7 +6,7 @@ import { useStore, useStoreKeys } from "../app/store";
 import { rowTitle } from "../app/text";
 import { native } from "../native/host";
 import type { ClientConfiguration, TrashReply } from "../native/types";
-import { Button, Icon, ProviderMark, Spinner } from "../ui/common";
+import { Button, Copyable, Icon, ProviderMark, Spinner } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
 import { Segments } from "../ui/Segments";
@@ -161,7 +161,7 @@ function Trash({ model }: { model: AppModel }) {
   return (
     <>
       {body}
-      {storageError ? <div class="settings-storage-error selectable">{storageError}</div> : null}
+      {storageError ? <Copyable text={storageError}><div class="settings-storage-error selectable">{storageError}</div></Copyable> : null}
     </>
   );
 }

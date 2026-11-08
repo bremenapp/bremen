@@ -6,7 +6,7 @@ import { basename } from "../app/format";
 import { previewKind, previewURL } from "../app/preview";
 import { native } from "../native/host";
 import { DiffView } from "./DiffView";
-import { Icon } from "./common";
+import { CopyButton, Icon } from "./common";
 import { Markdown } from "./Markdown";
 
 // The workspace, and the file as the role named it, relative to the workspace.
@@ -48,11 +48,17 @@ export function FilePreview({ root, path }: { root: string; path: string }) {
       return <PageFrame url={url} />;
     case "markdown":
       return text === undefined ? <div class="preview-empty" /> : (
-        <div class="preview-scroll"><Markdown text={text} keepLines={false} class="preview-markdown" /></div>
+        <div class="preview-scroll copy-host">
+          <Markdown text={text} keepLines={false} class="preview-markdown" />
+          <CopyButton text={() => text} reveal corner />
+        </div>
       );
     case "patch":
       return text === undefined ? <div class="preview-empty" /> : (
-        <div class="preview-scroll"><div class="preview-patch"><DiffView patch={text} /></div></div>
+        <div class="preview-scroll copy-host">
+          <div class="preview-patch"><DiffView patch={text} /></div>
+          <CopyButton text={() => text} reveal corner />
+        </div>
       );
   }
 }

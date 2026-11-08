@@ -4,7 +4,7 @@ import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import { basename, clock, seconds as duration } from "../../app/format";
 import { blockID } from "../../app/thread";
 import type { Phrase, ProseAuthor, ThreadRender, TimelineCheck, TrunkBlock } from "../../native/types";
-import { Chevron, Icon, LogToggle, ProviderMark, Spinner } from "../../ui/common";
+import { Chevron, Copyable, CopyButton, Icon, LogToggle, ProviderMark, Spinner } from "../../ui/common";
 import { Markdown } from "../../ui/Markdown";
 import { RowContext } from "./context";
 
@@ -101,7 +101,7 @@ function BlockView({ block, live, liveLabel, last }: { block: TrunkBlock; live: 
           <span class="mono">{lines} lines</span>
           {streaming && live ? <span>Receiving</span> : null}
         </button>
-        {open ? <pre class="output selectable">{text.replace(/^\n+|\n+$/g, "")}</pre> : null}
+        {open ? <Copyable text={text.replace(/^\n+|\n+$/g, "")}><pre class="output selectable">{text.replace(/^\n+|\n+$/g, "")}</pre></Copyable> : null}
       </div>
     );
   }
@@ -113,10 +113,11 @@ function BlockView({ block, live, liveLabel, last }: { block: TrunkBlock; live: 
     const open = row.opened.has(id);
     return (
       <div class="step">
-        <div class="error-line">
+        <div class="error-line copy-host">
           <Icon name="triangle" size={12} />
           <span class="error-text selectable">{first}</span>
           {lines.length > 1 || first.length > 160 ? <LogToggle open={open} toggle={() => row.toggle(id)} /> : null}
+          <CopyButton text={() => text} tip="Copy error" reveal />
         </div>
         {open ? <pre class="output wrap selectable">{text}</pre> : null}
       </div>
@@ -169,7 +170,7 @@ function Detail({ block, live }: { block: TrunkBlock; live: boolean }) {
   const row = useContext(RowContext);
   if ("thinking" in block) {
     const { id, text, streaming } = block.thinking;
-    return row.opened.has(id) || (streaming && live) ? <div class="thinking selectable">{text}</div> : null;
+    return row.opened.has(id) || (streaming && live) ? <Copyable text={text}><div class="thinking selectable">{text}</div></Copyable> : null;
   }
   if ("work" in block) {
     const { id } = block.work;
@@ -232,7 +233,7 @@ function CommandTools({ id, records }: { id: string; records: ThreadRender["work
       {/* The commands as they ran; where they ran and their raw records stay for
           the stop check, where they decide something. */}
       {expanded ? records.map((record) => (
-        <div key={record.id} class="tool-command selectable">{record.command ?? "Unknown command"}</div>
+        <Copyable key={record.id} text={record.command ?? ""}><div class="tool-command selectable">{record.command ?? "Unknown command"}</div></Copyable>
       )) : null}
     </div>
   );
@@ -278,7 +279,7 @@ function CheckBlock({ check }: { check: TimelineCheck }) {
         </span>
         {check.state === "failed" && tail ? <LogToggle open={log} tint="var(--check-text)" toggle={() => row.toggle(key)} /> : null}
       </div>
-      {check.state === "failed" && tail && log ? <pre class="check-log selectable">{tail}</pre> : null}
+      {check.state === "failed" && tail && log ? <Copyable text={tail}><pre class="check-log selectable">{tail}</pre></Copyable> : null}
     </div>
   );
 }

@@ -13,7 +13,9 @@ export interface TrunkEntry {
   readonly render: ThreadItem["render"];
 }
 
-export type Delivery = "open" | "changes" | "earlier";
+// "window" replaces the loaded items with a page elsewhere in the thread, as
+// for a find match far from them; "later" joins a page below them.
+export type Delivery = "open" | "changes" | "earlier" | "window" | "later";
 
 export class ThreadStore {
   entries = new Map<string, TrunkEntry>();
@@ -21,6 +23,10 @@ export class ThreadStore {
   headRevision = 0;
   total = 0;
   hasEarlier = false;
+  // The loaded items stop short of the latest: a window opened around a match.
+  hasLater = false;
+  // Back to the latest items from a window: the thread goes to its end once.
+  toLatest = false;
   opened = false;
   changesRevision = 0;
   // Folded blocks the reader opened, by entry; kept while the entry lives.
@@ -40,6 +46,10 @@ export class ThreadStore {
     const first = this.order[0];
     return first === undefined ? undefined : this.entries.get(first)?.ordinal;
   }
+  get lastOrdinal(): number | undefined {
+    const last = this.order.at(-1);
+    return last === undefined ? undefined : this.entries.get(last)?.ordinal;
+  }
   opened_(id: string): Set<string> {
     let value = this.states.get(id);
     if (!value) {
@@ -51,19 +61,23 @@ export class ThreadStore {
 
   apply(batch: ThreadBatch, delivery: Delivery): void {
     if (delivery === "changes" && batch.head_revision < this.headRevision) return;
-    if (delivery === "open") {
+    const replaces = delivery === "open" || delivery === "window";
+    if (replaces) {
       this.entries = new Map();
       this.order = [];
-      this.deleted = new Map();
-      this.metadataRevision = 0;
-      // Reattaching the same task retains explicit choices for surviving IDs.
-      for (const item of batch.items) this.seen.add(item.id);
+      if (delivery === "open") {
+        this.deleted = new Map();
+        this.metadataRevision = 0;
+      }
     }
-    let reordered = false;
-    let changed = delivery === "open" || !this.opened;
-    // A change above the loaded pages arrives with the page that holds it;
+    // Reattaching the same task retains explicit choices for surviving IDs.
+    if (delivery !== "changes") for (const item of batch.items) this.seen.add(item.id);
+    let reordered = replaces;
+    let changed = replaces || !this.opened;
+    // A change outside the loaded pages arrives with the page that holds it;
     // joining now would leave a gap between it and the rows shown.
     const above = delivery === "changes" && this.hasEarlier ? this.firstOrdinal : undefined;
+    const below = delivery === "changes" && this.hasLater ? this.lastOrdinal : undefined;
     for (const id of batch.deleted) {
       const entry = this.entries.get(id);
       if (entry && entry.revision > batch.head_revision) continue;
@@ -72,7 +86,7 @@ export class ThreadStore {
       this.states.delete(id);
     }
     for (const item of batch.items) {
-      if (above !== undefined && item.ordinal < above) continue;
+      if ((above !== undefined && item.ordinal < above) || (below !== undefined && item.ordinal > below)) continue;
       const gone = this.deleted.get(item.id);
       if (gone !== undefined && gone >= item.revision) continue;
       const previous = this.entries.get(item.id);
@@ -91,7 +105,10 @@ export class ThreadStore {
         .sort((a, b) => (a.ordinal === b.ordinal ? (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) : a.ordinal - b.ordinal))
         .map((entry) => entry.id);
     }
-    if (delivery !== "earlier") this.headRevision = batch.head_revision;
+    if (delivery === "open" || delivery === "changes") this.headRevision = batch.head_revision;
+    // A page read before the last delta may miss its updates: the next poll
+    // asks again from the page's head.
+    else if (delivery !== "earlier") this.headRevision = Math.min(this.headRevision, batch.head_revision);
     if (batch.head_revision >= this.metadataRevision) {
       this.total = batch.total;
       this.changesRevision = batch.changes_revision;
@@ -99,18 +116,19 @@ export class ThreadStore {
     }
     // An earlier page may have a newer head than the last delta. Consuming that
     // head here would skip updates outside the page on the next poll.
-    const hadEarlier = this.hasEarlier;
+    const had = [this.hasEarlier, this.hasLater];
     if (batch.has_earlier !== null) this.hasEarlier = batch.has_earlier;
-    if (this.entries.size >= this.total) this.hasEarlier = false;
+    if (delivery === "window" || delivery === "later") this.hasLater = batch.has_later ?? false;
+    if (this.entries.size >= this.total) this.hasEarlier = this.hasLater = false;
     this.opened = true;
-    if (!changed && hadEarlier === this.hasEarlier) return;
+    if (!changed && had[0] === this.hasEarlier && had[1] === this.hasLater) return;
     this.show();
   }
 
   // Keeps only the latest `count` items, as a newly opened task has; the rest
   // come back a page at a time. Folds the reader opened stay with their IDs.
   keepLatest(count: number): boolean {
-    if (this.order.length <= count) return false;
+    if (this.hasLater || this.order.length <= count) return false;
     for (const id of this.order.splice(0, this.order.length - count)) this.entries.delete(id);
     this.hasEarlier = true;
     this.show();
@@ -149,6 +167,14 @@ export function byLead(item: TrunkItem): boolean {
   return "lead" in item || "question" in item;
 }
 
+// The Lead's words in a Lead entry or question, as Markdown paragraphs.
+export function leadWords(item: TrunkItem): string[] {
+  const texts = "lead" in item
+    ? item.lead._0.blocks.flatMap((block) => ("prose" in block ? [block.prose.text] : []))
+    : "question" in item ? [item.question.text] : [];
+  return texts.map((text) => text.trim()).filter((text) => text !== "");
+}
+
 // Product decision: a question up to 120 characters is the card's title, a longer one a paragraph.
 export const questionHeadingLength = 120;
 
@@ -175,13 +201,10 @@ export function turnFacts(items: readonly TrunkEntry[], running: boolean): Map<s
     for (const entry of turn) {
       const value = entry.value;
       let run: { startedMs?: number | null; endedMs?: number | null } | null = null;
-      if ("lead" in value) {
+      if (byLead(value)) {
         spoke = true;
-        run = value.lead._0;
-        for (const block of value.lead._0.blocks) if ("prose" in block && block.prose.text.trim()) words.push(block.prose.text.trim());
-      } else if ("question" in value) {
-        spoke = true;
-        if (value.question.text.trim()) words.push(value.question.text.trim());
+        if ("lead" in value) run = value.lead._0;
+        words.push(...leadWords(value));
       } else if ("branch" in value) {
         run = value.branch._0;
       }

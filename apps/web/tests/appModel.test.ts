@@ -485,6 +485,37 @@ test("reading back asks for the page before once at a time, joins it above, and 
   assert.equal(pane(model).store.state.historyLoading, false);
 });
 
+// A find match far from the loaded pages opens a window around it.
+test("a window around a match grows downward a page at a time and gives way to the latest items", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const page = (items: unknown[], more: Record<string, unknown> = {}) =>
+    ({ items, deleted: [], total: 9, head_revision: 5, has_earlier: true, queued: [], changes_revision: 0, ...more });
+  model.openTask(1);
+  await host.reply("open_task", view([], { thread: page([userItem("i", 9, "nine")]) }));
+  const around = pane(model).around(4, 40);
+  // An earlier page on its way would join above a window it does not belong to.
+  pane(model).earlier(40);
+  assert.deepEqual([host.request("thread_around").ordinal, host.request("thread_around").count], [4, 40]);
+  await host.reply("thread_around", page([userItem("d", 4, "four")], { has_later: true }));
+  assert.equal(await around, true);
+  await host.reply("thread_earlier", page([userItem("h", 8, "eight")], { has_earlier: false }));
+  assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["d"]);
+  assert.equal(pane(model).store.state.historyLoading, false);
+  pane(model).later(40);
+  pane(model).later(40);
+  assert.equal(host.sentCount("thread_later"), 1);
+  assert.equal(host.request("thread_later").after_ordinal, 4);
+  await host.reply("thread_later", page([userItem("e", 5, "five")], { has_later: true }));
+  assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["d", "e"]);
+  const latest = pane(model).latest(40);
+  await host.reply("thread_earlier", page([userItem("i", 9, "nine")]));
+  assert.equal(await latest, true);
+  assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["i"]);
+  assert.equal(pane(model).thread.hasLater, false);
+  assert.equal(pane(model).thread.toLatest, true);
+});
+
 test("showing a task clears its notification at once, hiding the window forgets it, and each open counts", async () => {
   const host = quiet(setup());
   const model = await opened(host, home({ tasks: [task(1)] }));

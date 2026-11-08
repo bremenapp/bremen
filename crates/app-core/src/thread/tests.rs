@@ -189,6 +189,51 @@ fn pages_count_display_items_and_deltas_keep_updates_deletions_and_revisions() {
 }
 
 #[test]
+fn find_counts_shown_words_and_pages_reach_around_and_after_a_match() {
+    let (_root, mut store, task) = project();
+    let tx = store.db.transaction().unwrap();
+    for n in 0..85 {
+        let text = match n {
+            3 => "Café CAFÉ café".to_owned(),
+            7 => "Say \"quoted\" and \\slash\\".to_owned(),
+            9 => "커밋 메시지 커밋".to_owned(),
+            n => format!("Notice {n}"),
+        };
+        timeline::append(&tx, task, timeline::entry(TimelineKind::Waiting, text)).unwrap();
+    }
+    tx.commit().unwrap();
+    store.thread_open(task, 40).unwrap();
+
+    let counts = |query: &str| -> Vec<usize> {
+        store.thread_find(task, query).unwrap().iter().map(|m| m.count).collect()
+    };
+    // Case folds beyond ASCII, and JSON escapes never hide a match.
+    assert_eq!(counts(" CAFÉ "), [3]);
+    assert_eq!(counts("\"quoted\""), [1]);
+    assert_eq!(counts("\\slash"), [1]);
+    assert_eq!(counts("커밋"), [2]);
+    // Field names in the saved JSON are not words the thread shows.
+    assert!(counts("waiting").is_empty());
+    assert!(counts("  ").is_empty());
+    let notices = store.thread_find(task, "notice 1").unwrap();
+    assert_eq!(notices.len(), 11);
+    assert!(notices.windows(2).all(|pair| pair[0].ordinal < pair[1].ordinal));
+
+    let target = store.thread_find(task, "notice 52").unwrap()[0].ordinal;
+    let around = store.thread_around(task, target, 40).unwrap();
+    assert!(around.items.iter().any(|item| item.ordinal == target));
+    assert_eq!(around.items.len(), 40);
+    assert!(around.has_earlier);
+    assert_eq!(around.has_later, Some(true));
+    let last = around.items.last().unwrap().ordinal;
+    let later = store.thread_later(task, last, 200).unwrap();
+    assert!(later.items[0].ordinal > last);
+    assert_eq!(later.has_later, Some(false));
+    assert_eq!(around.items.len() + later.items.len() + store.thread_earlier(task, around.items[0].ordinal, 200).unwrap().items.len(), 86);
+    assert!(store.thread_open(task, 40).unwrap().has_later.is_none());
+}
+
+#[test]
 fn item_writes_roll_back_with_the_journal_and_old_tasks_backfill_once() {
     let (_root, mut store, task) = project();
     let before = store.thread_open(task, 40).unwrap();

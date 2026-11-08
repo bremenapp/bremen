@@ -9,7 +9,7 @@ import { basename, clock } from "../../app/format";
 import { questionHeadingLength, type TrunkEntry } from "../../app/thread";
 import { assetURL } from "../../native/host";
 import type { RoleIdentity, RoleSymbol, ThreadRender, TrunkBranch, TrunkLead } from "../../native/types";
-import { Icon, useNow } from "../../ui/common";
+import { CopyButton, Icon, useNow } from "../../ui/common";
 import { Folded } from "../../ui/Folded";
 import { Markdown } from "../../ui/Markdown";
 import { RoleTile } from "../../ui/RoleTile";
@@ -73,7 +73,10 @@ function content({ entry, continues, joined, alone, leadWorking, choosingTeam, o
     return <UserBubble text={value.user.text} delivery={value.user.delivery ?? null} flight={lastUser} />;
   }
   if ("notice" in value) return <div class="notice-line">{value.notice.text}</div>;
-  if ("problem" in value) return <div class="problem-line selectable">{value.problem.text}</div>;
+  if ("problem" in value) {
+    const text = value.problem.text;
+    return <div class="problem-line copy-host"><span class="selectable">{text}</span><CopyButton text={() => text} reveal corner /></div>;
+  }
   if ("question" in value) {
     const text = value.question.text;
     const words = <Markdown text={text} keepLines={text.length <= questionHeadingLength} />;
@@ -137,8 +140,9 @@ function BranchView({ id, branch, summary, render, openRole }: {
   // The Lead's instructions; the core falls back to the role's name without them.
   const first = branch.title.split("\n").find((line) => line !== "");
   const ask = first && first !== branch.role ? first : null;
+  const report = summary && !failed ? summary : branch.summary;
   return (
-    <div class="relay continuing">
+    <div class="relay continuing copy-host">
       <span class="relay-tile" onClick={() => openRole(id)}><RoleTile symbol={branch.symbol} size={22} working={branch.state === "now"} /></span>
       <div class="relay-body">
         <button type="button" class="relay-ask" onClick={() => openRole(id)} aria-description={`Opens ${branch.role}'s conversation`}>
@@ -158,6 +162,7 @@ function BranchView({ id, branch, summary, render, openRole }: {
           </Folded>
         ) : null}
       </div>
+      {branch.state !== "now" && report ? <CopyButton text={() => report} tip="Copy report" reveal corner /> : null}
     </div>
   );
 }
@@ -201,13 +206,16 @@ function UserBubble({ text, delivery, flight }: { text: string; delivery: string
   const message = attachedMessage(text);
   return (
     <div class="user">
-      <div class="user-bubble" style={flight ? replyFlight(text) : undefined}>
-        {message.files.map((file) => <AttachedPreview key={file.path} name={file.name} path={file.path} />)}
-        {message.body ? (
-          <Folded lines={FOLD_LINES} ground="var(--soft)">
-            <div class="user-text selectable">{message.body}</div>
-          </Folded>
-        ) : null}
+      <div class="user-line copy-host">
+        {message.body ? <CopyButton text={() => message.body} reveal /> : null}
+        <div class="user-bubble" style={flight ? replyFlight(text) : undefined}>
+          {message.files.map((file) => <AttachedPreview key={file.path} name={file.name} path={file.path} />)}
+          {message.body ? (
+            <Folded lines={FOLD_LINES} ground="var(--soft)">
+              <div class="user-text selectable">{message.body}</div>
+            </Folded>
+          ) : null}
+        </div>
       </div>
       {delivery ? <div class="user-delivery"><Icon name="clock" size={11} />{delivery}</div> : null}
     </div>
