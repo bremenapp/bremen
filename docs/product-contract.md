@@ -70,7 +70,7 @@
 
 ## 실행·권한·종료
 
-- Claude는 auto 모드, Codex는 on-request 승인·네트워크 허용을 사용하고 Task Lead는 공식 샌드박스·권한 설정으로 워크트리·Git 메타데이터 쓰기를 막으며 역할 하나와 `work` 역할은 쓰기를 허용하되, Claude Task Lead는 Artifact·ArtifactCheck·ArtifactComments·ArtifactData·Workflow·ScheduleWakeup·Agent·ListAgents·ReportFindings 아홉 도구를 공식 거부 목록으로 문맥에서 제외하고 `read_only`·`work`·`review` 역할은 Agent·ListAgents를 뺀 일곱 도구를 제외한다. 역할의 서브에이전트는 플랫폼 동작을 존중해 유지하고 나머지 내장 도구·스킬·사용자 확장과 역할 하나의 기존 상속을 보존하며, 첫 모델 요청이 init 검사보다 먼저 나가더라도 읽기 전용 실행은 입력 전에 검증한 샌드박스·쓰기 도구 거부로 워크트리·Git 메타데이터 수정을 막는다.
+- Claude는 auto 모드, Codex는 on-request 승인·네트워크 허용을 사용하고 Task Lead는 공식 샌드박스·권한 설정으로 워크트리·Git 메타데이터 쓰기를 막으며 역할 하나와 `work` 역할은 쓰기를 허용하되, Claude Task Lead는 Artifact·ArtifactCheck·ArtifactComments·ArtifactData·Workflow·ScheduleWakeup·Agent·ListAgents·SendMessage·ReportFindings 열 도구를, `read_only`·`work`·`review` 역할은 Agent를 뺀 아홉 도구를 공식 거부 목록으로 문맥에서 제외하며, 그중 ListAgents·SendMessage는 같은 Mac의 다른 Claude 세션과 Remote Control 세션에 닿으므로 뺀다. 역할의 서브에이전트는 플랫폼 동작을 존중해 유지하고 나머지 내장 도구·스킬·사용자 확장과 역할 하나의 기존 상속을 보존하며, 첫 모델 요청이 init 검사보다 먼저 나가더라도 읽기 전용 실행은 입력 전에 검증한 샌드박스·쓰기 도구 거부로 워크트리·Git 메타데이터 수정을 막는다.
 - 새 Lead 실행마다 읽기 전용 정책을 적용하며 기존 실행 기록과 작업의 설정 사본은 바꾸지 않고, Claude 도구 거부 목록은 새 Task Lead·역할 세션부터 적용하고 진행 중인 실행과 재개 세션은 시작할 때의 적용 여부와 목록을 유지한다. 제공사의 사용자 설정·지침 파일·설정 파일의 hook과 공식 승인 경로를 재사용하며, Claude의 사용자 플러그인(포함된 hook·에이전트)·스킬·MCP 상속은 작업 생성 때 고정한 설정을 따른다.
 - Codex의 저장된 명령 허용 규칙이 파일 경계를 없애지 못하도록 하고, 경계 밖 쓰기는 `request_permissions`의 공식 권한 요청으로 승인받는다. Codex에는 이 경로로 요청하도록 지시하며 `require_escalated` 명령을 승인 요청으로 변환하지 않는다.
 - 질문과 승인은 하나의 접힌 시트에서 처리하며 선택값을 미리 고르지 않는다. 제공사가 제안한 권한 선택지·세션 허용·응답을 보존하며, 거절과 함께 쓴 지시는 거절을 전달한 뒤 사용자 입력으로 이어 간다.
