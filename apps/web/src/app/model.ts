@@ -6,7 +6,7 @@ import type { JSONValue } from "../native/schema";
 import type {
   AccountUse, ApprovalPrompt, ArchiveReply, ClientConfiguration, ControlSnapshot, CoreChange, CreatedTaskReply,
   CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
-  ProviderConnectionInfo, ProviderUsage, RoleDefinition, RoleIdentity, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
+  ProviderConnectionInfo, ProviderUsage, RecordBook, RoleDefinition, RoleIdentity, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   StorageStatus, TaskCreation, TaskRow, TaskViewReply,
   TrashReply, UsageAccount, WorkspaceChanges, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
 } from "../native/types";
@@ -79,6 +79,8 @@ export interface AppState {
   readonly workspaceRetry: { task: number; info: NonNullable<WorkspaceRetryInfoData["retry"]> } | null;
   readonly retryingTask: number | null;
   readonly crews: CrewsReply | null;
+  // Teams' record of what roles and teams have done; read when Teams opens.
+  readonly records: RecordBook | null;
   // New task draft: the request, who works, the folder and the starting branch.
   readonly newRequest: string;
   readonly newChoice: Who;
@@ -195,7 +197,7 @@ export class AppModel {
     home: null, older: { rows: [], cursor: null, pages: 0, more: false, loading: false },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
     errorOpensSettings: false, screen: "work", panes: [], focus: 0, selected: null,
-    workspaceRetry: null, retryingTask: null, crews: null, newRequest: "", newChoice: AUTO, project: "", base: "",
+    workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
     projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
     usageAsked: [], visible: true, active: true,
   });
@@ -989,6 +991,10 @@ export class AppModel {
   loadCrews(): void {
     if (!this.s.opened || this.s.closing) return;
     call(requests.crews()).then((value) => this.set({ crews: value }), () => {});
+  }
+  loadRecords(): void {
+    if (!this.s.opened || this.s.closing) return;
+    call(requests.recordBook()).then((value) => this.set({ records: value }), () => {});
   }
   // Crew screen edits. Each saved change rereads crews, roles and home rows.
   private crewEdited(): void {
