@@ -579,7 +579,7 @@ const isNew = (row: TeamRow) => row.proposed !== undefined && row.role === null;
 function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamProposal }) {
   const model = task.app;
   const app = useStoreKeys(model.store, ["crews"]);
-  const adding = useStore(task.store, (s) => s.control?.awaiting_team !== true);
+  const question = useStore(task.store, (s) => s.control?.question);
   const members = useStore(task.store, (s) => s.taskCrew?.members);
   useEffect(() => { if (app.crews === null) model.loadCrews(); }, []);
   const [rows, setRows] = useState<TeamRow[]>(() => proposalRows(proposal));
@@ -616,12 +616,12 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
   };
   const taken = new Set(rows.flatMap((row) => (row.role ? [row.role.id] : [])));
   // Saved role names are unique, so a member's name finds its saved role.
-  const onTeam = new Set(adding ? members?.map((member) => member.name) : []);
+  const onTeam = new Set(members?.map((member) => member.name));
   const library = model.roleList(app).filter((role) => role.definition.name !== "Lead"
     && !taken.has(role.reference.id) && !onTeam.has(role.definition.name));
   return (
     <div class="sheet-body team-proposal">
-      <SheetTitle>{adding ? "Add to this team" : "Team for this task"}</SheetTitle>
+      <SheetTitle>{question}</SheetTitle>
       <div ref={list} class="proposal-rows">
         {shown.map(({ row, levels }) => (
           <div key={row.key} class={`proposal-row${editing ? " editing" : ""}`}>

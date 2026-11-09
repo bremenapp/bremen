@@ -104,13 +104,13 @@ pub(crate) fn specs() -> Vec<Value> {
     // Product decision: every Lead can propose roles; the user approves,
     // edits or rejects them. It is one tool before and after Auto's approval,
     // so a session that started before it keeps working.
-    specs.push(json!({"name":PROPOSE,"description":"Propose roles, then end your turn; the user approves, edits or rejects them with a reason. Before the team is approved, propose the whole team; after, only roles the work needs that the team lacks. Use a saved role's role_id; only if none fits, give a new role's name, instructions, an unused symbol, and optionally a library model and effort. Give each a one-line reason in the user's language.",
+    specs.push(json!({"name":PROPOSE,"description":"Propose roles, then end your turn; the user approves, edits or rejects them with a reason. Before the team is approved, propose the whole team; after, only roles the work needs that the team lacks. Use a saved role's role_id; only if none fits, give a new role's name and instructions, and optionally a library model and effort. Give each a one-line reason in the user's language.",
         "inputSchema":{"type":"object","properties":{
             "roles":{"type":"array","minItems":1,"maxItems":crate::orchestration::MOST_PROPOSED_ROLES,"items":{"type":"object","properties":{
                 "role_id":{"type":"integer"},
                 "name":{"type":"string"},
                 "instructions":{"type":"string"},
-                "symbol":{"type":"string","enum":["compass","magnifying_glass","layers","nodes","code","shield_check","cursor","sparkles","pen","brush","eye","flask","book","bug"]},
+                "symbol":{"type":"string"},
                 "model":{"type":"string"},
                 "effort":{"type":"string"},
                 "reason":{"type":"string"}},

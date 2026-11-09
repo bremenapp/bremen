@@ -920,7 +920,7 @@ impl<H: Host> Runner<'_, H> {
                         session,
                         &call.receipt,
                         asked,
-                        if asked == super::auto_team::QUESTION {
+                        if flow.awaiting_team() {
                             "Waiting for the user to approve the team."
                         } else {
                             "Waiting for the user. If they reply instead of approving, the roles were not added: continue with the current team, or propose again if the reply asks for it."

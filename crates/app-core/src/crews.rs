@@ -211,6 +211,14 @@ impl ExecutionOverrides {
 }
 
 impl CrewConfig {
+    /// Saved roles on this team, by role id.
+    pub(crate) fn saved_role_ids(&self) -> HashSet<i64> {
+        self.roles
+            .iter()
+            .filter_map(|r| r.definition.map(|d| d.id))
+            .collect()
+    }
+
     /// A saved team as the user keeps it in Teams, not a task's copy of one.
     pub(crate) fn is_shared_saved(&self) -> bool {
         self.composition == CompositionKind::Saved && self.origin.is_none()

@@ -198,10 +198,8 @@ pub(super) fn build(
             } else {
                 let team = store.task_crew_revision(flow.task_id)?.config;
                 let roster = super::auto_team::team_roster(&team);
-                match super::auto_team::addable_roster(&store.roles()?, &team) {
-                    Some(addable) => format!("{roster}\n{addable}"),
-                    None => roster,
-                }
+                super::auto_team::addable_roster(&store.roles()?, &team)
+                    .map_or(roster.clone(), |addable| format!("{roster}\n{addable}"))
             };
             push("roster", roster);
         }

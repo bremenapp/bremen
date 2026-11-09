@@ -263,11 +263,7 @@ pub(super) fn team_roster(config: &CrewConfig) -> String {
 /// Saved roles the team lacks, by id and name only: the Lead proposes one
 /// rarely, and summaries would cost every new session up to 1 KB more.
 pub(super) fn addable_roster(library: &[RoleRevision], team: &CrewConfig) -> Option<String> {
-    let on_team: HashSet<i64> = team
-        .roles
-        .iter()
-        .filter_map(|r| r.definition.map(|d| d.id))
-        .collect();
+    let on_team = team.saved_role_ids();
     let names: Vec<_> = library
         .iter()
         .filter(|r| r.definition.name != "Lead" && !on_team.contains(&r.reference.id))
@@ -381,11 +377,7 @@ impl Store {
         let mut config = crate::crews::revision(&tx, reference)?.config;
         // Read only when a new role needs a free name.
         let mut saved: Option<Vec<RoleRevision>> = None;
-        let mut seen: HashSet<i64> = config
-            .roles
-            .iter()
-            .filter_map(|r| r.definition.map(|d| d.id))
-            .collect();
+        let mut seen = config.saved_role_ids();
         let mut names = Vec::new();
         let mut created = Vec::new();
         for item in &approval.roles {
@@ -460,15 +452,12 @@ impl Store {
             crate::crews::write_revision(&tx, reference, config)?
         };
         crate::crews::attach(&tx, task_id, crew.reference)?;
-        let answer = format!(
-            "{}: {}",
-            if adding {
-                "Added to the team"
-            } else {
-                "Approved team"
-            },
-            names.join(", ")
-        );
+        let (label, event) = if adding {
+            ("Added to the team", "team_roles_added")
+        } else {
+            ("Approved team", "team_approved")
+        };
+        let answer = format!("{label}: {}", names.join(", "));
         crate::messages::insert(
             &tx,
             task_id,
@@ -489,11 +478,7 @@ impl Store {
             &tx,
             task_id,
             None,
-            if adding {
-                "team_roles_added"
-            } else {
-                "team_approved"
-            },
+            event,
             &json!({"team": crew.reference, "roles": names, "created": created}),
         )?;
         tx.commit()?;
