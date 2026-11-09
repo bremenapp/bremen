@@ -5,7 +5,7 @@ import { json, str, type JSONValue, type Schema } from "./schema";
 import {
   AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
   AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, ConnectionReply, CreatedTaskReply, CrewsReply, DetachReply,
-  ExecutionSnapshot, HomeReply, ProjectInfoReply, RoleRevision, ShutdownReply, ShutdownStatus, StateReply,
+  ExecutionSnapshot, HomeReply, ProjectInfoReply, RecordBook, RoleRevision, ShutdownReply, ShutdownStatus, StateReply,
   StorageStatus, TaskCreation, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadMarkdown, ThreadMatches, TrashReply,
   WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
   type AccountUse, type ClientConfiguration, type Effort, type ElicitationDecision, type ExecutionReference,
@@ -157,6 +157,7 @@ export const requests = {
   setUpGit: (project: string) => request("set_up_git", ProjectInfoReply, { project }),
   workspaceFiles: (path: string) => request("workspace_files", WorkspaceFilesReply, { path }),
   crews: () => request("crews", CrewsReply),
+  recordBook: () => request("record_book", RecordBook),
   pollTaskCreation: (operationID: string) => request("poll_task_creation", TaskCreation, { operation_id: operationID }),
   cancelTaskCreation: (operationID: string) =>
     request("cancel_task_creation", TaskCreation, { operation_id: operationID }),
