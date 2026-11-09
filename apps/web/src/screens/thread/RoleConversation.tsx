@@ -1,6 +1,7 @@
 // A role's conversation in the center column: the Lead's instructions, what the
-// role did, and what it said. Read only: the user talks to the Lead.
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+// role did, what it said, and the user's direct conversation with it. The
+// message box under it writes to this role call.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   attemptFilesKey, canRewind, loadAttemptFiles, missingReason, noAttemptFiles, showsChanges, type AttemptFiles,
 } from "../../app/attemptFiles";
@@ -16,7 +17,8 @@ import { Button, Copyable, CopyButton, Icon, IconAction, ProviderMark, Spinner, 
 import { FileRow } from "../../ui/FileRow";
 import { BlockList } from "./blocks";
 import { RowContext, type RowState } from "./context";
-import { AuthorRow } from "./rows";
+import { AuthorRow, UserBubble } from "./rows";
+import { ThreadScroll } from "./scroll";
 
 export function RoleConversation({ task, entryID, openFile, back }: {
   task: TaskView; entryID: string; openFile: (file: FileChange, basis: ReviewBasis) => void; back: () => void;
@@ -46,9 +48,22 @@ function Conversation({ task, branch, render, openFile, back }: {
     render,
     doneShown: false,
   }), [opened, render]);
+  const scroller = useRef<HTMLDivElement>(null);
+  const view = useMemo(() => Object.assign(new ThreadScroll(), { following: false }), []);
+  const replies = branch.replies?.length ?? 0;
+  const seenReplies = useRef(0);
+  // A direct conversation reads from its end: the view follows it on opening
+  // and whenever a new message joins it, until the reader scrolls away.
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (!element) return;
+    if (replies > seenReplies.current) view.following = true;
+    seenReplies.current = replies;
+    view.settle(element, 0);
+  });
   return (
     <div class="thread">
-      <div class="thread-scroll role-scroll">
+      <div ref={scroller} class="thread-scroll role-scroll" onScroll={(event) => view.scrolled(event.currentTarget)}>
         <div class="thread-column role-column">
           <Button tactile="ghost" class="role-back" onClick={back} aria-label="Back to Lead">
             <Icon name="chevronLeft" size={9} />
@@ -96,9 +111,29 @@ function Conversation({ task, branch, render, openFile, back }: {
             const diff = files.diff;
             if (diff) openFile(file, { kind: "call", attempt: diff.attempt_id, role: branch.role, start: diff.start_commit, end: diff.end_commit });
           }} />
+          {(branch.replies ?? []).map((reply) => (
+            <div key={reply.id} class="role-reply">
+              <div class="role-reply-to">You → {branch.role}</div>
+              <UserBubble text={reply.question} delivery={null} flight={false} />
+              {reply.attempts.map((attempt) => <RoleWords key={attempt.attemptID} branch={attempt} rowState={rowState} />)}
+            </div>
+          ))}
         </div>
       </div>
     </div>
+  );
+}
+
+// What the role said in one turn: its answer to the Lead or a direct reply.
+function RoleWords({ branch, rowState }: { branch: TrunkBranch; rowState: RowState }) {
+  const words = useMemo(() => steps(branch.blocks).filter((b) => "prose" in b), [branch.blocks]);
+  if (words.length === 0) return null;
+  return (
+    <AuthorRow symbol={branch.symbol} name={branch.role}>
+      <RowContext.Provider value={rowState}>
+        <BlockList blocks={words} live={branch.state === "now"} />
+      </RowContext.Provider>
+    </AuthorRow>
   );
 }
 

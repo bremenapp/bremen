@@ -40,6 +40,8 @@ pub struct Host {
     pub command: CommandRequest,
     pub activity: Vec<String>,
     pub probe_question: Option<(std::path::PathBuf, i64)>,
+    /// Writes once to the first role call while it runs.
+    pub queue_to_role: Option<std::path::PathBuf>,
 }
 impl Host {
     pub fn new() -> Self {
@@ -54,6 +56,7 @@ impl Host {
             command: check(),
             activity: Vec::new(),
             probe_question: None,
+            queue_to_role: None,
         }
     }
 }
@@ -84,11 +87,26 @@ impl flow::Host for Host {
             (&self.probe_question, &activity)
         {
             if attempt.question_for.is_some() {
+                // A second message during a direct turn waits for it.
                 let mut store = app_core::Store::open(path).unwrap();
-                let revision = store.workflow(attempt.task_id).unwrap().unwrap().revision;
                 assert!(store
-                    .ask_role(attempt.task_id, revision, *original, "While running")
-                    .is_err());
+                    .send_message_to(attempt.task_id, "while-running", "While running", *original)
+                    .unwrap());
+            }
+        }
+        if let Activity::Assigned(attempt) = &activity {
+            if attempt.parent_attempt.is_some() {
+                if let Some(path) = self.queue_to_role.take() {
+                    let mut store = app_core::Store::open(&path).unwrap();
+                    assert!(store
+                        .send_message_to(
+                            attempt.task_id,
+                            "to-role",
+                            "Change the design",
+                            attempt.id
+                        )
+                        .unwrap());
+                }
             }
         }
         let label = match activity {

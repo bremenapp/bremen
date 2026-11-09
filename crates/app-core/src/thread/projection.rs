@@ -253,8 +253,11 @@ impl Input {
             TimelineKind::Task => {
                 if let Some(TimelineReference::Message(message)) = row.reference {
                     let message = self.messages.get(&message);
+                    // A direct message shows under its role call, not as Lead input.
                     if message.is_some_and(|m| {
-                        m.state == Some(MessageDeliveryState::Pending) || m.deleted
+                        m.state == Some(MessageDeliveryState::Pending)
+                            || m.deleted
+                            || m.to_attempt.is_some()
                     }) {
                         return None;
                     }

@@ -237,6 +237,7 @@ export function statusLabel(status: TaskStatus | null): string {
     case "response_needed":
       switch (status.reason) {
         case "question": return "Question";
+        case "role_paused": return "Paused for you";
         case "limit": return "Limit choice";
         case "workspace_changed": return "Files changed";
         case "queued": return "Ready to run";

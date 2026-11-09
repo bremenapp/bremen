@@ -1235,34 +1235,28 @@ fn direct_role_answers_keep_the_pending_lead_question_identity() -> Result<()> {
             "Opening again does not rewrite the card"
         );
         let call = p.store.workflow(p.task.id)?.unwrap().calls[0].attempt_id;
-        let mut previous_revision = upgraded.revision;
         for prompt in ["Explain the evidence", "Explain it again"] {
-            let revision = p.store.workflow(p.task.id)?.unwrap().revision;
-            p.store.ask_role(p.task.id, revision, call, prompt)?;
-            let hidden = p.store.thread_changes(p.task.id, previous_revision)?;
-            assert!(
-                hidden.deleted.contains(&original.id),
-                "The card hides while the role answers"
-            );
+            p.store.send_message_to(p.task.id, prompt, prompt, call)?;
             assert_eq!(
                 models.advance(&mut p, &mut Host::new())?,
                 flow::Status::AwaitingInput(text.into())
             );
-            let restored = question(&p)?;
+            let kept = question(&p)?;
             assert_eq!(
-                restored.id, original.id,
-                "A role answer resumes the original question: {which:?}"
+                kept.id, original.id,
+                "A direct turn keeps the Lead's question: {which:?}"
             );
-            assert_eq!(restored.ordinal, original.ordinal);
-            assert!(restored.revision > hidden.head_revision);
-            let delta = p.store.thread_changes(p.task.id, hidden.head_revision)?;
-            assert!(delta.items.iter().any(|item| item.id == original.id));
-            assert!(
-                !delta.deleted.contains(&original.id),
-                "A restored item is no longer a tombstone"
-            );
-            previous_revision = restored.revision;
+            assert_eq!(kept.ordinal, original.ordinal);
         }
+        let answer = p.store.report(p.task.id)?.attempts.pop().unwrap();
+        assert_eq!(
+            answer.attempt.assignment.purpose,
+            Some(flow::Purpose::Review)
+        );
+        assert!(
+            answer.inputs[0].resumed,
+            "A direct turn continues that Review call's session: {which:?}"
+        );
         let revision = p.store.workflow(p.task.id)?.unwrap().revision;
         p.store
             .send_message_at(p.task.id, "choose-review", "Review", Some(revision))?;
@@ -1291,8 +1285,18 @@ fn direct_role_answers_keep_the_pending_lead_question_identity() -> Result<()> {
     Ok(())
 }
 
+fn role_branch(
+    page: &app_core::thread::ThreadPage,
+    attempt: i64,
+) -> Option<&app_core::thread::Branch> {
+    page.items.iter().find_map(|item| match &item.value {
+        app_core::thread::Item::Branch { branch } if branch.attempt_id == attempt => Some(branch),
+        _ => None,
+    })
+}
+
 #[test]
-fn direct_role_questions_resume_read_only_without_opening_the_lead() -> Result<()> {
+fn direct_messages_continue_the_call_and_wait_for_the_lead() -> Result<()> {
     for which in PROVIDERS {
         let mut p = Project::try_new()?;
         let models = setup(&mut p, &[which])?;
@@ -1305,199 +1309,155 @@ fn direct_role_questions_resume_read_only_without_opening_the_lead() -> Result<(
             &p,
             which,
             json!({
-                "orchestrator":[{"calls":[call(&p,"implementation","work"),
-                    {"name":"team_finish","arguments":{}}],"text":"Lead finished"}],
+                "orchestrator":[
+                    {"calls":[call(&p,"implementation","work"),
+                        {"name":"team_finish","arguments":{}}],"text":"Lead finished"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Lead applied it"}],
                 "implementation":[
                     {"write":{"path":"history.txt","content":"original"},"text":"Original role report"},
-                    {"write":{"path":"history.txt","content":"forbidden"},"text":"Role answer","record_input":true},
-                    {"text":"Another role answer","record_input":true,
-                        "native_commands":[["/bin/sh","-c","printf forbidden > history.txt"]],
-                        "command":"printf forbidden > history.txt"},
-                    {"text":"Back to work"}]
+                    {"write":{"path":"history.txt","content":"direct"},"text":"Role answer","record_input":true},
+                    {"text":"Second answer","record_input":true}]
             }),
         )?;
         assert_eq!(
             models.advance(&mut p, &mut Host::new())?,
             flow::Status::Completed
         );
-        let flow = p.store.workflow(p.task.id)?.unwrap();
-        let original = flow.calls[0].attempt_id;
-        let original_blocks = |page: &app_core::thread::ThreadPage| {
-            let branch = page
-                .items
-                .iter()
-                .find_map(|item| match &item.value {
-                    app_core::thread::Item::Branch { branch } if branch.attempt_id == original => {
-                        Some(branch)
-                    }
-                    _ => None,
-                })
-                .unwrap();
-            assert!(branch.blocks.iter().any(|block| matches!(
-                block,
-                app_core::thread::Block::Files { files, .. }
-                    if files.iter().any(|file| std::path::Path::new(&file.path).file_name().is_some_and(|name| name == "history.txt"))
-            )), "The original role must retain its file chip: {which:?}, {:?}", branch.blocks);
-            serde_json::to_value(&branch.blocks).unwrap()
-        };
-        let before_question = original_blocks(&p.store.thread_open(p.task.id, 100)?);
+        let original = p.store.workflow(p.task.id)?.unwrap().calls[0].attempt_id;
         p.store
-            .ask_role(p.task.id, flow.revision, original, "What did you check?")?;
-        assert!(p
-            .store
-            .ask_role(p.task.id, flow.revision, original, "Overlap")
-            .is_err());
-        let accepted = p.store.thread_open(p.task.id, 100)?;
-        assert_eq!(original_blocks(&accepted), before_question);
-        assert!(
-            serde_json::to_string(&accepted.items)?.contains("What did you check?"),
-            "An accepted question must be visible before an attempt starts: {which:?}"
-        );
-        let paused = flow::advance(
-            &mut p.store,
-            p.task.id,
-            &[],
-            &models.catalog,
-            &models.policy,
-            &mut Host::new(),
-        )?;
-        assert!(matches!(paused, flow::Status::Paused(_)));
-        assert_eq!(p.store.report(p.task.id)?.attempts.len(), 2);
-        p.reopen()?;
-        assert_eq!(
-            original_blocks(&p.store.thread_open(p.task.id, 100)?),
-            before_question
-        );
-        assert!(
-            serde_json::to_string(&p.store.thread_open(p.task.id, 100)?.items)?
-                .contains("What did you check?")
-        );
+            .send_message_to(p.task.id, "first", "Use ink", original)?;
+        assert_eq!(p.store.pending_messages(p.task.id)?, 1);
         let mut host = Host::new();
         host.probe_question = Some((p.db.clone(), original));
-        let status = models.advance(&mut p, &mut host)?;
-        assert_eq!(status, flow::Status::Completed, "{which:?}");
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            flow::Status::Completed,
+            "{which:?}"
+        );
         assert_eq!(
             fs::read_to_string(p.workspace.join("history.txt"))?,
-            "original"
-        );
-        let report = p.store.report(p.task.id)?;
-        assert_eq!(report.attempts.len(), 3);
-        assert_eq!(report.calls.lead, 1);
-        assert_eq!(report.calls.worker, 2);
-        let answer = &report.attempts[2];
-        assert!(answer.inputs[0].resumed, "{which:?}");
-        assert!(!answer.inputs[0].lead);
-        assert_eq!(answer.attempt.assignment.role, "implementation");
-        assert_eq!(
-            answer.attempt.assignment.purpose,
-            Some(flow::Purpose::ReadOnly)
-        );
-        assert_eq!(
-            answer.attempt.assignment.model.account,
-            report.attempts[1].attempt.assignment.model.account
-        );
-        assert!(
-            !answer.usage.is_empty(),
-            "The role account must retain question usage"
-        );
-        let page = p.store.thread_open(p.task.id, 100)?;
-        assert_eq!(original_blocks(&page), before_question);
-        let branch = page
-            .items
-            .iter()
-            .find_map(|i| match &i.value {
-                app_core::thread::Item::Branch { branch } if branch.attempt_id == original => {
-                    Some(branch)
-                }
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(branch.replies.len(), 1);
-        assert_eq!(branch.replies[0].question, "What did you check?");
-        assert_eq!(branch.replies[0].attempts.len(), 1);
-        assert!(serde_json::to_string(&branch.replies)?.contains("Role answer"));
-        assert_eq!(
-            p.store
-                .workflow(p.task.id)?
-                .unwrap()
-                .last_response
-                .as_deref(),
-            Some("Lead finished")
-        );
-        p.reopen()?;
-        assert_eq!(
-            original_blocks(&p.store.thread_open(p.task.id, 100)?),
-            before_question
-        );
-        let revision = p.store.workflow(p.task.id)?.unwrap().revision;
-        p.store
-            .ask_role(p.task.id, revision, original, "What did you check?")?;
-        let mut command_host = Host::new();
-        command_host.native_command = Some("printf forbidden > history.txt".into());
-        assert_eq!(
-            models.advance(&mut p, &mut command_host)?,
-            flow::Status::Completed
-        );
-        assert_eq!(p.store.report(p.task.id)?.calls.lead, 1);
-        let page = p.store.thread_open(p.task.id, 100)?;
-        assert_eq!(original_blocks(&page), before_question);
-        let branch = page
-            .items
-            .iter()
-            .find_map(|item| match &item.value {
-                app_core::thread::Item::Branch { branch } if branch.attempt_id == original => {
-                    Some(branch)
-                }
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(
-            branch.replies.len(),
-            2,
-            "Identical questions remain distinct"
-        );
-        assert_ne!(branch.replies[0].id, branch.replies[1].id);
-        assert!(branch.replies.iter().all(|q| q.attempts.len() == 1));
-        assert_eq!(
-            fs::read_to_string(p.workspace.join("history.txt"))?,
-            "original"
-        );
-        p.store
-            .send_message(p.task.id, "continue-work", "Continue the work")?;
-        assert_eq!(
-            models.advance(&mut p, &mut Host::new())?,
-            flow::Status::Completed
-        );
-        let report = p.store.report(p.task.id)?;
-        let work = report.attempts.last().unwrap();
-        assert!(
-            work.inputs[0].resumed,
-            "Work must resume the latest role conversation: {which:?}"
-        );
-        assert_eq!(
-            work.usage[0].input_tokens,
-            Some(if which == Provider::Claude { 60 } else { 100 }),
-            "The question's tokens must not be charged again: {which:?}"
-        );
-        let revision = p.store.workflow(p.task.id)?.unwrap().revision;
-        p.store.ask_role(
-            p.task.id,
-            revision,
-            original,
-            "What changed after the question?",
-        )?;
-        assert_eq!(
-            models.advance(&mut p, &mut Host::new())?,
-            flow::Status::Completed
+            "direct",
+            "A direct turn keeps the work call's purpose: {which:?}"
         );
         let report = p.store.report(p.task.id)?;
         let answer = report.attempts.last().unwrap();
-        assert!(answer.inputs[0].resumed);
+        assert_eq!(answer.attempt.question_for, Some(original));
+        assert_eq!(answer.attempt.assignment.purpose, Some(flow::Purpose::Work));
+        assert!(answer.inputs[0].resumed, "{which:?}");
+        assert!(answer.inputs[0].pieces.contains_key("direct"));
+        assert!(!answer.inputs[0].pieces.contains_key("report_contract"));
+        assert_eq!(report.calls.lead, 1);
         assert_eq!(
-            answer.usage[0].input_tokens,
-            Some(if which == Provider::Claude { 60 } else { 100 }),
-            "A later question must use the latest baseline from the shared conversation: {which:?}"
+            p.store.pending_messages(p.task.id)?,
+            1,
+            "A message sent during a direct turn waits for it"
         );
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        assert_eq!(
+            p.store.report(p.task.id)?.calls.lead,
+            1,
+            "Direct turns do not wake the Lead: {which:?}"
+        );
+        let saved = p.store.workflow(p.task.id)?.unwrap();
+        assert_eq!(
+            flow::direct_exchanges(&saved),
+            vec![flow::DirectExchange {
+                call: original,
+                messages: 2
+            }]
+        );
+        assert!(saved.paused_for.is_none());
+        let page = p.store.thread_open(p.task.id, 100)?;
+        assert!(
+            page.queued.is_empty(),
+            "Answered direct messages leave the Queued line: {which:?}"
+        );
+        let branch = role_branch(&page, original).unwrap();
+        assert_eq!(branch.replies.len(), 2);
+        assert_eq!(branch.replies[0].question, "Use ink");
+        assert!(
+            !page.items.iter().any(|item| matches!(&item.value,
+                app_core::thread::Item::User { text, .. } if text == "Use ink")),
+            "A direct message is not Lead input in the thread: {which:?}"
+        );
+        assert!(serde_json::to_string(&branch.replies)?.contains("Role answer"));
+        p.store
+            .send_message(p.task.id, "to-lead", "Continue with what I discussed")?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        let report = p.store.report(p.task.id)?;
+        let lead = report.attempts.last().unwrap();
+        assert!(
+            lead.inputs[0].lead && lead.inputs[0].pieces.contains_key("role_exchanges"),
+            "The Lead receives the conversation once: {which:?}"
+        );
+        assert!(flow::direct_exchanges(&p.store.workflow(p.task.id)?.unwrap()).is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_direct_message_stops_the_lead_until_the_user_returns() -> Result<()> {
+    // The Claude fixture cannot confirm its tool cleanup when any message
+    // arrives during a role call, a Lead message included, so this runs on Codex.
+    {
+        let which = Provider::Codex;
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        start(
+            &mut p,
+            request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+            &[],
+        )?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"implementation","work"),call(&p,"implementation","work"),
+                        {"name":"team_finish","arguments":{}}],"text":"Lead stopped"},
+                    {"calls":[{"name":"team_finish","arguments":{}}],"text":"Lead continued"}],
+                "implementation":[{"text":"First build"},{"text":"Design answer"}]
+            }),
+        )?;
+        let mut host = Host::new();
+        host.queue_to_role = Some(p.db.clone());
+        assert_eq!(
+            models.advance(&mut p, &mut host)?,
+            flow::Status::Advanced,
+            "The Lead ends its turn at the next boundary: {which:?}"
+        );
+        assert_eq!(p.store.workflow(p.task.id)?.unwrap().calls.len(), 1);
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::AwaitingInput(String::new()),
+            "{which:?}"
+        );
+        let saved = p.store.workflow(p.task.id)?.unwrap();
+        let call = saved.calls[0].attempt_id;
+        assert_eq!(saved.paused_for, Some(call));
+        assert_eq!(
+            p.store.outstanding_messages(p.task.id)?,
+            0,
+            "A paused task has no input left to cancel"
+        );
+        assert_eq!(p.store.report(p.task.id)?.calls.lead, 1);
+        p.store.send_message(p.task.id, "back", "Go on")?;
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Completed
+        );
+        let saved = p.store.workflow(p.task.id)?.unwrap();
+        assert!(saved.paused_for.is_none() && flow::direct_exchanges(&saved).is_empty());
+        let report = p.store.report(p.task.id)?;
+        assert!(report.attempts.last().unwrap().inputs[0]
+            .pieces
+            .contains_key("role_exchanges"));
     }
     Ok(())
 }
@@ -1529,11 +1489,11 @@ fn direct_role_question_restores_saved_evidence_when_session_is_gone() -> Result
         );
         fs::write(p.root.path().join(which.name()).join("archive-resume"), "")?;
         let flow = p.store.workflow(p.task.id)?.unwrap();
-        p.store.ask_role(
+        p.store.send_message_to(
             p.task.id,
-            flow.revision,
-            flow.calls[0].attempt_id,
+            "reviewed",
             "What was reviewed?",
+            flow.calls[0].attempt_id,
         )?;
         assert_eq!(
             models.advance(&mut p, &mut Host::new())?,
@@ -1611,11 +1571,11 @@ fn direct_role_question_keeps_external_changes_pending_until_reconciled() -> Res
     let original = flow.calls[0].attempt_id;
     fs::write(p.workspace.join("external.txt"), "Keep the external edit")?;
     p.store
-        .ask_role(p.task.id, flow.revision, original, "What changed?")?;
-    assert!(matches!(
-        models.advance(&mut p, &mut Host::new())?,
-        flow::Status::Paused(_)
-    ));
+        .send_message_to(p.task.id, "changed", "What changed?", original)?;
+    assert!(
+        models.advance(&mut p, &mut Host::new()).is_err(),
+        "A direct message checks the files like any other message"
+    );
     let paused = p.store.workflow(p.task.id)?.unwrap();
     assert_eq!(
         paused.workspace_conflict, paused.checkpoint,
@@ -1634,7 +1594,7 @@ fn direct_role_question_keeps_external_changes_pending_until_reconciled() -> Res
     )?;
     let mut controller = runtime.open_task(p.task.id)?;
     let snapshot = controller.snapshot()?;
-    assert!(!snapshot.can_run && !snapshot.can_ask_role && snapshot.can_cancel);
+    assert!(!snapshot.can_run && snapshot.can_cancel);
     assert!(snapshot.workspace_conflict.is_some());
     controller.apply(Action::ReconcileWorkspace {
         session: snapshot.session,

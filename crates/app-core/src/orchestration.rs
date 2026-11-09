@@ -1,8 +1,8 @@
 //! A lead CLI session with crew tools. Planning and completion judgment stay in the CLI.
 mod activity;
 mod auto_team;
+pub(crate) mod direct;
 mod prompt;
-mod role_question;
 mod session;
 pub(crate) mod storage;
 #[cfg(test)]
@@ -19,6 +19,7 @@ pub use activity::Activity;
 use anyhow::{ensure, Context, Result};
 pub use auto_team::{ApprovedRole, AutoTeam, ProposedRole, TeamApproval, TeamProposal};
 pub(crate) use auto_team::{Propose, MOST_PROPOSED_ROLES};
+pub use direct::{direct_exchanges, DirectExchange};
 use serde_json::json;
 use std::time::Duration;
 mod workflow;

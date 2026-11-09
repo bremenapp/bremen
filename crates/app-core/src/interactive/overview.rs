@@ -24,6 +24,8 @@ pub enum TaskStatusKind {
 pub enum TaskStatusReason {
     Approval,
     Question,
+    /// The user's direct conversation with a role stopped the Lead's work.
+    RolePaused,
     Limit,
     StopConfirmation,
     WorkspaceChanged,
@@ -118,6 +120,7 @@ struct Saved {
     pr_open: bool,
     workspace_conflict: bool,
     queued: bool,
+    paused: bool,
 }
 fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
     use TaskStatusKind as K;
@@ -168,6 +171,11 @@ fn status(saved: &Saved, live: Option<&Live>) -> Option<TaskStatus> {
             Some(R::Queued),
             Some("Queued messages are ready. Choose Run.".into()),
         )
+    } else if saved.paused
+        && !saved.active
+        && matches!(saved.state, TaskState::Ready | TaskState::Waiting)
+    {
+        (K::ResponseNeeded, Some(R::RolePaused), None)
     } else if saved.action.as_deref() == Some("ask")
         && !saved.active
         && matches!(saved.state, TaskState::Ready | TaskState::Waiting)
@@ -247,7 +255,8 @@ impl TaskRuntime {
             json_extract(o.data,'$.pull_requests'),substr(t.request,1,180),
             1,
             coalesce((SELECT title FROM task_details WHERE task_id=t.id),json_extract(o.data,'$.title')),json_extract(o.data,'$.workspace_conflict') IS NOT NULL,
-            EXISTS(SELECT 1 FROM user_messages WHERE task_id=t.id AND status='pending')
+            EXISTS(SELECT 1 FROM user_messages WHERE task_id=t.id AND status='pending'),
+            coalesce(json_type(o.data,'$.paused_for')='integer',0)
             FROM tasks t LEFT JOIN orchestrations o ON o.task_id=t.id
             WHERE NOT EXISTS(SELECT 1 FROM task_trash WHERE task_id=t.id) AND NOT EXISTS(SELECT 1 FROM task_details WHERE task_id=t.id AND archived=1)
             AND t.id NOT IN ({}) ORDER BY t.id DESC", self.store.legacy_conversation_tasks()))?;
@@ -266,6 +275,7 @@ impl TaskRuntime {
                     pr_open: r.get(8)?,
                     workspace_conflict: r.get(13)?,
                     queued: r.get(14)?,
+                    paused: r.get(15)?,
                 },
                 r.get::<_, Option<String>>(9)?,
                 r.get::<_, String>(10)?,
@@ -569,6 +579,7 @@ mod tests {
             pr_open: false,
             workspace_conflict: false,
             queued: false,
+            paused: false,
         };
         assert!(super::status(&saved, None).is_none());
         let mut live = Live {
@@ -609,6 +620,18 @@ mod tests {
             super::status(&saved, None).unwrap().reason,
             Some(R::Interrupted)
         );
+        // A direct conversation that stopped the Lead needs the user, ahead of
+        // the empty question it leaves behind.
+        saved.state = TaskState::Waiting;
+        saved.action = Some("ask".into());
+        saved.paused = true;
+        let paused = super::status(&saved, None).unwrap();
+        assert_eq!(
+            (paused.kind, paused.reason),
+            (K::ResponseNeeded, Some(R::RolePaused))
+        );
+        saved.paused = false;
+        saved.action = None;
         saved.state = TaskState::Ready;
         saved.active = true;
         assert_eq!(super::status(&saved, None).unwrap().reason, Some(R::Error));

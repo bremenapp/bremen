@@ -21,6 +21,8 @@ export type Screen = "work" | "newTask" | "settings" | "teams";
 export interface QueuedMessage {
   readonly id: number;
   readonly text: string;
+  // The role call it goes to directly; null is the Lead.
+  readonly to: number | null;
   // The core decides; a message about to be delivered can refuse changes.
   readonly editable: boolean;
 }
@@ -234,7 +236,7 @@ export class AppModel {
   private reattachRequested = false;
   private drafts = new Map<number, string>();
   private attachmentDrafts = new Map<number, TaskAttachment[]>();
-  private messageReceipts = new Map<number, { text: string; reply: number | null; id: string }>();
+  private messageReceipts = new Map<number, { text: string; reply: number | null; to: number | null; id: string }>();
   // Set once the user picks a folder or No folder; until then Home's last choice is used.
   private projectChosen = false;
   private creationDone: { request: string | null; done: () => void } | null = null;
@@ -790,9 +792,10 @@ export class AppModel {
   }
   // A failed response may follow a committed answer. Keep its original
   // question and identity even after a refresh shows the next workflow state.
-  messageReceipt(id: number, text: string, reply: number | null): { text: string; reply: number | null; id: string } {
-    if (this.messageReceipts.get(id)?.text !== text) {
-      this.messageReceipts.set(id, { text, reply, id: crypto.randomUUID().toUpperCase() });
+  messageReceipt(id: number, text: string, reply: number | null, to: number | null = null): { text: string; reply: number | null; to: number | null; id: string } {
+    const saved = this.messageReceipts.get(id);
+    if (saved?.text !== text || saved.to !== to) {
+      this.messageReceipts.set(id, { text, reply, to, id: crypto.randomUUID().toUpperCase() });
     }
     return this.messageReceipts.get(id)!;
   }

@@ -103,8 +103,9 @@ export const actions = {
   }),
   deletePendingMessage: (a: { session: string; id: number; expectedText: string }): TaskAction =>
     ({ action: "delete_pending_message", session: a.session, message_id: a.id, expected_text: a.expectedText }),
-  message: (a: { session: string; id: string; text: string; reply?: number }): TaskAction =>
-    ({ action: "message", session: a.session, message_id: a.id, text: a.text, reply_to: a.reply }),
+  // `to` writes to one of the Lead's role calls directly instead of the Lead.
+  message: (a: { session: string; id: string; text: string; reply?: number; to?: number }): TaskAction =>
+    ({ action: "message", session: a.session, message_id: a.id, text: a.text, reply_to: a.reply, to_attempt: a.to }),
 };
 
 export const requests = {
