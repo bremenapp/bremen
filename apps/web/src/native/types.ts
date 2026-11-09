@@ -135,6 +135,40 @@ export const CrewsReply = obj({
 });
 export type CrewsReply = Infer<typeof CrewsReply>;
 
+// What saved roles and teams have done, counted by the core from saved calls
+// with no model call. Calls from deleted tasks stay as numbers. A call whose
+// pinned team no longer names its role counts nowhere.
+export const CallTotals = obj({
+  calls: int,
+  failed: int,
+  // Start to end of every finished call, summed; running calls add nothing.
+  active_ms: int,
+  // The reported sum; null when no call reported. incomplete means some call
+  // did not report, so the sum is a lower bound and is never filled with 0.
+  tokens: optional(int),
+  tokens_incomplete: bool,
+});
+export type CallTotals = Infer<typeof CallTotals>;
+
+export const RecordBook = obj({
+  roles: arr(obj({
+    role_id: int,
+    tasks: int,
+    // Per provider and model, in the order the role first used them.
+    models: arr(obj({ model: ModelIdentity, totals: CallTotals })),
+    // Start of every call, oldest first: the role's call count and calendar.
+    starts: arr(int),
+  })),
+  // Saved teams count only tasks that ran with them, not Auto or single roles.
+  teams: arr(obj({
+    team_id: int,
+    tasks: int,
+    // Start of each member's calls in this team, oldest first.
+    members: arr(obj({ role_id: int, starts: arr(int) })),
+  })),
+});
+export type RecordBook = Infer<typeof RecordBook>;
+
 // can_continue permits continue_to_100 only for a Bremen cap with a known,
 // unexpired reset. A provider limit cannot be bypassed. Continue-to-100 applies
 // only to this task/model/window/reset. Credit checks use this model's

@@ -20,6 +20,16 @@ export function seconds(value: number): string {
   return value < 60 ? `${value}s` : `${Math.floor(value / 60)}m ${value % 60}s`;
 }
 
+// "1 call", "3 calls".
+export function counted(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+// "17s", "11m 40s", "3h 52m": how long a role has worked in all.
+export function duration(ms: number): string {
+  return ms < 3_600_000 ? seconds(Math.floor(ms / 1000)) : clock(ms);
+}
+
 export function tokenCount(count: number): string {
   return count >= 1_000_000 ? `${(count / 1_000_000).toFixed(1)}M` : count >= 1000 ? `${Math.floor(count / 1000)}k` : `${count}`;
 }
@@ -66,8 +76,9 @@ export function capitalized(text: string): string {
 }
 
 // "Nov 7": a day without the time.
+const DAY = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
 export function day(ms: number): string {
-  return new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return DAY.format(ms);
 }
 
 // How old a usage reading may be before the active app reads it again.

@@ -2,12 +2,13 @@
 // on the role, and every team using it shares them. Changes apply to new tasks.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { effortLevel, level } from "../app/effort";
-import { modelTitle } from "../app/format";
+import { counted, day, duration, modelTitle, tokenCount } from "../app/format";
 import { type AppModel, bindingsOf } from "../app/model";
 import { useStoreKeys } from "../app/store";
-import type { ExecutionSnapshot, ModelIdentity, RoleDefinition, RoleRevision } from "../native/types";
+import type { CallTotals, ExecutionSnapshot, ModelIdentity, RecordBook, RoleDefinition, RoleRevision } from "../native/types";
 import { Chooser } from "../ui/Chooser";
 import { Button, CopyButton, Icon } from "../ui/common";
+import { RoleGrass, WeekGrass } from "../ui/Grass";
 import { confirm, dismiss, present } from "../ui/Modal";
 import { EffortRail, ModelChooser, ModelName, effortLevelsFor } from "../ui/RoleSettings";
 import { RoleTile } from "../ui/RoleTile";
@@ -27,7 +28,10 @@ export function TeamsScreen({ model }: { model: AppModel }) {
   const roles = model.roleList(s);
   const defaultTeam = s.home?.default_team.id ?? null;
   const lead = model.leadRoleReference(s);
-  useEffect(() => model.loadCrews(), []);
+  useEffect(() => {
+    model.loadCrews();
+    model.loadRecords();
+  }, []);
   const team = teams.find((t) => t.reference.id === teamID) ?? teams[0] ?? null;
   const role = roles.find((r) => r.reference.id === roleID) ?? roles[0] ?? null;
 
@@ -115,39 +119,62 @@ function askName(create: (name: string) => void): void {
   present(<Card />);
 }
 
+// Product decision: a role's calendar shows 46 weeks, which fills the 720pt
+// page beside the weekday names; a team member's row shows 26 weeks.
+const ROLE_WEEKS = 46;
+const TEAM_WEEKS = 26;
+
 function TeamDetail({ model, team, remove }: { model: AppModel; team: ExecutionSnapshot; remove: (team: ExecutionSnapshot) => void }) {
-  const s = useStoreKeys(model.store, ["crews", "home", "busy"]);
+  const s = useStoreKeys(model.store, ["crews", "home", "busy", "records"]);
+  const record = s.records?.teams.find((t) => t.team_id === team.reference.id);
   const roles = model.roleList(s);
   const several = model.savedTeams(s).length > 1;
   const lead = model.leadRoleReference(s);
   const members = team.config.roles.flatMap((member) => roles.filter((r) => r.reference.id === member.definition?.id));
   const others = roles.filter((role) => !members.some((m) => m.reference.id === role.reference.id));
   return (
-    <div class="page team-page">
+    <div class={`page team-page${record ? " with-record" : ""}`}>
       <div class="team-head">
         <h1 class="page-title">{team.config.name}</h1>
         <span class="spacer" />
         {several ? <Button tactile="ghost" class="settings-quiet-action" onClick={() => remove(team)}>Delete</Button> : null}
       </div>
-      <div class="team-columns"><span class="team-role-column">Role</span><span class="team-model-column">Model</span></div>
-      {members.map((role) => (
-        <div key={role.reference.id} class="team-role">
-          <RoleTile symbol={role.definition.symbol} size={28} />
-          <span class="team-role-name">{role.definition.name}</span>
-          <span class="spacer" />
-          <span class="team-model-column">
-            <ModelName model={role.definition.model ?? null} />
-            <span class="spacer" />
-            {/* Remove shows on hover and to the keyboard. */}
-            {role.reference.id !== lead?.id && !s.busy ? (
-              <Button tactile="ghost" class="settings-quiet-action team-remove"
-                onClick={() => model.setCrewMembers(team, bindingsOf(team).filter((b) => b.role.id !== role.reference.id))}>
-                Remove
-              </Button>
-            ) : null}
-          </span>
+      {record ? (
+        <div class="team-record">
+          Used for {counted(record.tasks, "task")} since {day(Math.min(...record.members.map((m) => m.starts[0]!)))}.
         </div>
-      ))}
+      ) : null}
+      <div class="team-columns">
+        <span class="team-role-column">Role</span><span class="team-model-column">Model</span>
+        {record ? <><span class="team-weeks-column">Last {TEAM_WEEKS} weeks</span><span class="team-calls-column">Calls</span></> : null}
+      </div>
+      {members.map((role) => {
+        const member = record?.members.find((m) => m.role_id === role.reference.id);
+        return (
+          <div key={role.reference.id} class="team-role">
+            <RoleTile symbol={role.definition.symbol} size={28} />
+            <span class="team-role-name">{role.definition.name}</span>
+            <span class="spacer" />
+            <span class="team-model-column">
+              <ModelName model={role.definition.model ?? null} />
+              <span class="spacer" />
+              {/* Remove shows on hover and to the keyboard. */}
+              {role.reference.id !== lead?.id && !s.busy ? (
+                <Button tactile="ghost" class="settings-quiet-action team-remove"
+                  onClick={() => model.setCrewMembers(team, bindingsOf(team).filter((b) => b.role.id !== role.reference.id))}>
+                  Remove
+                </Button>
+              ) : null}
+            </span>
+            {record ? (
+              <>
+                <span class="team-weeks-column">{member ? <WeekGrass starts={member.starts} weeks={TEAM_WEEKS} /> : null}</span>
+                <span class="team-calls-column">{member?.starts.length ?? 0}</span>
+              </>
+            ) : null}
+          </div>
+        );
+      })}
       {others.length > 0 ? (
         <div class="team-add">
           <Chooser width={240} tactile="ghost" sections={() => [{
@@ -168,7 +195,7 @@ function TeamDetail({ model, team, remove }: { model: AppModel; team: ExecutionS
 function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
   const [draft, setDraft] = useState<RoleDefinition>(role.definition);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const s = useStoreKeys(model.store, ["crews", "home"]);
+  const s = useStoreKeys(model.store, ["crews", "home", "records"]);
   const capabilities = model.modelChoices(s);
   const lead = model.leadRoleReference(s)?.id === role.reference.id;
   const builtIn = s.home?.recommendations?.roles.some((r) => r.name === role.definition.name) === true;
@@ -211,6 +238,7 @@ function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
       {usedIn.length > 0 ? (
         <div class="role-used">Used in {LIST.format(usedIn)}</div>
       ) : null}
+      {s.records ? <RoleRecordView record={s.records.roles.find((r) => r.role_id === role.reference.id)} /> : null}
       <div class="role-field top first">
         <span class="role-label">Instructions</span>
         <textarea class="role-instructions" aria-label="Instructions" value={draft.instructions}
@@ -242,4 +270,39 @@ function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
   );
 }
 
+// What the role has done: its days in brass, then each model it ran on.
+function RoleRecordView({ record }: { record: RecordBook["roles"][number] | undefined }) {
+  if (!record) return <div class="role-record"><div class="role-record-summary">No calls yet.</div></div>;
+  return (
+    <div class="role-record">
+      <div class="role-record-summary">
+        {counted(record.starts.length, "call")} in {counted(record.tasks, "task")} since {day(record.starts[0]!)}.
+      </div>
+      <RoleGrass starts={record.starts} weeks={ROLE_WEEKS} />
+      <div class="role-record-models">
+        {record.models.map((line) => (
+          <div key={`${line.model.provider} ${line.model.model}`} class="role-record-model">
+            <ModelName model={line.model} />
+            <span class="spacer" />
+            <RecordNumbers totals={line.totals} />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 
+function RecordNumbers({ totals }: { totals: CallTotals }) {
+  return (
+    <>
+      <span>{counted(totals.calls, "call")}</span>
+      {totals.failed ? <span class="red">{totals.failed} failed</span> : null}
+      {totals.active_ms ? <span>{duration(totals.active_ms)}</span> : null}
+      {totals.tokens != null ? (
+        <span data-tip={totals.tokens_incomplete ? "Some calls did not report tokens" : undefined}>
+          {tokenCount(totals.tokens)}{totals.tokens_incomplete ? "+" : ""} tokens
+        </span>
+      ) : null}
+    </>
+  );
+}

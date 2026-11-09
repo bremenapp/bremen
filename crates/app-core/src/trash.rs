@@ -256,6 +256,8 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let composition = task.crew;
+        // Numbers stay in the record book; the task's text and files go.
+        crate::record_book::keep(&tx, id)?;
         for table in [
             "usage",
             "speed_observations",

@@ -41,7 +41,8 @@
   --brand: #18191C;
   --on-brand: #FFFFFF;
   /* Bremen's brass, from the statue's donkey legs rubbed gold by visitors. Only
-     the mark and what Bremen recommends use it, so it stays an accent. */
+     the mark, what Bremen recommends, Auto and the record calendar on Teams use
+     it, so it stays an accent. */
   --brass: #A2742A;
   --brass-fill: #D9B26B;
   /* The mark's tiles on the new task screen and in dialogs match the light app
@@ -94,6 +95,12 @@
   --role-lead-mark: var(--brass);
   --role-tile: var(--card);
   --role-edge: color-mix(in srgb, var(--ink) 13%, transparent);
+  /* A role's record calendar: no calls, then four steps of brass. */
+  --grass-0: color-mix(in srgb, var(--ink) 6%, transparent);
+  --grass-1: color-mix(in srgb, var(--brass-fill) 30%, var(--sheet));
+  --grass-2: color-mix(in srgb, var(--brass-fill) 62%, var(--sheet));
+  --grass-3: var(--brass-stop-1);
+  --grass-4: var(--brass-stop-2);
 
   /* Motion. */
   --quick: 120ms;
@@ -156,6 +163,11 @@
     --role-lead-mark: var(--brass-fill);
     --role-tile: var(--soft);
     --role-edge: transparent;
+    --grass-0: color-mix(in srgb, var(--ink) 8%, transparent);
+    --grass-1: color-mix(in srgb, var(--brass) 26%, var(--sheet));
+    --grass-2: color-mix(in srgb, var(--brass) 50%, var(--sheet));
+    --grass-3: color-mix(in srgb, var(--brass) 80%, var(--sheet));
+    --grass-4: var(--brass-fill);
   }
 }
 @media (prefers-reduced-motion: reduce) {

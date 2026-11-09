@@ -79,6 +79,8 @@ pub mod providers;
 mod publication;
 #[cfg(target_os = "macos")]
 pub mod recommendations;
+mod record_book;
+pub use record_book::RecordBook;
 mod report;
 #[cfg(target_os = "macos")]
 mod role_tools;
