@@ -38,15 +38,7 @@ export function fly(update: () => void, current: () => boolean): void {
   transition.ready.catch(() => {});
 }
 
-// An approved Auto team's tiles fall into the task's who chip; the chip names
-// the team only once they land. Without a fall the chip changes at once.
-const landings = new Map<number, Promise<void>>();
-export function landTeam(task: number, landed: Promise<void>): void {
-  const settled = landed.catch(() => {}).finally(() => {
-    if (landings.get(task) === settled) landings.delete(task);
-  });
-  landings.set(task, settled);
-}
-export function teamLanded(task: number): Promise<void> {
-  return landings.get(task) ?? Promise.resolve();
-}
+// Web Animations cannot read CSS variables. EASE is theme.css's --ease, and
+// SPRING is the short overshoot other moves use in common.css.
+export const EASE = "cubic-bezier(0.2, 0.8, 0.2, 1)";
+export const SPRING = "cubic-bezier(0.34, 1.3, 0.64, 1)";

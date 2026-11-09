@@ -79,6 +79,12 @@ export class TaskView {
   // Counts thread updates, so a move that waits for its first frame never
   // publishes over a newer update.
   private flights = 0;
+  // The last team proposal the Lead dealt in this pane, so hiding and showing
+  // the sheet does not deal it again.
+  dealtProposal: number | null = null;
+  // Settles when an approved Auto team's tiles have fallen into this pane's
+  // who chip; the chip names the team only then.
+  teamLanding: Promise<void> = Promise.resolve();
 
   constructor(readonly app: AppModel, readonly id: number, panel?: PanelState) {
     this.panel = newPanel(panel);

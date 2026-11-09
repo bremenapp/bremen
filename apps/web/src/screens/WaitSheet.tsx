@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { answersInCard, type ElicitationDraft, type FieldValue } from "../app/model";
 import { basename } from "../app/format";
 import { effortLevel, level } from "../app/effort";
-import { landTeam, stillMotion } from "../app/flight";
+import { EASE, SPRING, stillMotion } from "../app/flight";
 import { approvalReason, at, flag, items, questionDraft, text, toolInput } from "../app/sheet";
 import { DraftPreview } from "../ui/FilePreview";
 import { useStore, useStoreKeys } from "../app/store";
@@ -69,7 +69,7 @@ function SheetContent({ task }: { task: TaskView }) {
   if (control?.workspace_conflict != null) return <OutsideChangesChoices task={task} />;
   if (control?.limit_question) return <LimitCard key={JSON.stringify(control.limit_question)} task={task} question={control.limit_question} />;
   // Each proposal is a new question: edits never carry over to the next one.
-  if (control?.team_proposal) return <TeamProposalCard key={control.workflow_revision} task={task} revision={control.workflow_revision} proposal={control.team_proposal} />;
+  if (control?.team_proposal) return <TeamProposalCard key={control.workflow_revision} task={task} proposal={control.team_proposal} />;
   if (control?.question != null) return <QuestionChoices task={task} question={control.question} options={control.question_options} />;
   return null;
 }
@@ -575,7 +575,7 @@ function proposalRows(proposal: TeamProposal): TeamRow[] {
 const isNew = (row: TeamRow) => row.proposed !== undefined && row.role === null;
 
 // The sheet is keyed by the proposal's revision, so rows start from it once.
-function TeamProposalCard({ task, revision, proposal }: { task: TaskView; revision: number; proposal: TeamProposal }) {
+function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamProposal }) {
   const model = task.app;
   const app = useStoreKeys(model.store, ["crews"]);
   useEffect(() => { if (app.crews === null) model.loadCrews(); }, []);
@@ -583,7 +583,7 @@ function TeamProposalCard({ task, revision, proposal }: { task: TaskView; revisi
   const [editing, setEditing] = useState(false);
   const [typed, setTyped] = useState("");
   const list = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => dealFromLead(list.current, `${task.id}:${revision}`), []);
+  useLayoutEffect(() => dealFromLead(task, list.current), []);
   const capabilities = model.modelChoices(app);
   const shown = rows.map((row) => ({ row, levels: effortLevelsFor(capabilities, row.model) }));
   const canAct = useCanAct(task);
@@ -593,7 +593,7 @@ function TeamProposalCard({ task, revision, proposal }: { task: TaskView; revisi
     setRows((current) => current.map((row) => (row.key === key ? { ...row, ...update } : row)));
   const approve = () => {
     if (!approvable) return;
-    landTeam(task.id, fallIntoWhoChip(list.current));
+    task.teamLanding = fallIntoWhoChip(list.current);
     task.action({
       kind: "approveTeam",
       team: {
@@ -615,7 +615,7 @@ function TeamProposalCard({ task, revision, proposal }: { task: TaskView; revisi
       <SheetTitle>Team for this task</SheetTitle>
       <div ref={list} class="proposal-rows">
         {shown.map(({ row, levels }) => (
-          <div key={row.key} class={`proposal-row${editing ? " editing" : ""}${isNew(row) ? " fresh" : ""}`}>
+          <div key={row.key} class={`proposal-row${editing ? " editing" : ""}`}>
             <ProposalTile symbol={row.symbol} fresh={isNew(row)} />
             <span class="proposal-words">
               <span class="proposal-name">{row.name}{isNew(row) ? <span class="proposal-new">New</span> : null}</span>
@@ -694,16 +694,19 @@ function ProposalTile({ symbol, fresh }: { symbol: RoleSymbol; fresh: boolean })
 const DEAL_MS = 420;
 const DEAL_STAGGER_MS = 70;
 const DRAW_MS = 640;
-const dealt = new Set<string>();
-function dealFromLead(rows: HTMLElement | null, proposal: string): void {
-  const lead = rows?.closest(".wait-sheet")?.querySelector<HTMLElement>(".wait-head .role-tile");
-  if (!rows || !lead || dealt.has(proposal) || stillMotion()) return;
-  dealt.add(proposal);
+function dealFromLead(task: TaskView, rows: HTMLElement | null): void {
+  const revision = task.store.state.control?.workflow_revision ?? null;
+  if (!rows || task.dealtProposal === revision || stillMotion()) return;
+  const lead = rows.closest(".wait-sheet")?.querySelector<HTMLElement>(".wait-head .role-tile");
+  if (!lead) return;
+  task.dealtProposal = revision;
+  // Every place is read before any animation starts, so layout runs once.
   const from = lead.getBoundingClientRect();
-  rows.querySelectorAll<HTMLElement>(".proposal-row").forEach((row, index) => {
+  const landings = [...rows.querySelectorAll<HTMLElement>(".proposal-row")].flatMap((row) => {
     const tile = row.querySelector<HTMLElement>(".proposal-tile");
-    if (!tile) return;
-    const to = tile.getBoundingClientRect();
+    return tile ? [{ row, tile, to: tile.getBoundingClientRect() }] : [];
+  });
+  landings.forEach(({ row, tile, to }, index) => {
     const delay = index * DEAL_STAGGER_MS;
     const follow = delay + DEAL_MS * 0.6;
     const dx = from.left + from.width / 2 - (to.left + to.width / 2);
@@ -713,48 +716,53 @@ function dealFromLead(rows: HTMLElement | null, proposal: string): void {
       { transform: `translate(${dx}px, ${dy}px) scale(0.6)`, opacity: 0 },
       { opacity: 1, offset: 0.25 },
       { transform: "none", opacity: 1 },
-    ], { duration: DEAL_MS, delay, easing: "cubic-bezier(0.34, 1.3, 0.64, 1)", fill: "backwards" });
+    ], { duration: DEAL_MS, delay, easing: SPRING, fill: "backwards" });
     row.querySelectorAll<HTMLElement>(".proposal-words, .proposal-side").forEach((words) => words.animate(
       [{ opacity: 0, transform: "translateX(-6px)" }, { opacity: 1, transform: "none" }],
-      { duration: 260, delay: follow, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)", fill: "backwards" }));
+      { duration: 260, delay: follow, easing: EASE, fill: "backwards" }));
     if (index > 0) {
       row.animate([{ boxShadow: "inset 0 1px 0 transparent" }, { boxShadow: "inset 0 1px 0 var(--hair)" }],
         { duration: 200, delay: follow, fill: "backwards" });
     }
-    if (row.classList.contains("fresh")) drawNewRole(tile, delay + DEAL_MS);
+    if (tile.classList.contains("fresh")) drawNewRole(tile, delay + DEAL_MS);
   });
 }
 
 function drawNewRole(tile: HTMLElement, delay: number): void {
   tile.querySelectorAll<SVGGeometryElement>(".role-tile svg :is(path, circle, rect)").forEach((shape) => {
+    // A unit path length lets one dash cover any shape while it draws.
     shape.setAttribute("pathLength", "1");
+    shape.style.strokeDasharray = "1 1";
     const draw = shape.animate([
-      { strokeDasharray: "1 1", strokeDashoffset: 1, fillOpacity: 0 },
-      { strokeDasharray: "1 1", strokeDashoffset: 0, fillOpacity: 0, offset: 0.8 },
-      { strokeDasharray: "1 1", strokeDashoffset: 0, fillOpacity: 1 },
+      { strokeDashoffset: 1, fillOpacity: 0 },
+      { strokeDashoffset: 0, fillOpacity: 0, offset: 0.8 },
+      { strokeDashoffset: 0, fillOpacity: 1 },
     ], { duration: DRAW_MS, delay, easing: "cubic-bezier(0.4, 0, 0.2, 1)", fill: "backwards" });
-    draw.finished.then(() => shape.removeAttribute("pathLength"), () => shape.removeAttribute("pathLength"));
+    draw.finished.catch(() => {}).finally(() => {
+      shape.removeAttribute("pathLength");
+      shape.style.strokeDasharray = "";
+    });
   });
   tile.querySelector(".proposal-edge rect")?.animate(
     [{ strokeDashoffset: 30, opacity: 0 }, { strokeDashoffset: 0, opacity: 1 }],
-    { duration: 900, delay: delay + DRAW_MS * 0.7, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)", fill: "backwards" });
+    { duration: 900, delay: delay + DRAW_MS * 0.7, easing: EASE, fill: "backwards" });
 }
 
 // Product decision: on Approve the tiles fall into the "who" chip under the
 // composer, 40ms apart on a 0.32s spring, and a new role's dashed edge turns
 // solid on the way. When the last lands, the chip's brass plate glints once
-// and Auto becomes Auto team. Another screen owns the chip; without it, or
-// with Reduce Motion, nothing moves and the chip changes at once.
+// and Auto becomes Auto team. Without the pane's chip, or with Reduce Motion,
+// nothing moves and the chip changes at once.
 const FALL_MS = 320;
 const FALL_STAGGER_MS = 40;
 function fallIntoWhoChip(rows: HTMLElement | null): Promise<void> {
   // In split view each pane has its own chip.
-  const chip = rows?.closest(".task-pane")?.querySelector<HTMLElement>("[data-who-chip]")
-    ?? document.querySelector<HTMLElement>("[data-who-chip]");
+  const chip = rows?.closest("[data-pane]")?.querySelector<HTMLElement>("[data-who-chip]");
   if (!rows || !chip || stillMotion()) return Promise.resolve();
+  // Every place is read before the first ghost joins the page, so layout runs once.
   const target = chip.getBoundingClientRect();
-  const falls = [...rows.querySelectorAll<HTMLElement>(".proposal-tile")].map((tile, index) => {
-    const from = tile.getBoundingClientRect();
+  const tiles = [...rows.querySelectorAll<HTMLElement>(".proposal-tile")].map((tile) => ({ tile, from: tile.getBoundingClientRect() }));
+  const falls = tiles.map(({ tile, from }, index) => {
     const ghost = tile.cloneNode(true) as HTMLElement;
     ghost.classList.add("proposal-ghost");
     Object.assign(ghost.style, { left: `${from.left}px`, top: `${from.top}px`, width: `${from.width}px`, height: `${from.height}px` });
@@ -766,7 +774,8 @@ function fallIntoWhoChip(rows: HTMLElement | null): Promise<void> {
       { transform: `translate(${dx}px, ${dy}px) scale(0.72)`, opacity: 0.85, offset: 0.8 },
       { transform: `translate(${dx}px, ${dy}px) scale(0.6)`, opacity: 0 },
     ], { duration: FALL_MS, delay: index * FALL_STAGGER_MS, easing: "cubic-bezier(0.34, 1.36, 0.64, 1)", fill: "both" });
-    return fall.finished.then(() => {}).finally(() => ghost.remove());
+    return fall.finished.finally(() => ghost.remove());
   });
-  return Promise.all(falls).then(() => {});
+  // A cancelled fall still lands the team.
+  return Promise.allSettled(falls).then(() => {});
 }
