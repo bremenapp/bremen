@@ -92,6 +92,11 @@ pub(super) fn response(v: Value) -> Result<Value> {
 /// A metadata connection never executes tools: any control request during a
 /// probe is denied and ends the check.
 pub(super) fn metadata(wire: &mut Wire, value: Value) -> Result<()> {
+    // System events (a logged-in CLI asks its UI to redraw before it answers)
+    // carry no probe state; working sessions likewise only log unknown ones.
+    if value.get("type").and_then(Value::as_str) == Some("system") {
+        return Ok(());
+    }
     ensure!(
         value.get("type").and_then(Value::as_str) == Some("control_request"),
         "An unexpected event arrived on the Claude metadata connection"
