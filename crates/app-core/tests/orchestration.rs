@@ -2189,11 +2189,19 @@ fn a_saved_team_lead_proposes_a_missing_role_and_only_the_task_gets_it() -> Resu
 
     // A reply rejects the addition; the Lead reads it and may propose again.
     let flow = p.store.workflow(p.task.id)?.unwrap();
-    p.store
-        .send_message_at(p.task.id, "reject", "Only for the empty state", Some(flow.revision))?;
+    p.store.send_message_at(
+        p.task.id,
+        "reject",
+        "Only for the empty state",
+        Some(flow.revision),
+    )?;
     assert_eq!(models.advance(&mut p, &mut Host::new())?, question);
     let second = evidence(&p, which, "crew-inputs")?;
-    assert!(second.lines().nth(1).unwrap().contains("Only for the empty state"));
+    assert!(second
+        .lines()
+        .nth(1)
+        .unwrap()
+        .contains("Only for the empty state"));
 
     let flow = p.store.workflow(p.task.id)?.unwrap();
     let approval: flow::TeamApproval = serde_json::from_value(json!({"roles":[
@@ -2201,7 +2209,10 @@ fn a_saved_team_lead_proposes_a_missing_role_and_only_the_task_gets_it() -> Resu
     p.store
         .approve_team(p.task.id, flow.revision, &approval, &models.catalog)?;
     let team = p.store.task_crew_revision(p.task.id)?;
-    assert_ne!(team.reference.id, saved.reference.id, "the task has its own copy");
+    assert_ne!(
+        team.reference.id, saved.reference.id,
+        "the task has its own copy"
+    );
     assert_eq!(team.config.origin, Some(saved.reference.id));
     assert_eq!(team.config.name, "Bug fix");
     assert!(team.config.roles.iter().any(|r| r.name == "Design"));
@@ -2211,7 +2222,10 @@ fn a_saved_team_lead_proposes_a_missing_role_and_only_the_task_gets_it() -> Resu
         .into_iter()
         .find(|c| c.reference.id == saved.reference.id)
         .unwrap();
-    assert_eq!(kept.reference, saved.reference, "the saved team is unchanged");
+    assert_eq!(
+        kept.reference, saved.reference,
+        "the saved team is unchanged"
+    );
     assert!(kept.config.roles.iter().all(|r| r.name != "Design"));
     assert!(p
         .store
@@ -2228,7 +2242,9 @@ fn a_saved_team_lead_proposes_a_missing_role_and_only_the_task_gets_it() -> Resu
     assert!(third.contains("Added to the team: Design") && third.contains("Team roster"));
     let replies = results(&p, which)?;
     assert!(
-        replies[replies.len() - 2..].iter().all(|r| succeeded(which, r)),
+        replies[replies.len() - 2..]
+            .iter()
+            .all(|r| succeeded(which, r)),
         "the added role answers team_call: {replies:?}"
     );
     // The record book counts the copy's calls in the saved team.

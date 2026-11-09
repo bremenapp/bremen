@@ -1291,13 +1291,18 @@ fn team_call_input_size_against_per_role_tools() -> Result<()> {
                     "purpose":{"type":"string","enum":["work","read_only","review"]}},
                     "required":["instructions","purpose"],"additionalProperties":false}})
         }).collect();
-        bytes(&roles) + bytes(&without(&[crate::role_tools::CALL, crate::role_tools::PROPOSE]))
+        bytes(&roles)
+            + bytes(&without(&[
+                crate::role_tools::CALL,
+                crate::role_tools::PROPOSE,
+            ]))
     };
     let before = |crew: &CrewConfig| -> usize {
         bytes(&without(&[crate::role_tools::PROPOSE])) + super::auto_team::team_roster(crew).len()
     };
     let new = |crew: &CrewConfig| -> usize {
-        let addable = super::auto_team::addable_roster(&library, crew).map_or(0, |line| line.len() + 1);
+        let addable =
+            super::auto_team::addable_roster(&library, crew).map_or(0, |line| line.len() + 1);
         bytes(&crate::role_tools::specs()) + super::auto_team::team_roster(crew).len() + addable
     };
     let all = CrewConfig::starter("All".into(), true)?;
@@ -1305,7 +1310,8 @@ fn team_call_input_size_against_per_role_tools() -> Result<()> {
         new(&all) < old(&all),
         "a full team costs less than per-role tools"
     );
-    let propose = bytes(&crate::role_tools::specs()) - bytes(&without(&[crate::role_tools::PROPOSE]));
+    let propose =
+        bytes(&crate::role_tools::specs()) - bytes(&without(&[crate::role_tools::PROPOSE]));
     println!("team_propose spec {propose} bytes on every Lead request");
     for crew in f
         .store
@@ -1322,8 +1328,8 @@ fn team_call_input_size_against_per_role_tools() -> Result<()> {
             new(&crew)
         );
     }
-    let auto = bytes(&crate::role_tools::specs())
-        + super::auto_team::library_roster(&library).len();
+    let auto =
+        bytes(&crate::role_tools::specs()) + super::auto_team::library_roster(&library).len();
     println!("Auto before approval: tools + library {auto} bytes");
     Ok(())
 }

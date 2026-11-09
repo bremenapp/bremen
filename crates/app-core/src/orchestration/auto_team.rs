@@ -7,8 +7,8 @@ use super::Action;
 use crate::roles::{add_member, create_role_in, current, model_execution};
 use crate::store::{self, Store};
 use crate::{
-    CrewConfig, Effort, ExecutionPreferences, ModelCapabilities, ModelId,
-    Preference, RoleDefinition, RoleRef, RoleRevision, RoleSymbol,
+    CrewConfig, Effort, ExecutionPreferences, ModelCapabilities, ModelId, Preference,
+    RoleDefinition, RoleRef, RoleRevision, RoleSymbol,
 };
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::TransactionBehavior;
@@ -263,7 +263,11 @@ pub(super) fn team_roster(config: &CrewConfig) -> String {
 /// Saved roles the team lacks, by id and name only: the Lead proposes one
 /// rarely, and summaries would cost every new session up to 1 KB more.
 pub(super) fn addable_roster(library: &[RoleRevision], team: &CrewConfig) -> Option<String> {
-    let on_team: HashSet<i64> = team.roles.iter().filter_map(|r| r.definition.map(|d| d.id)).collect();
+    let on_team: HashSet<i64> = team
+        .roles
+        .iter()
+        .filter_map(|r| r.definition.map(|d| d.id))
+        .collect();
     let names: Vec<_> = library
         .iter()
         .filter(|r| r.definition.name != "Lead" && !on_team.contains(&r.reference.id))
@@ -458,7 +462,11 @@ impl Store {
         crate::crews::attach(&tx, task_id, crew.reference)?;
         let answer = format!(
             "{}: {}",
-            if adding { "Added to the team" } else { "Approved team" },
+            if adding {
+                "Added to the team"
+            } else {
+                "Approved team"
+            },
             names.join(", ")
         );
         crate::messages::insert(
@@ -481,7 +489,11 @@ impl Store {
             &tx,
             task_id,
             None,
-            if adding { "team_roles_added" } else { "team_approved" },
+            if adding {
+                "team_roles_added"
+            } else {
+                "team_approved"
+            },
             &json!({"team": crew.reference, "roles": names, "created": created}),
         )?;
         tx.commit()?;
@@ -496,7 +508,11 @@ mod tests {
     use crate::store::Store;
     use serde_json::json;
 
-    fn library() -> (tempfile::TempDir, Vec<crate::RoleRevision>, crate::CrewConfig) {
+    fn library() -> (
+        tempfile::TempDir,
+        Vec<crate::RoleRevision>,
+        crate::CrewConfig,
+    ) {
         let root = tempfile::tempdir().expect("a test directory");
         let store = Store::open(&root.path().join("tasks.sqlite")).expect("a store");
         let roles = store.roles().expect("the role library");
@@ -576,26 +592,38 @@ mod tests {
             .iter()
             .find(|r| {
                 r.definition.name != "Lead"
-                    && team.roles.iter().all(|m| m.definition.map(|d| d.id) != Some(r.reference.id))
+                    && team
+                        .roles
+                        .iter()
+                        .all(|m| m.definition.map(|d| d.id) != Some(r.reference.id))
             })
             .expect("a saved role the team lacks");
         let error = propose(json!({"roles": [{"role_id": member, "reason": "Again"}]}))
             .proposal(&roles, &team)
             .expect_err("the member is already on the team");
-        assert!(error.to_string().contains("already on this team"), "{error}");
+        assert!(
+            error.to_string().contains("already on this team"),
+            "{error}"
+        );
         let error = propose(json!({"roles": [
             {"name": on_team.name.to_uppercase(), "instructions": "Do it", "reason": "Same name"},
         ]}))
         .proposal(&roles, &team)
         .expect_err("a new role cannot reuse a member's name");
-        assert!(error.to_string().contains("already on this team"), "{error}");
+        assert!(
+            error.to_string().contains("already on this team"),
+            "{error}"
+        );
         let proposal = propose(json!({"roles": [
             {"role_id": missing.reference.id, "reason": "The team lacks it"},
             {"name": "Localization", "instructions": "Write the Korean text", "reason": "Owns the wording"},
         ]}))
         .proposal(&roles, &team)
         .expect("roles the team lacks");
-        assert!(team.roles.iter().all(|m| m.symbol != proposal.roles[1].symbol));
+        assert!(team
+            .roles
+            .iter()
+            .all(|m| m.symbol != proposal.roles[1].symbol));
         let line = super::addable_roster(&roles, &team).expect("roles the team lacks");
         assert!(line.contains(&format!("role_id={} ", missing.reference.id)));
         assert!(!line.contains(&format!("role_id={member} ")));

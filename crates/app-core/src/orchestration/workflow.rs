@@ -892,15 +892,14 @@ impl<H: Host> Runner<'_, H> {
                     continue;
                 }
                 if call.name == crate::role_tools::PROPOSE {
-                    let result =
-                        serde_json::from_value::<super::Propose>(call.arguments.clone())
-                            .map_err(anyhow::Error::from)
-                            .and_then(|propose| {
-                                propose.proposal(
-                                    &store.roles()?,
-                                    &store.task_crew_revision(flow.task_id)?.config,
-                                )
-                            });
+                    let result = serde_json::from_value::<super::Propose>(call.arguments.clone())
+                        .map_err(anyhow::Error::from)
+                        .and_then(|propose| {
+                            propose.proposal(
+                                &store.roles()?,
+                                &store.task_crew_revision(flow.task_id)?.config,
+                            )
+                        });
                     let proposal = match result {
                         Ok(proposal) => proposal,
                         Err(error) => {
