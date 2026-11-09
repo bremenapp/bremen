@@ -76,7 +76,7 @@ export function TeamsScreen({ model }: { model: AppModel }) {
       </div>
       <div class="page-scroll">
         {tab === "roles" && role ? <RoleDetail key={role.reference.id} model={model} role={role} />
-          : tab === "teams" && team ? <TeamDetail model={model} team={team} remove={deleteTeam} /> : null}
+          : tab === "teams" && team ? <TeamDetail key={team.reference.id} model={model} team={team} remove={deleteTeam} /> : null}
       </div>
     </div>
   );
