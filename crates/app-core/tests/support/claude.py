@@ -203,6 +203,9 @@ def next_crew_call():
  send({'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':crew_key,'name':name,'input':args}]}})
  send({'type':'control_request','request_id':'crew-permission-'+str(crew_serial),'request':{'subtype':'can_use_tool','tool_name':name,'tool_use_id':crew_key,'input':args}})
 
+# A logged-in CLI asks its UI to redraw before answering anything.
+if session=='metadata':send({'type':'system','subtype':'ui_invalidate','event':'ui.render','uuid':'fixture-ui','session_id':'fixture-ui'})
+
 for line in sys.stdin:
  m=json.loads(line)
  if m['type']=='control_response':
