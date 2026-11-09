@@ -2,7 +2,7 @@
 // follow-ups, attachments, the Lead's stop reason, servers a role left
 // running, and how long the task worked.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { replyFlight } from "../app/flight";
+import { replyFlight, stillMotion } from "../app/flight";
 import { clock, countdown, modelTitle, tokenCount } from "../app/format";
 import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
@@ -217,12 +217,33 @@ function WhoRow({ task }: { task: TaskView }) {
   const row = useStore(task.app.store, (s) => task.app.taskRow(task.id, s));
   const crew = useStore(task.store, (s) => s.taskCrew);
   const awaiting = useStore(task.store, (s) => s.control?.awaiting_team === true);
+  const plate = useApprovedPlate(task, !awaiting);
   if (row?.alone) return <AloneActions task={task} role={row.alone} noFolder={row.no_folder} />;
   if (!crew) return null;
-  // A saved team keeps its name. Auto's team is ad hoc and has no name; the
-  // core says whether it is approved yet.
+  // A saved team keeps its name. Auto's team is ad hoc and has no name; it
+  // shows as approved once the core says so and its tiles have landed.
   if (crew.name !== null) return <TeamChip name={crew.name} menu={false} />;
-  return <AutoChip approved={!awaiting} menu={false} />;
+  return <AutoChip approved={plate.approved} glint={plate.glint} menu={false} />;
+}
+
+// Auto's plate names the team once its tiles have fallen into this pane's
+// chip, and glints once if it saw the approval happen. The chip often mounts
+// only as the sheet gives way to the composer, so a fall still under way counts
+// as seeing it. A task opened already approved shows Auto team still.
+function useApprovedPlate(task: TaskView, approved: boolean): { approved: boolean; glint: boolean } {
+  const [landed, setLanded] = useState<"still" | "glint" | null>(approved && task.teamLanding === null ? "still" : null);
+  useEffect(() => {
+    if (!approved) {
+      setLanded(null);
+      return;
+    }
+    let live = true;
+    (task.teamLanding ?? Promise.resolve()).then(() => {
+      if (live) setLanded((shown) => shown ?? (stillMotion() ? "still" : "glint"));
+    });
+    return () => { live = false; };
+  }, [approved]);
+  return { approved: approved && landed !== null, glint: landed === "glint" };
 }
 
 function AloneActions({ task, role, noFolder }: { task: TaskView; role: RoleIdentity; noFolder: boolean }) {

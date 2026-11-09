@@ -2,11 +2,11 @@
 // who asks, what, the choices by number, and one Answer. No choice is picked
 // ahead of the user. Keys 1–9 choose, ↩ answers.
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { answersInCard, type ElicitationDraft, type FieldValue } from "../app/model";
 import { basename } from "../app/format";
 import { effortLevel, level } from "../app/effort";
-import { stillMotion } from "../app/flight";
+import { EASE, SPRING, stillMotion } from "../app/flight";
 import { approvalReason, at, flag, items, questionDraft, text, toolInput } from "../app/sheet";
 import { DraftPreview } from "../ui/FilePreview";
 import { useStore, useStoreKeys } from "../app/store";
@@ -583,6 +583,7 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
   const [editing, setEditing] = useState(false);
   const [typed, setTyped] = useState("");
   const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => dealFromLead(task, list.current), []);
   const capabilities = model.modelChoices(app);
   const shown = rows.map((row) => ({ row, levels: effortLevelsFor(capabilities, row.model) }));
   const canAct = useCanAct(task);
@@ -592,7 +593,10 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
     setRows((current) => current.map((row) => (row.key === key ? { ...row, ...update } : row)));
   const approve = () => {
     if (!approvable) return;
-    fallIntoWhoChip(list.current);
+    const landing = fallIntoWhoChip(list.current).then(() => {
+      if (task.teamLanding === landing) task.teamLanding = null;
+    });
+    task.teamLanding = landing;
     task.action({
       kind: "approveTeam",
       team: {
@@ -613,8 +617,8 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
     <div class="sheet-body team-proposal">
       <SheetTitle>Team for this task</SheetTitle>
       <div ref={list} class="proposal-rows">
-        {shown.map(({ row, levels }, index) => (
-          <div key={row.key} class={`proposal-row${editing ? " editing" : ""}`} style={{ "--i": index }}>
+        {shown.map(({ row, levels }) => (
+          <div key={row.key} class={`proposal-row${editing ? " editing" : ""}`}>
             <ProposalTile symbol={row.symbol} fresh={isNew(row)} />
             <span class="proposal-words">
               <span class="proposal-name">{row.name}{isNew(row) ? <span class="proposal-new">New</span> : null}</span>
@@ -668,8 +672,8 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
   );
 }
 
-// A new role's tile has a dashed brass edge that draws in, and turns solid
-// once the team is approved.
+// A new role's tile has a dashed brass edge, drawn in after its mark when the
+// proposal arrives.
 function ProposalTile({ symbol, fresh }: { symbol: RoleSymbol; fresh: boolean }) {
   return (
     <span class={`proposal-tile${fresh ? " fresh" : ""}`}>
@@ -683,29 +687,118 @@ function ProposalTile({ symbol, fresh }: { symbol: RoleSymbol; fresh: boolean })
   );
 }
 
+// Product decision: the Lead deals its team. Each proposed role's tile leaves
+// the Lead's tile in the sheet's head and lands in its row, 70ms apart on a
+// 0.42s spring; the row's name, reason, model and hairline follow it in. A new
+// role lands as an empty tile, its mark draws in over 0.64s, then its dashed
+// brass edge. The rows and their order are the proposal's; nothing moves with
+// Reduce Motion, and a proposal deals once even if the sheet is hidden and
+// shown again.
+const DEAL_MS = 420;
+const DEAL_STAGGER_MS = 70;
+const DRAW_MS = 640;
+function dealFromLead(task: TaskView, rows: HTMLElement | null): void {
+  const revision = task.store.state.control?.workflow_revision ?? null;
+  if (!rows || task.dealtProposal === revision || stillMotion()) return;
+  const lead = rows.closest(".wait-sheet")?.querySelector<HTMLElement>(".wait-head .role-tile");
+  if (!lead) return;
+  task.dealtProposal = revision;
+  // Every place is read before any animation starts, so layout runs once.
+  const from = lead.getBoundingClientRect();
+  const landings = [...rows.querySelectorAll<HTMLElement>(".proposal-row")].flatMap((row) => {
+    const tile = row.querySelector<HTMLElement>(".proposal-tile");
+    return tile ? [{ row, tile, to: tile.getBoundingClientRect() }] : [];
+  });
+  landings.forEach(({ row, tile, to }, index) => {
+    const delay = index * DEAL_STAGGER_MS;
+    const follow = delay + DEAL_MS * 0.6;
+    const dx = from.left + from.width / 2 - (to.left + to.width / 2);
+    const dy = from.top + from.height / 2 - (to.top + to.height / 2);
+    // Backwards fill only: each piece waits hidden, then returns to its own style.
+    tile.animate([
+      { transform: `translate(${dx}px, ${dy}px) scale(0.6)`, opacity: 0 },
+      { opacity: 1, offset: 0.25 },
+      { transform: "none", opacity: 1 },
+    ], { duration: DEAL_MS, delay, easing: SPRING, fill: "backwards" });
+    row.querySelectorAll<HTMLElement>(".proposal-words, .proposal-side").forEach((words) => words.animate(
+      [{ opacity: 0, transform: "translateX(-6px)" }, { opacity: 1, transform: "none" }],
+      { duration: 260, delay: follow, easing: EASE, fill: "backwards" }));
+    if (index > 0) {
+      row.animate([{ boxShadow: "inset 0 1px 0 transparent" }, { boxShadow: "inset 0 1px 0 var(--hair)" }],
+        { duration: 200, delay: follow, fill: "backwards" });
+    }
+    if (tile.classList.contains("fresh")) drawNewRole(tile, delay + DEAL_MS);
+  });
+}
+
+function drawNewRole(tile: HTMLElement, delay: number): void {
+  tile.querySelectorAll<SVGGeometryElement>(".role-tile svg :is(path, circle, rect)").forEach((shape) => {
+    // A unit path length lets one dash cover any shape while it draws.
+    shape.setAttribute("pathLength", "1");
+    shape.style.strokeDasharray = "1 1";
+    const draw = shape.animate([
+      { strokeDashoffset: 1, fillOpacity: 0 },
+      { strokeDashoffset: 0, fillOpacity: 0, offset: 0.8 },
+      { strokeDashoffset: 0, fillOpacity: 1 },
+    ], { duration: DRAW_MS, delay, easing: "cubic-bezier(0.4, 0, 0.2, 1)", fill: "backwards" });
+    draw.finished.catch(() => {}).finally(() => {
+      shape.removeAttribute("pathLength");
+      shape.style.strokeDasharray = "";
+    });
+  });
+  tile.querySelector(".proposal-edge rect")?.animate(
+    [{ strokeDashoffset: 30, opacity: 0 }, { strokeDashoffset: 0, opacity: 1 }],
+    { duration: 900, delay: delay + DRAW_MS * 0.7, easing: EASE, fill: "backwards" });
+}
+
 // Product decision: on Approve the tiles fall into the "who" chip under the
 // composer, 40ms apart on a 0.32s spring, and a new role's dashed edge turns
-// solid on the way. Another screen owns the chip; without it, or with Reduce
-// Motion, nothing moves.
+// solid on the way. When the last lands, the chip's brass plate glints once
+// and Auto becomes Auto team. The composer, and its chip, replace the sheet
+// only once the core takes the approval, so the tiles wait where they were for
+// up to 1.5s; without the pane's chip by then they fade where they are. With
+// Reduce Motion nothing moves and the chip changes at once.
 const FALL_MS = 320;
 const FALL_STAGGER_MS = 40;
-function fallIntoWhoChip(rows: HTMLElement | null): void {
-  const chip = document.querySelector<HTMLElement>("[data-who-chip]");
-  if (!rows || !chip || stillMotion()) return;
-  const target = chip.getBoundingClientRect();
-  rows.querySelectorAll<HTMLElement>(".proposal-tile").forEach((tile, index) => {
-    const from = tile.getBoundingClientRect();
-    const ghost = tile.cloneNode(true) as HTMLElement;
-    ghost.classList.add("proposal-ghost");
-    Object.assign(ghost.style, { left: `${from.left}px`, top: `${from.top}px`, width: `${from.width}px`, height: `${from.height}px` });
-    document.body.appendChild(ghost);
-    const dx = target.left + 6 + index * 6 - from.left;
-    const dy = target.top + (target.height - from.height) / 2 - from.top;
-    const fall = ghost.animate([
-      { transform: "none", opacity: 1 },
-      { transform: `translate(${dx}px, ${dy}px) scale(0.72)`, opacity: 0.85, offset: 0.8 },
-      { transform: `translate(${dx}px, ${dy}px) scale(0.6)`, opacity: 0 },
-    ], { duration: FALL_MS, delay: index * FALL_STAGGER_MS, easing: "cubic-bezier(0.34, 1.36, 0.64, 1)", fill: "both" });
-    fall.finished.finally(() => ghost.remove());
+const CHIP_WAIT_MS = 1500;
+function fallIntoWhoChip(rows: HTMLElement | null): Promise<void> {
+  const pane = rows?.closest<HTMLElement>("[data-pane]");
+  if (!rows || !pane || stillMotion()) return Promise.resolve();
+  // Every place is read before the first ghost joins the page, so layout runs once.
+  const ghosts = [...rows.querySelectorAll<HTMLElement>(".proposal-tile")].map((tile) => ({ tile, from: tile.getBoundingClientRect() }))
+    .map(({ tile, from }) => {
+      const ghost = tile.cloneNode(true) as HTMLElement;
+      ghost.classList.add("proposal-ghost");
+      Object.assign(ghost.style, { left: `${from.left}px`, top: `${from.top}px`, width: `${from.width}px`, height: `${from.height}px` });
+      return { ghost, from };
+    });
+  for (const { ghost } of ghosts) document.body.appendChild(ghost);
+  return paneChip(pane).then((chip) => {
+    const target = chip?.getBoundingClientRect();
+    const falls = ghosts.map(({ ghost, from }, index) => {
+      if (!target) return ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, easing: EASE, fill: "both" }).finished.finally(() => ghost.remove());
+      const to = `translate(${target.left + 6 + index * 6 - from.left}px, ${target.top + (target.height - from.height) / 2 - from.top}px)`;
+      const fall = ghost.animate([
+        { transform: "none", opacity: 1 },
+        { transform: `${to} scale(0.72)`, opacity: 0.85, offset: 0.8 },
+        { transform: `${to} scale(0.6)`, opacity: 0 },
+      ], { duration: FALL_MS, delay: index * FALL_STAGGER_MS, easing: "cubic-bezier(0.34, 1.36, 0.64, 1)", fill: "both" });
+      return fall.finished.finally(() => ghost.remove());
+    });
+    // A cancelled fall still lands the team.
+    return Promise.allSettled(falls).then(() => {});
+  });
+}
+
+// The pane's who chip, once the composer under the sheet shows it.
+function paneChip(pane: HTMLElement): Promise<HTMLElement | null> {
+  const started = performance.now();
+  return new Promise((found) => {
+    const look = () => {
+      const chip = pane.querySelector<HTMLElement>("[data-who-chip]");
+      if (chip || performance.now() - started > CHIP_WAIT_MS) found(chip);
+      else requestAnimationFrame(look);
+    };
+    look();
   });
 }
