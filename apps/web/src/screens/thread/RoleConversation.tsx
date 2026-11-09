@@ -1,7 +1,7 @@
 // A role's conversation in the center column: the Lead's instructions, what the
 // role did, what it said, and the user's direct conversation with it. The
 // message box under it writes to this role call.
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   attemptFilesKey, canRewind, loadAttemptFiles, missingReason, noAttemptFiles, showsChanges, type AttemptFiles,
 } from "../../app/attemptFiles";
@@ -18,6 +18,7 @@ import { FileRow } from "../../ui/FileRow";
 import { BlockList } from "./blocks";
 import { RowContext, type RowState } from "./context";
 import { AuthorRow, UserBubble } from "./rows";
+import { ThreadScroll } from "./scroll";
 
 export function RoleConversation({ task, entryID, openFile, back }: {
   task: TaskView; entryID: string; openFile: (file: FileChange, basis: ReviewBasis) => void; back: () => void;
@@ -47,9 +48,22 @@ function Conversation({ task, branch, render, openFile, back }: {
     render,
     doneShown: false,
   }), [opened, render]);
+  const scroller = useRef<HTMLDivElement>(null);
+  const view = useMemo(() => Object.assign(new ThreadScroll(), { following: false }), []);
+  const replies = branch.replies?.length ?? 0;
+  const seenReplies = useRef(0);
+  // A direct conversation reads from its end: the view follows it on opening
+  // and whenever a new message joins it, until the reader scrolls away.
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (!element) return;
+    if (replies > seenReplies.current) view.following = true;
+    seenReplies.current = replies;
+    view.settle(element, 0);
+  });
   return (
     <div class="thread">
-      <div class="thread-scroll role-scroll">
+      <div ref={scroller} class="thread-scroll role-scroll" onScroll={(event) => view.scrolled(event.currentTarget)}>
         <div class="thread-column role-column">
           <Button tactile="ghost" class="role-back" onClick={back} aria-label="Back to Lead">
             <Icon name="chevronLeft" size={9} />

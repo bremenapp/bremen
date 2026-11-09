@@ -88,6 +88,9 @@ pub(super) fn begin(
             question: String::new(),
         };
         flow.paused_for = Some(call);
+        // The Lead's ended turn already received its messages; they are no
+        // longer outstanding input that Stop could cancel.
+        flow.consumed_user_message = flow.user_message;
     }
     let id = flow.revision;
     flow.direct = Some(DirectTurn {
@@ -107,6 +110,14 @@ pub(super) fn begin(
         "UPDATE user_messages SET status='applied',context_bytes=0,delivery='handled' WHERE id=?1",
         [message],
     )?;
+    // The receipt leaves the Queued line through the same delivery record.
+    let mut handled = crate::timeline::entry(
+        crate::timeline::TimelineKind::Task,
+        "User message handled".into(),
+    );
+    handled.payload =
+        Some(crate::timeline::TimelinePayload::MessageDelivery { ids: vec![message] });
+    crate::timeline::append(tx, flow.task_id, handled)?;
     store::state(tx, flow.task_id, TaskState::Waiting)?;
     let mut entry =
         crate::timeline::entry(crate::timeline::TimelineKind::Task, "User question".into());

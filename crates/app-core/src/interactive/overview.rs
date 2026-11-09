@@ -620,6 +620,18 @@ mod tests {
             super::status(&saved, None).unwrap().reason,
             Some(R::Interrupted)
         );
+        // A direct conversation that stopped the Lead needs the user, ahead of
+        // the empty question it leaves behind.
+        saved.state = TaskState::Waiting;
+        saved.action = Some("ask".into());
+        saved.paused = true;
+        let paused = super::status(&saved, None).unwrap();
+        assert_eq!(
+            (paused.kind, paused.reason),
+            (K::ResponseNeeded, Some(R::RolePaused))
+        );
+        saved.paused = false;
+        saved.action = None;
         saved.state = TaskState::Ready;
         saved.active = true;
         assert_eq!(super::status(&saved, None).unwrap().reason, Some(R::Error));

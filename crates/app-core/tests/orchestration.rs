@@ -1371,6 +1371,10 @@ fn direct_messages_continue_the_call_and_wait_for_the_lead() -> Result<()> {
         );
         assert!(saved.paused_for.is_none());
         let page = p.store.thread_open(p.task.id, 100)?;
+        assert!(
+            page.queued.is_empty(),
+            "Answered direct messages leave the Queued line: {which:?}"
+        );
         let branch = role_branch(&page, original).unwrap();
         assert_eq!(branch.replies.len(), 2);
         assert_eq!(branch.replies[0].question, "Use ink");
@@ -1437,6 +1441,11 @@ fn a_direct_message_stops_the_lead_until_the_user_returns() -> Result<()> {
         let saved = p.store.workflow(p.task.id)?.unwrap();
         let call = saved.calls[0].attempt_id;
         assert_eq!(saved.paused_for, Some(call));
+        assert_eq!(
+            p.store.outstanding_messages(p.task.id)?,
+            0,
+            "A paused task has no input left to cancel"
+        );
         assert_eq!(p.store.report(p.task.id)?.calls.lead, 1);
         p.store.send_message(p.task.id, "back", "Go on")?;
         assert_eq!(
