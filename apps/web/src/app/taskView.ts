@@ -82,9 +82,9 @@ export class TaskView {
   // The last team proposal the Lead dealt in this pane, so hiding and showing
   // the sheet does not deal it again.
   dealtProposal: number | null = null;
-  // Settles when an approved Auto team's tiles have fallen into this pane's
-  // who chip; the chip names the team only then.
-  teamLanding: Promise<void> = Promise.resolve();
+  // While an approved Auto team's tiles fall into this pane's who chip, the
+  // fall; the chip names the team only once it lands.
+  teamLanding: Promise<void> | null = null;
 
   constructor(readonly app: AppModel, readonly id: number, panel?: PanelState) {
     this.panel = newPanel(panel);

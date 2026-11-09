@@ -593,7 +593,10 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
     setRows((current) => current.map((row) => (row.key === key ? { ...row, ...update } : row)));
   const approve = () => {
     if (!approvable) return;
-    task.teamLanding = fallIntoWhoChip(list.current);
+    const landing = fallIntoWhoChip(list.current).then(() => {
+      if (task.teamLanding === landing) task.teamLanding = null;
+    });
+    task.teamLanding = landing;
     task.action({
       kind: "approveTeam",
       team: {
@@ -751,31 +754,51 @@ function drawNewRole(tile: HTMLElement, delay: number): void {
 // Product decision: on Approve the tiles fall into the "who" chip under the
 // composer, 40ms apart on a 0.32s spring, and a new role's dashed edge turns
 // solid on the way. When the last lands, the chip's brass plate glints once
-// and Auto becomes Auto team. Without the pane's chip, or with Reduce Motion,
-// nothing moves and the chip changes at once.
+// and Auto becomes Auto team. The composer, and its chip, replace the sheet
+// only once the core takes the approval, so the tiles wait where they were for
+// up to 1.5s; without the pane's chip by then they fade where they are. With
+// Reduce Motion nothing moves and the chip changes at once.
 const FALL_MS = 320;
 const FALL_STAGGER_MS = 40;
+const CHIP_WAIT_MS = 1500;
 function fallIntoWhoChip(rows: HTMLElement | null): Promise<void> {
-  // In split view each pane has its own chip.
-  const chip = rows?.closest("[data-pane]")?.querySelector<HTMLElement>("[data-who-chip]");
-  if (!rows || !chip || stillMotion()) return Promise.resolve();
+  const pane = rows?.closest<HTMLElement>("[data-pane]");
+  if (!rows || !pane || stillMotion()) return Promise.resolve();
   // Every place is read before the first ghost joins the page, so layout runs once.
-  const target = chip.getBoundingClientRect();
-  const tiles = [...rows.querySelectorAll<HTMLElement>(".proposal-tile")].map((tile) => ({ tile, from: tile.getBoundingClientRect() }));
-  const falls = tiles.map(({ tile, from }, index) => {
-    const ghost = tile.cloneNode(true) as HTMLElement;
-    ghost.classList.add("proposal-ghost");
-    Object.assign(ghost.style, { left: `${from.left}px`, top: `${from.top}px`, width: `${from.width}px`, height: `${from.height}px` });
-    document.body.appendChild(ghost);
-    const dx = target.left + 6 + index * 6 - from.left;
-    const dy = target.top + (target.height - from.height) / 2 - from.top;
-    const fall = ghost.animate([
-      { transform: "none", opacity: 1 },
-      { transform: `translate(${dx}px, ${dy}px) scale(0.72)`, opacity: 0.85, offset: 0.8 },
-      { transform: `translate(${dx}px, ${dy}px) scale(0.6)`, opacity: 0 },
-    ], { duration: FALL_MS, delay: index * FALL_STAGGER_MS, easing: "cubic-bezier(0.34, 1.36, 0.64, 1)", fill: "both" });
-    return fall.finished.finally(() => ghost.remove());
+  const ghosts = [...rows.querySelectorAll<HTMLElement>(".proposal-tile")].map((tile) => ({ tile, from: tile.getBoundingClientRect() }))
+    .map(({ tile, from }) => {
+      const ghost = tile.cloneNode(true) as HTMLElement;
+      ghost.classList.add("proposal-ghost");
+      Object.assign(ghost.style, { left: `${from.left}px`, top: `${from.top}px`, width: `${from.width}px`, height: `${from.height}px` });
+      return { ghost, from };
+    });
+  for (const { ghost } of ghosts) document.body.appendChild(ghost);
+  return paneChip(pane).then((chip) => {
+    const target = chip?.getBoundingClientRect();
+    const falls = ghosts.map(({ ghost, from }, index) => {
+      if (!target) return ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, easing: EASE, fill: "both" }).finished.finally(() => ghost.remove());
+      const to = `translate(${target.left + 6 + index * 6 - from.left}px, ${target.top + (target.height - from.height) / 2 - from.top}px)`;
+      const fall = ghost.animate([
+        { transform: "none", opacity: 1 },
+        { transform: `${to} scale(0.72)`, opacity: 0.85, offset: 0.8 },
+        { transform: `${to} scale(0.6)`, opacity: 0 },
+      ], { duration: FALL_MS, delay: index * FALL_STAGGER_MS, easing: "cubic-bezier(0.34, 1.36, 0.64, 1)", fill: "both" });
+      return fall.finished.finally(() => ghost.remove());
+    });
+    // A cancelled fall still lands the team.
+    return Promise.allSettled(falls).then(() => {});
   });
-  // A cancelled fall still lands the team.
-  return Promise.allSettled(falls).then(() => {});
+}
+
+// The pane's who chip, once the composer under the sheet shows it.
+function paneChip(pane: HTMLElement): Promise<HTMLElement | null> {
+  const started = performance.now();
+  return new Promise((found) => {
+    const look = () => {
+      const chip = pane.querySelector<HTMLElement>("[data-who-chip]");
+      if (chip || performance.now() - started > CHIP_WAIT_MS) found(chip);
+      else requestAnimationFrame(look);
+    };
+    look();
+  });
 }

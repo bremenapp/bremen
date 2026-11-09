@@ -227,17 +227,20 @@ function WhoRow({ task }: { task: TaskView }) {
 }
 
 // Auto's plate names the team once its tiles have fallen into this pane's
-// chip, and glints once if it saw the approval happen. A task opened already
-// approved shows Auto team still.
+// chip, and glints once if it saw the approval happen. The chip often mounts
+// only as the sheet gives way to the composer, so a fall still under way counts
+// as seeing it. A task opened already approved shows Auto team still.
 function useApprovedPlate(task: TaskView, approved: boolean): { approved: boolean; glint: boolean } {
-  const [landed, setLanded] = useState<"still" | "glint" | null>(approved ? "still" : null);
+  const [landed, setLanded] = useState<"still" | "glint" | null>(approved && task.teamLanding === null ? "still" : null);
   useEffect(() => {
     if (!approved) {
       setLanded(null);
       return;
     }
     let live = true;
-    task.teamLanding.then(() => { if (live) setLanded((shown) => shown ?? (stillMotion() ? "still" : "glint")); });
+    (task.teamLanding ?? Promise.resolve()).then(() => {
+      if (live) setLanded((shown) => shown ?? (stillMotion() ? "still" : "glint"));
+    });
     return () => { live = false; };
   }, [approved]);
   return { approved: approved && landed !== null, glint: landed === "glint" };
