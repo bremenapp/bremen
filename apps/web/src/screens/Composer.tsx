@@ -11,6 +11,7 @@ import { Chooser, modelSections, type ChoiceSection } from "../ui/Chooser";
 import { Button, CopyButton, Glyph, Icon, ProblemMark, ProviderMark, SendButton, Spinner, IconAction, useNow } from "../ui/common";
 import { AttachmentChips, autosize, pasteAttachments, RetryNote } from "../ui/messageBox";
 import { useMentions } from "../ui/Mentions";
+import { askName } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
 import { AutoChip, RoleChip, TeamChip } from "../ui/Who";
 import type { RoleIdentity } from "../native/types";
@@ -222,7 +223,16 @@ function WhoRow({ task }: { task: TaskView }) {
   // A saved team keeps its name. Auto's team is ad hoc and has no name; the
   // core says whether it is approved yet.
   if (crew.name !== null) return <TeamChip name={crew.name} menu={false} />;
-  return <AutoChip approved={!awaiting} menu={false} />;
+  if (awaiting) return <AutoChip menu={false} />;
+  // An approved Auto team can be saved to reuse in later tasks.
+  const save = () => askName("Save as Team", "Save", (name) => task.app.saveTeam(crew.reference, name));
+  return (
+    <Chooser width={200} tactile="plain" label="Auto team" sections={() => [{
+      choices: [{ id: "save", title: "Save as Team…", pick: save }],
+    }]}>
+      <AutoChip approved />
+    </Chooser>
+  );
 }
 
 function AloneActions({ task, role, noFolder }: { task: TaskView; role: RoleIdentity; noFolder: boolean }) {

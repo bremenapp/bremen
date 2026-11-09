@@ -1701,7 +1701,6 @@ fn selected_roles_and_teams_are_pinned_in_plain_and_git_workspaces() -> Result<(
                             required: false,
                         }],
                         Some(first.reference.id),
-                        &host.settings.runtime.catalog,
                     )?
                     .reference,
             },
@@ -2528,7 +2527,6 @@ fn role_speed_defaults_overrides_and_task_snapshots_remain_independent() -> Resu
             required: false,
         }],
         None,
-        &host.settings.runtime.catalog,
     )?;
     let id = crew.config.roles[0].id.clone();
     let workspace = tempfile::tempdir()?;

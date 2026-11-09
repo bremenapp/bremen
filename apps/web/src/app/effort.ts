@@ -10,6 +10,10 @@ export function effortLevel(effort: Effort | null | undefined): string | null {
   if (typeof effort === "string") return effort;
   return effort.kind === "level" ? effort.value : null;
 }
+export function sameEffort(a: Effort | null | undefined, b: Effort | null | undefined): boolean {
+  const key = (effort: Effort | null | undefined) => effortLevel(effort) ?? (effort == null ? null : "model_defined");
+  return key(a) === key(b);
+}
 export function level(value: string): Effort {
   return { kind: "level", value };
 }

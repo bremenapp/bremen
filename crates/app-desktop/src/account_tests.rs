@@ -193,7 +193,6 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
             },
         ],
         None,
-        &host.settings.runtime.catalog,
     )?;
     let before_settings = serde_json::to_value(&host.settings)?;
     let before_roles = serde_json::to_value(host.store.roles()?)?;
@@ -313,12 +312,9 @@ pub(super) fn contract() -> Result<BTreeMap<String, Value>> {
             required: r.required,
         })
         .collect();
-    let rebuilt = host.store.update_crew_roles(
-        cleared.reference,
-        &bindings,
-        None,
-        &host.settings.runtime.catalog,
-    )?;
+    let rebuilt = host
+        .store
+        .update_crew_roles(cleared.reference, &bindings, None)?;
     assert!(rebuilt
         .config
         .selected_models()?

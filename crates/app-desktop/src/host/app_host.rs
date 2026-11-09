@@ -5,7 +5,7 @@ use app_core::orchestration::{self as flow, Client, Provider};
 use app_core::timeline::{TimelineReader, TimelineReference};
 use app_core::{
     AccountUse, Crew, CrewRef, CrewRevision, CrewSelection, GitStart, ModelPolicy, Policy,
-    RoleBinding, RoleDefinition, RoleRef, Store, Task,
+    RoleBinding, RoleDefinition, RoleOverride, RoleRef, Store, Task,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -262,6 +262,14 @@ pub(crate) enum Request {
         source: CrewRef,
         name: String,
     },
+    /// A saved team's own instructions, model and effort for one role; an
+    /// empty `custom` resets the role to its shared values.
+    #[serde(rename = "set_team_role")]
+    SetCrewRole {
+        expected: CrewRef,
+        role: i64,
+        custom: RoleOverride,
+    },
     PollTaskCreation {
         operation_id: String,
     },
@@ -370,7 +378,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             version: 1,
-            starter_version: 1,
+            starter_version: 2,
             new_task_defaults: NewTaskDefaults::default(),
             task_execution: app_core::TaskSettings::default(),
             runtime: RuntimeConfig {
@@ -565,6 +573,12 @@ impl AppHost {
                 }
             }
             settings.starter_version = 1;
+            migrated = true;
+        }
+        // Version 2 added the Deploy role to the default library.
+        if settings.starter_version < 2 {
+            store.add_default_roles(&["Deploy"])?;
+            settings.starter_version = 2;
             migrated = true;
         }
         let reader = TimelineReader::open(&database)
@@ -2103,7 +2117,7 @@ impl AppHost {
                 planner,
             } => self
                 .store
-                .update_crew_roles(expected, &bindings, planner, &self.settings.runtime.catalog)?
+                .update_crew_roles(expected, &bindings, planner)?
                 .crew_display_value(),
             Request::CreateCrewFromRoles {
                 name,
@@ -2112,12 +2126,7 @@ impl AppHost {
             } => {
                 ensure!(name.len() <= 256, "Enter a team name within 256 bytes");
                 self.store
-                    .create_crew_from_roles(
-                        name,
-                        &bindings,
-                        planner,
-                        &self.settings.runtime.catalog,
-                    )?
+                    .create_crew_from_roles(name, &bindings, planner)?
                     .crew_display_value()
             }
             Request::TaskExecution { task_id, session } => {
@@ -2129,6 +2138,14 @@ impl AppHost {
                 self.store.copy_crew(source, name)?;
                 self.home(None)
             }
+            Request::SetCrewRole {
+                expected,
+                role,
+                custom,
+            } => self
+                .store
+                .set_crew_role_override(expected, role, custom, &self.settings.runtime.catalog)?
+                .crew_display_value(),
             Request::PollTaskCreation { operation_id } => self.poll_creation(&operation_id),
             Request::CancelTaskCreation { operation_id } => self.stop_creation(&operation_id),
             Request::PrepareTask { task_id } => {

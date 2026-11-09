@@ -1,18 +1,20 @@
 // Teams are lists of roles; a role's name, instructions, model and effort live
-// on the role, and every team using it shares them. Changes apply to new tasks.
+// on the role, and every team using it shares them. A team can set its own
+// instructions, model and effort for a role; those stay when the shared role
+// changes. Changes apply to new tasks.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { effortLevel, level } from "../app/effort";
-import { modelTitle } from "../app/format";
+import type { ComponentChildren } from "preact";
+import { effortLevel, level, sameEffort } from "../app/effort";
+import { modelTitle, sameModel } from "../app/format";
 import { type AppModel, bindingsOf } from "../app/model";
 import { useStoreKeys } from "../app/store";
-import type { ExecutionSnapshot, ModelIdentity, RoleDefinition, RoleRevision } from "../native/types";
+import type { Effort, ExecutionSnapshot, ModelCapability, ModelIdentity, RoleDefinition, RoleOverride, RoleRevision } from "../native/types";
 import { Chooser } from "../ui/Chooser";
 import { Button, CopyButton, Icon } from "../ui/common";
-import { confirm, dismiss, present } from "../ui/Modal";
+import { askName, confirm } from "../ui/Modal";
 import { EffortRail, ModelChooser, ModelName, effortLevelsFor } from "../ui/RoleSettings";
 import { RoleTile } from "../ui/RoleTile";
 import { Segments } from "../ui/Segments";
-import { composingKey } from "../ui/sendsOnReturn";
 
 // Product decision: typing saves after a short pause.
 const SAVE_DELAY = 700;
@@ -31,7 +33,7 @@ export function TeamsScreen({ model }: { model: AppModel }) {
   const team = teams.find((t) => t.reference.id === teamID) ?? teams[0] ?? null;
   const role = roles.find((r) => r.reference.id === roleID) ?? roles[0] ?? null;
 
-  const newTeam = () => askName((name) => {
+  const newTeam = () => askName("New team", "Create", (name) => {
     if (lead) model.createCrew(name, [{ role: lead, required: true }], (created) => setTeam(created.reference.id));
   });
   const newRole = () => {
@@ -89,39 +91,15 @@ function ListRow({ name, on, select, symbol }: { name: string; on: boolean; sele
   );
 }
 
-// A new team's name, asked like the native alert with a field.
-function askName(create: (name: string) => void): void {
-  function Card() {
-    const [name, setName] = useState("");
-    const ok = name.trim() !== "";
-    const done = () => {
-      if (!ok) return;
-      dismiss();
-      create(name);
-    };
-    return (
-      <div class="dialog" role="dialog" aria-label="New team">
-        <div class="dialog-title">New team</div>
-        <input class="text-field" placeholder="Team name" aria-label="Team name" value={name} ref={(field) => field?.focus()}
-          onInput={(event) => setName(event.currentTarget.value)}
-          onKeyDown={(event) => { if (event.key === "Enter" && !composingKey(event)) done(); }} />
-        <div class="dialog-buttons">
-          <button type="button" class="dialog-button secondary" onClick={dismiss}>Cancel</button>
-          <button type="button" class="dialog-button primary" disabled={!ok} onClick={done}>Create</button>
-        </div>
-      </div>
-    );
-  }
-  present(<Card />);
-}
-
 function TeamDetail({ model, team, remove }: { model: AppModel; team: ExecutionSnapshot; remove: (team: ExecutionSnapshot) => void }) {
   const s = useStoreKeys(model.store, ["crews", "home", "busy"]);
   const roles = model.roleList(s);
   const several = model.savedTeams(s).length > 1;
   const lead = model.leadRoleReference(s);
-  const members = team.config.roles.flatMap((member) => roles.filter((r) => r.reference.id === member.definition?.id));
-  const others = roles.filter((role) => !members.some((m) => m.reference.id === role.reference.id));
+  const capabilities = model.modelChoices(s);
+  const members = team.config.roles.flatMap((member) => roles.filter((r) => r.reference.id === member.definition?.id)
+    .map((role) => ({ member, role })));
+  const others = roles.filter((role) => !members.some((m) => m.role.reference.id === role.reference.id));
   return (
     <div class="page team-page">
       <div class="team-head">
@@ -130,23 +108,10 @@ function TeamDetail({ model, team, remove }: { model: AppModel; team: ExecutionS
         {several ? <Button tactile="ghost" class="settings-quiet-action" onClick={() => remove(team)}>Delete</Button> : null}
       </div>
       <div class="team-columns"><span class="team-role-column">Role</span><span class="team-model-column">Model</span></div>
-      {members.map((role) => (
-        <div key={role.reference.id} class="team-role">
-          <RoleTile symbol={role.definition.symbol} size={28} />
-          <span class="team-role-name">{role.definition.name}</span>
-          <span class="spacer" />
-          <span class="team-model-column">
-            <ModelName model={role.definition.model ?? null} />
-            <span class="spacer" />
-            {/* Remove shows on hover and to the keyboard. */}
-            {role.reference.id !== lead?.id && !s.busy ? (
-              <Button tactile="ghost" class="settings-quiet-action team-remove"
-                onClick={() => model.setCrewMembers(team, bindingsOf(team).filter((b) => b.role.id !== role.reference.id))}>
-                Remove
-              </Button>
-            ) : null}
-          </span>
-        </div>
+      {members.map(({ member, role }) => (
+        <TeamRole key={role.reference.id} model={model} team={team} custom={member.custom ?? null} role={role} capabilities={capabilities}
+          remove={role.reference.id !== lead?.id && !s.busy
+            ? () => model.setCrewMembers(team, bindingsOf(team).filter((b) => b.role.id !== role.reference.id)) : null} />
       ))}
       {others.length > 0 ? (
         <div class="team-add">
@@ -164,10 +129,132 @@ function TeamDetail({ model, team, remove }: { model: AppModel; team: ExecutionS
   );
 }
 
+interface TeamValues {
+  readonly instructions: string;
+  readonly model: ModelIdentity | null;
+  readonly effort: Effort | null;
+}
+
+// A role in a team runs with the shared role's values or the team's own. The
+// row opens to edit them for this team; Reset returns to the shared values.
+function TeamRole({ model, team, custom, role, capabilities, remove }: {
+  model: AppModel; team: ExecutionSnapshot; custom: RoleOverride | null; role: RoleRevision;
+  capabilities: readonly ModelCapability[]; remove: (() => void) | null;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div class={`team-role-block${open ? " open" : ""}`}>
+      <div class="team-role">
+        <Button tactile="plain" class="team-role-open" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <RoleTile symbol={role.definition.symbol} size={28} />
+          <span class="team-role-name">{role.definition.name}</span>
+          {custom ? <span class="team-role-own" data-tip="Set for this team"><Icon name="pencil" size={12} /></span> : null}
+        </Button>
+        <span class="team-model-column">
+          <ModelName model={custom?.run?.model ?? role.definition.model ?? null} />
+          <span class="spacer" />
+          {/* Remove shows on hover and to the keyboard. */}
+          {remove ? <Button tactile="ghost" class="settings-quiet-action team-remove" onClick={remove}>Remove</Button> : null}
+        </span>
+      </div>
+      {open ? <TeamRoleEditor model={model} team={team} custom={custom} role={role} capabilities={capabilities} /> : null}
+    </div>
+  );
+}
+
+function TeamRoleEditor({ model, team, custom, role, capabilities }: {
+  model: AppModel; team: ExecutionSnapshot; custom: RoleOverride | null; role: RoleRevision; capabilities: readonly ModelCapability[];
+}) {
+  const shared = role.definition;
+  const valuesOf = (own: RoleOverride | null): TeamValues => ({
+    instructions: own?.instructions ?? shared.instructions,
+    model: own?.run?.model ?? shared.model ?? null,
+    effort: own?.run?.effort ?? shared.effort ?? null,
+  });
+  const [draft, setDraft] = useState<TeamValues>(() => valuesOf(custom));
+  const saved = valuesOf(custom);
+  const unsaved = draft.instructions !== saved.instructions
+    || !(draft.model === saved.model || sameModel(draft.model, saved.model)) || !sameEffort(draft.effort, saved.effort);
+  // The host keeps only what differs from the shared role, so Reset just
+  // returns the draft to the shared values.
+  const { error, setError } = useAutosave(draft, unsaved, (failed) => model.setTeamRole(team, role.reference.id, {
+    instructions: draft.instructions,
+    run: draft.model && draft.effort ? { model: draft.model, effort: draft.effort } : undefined,
+  }, failed));
+  const edit = (change: Partial<TeamValues>) => setDraft((current) => ({ ...current, ...change }));
+  return (
+    <div class="team-role-edit">
+      <div class="role-field top">
+        <span class="role-label">Instructions</span>
+        <textarea class="role-instructions" aria-label="Instructions" value={draft.instructions}
+          onInput={(event) => edit({ instructions: event.currentTarget.value })} />
+      </div>
+      <RunFields capabilities={capabilities} model={draft.model} effort={draft.effort} choose={edit}
+        action={custom ? <Button tactile="ghost" class="settings-quiet-action" onClick={() => setDraft(valuesOf(null))}>Reset</Button> : null} />
+      {error ? <SaveError error={error} close={() => setError(null)} /> : null}
+    </div>
+  );
+}
+
+// A role's model and effort rows, on a role's page and in a team's role row.
+function RunFields({ capabilities, model, effort, choose, action = null }: {
+  capabilities: readonly ModelCapability[]; model: ModelIdentity | null; effort: Effort | null;
+  choose: (change: { model?: ModelIdentity; effort: Effort | null }) => void; action?: ComponentChildren;
+}) {
+  const levels = effortLevelsFor(capabilities, model);
+  return (
+    <>
+      <div class="role-field">
+        <span class="role-label">Model</span>
+        <ModelChooser capabilities={capabilities} model={model} effort={effort}
+          label={`Model, ${model ? modelTitle(model.model) : "none"}`}
+          choose={(model, effort) => choose({ model, effort })} />
+        <span class="spacer" />
+        {action}
+      </div>
+      {levels.length > 1 ? (
+        <div class="role-field">
+          <span class="role-label">Effort</span>
+          <EffortRail width={240} levels={levels} model={model}
+            value={effortLevel(effort)} choose={(value) => choose({ effort: level(value) })} />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+// Saves after a short pause in typing, and once more on closing with changes
+// left. `save` runs with the latest render's values.
+function useAutosave(draft: unknown, unsaved: boolean, save: (failed: (message: string) => void) => void) {
+  const [error, setError] = useState<string | null>(null);
+  const latest = useRef({ unsaved, save });
+  latest.current = { unsaved, save };
+  const run = () => latest.current.save(setError);
+  useEffect(() => {
+    if (!unsaved) return;
+    setError(null);
+    const timer = setTimeout(run, SAVE_DELAY);
+    return () => clearTimeout(timer);
+  }, [draft]);
+  useEffect(() => () => { if (latest.current.unsaved) run(); }, []);
+  return { error, setError };
+}
+
+function SaveError({ error, close }: { error: string; close: () => void }) {
+  return (
+    <div class="error-banner role-error">
+      <span class="selectable">{error}</span>
+      <CopyButton text={() => error} tip="Copy error" />
+      <button type="button" class="error-close" aria-label="Dismiss" onClick={close}>
+        <Icon name="xmark" size={10} />
+      </button>
+    </div>
+  );
+}
+
 // A role's fields save as they change; there is no Save.
 function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
   const [draft, setDraft] = useState<RoleDefinition>(role.definition);
-  const [saveError, setSaveError] = useState<string | null>(null);
   const s = useStoreKeys(model.store, ["crews", "home"]);
   const capabilities = model.modelChoices(s);
   const lead = model.leadRoleReference(s)?.id === role.reference.id;
@@ -177,19 +264,7 @@ function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
     .map((team) => team.config.name);
   const saved = useMemo(() => JSON.stringify(role.definition), [role.definition]);
   const unsaved = draft !== role.definition && JSON.stringify(draft) !== saved && draft.name.trim() !== "";
-  // The latest values for the save on leaving, after this render's closure is gone.
-  const latest = useRef({ draft, role, unsaved });
-  latest.current = { draft, role, unsaved };
-  const save = () => model.updateRole(latest.current.role, latest.current.draft, setSaveError);
-  useEffect(() => {
-    if (!unsaved) return;
-    setSaveError(null);
-    const timer = setTimeout(save, SAVE_DELAY);
-    return () => clearTimeout(timer);
-  }, [draft]);
-  useEffect(() => () => { if (latest.current.unsaved) save(); }, []);
-
-  const levels = effortLevelsFor(capabilities, draft.model);
+  const { error, setError } = useAutosave(draft, unsaved, (failed) => model.updateRole(role, draft, failed));
   const edit = (change: Partial<RoleDefinition>) => setDraft((current) => ({ ...current, ...change }));
   return (
     <div class="page role-page">
@@ -216,28 +291,8 @@ function RoleDetail({ model, role }: { model: AppModel; role: RoleRevision }) {
         <textarea class="role-instructions" aria-label="Instructions" value={draft.instructions}
           onInput={(event) => edit({ instructions: event.currentTarget.value })} />
       </div>
-      <div class="role-field">
-        <span class="role-label">Model</span>
-        <ModelChooser capabilities={capabilities} model={draft.model ?? null} effort={draft.effort}
-          label={`Model, ${draft.model ? modelTitle(draft.model.model) : "none"}`}
-          choose={(model, effort) => edit({ model, effort })} />
-      </div>
-      {levels.length > 1 ? (
-        <div class="role-field">
-          <span class="role-label">Effort</span>
-          <EffortRail width={240} levels={levels} model={draft.model ?? null}
-            value={effortLevel(draft.effort)} choose={(value) => edit({ effort: level(value) })} />
-        </div>
-      ) : null}
-      {saveError ? (
-        <div class="error-banner role-error">
-          <span class="selectable">{saveError}</span>
-          <CopyButton text={() => saveError} tip="Copy error" />
-          <button type="button" class="error-close" aria-label="Dismiss" onClick={() => setSaveError(null)}>
-            <Icon name="xmark" size={10} />
-          </button>
-        </div>
-      ) : null}
+      <RunFields capabilities={capabilities} model={draft.model ?? null} effort={draft.effort ?? null} choose={edit} />
+      {error ? <SaveError error={error} close={() => setError(null)} /> : null}
     </div>
   );
 }

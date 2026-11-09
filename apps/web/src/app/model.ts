@@ -5,8 +5,8 @@ import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type 
 import type { JSONValue } from "../native/schema";
 import type {
   AccountUse, ApprovalPrompt, ArchiveReply, ClientConfiguration, ControlSnapshot, CoreChange, CreatedTaskReply,
-  CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
-  ProviderConnectionInfo, ProviderUsage, RoleDefinition, RoleIdentity, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
+  CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
+  ProviderConnectionInfo, ProviderUsage, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   StorageStatus, TaskCreation, TaskRow, TaskViewReply,
   TrashReply, UsageAccount, WorkspaceChanges, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
 } from "../native/types";
@@ -33,6 +33,8 @@ export interface TaskAttachment {
 export const AUTO: Who = { kind: "auto" };
 
 export interface TaskCrew {
+  // The task's pinned team revision; Save as Team copies it.
+  readonly reference: ExecutionReference;
   readonly name: string | null;
   readonly lead: ModelIdentity | null;
   readonly members: readonly {
@@ -1025,6 +1027,16 @@ export class AppModel {
     this.submit(requests.deleteRole(role.reference), {}, (value) => {
       this.set({ crews: value });
       this.refreshHome();
+    });
+  }
+  setTeamRole(team: ExecutionSnapshot, role: number, custom: RoleOverride, formError: (m: string) => void): void {
+    this.submit(requests.setTeamRole(team.reference, role, custom), { formError }, () => this.crewEdited());
+  }
+  // Saves an Auto task's approved team as a saved team.
+  saveTeam(source: ExecutionReference, name: string): void {
+    this.submit(requests.copyTeam(source, name), {}, (home) => {
+      this.updateHome(home);
+      this.loadCrews();
     });
   }
   setCrewMembers(team: ExecutionSnapshot, bindings: readonly RoleBinding[]): void {

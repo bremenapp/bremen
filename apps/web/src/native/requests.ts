@@ -9,7 +9,7 @@ import {
   StorageStatus, TaskCreation, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadMarkdown, ThreadMatches, TrashReply,
   WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
   type AccountUse, type ClientConfiguration, type Effort, type ElicitationDecision, type ExecutionReference,
-  type ModelIdentity, type ProcessOwner, type RoleDefinition, type RoleReference, type ServerReference,
+  type ModelIdentity, type ProcessOwner, type RoleDefinition, type RoleOverride, type RoleReference, type ServerReference,
   type TimelineReference, type Who,
 } from "./types";
 
@@ -172,7 +172,11 @@ export const requests = {
     request("create_role_team", ExecutionSnapshot, { name, bindings }),
   taskExecution: (taskID: number, session: string) =>
     request("task_execution", ExecutionSnapshot, { task_id: taskID, session }),
+  // Saves a copy of a saved team, or of an Auto task's approved team.
   copyTeam: (source: ExecutionReference, name: string) => request("copy_team", HomeReply, { source, name }),
+  // An empty override returns the role to its shared values in this team.
+  setTeamRole: (expected: ExecutionReference, role: number, custom: RoleOverride) =>
+    request("set_team_role", ExecutionSnapshot, { expected, role, custom }),
   trash: (before?: number) => request("trash", TrashReply, { before }),
   trashTask: (taskID: number) => request("trash_task", HomeReply, { task_id: taskID }),
   restoreTask: (taskID: number) => request("restore_task", HomeReply, { task_id: taskID }),
