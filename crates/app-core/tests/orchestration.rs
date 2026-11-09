@@ -2240,6 +2240,12 @@ fn a_saved_team_lead_proposes_a_missing_role_and_only_the_task_gets_it() -> Resu
     let third = evidence(&p, which, "crew-inputs")?;
     let third = third.lines().nth(2).unwrap();
     assert!(third.contains("Added to the team: Design") && third.contains("Team roster"));
+    let rejected: i64 = rusqlite::Connection::open(&p.db)?.query_row(
+        "SELECT count(*) FROM events WHERE task_id=?1 AND kind='team_proposal_rejected'",
+        [p.task.id],
+        |r| r.get(0),
+    )?;
+    assert_eq!(rejected, 1, "the approval is not a rejection");
     let replies = results(&p, which)?;
     assert!(
         replies[replies.len() - 2..]

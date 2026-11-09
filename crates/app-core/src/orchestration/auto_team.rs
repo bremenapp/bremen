@@ -467,6 +467,8 @@ impl Store {
             None,
         )?;
         flow.crew = crew.reference;
+        // Answered: the approval message that resumes the Lead is no rejection.
+        flow.team_proposal = None;
         if !adding {
             flow.auto_team = Some(AutoTeam {
                 approved: true,
