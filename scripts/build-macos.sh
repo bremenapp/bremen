@@ -56,8 +56,7 @@ Path(sys.argv[1]).write_bytes(plistlib.dumps(info, sort_keys=False))
 PY
 # The shell embeds the page and its fonts.
 cp apps/shell/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
-# Cargo's output may live outside target/ (CARGO_TARGET_DIR or a shared
-# build.target-dir), so ask Cargo where it put the shell.
+# CARGO_TARGET_DIR or build.target-dir can move Cargo's output out of target/.
 built=$(cargo metadata --format-version 1 --no-deps --locked | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
 cp "$built/$profile/DesktopApp" "$app/Contents/MacOS/DesktopApp"
 # A stable identity keeps the designated requirement, and the folder access
