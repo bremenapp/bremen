@@ -1463,6 +1463,67 @@ fn a_direct_message_stops_the_lead_until_the_user_returns() -> Result<()> {
 }
 
 #[test]
+fn the_lead_receives_its_message_before_a_later_direct_turn() -> Result<()> {
+    // The Claude fixture cannot confirm its tool cleanup when a message
+    // arrives during a role call, so this runs on Codex.
+    let which = Provider::Codex;
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[which])?;
+    start(
+        &mut p,
+        request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+        &[],
+    )?;
+    script(
+        &p,
+        which,
+        json!({
+            "orchestrator":[
+                {"calls":[call(&p,"implementation","work"),call(&p,"implementation","work"),
+                    {"name":"team_finish","arguments":{}}],"text":"Lead stopped"},
+                {"calls":[call(&p,"implementation","work"),{"name":"team_finish","arguments":{}}],
+                    "text":"Lead read the message","record_input":true}],
+            "implementation":[{"text":"First build"},{"text":"Direct answer"}]
+        }),
+    )?;
+    let mut host = Host::new();
+    host.queue_to_role = Some(p.db.clone());
+    host.queue_lead_first = true;
+    assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Advanced,
+        "The Lead runs with its message before the direct turn"
+    );
+    let report = p.store.report(p.task.id)?;
+    assert_eq!(report.calls.lead, 2);
+    let lead = report.attempts.last().unwrap();
+    assert!(lead.inputs[0].pieces.contains_key("messages"));
+    assert!(p
+        .store
+        .user_messages(p.task.id, 0, 10)?
+        .iter()
+        .any(|m| m.to_attempt.is_none() && m.text == "Also make the text Save"),);
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::AwaitingInput(String::new()),
+        "Then the direct turn runs and the Lead waits"
+    );
+    let saved = p.store.workflow(p.task.id)?.unwrap();
+    assert_eq!(
+        saved
+            .calls
+            .iter()
+            .filter(|c| c.question_for.is_some())
+            .count(),
+        1
+    );
+    assert!(saved.paused_for.is_some());
+    assert_eq!(p.store.outstanding_messages(p.task.id)?, 0);
+    Ok(())
+}
+
+#[test]
 fn direct_role_question_restores_saved_evidence_when_session_is_gone() -> Result<()> {
     for which in PROVIDERS {
         let mut p = Project::try_new()?;

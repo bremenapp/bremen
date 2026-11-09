@@ -126,7 +126,7 @@ pub(crate) fn check_workflow_boundary(
 ) -> Result<()> {
     if let Some(boundary) = boundary {
         ensure!(
-            crate::messages::pending(db, task_id)? == 0,
+            crate::messages::ahead_of_lead(db, task_id)? == 0,
             "new user messages require replanning before dispatch"
         );
         let revision: i64 = db.query_row(

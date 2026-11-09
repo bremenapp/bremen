@@ -42,6 +42,8 @@ pub struct Host {
     pub probe_question: Option<(std::path::PathBuf, i64)>,
     /// Writes once to the first role call while it runs.
     pub queue_to_role: Option<std::path::PathBuf>,
+    /// Sends the Lead a message just before that direct message.
+    pub queue_lead_first: bool,
 }
 impl Host {
     pub fn new() -> Self {
@@ -57,6 +59,7 @@ impl Host {
             activity: Vec::new(),
             probe_question: None,
             queue_to_role: None,
+            queue_lead_first: false,
         }
     }
 }
@@ -98,6 +101,11 @@ impl flow::Host for Host {
             if attempt.parent_attempt.is_some() {
                 if let Some(path) = self.queue_to_role.take() {
                     let mut store = app_core::Store::open(&path).unwrap();
+                    if self.queue_lead_first {
+                        assert!(store
+                            .send_message(attempt.task_id, "to-lead", "Also make the text Save")
+                            .unwrap());
+                    }
                     assert!(store
                         .send_message_to(
                             attempt.task_id,

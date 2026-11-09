@@ -488,7 +488,10 @@ impl TaskController {
                 && !state.running
                 && owner.is_none()
                 && limit.is_none()
-                && (pending_messages != 0 || (idle && question.is_none())),
+                // A direct turn that failed to start can run again while
+                // the Lead it paused still waits for the user.
+                && (pending_messages != 0
+                    || (idle && (question.is_none() || flow.direct.is_some()))),
             can_cancel: !state.closed
                 && (state.running
                     || owner.is_some()
@@ -986,7 +989,8 @@ impl TaskController {
             is_message
                 || store.pending_messages(self.task_id)? != 0
                 || (saved.active.is_none()
-                    && !matches!(saved.action, flow::Action::Ask { .. })
+                    && (saved.direct.is_some()
+                        || !matches!(saved.action, flow::Action::Ask { .. }))
                     && matches!(
                         store.task(self.task_id)?.state,
                         TaskState::Ready | TaskState::Waiting
