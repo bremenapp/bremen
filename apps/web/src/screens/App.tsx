@@ -10,6 +10,7 @@ import { useDetailCard } from "./DetailCard";
 import { TeamsScreen } from "./Teams";
 import { ChooserHost } from "../ui/Chooser";
 import { ModalHost } from "../ui/Modal";
+import { Copyable } from "../ui/common";
 
 export function App({ model }: { model: AppModel }) {
   const screen = useStore(model.store, (s) => s.screen);
@@ -21,7 +22,7 @@ export function App({ model }: { model: AppModel }) {
     content = (
       <div class="sheet-screen startup-failure">
         <h1>Couldn't open app data</h1>
-        <p class="selectable">{failure}</p>
+        <Copyable text={failure}><p class="selectable">{failure}</p></Copyable>
         <button type="button" class="card-button primary" onClick={() => void model.open()}>Try again</button>
       </div>
     );

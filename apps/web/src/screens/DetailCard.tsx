@@ -2,7 +2,7 @@
 import { useEffect } from "preact/hooks";
 import type { AppModel, Detail } from "../app/model";
 import { useStore } from "../app/store";
-import { Button, Icon } from "../ui/common";
+import { Button, CopyButton, Icon } from "../ui/common";
 import { DiffView } from "../ui/DiffView";
 import { dismiss, present } from "../ui/Modal";
 import { FileCounts } from "../ui/FileRow";
@@ -24,6 +24,7 @@ function DetailCard({ detail }: { detail: Detail }) {
         <span class="detail-title">{title}</span>
         {changes ? <span class="fog small">{changes.files.length} files</span> : null}
         <span class="spacer" />
+        <CopyButton text={() => changes ? changes.files.map((file) => file.patch ?? file.display_path).join("\n") : text} />
         <Button tactile="ghost" class="icon-action" tip="Close" aria-label="Close" onClick={dismiss}>
           <Icon name="xmark" size={11} />
         </Button>
@@ -34,7 +35,7 @@ function DetailCard({ detail }: { detail: Detail }) {
             {changes.files.length === 0 ? <div class="fog small">No changed files</div> : null}
             {changes.files.map((file) => (
               <div key={file.display_path} class="detail-file">
-                <div class="detail-file-head"><span class="mono">{file.display_path}</span><FileCounts file={file} /></div>
+                <div class="detail-file-head copy-host"><span class="mono">{file.display_path}</span><CopyButton text={() => file.display_path} tip="Copy path" reveal /><FileCounts file={file} /></div>
                 {file.patch != null && !file.patch_omitted ? <DiffView patch={file.patch} />
                   : <div class="fog small">Can't preview a binary or large file.</div>}
               </div>

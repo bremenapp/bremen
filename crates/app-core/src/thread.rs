@@ -12,12 +12,12 @@ mod render;
 mod storage;
 pub use render::*;
 pub(crate) use storage::{append, command_output, install, refresh};
-pub use storage::{ThreadChanges, ThreadPage};
+pub use storage::{ThreadChanges, ThreadMatch, ThreadPage};
 mod item;
 #[cfg(test)]
 mod tests;
-use item::Content;
 pub use item::{
     Block, Branch, BranchState, CommandRecord, Item, Lead, LeadKind, ProseAuthor, RoleReply,
     ThreadItem, ToolTally,
 };
+use item::{Content, Words};

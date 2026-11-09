@@ -9,7 +9,7 @@ import type { TaskView } from "../../app/taskView";
 import { useStore } from "../../app/store";
 import { TerminalLink } from "../../app/terminal";
 import type { TerminalState } from "../../native/types";
-import { Button } from "../../ui/common";
+import { Button, CopyButton } from "../../ui/common";
 
 const encoder = new TextEncoder();
 const dark = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
@@ -115,6 +115,7 @@ export function TerminalView({ view, below }: { view: TaskView; below: boolean }
       {ended || error !== null ? (
         <div class="terminal-note">
           <span class="terminal-note-text selectable">{error ?? state?.error ?? endLine(state)}</span>
+          <CopyButton text={() => error ?? state?.error ?? endLine(state)} />
           <Button tactile="ghost" class="terminal-action" onClick={() => void link.current?.restart()}>
             {error !== null && !ended ? "Try again" : "Restart"}
           </Button>

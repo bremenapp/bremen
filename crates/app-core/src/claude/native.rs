@@ -73,8 +73,10 @@ pub(super) fn system_prompt_addition(rules: &str, disallowed: &[&str]) -> String
     format!("The host coordinates this task's team, usage and handoffs. {tools} Follow existing permission settings and approval requests. Report actual results separately from your assessment. A review or read-only role must remain read-only.\n\n{rules}")
 }
 
-// These built-ins overlap Bremen's Task Lead responsibilities. Keep this a
-// denylist so new built-ins and user extensions remain available by default.
+// These built-ins overlap Bremen's Task Lead responsibilities. ListAgents and
+// SendMessage also reach the user's other Claude sessions on this Mac and
+// Remote Control sessions, outside the task's team. Keep this a denylist so
+// new built-ins and user extensions remain available by default.
 pub(super) const LEAD_DISALLOWED_TOOLS: &[&str] = &[
     "Artifact",
     "ArtifactCheck",
@@ -84,10 +86,13 @@ pub(super) const LEAD_DISALLOWED_TOOLS: &[&str] = &[
     "ScheduleWakeup",
     "Agent",
     "ListAgents",
+    "SendMessage",
     "ReportFindings",
 ];
 
 // Roles keep platform subagents for delegation within their assigned work.
+// Without ListAgents and SendMessage, a role cannot continue a running
+// subagent, but Agent still returns each subagent's result.
 pub(super) const ROLE_DISALLOWED_TOOLS: &[&str] = &[
     "Artifact",
     "ArtifactCheck",
@@ -95,6 +100,8 @@ pub(super) const ROLE_DISALLOWED_TOOLS: &[&str] = &[
     "ArtifactData",
     "Workflow",
     "ScheduleWakeup",
+    "ListAgents",
+    "SendMessage",
     "ReportFindings",
 ];
 

@@ -1,8 +1,15 @@
-// Find in the conversation, from Edit › Find (⌘F, ⌘G, ⇧⌘G, ⌘E). Every match
-// is lit, the current one stronger; Return moves on, Escape closes. The web
-// view does not answer the system Find menu, so the shell sends its items here.
-import type { RefObject } from "preact";
+// Find in the conversation, from Edit › Find (⌘F, ⌘G, ⇧⌘G, ⌘E). The core
+// searches the task's whole saved thread, so the count covers history that
+// is not loaded or drawn. The matches in drawn rows are lit, the current one
+// stronger; stepping to a match far away loads and draws the rows around it.
+// Return moves on, Escape closes. The web view does not answer the system
+// Find menu, so the shell sends its items here.
 import { useEffect, useRef, useState } from "preact/hooks";
+import { useStore } from "../../app/store";
+import type { TaskView } from "../../app/taskView";
+import { call } from "../../native/host";
+import { requests } from "../../native/requests";
+import type { ThreadMatch } from "../../native/types";
 import { composingKey } from "../../ui/sendsOnReturn";
 
 type Action = "show" | "next" | "previous" | "selection";
@@ -14,76 +21,178 @@ export function find(action: Action): void {
   (all.find((h) => h.focused()) ?? all[0])?.act(action);
 }
 
-// `onShown` hears first, so the thread can draw every row before the search reads them.
-export function FindBar({ scope, focused, onShown }: {
-  scope: RefObject<HTMLElement>; focused: () => boolean; onShown: (shown: boolean) => void;
+// Product decision: while find is open, a thread whose saved items change is
+// searched again at most this often.
+const RESEARCH_MS = 500;
+
+// The matches of the open find, shared by the bar and the thread that draws them.
+export class FindMatches {
+  open = false;
+  words = "";
+  matches: readonly ThreadMatch[] = [];
+  ids = new Set<string>();
+  total = 0;
+  // Changes with every new set of matches or words, so the thread knows to light them again.
+  serial = 0;
+  // The current match, counted over the whole thread.
+  at = -1;
+
+  set(matches: readonly ThreadMatch[]): void {
+    this.matches = matches;
+    this.ids = new Set(matches.map((m) => m.id));
+    this.total = matches.reduce((sum, m) => sum + m.count, 0);
+    this.serial++;
+  }
+  // The item of the current match, and which of that item's matches it is.
+  get current(): { id: string; ordinal: number; nth: number } | null {
+    let rest = this.at;
+    for (const match of this.matches) {
+      if (rest < match.count) return rest < 0 ? null : { id: match.id, ordinal: match.ordinal, nth: rest };
+      rest -= match.count;
+    }
+    return null;
+  }
+  // The index of an item's nth match, if the item still matches.
+  indexOf(id: string, nth: number): number {
+    let at = 0;
+    for (const match of this.matches) {
+      if (match.id === id) return at + Math.min(nth, match.count - 1);
+      at += match.count;
+    }
+    return -1;
+  }
+
+  // Lights the matches in the drawn rows. Returns the current match's text,
+  // its row when the row shows fewer matches than its saved words hold (a
+  // Markdown mark splits the words), or null when its row is not drawn.
+  paint(column: HTMLElement): Range | HTMLElement | null {
+    const lit: Range[] = [];
+    let now: Range | HTMLElement | null = null;
+    const current = this.current;
+    if (this.open && this.words) {
+      for (const row of column.querySelectorAll<HTMLElement>(":scope > .entry")) {
+        const id = row.dataset.id!;
+        if (!this.ids.has(id)) continue;
+        const ranges = textRanges(row, this.words);
+        lit.push(...ranges);
+        if (current?.id === id) now = ranges[Math.min(current.nth, ranges.length - 1)] ?? row;
+      }
+    }
+    CSS.highlights.set("find", new Highlight(...lit));
+    CSS.highlights.set("find-now", new Highlight(...(now instanceof Range ? [now] : [])));
+    return now;
+  }
+}
+
+function textRanges(row: HTMLElement, words: string): Range[] {
+  const found: Range[] = [];
+  const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    if (node.parentElement?.closest("svg, button.tactile.ghost")) continue;
+    const data = node.data.toLocaleLowerCase();
+    for (let at = data.indexOf(words); at >= 0; at = data.indexOf(words, at + words.length)) {
+      const range = new Range();
+      range.setStart(node, at);
+      range.setEnd(node, at + words.length);
+      found.push(range);
+    }
+  }
+  return found;
+}
+
+// `reveal` brings the current match into view; `repaint` lights the drawn rows again.
+export function FindBar({ task, matches, focused, reveal, repaint }: {
+  task: TaskView; matches: FindMatches; focused: () => boolean;
+  reveal: (match: { id: string; ordinal: number }) => void; repaint: () => void;
 }) {
   const [shown, setShownState] = useState(false);
   const setShown = (value: boolean) => {
-    onShown(value);
+    matches.open = value;
     setShownState(value);
   };
   const [query, setQuery] = useState("");
   const [count, setCount] = useState({ current: -1, total: 0 });
   const field = useRef<HTMLInputElement>(null);
-  const matches = useRef<Range[]>([]);
-  const current = useRef(-1);
+  // One search runs at a time; text typed meanwhile is searched when it
+  // returns, and replies to older searches no longer apply.
+  const searches = useRef(0);
+  const running = useRef(false);
+  const waiting = useRef<{ text: string; again: boolean } | null>(null);
+  // Pages loading change what is shown, not what is saved; only the saved
+  // items' revision asks for a new count.
+  useStore(task.store, (s) => s.threadVersion);
+  const head = task.thread.headRevision;
+  const researching = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // WebKit keeps painting a highlight after it is replaced; redrawing the
-  // thread's layer clears what no longer matches.
-  const repaint = () => {
-    const root = scope.current;
-    if (!root) return;
-    root.style.transform = "translateZ(0)";
-    requestAnimationFrame(() => { root.style.transform = ""; });
+  const show = (move: boolean) => {
+    setCount({ current: matches.at, total: matches.total });
+    const current = matches.current;
+    if (move && current) reveal(current);
+    else repaint();
   };
-  const show = () => {
-    const range = matches.current[current.current];
-    CSS.highlights.set("find-now", new Highlight(...(range ? [range] : [])));
-    repaint();
-    setCount({ current: current.current, total: matches.current.length });
-    if (!range) return;
-    const rect = range.getBoundingClientRect();
-    const box = scope.current?.parentElement?.getBoundingClientRect();
-    if (box && (rect.top < box.top + 40 || rect.bottom > box.bottom - 40)) {
-      range.startContainer.parentElement?.scrollIntoView({ block: "center" });
-    }
-  };
-  const search = (text: string) => {
+  // A new query starts at the latest match, nearest the end; the same query
+  // searched again keeps its place.
+  const search = (text: string, again = false) => {
     const words = text.trim().toLocaleLowerCase();
-    const found: Range[] = [];
-    const root = scope.current;
-    if (words && root) {
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-        if (node.parentElement?.closest("svg, button.tactile.ghost")) continue;
-        const data = node.data.toLocaleLowerCase();
-        for (let at = data.indexOf(words); at >= 0; at = data.indexOf(words, at + words.length)) {
-          const range = new Range();
-          range.setStart(node, at);
-          range.setEnd(node, at + words.length);
-          found.push(range);
-        }
-      }
+    const serial = ++searches.current;
+    const kept = again ? matches.current : null;
+    matches.words = words;
+    if (!words) {
+      matches.set([]);
+      matches.at = -1;
+      return show(false);
     }
-    matches.current = found;
-    CSS.highlights.set("find", new Highlight(...found));
-    // Start at the latest match, nearest the end.
-    current.current = found.length - 1;
-    show();
+    if (running.current) {
+      waiting.current = { text, again };
+      return;
+    }
+    running.current = true;
+    const next = () => {
+      running.current = false;
+      const queued = waiting.current;
+      waiting.current = null;
+      if (queued) search(queued.text, queued.again);
+    };
+    call(requests.threadFind(task.id, words)).then(
+      (reply) => {
+        const current = serial === searches.current && matches.open && !waiting.current;
+        if (current) {
+          matches.set(reply.matches);
+          const place = kept ? matches.indexOf(kept.id, kept.nth) : -1;
+          matches.at = place >= 0 ? place : matches.total - 1;
+          show(!again);
+        }
+        next();
+      },
+      () => {
+        if (serial === searches.current) show(false);
+        next();
+      },
+    );
   };
   const step = (by: number) => {
-    const total = matches.current.length;
+    const total = matches.total;
     if (total === 0) return;
-    current.current = (current.current + by + total) % total;
-    show();
+    matches.at = (matches.at + by + total) % total;
+    show(true);
   };
   const close = () => {
     setShown(false);
+    searches.current++;
     CSS.highlights.delete("find");
     CSS.highlights.delete("find-now");
     repaint();
   };
+
+  // New or changed items may hold the words; the count follows them.
+  useEffect(() => {
+    if (!shown || !matches.words || researching.current) return;
+    researching.current = setTimeout(() => {
+      researching.current = null;
+      if (matches.open && matches.words) search(matches.words, true);
+    }, RESEARCH_MS);
+  }, [head]);
+  useEffect(() => () => { if (researching.current) clearTimeout(researching.current); }, []);
 
   const owner = useRef(focused);
   owner.current = focused;
@@ -93,7 +202,7 @@ export function FindBar({ scope, focused, onShown }: {
         const selected = getSelection()?.toString().trim();
         if (selected) {
           setQuery(selected);
-          search(selected);
+          if (shown) search(selected);
         }
         action = "show";
       }

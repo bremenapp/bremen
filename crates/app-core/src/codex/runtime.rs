@@ -299,3 +299,33 @@ pub(super) fn settings(config: &Value, probe: bool) -> Result<()> {
     );
     Ok(())
 }
+
+/// The Task Lead delegates through Bremen's roles, so it runs without Codex
+/// subagents, as the Claude Lead runs without `Agent`. A model's own
+/// multi-agent version wins over the `multi_agent` feature, so only
+/// `agents.enabled=false` removes the tools; `multi_agent_v2` is turned off
+/// too because it would select v2 again.
+const LEAD_DISABLED: [&str; 2] = ["multi_agent", "multi_agent_v2"];
+
+pub(super) fn disable_lead_agents(spec: &mut crate::supervisor::ProcessCommand) {
+    spec.args
+        .extend(["-c".into(), "agents.enabled=false".into()]);
+    for feature in LEAD_DISABLED {
+        spec.args.extend(["--disable".into(), feature.into()]);
+    }
+}
+
+pub(super) fn lead_settings(config: &Value) -> Result<()> {
+    ensure!(
+        config.pointer("/agents/enabled").and_then(Value::as_bool) == Some(false)
+            && LEAD_DISABLED.iter().all(|feature| {
+                config
+                    .get("features")
+                    .and_then(|v| v.get(*feature))
+                    .and_then(Value::as_bool)
+                    == Some(false)
+            }),
+        "Codex subagents were not turned off for the Task Lead"
+    );
+    Ok(())
+}

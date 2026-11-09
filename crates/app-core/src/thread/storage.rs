@@ -2,7 +2,7 @@ use super::projection::{ChapterSummary, Input, Row, PROGRESS_ROWS};
 use super::{
     AttemptChapter, BTreeMap, BTreeSet, Content, Deserialize, Item, MessageDelivery,
     MessageDeliveryState, Serialize, ThreadItem, ThreadRole, TimelineCheck, TimelineEntry,
-    TimelinePayload, TimelineReference, TimelineTask,
+    TimelinePayload, TimelineReference, TimelineTask, Words,
 };
 use crate::store::{self};
 #[cfg(test)]
@@ -40,6 +40,10 @@ pub struct ThreadPage {
     pub total: usize,
     pub head_revision: i64,
     pub has_earlier: bool,
+    // Whether items after the page exist; only pages that do not end at the
+    // latest item say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_later: Option<bool>,
     // Queue and pane invalidation are facts of the whole task, independent of
     // which display items happened to fit in the requested page.
     pub queued: Vec<MessageDelivery>,
@@ -54,6 +58,14 @@ pub struct ThreadChanges {
     pub has_earlier: Option<bool>,
     pub queued: Vec<MessageDelivery>,
     pub changes_revision: i64,
+}
+
+/// The items holding a find query, with how often each shows it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ThreadMatch {
+    pub id: String,
+    pub ordinal: i64,
+    pub count: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -966,20 +978,64 @@ fn head(db: &Connection, task: i64) -> Result<(i64, usize)> {
     )
     .map_err(Into::into)
 }
-fn read_page(db: &Connection, task: i64, before: Option<i64>, count: usize) -> Result<ThreadPage> {
+fn read_items(
+    db: &Connection,
+    task: i64,
+    filter: &str,
+    ordinal: Option<i64>,
+    count: usize,
+) -> Result<Vec<ThreadItem>> {
+    db.prepare(&format!("SELECT id,ordinal,revision,data FROM thread_items WHERE task_id=?1 AND data IS NOT NULL AND {filter} LIMIT ?3"))?
+        .query_map(params![task, ordinal, count as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))?
+        .map(|r| { let (id, ordinal, revision, raw) = r?; Ok(store::decode::<Content>(raw)?.item(id, ordinal, revision)) })
+        .collect()
+}
+fn exists(db: &Connection, task: i64, filter: &str, ordinal: i64) -> Result<bool> {
+    Ok(db.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM thread_items WHERE task_id=?1 AND data IS NOT NULL AND {filter})"),
+        params![task, ordinal],
+        |r| r.get(0),
+    )?)
+}
+const BEFORE: &str = "(?2 IS NULL OR ordinal<?2) ORDER BY ordinal DESC";
+const FROM: &str = "ordinal>=?2 ORDER BY ordinal";
+// Which pages a page shows: `around` holds items both sides of an ordinal, so
+// the items after it may also be missing.
+#[derive(Clone, Copy)]
+enum Reach {
+    Before(Option<i64>),
+    After(i64),
+    Around(i64),
+}
+fn read_page(db: &Connection, task: i64, reach: Reach, count: usize) -> Result<ThreadPage> {
     ensure!(
         (1..=200).contains(&count),
         "thread item count must be between 1 and 200"
     );
     let (head_revision, total) = head(db, task)?;
-    let mut items = db.prepare("SELECT id,ordinal,revision,data FROM thread_items WHERE task_id=?1 AND data IS NOT NULL AND (?2 IS NULL OR ordinal<?2) ORDER BY ordinal DESC LIMIT ?3")?
-        .query_map(params![task,before,count as i64], |r| Ok((r.get::<_, String>(0)?,r.get::<_, i64>(1)?,r.get::<_, i64>(2)?,r.get::<_, String>(3)?)))?
-        .map(|r| { let (id,ordinal,revision,raw) = r?; Ok(store::decode::<Content>(raw)?.item(id,ordinal,revision)) }).collect::<Result<Vec<_>>>()?;
-    items.reverse();
-    let has_earlier = if let Some(first) = items.first() {
-        db.query_row("SELECT EXISTS(SELECT 1 FROM thread_items WHERE task_id=?1 AND data IS NOT NULL AND ordinal<?2)", params![task,first.ordinal], |r| r.get(0))?
-    } else {
-        false
+    let items = match reach {
+        Reach::Before(before) => {
+            let mut items = read_items(db, task, BEFORE, before, count)?;
+            items.reverse();
+            items
+        }
+        Reach::After(after) => read_items(db, task, FROM, Some(after + 1), count)?,
+        Reach::Around(ordinal) => {
+            let mut items = read_items(db, task, BEFORE, Some(ordinal), count / 2)?;
+            items.reverse();
+            let rest = count - items.len();
+            items.extend(read_items(db, task, FROM, Some(ordinal), rest)?);
+            items
+        }
+    };
+    let has_earlier = match items.first() {
+        Some(first) => exists(db, task, "ordinal<?2", first.ordinal)?,
+        None => false,
+    };
+    let has_later = match (reach, items.last()) {
+        (Reach::Before(_), _) => None,
+        (_, Some(last)) => Some(exists(db, task, "ordinal>?2", last.ordinal)?),
+        (_, None) => Some(false),
     };
     Ok(ThreadPage {
         items,
@@ -987,11 +1043,55 @@ fn read_page(db: &Connection, task: i64, before: Option<i64>, count: usize) -> R
         total,
         head_revision,
         has_earlier,
+        has_later,
         queued: queued(db, task)?,
         changes_revision: saved_context(db, task)?
             .context("The thread context is missing")?
             .changes_revision,
     })
+}
+// Find's matches, item by item in thread order. A query that SQLite's
+// ASCII-only case folding and the saved JSON's escaping keep intact narrows
+// the rows with LIKE; every count comes from the text the item shows.
+fn find(db: &Connection, task: i64, query: &str) -> Result<Vec<ThreadMatch>> {
+    let words = query.trim().to_lowercase();
+    if words.is_empty() {
+        return Ok(vec![]);
+    }
+    let narrows = words.chars().all(|c| {
+        !c.is_control() && c != '"' && c != '\\' && (c.is_ascii() || c.to_uppercase().eq([c]))
+    });
+    let pattern = if narrows {
+        format!("%{}%", words.replace('%', "\\%").replace('_', "\\_"))
+    } else {
+        "%".to_owned()
+    };
+    let mut query = db.prepare(
+        "SELECT id,ordinal,data FROM thread_items WHERE task_id=?1 AND data IS NOT NULL AND data LIKE ?2 ESCAPE '\\'",
+    )?;
+    let rows = query.query_map(params![task, pattern], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut matches = vec![];
+    for row in rows {
+        let (id, ordinal, raw) = row?;
+        let count = store::decode::<Words>(raw)?
+            .shown()
+            .iter()
+            .map(|text| text.to_lowercase().matches(words.as_str()).count())
+            .sum();
+        if count > 0 {
+            matches.push(ThreadMatch { id, ordinal, count });
+        }
+    }
+    // Reading in key order, not through the ordinal index, scans the long
+    // values about twice as fast; the matches sort after.
+    matches.sort_by_key(|m| m.ordinal);
+    Ok(matches)
 }
 impl Store {
     fn settle_thread_streams(&self, task: i64) -> Result<()> {
@@ -1022,7 +1122,7 @@ impl Store {
         refresh_cancelled_receipts(&tx, task_id)?;
         restore_role_files(&tx, task_id)?;
         restore_question_identity(&tx, task_id)?;
-        let page = read_page(&tx, task_id, None, count)?;
+        let page = read_page(&tx, task_id, Reach::Before(None), count)?;
         tx.commit()?;
         Ok(page)
     }
@@ -1032,12 +1132,45 @@ impl Store {
         before_ordinal: i64,
         count: usize,
     ) -> Result<ThreadPage> {
+        self.thread_read(task_id, Reach::Before(Some(before_ordinal)), count)
+    }
+    pub fn thread_later(
+        &self,
+        task_id: i64,
+        after_ordinal: i64,
+        count: usize,
+    ) -> Result<ThreadPage> {
+        self.thread_read(task_id, Reach::After(after_ordinal), count)
+    }
+    /// Items on both sides of an ordinal, for a match or message far from the loaded pages.
+    pub fn thread_around(&self, task_id: i64, ordinal: i64, count: usize) -> Result<ThreadPage> {
+        self.thread_read(task_id, Reach::Around(ordinal), count)
+    }
+    fn thread_read(&self, task_id: i64, reach: Reach, count: usize) -> Result<ThreadPage> {
         crate::trash::ensure_active(&self.db, task_id)?;
         self.settle_thread_streams(task_id)?;
         let tx = self.db.unchecked_transaction()?;
-        let page = read_page(&tx, task_id, Some(before_ordinal), count)?;
+        let page = read_page(&tx, task_id, reach, count)?;
         tx.commit()?;
         Ok(page)
+    }
+    /// The whole conversation as Markdown, for copying it: every saved item,
+    /// loaded on the page or not. `lead_name` signs the Lead's words.
+    pub fn thread_markdown(&self, task_id: i64, lead_name: &str) -> Result<String> {
+        crate::trash::ensure_active(&self.db, task_id)?;
+        let mut query = self.db.prepare(
+            "SELECT data FROM thread_items WHERE task_id=?1 AND data IS NOT NULL ORDER BY ordinal",
+        )?;
+        let mut parts = vec![];
+        let mut named = false;
+        for raw in query.query_map([task_id], |r| r.get::<_, String>(0))? {
+            store::decode::<Words>(raw?)?.markdown(lead_name, &mut named, &mut parts);
+        }
+        Ok(parts.join("\n\n"))
+    }
+    pub fn thread_find(&self, task_id: i64, query: &str) -> Result<Vec<ThreadMatch>> {
+        crate::trash::ensure_active(&self.db, task_id)?;
+        find(&self.db, task_id, query)
     }
     pub fn thread_changes(&self, task_id: i64, since_revision: i64) -> Result<ThreadChanges> {
         crate::trash::ensure_active(&self.db, task_id)?;

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { control, execution, field, home, sleep, storage, task, userItem, view, waitFor } from "./support/shell";
-import { AppModel, changes, hidden, opened, quiet, setup, shell, shown, taskView, track, usageReport, pane } from "./support/app";
+import { AppModel, Scope, changes, hidden, opened, quiet, setup, shell, shown, taskView, track, usageReport, pane } from "./support/app";
 
 const actionOf = (request: unknown) => field(request, "action") as Record<string, unknown>;
 const withQuestion = (session: string, question: string | null, revision: number) =>
@@ -485,6 +485,37 @@ test("reading back asks for the page before once at a time, joins it above, and 
   assert.equal(pane(model).store.state.historyLoading, false);
 });
 
+// A find match far from the loaded pages opens a window around it.
+test("a window around a match grows downward a page at a time and gives way to the latest items", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const page = (items: unknown[], more: Record<string, unknown> = {}) =>
+    ({ items, deleted: [], total: 9, head_revision: 5, has_earlier: true, queued: [], changes_revision: 0, ...more });
+  model.openTask(1);
+  await host.reply("open_task", view([], { thread: page([userItem("i", 9, "nine")]) }));
+  const around = pane(model).around(4, 40);
+  // An earlier page on its way would join above a window it does not belong to.
+  pane(model).earlier(40);
+  assert.deepEqual([host.request("thread_around").ordinal, host.request("thread_around").count], [4, 40]);
+  await host.reply("thread_around", page([userItem("d", 4, "four")], { has_later: true }));
+  assert.equal(await around, true);
+  await host.reply("thread_earlier", page([userItem("h", 8, "eight")], { has_earlier: false }));
+  assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["d"]);
+  assert.equal(pane(model).store.state.historyLoading, false);
+  pane(model).later(40);
+  pane(model).later(40);
+  assert.equal(host.sentCount("thread_later"), 1);
+  assert.equal(host.request("thread_later").after_ordinal, 4);
+  await host.reply("thread_later", page([userItem("e", 5, "five")], { has_later: true }));
+  assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["d", "e"]);
+  const latest = pane(model).latest(40);
+  await host.reply("thread_earlier", page([userItem("i", 9, "nine")]));
+  assert.equal(await latest, true);
+  assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["i"]);
+  assert.equal(pane(model).thread.hasLater, false);
+  assert.equal(pane(model).thread.toLatest, true);
+});
+
 test("showing a task clears its notification at once, hiding the window forgets it, and each open counts", async () => {
   const host = quiet(setup());
   const model = await opened(host, home({ tasks: [task(1)] }));
@@ -591,6 +622,28 @@ test("split view: each pane opens, polls and sends for its own task; the sidebar
   assert.deepEqual(model.store.state.panes, [right]);
   assert.equal(model.store.state.selected, 2);
   assert.equal(split(), false);
+});
+
+test("split view: a change to one task polls only its pane; a change for every task polls both", async () => {
+  const host = quiet(setup());
+  const model = await opened(host, home({ tasks: [task(1), task(2)] }));
+  model.openTask(1);
+  await host.reply("open_task", taskView("one"));
+  model.openInSplit(2);
+  await host.reply("open_task", taskView("two"));
+  const polls = () => host.sent.filter((r) => r.op === "poll").map((r) => r.task_id);
+  const before = polls().length;
+  model.changed({ scopes: Scope.task, tasks: [2] });
+  await waitFor(() => host.count("poll") === 1, "the right pane's poll");
+  await host.reply("poll", taskView("two"));
+  await sleep(150);
+  assert.deepEqual(polls().slice(before), [2]);
+  model.changed({ scopes: Scope.task, tasks: [9] });
+  await sleep(150);
+  assert.deepEqual(polls().slice(before), [2]);
+  model.changed({ scopes: Scope.task, tasks: null });
+  await waitFor(() => host.count("poll") === 2, "both panes' polls");
+  assert.deepEqual(polls().slice(before + 1).sort(), [1, 2]);
 });
 
 test("a row dropped on a half of the panes opens there, opening or rearranging the split", async () => {

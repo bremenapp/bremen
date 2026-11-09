@@ -1,4 +1,5 @@
 use super::render::RenderFacts;
+use crate::attachment::ATTACHED_FILES;
 use crate::timeline::{AttemptEndReason, TimelineCheck, TimelineReference, ToolTarget};
 use crate::Effort;
 use serde::{Deserialize, Serialize};
@@ -62,6 +63,114 @@ impl Content {
             summary_text: self.summary_text,
             render: self.render,
         }
+    }
+}
+
+// The words of a saved item, read without its render facts: what find counts
+// and what copying the whole conversation writes.
+#[derive(Deserialize)]
+pub(super) struct Words {
+    value: Item,
+    summary_text: Option<String>,
+}
+impl Words {
+    // The words the thread shows for the item without opening a fold, as the
+    // page draws them (rows.tsx, blocks.tsx): what find counts.
+    pub(super) fn shown(&self) -> Vec<&str> {
+        match &self.value {
+            Item::Gap { text, .. }
+            | Item::Notice { text, .. }
+            | Item::Problem { text, .. }
+            | Item::Question { text, .. } => vec![text],
+            Item::User { text, .. } => vec![message(text).0],
+            Item::Lead { lead } => lead.blocks.iter().filter_map(Block::shown_text).collect(),
+            Item::Branch { branch } => {
+                let mut shown = vec![branch.role.as_str()];
+                shown.extend(ask(branch));
+                shown.extend(self.report(branch));
+                shown
+            }
+        }
+    }
+    // The item as Markdown paragraphs, as a reader copies the conversation:
+    // who spoke and their words. `named` holds whether the Lead's name already
+    // tops the run of Lead entries this one continues.
+    pub(super) fn markdown(&self, lead_name: &str, named: &mut bool, parts: &mut Vec<String>) {
+        let words = |texts: &mut dyn Iterator<Item = &str>| -> Vec<String> {
+            texts
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        let lead_words = match &self.value {
+            Item::Lead { lead } => Some(words(&mut lead.blocks.iter().filter_map(|b| match b {
+                Block::Prose { text, .. } => Some(text.as_str()),
+                _ => None,
+            }))),
+            Item::Question { text, .. } => Some(words(&mut std::iter::once(text.as_str()))),
+            _ => None,
+        };
+        if let Some(said) = lead_words {
+            if !said.is_empty() && !*named {
+                parts.push(format!("**{lead_name}**"));
+                *named = true;
+            }
+            parts.extend(said);
+            return;
+        }
+        *named = false;
+        match &self.value {
+            Item::User { text, .. } => {
+                let (body, files) = message(text);
+                parts.push("**You**".to_owned());
+                parts.extend(words(&mut std::iter::once(body)));
+                parts.extend(files.into_iter().map(|name| format!("- {name}")));
+            }
+            Item::Branch { branch } => {
+                parts.push(match ask(branch) {
+                    Some(ask) => format!("**{}**: {ask}", branch.role),
+                    None => format!("**{}**", branch.role),
+                });
+                parts.extend(words(&mut self.report(branch).into_iter()));
+            }
+            Item::Gap { text, .. } | Item::Notice { text, .. } | Item::Problem { text, .. } => {
+                parts.extend(words(&mut std::iter::once(text.as_str())));
+            }
+            Item::Lead { .. } | Item::Question { .. } => {}
+        }
+    }
+    // A role's report: its words, or the reason a failed call ended.
+    fn report<'a>(&'a self, branch: &'a Branch) -> Option<&'a str> {
+        let failed = branch.end_reason == Some(AttemptEndReason::Error);
+        let summary = self
+            .summary_text
+            .as_deref()
+            .filter(|s| !failed && !s.is_empty());
+        summary.or(branch.summary.as_deref())
+    }
+}
+// What the Lead asked a role: the first line of its instructions, unless the
+// core fell back to the role's name.
+fn ask(branch: &Branch) -> Option<&str> {
+    branch
+        .title
+        .split('\n')
+        .find(|line| !line.is_empty())
+        .filter(|ask| *ask != branch.role)
+}
+// A sent message's words and the names of the files saved with it.
+fn message(text: &str) -> (&str, Vec<String>) {
+    let Some(at) = text.rfind(ATTACHED_FILES) else {
+        return (text, vec![]);
+    };
+    #[derive(Deserialize)]
+    struct File {
+        name: String,
+    }
+    match serde_json::from_str::<Vec<File>>(&text[at + ATTACHED_FILES.len()..]) {
+        Ok(files) => (&text[..at], files.into_iter().map(|f| f.name).collect()),
+        Err(_) => (text, vec![]),
     }
 }
 
@@ -242,6 +351,21 @@ pub enum Block {
     },
 }
 impl Block {
+    // An error shows its first line; the rest opens under Log.
+    fn shown_text(&self) -> Option<&str> {
+        match self {
+            Self::Prose { text, .. }
+            | Self::Status { text, .. }
+            | Self::ModelChange { text, .. } => Some(text),
+            Self::Error { text, .. } => Some(
+                text.trim()
+                    .split('\n')
+                    .find(|line| !line.is_empty())
+                    .unwrap_or(text),
+            ),
+            _ => None,
+        }
+    }
     pub(super) fn id(&self) -> String {
         match self {
             Self::Prose { id, .. }

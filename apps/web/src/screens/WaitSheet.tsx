@@ -14,7 +14,7 @@ import type { JSONValue } from "../native/schema";
 import type { ApprovalPrompt, Effort, ModelIdentity, QuestionOption, RoleReference, RoleSymbol, TeamProposal } from "../native/types";
 import { Chooser } from "../ui/Chooser";
 import { EffortRail, ModelChooser, ModelName, effortLevelsFor } from "../ui/RoleSettings";
-import { Button, Icon, SendButton } from "../ui/common";
+import { Button, Copyable, Icon, SendButton } from "../ui/common";
 import { modal } from "../ui/Modal";
 import { RoleTile } from "../ui/RoleTile";
 import { composingKey, sendsOnReturn } from "../ui/sendsOnReturn";
@@ -90,7 +90,7 @@ function useNumberKeys(count: number, choose: (index: number) => void): void {
 // Product decision: reserve at least one 22pt line plus 22pt padding for the
 // question, up to 180pt with scrolling. Give it space before the preview.
 function SheetQuestion({ text: words }: { text: string }) {
-  return <div class="sheet-question selectable">{words}</div>;
+  return <Copyable class="sheet-question selectable" text={words} />;
 }
 function SheetTitle({ children, tip }: { children: ComponentChildren; tip?: string }) {
   return <div class="sheet-title" data-tip={tip}>{children}</div>;
@@ -243,20 +243,24 @@ function ApprovalChoices({ task, prompt }: { task: TaskView; prompt: ApprovalPro
   };
   useNumberKeys(titles.length, (index) => { setChosen(index); setTyped(""); });
   const said = approvalReason(prompt.detail);
+  const listed = !command && !file && access.length > 0;
+  const asked = listed ? access.map((line) => `${line.kind} ${line.target}`).join("\n") : command ?? file ?? JSON.stringify(prompt.detail, null, 2);
   return (
     <div class="sheet-body">
       <SheetTitle>{title}</SheetTitle>
-      {said ? <div class="sheet-reason selectable">{said}</div> : null}
-      <div class="sheet-block selectable">
-        {!command && !file && access.length ? access.map((line, index) => (
-          <div key={index} class="access-line"><span class="fog">{line.kind}</span><span>{line.target}</span></div>
-        )) : (
-          <div class="access-line">
-            {command && folder ? <span class="fog">{folder} $</span> : null}
-            <span class="clamp-6">{command ?? file ?? JSON.stringify(prompt.detail, null, 2)}</span>
-          </div>
-        )}
-      </div>
+      {said ? <Copyable class="sheet-reason selectable" text={said} /> : null}
+      <Copyable text={asked}>
+        <div class="sheet-block selectable">
+          {listed ? access.map((line, index) => (
+            <div key={index} class="access-line"><span class="fog">{line.kind}</span><span>{line.target}</span></div>
+          )) : (
+            <div class="access-line">
+              {command && folder ? <span class="fog">{folder} $</span> : null}
+              <span class="clamp-6">{asked}</span>
+            </div>
+          )}
+        </div>
+      </Copyable>
       {titles.map((label, index) => (
         <ChoiceRow key={index} index={index + 1} title={label} selected={chosen === index} action={() => setChosen(index)} />
       ))}
@@ -442,7 +446,7 @@ function ElicitationCard({ detail, respond, enabled, draft }: {
     <div class="sheet-body" aria-disabled={!enabled}>
       <div class="sheet-question clamp-4">{message || (link ? "Link requested" : "Input requested")}</div>
       {server ? <div class="sheet-from">From the {server} MCP server</div> : null}
-      {link ? <div class="sheet-block selectable"><span class="clamp-2">{link}</span></div> : (
+      {link ? <Copyable text={link}><div class="sheet-block selectable"><span class="clamp-2">{link}</span></div></Copyable> : (
         <div class="form-fields">
           {fields.map((field) => <FormField key={field.name} field={field} value={draft.values.get(field.name)} set={(v) => set(field.name, v)} />)}
         </div>
