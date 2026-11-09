@@ -486,9 +486,11 @@ impl Store {
         // Re-editing an older applied message must not hide newer unsent input.
         next.user_message = Some(flow.user_message.unwrap_or(0).max(last));
         // A reply to a team proposal that was not approved rejects it; the
-        // Lead reads the reply and proposes again.
-        if let (Some(_), Some(auto)) = (&next.team_proposal, next.auto_team.as_mut()) {
-            auto.rejected = true;
+        // Lead reads the reply, and Auto's Lead proposes again.
+        if next.team_proposal.is_some() {
+            if let Some(auto) = next.auto_team.as_mut().filter(|auto| !auto.approved) {
+                auto.rejected = true;
+            }
             store::audit(
                 &tx,
                 task.id,

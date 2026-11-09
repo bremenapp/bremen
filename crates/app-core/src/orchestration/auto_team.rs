@@ -1,12 +1,13 @@
-//! Auto's team: the Lead proposes roles from the library, possibly new ones,
-//! and the user approves the team once. Code checks the shape and the saved
-//! state; which roles fit the task is the Lead's judgment.
+//! A task's team proposals: Auto's Lead proposes the whole team, and any
+//! team's Lead may later propose roles its team lacks. The user approves,
+//! edits or rejects each proposal. Code checks the shape and the saved state;
+//! which roles fit the task is the Lead's judgment.
 use super::storage::{read, update, writable};
 use super::Action;
 use crate::roles::{add_member, create_role_in, current, model_execution};
 use crate::store::{self, Store};
 use crate::{
-    CompositionKind, CrewConfig, Effort, ExecutionPreferences, ModelCapabilities, ModelId,
+    CrewConfig, Effort, ExecutionPreferences, ModelCapabilities, ModelId,
     Preference, RoleDefinition, RoleRef, RoleRevision, RoleSymbol,
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -15,8 +16,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
 
-/// The question the proposal answers; a reply to it is a rejection.
+/// The question an Auto proposal answers; a reply to it is a rejection.
 pub const QUESTION: &str = "Team for this task";
+/// The question a proposal to add roles answers once the team is set.
+pub const ADD_QUESTION: &str = "Add to this team";
 // Product decision: a proposal names at most eight roles, the size of the
 // default library, so the sheet stays one screen tall.
 pub(crate) const MOST_PROPOSED_ROLES: usize = 8;
@@ -73,12 +76,14 @@ struct ProposeRole {
 }
 
 impl Propose {
-    pub fn proposal(self, library: &[RoleRevision]) -> Result<TeamProposal> {
+    /// `team` is the task's current team: the Lead alone before Auto's
+    /// approval, so the checks against it only matter for additions.
+    pub fn proposal(self, library: &[RoleRevision], team: &CrewConfig) -> Result<TeamProposal> {
         ensure!(
             (1..=MOST_PROPOSED_ROLES).contains(&self.roles.len()),
             "Propose one to {MOST_PROPOSED_ROLES} roles besides the Lead"
         );
-        let mut seen = HashSet::new();
+        let mut seen: HashSet<String> = team.roles.iter().map(|r| r.name.to_lowercase()).collect();
         let mut roles = Vec::new();
         let mut asked = Vec::new();
         for item in self.roles {
@@ -97,10 +102,6 @@ impl Propose {
                     .iter()
                     .find(|r| r.reference.id == id)
                     .with_context(|| format!("No saved role has role_id {id}"))?;
-                ensure!(
-                    role.definition.name != "Lead",
-                    "The Lead is always on the team; propose the other roles"
-                );
                 ProposedRole {
                     role: Some(role.reference),
                     name: role.definition.name.clone(),
@@ -116,10 +117,6 @@ impl Propose {
                 ensure!(
                     !name.is_empty() && !instructions.is_empty(),
                     "A new role needs a name and instructions"
-                );
-                ensure!(
-                    name != "Lead",
-                    "Lead is a built-in role; give the new role another name"
                 );
                 // Only models the library already uses; the user picks otherwise.
                 let model = item.model.as_deref().and_then(|wanted| {
@@ -145,12 +142,12 @@ impl Propose {
             };
             ensure!(
                 seen.insert(role.name.to_lowercase()),
-                "Propose each role once: {}",
+                "{} is already on this team or proposed twice; propose only roles the team lacks",
                 role.name
             );
             roles.push(role);
         }
-        mark_new_roles(&mut roles, &asked, library)?;
+        mark_new_roles(&mut roles, &asked, library, team)?;
         Ok(TeamProposal { roles })
     }
 }
@@ -163,8 +160,10 @@ fn mark_new_roles(
     roles: &mut [ProposedRole],
     asked: &[Option<RoleSymbol>],
     library: &[RoleRevision],
+    current: &CrewConfig,
 ) -> Result<()> {
     let mut team: HashSet<RoleSymbol> = std::iter::once(RoleSymbol::Compass)
+        .chain(current.roles.iter().map(|r| r.symbol))
         .chain(roles.iter().filter(|r| r.role.is_some()).map(|r| r.symbol))
         .collect();
     let saved: HashSet<RoleSymbol> = library.iter().map(|r| r.definition.symbol).collect();
@@ -210,12 +209,12 @@ fn mark_name(symbol: RoleSymbol) -> String {
 
 impl TeamProposal {
     /// Saved as the Lead's last response so a new session can see it.
-    pub(super) fn text(&self) -> String {
+    pub(super) fn text(&self, question: &str) -> String {
         let lines = self.roles.iter().map(|r| {
             let new = if r.role.is_none() { " (new)" } else { "" };
             format!("- {}{new}: {}", r.name, r.reason)
         });
-        std::iter::once(format!("{QUESTION}:"))
+        std::iter::once(format!("{question}:"))
             .chain(lines)
             .collect::<Vec<_>>()
             .join("\n")
@@ -259,6 +258,23 @@ pub(super) fn team_roster(config: &CrewConfig) -> String {
         "Team roster. Call a role with team_call by its id or name; give the result you need and the relevant paths or references.\n{}",
         lines.join("\n")
     )
+}
+
+/// Saved roles the team lacks, by id and name only: the Lead proposes one
+/// rarely, and summaries would cost every new session up to 1 KB more.
+pub(super) fn addable_roster(library: &[RoleRevision], team: &CrewConfig) -> Option<String> {
+    let on_team: HashSet<i64> = team.roles.iter().filter_map(|r| r.definition.map(|d| d.id)).collect();
+    let names: Vec<_> = library
+        .iter()
+        .filter(|r| r.definition.name != "Lead" && !on_team.contains(&r.reference.id))
+        .map(|r| format!("role_id={} {}", r.reference.id, r.definition.name))
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "Saved roles not on the team; if the work needs one, propose it with team_propose: {}",
+            names.join(", ")
+        )
+    })
 }
 
 /// Saved roles an Auto Lead can propose, with the models new roles may use.
@@ -323,8 +339,10 @@ fn free_name(library: &[RoleRevision], wanted: &str) -> String {
 }
 
 impl Store {
-    /// Fix the approved team as the task's team copy and save new roles to the
-    /// library, in one transaction, only at the idle proposal boundary.
+    /// Fix the approved team, or the approved additions, as the task's team
+    /// copy and save new roles to the library, in one transaction, only at the
+    /// idle proposal boundary. A saved team is never changed: its first
+    /// addition makes the task a private copy.
     pub fn approve_team(
         &mut self,
         task_id: i64,
@@ -349,7 +367,7 @@ impl Store {
             crate::messages::pending(&tx, task_id)? == 0,
             "Lead has a newer message to read first"
         );
-        ensure!(flow.awaiting_team(), "This task's team is already set");
+        let adding = !flow.awaiting_team();
         let proposal = flow
             .team_proposal
             .as_ref()
@@ -357,13 +375,13 @@ impl Store {
         ensure!(!approval.roles.is_empty(), "Keep at least one role");
         let reference = task.crew.context("The task has no team")?;
         let mut config = crate::crews::revision(&tx, reference)?.config;
-        ensure!(
-            config.composition == CompositionKind::Auto,
-            "This task's team is fixed"
-        );
         // Read only when a new role needs a free name.
         let mut saved: Option<Vec<RoleRevision>> = None;
-        let mut seen = HashSet::new();
+        let mut seen: HashSet<i64> = config
+            .roles
+            .iter()
+            .filter_map(|r| r.definition.map(|d| d.id))
+            .collect();
         let mut names = Vec::new();
         let mut created = Vec::new();
         for item in &approval.roles {
@@ -412,7 +430,7 @@ impl Store {
             );
             ensure!(
                 seen.insert(role.reference.id),
-                "{} is on the team twice",
+                "{} is already on the team",
                 role.definition.name
             );
             let execution = model_execution(
@@ -429,10 +447,20 @@ impl Store {
         }
         crate::roles::require_lead(&config)?;
         // The approved roles are the next revision of the task's own team, so
-        // trash cleanup still finds every revision.
-        let crew = crate::crews::write_revision(&tx, reference, config)?;
+        // trash cleanup still finds every revision. A saved team's first
+        // addition starts the task's own copy instead.
+        let crew = if config.is_shared_saved() {
+            config.origin = Some(reference.id);
+            crate::crews::insert_private(&tx, config)?
+        } else {
+            crate::crews::write_revision(&tx, reference, config)?
+        };
         crate::crews::attach(&tx, task_id, crew.reference)?;
-        let answer = format!("Approved team: {}", names.join(", "));
+        let answer = format!(
+            "{}: {}",
+            if adding { "Added to the team" } else { "Approved team" },
+            names.join(", ")
+        );
         crate::messages::insert(
             &tx,
             task_id,
@@ -442,16 +470,18 @@ impl Store {
             None,
         )?;
         flow.crew = crew.reference;
-        flow.auto_team = Some(AutoTeam {
-            approved: true,
-            rejected: false,
-        });
+        if !adding {
+            flow.auto_team = Some(AutoTeam {
+                approved: true,
+                rejected: false,
+            });
+        }
         update(&tx, &mut flow)?;
         store::audit(
             &tx,
             task_id,
             None,
-            "team_approved",
+            if adding { "team_roles_added" } else { "team_approved" },
             &json!({"team": crew.reference, "roles": names, "created": created}),
         )?;
         tx.commit()?;
@@ -466,11 +496,19 @@ mod tests {
     use crate::store::Store;
     use serde_json::json;
 
-    fn library() -> (tempfile::TempDir, Vec<crate::RoleRevision>) {
+    fn library() -> (tempfile::TempDir, Vec<crate::RoleRevision>, crate::CrewConfig) {
         let root = tempfile::tempdir().expect("a test directory");
         let store = Store::open(&root.path().join("tasks.sqlite")).expect("a store");
         let roles = store.roles().expect("the role library");
-        (root, roles)
+        let team = store.default_crew().expect("a default team").config;
+        (root, roles, team)
+    }
+
+    // Auto's team before approval: the Lead alone.
+    fn lead_alone(mut team: crate::CrewConfig) -> crate::CrewConfig {
+        let lead = team.orchestrator.clone();
+        team.roles.retain(|r| Some(&r.id) == lead.as_ref());
+        team
     }
 
     fn id(roles: &[crate::RoleRevision], name: &str) -> i64 {
@@ -488,14 +526,15 @@ mod tests {
 
     #[test]
     fn a_new_role_cannot_take_a_mark_another_role_shows() {
-        let (_root, roles) = library();
+        let (_root, roles, team) = library();
+        let team = lead_alone(team);
         let design = id(&roles, "Design");
         let taken = propose(json!({"roles": [
             {"role_id": design, "reason": "Builds the switcher"},
             {"name": "Localization", "instructions": "Write the Korean text", "symbol": "pen", "reason": "Owns the wording"},
         ]}));
         let error = taken
-            .proposal(&roles)
+            .proposal(&roles, &team)
             .expect_err("Design already shows the pen");
         assert!(error.to_string().contains("pen"), "{error}");
 
@@ -503,23 +542,62 @@ mod tests {
             {"role_id": design, "reason": "Builds the switcher"},
             {"name": "Localization", "instructions": "Write the Korean text", "symbol": "brush", "reason": "Owns the wording"},
         ]}));
-        let proposal = free.proposal(&roles).expect("brush is free");
+        let proposal = free.proposal(&roles, &team).expect("brush is free");
         assert_eq!(proposal.roles[1].symbol, RoleSymbol::Brush);
     }
 
     #[test]
     fn a_new_role_without_a_mark_takes_the_first_free_one() {
-        let (_root, roles) = library();
+        let (_root, roles, team) = library();
+        let team = lead_alone(team);
         let proposal = propose(json!({"roles": [
             {"name": "Localization", "instructions": "Write the Korean text", "reason": "Owns the wording"},
             {"name": "Copy", "instructions": "Edit the English text", "reason": "Tightens the source text"},
         ]}))
-        .proposal(&roles)
+        .proposal(&roles, &team)
         .expect("marks are assigned");
         let used: Vec<RoleSymbol> = roles.iter().map(|r| r.definition.symbol).collect();
         let first = proposal.roles[0].symbol;
         let second = proposal.roles[1].symbol;
         assert!(!used.contains(&first) && !used.contains(&second));
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn an_addition_names_only_roles_the_team_lacks() {
+        let (_root, roles, team) = library();
+        let on_team = team
+            .roles
+            .iter()
+            .find(|r| Some(&r.id) != team.orchestrator.as_ref())
+            .expect("a member besides the Lead");
+        let member = on_team.definition.expect("a saved member").id;
+        let missing = roles
+            .iter()
+            .find(|r| {
+                r.definition.name != "Lead"
+                    && team.roles.iter().all(|m| m.definition.map(|d| d.id) != Some(r.reference.id))
+            })
+            .expect("a saved role the team lacks");
+        let error = propose(json!({"roles": [{"role_id": member, "reason": "Again"}]}))
+            .proposal(&roles, &team)
+            .expect_err("the member is already on the team");
+        assert!(error.to_string().contains("already on this team"), "{error}");
+        let error = propose(json!({"roles": [
+            {"name": on_team.name.to_uppercase(), "instructions": "Do it", "reason": "Same name"},
+        ]}))
+        .proposal(&roles, &team)
+        .expect_err("a new role cannot reuse a member's name");
+        assert!(error.to_string().contains("already on this team"), "{error}");
+        let proposal = propose(json!({"roles": [
+            {"role_id": missing.reference.id, "reason": "The team lacks it"},
+            {"name": "Localization", "instructions": "Write the Korean text", "reason": "Owns the wording"},
+        ]}))
+        .proposal(&roles, &team)
+        .expect("roles the team lacks");
+        assert!(team.roles.iter().all(|m| m.symbol != proposal.roles[1].symbol));
+        let line = super::addable_roster(&roles, &team).expect("roles the team lacks");
+        assert!(line.contains(&format!("role_id={} ", missing.reference.id)));
+        assert!(!line.contains(&format!("role_id={member} ")));
     }
 }

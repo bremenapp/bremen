@@ -226,8 +226,8 @@ export const QuestionOption = obj({
 });
 export type QuestionOption = Infer<typeof QuestionOption>;
 
-// A role in an Auto task's team proposal: a saved role (`role` set) or a new
-// one the Lead invented, saved to the library only when the user approves.
+// A role in a team proposal: a saved role (`role` set) or a new one the Lead
+// invented, saved to the library only when the user approves.
 // A new role's model is null when the Lead named no model the library uses.
 export const ProposedRole = obj({
   role: nullable(RoleReference),
@@ -308,8 +308,9 @@ export const ControlSnapshot = obj({
   // question returns with its item identity; a new Lead attempt has a new identity.
   // Answered tool questions persist as Response timeline text with choices in detail.
   question_options: arr(QuestionOption),
-  // Set while `question` is an Auto team proposal. Approve with the
-  // approve_team action; any reply to the question rejects it with a reason.
+  // Set while `question` is a team proposal: Auto's whole team while
+  // awaiting_team, otherwise roles to add to this task's team alone. Approve
+  // with the approve_team action; any reply rejects it with a reason.
   team_proposal: optional(TeamProposal),
   // The task's pinned team copy; a new id or revision means the team changed.
   crew: obj({ id: int, revision: int }),

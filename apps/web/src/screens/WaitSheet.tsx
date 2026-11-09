@@ -549,11 +549,12 @@ function UserInputCard({ claude, detail, respond, enabled, draft }: {
   );
 }
 
-// ---- Auto's team proposal ----
-// The Lead's proposed team: each role with the Lead's reason, model and effort.
-// Edit team changes models and efforts, removes and adds roles; Approve fixes
-// the team. Typing what to change and sending it rejects the proposal. Nothing
-// is approved by Return alone.
+// ---- Team proposals ----
+// Auto's Lead proposes the whole team; once a team is set, any Lead may propose
+// roles it lacks, which join this task alone. Each role shows the Lead's reason,
+// model and effort. Edit team changes models and efforts, removes and adds
+// roles; Approve fixes them. Typing what to change and sending it rejects the
+// proposal. Nothing is approved by Return alone.
 interface TeamRow {
   readonly key: string;
   // Index into the proposal, for a role the Lead proposed.
@@ -578,6 +579,8 @@ const isNew = (row: TeamRow) => row.proposed !== undefined && row.role === null;
 function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamProposal }) {
   const model = task.app;
   const app = useStoreKeys(model.store, ["crews"]);
+  const adding = useStore(task.store, (s) => s.control?.awaiting_team !== true);
+  const members = useStore(task.store, (s) => s.taskCrew?.members);
   useEffect(() => { if (app.crews === null) model.loadCrews(); }, []);
   const [rows, setRows] = useState<TeamRow[]>(() => proposalRows(proposal));
   const [editing, setEditing] = useState(false);
@@ -612,10 +615,13 @@ function TeamProposalCard({ task, proposal }: { task: TaskView; proposal: TeamPr
     if (canAct && typed.trim() !== "") task.answerText(typed.trim());
   };
   const taken = new Set(rows.flatMap((row) => (row.role ? [row.role.id] : [])));
-  const library = model.roleList(app).filter((role) => role.definition.name !== "Lead" && !taken.has(role.reference.id));
+  // Saved role names are unique, so a member's name finds its saved role.
+  const onTeam = new Set(adding ? members?.map((member) => member.name) : []);
+  const library = model.roleList(app).filter((role) => role.definition.name !== "Lead"
+    && !taken.has(role.reference.id) && !onTeam.has(role.definition.name));
   return (
     <div class="sheet-body team-proposal">
-      <SheetTitle>Team for this task</SheetTitle>
+      <SheetTitle>{adding ? "Add to this team" : "Team for this task"}</SheetTitle>
       <div ref={list} class="proposal-rows">
         {shown.map(({ row, levels }) => (
           <div key={row.key} class={`proposal-row${editing ? " editing" : ""}`}>
@@ -754,7 +760,8 @@ function drawNewRole(tile: HTMLElement, delay: number): void {
 // Product decision: on Approve the tiles fall into the "who" chip under the
 // composer, 40ms apart on a 0.32s spring, and a new role's dashed edge turns
 // solid on the way. When the last lands, the chip's brass plate glints once
-// and Auto becomes Auto team. The composer, and its chip, replace the sheet
+// and Auto becomes Auto team; roles added to a set team land in its chip as it
+// is, with no glint. The composer, and its chip, replace the sheet
 // only once the core takes the approval, so the tiles wait where they were for
 // up to 1.5s; without the pane's chip by then they fade where they are. With
 // Reduce Motion nothing moves and the chip changes at once.

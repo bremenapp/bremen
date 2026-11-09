@@ -459,7 +459,7 @@ pub(crate) fn index_crew(db: &Connection, crew: &CrewRevision) -> Result<()> {
         "DELETE FROM team_roles WHERE team_id=?1",
         [crew.reference.id],
     )?;
-    if crew.config.composition == CompositionKind::Saved {
+    if crew.config.is_shared_saved() {
         for role in &crew.config.roles {
             if let Some(reference) = role.definition {
                 db.execute(
@@ -727,9 +727,7 @@ fn ad_hoc(
 ) -> Result<CrewRef> {
     let mut config = compose(db, "Ad hoc roles".into(), selected, lead, None, &[])?;
     config.composition = composition;
-    let crew = crate::crews::insert(db, config)?;
-    db.execute("UPDATE teams SET ad_hoc=1 WHERE id=?1", [crew.reference.id])?;
-    Ok(crew.reference)
+    Ok(crate::crews::insert_private(db, config)?.reference)
 }
 
 fn update_role_in(

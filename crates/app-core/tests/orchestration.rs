@@ -2109,7 +2109,140 @@ fn auto_proposes_a_team_the_user_rejects_then_approves_once_and_the_lead_calls_i
             .map(|r| succeeded(which, r))
             .collect::<Vec<_>>(),
         [false, true, true],
-        "a second proposal is refused once the team is approved: {replies:?}"
+        "after approval, a role already on the team cannot be proposed: {replies:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_saved_team_lead_proposes_a_missing_role_and_only_the_task_gets_it() -> Result<()> {
+    let which = Provider::Codex;
+    let mut p = Project::try_new()?;
+    let models = setup(&mut p, &[which])?;
+    let model = models.catalog[0].model.clone();
+    let effort = Effort::Level("high".into());
+    for role in p.store.roles()? {
+        let mut definition = role.definition;
+        definition.model = Some(model.clone());
+        definition.effort = Some(effort.clone());
+        p.store
+            .update_role(role.reference, definition, &models.catalog)?;
+    }
+    let design = p
+        .store
+        .roles()?
+        .into_iter()
+        .find(|r| r.definition.name == "Design")
+        .unwrap()
+        .reference;
+    let saved = p
+        .store
+        .saved_crews()?
+        .into_iter()
+        .find(|c| c.config.name == "Bug fix")
+        .unwrap();
+    let workspace = p.root.path().join("saved");
+    fs::create_dir(&workspace)?;
+    p.task = p.store.create_task_with_crew(
+        "Fix the cart, and the empty state looks off too",
+        &workspace,
+        &app_core::CrewSelection::Saved {
+            crew: saved.reference,
+        },
+    )?;
+    p.workspace = workspace;
+    let crew = p.store.task_crew_revision(p.task.id)?;
+    assert_eq!(crew.reference, saved.reference);
+    let lead_id = crew.config.orchestrator.clone().unwrap();
+    p.store.start_workflow(
+        p.task.id,
+        flow::ModelRequest::configured(&crew, &lead_id, None, "Go".into(), "User request".into())?,
+    )?;
+    let design_id = format!("role-{}", design.id);
+    let propose =
+        |roles: serde_json::Value| json!({"name":"team_propose","arguments":{"roles":roles}});
+    script(
+        &p,
+        which,
+        json!({
+            lead_id: [
+                {"calls":[propose(json!([{"role_id":design.id,"reason":"The empty state needs design"}]))],
+                    "record_input":true,"text":"Proposed"},
+                {"calls":[propose(json!([{"role_id":design.id,"reason":"Only the empty state"}]))],
+                    "record_input":true,"text":"Proposed again"},
+                {"calls":[
+                    {"name":"team_call","arguments":{"role":"Design","instructions":"Fix the empty state","purpose":"work"}},
+                    {"name":"team_finish","arguments":{}}
+                ],"record_input":true,"text":"Done"}
+            ],
+            design_id: [{"text":"Designed"}]
+        }),
+    )?;
+    let question = flow::Status::AwaitingInput("Add to this team".into());
+    assert_eq!(models.advance(&mut p, &mut Host::new())?, question);
+    let inputs = evidence(&p, which, "crew-inputs")?;
+    assert!(
+        inputs.contains("Team roster")
+            && inputs.contains("Saved roles not on the team")
+            && inputs.contains(&format!("role_id={} Design", design.id))
+    );
+
+    // A reply rejects the addition; the Lead reads it and may propose again.
+    let flow = p.store.workflow(p.task.id)?.unwrap();
+    p.store
+        .send_message_at(p.task.id, "reject", "Only for the empty state", Some(flow.revision))?;
+    assert_eq!(models.advance(&mut p, &mut Host::new())?, question);
+    let second = evidence(&p, which, "crew-inputs")?;
+    assert!(second.lines().nth(1).unwrap().contains("Only for the empty state"));
+
+    let flow = p.store.workflow(p.task.id)?.unwrap();
+    let approval: flow::TeamApproval = serde_json::from_value(json!({"roles":[
+        {"proposed":0,"model":model,"effort":effort}]}))?;
+    p.store
+        .approve_team(p.task.id, flow.revision, &approval, &models.catalog)?;
+    let team = p.store.task_crew_revision(p.task.id)?;
+    assert_ne!(team.reference.id, saved.reference.id, "the task has its own copy");
+    assert_eq!(team.config.origin, Some(saved.reference.id));
+    assert_eq!(team.config.name, "Bug fix");
+    assert!(team.config.roles.iter().any(|r| r.name == "Design"));
+    let kept = p
+        .store
+        .saved_crews()?
+        .into_iter()
+        .find(|c| c.reference.id == saved.reference.id)
+        .unwrap();
+    assert_eq!(kept.reference, saved.reference, "the saved team is unchanged");
+    assert!(kept.config.roles.iter().all(|r| r.name != "Design"));
+    assert!(p
+        .store
+        .saved_crews()?
+        .iter()
+        .all(|c| c.reference.id != team.reference.id));
+
+    assert_eq!(
+        models.advance(&mut p, &mut Host::new())?,
+        flow::Status::Completed
+    );
+    let third = evidence(&p, which, "crew-inputs")?;
+    let third = third.lines().nth(2).unwrap();
+    assert!(third.contains("Added to the team: Design") && third.contains("Team roster"));
+    let replies = results(&p, which)?;
+    assert!(
+        replies[replies.len() - 2..].iter().all(|r| succeeded(which, r)),
+        "the added role answers team_call: {replies:?}"
+    );
+    // The record book counts the copy's calls in the saved team.
+    let book = serde_json::to_value(p.store.record_book()?)?;
+    let record = book["teams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["team_id"] == saved.reference.id)
+        .unwrap();
+    assert!(record["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["role_id"] == design.id));
     Ok(())
 }

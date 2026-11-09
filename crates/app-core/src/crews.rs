@@ -138,6 +138,10 @@ pub struct CrewConfig {
     pub roles: Vec<CrewRole>,
     #[serde(default)]
     pub functions: Vec<CrewFunction>,
+    /// Set on a task's private copy of a saved team, made when the user adds
+    /// roles to that task alone: the saved team the record book counts it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +211,11 @@ impl ExecutionOverrides {
 }
 
 impl CrewConfig {
+    /// A saved team as the user keeps it in Teams, not a task's copy of one.
+    pub(crate) fn is_shared_saved(&self) -> bool {
+        self.composition == CompositionKind::Saved && self.origin.is_none()
+    }
+
     /// Default roles with unset model choices. Makes no provider calls.
     pub fn try_new(name: String) -> Result<Self> {
         Self::starter(name, false)
@@ -215,6 +224,7 @@ impl CrewConfig {
     pub(crate) fn starter(name: String, all_roles: bool) -> Result<Self> {
         let value = Self {
             runtime_models: Default::default(),
+            origin: None,
             composition: CompositionKind::Saved,
             name,
             instructions: "Use the roles needed for the request. Preserve progress and verify the result.".into(),
@@ -370,7 +380,9 @@ impl CrewConfig {
 }
 
 fn encode_config(config: &CrewConfig) -> Result<String> {
-    if config.composition == CompositionKind::Saved {
+    // A private copy keeps each member's own model and effort, so it is saved
+    // whole like an ad-hoc team rather than as bindings to role revisions.
+    if config.is_shared_saved() {
         return store::encode(&crate::roles::SavedComposition {
             orchestrator: config.orchestrator.clone(),
             role_bindings: config
@@ -404,6 +416,14 @@ pub(crate) fn insert(db: &Connection, config: CrewConfig) -> Result<CrewRevision
         params![reference.id, reference.revision, encode_config(&config)?],
     )?;
     Ok(CrewRevision { reference, config })
+}
+
+/// A team only one task uses: Auto, roles picked for a task, or a task's copy
+/// of a saved team. Trash removes it with the task.
+pub(crate) fn insert_private(db: &Connection, config: CrewConfig) -> Result<CrewRevision> {
+    let crew = insert(db, config)?;
+    db.execute("UPDATE teams SET ad_hoc=1 WHERE id=?1", [crew.reference.id])?;
+    Ok(crew)
 }
 
 pub(crate) fn write_revision(

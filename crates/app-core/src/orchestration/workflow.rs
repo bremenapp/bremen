@@ -142,11 +142,19 @@ impl Workflow {
     pub(crate) fn awaiting_team(&self) -> bool {
         self.auto_team.as_ref().is_some_and(|auto| !auto.approved)
     }
+    /// What a team proposal asks: the whole team before approval, additions after.
+    pub(crate) fn proposal_question(&self) -> &'static str {
+        if self.awaiting_team() {
+            super::auto_team::QUESTION
+        } else {
+            super::auto_team::ADD_QUESTION
+        }
+    }
     /// The open question's detail for the conversation history.
     fn question_detail(&self) -> String {
         self.team_proposal.as_ref().map_or_else(
             || question_choices_text(&self.question_options),
-            super::TeamProposal::text,
+            |proposal| proposal.text(self.proposal_question()),
         )
     }
 }
@@ -884,15 +892,15 @@ impl<H: Host> Runner<'_, H> {
                     continue;
                 }
                 if call.name == crate::role_tools::PROPOSE {
-                    let result = if flow.awaiting_team() {
+                    let result =
                         serde_json::from_value::<super::Propose>(call.arguments.clone())
                             .map_err(anyhow::Error::from)
-                            .and_then(|propose| propose.proposal(&store.roles()?))
-                    } else {
-                        Err(anyhow::anyhow!(
-                            "This task's team is set. Call its roles with team_call."
-                        ))
-                    };
+                            .and_then(|propose| {
+                                propose.proposal(
+                                    &store.roles()?,
+                                    &store.task_crew_revision(flow.task_id)?.config,
+                                )
+                            });
                     let proposal = match result {
                         Ok(proposal) => proposal,
                         Err(error) => {
@@ -906,15 +914,20 @@ impl<H: Host> Runner<'_, H> {
                         auto.rejected = false;
                     }
                     flow.last_response = Some(flow.question_detail());
+                    let asked = flow.proposal_question();
                     pause_for_user(
                         store,
                         flow,
                         session,
                         &call.receipt,
-                        super::auto_team::QUESTION,
-                        "Waiting for the user to approve the team.",
+                        asked,
+                        if asked == super::auto_team::QUESTION {
+                            "Waiting for the user to approve the team."
+                        } else {
+                            "Waiting for the user. If they reply instead of approving, the roles were not added: continue with the current team, or propose again if the reply asks for it."
+                        },
                     )?;
-                    question = Some(super::auto_team::QUESTION.into());
+                    question = Some(asked.into());
                     finished = false;
                     stopping = true;
                     continue;
