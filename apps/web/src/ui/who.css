@@ -45,7 +45,7 @@
 }
 .brass-plate .icon, .brass-plate .chooser-check { color: var(--plate-quiet); }
 .brass-plate .team-glyph rect { stroke: var(--plate-glyph); }
-/* The glint passes once when Auto is chosen; never as an idle loop. */
+/* The glint passes once when Auto is chosen or its team is approved; never as an idle loop. */
 .brass-plate.glint::after {
   content: "";
   position: absolute;
