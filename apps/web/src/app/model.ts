@@ -465,7 +465,7 @@ export class AppModel {
     void call(requests.detach()).catch(() => {});
   }
   private finishedRequest(): void {
-    this.set({ busy: false, connectionAsked: null });
+    this.set({ busy: false });
     if (this.pendingNotificationTask !== null) {
       // Let the completion apply its result and enqueue any chained writes first.
       queueMicrotask(() => this.openPendingNotificationTask());
@@ -808,22 +808,26 @@ export class AppModel {
   // ---- Actions -------------------------------------------------------------
 
   // Runs a state-changing request; one runs at a time, and quitting waits for it.
+  // Returns whether it started; settled runs once it ends either way.
   private submit<Reply>(
-    request: NativeRequest<Reply>, options: { formError?: (m: string) => void },
+    request: NativeRequest<Reply>, options: { formError?: (m: string) => void; settled?: () => void },
     success: (value: Reply) => void,
-  ): void {
-    if (this.s.busy || this.s.closing) return;
+  ): boolean {
+    if (this.s.busy || this.s.closing) return false;
     this.set({ busy: true, error: null, errorOpensSettings: false });
     call(request).then(
       (value) => {
+        options.settled?.();
         this.finishedRequest();
         if (!this.s.closing) success(value);
       },
       (error) => {
+        options.settled?.();
         this.finishedRequest();
         if (!this.s.closing) this.failed(error, options.formError);
       },
     );
+    return true;
   }
 
   // ---- Settings-like requests ------------------------------------------------
@@ -849,9 +853,10 @@ export class AppModel {
   // Progress arrives in Home on change notifications; the first cap applies
   // only to a new account and can be changed under usage limits afterwards.
   beginConnection(provider: string, account?: string, executable?: string): void {
-    if (this.s.busy || this.s.closing) return;
-    this.set({ connectionAsked: provider });
-    this.submit(requests.beginConnection({ provider, account, executable, maxPercent: 100 }), {}, (home) => this.updateHome(home));
+    const settled = () => this.set({ connectionAsked: null });
+    if (this.submit(requests.beginConnection({ provider, account, executable, maxPercent: 100 }), { settled }, (home) => this.updateHome(home))) {
+      this.set({ connectionAsked: provider });
+    }
   }
   // Without confirmed uses this only previews what removal would clear. The
   // confirmation echoes that preview; a changed setting is refused and previewed again.
