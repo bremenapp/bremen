@@ -101,6 +101,8 @@ export interface AppState {
   readonly detail: Detail | null;
   // Accounts whose usage the core is reading, or that were just asked for.
   readonly usageAsked: readonly string[];
+  // The provider whose connection check was just asked for, until the host answers.
+  readonly connectionAsked: string | null;
   readonly visible: boolean;
   readonly active: boolean;
 }
@@ -201,7 +203,7 @@ export class AppModel {
     errorOpensSettings: false, screen: "work", panes: [], focus: 0, selected: null,
     workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
     projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
-    usageAsked: [], visible: true, active: true,
+    usageAsked: [], connectionAsked: null, visible: true, active: true,
   });
   private get s(): AppState {
     return this.store.state;
@@ -463,7 +465,7 @@ export class AppModel {
     void call(requests.detach()).catch(() => {});
   }
   private finishedRequest(): void {
-    this.set({ busy: false });
+    this.set({ busy: false, connectionAsked: null });
     if (this.pendingNotificationTask !== null) {
       // Let the completion apply its result and enqueue any chained writes first.
       queueMicrotask(() => this.openPendingNotificationTask());
@@ -847,6 +849,8 @@ export class AppModel {
   // Progress arrives in Home on change notifications; the first cap applies
   // only to a new account and can be changed under usage limits afterwards.
   beginConnection(provider: string, account?: string, executable?: string): void {
+    if (this.s.busy || this.s.closing) return;
+    this.set({ connectionAsked: provider });
     this.submit(requests.beginConnection({ provider, account, executable, maxPercent: 100 }), {}, (home) => this.updateHome(home));
   }
   // Without confirmed uses this only previews what removal would clear. The
@@ -1277,6 +1281,12 @@ export function creationActive(creation: TaskCreation): boolean {
 // A connection check still under way; only connected, failed and cancelled end it.
 export function connectionRunning(connection: CLIConnectionProgress | null | undefined): boolean {
   return connection != null && !["connected", "failed", "cancelled"].includes(connection.stage);
+}
+// Why the provider's last connection check failed. Asking again hides it at once.
+export function connectionFailure(state: Pick<AppState, "home" | "connectionAsked">, provider: string): string | null {
+  const connection = state.home?.connection;
+  if (state.connectionAsked === provider || connection?.provider !== provider || connection.stage !== "failed") return null;
+  return connection.error ?? null;
 }
 // Deleted or expired; the next maintenance pass removes it.
 export function trashRemoving(row: TrashReply["tasks"][number]): boolean {

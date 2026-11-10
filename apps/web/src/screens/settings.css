@@ -2,7 +2,10 @@
 .settings-page { max-width: 720px; margin: 0 auto; padding: 41px 28px 40px; }
 .settings-page .page-title { margin-bottom: 29px; }
 .settings-heading { font-size: 14px; font-weight: 500; margin-bottom: 6px; }
-.account-row { height: 42px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--rule); }
+.account { border-bottom: 1px solid var(--rule); }
+.account-row { height: 42px; display: flex; align-items: center; gap: 10px; }
+/* Product decision: a failed check's reason sits under the name, 24pt in, two lines at most. */
+.account-failure { margin: -6px 0 0 24px; padding-bottom: 12px; }
 .account-row .provider-mark { margin-right: 7px; }
 .account-name { font-size: 14px; }
 .account-email { font-size: 12px; color: var(--quiet); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
