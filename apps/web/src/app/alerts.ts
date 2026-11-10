@@ -56,6 +56,7 @@ export class TaskAlerts {
     if (kind === "response_needed") {
       switch (reason) {
         case "question": return status.detail ? "Question: " + status.detail.replaceAll("\n", " ") : "The Lead has a question";
+        case "role_paused": return "Paused while you talk with a role";
         case "approval": return "Waiting for your approval";
         case "limit": return "Usage cap reached";
         case "workspace_changed": return "Files changed outside this task";

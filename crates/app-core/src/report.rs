@@ -139,18 +139,9 @@ fn read(tx: &Connection, id: i64) -> Result<TaskReport> {
                 output_tokens: None,
                 incomplete: false,
             });
-        if attempt.ended_ms.is_none() || !attempt.stop.as_ref().is_some_and(StopEvidence::confirmed)
-        {
-            tokens.incomplete = true;
-        }
         let usage = meters.remove(&attempt.id).unwrap_or_default();
-        if usage.is_empty() {
-            tokens.incomplete = true;
-        }
+        tokens.incomplete |= tokens_incomplete(&attempt, &usage);
         for item in &usage {
-            if !item.is_final {
-                tokens.incomplete = true;
-            }
             for (total, value) in [
                 (&mut tokens.input_tokens, item.input_tokens),
                 (&mut tokens.output_tokens, item.output_tokens),
@@ -162,8 +153,6 @@ fn read(tx: &Connection, id: i64) -> Result<TaskReport> {
                             .checked_add(n)
                             .context("token total overflow")?,
                     );
-                } else {
-                    tokens.incomplete = true;
                 }
             }
         }
@@ -203,6 +192,18 @@ fn read(tx: &Connection, id: i64) -> Result<TaskReport> {
             .collect(),
         calls,
     })
+}
+
+/// An attempt's reported tokens are a lower bound until it has ended with a
+/// confirmed stop and every meter is final with both counts. The task total
+/// and the record book on Teams use this one rule.
+pub(crate) fn tokens_incomplete(attempt: &Attempt, meters: &[Usage]) -> bool {
+    attempt.ended_ms.is_none()
+        || !attempt.stop.as_ref().is_some_and(StopEvidence::confirmed)
+        || meters.is_empty()
+        || meters
+            .iter()
+            .any(|m| !m.is_final || m.input_tokens.is_none() || m.output_tokens.is_none())
 }
 
 fn summary(

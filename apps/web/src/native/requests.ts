@@ -5,7 +5,7 @@ import { json, str, type JSONValue, type Schema } from "./schema";
 import {
   AccountRemovalReply, ActionReply, ArchiveReply, AttachmentInputReply, AttachmentRecord, AttemptDiffReply,
   AttemptSnapshotsReply, ChatSettingsReply, CloseViewReply, ConnectionReply, CreatedTaskReply, CrewsReply, DetachReply,
-  ExecutionSnapshot, HomeReply, ProjectInfoReply, RoleRevision, ShutdownReply, ShutdownStatus, StateReply,
+  ExecutionSnapshot, HomeReply, ProjectInfoReply, RecordBook, RoleRevision, ShutdownReply, ShutdownStatus, StateReply,
   StorageStatus, TaskCreation, TaskPlanData, TaskServersReply, TaskViewReply, ThreadBatch, ThreadMarkdown, ThreadMatches, TrashReply,
   WorkspaceChanges, WorkspaceFilesReply, WorkspaceRetryInfoData, TerminalState, TerminalReadReply, TerminalWriteReply, TerminalCloseReply,
   type AccountUse, type ClientConfiguration, type Effort, type ElicitationDecision, type ExecutionReference,
@@ -103,8 +103,9 @@ export const actions = {
   }),
   deletePendingMessage: (a: { session: string; id: number; expectedText: string }): TaskAction =>
     ({ action: "delete_pending_message", session: a.session, message_id: a.id, expected_text: a.expectedText }),
-  message: (a: { session: string; id: string; text: string; reply?: number }): TaskAction =>
-    ({ action: "message", session: a.session, message_id: a.id, text: a.text, reply_to: a.reply }),
+  // `to` writes to one of the Lead's role calls directly instead of the Lead.
+  message: (a: { session: string; id: string; text: string; reply?: number; to?: number }): TaskAction =>
+    ({ action: "message", session: a.session, message_id: a.id, text: a.text, reply_to: a.reply, to_attempt: a.to }),
 };
 
 export const requests = {
@@ -157,6 +158,7 @@ export const requests = {
   setUpGit: (project: string) => request("set_up_git", ProjectInfoReply, { project }),
   workspaceFiles: (path: string) => request("workspace_files", WorkspaceFilesReply, { path }),
   crews: () => request("crews", CrewsReply),
+  recordBook: () => request("record_book", RecordBook),
   pollTaskCreation: (operationID: string) => request("poll_task_creation", TaskCreation, { operation_id: operationID }),
   cancelTaskCreation: (operationID: string) =>
     request("cancel_task_creation", TaskCreation, { operation_id: operationID }),

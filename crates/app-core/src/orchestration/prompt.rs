@@ -62,11 +62,14 @@ fn restored_call(call: &RoleCall, budget: usize) -> String {
 
 fn restored_reports(flow: &Workflow) -> String {
     let mut reports = String::new();
+    // Direct turns the Lead already received come back with the reports;
+    // unsent ones travel in their own piece.
+    let delivered = flow.delivered_exchange.unwrap_or(0);
     for call in flow
         .calls
         .iter()
         .rev()
-        .filter(|call| call.question_for.is_none())
+        .filter(|call| call.question_for.is_none() || call.attempt_id <= delivered)
     {
         let lead = if reports.is_empty() {
             RESTORED_DATA
@@ -81,7 +84,11 @@ fn restored_reports(flow: &Workflow) -> String {
             break;
         }
         reports.push_str(lead);
-        reports.push_str(&restored_call(call, remaining.min(CALL_BYTES)));
+        reports.push_str(&if call.question_for.is_some() {
+            super::direct::exchange_text(call, remaining.min(CALL_BYTES))
+        } else {
+            restored_call(call, remaining.min(CALL_BYTES))
+        });
     }
     reports
 }
@@ -140,12 +147,13 @@ pub(super) fn build(
             ));
         }
     }
-    if !lead && !resumed {
-        if let Some(question) = &flow.role_question {
+    let direct = flow.direct.as_ref().filter(|_| !lead);
+    if !resumed {
+        if let Some(direct) = direct {
             push(
                 "role_history",
                 crate::role_tools::History {
-                    attempt_id: Some(question.call),
+                    attempt_id: Some(direct.call),
                     ..Default::default()
                 }
                 .read(store, flow.task_id)?,
@@ -162,7 +170,10 @@ pub(super) fn build(
             format!("Instructions:\n{}", request.instructions),
         );
     }
-    if !lead {
+    if direct.is_some() {
+        // The user, not the Lead, is reading this reply.
+        push("direct", super::direct::DIRECT.into());
+    } else if !lead {
         // A resumed CLI retains its original session instructions. Attach the
         // current purpose's report contract to every role input without changing
         // the lead-authored instructions saved in the request and call history.
@@ -175,6 +186,7 @@ pub(super) fn build(
         push("report_contract", contract);
     }
     let mut message_ids = Vec::new();
+    let mut exchanges_through = None;
     let chat = lead && store.is_standalone_chat(flow.task_id)?;
     let awaiting_team = flow.awaiting_team();
     if lead && !chat {
@@ -209,6 +221,22 @@ pub(super) fn build(
         if flow.feedback != request.instructions {
             push("feedback", flow.feedback.clone());
         }
+        let mut exchanges = String::new();
+        for call in super::direct::unsent(flow) {
+            let remaining = REPORTS_BYTES.saturating_sub(exchanges.len());
+            if remaining < 2 * 1024 {
+                break;
+            }
+            if !exchanges.is_empty() {
+                exchanges.push_str("\n\n");
+            }
+            exchanges.push_str(&super::direct::exchange_text(
+                call,
+                remaining.min(CALL_BYTES),
+            ));
+            exchanges_through = Some(call.attempt_id);
+        }
+        push("role_exchanges", exchanges);
         let context = store.message_context(flow.task_id, flow.user_message)?;
         if let Some(messages) = context["messages"].as_array() {
             let messages: Vec<_> = messages
@@ -277,5 +305,12 @@ pub(super) fn build(
         purpose: Some(request.purpose),
         decision_repair: false,
     };
-    Ok((Prompt { text, input }, message_ids))
+    Ok((
+        Prompt {
+            text,
+            input,
+            exchanges_through,
+        },
+        message_ids,
+    ))
 }

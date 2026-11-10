@@ -6,7 +6,7 @@ import type { JSONValue } from "../native/schema";
 import type {
   AccountUse, ApprovalPrompt, ArchiveReply, ClientConfiguration, ControlSnapshot, CoreChange, CreatedTaskReply,
   CLIConnectionProgress, CrewsReply, Effort, ElicitationDecision, ExecutionReference, ExecutionSnapshot, HomeReply, ModelCapability, ModelIdentity, ProjectInfoReply,
-  ProviderConnectionInfo, ProviderUsage, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
+  ProviderConnectionInfo, ProviderUsage, RecordBook, RoleDefinition, RoleIdentity, RoleOverride, RoleReference, RoleRevision, RoleSymbol, ShutdownStatus,
   StorageStatus, TaskCreation, TaskRow, TaskViewReply,
   TrashReply, UsageAccount, WorkspaceChanges, WorkspaceRestoreStatus, WorkspaceRetryInfoData, Who,
 } from "../native/types";
@@ -21,6 +21,8 @@ export type Screen = "work" | "newTask" | "settings" | "teams";
 export interface QueuedMessage {
   readonly id: number;
   readonly text: string;
+  // The role call it goes to directly; null is the Lead.
+  readonly to: number | null;
   // The core decides; a message about to be delivered can refuse changes.
   readonly editable: boolean;
 }
@@ -81,6 +83,8 @@ export interface AppState {
   readonly workspaceRetry: { task: number; info: NonNullable<WorkspaceRetryInfoData["retry"]> } | null;
   readonly retryingTask: number | null;
   readonly crews: CrewsReply | null;
+  // Teams' record of what roles and teams have done; read when Teams opens.
+  readonly records: RecordBook | null;
   // New task draft: the request, who works, the folder and the starting branch.
   readonly newRequest: string;
   readonly newChoice: Who;
@@ -197,7 +201,7 @@ export class AppModel {
     home: null, older: { rows: [], cursor: null, pages: 0, more: false, loading: false },
     storage: null, opened: false, closing: false, busy: false, startupFailure: null, error: null,
     errorOpensSettings: false, screen: "work", panes: [], focus: 0, selected: null,
-    workspaceRetry: null, retryingTask: null, crews: null, newRequest: "", newChoice: AUTO, project: "", base: "",
+    workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
     projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
     usageAsked: [], visible: true, active: true,
   });
@@ -234,7 +238,7 @@ export class AppModel {
   private reattachRequested = false;
   private drafts = new Map<number, string>();
   private attachmentDrafts = new Map<number, TaskAttachment[]>();
-  private messageReceipts = new Map<number, { text: string; reply: number | null; id: string }>();
+  private messageReceipts = new Map<number, { text: string; reply: number | null; to: number | null; id: string }>();
   // Set once the user picks a folder or No folder; until then Home's last choice is used.
   private projectChosen = false;
   private creationDone: { request: string | null; done: () => void } | null = null;
@@ -790,9 +794,10 @@ export class AppModel {
   }
   // A failed response may follow a committed answer. Keep its original
   // question and identity even after a refresh shows the next workflow state.
-  messageReceipt(id: number, text: string, reply: number | null): { text: string; reply: number | null; id: string } {
-    if (this.messageReceipts.get(id)?.text !== text) {
-      this.messageReceipts.set(id, { text, reply, id: crypto.randomUUID().toUpperCase() });
+  messageReceipt(id: number, text: string, reply: number | null, to: number | null = null): { text: string; reply: number | null; to: number | null; id: string } {
+    const saved = this.messageReceipts.get(id);
+    if (saved?.text !== text || saved.to !== to) {
+      this.messageReceipts.set(id, { text, reply, to, id: crypto.randomUUID().toUpperCase() });
     }
     return this.messageReceipts.get(id)!;
   }
@@ -991,6 +996,10 @@ export class AppModel {
   loadCrews(): void {
     if (!this.s.opened || this.s.closing) return;
     call(requests.crews()).then((value) => this.set({ crews: value }), () => {});
+  }
+  loadRecords(): void {
+    if (!this.s.opened || this.s.closing) return;
+    call(requests.recordBook()).then((value) => this.set({ records: value }), () => {});
   }
   // Crew screen edits. Each saved change rereads crews, roles and home rows.
   private crewEdited(): void {

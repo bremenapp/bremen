@@ -256,6 +256,27 @@ fn finished(s: &mut ClaudeAttempt, store: &mut Store) {
 }
 
 #[test]
+fn metadata_probe_skips_system_events_before_the_initialize_reply() -> Result<()> {
+    // A logged-in CLI asks its UI to redraw before answering initialize.
+    let root = tempfile::tempdir()?;
+    let exe = root.path().join("claude");
+    let script = SERVER.replace(
+        "for line in sys.stdin:",
+        "send({'type':'system','subtype':'status','status':None,'session_id':'fixture-ui'})\nfor line in sys.stdin:",
+    );
+    assert!(SERVER.contains("'subtype':'ui_invalidate'"));
+    install(root.path(), &exe, &script)?;
+    fs::write(root.path().join("mode"), "")?;
+    let mut store = Store::open(&root.path().join("tasks.sqlite"))?;
+    let discovery = fixture_discovery(&mut store, &exe, root.path())?;
+    assert_eq!(
+        discovery.account_email.as_deref(),
+        Some("test@example.invalid")
+    );
+    Ok(())
+}
+
+#[test]
 fn fast_metadata_probes_confirm_child_cleanup_on_success_and_failure() -> Result<()> {
     let root = tempfile::tempdir()?;
     let exe = root.path().join("claude");

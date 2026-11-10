@@ -305,10 +305,12 @@ export class TaskView {
     this.reportRevision = revision ?? null;
   }
   private applyThread(batch: ThreadBatch): void {
-    const next = batch.queued.map((q) => ({ id: q.message_id, text: q.text ?? "", editable: q.editable === true }));
+    const next = batch.queued.map((q) => ({
+      id: q.message_id, text: q.text ?? "", editable: q.editable === true, to: q.to_attempt ?? null,
+    }));
     const same = next.length === this.s.queued.length && next.every((q, i) => {
       const old = this.s.queued[i]!;
-      return q.id === old.id && q.text === old.text && q.editable === old.editable;
+      return q.id === old.id && q.text === old.text && q.editable === old.editable && q.to === old.to;
     });
     // A delivered message moves from the queue into the thread.
     const delivered = this.thread.items.length > 0 && this.s.queued.length > 0
@@ -673,12 +675,13 @@ export class TaskView {
     this.set({ draft: text });
     this.app.rememberDraft(this.id, text);
   }
-  sendMessage(): void {
+  // `to` is the role call the message goes to directly; none is the Lead.
+  sendMessage(to?: number): void {
     const { draft, attachments } = this.s;
-    if (attachments.length === 0) return this.send(draft, draft);
+    if (attachments.length === 0) return this.send(draft, draft, undefined, to);
     const epoch = this.generation;
     call(requests.attachmentInput(this.id, attachments.map((a) => a.id))).then(
-      (input) => { if (this.generation === epoch) this.send(draft + input.text, draft); },
+      (input) => { if (this.generation === epoch) this.send(draft + input.text, draft, undefined, to); },
       (error) => { if (this.generation === epoch) this.failed(error); },
     );
   }
@@ -697,15 +700,22 @@ export class TaskView {
   sendReview(text: string, sent: () => void): void {
     if (this.canSendReview()) this.send(text, undefined, sent);
   }
-  private send(text: string, composedDraft?: string, sent?: () => void): void {
+  // Hands a direct conversation to the Lead as one fixed message; the core
+  // adds the conversation itself to the Lead's input.
+  sendToLead(role: string, sent?: () => void): void {
+    this.send(`Continue with what I discussed with ${role}.`, undefined, sent);
+  }
+  private send(text: string, composedDraft?: string, sent?: () => void, to?: number): void {
     const control = this.s.control;
     if (!this.canAct() || !control || text.trim() === "") return;
-    const reply = control.question === null && control.limit_question === null ? null : control.workflow_revision;
-    const receipt = this.app.messageReceipt(this.id, text, reply);
+    // A message to a role never answers the Lead's question.
+    const reply = to !== undefined || (control.question === null && control.limit_question === null)
+      ? null : control.workflow_revision;
+    const receipt = this.app.messageReceipt(this.id, text, reply, to ?? null);
     this.set({ busy: true });
     const epoch = this.generation;
     call(requests.action(this.id, actions.message({
-      session: control.session, id: receipt.id, text, reply: receipt.reply ?? undefined,
+      session: control.session, id: receipt.id, text, reply: receipt.reply ?? undefined, to,
     }))).then(
       (value) => {
         const reopened = this.finished();

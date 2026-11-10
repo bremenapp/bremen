@@ -147,6 +147,40 @@ export const CrewsReply = obj({
 });
 export type CrewsReply = Infer<typeof CrewsReply>;
 
+// What saved roles and teams have done, counted by the core from saved calls
+// with no model call. Calls from deleted tasks stay as numbers. A call whose
+// pinned team no longer names its role counts nowhere.
+export const CallTotals = obj({
+  calls: int,
+  failed: int,
+  // Start to end of every finished call, summed; running calls add nothing.
+  active_ms: int,
+  // The reported sum; null when no call reported. incomplete means some call
+  // did not report, so the sum is a lower bound and is never filled with 0.
+  tokens: optional(int),
+  tokens_incomplete: bool,
+});
+export type CallTotals = Infer<typeof CallTotals>;
+
+export const RecordBook = obj({
+  roles: arr(obj({
+    role_id: int,
+    tasks: int,
+    // Per provider and model, in the order the role first used them.
+    models: arr(obj({ model: ModelIdentity, totals: CallTotals })),
+    // Start of every call, oldest first: the role's call count and calendar.
+    starts: arr(int),
+  })),
+  // Saved teams count only tasks that ran with them, not Auto or single roles.
+  teams: arr(obj({
+    team_id: int,
+    tasks: int,
+    // Start of each member's calls in this team, oldest first.
+    members: arr(obj({ role_id: int, starts: arr(int) })),
+  })),
+});
+export type RecordBook = Infer<typeof RecordBook>;
+
 // can_continue permits continue_to_100 only for a Bremen cap with a known,
 // unexpired reset. A provider limit cannot be bypassed. Continue-to-100 applies
 // only to this task/model/window/reset. Credit checks use this model's
@@ -275,8 +309,6 @@ export const ControlSnapshot = obj({
   can_run: bool,
   // Enable the resume action for a user-stopped task; Run does not reset cancellation.
   can_resume: optional(bool),
-  // Legacy field, always false. User input goes to Lead; ask_role is removed.
-  can_ask_role: bool,
   // Stop also cleans up the saved owner after a crash; send its owner and workflow revision.
   can_cancel: bool,
   question: nullable(str),
@@ -284,7 +316,7 @@ export const ControlSnapshot = obj({
   // is pending. The recommended choice is first, never selected automatically.
   // Send its exact label as a user message with workflow_revision as reply_to;
   // free-form answers remain available. Empty for prose questions and other states.
-  // Direct role questions temporarily hide these choices. The same Lead attempt's
+  // A role's direct turn hides these choices while it runs. The same Lead attempt's
   // question returns with its item identity; a new Lead attempt has a new identity.
   // Answered tool questions persist as Response timeline text with choices in detail.
   question_options: arr(QuestionOption),
@@ -302,6 +334,12 @@ export const ControlSnapshot = obj({
   limit_question: nullable(LimitQuestion),
   waiting_until: nullable(int),
   pending_messages: int,
+  // The role call whose direct conversation stopped the Lead's work. The task
+  // waits for the user until a message to the Lead carries the conversation.
+  paused_for: nullable(int),
+  // Direct conversations with role calls the Lead has not received, oldest
+  // first. The next message to the Lead carries them.
+  direct_exchanges: arr(obj({ call: int, messages: int })),
 });
 export type ControlSnapshot = Infer<typeof ControlSnapshot>;
 
@@ -546,6 +584,8 @@ export const MessageDelivery = obj({
   state: optional(lit("pending", "delivered", "handled", "cancelled")),
   delivered_ms: optional(int),
   attempt_id: optional(int),
+  // The role call the user wrote to directly; nil is the Lead.
+  to_attempt: optional(int),
 });
 export type MessageDelivery = Infer<typeof MessageDelivery>;
 
@@ -584,7 +624,7 @@ export const ThreadMarkdown = obj({ markdown: str });
 export const TaskStatus = obj({
   kind: lit("running", "stopping", "response_needed", "waiting", "stopped", "done"),
   reason: optional(lit(
-    "approval", "question", "limit", "stop_confirmation", "recovery", "reset", "workspace_changed", "queued",
+    "approval", "question", "role_paused", "limit", "stop_confirmation", "recovery", "reset", "workspace_changed", "queued",
     "interrupted", "error", "completed", "pull_request_open",
   )),
   detail: optional(str),

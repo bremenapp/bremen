@@ -33,6 +33,21 @@ pub struct UserMessage {
     /// not that the model finished fulfilling an instruction. Limit answers
     /// are applied directly by the runtime and need no model decision.
     pub status: String,
+    /// The role call the user wrote to directly; None is the Lead.
+    #[serde(default)]
+    pub to_attempt: Option<i64>,
+}
+
+pub(crate) fn install(db: &Connection) -> Result<()> {
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('user_messages') WHERE name='to_attempt')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        db.execute_batch("ALTER TABLE user_messages ADD COLUMN to_attempt INTEGER;")?;
+    }
+    Ok(())
 }
 
 pub(crate) fn pending(db: &Connection, task_id: i64) -> Result<usize> {
@@ -43,6 +58,15 @@ pub(crate) fn pending(db: &Connection, task_id: i64) -> Result<usize> {
             |r| r.get::<_, i64>(0),
         )?
         .try_into()?)
+}
+
+/// New input stops the Lead and its role calls at a safe boundary. A direct
+/// turn is the user's own short exchange, so later input waits for it instead.
+pub(crate) fn blocking(db: &Connection, attempt: &crate::Attempt) -> Result<usize> {
+    if attempt.question_for.is_some() {
+        return Ok(0);
+    }
+    pending(db, attempt.task_id)
 }
 
 fn consumed(db: &Connection, task_id: i64) -> Result<i64> {
@@ -101,6 +125,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserMessage> {
         status: r.get(4)?,
         reply_to: r.get(5)?,
         question: r.get(6)?,
+        to_attempt: r.get(7)?,
     })
 }
 
@@ -309,6 +334,29 @@ impl Store {
         text: &str,
         reply_to: Option<i64>,
     ) -> Result<bool> {
+        self.save_message(task_id, client_id, text, reply_to, None)
+    }
+
+    /// Save a message to one of the Lead's role calls. It waits like any other
+    /// input and runs as that role's direct turn at the next safe boundary.
+    pub fn send_message_to(
+        &mut self,
+        task_id: i64,
+        client_id: &str,
+        text: &str,
+        to_attempt: i64,
+    ) -> Result<bool> {
+        self.save_message(task_id, client_id, text, None, Some(to_attempt))
+    }
+
+    fn save_message(
+        &mut self,
+        task_id: i64,
+        client_id: &str,
+        text: &str,
+        reply_to: Option<i64>,
+        to_attempt: Option<i64>,
+    ) -> Result<bool> {
         ensure!(
             !client_id.is_empty() && client_id.len() <= 128,
             "invalid message identity"
@@ -320,13 +368,18 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let inserted = insert(&tx, task_id, client_id, text, reply_to)?;
+        let inserted = insert(&tx, task_id, client_id, text, reply_to, to_attempt)?;
         tx.commit()?;
         Ok(inserted)
     }
 
     pub fn pending_messages(&self, task_id: i64) -> Result<usize> {
         pending(&self.db, task_id)
+    }
+
+    /// Pending messages that stop this attempt at its next safe boundary.
+    pub(crate) fn blocking_messages(&self, attempt: &crate::Attempt) -> Result<usize> {
+        blocking(&self.db, attempt)
     }
 }
 
@@ -338,18 +391,19 @@ pub(crate) fn insert(
     client_id: &str,
     text: &str,
     reply_to: Option<i64>,
+    to_attempt: Option<i64>,
 ) -> Result<bool> {
     crate::trash::ensure_active(tx, task_id)?;
-    let previous: Option<(String, Option<i64>)> = tx
+    let previous: Option<(String, Option<i64>, Option<i64>)> = tx
         .query_row(
-            "SELECT text,reply_to FROM user_messages WHERE task_id=?1 AND client_id=?2",
+            "SELECT text,reply_to,to_attempt FROM user_messages WHERE task_id=?1 AND client_id=?2",
             params![task_id, client_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
     if let Some(previous) = previous {
         ensure!(
-            previous.0 == text && previous.1 == reply_to,
+            previous.0 == text && previous.1 == reply_to && previous.2 == to_attempt,
             "message identity already belongs to another message"
         );
         return Ok(false);
@@ -362,6 +416,13 @@ pub(crate) fn insert(
     ensure!(configured, "task orchestration has not been initialized");
     let limit = crate::limits::read(tx, task_id)?;
     ensure!(limit.is_none() || reply_to.is_some(), StaleMessageQuestion);
+    if let Some(call) = to_attempt {
+        ensure!(
+            reply_to.is_none(),
+            "A message to a role cannot answer the Lead"
+        );
+        crate::orchestration::direct::check_target(tx, task_id, call)?;
+    }
     let question = if let Some(revision) = reply_to {
         let (current, data): (i64, String) = tx.query_row(
             "SELECT revision,data FROM orchestrations WHERE task_id=?1",
@@ -414,7 +475,7 @@ pub(crate) fn insert(
             queued + context_bytes as i64 <= CONTEXT_LIMIT as i64,
             "unconsumed messages exceed 64 KiB of context; wait for a model decision or cancel the outstanding work"
         );
-    tx.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,reply_to,question,context_bytes,status,delivery) VALUES(?1,?2,?3,?4,?5,?6,?7,'pending','pending')", params![task_id,client_id,store::now()?,text,reply_to,question,context_bytes as i64])?;
+    tx.execute("INSERT INTO user_messages(task_id,client_id,at_ms,text,reply_to,question,context_bytes,status,delivery,to_attempt) VALUES(?1,?2,?3,?4,?5,?6,?7,'pending','pending',?8)", params![task_id,client_id,store::now()?,text,reply_to,question,context_bytes as i64,to_attempt])?;
     let id = tx.last_insert_rowid();
     store::audit(
         tx,
@@ -456,7 +517,7 @@ impl Store {
             (1..=256).contains(&limit),
             "message page size must be 1..=256"
         );
-        let mut query = self.db.prepare("SELECT id,client_id,at_ms,text,status,reply_to,question FROM user_messages WHERE task_id=?1 AND id>?2 ORDER BY id LIMIT ?3")?;
+        let mut query = self.db.prepare("SELECT id,client_id,at_ms,text,status,reply_to,question,to_attempt FROM user_messages WHERE task_id=?1 AND id>?2 ORDER BY id LIMIT ?3")?;
         let messages = query
             .query_map(params![task_id, after, limit as i64], row)?
             .collect::<rusqlite::Result<_>>()?;
@@ -470,7 +531,7 @@ impl Store {
         through: Option<i64>,
     ) -> Result<serde_json::Value> {
         let consumed = consumed(&self.db, task_id)?;
-        let mut query = self.db.prepare("SELECT id,client_id,at_ms,text,status,reply_to,question FROM user_messages WHERE task_id=?1 AND id<=?2 AND status='applied' AND context_bytes>0 ORDER BY id DESC")?;
+        let mut query = self.db.prepare("SELECT id,client_id,at_ms,text,status,reply_to,question,to_attempt FROM user_messages WHERE task_id=?1 AND id<=?2 AND status='applied' AND context_bytes>0 ORDER BY id DESC")?;
         let mut messages: Vec<UserMessage> = Vec::new();
         let mut bytes = 0;
         let mut omitted_before = None;

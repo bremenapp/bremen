@@ -223,6 +223,8 @@ pub(crate) enum Request {
         path: PathBuf,
     },
     Crews {},
+    /// What saved roles and teams have done, counted from saved calls.
+    RecordBook {},
     CreateRole {
         definition: RoleDefinition,
     },
@@ -2062,6 +2064,7 @@ impl AppHost {
                 )?)?)
             }
             Request::Crews {} => self.crews(),
+            Request::RecordBook {} => Ok(serde_json::to_value(self.store.record_book()?)?),
             Request::CreateRole { definition } => Ok(serde_json::to_value(
                 self.store
                     .create_role(definition, &self.settings.runtime.catalog)?,

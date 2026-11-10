@@ -1,6 +1,5 @@
 use super::activity::Activity;
 use super::prompt;
-use super::role_question::RoleQuestion;
 use super::session::Session;
 use super::storage;
 use crate::providers::Client;
@@ -65,6 +64,8 @@ pub enum ActiveStep {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RoleCall {
+    /// The Lead's role call a direct user turn answers; the user's message is
+    /// in `instructions`.
     #[serde(default)]
     pub question_for: Option<i64>,
     pub role: String,
@@ -86,8 +87,16 @@ pub struct QuestionOption {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Workflow {
+    /// A user's message to a role call, accepted and not yet answered.
     #[serde(default)]
-    pub role_question: Option<RoleQuestion>,
+    pub direct: Option<super::direct::DirectTurn>,
+    /// The last direct turn the Lead received; later ones reach its next input.
+    #[serde(default)]
+    pub delivered_exchange: Option<i64>,
+    /// The role call whose direct conversation stopped the Lead's work. The
+    /// task waits for the user until a Lead input carries the conversation.
+    #[serde(default)]
+    pub paused_for: Option<i64>,
     pub task_id: i64,
     pub revision: i64,
     #[serde(rename = "team")]
@@ -360,8 +369,8 @@ pub fn advance_at(
     if let Some(status) = store.limit_status(&mut flow)? {
         return Ok(status);
     }
-    if flow.role_question.is_some() {
-        return super::role_question::advance(store, &mut flow, clients, catalog, policy, host);
+    if flow.direct.is_some() {
+        return super::direct::advance(store, &mut flow, clients, catalog, policy, host);
     }
     if let Action::Ask { question } = &flow.action {
         return Ok(Status::AwaitingInput(question.clone()));
@@ -440,20 +449,7 @@ pub fn advance_at(
         }
         Err(error) => {
             store.record_lead_error(task_id, &error)?;
-            if store::workspace_free(&store.db, &store.task(task_id)?.workspace).is_ok() {
-                flow.active = None;
-                if let Some(changed) = error.downcast_ref::<store::WorkspaceChanged>() {
-                    flow.workspace_conflict = Some(changed.checkpoint);
-                }
-                store.save_workflow(&mut flow)?;
-            }
-            if let Some(limit) = error.downcast_ref::<crate::policy::QuotaLimitReached>() {
-                flow.active = None;
-                store.save_workflow(&mut flow)?;
-                store.ask_limit(&mut flow, catalog, limit)?
-            } else {
-                Status::Paused(format!("{error:#}"))
-            }
+            failed(store, &mut flow, catalog, &error)?
         }
     };
     observe(
@@ -465,6 +461,30 @@ pub fn advance_at(
         },
     )?;
     Ok(status)
+}
+
+/// A run that failed after cleanup: free the workflow once the workspace lease
+/// is back, keep a changed-files conflict, and turn a usage cap into its question.
+pub(super) fn failed(
+    store: &mut Store,
+    flow: &mut Workflow,
+    catalog: &[ModelCapabilities],
+    error: &anyhow::Error,
+) -> Result<Status> {
+    if store::workspace_free(&store.db, &store.task(flow.task_id)?.workspace).is_ok() {
+        flow.active = None;
+        if let Some(changed) = error.downcast_ref::<store::WorkspaceChanged>() {
+            flow.workspace_conflict = Some(changed.checkpoint);
+        }
+        store.save_workflow(flow)?;
+    }
+    if let Some(limit) = error.downcast_ref::<crate::policy::QuotaLimitReached>() {
+        flow.active = None;
+        store.save_workflow(flow)?;
+        store.ask_limit(flow, catalog, limit)
+    } else {
+        Ok(Status::Paused(format!("{error:#}")))
+    }
 }
 
 pub(super) struct RunResult {
@@ -491,17 +511,20 @@ impl<H: Host> Runner<'_, H> {
         // Apply the current execution policy to each new Lead attempt, including
         // requests restored from older workflows, without editing pinned roles.
         if parent.is_none()
-            && flow.role_question.is_none()
+            && flow.direct.is_none()
             && crew.config.orchestrator.as_deref() == Some(request.role.as_str())
             && !store.is_standalone_chat(flow.task_id)?
         {
             request.purpose = Purpose::ReadOnly;
         }
         request.validate(&crew)?;
-        flow.action = Action::Model {
-            request: request.clone(),
-        };
-        flow.source = request.clone();
+        // A direct turn runs between Lead turns and keeps the Lead's action.
+        if flow.direct.is_none() {
+            flow.action = Action::Model {
+                request: request.clone(),
+            };
+            flow.source = request.clone();
+        }
         observe(
             store,
             self.host,
@@ -711,6 +734,15 @@ impl<H: Host> Runner<'_, H> {
         }
         start?;
         store.record_message_delivery(attempt.task_id, id, messages)?;
+        if prompt.input.lead {
+            // The Lead now holds every direct conversation the input carried.
+            let through = prompt.exchanges_through.or(flow.delivered_exchange);
+            if flow.paused_for.is_some() || through != flow.delivered_exchange {
+                flow.paused_for = None;
+                flow.delivered_exchange = through;
+                store.save_workflow(flow)?;
+            }
+        }
         if prompt.input.pieces.contains_key("roster") && flow.roster != Some(flow.crew) {
             flow.roster = Some(flow.crew);
             store.save_workflow(flow)?;
@@ -1073,6 +1105,8 @@ pub(super) fn role_request(
 pub(crate) struct Prompt {
     pub text: String,
     pub input: PromptInput,
+    /// The newest direct turn this Lead input carries.
+    pub exchanges_through: Option<i64>,
 }
 pub(crate) fn session_instructions(store: &Store, attempt: &Attempt) -> Result<String> {
     let rules = if store.is_standalone_chat(attempt.task_id)? {

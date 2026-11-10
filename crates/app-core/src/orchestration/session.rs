@@ -108,7 +108,7 @@ impl Session {
                 // response lock. Taking that lock afterwards sees its decline;
                 // otherwise its new input could cancel its own native response.
                 let has_input =
-                    self.message_handoff_requested || store.pending_messages(attempt.task_id)? != 0;
+                    self.message_handoff_requested || store.blocking_messages(attempt)? != 0;
                 if self.answer.is_none() {
                     self.answer = host
                         .accepted_approval(&request)?
@@ -201,7 +201,7 @@ impl Session {
             && store.attempt(attempt.id)?.stop_requested.is_none()
             && (self.waiting_for_message_boundary
                 || self.message_handoff_requested
-                || store.pending_messages(attempt.task_id)? != 0)
+                || store.blocking_messages(attempt)? != 0)
             && self.run.message_background_running(store)?
         {
             // A model turn can finish while an admitted command is still alive.

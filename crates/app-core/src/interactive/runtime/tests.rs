@@ -279,6 +279,7 @@ fn reopening_failed_close_retries_cancellation_and_replaces_closed_execution() -
             message_id: "stale-view".into(),
             text: "Continue".into(),
             reply_to: None,
+            to_attempt: None,
         })
         .is_err());
     Ok(())
