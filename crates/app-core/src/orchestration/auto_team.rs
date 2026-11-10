@@ -18,6 +18,9 @@ use std::collections::HashSet;
 
 /// The question an Auto proposal answers; a reply to it is a rejection.
 pub const QUESTION: &str = "Team for this task";
+/// Receipt prefix of the message an approval leaves for the Lead; any other
+/// reply to an open proposal rejects it.
+pub(super) const APPROVAL_RECEIPT: &str = "team-approval-";
 /// The question a proposal to add roles answers once the team is set.
 pub const ADD_QUESTION: &str = "Add to this team";
 // Product decision: a proposal names at most eight roles, the size of the
@@ -461,14 +464,12 @@ impl Store {
         crate::messages::insert(
             &tx,
             task_id,
-            &format!("team-approval-{revision}"),
+            &format!("{APPROVAL_RECEIPT}{revision}"),
             &answer,
             Some(revision),
             None,
         )?;
         flow.crew = crew.reference;
-        // Answered: the approval message that resumes the Lead is no rejection.
-        flow.team_proposal = None;
         if !adding {
             flow.auto_team = Some(AutoTeam {
                 approved: true,
