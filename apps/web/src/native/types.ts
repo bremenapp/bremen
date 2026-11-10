@@ -19,7 +19,7 @@ export type RoleReference = Infer<typeof RoleReference>;
 
 export const RoleSymbol = lit(
   "compass", "code", "sparkles", "pen", "brush", "eye", "flask", "book", "bug", "layers", "nodes", "cursor",
-  "magnifying_glass", "shield_check",
+  "magnifying_glass", "shield_check", "rocket",
 );
 export type RoleSymbol = Infer<typeof RoleSymbol>;
 
@@ -70,6 +70,15 @@ export type RoleDefinition = Infer<typeof RoleDefinition>;
 export const RoleRevision = obj({ reference: RoleReference, definition: RoleDefinition });
 export type RoleRevision = Infer<typeof RoleRevision>;
 
+// A saved team's own values for one role. Each set value replaces the shared
+// role's; the model and its effort change together as `run`. The host drops
+// values equal to the shared role's.
+export const RoleOverride = obj({
+  instructions: optional(str),
+  run: optional(obj({ model: ModelIdentity, effort: Effort })),
+});
+export type RoleOverride = Infer<typeof RoleOverride>;
+
 export const ModelCapability = obj({
   model: ModelIdentity,
   effort: EffortSupport,
@@ -102,6 +111,9 @@ export const ExecutionSnapshot = obj({
       required: bool,
       // A model/effort mismatch blocks new tasks until the user selects a supported value.
       effort_requires_selection: bool,
+      // The team's own values; `instructions` already includes them. Absent
+      // when the role runs with its shared values.
+      custom: optional(RoleOverride),
       // Present only in a task snapshot; a saved crew uses its role definition.
       execution: optional(obj({
         model: optional(ModelPreference),

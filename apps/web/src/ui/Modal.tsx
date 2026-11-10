@@ -1,7 +1,7 @@
 // One modal card at a time, drawn over the whole window. Clicking the backdrop
 // or pressing Escape dismisses it.
 import type { ComponentChildren } from "preact";
-import { useEffect } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { Store, useStore } from "../app/store";
 import { ProductBadge } from "./ProductMark";
 import { composingKey } from "./sendsOnReturn";
@@ -74,6 +74,32 @@ function DialogCard({ spec, choose }: { spec: DialogSpec; choose: (id: string) =
       </div>
     </div>
   );
+}
+
+// A team's name, asked like the native alert with a field.
+export function askName(title: string, action: string, create: (name: string) => void): void {
+  function Card() {
+    const [name, setName] = useState("");
+    const ok = name.trim() !== "";
+    const done = () => {
+      if (!ok) return;
+      dismiss();
+      create(name);
+    };
+    return (
+      <div class="dialog" role="dialog" aria-label={title}>
+        <div class="dialog-title">{title}</div>
+        <input class="text-field" placeholder="Team name" aria-label="Team name" value={name} ref={(field) => field?.focus()}
+          onInput={(event) => setName(event.currentTarget.value)}
+          onKeyDown={(event) => { if (event.key === "Enter" && !composingKey(event)) done(); }} />
+        <div class="dialog-buttons">
+          <button type="button" class="dialog-button secondary" onClick={dismiss}>Cancel</button>
+          <button type="button" class="dialog-button primary" disabled={!ok} onClick={done}>{action}</button>
+        </div>
+      </div>
+    );
+  }
+  present(<Card />);
 }
 
 export function ModalHost() {

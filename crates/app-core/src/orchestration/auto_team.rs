@@ -7,7 +7,7 @@ use crate::roles::{add_member, create_role_in, current, model_execution};
 use crate::store::{self, Store};
 use crate::{
     CompositionKind, CrewConfig, Effort, ExecutionPreferences, ModelCapabilities, ModelId,
-    Preference, RoleDefinition, RoleRef, RoleRevision, RoleSymbol,
+    Preference, RoleDefinition, RoleOverride, RoleRef, RoleRevision, RoleRun, RoleSymbol,
 };
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::TransactionBehavior;
@@ -17,9 +17,9 @@ use std::collections::HashSet;
 
 /// The question the proposal answers; a reply to it is a rejection.
 pub const QUESTION: &str = "Team for this task";
-// Product decision: a proposal names at most eight roles, the size of the
+// Product decision: a proposal names at most nine roles, the size of the
 // default library, so the sheet stays one screen tall.
-pub(crate) const MOST_PROPOSED_ROLES: usize = 8;
+pub(crate) const MOST_PROPOSED_ROLES: usize = 9;
 // Product decision: role summaries in the Lead's input keep the 320-character
 // cut the per-role tool descriptions used.
 const SUMMARY_CHARS: usize = 320;
@@ -415,7 +415,7 @@ impl Store {
                 "{} is on the team twice",
                 role.definition.name
             );
-            let execution = model_execution(
+            model_execution(
                 &item.model,
                 &ExecutionPreferences {
                     speed: role.definition.speed,
@@ -425,7 +425,17 @@ impl Store {
                 catalog,
             )?;
             names.push(role.definition.name.clone());
-            add_member(&mut config, role, execution, false);
+            // A model or effort other than the role's stays the team's own,
+            // so Save as Team keeps it.
+            let custom = RoleOverride {
+                instructions: None,
+                run: Some(RoleRun {
+                    model: item.model.clone(),
+                    effort: item.effort.clone(),
+                }),
+            }
+            .relative_to(&role.definition);
+            add_member(&mut config, role, custom, false);
         }
         crate::roles::require_lead(&config)?;
         // The approved roles are the next revision of the task's own team, so

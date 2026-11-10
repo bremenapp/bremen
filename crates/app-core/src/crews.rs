@@ -11,8 +11,8 @@ use crate::store;
 use crate::store::Store;
 use crate::{
     Assignment, CompositionKind, Effort, ExecutionPreferences, ExecutionSelection,
-    ModelCapabilities, ModelId, Preference, RoleRef, RoleRevision, RoleSymbol, Speed, Task,
-    TaskState,
+    ModelCapabilities, ModelId, Preference, RoleDefinition, RoleRef, RoleRevision, RoleSymbol,
+    Speed, Task, TaskState,
 };
 use anyhow::{bail, ensure, Context, Result};
 #[cfg(target_os = "macos")]
@@ -66,6 +66,56 @@ pub struct CrewRole {
     #[serde(default)]
     pub execution: ExecutionOverrides,
     pub functions: Vec<String>,
+    /// The saved team's own values for this role. `instructions` and
+    /// `execution` already include them.
+    #[serde(default, skip_serializing_if = "RoleOverride::is_empty")]
+    pub custom: RoleOverride,
+}
+
+/// A saved team's own instructions, model and effort for one role. Each set
+/// value replaces the shared role's and stays when the shared role changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RoleRun>,
+}
+
+/// A model and the effort it runs at. They change together, so a later shared
+/// model cannot strand an effort it does not support.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleRun {
+    pub model: ModelId,
+    pub effort: Effort,
+}
+
+impl RoleOverride {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Without the values equal to the shared role's: those are not the team's own.
+    #[must_use]
+    pub(crate) fn relative_to(mut self, role: &RoleDefinition) -> Self {
+        if self.instructions.as_ref() == Some(&role.instructions) {
+            self.instructions = None;
+        }
+        if self.run.as_ref().is_some_and(|run| {
+            role.model.as_ref() == Some(&run.model) && role.effort.as_ref() == Some(&run.effort)
+        }) {
+            self.run = None;
+        }
+        self
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
+        if let Some(run) = &self.run {
+            model_identity(&run.model)?;
+        }
+        Ok(())
+    }
 }
 
 // A saved role without a symbol takes the symbol of its name.
@@ -87,6 +137,8 @@ struct SavedCrewRole {
     #[serde(default)]
     execution: ExecutionOverrides,
     functions: Vec<String>,
+    #[serde(default)]
+    custom: RoleOverride,
 }
 impl From<SavedCrewRole> for CrewRole {
     fn from(saved: SavedCrewRole) -> Self {
@@ -105,6 +157,7 @@ impl From<SavedCrewRole> for CrewRole {
             instructions: saved.instructions,
             execution: saved.execution,
             functions: saved.functions,
+            custom: saved.custom,
         }
     }
 }
@@ -227,8 +280,9 @@ impl CrewConfig {
                 ("product", "Product", "Clarify the user's goal, product behavior and acceptance criteria. Ask only for decisions that materially affect the result. Preserve confirmed decisions for the team."),
                 ("design", "Design", "Design the screens and implement the frontend. Follow the project's visual references and use real data. Ask the user first when a necessary design decision depends on their intent or preferences. Verify the result in context and report what the next role needs."),
                 ("architecture", "Architecture", "Investigate the relevant code, documents and history, then choose the structure and approach from the user's goal and evidence."),
-                ("implementation", "Coding", "Implement, test and deploy the requested work, including changes handed over by Design. When deploying with Sites, verify and report the published URL and version from the Sites result. A successful command alone does not establish a successful deployment. State what could not be verified."),
+                ("implementation", "Coding", "Implement and test the requested work, including changes handed over by Design. State what could not be verified."),
                 ("verification", "Review", "Independently review the requested outcome and changed code in a fresh session. Verify the relevant behavior, report supported findings, and explain any remaining uncertainty."),
+                ("deploy", "Deploy", "Ship the requested change using the project's release steps and tools. Before shipping, confirm that the required build, tests and checks pass on the exact version you deploy, and know how to roll it back. Before an irreversible step, such as a production deploy, a data migration, publishing a release or deleting data, state what will happen and get the user's confirmation. After deploying, verify the live result from the platform's own output, such as the published URL, version and health; with Sites, report the URL and version from the Sites result. A successful command alone does not establish a successful deployment. If the result fails, roll back. Report what was deployed, where, and what could not be verified."),
             ].into_iter()
             .filter(|(id, _, _)| all_roles || ["orchestrator", "architecture", "implementation", "verification"].contains(id))
             .map(|(id, name, instructions)| CrewRole {
@@ -241,12 +295,14 @@ impl CrewConfig {
                     "Review" => RoleSymbol::MagnifyingGlass,
                     "Design" => RoleSymbol::Pen,
                     "Research" => RoleSymbol::Book,
+                    "Deploy" => RoleSymbol::Rocket,
                     _ => RoleSymbol::for_name(name),
                 },
                 definition: None,
                 effort_requires_selection: false,
                 id: id.into(), name: name.into(), instructions: instructions.into(),
                 required: false, execution: ExecutionOverrides::default(), functions: vec![],
+                custom: RoleOverride::default(),
             }).collect(),
             functions: vec![],
         };
@@ -272,6 +328,7 @@ impl CrewConfig {
             nonempty(&role.name, "role name")?;
             ensure!(roles.insert(&role.id), "duplicate role ID");
             role.execution.validate()?;
+            role.custom.validate()?;
             let mut connected = HashSet::new();
             for id in &role.functions {
                 ensure!(functions.contains(id), "role refers to a missing function");
@@ -382,6 +439,7 @@ fn encode_config(config: &CrewConfig) -> Result<String> {
                         functions: r.functions.clone(),
                         role: r.definition.context("Saved team has no role definition")?,
                         required: r.required,
+                        custom: r.custom.clone(),
                     })
                 })
                 .collect::<Result<_>>()?,
@@ -607,17 +665,22 @@ impl Store {
         Ok(crew)
     }
 
+    /// Save a copy of a saved team, or of an Auto task's approved team, with
+    /// the current shared roles and the source's own values for each.
     pub fn copy_crew(&mut self, source: CrewRef, name: String) -> Result<CrewRevision> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut config = revision(&tx, source)?.config;
-        config.name = name;
+        let source = revision(&tx, source)?.config;
         ensure!(
-            config.composition == CompositionKind::Saved,
+            source.composition != CompositionKind::AdHoc,
             "use role selection for an ad-hoc task"
         );
-        crate::roles::normalize(&tx, &mut config)?;
+        ensure!(
+            source.callable_roles().next().is_some(),
+            "approve the team before saving it"
+        );
+        let config = crate::roles::saved_copy(&tx, &source, name)?;
         let crew = insert(&tx, config)?;
         crate::roles::index_crew(&tx, &crew)?;
         tx.commit()?;

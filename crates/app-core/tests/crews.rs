@@ -8,7 +8,8 @@ use app_core::{
     CrewFunction, CrewRevision, CrewRole, CrewSelection, Effort, EffortSupport, ExecutionOverrides,
     ExecutionPreferences, ExecutionSelection, ModelCapabilities, ModelId, ModelPolicy, Outcome,
     Policy, Preference, Progress, Purpose, QuotaLimit, QuotaObservation, RoleBinding,
-    RoleDefinition, RoleRef, RoleRevision, RoleSymbol, StopEvidence, Store, Task, TaskState,
+    RoleDefinition, RoleOverride, RoleRef, RoleRevision, RoleRun, RoleSymbol, StopEvidence, Store,
+    Task, TaskState,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -636,7 +637,7 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
     ];
     let a = p
         .store
-        .create_crew_from_roles("A".into(), &bindings, None, &catalog())
+        .create_crew_from_roles("A".into(), &bindings, None)
         .unwrap();
     let b = p.store.copy_crew(a.reference, "B".into()).unwrap();
     let a_task = p.task("role-a", Some(a.reference.id));
@@ -679,7 +680,7 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
         p.store.role_revision(role.reference).unwrap().definition,
         role.definition
     );
-    assert_eq!(p.store.roles().unwrap().len(), 9);
+    assert_eq!(p.store.roles().unwrap().len(), 10);
     let new_task = p.task("role-new", Some(a.reference.id));
     assert_eq!(
         p.store
@@ -690,6 +691,151 @@ fn independent_role_edits_reach_every_saved_team_but_never_existing_tasks() {
             .definition,
         Some(next.reference)
     );
+}
+
+#[test]
+fn a_team_override_replaces_shared_values_in_that_team_only_and_survives_shared_edits() {
+    let mut p = Project::new();
+    let role = user_role(&mut p.store, "API work", "a");
+    let lead = configured_lead(&mut p.store, "a");
+    let bindings = [
+        RoleBinding {
+            role: role.reference,
+            required: false,
+        },
+        lead_binding(lead.reference),
+    ];
+    let a = p
+        .store
+        .create_crew_from_roles("A".into(), &bindings, None)
+        .unwrap();
+    let b = p.store.copy_crew(a.reference, "B".into()).unwrap();
+    let before = p.task("override-before", Some(a.reference.id));
+    let member = |crew: &CrewRevision| {
+        crew.config
+            .roles
+            .iter()
+            .find(|r| r.definition.is_some_and(|d| d.id == role.reference.id))
+            .unwrap()
+            .clone()
+    };
+    let current = |p: &Project, id: i64| {
+        p.store
+            .saved_crews()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.reference.id == id)
+            .unwrap()
+    };
+    let custom = RoleOverride {
+        instructions: Some("Only for team A".into()),
+        run: Some(RoleRun {
+            model: model("b"),
+            effort: Effort::ModelDefined,
+        }),
+    };
+    assert!(p
+        .store
+        .set_crew_role_override(
+            a.reference,
+            role.reference.id,
+            RoleOverride {
+                run: Some(RoleRun {
+                    model: model("b"),
+                    effort: "low".into(),
+                }),
+                ..custom.clone()
+            },
+            &catalog()
+        )
+        .is_err());
+    let a = p
+        .store
+        .set_crew_role_override(a.reference, role.reference.id, custom.clone(), &catalog())
+        .unwrap();
+    let ours = member(&a);
+    assert_eq!(ours.custom, custom);
+    assert_eq!(ours.instructions, "Only for team A");
+    assert_eq!(
+        a.config.configured_execution(&ours.id, None).unwrap(),
+        (model("b"), Effort::ModelDefined)
+    );
+    let theirs = member(&current(&p, b.reference.id));
+    assert_eq!(theirs.instructions, role.definition.instructions);
+    assert!(theirs.custom.is_empty());
+    assert_eq!(
+        p.store.task_crew_revision(before.id).unwrap().config.roles[0].instructions,
+        role.definition.instructions,
+        "a running task keeps the revision it started with"
+    );
+
+    // A later shared edit reaches B, but A keeps its own values.
+    let mut definition = role.definition.clone();
+    definition.instructions = "Shared, revised".into();
+    definition.effort = Some("high".into());
+    p.store
+        .update_role(role.reference, definition, &catalog())
+        .unwrap();
+    p.reopen();
+    let a = current(&p, a.reference.id);
+    let ours = member(&a);
+    assert_eq!(ours.instructions, "Only for team A");
+    assert_eq!(
+        a.config.configured_execution(&ours.id, None).unwrap(),
+        (model("b"), Effort::ModelDefined)
+    );
+    let b = current(&p, b.reference.id);
+    let theirs = member(&b);
+    assert_eq!(theirs.instructions, "Shared, revised");
+    assert_eq!(
+        b.config.configured_execution(&theirs.id, None).unwrap(),
+        (model("a"), "high".into())
+    );
+
+    // Membership edits and copies keep the override; Reset returns to shared.
+    let other = user_role(&mut p.store, "Docs", "a");
+    let a = p
+        .store
+        .update_crew_roles(
+            a.reference,
+            &a.config
+                .roles
+                .iter()
+                .map(|r| RoleBinding {
+                    role: r.definition.unwrap(),
+                    required: r.required,
+                })
+                .chain([RoleBinding {
+                    role: other.reference,
+                    required: false,
+                }])
+                .collect::<Vec<_>>(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(member(&a).custom, custom);
+    let copy = p.store.copy_crew(a.reference, "A copy".into()).unwrap();
+    assert_eq!(member(&copy).custom, custom);
+    let task = p.task("override-after", Some(a.reference.id));
+    let pinned = p.store.task_crew_revision(task.id).unwrap();
+    assert_eq!(member(&pinned).instructions, "Only for team A");
+    let a = p
+        .store
+        .set_crew_role_override(
+            a.reference,
+            role.reference.id,
+            RoleOverride {
+                instructions: Some("Shared, revised".into()),
+                ..RoleOverride::default()
+            },
+            &catalog(),
+        )
+        .unwrap();
+    assert!(
+        member(&a).custom.is_empty(),
+        "a value equal to the shared one is not the team's own"
+    );
+    assert_eq!(member(&a).instructions, "Shared, revised");
 }
 
 #[test]
@@ -753,7 +899,7 @@ fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams()
         .unwrap();
     p.reopen();
     assert_eq!(p.store.crew_revision(task.crew.unwrap()).unwrap(), snapshot);
-    assert_eq!(p.store.roles().unwrap().len(), 8);
+    assert_eq!(p.store.roles().unwrap().len(), 9);
     assert_eq!(p.store.saved_crews().unwrap().len(), 4);
     assert!(p
         .store
@@ -789,7 +935,7 @@ fn ad_hoc_roles_are_pinned_and_visible_in_history_without_becoming_saved_teams()
 #[test]
 fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definitions() {
     let mut p = Project::new();
-    assert_eq!(p.store.roles().unwrap().len(), 8);
+    assert_eq!(p.store.roles().unwrap().len(), 9);
     let role = p
         .store
         .create_role(
@@ -821,7 +967,6 @@ fn role_creation_persists_without_launch_and_team_snapshots_cannot_edit_definiti
                 lead_binding(lead.reference),
             ],
             None,
-            &catalog(),
         )
         .unwrap();
     let mut tampered = crew.config.clone();
@@ -1126,7 +1271,6 @@ fn crew_selection_pins_saved_team_or_ad_hoc_roles_and_rejects_stale_references()
                 required: false,
             }],
             Some(role.reference.id),
-            &catalog(),
         )
         .unwrap();
     let workspace = p.root.path().join("crew-crew");
@@ -1354,12 +1498,7 @@ fn deleting_roles_preserves_history_and_requires_removal_from_every_saved_team()
         .collect();
     let crew = p
         .store
-        .create_crew_from_roles(
-            "Design".into(),
-            &bindings,
-            Some(lead.reference.id),
-            &catalog(),
-        )
+        .create_crew_from_roles("Design".into(), &bindings, Some(lead.reference.id))
         .unwrap();
     let copy = p
         .store
@@ -1454,8 +1593,7 @@ fn deleting_roles_preserves_history_and_requires_removal_from_every_saved_team()
                 role: latest.reference,
                 required: false
             }],
-            Some(latest.reference.id),
-            &catalog()
+            Some(latest.reference.id)
         )
         .is_err());
     assert!(p
@@ -1484,39 +1622,24 @@ fn editing_a_team_keeps_lead_and_rejects_a_specialist_as_lead() {
     ];
     let crew = p
         .store
-        .create_crew_from_roles("Design".into(), &bindings, None, &catalog())
+        .create_crew_from_roles("Design".into(), &bindings, None)
         .unwrap();
     let task = p.task("crew-lead-history", Some(crew.reference.id));
     assert!(p
         .store
-        .create_crew_from_roles(
-            "Invalid".into(),
-            &bindings,
-            Some(specialist.reference.id),
-            &catalog()
-        )
+        .create_crew_from_roles("Invalid".into(), &bindings, Some(specialist.reference.id))
         .is_err());
     assert!(p
         .store
-        .update_crew_roles(
-            crew.reference,
-            &bindings,
-            Some(specialist.reference.id),
-            &catalog()
-        )
+        .update_crew_roles(crew.reference, &bindings, Some(specialist.reference.id))
         .is_err());
     assert!(p
         .store
-        .update_crew_roles(
-            crew.reference,
-            &[lead_binding(specialist.reference)],
-            None,
-            &catalog()
-        )
+        .update_crew_roles(crew.reference, &[lead_binding(specialist.reference)], None)
         .is_err());
     let updated = p
         .store
-        .update_crew_roles(crew.reference, &bindings, None, &catalog())
+        .update_crew_roles(crew.reference, &bindings, None)
         .unwrap();
     assert_eq!(updated.config.orchestrator, crew.config.orchestrator);
     assert_eq!(p.store.task_crew_revision(task.id).unwrap(), crew);
@@ -1561,7 +1684,7 @@ fn historical_non_lead_orchestrator_stays_readable_but_cannot_start_new_tasks() 
 }
 
 #[test]
-fn fresh_install_has_eight_roles_and_four_default_teams() {
+fn fresh_install_has_nine_roles_and_four_default_teams() {
     let mut p = Project::new();
     let names = |roles: Vec<RoleRevision>| {
         roles
@@ -1579,7 +1702,8 @@ fn fresh_install_has_eight_roles_and_four_default_teams() {
             "Design",
             "Architecture",
             "Coding",
-            "Review"
+            "Review",
+            "Deploy"
         ]
     );
     let crew = p.store.default_crew().unwrap();
@@ -1612,7 +1736,7 @@ fn fresh_install_has_eight_roles_and_four_default_teams() {
             .fresh_session
     );
     p.reopen();
-    assert_eq!(p.store.roles().unwrap().len(), 8);
+    assert_eq!(p.store.roles().unwrap().len(), 9);
     assert_eq!(p.store.default_crew().unwrap(), crew);
 }
 
@@ -1757,7 +1881,6 @@ fn display_tool_availability_uses_admission_without_changing_saved_snapshots() {
                 },
             ],
             None,
-            &catalog(),
         )
         .unwrap();
     let task = p.task("tool-availability", Some(crew.reference.id));
@@ -1848,4 +1971,41 @@ fn display_tool_availability_uses_admission_without_changing_saved_snapshots() {
         reason
     );
     assert!(p.store.report(task.id).unwrap().attempts.is_empty());
+}
+
+#[test]
+fn an_upgrade_adds_a_missing_default_role_once_without_changing_teams() {
+    let mut p = Project::new();
+    let db = rusqlite::Connection::open(&p.db).unwrap();
+    // A store made before Deploy was a default role.
+    db.execute(
+        "DELETE FROM role_revisions WHERE role_id=(SELECT r.role_id FROM role_revisions r WHERE json_extract(r.data,'$.definition.name')='Deploy')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "DELETE FROM roles WHERE id NOT IN (SELECT role_id FROM role_revisions)",
+        [],
+    )
+    .unwrap();
+    p.reopen();
+    let teams = p.store.saved_crews().unwrap();
+    assert!(p
+        .store
+        .roles()
+        .unwrap()
+        .iter()
+        .all(|r| r.definition.name != "Deploy"));
+    p.store.add_default_roles(&["Deploy"]).unwrap();
+    p.store.add_default_roles(&["Deploy"]).unwrap();
+    let deploy: Vec<_> = p
+        .store
+        .roles()
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.definition.name == "Deploy")
+        .collect();
+    assert_eq!(deploy.len(), 1);
+    assert_eq!(deploy[0].definition.symbol, RoleSymbol::Rocket);
+    assert_eq!(p.store.saved_crews().unwrap(), teams);
 }
