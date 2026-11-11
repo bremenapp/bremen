@@ -1,12 +1,12 @@
 // Accounts, two switches, and the tasks taken out of the sidebar: Archive and Trash.
 import { useEffect, useState } from "preact/hooks";
 import { capitalized, day } from "../app/format";
-import { type AppModel, connectionRunning, providers } from "../app/model";
+import { type AppModel, connectionFailure, connectionRunning, providers } from "../app/model";
 import { useStore, useStoreKeys } from "../app/store";
 import { rowTitle } from "../app/text";
 import { native } from "../native/host";
 import type { ClientConfiguration, TrashReply } from "../native/types";
-import { Button, Copyable, Icon, ProviderMark, Spinner } from "../ui/common";
+import { Button, Copyable, CopyButton, Icon, ProviderMark, Spinner } from "../ui/common";
 import { ErrorLine } from "../ui/messageBox";
 import { confirm } from "../ui/Modal";
 import { Segments } from "../ui/Segments";
@@ -67,12 +67,13 @@ export function SettingsScreen({ model }: { model: AppModel }) {
 }
 
 function AccountRow({ model, provider }: { model: AppModel; provider: string }) {
-  const s = useStoreKeys(model.store, ["home", "busy"]);
+  const s = useStoreKeys(model.store, ["home", "busy", "connectionAsked"]);
   const client = s.home?.clients.find((c) => c.provider === provider) ?? null;
   const usageID = providers.usage(provider);
   const usage = model.activeUsage(s).find((u) => u.provider === usageID);
   const connecting = s.home?.connection?.provider === provider && connectionRunning(s.home.connection);
   const name = providers.name(usageID);
+  const failure = connectionFailure(s, provider);
   // The core first lists the roles that would lose their model; removal echoes
   // that list. The CLI itself stays signed in.
   const disconnect = (client: ClientConfiguration) => model.removeAccount(client, null, (uses) => {
@@ -102,13 +103,23 @@ function AccountRow({ model, provider }: { model: AppModel; provider: string }) 
     );
   }
   return (
-    <div class="account-row">
-      <ProviderMark provider={usageID} size={7} />
-      <span class="account-name">{name}</span>
-      {client?.account_email ? <span class="account-email">{client.account_email}</span> : null}
-      {usage?.plan ? <span class="account-plan">{capitalized(usage.plan)}</span> : null}
-      <span class="spacer" />
-      {end}
+    <div class="account">
+      <div class="account-row">
+        <ProviderMark provider={usageID} size={7} />
+        <span class="account-name">{name}</span>
+        {client?.account_email ? <span class="account-email">{client.account_email}</span> : null}
+        {usage?.plan ? <span class="account-plan">{capitalized(usage.plan)}</span> : null}
+        <span class="spacer" />
+        {end}
+      </div>
+      {/* The CLI's own reason under the name; the full text is copied. */}
+      {failure ? (
+        <div class="account-failure error-line copy-host">
+          <Icon name="triangle" size={12} />
+          <span class="error-text selectable">{failure}</span>
+          <CopyButton text={() => failure} tip="Copy error" reveal />
+        </div>
+      ) : null}
     </div>
   );
 }

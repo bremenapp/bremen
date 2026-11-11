@@ -103,6 +103,8 @@ export interface AppState {
   readonly detail: Detail | null;
   // Accounts whose usage the core is reading, or that were just asked for.
   readonly usageAsked: readonly string[];
+  // The provider whose connection check was just asked for, until the host answers.
+  readonly connectionAsked: string | null;
   readonly visible: boolean;
   readonly active: boolean;
 }
@@ -203,7 +205,7 @@ export class AppModel {
     errorOpensSettings: false, screen: "work", panes: [], focus: 0, selected: null,
     workspaceRetry: null, retryingTask: null, crews: null, records: null, newRequest: "", newChoice: AUTO, project: "", base: "",
     projectInfo: null, newAttachments: [], creation: null, startNotices: {}, trash: null, archive: null, detail: null,
-    usageAsked: [], visible: true, active: true,
+    usageAsked: [], connectionAsked: null, visible: true, active: true,
   });
   private get s(): AppState {
     return this.store.state;
@@ -808,22 +810,26 @@ export class AppModel {
   // ---- Actions -------------------------------------------------------------
 
   // Runs a state-changing request; one runs at a time, and quitting waits for it.
+  // Returns whether it started; settled runs once it ends either way.
   private submit<Reply>(
-    request: NativeRequest<Reply>, options: { formError?: (m: string) => void },
+    request: NativeRequest<Reply>, options: { formError?: (m: string) => void; settled?: () => void },
     success: (value: Reply) => void,
-  ): void {
-    if (this.s.busy || this.s.closing) return;
+  ): boolean {
+    if (this.s.busy || this.s.closing) return false;
     this.set({ busy: true, error: null, errorOpensSettings: false });
     call(request).then(
       (value) => {
+        options.settled?.();
         this.finishedRequest();
         if (!this.s.closing) success(value);
       },
       (error) => {
+        options.settled?.();
         this.finishedRequest();
         if (!this.s.closing) this.failed(error, options.formError);
       },
     );
+    return true;
   }
 
   // ---- Settings-like requests ------------------------------------------------
@@ -849,7 +855,10 @@ export class AppModel {
   // Progress arrives in Home on change notifications; the first cap applies
   // only to a new account and can be changed under usage limits afterwards.
   beginConnection(provider: string, account?: string, executable?: string): void {
-    this.submit(requests.beginConnection({ provider, account, executable, maxPercent: 100 }), {}, (home) => this.updateHome(home));
+    const settled = () => this.set({ connectionAsked: null });
+    if (this.submit(requests.beginConnection({ provider, account, executable, maxPercent: 100 }), { settled }, (home) => this.updateHome(home))) {
+      this.set({ connectionAsked: provider });
+    }
   }
   // Without confirmed uses this only previews what removal would clear. The
   // confirmation echoes that preview; a changed setting is refused and previewed again.
@@ -1289,6 +1298,12 @@ export function creationActive(creation: TaskCreation): boolean {
 // A connection check still under way; only connected, failed and cancelled end it.
 export function connectionRunning(connection: CLIConnectionProgress | null | undefined): boolean {
   return connection != null && !["connected", "failed", "cancelled"].includes(connection.stage);
+}
+// Why the provider's last connection check failed. Asking again hides it at once.
+export function connectionFailure(state: Pick<AppState, "home" | "connectionAsked">, provider: string): string | null {
+  const connection = state.home?.connection;
+  if (state.connectionAsked === provider || connection?.provider !== provider || connection.stage !== "failed") return null;
+  return connection.error ?? null;
 }
 // Deleted or expired; the next maintenance pass removes it.
 export function trashRemoving(row: TrashReply["tasks"][number]): boolean {
