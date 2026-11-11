@@ -447,6 +447,11 @@ impl Store {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         if let Some(call) = to_attempt {
+            // The Lead receives the messages it was given before this one
+            // first; its next role call then stops for the direct turn.
+            if crate::messages::lead_waiting(&tx, task.id)? {
+                return Ok(false);
+            }
             let mut next = flow.clone();
             next.active = None;
             super::direct::begin(&tx, &mut next, first, call, &text)?;
