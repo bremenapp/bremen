@@ -209,6 +209,8 @@ impl ClaudeAttempt {
                     .pointer("/patch/status")
                     .or_else(|| value.get("status"))
                     .and_then(Value::as_str);
+                let finished =
+                    matches!(status, Some("completed" | "failed" | "killed" | "stopped"));
                 if let Some((_, parent)) = self
                     .native
                     .retired_children
@@ -222,9 +224,15 @@ impl ClaudeAttempt {
                         "The Claude child status has a different delegation ID"
                     );
                     ensure!(
-                        matches!(status, Some("completed" | "failed" | "killed" | "stopped")),
+                        finished,
                         "A finished Claude child execution became active again"
                     );
+                    return Ok(());
+                }
+                // On --resume the CLI reports, before the first turn, that a
+                // task the previous process left running did not finish. It is
+                // a report about a task this process never ran.
+                if self.state.resumed && self.state.turns_started == 0 && finished {
                     return Ok(());
                 }
                 let parent = self
@@ -239,9 +247,7 @@ impl ClaudeAttempt {
                         .is_none_or(|v| v.as_str() == Some(&parent)),
                     "The Claude child status has a different delegation ID"
                 );
-                if matches!(status, Some("completed" | "failed" | "killed" | "stopped"))
-                    && self.native.background.remove(&parent)
-                {
+                if finished && self.native.background.remove(&parent) {
                     ensure!(
                         !self
                             .native

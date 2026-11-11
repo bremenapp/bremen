@@ -61,7 +61,7 @@ permission_mode = sys.argv[len(sys.argv)-1-list(reversed(sys.argv)).index('--per
 disallowed_tools=sys.argv[sys.argv.index('--disallowedTools')+1].split(',') if '--disallowedTools' in sys.argv else []
 native_tools=[name for name in ['Read','Write','Edit','Glob','Grep','Bash','Agent','Skill','ToolSearch','AskUserQuestion','WebFetch','WebSearch','Artifact','ArtifactCheck','ArtifactComments','ArtifactData','Workflow','ScheduleWakeup','ListAgents','SendMessage','ReportFindings'] if name not in disallowed_tools]
 sdk_servers=[]
-model='fixture-model';turn=int(saved.read_text()) if resumed else 0;local_turn=0;active=False;turn_id=None;final_answer='';usage_reads=0;cancel_file_sent=False
+model='fixture-model';turn=int(saved.read_text()) if resumed else 0;local_turn=0;active=False;turn_id=None;final_answer='';usage_reads=0;cancel_file_sent=False;leftover_sent=False
 def workflow():
  plan=json.loads((root/'workflow.json').read_text()) if (root/'workflow.json').exists() else {}
  return plan[min(local_turn-1,len(plan)-1)] if isinstance(plan,list) else plan
@@ -303,10 +303,18 @@ for line in sys.stdin:
   if 'app_team' in sdk_servers and mode()!='no-crew-tools':
    send({'type':'control_request','request_id':'crew-list-'+str(i),'request':{'subtype':'mcp_message','server_name':'app_team','message':{'jsonrpc':'2.0','id':1,'method':'tools/list'}}})
   (state/'initialize').write_text(json.dumps(r))
+  # Claude Code 2.1.305 on --resume: a background task the previous process
+  # left running is reported stopped, then closed by a result without a model turn.
+  leftover=mode().startswith('resume-leftover-task') and not leftover_sent;leftover_sent=True
+  if leftover:send({'type':'system','subtype':'task_notification','session_id':session,'task_id':'leftover','tool_use_id':'toolu_leftover','status':'running' if mode().endswith('-running') else 'stopped','output_file':'','summary':"Background shell command didn't finish before the previous session ended"})
   if mode() in ['fast-model-specific','fast-model-probe-fails']:
    with (state/'metadata-models').open('a') as log:log.write(model+'\n')
   fast_supported=mode() in ['fast-enabled','fast-fallback','fast-fallback-no-retry','fast-missing-extra'] or (mode() in ['fast-model-specific','fast-model-probe-fails'] and model=='opus-fast')
   reply(i,{'fast_mode_state':'on' if settings.get('fastMode') and fast_supported else 'off','fast_mode_disabled_reason':None if fast_supported else ('model_not_allowed' if mode() in ['fast-model-specific','fast-model-probe-fails'] else 'unknown'),'current_permission_mode':'bypassPermissions' if mode()=='wrong-permission-mode' else permission_mode,'account':{'email':account_identity(),'organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':None if mode()=='signed-out' else 'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
+  if leftover:
+   init()
+   send({'type':'result','uuid':'leftover-result','session_id':session,'subtype':'success','is_error':False,'num_turns':1 if mode().endswith('-model-turn') else 0,'origin':{'kind':'task-notification'},'modelUsage':{},'result':''})
+   init()
  elif name=='get_binary_version':reply(i,{'version':'2.0.0' if mode()=='old' else fixture_version})
  elif name=='get_skills_dialog':reply(i,{} if mode()=='missing-skills' else {'skills':[{'name':'app-fixture-skill','source':'project','state':'on','advertised':True}] if mode()=='native-skill' else []})
  elif name=='get_hooks_listing':reply(i,{'policy':{'allDisabled':True,'policyHookCount':1 if mode()=='hooks' else 0},'safeMode':{}})
