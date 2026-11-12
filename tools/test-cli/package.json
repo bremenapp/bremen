@@ -2,7 +2,7 @@
   "name": "bremen-test-cli",
   "private": true,
   "dependencies": {
-    "@anthropic-ai/claude-code": "2.1.318",
+    "@anthropic-ai/claude-code": "2.1.319",
     "@openai/codex": "0.166.0"
   },
   "allowScripts": {
