@@ -1009,13 +1009,11 @@ impl<H: Host> Runner<'_, H> {
                 session.before_role_result(store)?;
                 let mut result = super::prompt::role_report(&report);
                 // Bremen's own status of the review's findings, outside the report.
-                if let Some(problems) = review
-                    .then(|| store.problems_status(flow.task_id))
-                    .transpose()?
-                    .flatten()
-                {
-                    result.push_str("\n\n");
-                    result.push_str(&problems);
+                if review {
+                    if let Some(problems) = store.problems_status(flow.task_id)? {
+                        result.push_str("\n\n");
+                        result.push_str(&problems);
+                    }
                 }
                 session.role_result(&call.receipt, &result, success)?;
             }
@@ -1032,9 +1030,7 @@ fn browser_request(
     let project = store
         .git_workspace(task.id)?
         .map_or(task.workspace, |git| git.source);
-    let actor = store
-        .attempt_role_identity(attempt.id)?
-        .map_or_else(|| attempt.assignment.role.clone(), |r| r.name);
+    let actor = store.attempt_role_name(attempt)?;
     let home = crate::task_port::home(task.id);
     let mut action = crate::browser::action(arguments)?;
     if let crate::browser::Action::Open { url } = &mut action {

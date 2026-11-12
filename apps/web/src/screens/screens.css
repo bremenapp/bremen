@@ -268,7 +268,7 @@
 .catch-code { margin: 2px 0 4px 22px; border-left: 1px solid var(--rule); display: flex; flex-direction: column; }
 .catch-code > .catch-place { padding-left: 10px; }
 .catch-code .diff { padding-bottom: 0; }
-.catch-loop { all: unset; align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 12px; color: var(--fog); cursor: default; }
+.catch-loop { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 12px; color: var(--fog); }
 /* The one motion: a ring the reader saw open draws its check. */
 .catch-mark.turning path { stroke-dasharray: 16; animation: catch-check 0.36s ease-out both; }
 @keyframes catch-check { from { stroke-dashoffset: 16; } to { stroke-dashoffset: 0; } }

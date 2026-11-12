@@ -427,7 +427,9 @@ export class TaskView {
     this.applyThread(value.thread);
     this.loadExecution(value.control.session);
     this.set({ workspace: value.workspace, workspaceRestore: value.workspace_restore ?? null });
-    if (JSON.stringify(value.blocking_problems) !== JSON.stringify(this.s.blockingProblems)) {
+    // A saved problem changes only by being fixed, so its ID and fix tell.
+    const key = (list: readonly BlockingProblem[]) => list.map((p) => `${p.id}:${p.fixed_in ?? ""}`).join();
+    if (key(value.blocking_problems) !== key(this.s.blockingProblems)) {
       this.set({ blockingProblems: value.blocking_problems });
     }
     // Keep recovery actions unavailable until the post-action read has told us

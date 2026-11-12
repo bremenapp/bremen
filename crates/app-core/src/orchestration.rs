@@ -3,6 +3,7 @@ mod activity;
 mod auto_team;
 pub(crate) mod direct;
 mod prompt;
+pub(crate) use prompt::fenced;
 mod session;
 pub(crate) mod storage;
 #[cfg(test)]

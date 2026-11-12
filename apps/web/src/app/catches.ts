@@ -16,12 +16,18 @@ export interface Catch {
 
 // By the Review entry's ID. Product decision: the fold holds only Lead words
 // and finished role calls. A user message, a running call or a call with
-// problems of its own stays in view, so nothing open is hidden.
-export function catches(items: readonly TrunkEntry[], problems: readonly BlockingProblem[]): Map<string, Catch> {
+// problems of its own stays in view, so nothing open is hidden. A Catch equal
+// to one in `before` is that same object, so its row need not redraw.
+export function catches(items: readonly TrunkEntry[], problems: readonly BlockingProblem[],
+  before: ReadonlyMap<string, Catch> = new Map()): Map<string, Catch> {
   const out = new Map<string, Catch>();
   if (problems.length === 0) return out;
   const found = new Map<number, BlockingProblem[]>();
-  for (const problem of problems) found.set(problem.opened_by, [...(found.get(problem.opened_by) ?? []), problem]);
+  for (const problem of problems) {
+    const list = found.get(problem.opened_by);
+    if (list) list.push(problem);
+    else found.set(problem.opened_by, [problem]);
+  }
   const at = new Map<number, number>();
   items.forEach((entry, index) => {
     if ("branch" in entry.value) at.set(entry.value.branch._0.attemptID, index);
@@ -43,7 +49,11 @@ export function catches(items: readonly TrunkEntry[], problems: readonly Blockin
       });
       if (folds) loop = { ids: range.map((e) => e.id), calls: range.filter((e) => "branch" in e.value).length };
     }
-    out.set(items[start]!.id, { problems: list, loop });
+    const id = items[start]!.id;
+    const old = before.get(id);
+    const same = old && old.problems.length === list.length && old.problems.every((p, i) => p === list[i])
+      && (old.loop === null ? loop === null : loop !== null && old.loop.ids.join() === loop.ids.join());
+    out.set(id, same ? old : { problems: list, loop });
   }
   return out;
 }
