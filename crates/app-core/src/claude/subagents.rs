@@ -10,6 +10,17 @@ pub(super) fn is_tool(name: &str) -> bool {
     matches!(name, "Agent" | "Task")
 }
 
+/// How a background task's terminal status records its run. A task Bremen
+/// stopped while cleaning up the call was cut short, not failed: its result
+/// stays unobserved. A task that fails on its own is still a failure.
+pub(super) fn background_end(status: Option<&str>, stopped_by_bremen: bool) -> AgentToolStatus {
+    match status {
+        Some("completed") => AgentToolStatus::Completed,
+        Some("killed" | "stopped") if stopped_by_bremen => AgentToolStatus::Interrupted,
+        _ => AgentToolStatus::Failed,
+    }
+}
+
 pub(super) fn valid_request(input: &Value) -> bool {
     input.is_object()
         && input
@@ -258,11 +269,7 @@ impl ClaudeAttempt {
                     );
                     if let Some(mut tool) = self.native.tools.remove(&parent) {
                         if let Some(mut run) = tool.run.take() {
-                            run.status = if status == Some("completed") {
-                                AgentToolStatus::Completed
-                            } else {
-                                AgentToolStatus::Failed
-                            };
+                            run.status = background_end(status, tool.stopped);
                             let run = store.record_agent_tool(run)?;
                             self.emit(ClaudeEvent::Tool(run));
                         }
@@ -389,6 +396,11 @@ impl ClaudeAttempt {
             if !self.native.stop_requests.values().any(|id| id == child) {
                 let request = self.wire.request("stop_task", json!({"task_id":child}))?;
                 self.native.stop_requests.insert(request, child.clone());
+            }
+        }
+        for parent in self.native.children.values() {
+            if let Some(tool) = self.native.tools.get_mut(parent) {
+                tool.stopped = true;
             }
         }
         Ok(())
