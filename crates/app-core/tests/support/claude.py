@@ -202,6 +202,8 @@ def next_crew_call():
  name='mcp__app_team__'+crew_call['name'];args=crew_call.get('arguments',{})
  send({'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':crew_key,'name':name,'input':args}]}})
  send({'type':'control_request','request_id':'crew-permission-'+str(crew_serial),'request':{'subtype':'can_use_tool','tool_name':name,'tool_use_id':crew_key,'input':args}})
+def crew_result(is_error,content,structured):
+ send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':crew_key,'is_error':is_error,'content':content}]},'tool_use_result':structured})
 
 # A logged-in CLI asks its UI to redraw before answering anything.
 if session=='metadata':send({'type':'system','subtype':'ui_invalidate','event':'ui.render','uuid':'fixture-ui','session_id':'fixture-ui'})
@@ -210,19 +212,19 @@ for line in sys.stdin:
  m=json.loads(line)
  if m['type']=='control_response':
   if m['response']['request_id'].startswith('crew-permission-'):
-   if m['response'].get('response',{}).get('behavior')=='allow':
+   decision=m['response'].get('response',{})
+   if decision.get('behavior')=='allow':
     send({'type':'control_request','request_id':'crew-call-'+str(crew_serial),'request':{'subtype':'mcp_message','server_name':'app_team','message':{'jsonrpc':'2.0','id':crew_serial,'method':'tools/call','params':{'name':crew_call['name'],'arguments':crew_call.get('arguments',{})}}}})
    else:
     # Claude Code 2.1.305 answers a denied tool with an error tool_result. A plain
     # denial lets the model go on; one with interrupt ends the turn in an error.
-    denial=m['response'].get('response',{})
-    send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':crew_key,'is_error':True,'content':denial.get('message','')}]},'tool_use_result':'Error: '+denial.get('message','')})
-    if denial.get('interrupt'):complete(True)
+    message=decision.get('message','');crew_result(True,message,'Error: '+message)
+    if decision.get('interrupt'):complete(True)
     else:next_crew_call()
   if m['response']['request_id'].startswith('crew-call-'):
    import crew_fixture
    result=m['response']['response']['mcp_response']['result'];crew_fixture.record(root,result)
-   send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':crew_key,'is_error':result.get('isError',False),'content':result['content']}]},'tool_use_result':{}})
+   crew_result(result.get('isError',False),result['content'],{})
    next_crew_call()
   if m['response']['request_id'].startswith('native-request-'):
    (state/'native-reply.pending').write_text(json.dumps(m))
