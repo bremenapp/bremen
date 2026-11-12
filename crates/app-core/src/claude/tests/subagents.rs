@@ -608,6 +608,14 @@ fn terminal_parent_stops_and_drains_its_background_child() {
         } else {
             settle(&mut s, &mut p.store);
             assert!(s.close(&mut p.store).unwrap().confirmed());
+            // The CLI reports the task Bremen stopped as "stopped"; the call
+            // ended it, so its result is unobserved rather than failed.
+            let runs = p.store.agent_tools(p.task.id, 0, 10).unwrap();
+            let delegation = runs
+                .iter()
+                .find(|run| matches!(run.tool, AgentTool::Subagent { .. }))
+                .unwrap();
+            assert_eq!(delegation.status, AgentToolStatus::Interrupted);
         }
         assert!(p.root.path().join("child-stop-request").exists());
     }
@@ -680,4 +688,25 @@ fn retired_child_tails_do_not_authorize_new_activity_or_other_sessions() {
     assert!(s.native.children.is_empty());
     assert!(s.settle_native(&mut p.store).is_err());
     assert!(!s.abort(&mut p.store, Outcome::Failed).unwrap().confirmed());
+}
+
+#[test]
+fn only_a_task_bremen_stopped_ends_unobserved() {
+    use super::super::subagents::background_end;
+    assert_eq!(
+        background_end(Some("completed"), true),
+        AgentToolStatus::Completed
+    );
+    for status in ["killed", "stopped"] {
+        assert_eq!(
+            background_end(Some(status), true),
+            AgentToolStatus::Interrupted
+        );
+        assert_eq!(background_end(Some(status), false), AgentToolStatus::Failed);
+    }
+    assert_eq!(
+        background_end(Some("failed"), true),
+        AgentToolStatus::Failed
+    );
+    assert_eq!(background_end(None, true), AgentToolStatus::Failed);
 }

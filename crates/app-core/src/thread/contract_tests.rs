@@ -457,11 +457,50 @@ fn ended_command_without_completion_is_neither_running_nor_successful() {
     assert_eq!(records.len(), 1);
     assert!(!records[0].running);
     assert!(!records[0].failed);
+    assert!(records[0].unobserved);
     let work = &shown.items.last().unwrap().render.work["all"];
     assert!(
         work.phrases.is_empty(),
         "no successful command count without a result"
     );
+}
+
+#[test]
+fn a_command_stopped_with_its_call_is_unobserved_while_a_real_failure_still_counts() {
+    let (_root, store, task) = project();
+    let mut page = store.timeline(task, None, 40).unwrap();
+    page.chapters = vec![completed(2, "worker", Some(1))];
+    page.entries.extend([
+        command_entry(2, 2, "background", "Running"),
+        command_entry(3, 2, "background", "Interrupted"),
+    ]);
+    storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
+    let shown = store.thread_open(task, 40).unwrap();
+    let records = command_records(&shown.items);
+    assert_eq!(records.len(), 1);
+    assert!(records[0].unobserved && !records[0].failed && !records[0].running);
+    let render = &shown.items.last().unwrap().render;
+    assert!(render.work["all"].phrases.is_empty());
+    assert!(
+        render.activity.iter().all(|line| !line.failed),
+        "no failed step for a command the call's cleanup stopped"
+    );
+
+    page.entries.extend([
+        command_entry(4, 2, "broken", "Running"),
+        command_entry(5, 2, "broken", "Failed"),
+    ]);
+    storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
+    let shown = store.thread_open(task, 40).unwrap();
+    let records = command_records(&shown.items);
+    assert_eq!(records.len(), 2);
+    assert!(records[1].failed && !records[1].unobserved);
+    let render = &shown.items.last().unwrap().render;
+    assert!(render.work["all"]
+        .phrases
+        .iter()
+        .any(|p| p.noun == "failed" && p.count == 1));
+    assert!(render.activity.iter().any(|line| line.failed));
 }
 
 #[test]

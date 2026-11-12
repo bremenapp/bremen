@@ -363,6 +363,10 @@ export const CommandRecord = obj({
   reference: optional(TimelineReference),
   running: bool,
   failed: bool,
+  // The call ended before the command reported a result, as when Bremen stops
+  // a background command while cleaning up the call. Not a failure, and not
+  // counted as one; absent in records saved before it.
+  unobserved: optional(bool),
 });
 export type CommandRecord = Infer<typeof CommandRecord>;
 
