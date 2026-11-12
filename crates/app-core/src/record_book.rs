@@ -60,8 +60,9 @@ pub(crate) struct MemberRecord {
     starts: Vec<i64>,
 }
 
-/// A team's calls across the tasks that ran with it. Auto and single-role
-/// tasks run on their own teams, so they count only toward roles.
+/// A team's calls across the tasks that ran with it, including a task's copy
+/// made when the user added roles to it. Auto and single-role tasks run on
+/// their own teams, so they count only toward roles.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct TeamRecord {
     team_id: i64,
@@ -160,17 +161,18 @@ fn live_calls(db: &Connection, task_id: Option<i64>) -> Result<Vec<Call>> {
             .zip(revision)
             .map(|(id, revision)| CrewRef { id, revision });
         let team = attempt.assignment.crew.as_ref().map(|b| b.crew).or(pinned);
-        let role_id = team.and_then(|team| {
+        let config = team.and_then(|team| {
             teams
                 .entry((team.id, team.revision))
                 .or_insert_with(|| crate::crews::revision(db, team).ok())
-                .as_ref()?
-                .config
-                .role(&attempt.assignment.role)
-                .ok()?
-                .definition
-                .map(|d| d.id)
+                .as_ref()
+                .map(|crew| &crew.config)
         });
+        let role_id = config
+            .and_then(|c| c.role(&attempt.assignment.role).ok()?.definition)
+            .map(|d| d.id);
+        // A task's private copy of a saved team counts as that team.
+        let team_id = team.map(|t| config.and_then(|c| c.origin).unwrap_or(t.id));
         let meters = usage.remove(&attempt.id).unwrap_or_default();
         let readable: Vec<Usage> = meters.iter().flatten().cloned().collect();
         let mut tokens = None;
@@ -188,7 +190,7 @@ fn live_calls(db: &Connection, task_id: Option<i64>) -> Result<Vec<Call>> {
             attempt_id: attempt.id,
             task_id: attempt.task_id,
             role_id,
-            team_id: team.map(|t| t.id),
+            team_id,
             tokens_incomplete: readable.len() < meters.len()
                 || crate::report::tokens_incomplete(&attempt, &readable),
             model: attempt.assignment.model,

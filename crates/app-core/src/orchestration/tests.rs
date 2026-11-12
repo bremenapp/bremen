@@ -206,7 +206,7 @@ fn completion_protocol_is_attached_to_the_lead_not_delegated_roles() -> Result<(
     assert!(
         !prompt::session_rules(&assignment, &crew.config)?.contains("Task completion protocol:")
     );
-    let finish = crate::role_tools::specs(false)
+    let finish = crate::role_tools::specs()
         .into_iter()
         .find(|spec| spec["name"] == crate::role_tools::FINISH)
         .unwrap();
@@ -234,7 +234,7 @@ fn completion_protocol_is_attached_to_the_lead_not_delegated_roles() -> Result<(
 fn review_is_optional_and_required_is_only_a_roster_mark() -> Result<()> {
     let mut f = Fixture::try_new()?;
     let crew = f.store.task_crew_revision(f.flow.task_id)?;
-    let specs = crate::role_tools::specs(false);
+    let specs = crate::role_tools::specs();
     let lead = crew.config.orchestrator.as_deref().unwrap();
     let roles: Vec<_> = crew.config.roles.iter().filter(|r| r.id != lead).collect();
     assert!(
@@ -242,7 +242,7 @@ fn review_is_optional_and_required_is_only_a_roster_mark() -> Result<()> {
         "The fixture crew has a lead"
     );
     // One role tool however large the team; no spec names a role.
-    assert_eq!(specs.len(), 6);
+    assert_eq!(specs.len(), 7);
     assert!(specs
         .iter()
         .all(|s| roles.iter().all(|r| !s.to_string().contains(&r.name))));
@@ -1266,11 +1266,20 @@ fn the_lead_gets_the_roster_in_full_and_again_only_when_the_team_changes() -> Re
 }
 
 /// Bytes the Lead receives about its team on a first request: the tool specs
-/// plus the roster, against the per-role tools this replaced. Run with
+/// plus the roster, against the per-role tools `team_call` replaced and the
+/// `team_call` input before every Lead could propose roles. Run with
 /// `--nocapture` to read the numbers.
 #[test]
 fn team_call_input_size_against_per_role_tools() -> Result<()> {
     let f = Fixture::try_new()?;
+    let bytes = |specs: &[serde_json::Value]| serde_json::to_vec(specs).unwrap().len();
+    let without = |names: &[&str]| -> Vec<serde_json::Value> {
+        crate::role_tools::specs()
+            .into_iter()
+            .filter(|s| !names.iter().any(|n| s["name"] == *n))
+            .collect()
+    };
+    let library = f.store.roles()?;
     let old = |crew: &CrewConfig| -> usize {
         let lead = crew.orchestrator.as_deref();
         let roles: Vec<_> = crew.roles.iter().enumerate().filter(|(_, r)| lead != Some(r.id.as_str())).map(|(index, role)| {
@@ -1282,23 +1291,28 @@ fn team_call_input_size_against_per_role_tools() -> Result<()> {
                     "purpose":{"type":"string","enum":["work","read_only","review"]}},
                     "required":["instructions","purpose"],"additionalProperties":false}})
         }).collect();
-        let shared = crate::role_tools::specs(false)
-            .into_iter()
-            .skip(1)
-            .collect::<Vec<_>>();
-        serde_json::to_vec(&roles).unwrap().len() + serde_json::to_vec(&shared).unwrap().len()
+        bytes(&roles)
+            + bytes(&without(&[
+                crate::role_tools::CALL,
+                crate::role_tools::PROPOSE,
+            ]))
+    };
+    let before = |crew: &CrewConfig| -> usize {
+        bytes(&without(&[crate::role_tools::PROPOSE])) + super::auto_team::team_roster(crew).len()
     };
     let new = |crew: &CrewConfig| -> usize {
-        serde_json::to_vec(&crate::role_tools::specs(false))
-            .unwrap()
-            .len()
-            + super::auto_team::team_roster(crew).len()
+        let addable =
+            super::auto_team::addable_roster(&library, crew).map_or(0, |line| line.len() + 1);
+        bytes(&crate::role_tools::specs()) + super::auto_team::team_roster(crew).len() + addable
     };
     let all = CrewConfig::starter("All".into(), true)?;
     assert!(
         new(&all) < old(&all),
         "a full team costs less than per-role tools"
     );
+    let propose =
+        bytes(&crate::role_tools::specs()) - bytes(&without(&[crate::role_tools::PROPOSE]));
+    println!("team_propose spec {propose} bytes on every Lead request");
     for crew in f
         .store
         .saved_crews()?
@@ -1307,14 +1321,15 @@ fn team_call_input_size_against_per_role_tools() -> Result<()> {
         .chain([all])
     {
         println!(
-            "{}: per-role tools {} bytes, team_call + roster {} bytes",
+            "{}: per-role tools {} bytes, team_call + roster {} bytes, with team_propose + addable roles {} bytes",
             crew.name,
             old(&crew),
+            before(&crew),
             new(&crew)
         );
     }
-    let auto = serde_json::to_vec(&crate::role_tools::specs(true))?.len()
-        + super::auto_team::library_roster(&f.store.roles()?).len();
-    println!("Auto before approval: team_call + team_propose + library {auto} bytes");
+    let auto =
+        bytes(&crate::role_tools::specs()) + super::auto_team::library_roster(&library).len();
+    println!("Auto before approval: tools + library {auto} bytes");
     Ok(())
 }
