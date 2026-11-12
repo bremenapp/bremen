@@ -693,11 +693,20 @@ fn retired_child_tails_do_not_authorize_new_activity_or_other_sessions() {
 #[test]
 fn only_a_task_bremen_stopped_ends_unobserved() {
     use super::super::subagents::background_end;
-    assert_eq!(background_end(Some("completed"), true), AgentToolStatus::Completed);
+    assert_eq!(
+        background_end(Some("completed"), true),
+        AgentToolStatus::Completed
+    );
     for status in ["killed", "stopped"] {
-        assert_eq!(background_end(Some(status), true), AgentToolStatus::Interrupted);
+        assert_eq!(
+            background_end(Some(status), true),
+            AgentToolStatus::Interrupted
+        );
         assert_eq!(background_end(Some(status), false), AgentToolStatus::Failed);
     }
-    assert_eq!(background_end(Some("failed"), true), AgentToolStatus::Failed);
+    assert_eq!(
+        background_end(Some("failed"), true),
+        AgentToolStatus::Failed
+    );
     assert_eq!(background_end(None, true), AgentToolStatus::Failed);
 }

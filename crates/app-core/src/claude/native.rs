@@ -45,9 +45,6 @@ pub(super) struct NativeState {
     // Keep task and delegation IDs together for late informational frames.
     pub(super) retired_children: VecDeque<(String, String)>,
     pub(super) stop_requests: BTreeMap<String, String>,
-    // Tasks Bremen asked to stop. The acknowledgment can precede the task's
-    // terminal event, so this outlives `stop_requests` until the task retires.
-    pub(super) stopped_tasks: std::collections::HashSet<String>,
     pub(super) next_order: u64,
 }
 pub(super) struct Tool {
@@ -58,6 +55,9 @@ pub(super) struct Tool {
     pub(super) parent: Option<String>,
     // Position among the tool requests Claude sent, in its execution order.
     pub(super) order: u64,
+    // Bremen sent `stop_task` for this tool's background task. Unlike
+    // `stop_requests`, it outlives the acknowledgment until the task ends.
+    pub(super) stopped: bool,
 }
 
 /// The text appended to Claude's default system prompt: the app's lead-in and
@@ -552,6 +552,7 @@ impl ClaudeAttempt {
                         self.native.next_order += 1;
                         self.native.next_order
                     },
+                    stopped: false,
                 },
             );
             if let Some(parent) = &parent {

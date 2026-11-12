@@ -61,7 +61,6 @@ impl ClaudeAttempt {
             self.native.retired_children.push_back((id.into(), parent));
         }
         self.native.unlinked_tasks.remove(id);
-        self.native.stopped_tasks.remove(id);
         while self.native.retired_children.len() > 64 {
             self.native.retired_children.pop_front();
         }
@@ -270,8 +269,7 @@ impl ClaudeAttempt {
                     );
                     if let Some(mut tool) = self.native.tools.remove(&parent) {
                         if let Some(mut run) = tool.run.take() {
-                            run.status =
-                                background_end(status, self.native.stopped_tasks.contains(id));
+                            run.status = background_end(status, tool.stopped);
                             let run = store.record_agent_tool(run)?;
                             self.emit(ClaudeEvent::Tool(run));
                         }
@@ -398,7 +396,11 @@ impl ClaudeAttempt {
             if !self.native.stop_requests.values().any(|id| id == child) {
                 let request = self.wire.request("stop_task", json!({"task_id":child}))?;
                 self.native.stop_requests.insert(request, child.clone());
-                self.native.stopped_tasks.insert(child.clone());
+            }
+        }
+        for parent in self.native.children.values() {
+            if let Some(tool) = self.native.tools.get_mut(parent) {
+                tool.stopped = true;
             }
         }
         Ok(())
