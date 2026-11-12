@@ -487,6 +487,34 @@ impl Store {
         Ok(diff)
     }
 
+    /// What a run of calls changed, from the first call's start snapshot to
+    /// the last one's end. None when either boundary is missing.
+    pub(crate) fn calls_diff(&self, task_id: i64, calls: &[i64]) -> Result<Option<AttemptDiff>> {
+        let (Some(&first), Some(&last)) = (calls.first(), calls.last()) else {
+            return Ok(None);
+        };
+        let start = commits(&self.db, task_id, first)?.start;
+        let end = commits(&self.db, task_id, last)?.end;
+        let (Some(start), Some(end)) = (start, end) else {
+            return Ok(None);
+        };
+        let Some(workspace) = load(&self.db, task_id)? else {
+            return Ok(None);
+        };
+        let lock = Lock::acquire(self)?;
+        let mut diff = compare(
+            &lock,
+            &workspace,
+            last,
+            snapshot_commit(&start)?,
+            snapshot_commit(&end)?,
+        )?;
+        for id in calls {
+            diff.terminal_overlap |= crate::terminal::overlaps(&self.db, task_id, *id)?;
+        }
+        Ok(Some(diff))
+    }
+
     /// The durable restore checkpoint holds a lease from before backup capture until
     /// the resulting fingerprint is committed. Branch refs and HEAD stay put;
     /// only changed files are written and the real index follows HEAD.

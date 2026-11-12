@@ -184,6 +184,12 @@ pub(super) fn build(
             " Report out-of-scope problems as follow-ups; don't fix them."
         });
         push("report_contract", contract);
+        // A fresh Review session sees what earlier reviews left open, by id.
+        if request.purpose == Purpose::Review {
+            if let Some(problems) = store.open_problems(flow.task_id)? {
+                push("blocking_problems", problems);
+            }
+        }
     }
     let mut message_ids = Vec::new();
     let mut exchanges_through = None;
@@ -210,6 +216,9 @@ pub(super) fn build(
     if lead {
         if !resumed {
             push("reports", restored_reports(flow));
+            if let Some(problems) = store.open_problems(flow.task_id)? {
+                push("blocking_problems", problems);
+            }
             if let Some(response) = flow.last_response.as_ref().filter(|response| {
                 *response != &flow.feedback && *response != &request.instructions
             }) {

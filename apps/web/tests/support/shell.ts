@@ -97,6 +97,7 @@ export function view(items: unknown[] = [], extra: Record<string, unknown> = {})
     control: control(),
     thread: { items, deleted: [], total: items.length, head_revision: items.length, has_earlier: false, queued: [], changes_revision: 0 },
     storage: { bytes: null, measured_ms: null, error: null },
+    blocking_problems: [],
     ...extra,
   };
 }

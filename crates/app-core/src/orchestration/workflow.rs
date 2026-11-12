@@ -794,6 +794,15 @@ impl<H: Host> Runner<'_, H> {
                 });
             }
             if let Some(call) = session.take_role_call(store)? {
+                // Recording a finding starts no work, so a queued message or
+                // a stop does not turn it away.
+                if call.name == crate::role_tools::BLOCK {
+                    let result = store.block(attempt, call.arguments);
+                    let success = result.is_ok();
+                    let text = result.unwrap_or_else(|error| error.to_string());
+                    session.role_result(&call.receipt, &text, success)?;
+                    continue;
+                }
                 let superseded = if store.attempt(id)?.stop_requested.is_some() {
                     Some("The user stopped this run. Do not continue or finish it.")
                 } else if store.pending_messages(attempt.task_id)? != 0 {
@@ -950,6 +959,7 @@ impl<H: Host> Runner<'_, H> {
                 flow.next_instruction = None;
                 let crew = store.task_crew_revision(flow.task_id)?;
                 let request = role_request(&crew, flow, &call);
+                let review = request.as_ref().is_ok_and(|r| r.purpose == Purpose::Review);
                 let report = match request {
                     Err(error) => {
                         session.role_result(&call.receipt, &error.to_string(), false)?;
@@ -997,11 +1007,17 @@ impl<H: Host> Runner<'_, H> {
                 };
                 store.save_workflow(flow)?;
                 session.before_role_result(store)?;
-                session.role_result(
-                    &call.receipt,
-                    &super::prompt::role_report(&report),
-                    success,
-                )?;
+                let mut result = super::prompt::role_report(&report);
+                // Bremen's own status of the review's findings, outside the report.
+                if let Some(problems) = review
+                    .then(|| store.problems_status(flow.task_id))
+                    .transpose()?
+                    .flatten()
+                {
+                    result.push_str("\n\n");
+                    result.push_str(&problems);
+                }
+                session.role_result(&call.receipt, &result, success)?;
             }
         }
     }

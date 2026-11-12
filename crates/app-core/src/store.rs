@@ -701,6 +701,7 @@ impl Store {
         crate::attachment::install(&db)?;
         crate::thread::install(&db)?;
         crate::record_book::install(&db)?;
+        crate::blocking_problem::install(&db)?;
         // Retain old records without installing the retired conversation/work schema.
         let legacy_conversations: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations')",

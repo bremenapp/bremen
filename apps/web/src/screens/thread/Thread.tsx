@@ -3,6 +3,7 @@
 // scroll back or ask for the end. New rows and a resized window never decide that.
 import { Fragment, type ComponentChildren } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { catches, LOOP } from "../../app/catches";
 import { stillMotion } from "../../app/flight";
 import type { TaskView } from "../../app/taskView";
 import { useStore } from "../../app/store";
@@ -43,10 +44,28 @@ export function Thread({ task, alone, openRole, result }: {
   const choosingTeam = useStore(task.store, (s) => s.control?.awaiting_team === true);
   const thread = task.thread;
   // A Lead run that ended before it wrote anything has only its name to show.
-  const items = useMemo(
+  const all = useMemo(
     () => thread.items.filter((e) => !("lead" in e.value && !e.value.lead._0.live && e.value.lead._0.blocks.length === 0)),
     [version],
   );
+  // A Review's fix and second look stay folded under it until opened.
+  const problems = useStore(task.store, (s) => s.blockingProblems);
+  const caught = useMemo(() => catches(all, problems), [all, problems]);
+  const [loops, setLoops] = useState(0);
+  const items = useMemo(() => {
+    const hidden = new Set<string>();
+    for (const [id, c] of caught) {
+      if (c.loop && !thread.opened_(id).has(LOOP)) for (const folded of c.loop.ids) hidden.add(folded);
+    }
+    return hidden.size === 0 ? all : all.filter((e) => !hidden.has(e.id));
+  }, [all, caught, loops]);
+  const toggleLoop = (id: string) => {
+    hold();
+    const opened = thread.opened_(id);
+    if (opened.has(LOOP)) opened.delete(LOOP);
+    else opened.add(LOOP);
+    setLoops((n) => n + 1);
+  };
   const turns = useMemo(() => turnFacts(items, running), [items, running]);
   const lastTurn = items[items.length - 1]?.id;
   const lastUser = useMemo(() => items.findLast((e) => "user" in e.value)?.id, [items]);
@@ -453,6 +472,7 @@ export function Thread({ task, alone, openRole, result }: {
             const row = (
               <Row key={entry.id} entry={entry} opened={thread.opened_(entry.id)} continues={continues} joined={joined}
                 doneShown={doneShown} alone={alone} hold={hold} openRole={openRole}
+                caught={caught.get(entry.id)} loopOpen={thread.opened_(entry.id).has(LOOP)} toggleLoop={toggleLoop}
                 leadWorking={leadWorking.has(entry.id)} choosingTeam={choosingTeam && "lead" in entry.value && entry.value.lead._0.live} lastUser={entry.id === lastUser} />
             );
             if (!facts) return row;

@@ -1333,3 +1333,14 @@ fn team_call_input_size_against_per_role_tools() -> Result<()> {
     println!("Auto before approval: tools + library {auto} bytes");
     Ok(())
 }
+
+/// Bytes a Review call receives for `team_block`, the only fixed cost the
+/// tool adds; the Lead's tools are unchanged. Run with `--nocapture`.
+#[test]
+fn team_block_spec_stays_small() {
+    let bytes = serde_json::to_vec(&crate::role_tools::block_spec())
+        .unwrap()
+        .len();
+    println!("team_block spec {bytes} bytes on every Review call");
+    assert!(bytes < 400, "{bytes}");
+}

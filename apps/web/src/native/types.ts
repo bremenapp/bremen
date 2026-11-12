@@ -1193,8 +1193,34 @@ export const TaskUsageReport = obj({
 });
 export type TaskUsageReport = Infer<typeof TaskUsageReport>;
 
+// A problem a Review call found that blocks accepting the work. The Review's
+// own judgment opens it and a later Review's marks it fixed; other notes stay
+// in the report. fix covers the writing calls between those two reviews.
+// Counts are for the problem's file, or every file when it names none, and
+// are nil without both call snapshots or when the calls left that file alone.
+// patch is one unified hunk nearest the line, at most ten changed lines.
+// terminal_overlap: a terminal was open, so the change may include the user's.
+export const BlockingProblem = obj({
+  id: int,
+  opened_by: int,
+  text: str,
+  path: optional(str),
+  line: optional(int),
+  fixed_in: optional(int),
+  fix: optional(obj({
+    roles: arr(str),
+    added: optional(int),
+    removed: optional(int),
+    patch: optional(str),
+    terminal_overlap: bool,
+  })),
+});
+export type BlockingProblem = Infer<typeof BlockingProblem>;
+
 export const TaskViewReply = obj({
   workspace_restore: optional(WorkspaceRestoreStatus),
+  // Every problem of the task, read on each poll; no diff runs on this read.
+  blocking_problems: arr(BlockingProblem),
   // Null only when the poll's report_revision still matches. The client keeps
   // its displayed report; opening a task always receives the complete report.
   report: nullable(TaskUsageReport),

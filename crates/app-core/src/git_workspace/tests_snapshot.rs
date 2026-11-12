@@ -1099,3 +1099,70 @@ fn terminal_overlap_is_reported_after_admission_and_restore_waits_for_session_cl
     assert!(!p.store.attempt_diff(task.id, next.id)?.terminal_overlap);
     Ok(())
 }
+
+#[test]
+fn a_later_review_marks_a_blocking_problem_fixed_with_the_writing_calls_change() {
+    let mut p = Project::new();
+    let task = p.create();
+    fs::write(task.workspace.join("cart.py"), "a\nreturn FLAT\nb\n").unwrap();
+    p.store
+        .reconcile_workspace(task.id, Progress::default())
+        .unwrap();
+    // Role calls carry their Lead; review calls are read-only.
+    let role = |p: &mut Project, writes: bool, edit: Option<&str>| {
+        let mut attempt = start(p, &task, writes);
+        if let Some(text) = edit {
+            fs::write(task.workspace.join("cart.py"), text).unwrap();
+        }
+        finish(p, &attempt);
+        p.store
+            .db
+            .execute(
+                "UPDATE attempts SET data=json_set(data,'$.parent_attempt',0) WHERE id=?1",
+                [attempt.id],
+            )
+            .unwrap();
+        attempt.parent_attempt = Some(0);
+        if !writes {
+            attempt.assignment.purpose = Some(Purpose::Review);
+        }
+        attempt
+    };
+    let first = role(&mut p, false, None);
+    let found = |text: &str| serde_json::json!({"problem": text, "path": "cart.py", "line": 2});
+    p.store
+        .block(&first, found("Empty carts pay shipping"))
+        .unwrap();
+    let id = p.store.blocking_problems(task.id).unwrap()[0].id;
+    let fixed = serde_json::json!({ "fixed": id });
+    assert!(p.store.block(&first, fixed.clone()).is_err());
+    assert!(p
+        .store
+        .block(&first, serde_json::json!({"problem": "two\nlines"}))
+        .is_err());
+    assert!(p
+        .store
+        .problems_status(task.id)
+        .unwrap()
+        .unwrap()
+        .contains(&format!("#{id} cart.py:2 Empty carts pay shipping")));
+
+    role(&mut p, true, Some("a\nreturn 0 if empty else FLAT\nb\n"));
+    let second = role(&mut p, false, None);
+    p.store.block(&second, fixed.clone()).unwrap();
+    assert!(p.store.block(&second, fixed).is_err());
+    let problem = &p.store.blocking_problems(task.id).unwrap()[0];
+    assert_eq!(problem.fixed_in, Some(second.id));
+    let fix = problem.fix.as_ref().unwrap();
+    assert_eq!(fix.roles, ["Coding"]);
+    assert_eq!((fix.added, fix.removed), (Some(1), Some(1)));
+    assert_eq!(
+        fix.patch.as_deref(),
+        Some("@@ -1,3 +1,3 @@\n a\n-return FLAT\n+return 0 if empty else FLAT\n b")
+    );
+    assert_eq!(
+        p.store.problems_status(task.id).unwrap().as_deref(),
+        Some("No blocking problems from reviews are open.")
+    );
+    assert_eq!(p.store.open_problems(task.id).unwrap(), None);
+}
