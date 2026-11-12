@@ -277,6 +277,19 @@ fn metadata_probe_skips_system_events_before_the_initialize_reply() -> Result<()
 }
 
 #[test]
+fn a_signed_out_account_is_classified_as_signed_out() {
+    // Claude Code 2.1.305 with an empty configuration directory.
+    let error = protocol::account(&json!({"account":{
+        "apiProvider":"firstParty", "tokenSource":"none"
+    }}))
+    .unwrap_err();
+    assert_eq!(
+        crate::LeadStopReason::from_error(&error),
+        crate::LeadStopReason::SignedOut
+    );
+}
+
+#[test]
 fn fast_metadata_probes_confirm_child_cleanup_on_success_and_failure() -> Result<()> {
     let root = tempfile::tempdir()?;
     let exe = root.path().join("claude");

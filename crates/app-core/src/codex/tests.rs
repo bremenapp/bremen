@@ -1775,7 +1775,7 @@ fn runtime_failures_block_discovery_and_recheck_before_thread_start() {
     p.mode("version-0.159.3");
     let error = CodexDiscovery::read(&mut p.store, &executable, &workspace).unwrap_err();
     assert!(error.to_string().contains("0.159.3"));
-    assert!(error.to_string().contains("tested versions: 0.166.0"));
+    assert!(error.to_string().contains("Tested versions: 0.166.0"));
 }
 
 #[test]

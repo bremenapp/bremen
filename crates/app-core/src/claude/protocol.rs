@@ -30,7 +30,10 @@ pub(super) fn account(v: &Value) -> Result<(String, String)> {
             .is_none_or(|v| v.is_null() || v.as_str() == Some("none")),
         "Claude API billing is unsupported"
     );
-    if a.get("subscriptionType").is_some_and(Value::is_null) {
+    // A signed-out CLI reports no token source and omits the subscription.
+    if a.get("subscriptionType").is_some_and(Value::is_null)
+        || a.get("tokenSource").and_then(Value::as_str) == Some("none")
+    {
         return Err(crate::LeadStopReason::SignedOut.into());
     }
     let plan = text(a, "subscriptionType")?;
