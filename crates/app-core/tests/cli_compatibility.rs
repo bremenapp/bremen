@@ -164,7 +164,8 @@ fn connection_checks_capabilities_without_model_turns() -> Result<()> {
             );
             let message = format!("{error:#}");
             assert!(message.contains(missing), "{mode}: {message}");
-            assert!(message.contains("tested versions:"), "{message}");
+            // Every failure here runs a tested version, so the version is not the cause.
+            assert!(!message.contains("Tested versions"), "{message}");
             assert!(!message.contains("provider event stream closed"));
         }
         let directory = client.executable.parent().unwrap();
