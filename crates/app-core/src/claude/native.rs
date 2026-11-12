@@ -45,6 +45,9 @@ pub(super) struct NativeState {
     // Keep task and delegation IDs together for late informational frames.
     pub(super) retired_children: VecDeque<(String, String)>,
     pub(super) stop_requests: BTreeMap<String, String>,
+    // Tasks Bremen asked to stop. The acknowledgment can precede the task's
+    // terminal event, so this outlives `stop_requests` until the task retires.
+    pub(super) stopped_tasks: std::collections::HashSet<String>,
     pub(super) next_order: u64,
 }
 pub(super) struct Tool {

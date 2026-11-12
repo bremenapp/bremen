@@ -10,6 +10,17 @@ pub(super) fn is_tool(name: &str) -> bool {
     matches!(name, "Agent" | "Task")
 }
 
+/// How a background task's terminal status records its run. A task Bremen
+/// stopped while cleaning up the call was cut short, not failed: its result
+/// stays unobserved. A task that fails on its own is still a failure.
+pub(super) fn background_end(status: Option<&str>, stopped_by_bremen: bool) -> AgentToolStatus {
+    match status {
+        Some("completed") => AgentToolStatus::Completed,
+        Some("killed" | "stopped") if stopped_by_bremen => AgentToolStatus::Interrupted,
+        _ => AgentToolStatus::Failed,
+    }
+}
+
 pub(super) fn valid_request(input: &Value) -> bool {
     input.is_object()
         && input
@@ -50,6 +61,7 @@ impl ClaudeAttempt {
             self.native.retired_children.push_back((id.into(), parent));
         }
         self.native.unlinked_tasks.remove(id);
+        self.native.stopped_tasks.remove(id);
         while self.native.retired_children.len() > 64 {
             self.native.retired_children.pop_front();
         }
@@ -258,11 +270,8 @@ impl ClaudeAttempt {
                     );
                     if let Some(mut tool) = self.native.tools.remove(&parent) {
                         if let Some(mut run) = tool.run.take() {
-                            run.status = if status == Some("completed") {
-                                AgentToolStatus::Completed
-                            } else {
-                                AgentToolStatus::Failed
-                            };
+                            run.status =
+                                background_end(status, self.native.stopped_tasks.contains(id));
                             let run = store.record_agent_tool(run)?;
                             self.emit(ClaudeEvent::Tool(run));
                         }
@@ -389,6 +398,7 @@ impl ClaudeAttempt {
             if !self.native.stop_requests.values().any(|id| id == child) {
                 let request = self.wire.request("stop_task", json!({"task_id":child}))?;
                 self.native.stop_requests.insert(request, child.clone());
+                self.native.stopped_tasks.insert(child.clone());
             }
         }
         Ok(())
