@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { usageFor } from "../src/app/effort";
+import { connectionFailure } from "../src/app/model";
 import type { ClientConfiguration, TaskUsageReport } from "../src/native/types";
 import { providerColors } from "../src/ui/common";
 import { AppModel, hidden, opened, providers, quiet, setup, track, pane } from "./support/app";
@@ -328,4 +329,38 @@ test("a repeated open while one is starting sends one open", async () => {
   while (host.count("open") > 0) await host.reply("open", home());
   await Promise.all([first, second]);
   await model.shutdown();
+});
+
+test("a failed connection shows its reason on its own row until the user asks again", async () => {
+  const progress = (provider: string, stage: string, error?: string) =>
+    ({ provider, stage, stages: ["finding_executable", stage], error, inheritance: [] });
+  const verified = "Claude Code 9.0.0 cannot connect because CLI version metadata could not be verified; tested versions: 2.1.0.";
+  const failed = home({ connection: progress("claude", "failed", verified) });
+  const host = quiet(setup());
+  const model = await opened(host, failed);
+  const reason = (provider: string) => connectionFailure(model.store.state, provider);
+  assert.equal(reason("claude"), verified);
+  assert.equal(reason("codex"), null);
+  // Asking again hides the old reason before the host answers.
+  model.beginConnection("claude");
+  assert.equal(host.request("begin_connection").provider, "claude");
+  assert.equal(reason("claude"), null);
+  await host.reply("begin_connection", home({ connection: progress("claude", "checking_login") }));
+  assert.equal(reason("claude"), null);
+  host.auto.home = () => home({ connection: progress("claude", "failed", "Could not find the Claude CLI.") });
+  model.refreshHome();
+  await waitFor(() => reason("claude") === "Could not find the Claude CLI.", "the new reason");
+  host.auto.home = () => home({ connection: progress("claude", "cancelled") });
+  model.refreshHome();
+  await waitFor(() => model.store.state.home?.connection?.stage === "cancelled", "cancelled");
+  assert.equal(reason("claude"), null);
+  // A refused request leaves the last check's reason, beside the request's own error.
+  host.auto.home = () => failed;
+  model.refreshHome();
+  await waitFor(() => reason("claude") === verified, "the first reason");
+  delete host.auto.home;
+  model.beginConnection("claude");
+  await host.fail("begin_connection", "Another connection check is running.");
+  assert.equal(reason("claude"), verified);
+  assert.equal(model.store.state.error, "Another connection check is running.");
 });

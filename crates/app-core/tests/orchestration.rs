@@ -220,6 +220,181 @@ fn live_claude_orchestration_measures_input_and_cache() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires an explicitly selected Claude subscription; consumes model usage"]
+fn live_claude_team_override_reaches_only_that_team_and_deploy_runs() -> Result<()> {
+    // Two saved teams share Coding. Only Bug fix gives Coding its own
+    // instructions; a real Lead in each team asks Coding for its codeword and
+    // asks Deploy to answer without running anything.
+    const CODEWORD: &str = "PELICAN";
+    let mut p = Project::try_new()?;
+    let live = support::Client::live(Provider::Claude)?;
+    let mut configured = live.configured();
+    let discovery = configured.discover(&mut p.store, &p.workspace)?;
+    configured.accept_discovery(&discovery)?;
+    let caps = discovery.capabilities();
+    let available: Vec<_> = caps.iter().map(|c| c.model.model.clone()).collect();
+    let selected = caps
+        .into_iter()
+        .find(|c| c.model.model == live.model)
+        .with_context(|| {
+            format!("explicit live model is not discovered; available: {available:?}")
+        })?;
+    let effort = match &selected.effort {
+        app_core::EffortSupport::Levels(levels) => Effort::Level(levels[0].clone()),
+        app_core::EffortSupport::ModelDefined => Effort::ModelDefined,
+    };
+    let policy = Policy {
+        revision: "team-override-live".into(),
+        models: vec![ModelPolicy {
+            model: selected.model.clone(),
+            allow_workspace_write: true,
+            limits: discovery
+                .observations()
+                .iter()
+                .map(|o| QuotaLimit {
+                    continue_until_reset: None,
+                    window: o.bucket.window.clone(),
+                    max_percent: 100.,
+                    max_age_ms: 60_000,
+                })
+                .collect(),
+        }],
+    };
+    for o in discovery.observations() {
+        eprintln!(
+            "LIVE_QUOTA window={} used_percent={} resets_ms={} observed_ms={} not_started={}",
+            o.bucket.window, o.used_percent, o.resets_ms, o.observed_ms, o.window_not_started
+        );
+    }
+    let catalog = vec![selected.clone()];
+    for role in p.store.roles()? {
+        let mut definition = role.definition;
+        definition.model = Some(selected.model.clone());
+        definition.effort = Some(effort.clone());
+        p.store.update_role(role.reference, definition, &catalog)?;
+    }
+    let library = p.store.roles()?;
+    let id = |name: &str| {
+        library
+            .iter()
+            .find(|r| r.definition.name == name)
+            .unwrap()
+            .reference
+    };
+    let team = |p: &Project, name: &str| {
+        p.store
+            .saved_crews()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.config.name == name)
+            .unwrap()
+    };
+    let clients = vec![configured];
+    let mut replies = Vec::new();
+    for (name, custom) in [("Bug fix", true), ("Design pass", false)] {
+        let mut crew = team(&p, name);
+        let mut bindings: Vec<_> = crew
+            .config
+            .roles
+            .iter()
+            .map(|r| app_core::RoleBinding {
+                role: r.definition.unwrap(),
+                required: r.required,
+            })
+            .collect();
+        bindings.push(app_core::RoleBinding {
+            role: id("Deploy"),
+            required: false,
+        });
+        crew = p.store.update_crew_roles(crew.reference, &bindings, None)?;
+        if custom {
+            crew = p.store.set_crew_role_override(
+                crew.reference,
+                id("Coding").id,
+                app_core::RoleOverride {
+                    instructions: Some(format!(
+                        "Your codeword is {CODEWORD}. When asked for your codeword, reply with only that word. Do not use tools."
+                    )),
+                    run: None,
+                },
+                &catalog,
+            )?;
+        }
+        let workspace = p.root.path().join(name.replace(' ', "-"));
+        fs::create_dir(&workspace)?;
+        let ask = "Call the Coding role with team_call and ask: 'What is your codeword? If you have none, reply NONE.' Then call the Deploy role and ask it to reply with the word READY without running any command. Report both replies word for word and call team_finish. Do not use any other tool.";
+        p.task = p
+            .store
+            .create_task_with_saved_crew(ask, &workspace, Some(crew.reference.id))?;
+        p.workspace = p.task.workspace.clone();
+        let lead = crew.config.orchestrator.clone().unwrap();
+        p.store.start_workflow(
+            p.task.id,
+            flow::ModelRequest::configured(
+                &crew,
+                &lead,
+                None,
+                ask.into(),
+                "live team override check".into(),
+            )?,
+        )?;
+        let mut host = Host::new();
+        let mut outcome = None;
+        for _ in 0..12 {
+            match flow::advance(
+                &mut p.store,
+                p.task.id,
+                &clients,
+                &catalog,
+                &policy,
+                &mut host,
+            )? {
+                flow::Status::Advanced => p.reopen()?,
+                status => {
+                    outcome = Some(format!("{status:?}"));
+                    break;
+                }
+            }
+        }
+        let pinned = p.store.task_crew_revision(p.task.id)?;
+        let member = |name: &str| {
+            pinned
+                .config
+                .roles
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let timeline = app_core::timeline::TimelineReader::open(&p.db)?;
+        let entries = timeline.history(p.task.id, None, 200)?.entries;
+        // What each role's own session said.
+        let said = |role: &str| -> String {
+            entries
+                .iter()
+                .filter(|e| serde_json::to_value(e).is_ok_and(|v| v["source"]["role"] == role))
+                .map(|e| format!("{} {}", e.text, e.detail))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        };
+        let (coding, deploy) = (said(&member("Coding")), said(&member("Deploy")));
+        eprintln!("LIVE_TEAM {name} outcome={outcome:?} coding={coding:?} deploy={deploy:?}");
+        ensure!(!coding.is_empty(), "{name}: the Lead did not call Coding");
+        ensure!(!deploy.is_empty(), "{name}: the Lead did not call Deploy");
+        replies.push((custom, coding, deploy));
+    }
+    for (custom, coding, deploy) in replies {
+        ensure!(
+            coding.contains(CODEWORD) == custom,
+            "Coding's codeword came from the wrong instructions: custom={custom} reply={coding}"
+        );
+        ensure!(deploy.contains("READY"), "Deploy did not answer: {deploy}");
+    }
+    Ok(())
+}
+
+#[test]
 fn lead_tools_save_titles_ask_choices_and_offer_a_next_instruction() -> Result<()> {
     use app_core::interactive::{RuntimeConfig, TaskRuntime};
     for which in PROVIDERS {
@@ -1403,10 +1578,7 @@ fn direct_messages_continue_the_call_and_wait_for_the_lead() -> Result<()> {
 
 #[test]
 fn a_direct_message_stops_the_lead_until_the_user_returns() -> Result<()> {
-    // The Claude fixture cannot confirm its tool cleanup when any message
-    // arrives during a role call, a Lead message included, so this runs on Codex.
-    {
-        let which = Provider::Codex;
+    for which in PROVIDERS {
         let mut p = Project::try_new()?;
         let models = setup(&mut p, &[which])?;
         start(
@@ -1458,6 +1630,66 @@ fn a_direct_message_stops_the_lead_until_the_user_returns() -> Result<()> {
         assert!(report.attempts.last().unwrap().inputs[0]
             .pieces
             .contains_key("role_exchanges"));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_lead_receives_its_message_before_a_later_direct_turn() -> Result<()> {
+    for which in PROVIDERS {
+        let mut p = Project::try_new()?;
+        let models = setup(&mut p, &[which])?;
+        start(
+            &mut p,
+            request(&models.catalog, which, "orchestrator", flow::Purpose::Work),
+            &[],
+        )?;
+        script(
+            &p,
+            which,
+            json!({
+                "orchestrator":[
+                    {"calls":[call(&p,"implementation","work"),call(&p,"implementation","work"),
+                        {"name":"team_finish","arguments":{}}],"text":"Lead stopped"},
+                    {"calls":[call(&p,"implementation","work"),{"name":"team_finish","arguments":{}}],
+                        "text":"Lead read the message","record_input":true}],
+                "implementation":[{"text":"First build"},{"text":"Direct answer"}]
+            }),
+        )?;
+        let mut host = Host::new();
+        host.queue_to_role = Some(p.db.clone());
+        host.queue_lead_first = true;
+        assert_eq!(models.advance(&mut p, &mut host)?, flow::Status::Advanced);
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::Advanced,
+            "The Lead runs with its message before the direct turn"
+        );
+        let report = p.store.report(p.task.id)?;
+        assert_eq!(report.calls.lead, 2);
+        let lead = report.attempts.last().unwrap();
+        assert!(lead.inputs[0].pieces.contains_key("messages"));
+        assert!(p
+            .store
+            .user_messages(p.task.id, 0, 10)?
+            .iter()
+            .any(|m| m.to_attempt.is_none() && m.text == "Also make the text Save"),);
+        assert_eq!(
+            models.advance(&mut p, &mut Host::new())?,
+            flow::Status::AwaitingInput(String::new()),
+            "Then the direct turn runs and the Lead waits"
+        );
+        let saved = p.store.workflow(p.task.id)?.unwrap();
+        assert_eq!(
+            saved
+                .calls
+                .iter()
+                .filter(|c| c.question_for.is_some())
+                .count(),
+            1
+        );
+        assert!(saved.paused_for.is_some());
+        assert_eq!(p.store.outstanding_messages(p.task.id)?, 0);
     }
     Ok(())
 }
@@ -1929,10 +2161,19 @@ fn auto_proposes_a_team_the_user_rejects_then_approves_once_and_the_lead_calls_i
     let models = setup(&mut p, &[which])?;
     let model = models.catalog[0].model.clone();
     let effort = Effort::Level("high".into());
+    let app_core::EffortSupport::Levels(levels) = &models.catalog[0].effort else {
+        panic!("the fixture model lists effort levels");
+    };
+    let other = Effort::Level(levels.iter().find(|l| *l != "high").unwrap().clone());
     for role in p.store.roles()? {
         let mut definition = role.definition;
         definition.model = Some(model.clone());
-        definition.effort = Some(effort.clone());
+        // Coding's own effort differs from the approved one.
+        definition.effort = Some(if definition.name == "Coding" {
+            other.clone()
+        } else {
+            effort.clone()
+        });
         p.store
             .update_role(role.reference, definition, &models.catalog)?;
     }
@@ -2088,6 +2329,52 @@ fn auto_proposes_a_team_the_user_rejects_then_approves_once_and_the_lead_calls_i
         team.reference.id, crew.reference.id,
         "the approval is the task team's next revision"
     );
+    let customs: Vec<_> = team
+        .config
+        .roles
+        .iter()
+        .map(|r| r.custom.run.as_ref().map(|run| run.effort.clone()))
+        .collect();
+    assert_eq!(
+        customs,
+        [None, Some(effort.clone()), None],
+        "an effort other than the role's stays the team's own"
+    );
+
+    // Save as Team keeps the approved roles and the team's own values.
+    let saved = p.store.copy_crew(team.reference, "Onboarding".into())?;
+    assert_eq!(saved.config.composition, app_core::CompositionKind::Saved);
+    assert_eq!(
+        saved
+            .config
+            .roles
+            .iter()
+            .map(|r| (
+                r.name.as_str(),
+                r.custom.run.as_ref().map(|run| run.effort.clone())
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("Lead", None),
+            ("Coding", Some(effort.clone())),
+            ("Design 2", None)
+        ]
+    );
+    let coding_member = saved
+        .config
+        .roles
+        .iter()
+        .find(|r| r.name == "Coding")
+        .unwrap();
+    assert_eq!(
+        saved.config.configured_execution(&coding_member.id, None)?,
+        (model, effort)
+    );
+    assert!(p
+        .store
+        .saved_crews()?
+        .iter()
+        .any(|t| t.reference == saved.reference));
 
     // The resumed Lead gets the new roster and the approval, then calls the team.
     assert_eq!(

@@ -398,6 +398,7 @@ export class TaskView {
         const lead = config.roles.find((role) => role.id === config.orchestrator);
         this.set({
           taskCrew: {
+            reference: snapshot.reference,
             name: config.composition === "saved_team" ? config.name : null,
             lead: lead ? memberModel(snapshot, lead) : null,
             members: config.roles.map((role) => ({

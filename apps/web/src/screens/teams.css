@@ -21,12 +21,18 @@
 .team-columns { display: flex; padding-bottom: 11px; border-bottom: 1px solid var(--rule); font-size: 12px; color: var(--fog); }
 .team-role-column { flex: 1; padding-left: 58px; }
 .team-model-column { width: 248px; flex: none; display: flex; align-items: center; }
-.team-role { height: 58px; display: flex; align-items: center; border-bottom: 1px solid var(--rule); }
-.team-role > .role-tile { margin-right: 30px; }
+.team-role-block { border-bottom: 1px solid var(--rule); }
+.team-role { height: 58px; display: flex; align-items: center; }
+.team-role-open { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; text-align: left; }
+.team-role-open > .role-tile { margin-right: 30px; }
 .team-role-name { font-size: 16px; font-weight: 500; }
+/* The team's own values: a pencil after the name. */
+.team-role-own { margin-left: 8px; display: inline-flex; color: var(--fog); }
+.team-role-edit { padding: 0 0 18px 58px; }
+.team-role-edit .role-field:last-of-type { border-bottom: 0; }
 /* Remove shows on hover; the keyboard reaches it as well. */
 .team-remove { opacity: 0; }
-.team-role:hover .team-remove, .team-remove:focus-visible { opacity: 1; }
+.team-role-block:hover .team-remove, .team-remove:focus-visible { opacity: 1; }
 .team-add { margin-top: 18px; }
 .role-page { max-width: 816px; padding: 34px 48px 32px; }
 .role-head { display: flex; align-items: center; gap: 12px; }

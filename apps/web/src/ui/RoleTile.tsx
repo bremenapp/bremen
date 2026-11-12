@@ -19,6 +19,7 @@ const OUTLINES: Record<RoleSymbol, string> = {
   flask: "M6 2h4M6.8 2v4.2L3 12.6c-.5.9.1 1.9 1.1 1.9h7.8c1 0 1.6-1 1.1-1.9L9.2 6.2V2M4.8 10h6.4",
   book: "M2.5 3.5c2-.8 3.8-.6 5.5.8 1.7-1.4 3.5-1.6 5.5-.8v9c-2-.8-3.8-.6-5.5.8-1.7-1.4-3.5-1.6-5.5-.8zM8 4.3v9",
   bug: "M8 5a3 3 0 0 1 3 3v2a3 3 0 0 1-6 0V8a3 3 0 0 1 3-3zM6.5 5a1.5 1.5 0 0 1 3 0M2.5 8.5H5M11 8.5h2.5M3 5.5 5 7M13 5.5 11 7M3 12l2-1M13 12l-2-1",
+  rocket: "M8 1.6c2.1 1.5 3.1 3.8 3.1 6.6v2.9H4.9V8.2c0-2.8 1-5.1 3.1-6.6zM4.9 8.8 2.7 11.2v2l2.2-1.2M11.1 8.8l2.2 2.4v2l-2.2-1.2M6.9 13.3 8 14.6l1.1-1.3",
 };
 
 export function RoleMark({ symbol, size = 14, color = "currentColor" }: {
@@ -76,6 +77,14 @@ function drawing(symbol: RoleSymbol): JSX.Element | null {
         <>
           <circle class="sa" cx="6.9" cy="6.9" r="3.7" fill="none" stroke-width="1.4" />
           <path class="sb" {...line} stroke-width="1.8" d="M9.7 9.7 13 13" />
+        </>
+      );
+    case "rocket": // Deploy.
+      return (
+        <>
+          <path class="b" d="M4.9 8.6 2.6 11.1v2.3l2.3-1.1zM11.1 8.6l2.3 2.5v2.3l-2.3-1.1zM6.7 12.4h2.6L8 14.8z" />
+          <path class="a" d="M8 1.4c2.2 1.5 3.3 3.9 3.3 6.8v3.4H4.7V8.2c0-2.9 1.1-5.3 3.3-6.8z" />
+          <circle class="cut" cx="8" cy="6.6" r="1.25" />
         </>
       );
     case "flask":

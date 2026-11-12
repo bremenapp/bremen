@@ -144,6 +144,34 @@ fn task_roles_reject_unapplied_tool_rules_before_input_including_on_resume() {
 }
 
 #[test]
+fn a_resumed_role_accepts_the_report_of_a_task_its_previous_process_left_running() {
+    let mut p = role_attempt(true);
+    p.mode("resume-leftover-task");
+    let mut session = connect(&mut p);
+    assert!(!session.state.protocol_failed);
+    assert!(!session.state.external_writers_possible);
+    finish_native_turn(&mut p, &mut session);
+    assert!(session.close(&mut p.store).unwrap().confirmed());
+}
+
+#[test]
+fn leftover_task_reports_are_rejected_outside_their_resumed_form() {
+    for (resumed, mode) in [
+        (false, "resume-leftover-task"),
+        (true, "resume-leftover-task-running"),
+        (true, "resume-leftover-task-model-turn"),
+    ] {
+        let mut p = role_attempt(resumed);
+        p.mode(mode);
+        assert!(
+            ClaudeAttempt::connect_native(&mut p.store, p.attempt.id, &p.discovery).is_err(),
+            "{mode}, resumed={resumed}"
+        );
+        assert!(!p.root.path().join("submitted").exists());
+    }
+}
+
+#[test]
 fn task_roles_init_tool_mismatch_fails_the_protocol_including_on_resume() {
     for resumed in [false, true] {
         for name in crate::claude::native::ROLE_DISALLOWED_TOOLS {

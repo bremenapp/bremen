@@ -225,7 +225,7 @@ impl Connection {
                     discovery,
                 })
             }))
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("CLI connection verification stopped")));
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("The connection check stopped. Try again.")));
             let _ = sender.send(result);
             crate::bridge::changed();
         }));
@@ -236,7 +236,7 @@ impl Connection {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return None,
             Err(mpsc::TryRecvError::Disconnected) => {
-                Err(anyhow::anyhow!("CLI connection verification stopped"))
+                Err(anyhow::anyhow!("The connection check stopped. Try again."))
             }
         };
         self.result = None;
@@ -380,7 +380,10 @@ fn resolve(
     for directory in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
         candidates.push(Path::new(directory).join(name));
     }
-    candidates.into_iter().find(|p| executable(p)).with_context(|| format!("Could not find the {name} CLI. Check installation and sign-in, or specify the executable path."))
+    candidates
+        .into_iter()
+        .find(|p| executable(p))
+        .with_context(|| format!("Could not find the {name} CLI. Install it, then try again."))
 }
 pub(super) fn find_executable(provider: Provider, explicit: Option<&Path>) -> Result<PathBuf> {
     resolve(

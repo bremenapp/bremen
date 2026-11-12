@@ -61,7 +61,7 @@ permission_mode = sys.argv[len(sys.argv)-1-list(reversed(sys.argv)).index('--per
 disallowed_tools=sys.argv[sys.argv.index('--disallowedTools')+1].split(',') if '--disallowedTools' in sys.argv else []
 native_tools=[name for name in ['Read','Write','Edit','Glob','Grep','Bash','Agent','Skill','ToolSearch','AskUserQuestion','WebFetch','WebSearch','Artifact','ArtifactCheck','ArtifactComments','ArtifactData','Workflow','ScheduleWakeup','ListAgents','SendMessage','ReportFindings'] if name not in disallowed_tools]
 sdk_servers=[]
-model='fixture-model';turn=int(saved.read_text()) if resumed else 0;local_turn=0;active=False;turn_id=None;final_answer='';usage_reads=0;cancel_file_sent=False
+model='fixture-model';turn=int(saved.read_text()) if resumed else 0;local_turn=0;active=False;turn_id=None;final_answer='';usage_reads=0;cancel_file_sent=False;leftover_sent=False
 def workflow():
  plan=json.loads((root/'workflow.json').read_text()) if (root/'workflow.json').exists() else {}
  return plan[min(local_turn-1,len(plan)-1)] if isinstance(plan,list) else plan
@@ -202,6 +202,8 @@ def next_crew_call():
  name='mcp__app_team__'+crew_call['name'];args=crew_call.get('arguments',{})
  send({'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{'model':model,'content':[{'type':'tool_use','id':crew_key,'name':name,'input':args}]}})
  send({'type':'control_request','request_id':'crew-permission-'+str(crew_serial),'request':{'subtype':'can_use_tool','tool_name':name,'tool_use_id':crew_key,'input':args}})
+def crew_result(is_error,content,structured):
+ send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':crew_key,'is_error':is_error,'content':content}]},'tool_use_result':structured})
 
 # A logged-in CLI asks its UI to redraw before answering anything.
 if session=='metadata':send({'type':'system','subtype':'ui_invalidate','event':'ui.render','uuid':'fixture-ui','session_id':'fixture-ui'})
@@ -210,13 +212,19 @@ for line in sys.stdin:
  m=json.loads(line)
  if m['type']=='control_response':
   if m['response']['request_id'].startswith('crew-permission-'):
-   if m['response'].get('response',{}).get('behavior')=='allow':
+   decision=m['response'].get('response',{})
+   if decision.get('behavior')=='allow':
     send({'type':'control_request','request_id':'crew-call-'+str(crew_serial),'request':{'subtype':'mcp_message','server_name':'app_team','message':{'jsonrpc':'2.0','id':crew_serial,'method':'tools/call','params':{'name':crew_call['name'],'arguments':crew_call.get('arguments',{})}}}})
-   else:complete(True)
+   else:
+    # Claude Code 2.1.305 answers a denied tool with an error tool_result. A plain
+    # denial lets the model go on; one with interrupt ends the turn in an error.
+    message=decision.get('message','');crew_result(True,message,'Error: '+message)
+    if decision.get('interrupt'):complete(True)
+    else:next_crew_call()
   if m['response']['request_id'].startswith('crew-call-'):
    import crew_fixture
    result=m['response']['response']['mcp_response']['result'];crew_fixture.record(root,result)
-   send({'type':'user','session_id':session,'parent_tool_use_id':None,'message':{'role':'user','content':[{'type':'tool_result','tool_use_id':crew_key,'is_error':result.get('isError',False),'content':result['content']}]},'tool_use_result':{}})
+   crew_result(result.get('isError',False),result['content'],{})
    next_crew_call()
   if m['response']['request_id'].startswith('native-request-'):
    (state/'native-reply.pending').write_text(json.dumps(m))
@@ -303,10 +311,18 @@ for line in sys.stdin:
   if 'app_team' in sdk_servers and mode()!='no-crew-tools':
    send({'type':'control_request','request_id':'crew-list-'+str(i),'request':{'subtype':'mcp_message','server_name':'app_team','message':{'jsonrpc':'2.0','id':1,'method':'tools/list'}}})
   (state/'initialize').write_text(json.dumps(r))
+  # Claude Code 2.1.305 on --resume: a background task the previous process
+  # left running is reported stopped, then closed by a result without a model turn.
+  leftover=mode().startswith('resume-leftover-task') and not leftover_sent;leftover_sent=True
+  if leftover:send({'type':'system','subtype':'task_notification','session_id':session,'task_id':'leftover','tool_use_id':'toolu_leftover','status':'running' if mode().endswith('-running') else 'stopped','output_file':'','summary':"Background shell command didn't finish before the previous session ended"})
   if mode() in ['fast-model-specific','fast-model-probe-fails']:
    with (state/'metadata-models').open('a') as log:log.write(model+'\n')
   fast_supported=mode() in ['fast-enabled','fast-fallback','fast-fallback-no-retry','fast-missing-extra'] or (mode() in ['fast-model-specific','fast-model-probe-fails'] and model=='opus-fast')
   reply(i,{'fast_mode_state':'on' if settings.get('fastMode') and fast_supported else 'off','fast_mode_disabled_reason':None if fast_supported else ('model_not_allowed' if mode() in ['fast-model-specific','fast-model-probe-fails'] else 'unknown'),'current_permission_mode':'bypassPermissions' if mode()=='wrong-permission-mode' else permission_mode,'account':{'email':account_identity(),'organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':None if mode()=='signed-out' else 'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
+  if leftover:
+   init()
+   send({'type':'result','uuid':'leftover-result','session_id':session,'subtype':'success','is_error':False,'num_turns':1 if mode().endswith('-model-turn') else 0,'origin':{'kind':'task-notification'},'modelUsage':{},'result':''})
+   init()
  elif name=='get_binary_version':reply(i,{'version':'2.0.0' if mode()=='old' else fixture_version})
  elif name=='get_skills_dialog':reply(i,{} if mode()=='missing-skills' else {'skills':[{'name':'app-fixture-skill','source':'project','state':'on','advertised':True}] if mode()=='native-skill' else []})
  elif name=='get_hooks_listing':reply(i,{'policy':{'allDisabled':True,'policyHookCount':1 if mode()=='hooks' else 0},'safeMode':{}})

@@ -836,6 +836,42 @@ fn changed_workspace_requires_explicit_acceptance_and_preserves_queued_input() -
 }
 
 #[test]
+fn a_direct_turn_that_failed_to_start_can_run_again() -> Result<()> {
+    let (_root, mut controller, _) = fixture()?;
+    let run = |controller: &mut TaskController| -> Result<()> {
+        let s = controller.snapshot()?;
+        controller.apply(Action::Run {
+            session: s.session,
+            revision: s.revision,
+            workflow_revision: s.workflow_revision,
+        })
+    };
+    let id = controller.task_id;
+    // A direct message paused the Lead, then its turn failed before running.
+    let mut flow = controller.store.workflow(id)?.unwrap();
+    flow.action = flow::Action::Ask {
+        question: String::new(),
+    };
+    crate::orchestration::storage::update(&controller.store.db, &mut flow)?;
+    crate::store::state(&controller.store.db, id, TaskState::Waiting)?;
+    assert!(
+        !controller.snapshot()?.can_run,
+        "Without a direct turn, the paused Lead waits for the user"
+    );
+    assert!(run(&mut controller).is_err());
+    flow.direct = Some(crate::orchestration::direct::DirectTurn {
+        id: flow.revision,
+        call: 1,
+        request: flow.source.clone(),
+        state: TaskState::Waiting,
+    });
+    crate::orchestration::storage::update(&controller.store.db, &mut flow)?;
+    assert!(controller.snapshot()?.can_run);
+    run(&mut controller)?;
+    Ok(())
+}
+
+#[test]
 fn completed_workspace_conflict_disables_role_questions() -> Result<()> {
     let (_root, controller, _) = fixture()?;
     let id = controller.task_id;

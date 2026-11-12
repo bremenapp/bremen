@@ -1955,6 +1955,18 @@ impl ClaudeAttempt {
         if self.last_result.as_deref() == Some(result_id) {
             return Ok(());
         }
+        // On --resume the CLI closes its report of a task the previous process
+        // left running (see `child_system`) with a result that ran no model
+        // turn. It belongs to no Bremen turn.
+        if self.state.resumed
+            && self.state.turns_started == 0
+            && v.pointer("/origin/kind").and_then(Value::as_str) == Some("task-notification")
+            && v.get("user_message_uuid").is_none()
+            && v.get("num_turns").and_then(Value::as_u64) == Some(0)
+            && v.get("is_error").and_then(Value::as_bool) == Some(false)
+        {
+            return Ok(());
+        }
         ensure!(
             self.state.turn_status == Some(TurnStatus::Running),
             "A Claude result arrived without an active turn"

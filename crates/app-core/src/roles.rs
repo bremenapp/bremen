@@ -4,7 +4,8 @@ use crate::store;
 use crate::store::Store;
 use crate::{
     CrewConfig, CrewFunction, CrewRef, CrewRevision, CrewRole, Effort, ExecutionOverrides,
-    ExecutionPreferences, ExecutionSelection, ModelCapabilities, ModelId, Preference, Speed, Task,
+    ExecutionPreferences, ExecutionSelection, ModelCapabilities, ModelId, Preference, RoleOverride,
+    Speed, Task,
 };
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
@@ -40,10 +41,11 @@ pub enum RoleSymbol {
     Flask,
     Book,
     Bug,
+    Rocket,
 }
 impl RoleSymbol {
     /// Every mark, in the order a role Lead makes takes a free one.
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::Compass,
         Self::MagnifyingGlass,
         Self::Layers,
@@ -58,6 +60,7 @@ impl RoleSymbol {
         Self::Flask,
         Self::Book,
         Self::Bug,
+        Self::Rocket,
     ];
     pub(crate) fn for_name(name: &str) -> Self {
         match name {
@@ -410,7 +413,7 @@ fn normalize_definitions(db: &Connection, config: &mut CrewConfig) -> Result<()>
     for index in 0..config.roles.len() {
         let role = &config.roles[index];
         let mut value = definition(config, role)?;
-        let reference = if let Some(reference) = role.definition {
+        let saved = if let Some(reference) = role.definition {
             let saved = current(db, reference.id)?;
             ensure!(
                 saved.reference == reference,
@@ -420,12 +423,15 @@ fn normalize_definitions(db: &Connection, config: &mut CrewConfig) -> Result<()>
             value.model = saved.definition.model.clone();
             value.effort = saved.definition.effort.clone();
             value.speed = saved.definition.speed;
+            if role.custom.instructions.is_some() {
+                value.instructions = saved.definition.instructions.clone();
+            }
             ensure!(
                 saved.definition == value,
                 "edit the independent role instead of its team snapshot"
             );
             ensure!(
-                role.execution == overrides(saved.execution()),
+                role.execution == member_execution(&saved, &role.custom),
                 "Edit the role definition to change execution settings"
             );
             ensure!(
@@ -439,16 +445,21 @@ fn normalize_definitions(db: &Connection, config: &mut CrewConfig) -> Result<()>
                         .is_none_or(|e| *e == ExecutionOverrides::default())),
                 "Team functions cannot override role settings"
             );
-            reference
+            saved
         } else {
-            insert(db, value)?.reference
+            ensure!(
+                role.custom.is_empty(),
+                "save the role before customizing it"
+            );
+            insert(db, value)?
         };
         ensure!(
-            seen.insert(reference.id),
+            seen.insert(saved.reference.id),
             "a role can appear only once in a composition"
         );
-        config.roles[index].definition = Some(reference);
-        config.roles[index].execution = overrides(current(db, reference.id)?.execution());
+        let member = &mut config.roles[index];
+        member.definition = Some(saved.reference);
+        customize(member, &saved);
     }
     config.preferences = ExecutionPreferences::default();
     Ok(())
@@ -478,6 +489,27 @@ fn overrides(execution: ExecutionPreferences) -> ExecutionOverrides {
         effort: Some(execution.effort),
         speed: Some(execution.speed),
     }
+}
+
+/// The execution a team member runs with: the shared role's, or the team's own run.
+fn member_execution(role: &RoleRevision, custom: &RoleOverride) -> ExecutionOverrides {
+    let mut execution = role.execution();
+    if let Some(run) = &custom.run {
+        execution.model = Preference::Fixed(run.model.clone());
+        execution.effort = Preference::Fixed(run.effort.clone());
+    }
+    overrides(execution)
+}
+
+/// Set a member's instructions and execution from the shared role, replaced
+/// by the team's own values in `member.custom`.
+pub(crate) fn customize(member: &mut CrewRole, role: &RoleRevision) {
+    member.instructions = member
+        .custom
+        .instructions
+        .clone()
+        .unwrap_or_else(|| role.definition.instructions.clone());
+    member.execution = member_execution(role, &member.custom);
 }
 
 /// Retain only an explicitly selected, supported effort. Never substitute a level.
@@ -513,13 +545,16 @@ pub(crate) enum Leader {
     Alone,
 }
 
+/// A team's own values for its roles, by role ID, kept when it is composed again.
+type Kept = std::collections::BTreeMap<i64, RoleOverride>;
+
 fn compose(
     db: &Connection,
     name: String,
     selected: &[RoleRef],
     lead: Leader,
     models: Option<&[RoleBinding]>,
-    _catalog: &[ModelCapabilities],
+    kept: &Kept,
 ) -> Result<CrewConfig> {
     ensure!(!selected.is_empty(), "select at least one role");
     let selected_roles = selected
@@ -533,7 +568,7 @@ fn compose(
             .all(|(r, role)| *r == role.reference),
         "role changed; reload before selecting it"
     );
-    compose_revisions(name, selected_roles, lead, models)
+    compose_revisions(name, selected_roles, lead, models, kept)
 }
 
 fn compose_revisions(
@@ -541,6 +576,7 @@ fn compose_revisions(
     selected_roles: Vec<RoleRevision>,
     lead: Leader,
     models: Option<&[RoleBinding]>,
+    kept: &Kept,
 ) -> Result<CrewConfig> {
     let planner = match lead {
         Leader::Lead(planner) => planner,
@@ -575,8 +611,8 @@ fn compose_revisions(
             role.reference == *reference,
             "role changed; reload before selecting it"
         );
-        let execution = role.execution();
         if models.is_none() {
+            let execution = role.execution();
             ensure!(
                 matches!(execution.model, Preference::Fixed(_))
                     && matches!(execution.effort, Preference::Fixed(_)),
@@ -590,7 +626,8 @@ fn compose_revisions(
             || models
                 .and_then(|values| values.iter().find(|v| v.role == *reference))
                 .is_some_and(|v| v.required);
-        add_member(&mut config, role, execution, required);
+        let custom = kept.get(&reference.id).cloned().unwrap_or_default();
+        add_member(&mut config, role, custom, required);
     }
     ensure!(
         config.orchestrator.is_some(),
@@ -600,11 +637,11 @@ fn compose_revisions(
     Ok(config)
 }
 
-/// Add a library role to a composition with the given execution values.
+/// Add a library role to a composition with the team's own values for it.
 pub(crate) fn add_member(
     config: &mut CrewConfig,
     role: RoleRevision,
-    execution: ExecutionPreferences,
+    custom: RoleOverride,
     required: bool,
 ) {
     let id = format!("role-{}", role.reference.id);
@@ -619,19 +656,22 @@ pub(crate) fn add_member(
         functions.push(function.id.clone());
         config.functions.push(function);
     }
-    config.roles.push(CrewRole {
+    let mut member = CrewRole {
         requires_computer_use: role.definition.requires_computer_use,
         fresh_session: role.definition.fresh_session,
         symbol: role.definition.symbol,
         definition: Some(role.reference),
         effort_requires_selection: false,
         id,
-        name: role.definition.name,
-        instructions: role.definition.instructions,
+        name: role.definition.name.clone(),
+        instructions: String::new(),
         required,
-        execution: overrides(execution),
+        execution: ExecutionOverrides::default(),
         functions,
-    });
+        custom,
+    };
+    customize(&mut member, &role);
+    config.roles.push(member);
 }
 
 #[derive(Serialize, Deserialize)]
@@ -640,6 +680,8 @@ pub(crate) struct SavedMember {
     pub role: RoleRef,
     pub required: bool,
     pub functions: Vec<String>,
+    #[serde(default, skip_serializing_if = "RoleOverride::is_empty")]
+    pub custom: RoleOverride,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -676,8 +718,8 @@ pub(crate) fn restore_composition(db: &Connection, saved: SavedComposition) -> R
                 });
             }
         }
-        config.roles.push(CrewRole {
-            execution: overrides(role.execution()),
+        let mut member_role = CrewRole {
+            execution: ExecutionOverrides::default(),
             requires_computer_use: role.definition.requires_computer_use,
             fresh_session: role.definition.fresh_session,
 
@@ -686,13 +728,54 @@ pub(crate) fn restore_composition(db: &Connection, saved: SavedComposition) -> R
             definition: Some(role.reference),
             required: member.required,
             id: member.id,
-            name: role.definition.name,
-            instructions: role.definition.instructions,
+            name: role.definition.name.clone(),
+            instructions: String::new(),
             functions: member.functions,
-        });
+            custom: member.custom,
+        };
+        customize(&mut member_role, &role);
+        config.roles.push(member_role);
     }
     require_lead(&config)?;
     config.validate()?;
+    Ok(config)
+}
+
+/// A saved team with the source's members at their current shared revisions,
+/// keeping each member's own values.
+pub(crate) fn saved_copy(db: &Connection, source: &CrewConfig, name: String) -> Result<CrewConfig> {
+    let lead = source
+        .role(
+            source
+                .orchestrator
+                .as_deref()
+                .context("The Lead role is required")?,
+        )?
+        .definition
+        .context("Team role has no definition")?;
+    let mut roles = Vec::new();
+    let mut bindings = Vec::new();
+    let mut kept = Kept::new();
+    for member in &source.roles {
+        let role = current(
+            db,
+            member.definition.context("Team role has no definition")?.id,
+        )?;
+        bindings.push(RoleBinding {
+            role: role.reference,
+            required: member.required,
+        });
+        kept.insert(role.reference.id, member.custom.clone());
+        roles.push(role);
+    }
+    let mut config = compose_revisions(
+        name,
+        roles,
+        Leader::Lead(Some(lead.id)),
+        Some(&bindings),
+        &kept,
+    )?;
+    config.instructions = source.instructions.clone();
     Ok(config)
 }
 
@@ -725,7 +808,14 @@ fn ad_hoc(
     lead: Leader,
     composition: CompositionKind,
 ) -> Result<CrewRef> {
-    let mut config = compose(db, "Ad hoc roles".into(), selected, lead, None, &[])?;
+    let mut config = compose(
+        db,
+        "Ad hoc roles".into(),
+        selected,
+        lead,
+        None,
+        &Kept::new(),
+    )?;
     config.composition = composition;
     Ok(crate::crews::insert_private(db, config)?.reference)
 }
@@ -846,14 +936,14 @@ pub(crate) fn refresh_role_crews(db: &Connection, roles: &[RoleRevision]) -> Res
                 functions.push(id);
             }
             member.functions = functions;
-            member.execution = overrides(role.execution());
             member.effort_requires_selection = false;
             member.definition = Some(role.reference);
             member.name = role.definition.name.clone();
             member.symbol = role.definition.symbol;
             member.requires_computer_use = role.definition.requires_computer_use;
             member.fresh_session = role.definition.fresh_session;
-            member.instructions = role.definition.instructions.clone();
+            // The team's own values stay; the rest follow the shared role.
+            customize(member, role);
         }
         config.functions.retain(|f| {
             !retired.contains(&f.id) || config.roles.iter().any(|r| r.functions.contains(&f.id))
@@ -963,7 +1053,7 @@ impl Store {
                 &selected,
                 Leader::Lead(None),
                 Some(&bindings),
-                &[],
+                &Kept::new(),
             )?;
             crate::crews::insert(&tx, config)?;
         }
@@ -1051,7 +1141,6 @@ impl Store {
         name: String,
         bindings: &[RoleBinding],
         planner: Option<i64>,
-        catalog: &[ModelCapabilities],
     ) -> Result<CrewRevision> {
         let tx = self
             .db
@@ -1063,7 +1152,7 @@ impl Store {
             &selected,
             Leader::Lead(planner),
             Some(bindings),
-            catalog,
+            &Kept::new(),
         )?;
         let crew = crate::crews::insert(&tx, config)?;
         index_crew(&tx, &crew)?;
@@ -1078,7 +1167,6 @@ impl Store {
         expected: CrewRef,
         bindings: &[RoleBinding],
         planner: Option<i64>,
-        catalog: &[ModelCapabilities],
     ) -> Result<CrewRevision> {
         let tx = self
             .db
@@ -1103,18 +1191,90 @@ impl Store {
                 .filter(|reference| selected.iter().any(|r| r.id == reference.id))
                 .map(|reference| reference.id)
         });
+        // Members that stay keep the team's own values.
+        let kept: Kept = previous
+            .roles
+            .iter()
+            .filter_map(|r| Some((r.definition?.id, r.custom.clone())))
+            .collect();
         let mut config = compose(
             &tx,
             previous.name.clone(),
             &selected,
             Leader::Lead(planner),
             Some(bindings),
-            catalog,
+            &kept,
         )?;
         config.instructions = previous.instructions;
         let crew = crate::crews::write_revision(&tx, expected, config)?;
         tx.commit()?;
         Ok(crew)
+    }
+
+    /// Set a saved team's own instructions, model and effort for one of its
+    /// roles. Values equal to the shared role's are not kept; an empty
+    /// override resets the role to the shared values.
+    pub fn set_crew_role_override(
+        &mut self,
+        expected: CrewRef,
+        role: i64,
+        custom: RoleOverride,
+        catalog: &[ModelCapabilities],
+    ) -> Result<CrewRevision> {
+        custom.validate()?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(
+            crate::crews::choose(&tx, Some(expected.id))? == expected,
+            "team changed; reload before editing"
+        );
+        let shared = current(&tx, role)?;
+        let custom = custom.relative_to(&shared.definition);
+        if let Some(run) = &custom.run {
+            model_execution(
+                &run.model,
+                &ExecutionPreferences {
+                    speed: shared.definition.speed,
+                    model: Preference::Fixed(run.model.clone()),
+                    effort: Preference::Fixed(run.effort.clone()),
+                },
+                catalog,
+            )?;
+        }
+        let mut config = crate::crews::revision(&tx, expected)?.config;
+        let member = config
+            .roles
+            .iter_mut()
+            .find(|r| r.definition.is_some_and(|d| d.id == role))
+            .context("role is not in the team")?;
+        ensure!(
+            member.definition == Some(shared.reference),
+            "role changed; reload before editing the team"
+        );
+        member.custom = custom;
+        customize(member, &shared);
+        let crew = crate::crews::write_revision(&tx, expected, config)?;
+        tx.commit()?;
+        Ok(crew)
+    }
+
+    /// Add the named default roles that the library lacks, leaving teams as
+    /// they are. Upgrades use it for defaults added after a store was made.
+    pub fn add_default_roles(&mut self, names: &[&str]) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let library = library(&tx)?;
+        for definition in RoleDefinition::defaults()? {
+            if names.contains(&definition.name.as_str())
+                && !library.iter().any(|r| r.definition.name == definition.name)
+            {
+                insert(&tx, definition)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Refresh untouched automatic choices. Older assignments without recorded

@@ -62,11 +62,44 @@ pub(crate) fn pending(db: &Connection, task_id: i64) -> Result<usize> {
 
 /// New input stops the Lead and its role calls at a safe boundary. A direct
 /// turn is the user's own short exchange, so later input waits for it instead.
+/// A message to a role call never refuses a Lead turn: it stops the Lead at
+/// its next role call instead (`QUEUED_INPUT`).
 pub(crate) fn blocking(db: &Connection, attempt: &crate::Attempt) -> Result<usize> {
     if attempt.question_for.is_some() {
         return Ok(0);
     }
+    if attempt.parent_attempt.is_none() {
+        return pending_to_lead(db, attempt.task_id);
+    }
     pending(db, attempt.task_id)
+}
+
+/// The Lead has applied messages it has not received yet; they go first.
+pub(crate) fn lead_waiting(db: &Connection, task_id: i64) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM user_messages WHERE task_id=?1 AND status='applied' AND to_attempt IS NULL AND context_bytes>0 AND delivery='pending')",
+        [task_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Pending messages that must be handled before the Lead's next turn. A
+/// message to a role call waits while the Lead still has input to receive.
+pub(crate) fn ahead_of_lead(db: &Connection, task_id: i64) -> Result<usize> {
+    if !lead_waiting(db, task_id)? {
+        return pending(db, task_id);
+    }
+    pending_to_lead(db, task_id)
+}
+
+fn pending_to_lead(db: &Connection, task_id: i64) -> Result<usize> {
+    Ok(db
+        .query_row(
+            "SELECT count(*) FROM user_messages WHERE task_id=?1 AND status='pending' AND to_attempt IS NULL",
+            [task_id],
+            |r| r.get::<_, i64>(0),
+        )?
+        .try_into()?)
 }
 
 fn consumed(db: &Connection, task_id: i64) -> Result<i64> {
