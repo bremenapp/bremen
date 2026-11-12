@@ -11,7 +11,7 @@ import { useCanAct } from "../paneHooks";
 import { useStore, useStoreKeys } from "../../app/store";
 import { proseWords, steps } from "../../app/thread";
 import type { ReviewBasis } from "../../app/review";
-import type { CommandRecord, FileChange, RunningCommandData as RunningCommand, ThreadRender, TrunkBranch } from "../../native/types";
+import type { CommandRecord, FileChange, RunningCommandData as RunningCommand, ThreadRender, TrunkBlock, TrunkBranch } from "../../native/types";
 import { RoleTile } from "../../ui/RoleTile";
 import { Button, Copyable, CopyButton, Icon, IconAction, ProviderMark, Spinner, useNow } from "../../ui/common";
 import { FileRow } from "../../ui/FileRow";
@@ -40,7 +40,7 @@ function Conversation({ task, branch, render, openFile, back }: {
   const [actions, setActions] = useState(true);
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const words = useMemo(() => steps(branch.blocks).filter((b) => "prose" in b), [branch.blocks]);
-  const commands = render.work.all?.commands ?? [];
+  const rows = useMemo(() => actionRows(render, branch.blocks), [render, branch.blocks]);
   const checkpoint = files.snapshots?.attempt_id === branch.attemptID ? files.snapshots.checkpoint_id : null;
   const rowState: RowState = useMemo(() => ({
     opened,
@@ -87,13 +87,13 @@ function Conversation({ task, branch, render, openFile, back }: {
           <AuthorRow symbol="compass" name="Lead">
             <Copyable class="role-ask selectable" text={branch.title} />
           </AuthorRow>
-          {render.activity.length > 0 || commands.length > 0 ? (
+          {rows.steps.length > 0 || rows.commands.length > 0 ? (
             <div class="role-actions">
               <button type="button" class="role-actions-toggle" aria-expanded={actions} onClick={() => setActions(!actions)}>
                 <span>Actions</span>
                 <span class={`role-actions-chevron${actions ? " open" : ""}`}><Icon name="chevronDown" size={8} /></span>
               </button>
-              {actions ? <ActionList render={render} commands={commands} root={s.workspace?.path ?? null}
+              {actions ? <ActionList rows={rows} root={s.workspace?.path ?? null}
                 running={control?.running_commands?.filter((c) => c.attempt_id === branch.attemptID) ?? []} /> : null}
             </div>
           ) : null}
@@ -137,28 +137,44 @@ function RoleWords({ branch, rowState }: { branch: TrunkBranch; rowState: RowSta
   );
 }
 
+type ActivityLine = ThreadRender["activity"][number];
+interface ActionRows { readonly steps: readonly ActivityLine[]; readonly commands: readonly CommandRecord[] }
+
+// What the role did, each command once: activity lines name commands too, so
+// they leave those to the command list, which carries each one's state. A
+// command's line id is its tools block id then its record id (thread/render.rs).
+// The list keeps its latest finished commands and adds the ones still running.
+export function actionRows(render: ThreadRender, blocks: readonly TrunkBlock[]): ActionRows {
+  const tools = steps(blocks).flatMap((block) => ("tools" in block ? [block.tools] : []));
+  const commandLines = new Set(tools.flatMap((t) => t.tally.records.map((record) => `${t.id}${record.id}`)));
+  const finished = render.work.all?.commands ?? [];
+  const running = tools.flatMap((t) => t.tally.records.filter((record) => record.running));
+  return { steps: render.activity.filter((line) => !commandLines.has(line.id)), commands: [...finished, ...running] };
+}
+
 // What the role did: its steps, then its commands with how long a running one has taken.
-function ActionList({ render, commands, root, running }: {
-  render: ThreadRender; commands: readonly CommandRecord[]; root: string | null; running: readonly RunningCommand[];
+function ActionList({ rows, root, running }: {
+  rows: ActionRows; root: string | null; running: readonly RunningCommand[];
 }) {
   // Paths read from the task's folder, and a reply's first line reads as words, not markdown.
   const folder = root ? root.replace(/\/?$/, "/") : null;
-  const shown = (line: ThreadRender["activity"][number]) => {
+  const shown = (line: ActivityLine) => {
     const text = line.mono ? line.text : line.text.replace(/[*_`]+/g, "");
     return folder ? text.replaceAll(folder, "") : text;
   };
   return (
     <div class="role-action-list">
-      {render.activity.map((line) => (
+      {rows.steps.map((line) => (
         <div key={line.id} class="role-action-line">
-          <span class="role-action-mark"><Icon name="checkmark" size={9} /></span>
+          {/* A failure line takes the failed command's mark, never a check. */}
+          <span class="role-action-mark"><span class={line.failed ? "failed" : ""}><Icon name={line.failed ? "xmark" : "checkmark"} size={9} /></span></span>
           <span class="role-action-text">
             <span class={line.failed ? "failed" : ""}>{line.verb}</span>{" "}
             <span class={line.mono ? "mono" : ""}>{shown(line)}</span>
           </span>
         </div>
       ))}
-      {commands.map((record) => {
+      {rows.commands.map((record) => {
         const started = running.find((c) => c.record_id === record.id)?.started_ms;
         const state = commandState(record);
         return (
