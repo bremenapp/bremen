@@ -491,9 +491,17 @@ impl Store {
         // Re-editing an older applied message must not hide newer unsent input.
         next.user_message = Some(flow.user_message.unwrap_or(0).max(last));
         // A reply to a team proposal that was not approved rejects it; the
-        // Lead reads the reply and proposes again.
-        if let (Some(_), Some(auto)) = (&next.team_proposal, next.auto_team.as_mut()) {
-            auto.rejected = true;
+        // Lead reads the reply, and Auto's Lead proposes again.
+        let replied = next.team_proposal.is_some()
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM user_messages WHERE task_id=?1 AND status='pending' AND substr(client_id,1,length(?2))!=?2)",
+                rusqlite::params![task.id, super::auto_team::APPROVAL_RECEIPT],
+                |r| r.get::<_, bool>(0),
+            )?;
+        if replied {
+            if let Some(auto) = next.auto_team.as_mut().filter(|auto| !auto.approved) {
+                auto.rejected = true;
+            }
             store::audit(
                 &tx,
                 task.id,

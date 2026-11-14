@@ -414,4 +414,8 @@ pub struct CommandRecord {
     pub running: bool,
     #[serde(default)]
     pub failed: bool,
+    /// The call ended before the command reported a result, including a
+    /// command Bremen stopped while cleaning up the call. Not a failure.
+    #[serde(default)]
+    pub unobserved: bool,
 }

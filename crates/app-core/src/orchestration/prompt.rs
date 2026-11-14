@@ -193,14 +193,15 @@ pub(super) fn build(
         // Tools name no role, so the roster travels in the input: in full for
         // a new session and again whenever the task's team changes.
         if !resumed || flow.roster != Some(flow.crew) {
-            push(
-                "roster",
-                if awaiting_team {
-                    super::auto_team::library_roster(&store.roles()?)
-                } else {
-                    super::auto_team::team_roster(&store.task_crew_revision(flow.task_id)?.config)
-                },
-            );
+            let roster = if awaiting_team {
+                super::auto_team::library_roster(&store.roles()?)
+            } else {
+                let team = store.task_crew_revision(flow.task_id)?.config;
+                let roster = super::auto_team::team_roster(&team);
+                super::auto_team::addable_roster(&store.roles()?, &team)
+                    .map_or(roster.clone(), |addable| format!("{roster}\n{addable}"))
+            };
+            push("roster", roster);
         }
         if awaiting_team && flow.auto_team.as_ref().is_some_and(|auto| auto.rejected) {
             push("team_proposal", super::auto_team::REJECTED.into());

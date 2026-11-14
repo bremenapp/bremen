@@ -31,9 +31,13 @@ pub struct CliCompatibility {
 }
 
 impl Provider {
+    fn is_tested_version(self, version: &str) -> bool {
+        self.tested_versions().contains(&version)
+    }
+
     pub(crate) fn compatibility(self, version: &str, unverified: &[String]) -> CliCompatibility {
         CliCompatibility {
-            status: if self.tested_versions().contains(&version) {
+            status: if self.is_tested_version(version) {
                 CompatibilityStatus::TestedVersion
             } else {
                 CompatibilityStatus::CapabilitiesVerified
@@ -57,14 +61,31 @@ pub struct CompatibilityError {
     pub(crate) stop_reason: Option<crate::LeadStopReason>,
     pub(crate) retryable: bool,
 }
+impl CompatibilityError {
+    /// Only a failure the CLI version could explain names the tested versions.
+    /// A sign-out or a lost connection has its own cause, and a tested version
+    /// already matches the list. A missing file stays possible: an older CLI
+    /// may not write a schema file at all.
+    fn version_may_explain(&self) -> bool {
+        self.stop_reason.is_none()
+            && !self.retryable
+            && !self.provider.is_tested_version(&self.version)
+    }
+}
 impl std::fmt::Display for CompatibilityError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = self.provider.properties().cli_name;
         write!(
             f,
-            "{name} {} cannot connect because {} could not be verified; tested versions: {}.",
-            self.version,
-            self.feature,
+            "{name} {} cannot connect because {} could not be verified.",
+            self.version, self.feature
+        )?;
+        if !self.version_may_explain() {
+            return Ok(());
+        }
+        write!(
+            f,
+            " Tested versions: {}.",
             self.provider.tested_versions().join(", ")
         )
     }
@@ -318,6 +339,44 @@ mod tests {
                 .unwrap()
                 .io_kind,
             None
+        );
+    }
+
+    #[test]
+    fn tested_versions_appear_only_when_the_version_may_explain_the_failure() {
+        let message = |version: &str, error: anyhow::Error| {
+            Check::new(Provider::Claude, version)
+                .require::<()>("account identity", Err(error))
+                .unwrap_err()
+                .to_string()
+        };
+        let tested = Provider::Claude.tested_versions().join(", ");
+        for error in [
+            anyhow::anyhow!("missing field"),
+            // An older CLI may not write a schema file at all.
+            std::io::Error::from(std::io::ErrorKind::NotFound).into(),
+        ] {
+            assert_eq!(
+                message("2.1.305", error),
+                format!(
+                    "Claude Code 2.1.305 cannot connect because account identity could not be verified. \
+                     Tested versions: {tested}."
+                )
+            );
+        }
+        for error in [
+            anyhow::Error::new(crate::LeadStopReason::SignedOut),
+            anyhow::anyhow!("pipe closed").context(crate::providers::ConnectionLost("closed")),
+            std::io::Error::from(std::io::ErrorKind::TimedOut).into(),
+        ] {
+            assert_eq!(
+                message("2.1.305", error),
+                "Claude Code 2.1.305 cannot connect because account identity could not be verified."
+            );
+        }
+        assert!(
+            !message(crate::claude::CLI_VERSION, anyhow::anyhow!("missing field"))
+                .contains("Tested versions")
         );
     }
 

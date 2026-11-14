@@ -160,14 +160,17 @@ function ActionList({ render, commands, root, running }: {
       ))}
       {commands.map((record) => {
         const started = running.find((c) => c.record_id === record.id)?.started_ms;
+        const state = commandState(record);
         return (
           <div key={record.id} class="role-action-line copy-host">
             <span class="role-action-mark">
-              {record.running ? <Spinner size={11} />
-                : <span class={record.failed ? "failed" : ""}><Icon name={record.failed ? "xmark" : "checkmark"} size={9} /></span>}
+              {state === "running" ? <Spinner size={11} />
+                : state === "unobserved" ? <Icon name="minusCircle" size={11} />
+                : <span class={state === "failed" ? "failed" : ""}><Icon name={state === "failed" ? "xmark" : "checkmark"} size={9} /></span>}
             </span>
             <span class="role-action-text selectable">
-              {record.running ? "Running" : "Ran"} <span class="mono">{record.command ?? "a command"}</span>
+              {state === "running" ? "Running" : "Ran"} <span class="mono">{record.command ?? "a command"}</span>
+              {state === "unobserved" ? " until the call ended" : null}
             </span>
             {started != null ? <CommandClock since={started} /> : null}
             {record.command ? <CopyButton text={() => record.command!} reveal /> : null}
@@ -176,6 +179,11 @@ function ActionList({ render, commands, root, running }: {
       })}
     </div>
   );
+}
+
+// A command the call ended before it reported is neither a success nor a failure.
+export function commandState(record: CommandRecord): "running" | "failed" | "unobserved" | "ran" {
+  return record.running ? "running" : record.failed ? "failed" : record.unobserved ? "unobserved" : "ran";
 }
 
 function CommandClock({ since }: { since: number }) {

@@ -1623,6 +1623,7 @@ fn crew_calls_wait_only_for_native_tools_listed_before_them() {
         run: None,
         parent: None,
         order,
+        stopped: false,
     };
     // Listed after the native tool, the role waits for it to finish.
     s.native

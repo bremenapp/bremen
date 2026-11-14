@@ -542,6 +542,8 @@ impl Tools {
                     reference: self.references.get(key).cloned(),
                     running: !ended && activity.status == AgentToolStatus::Running,
                     failed: activity.status == AgentToolStatus::Failed,
+                    unobserved: activity.status == AgentToolStatus::Interrupted
+                        || (ended && activity.status == AgentToolStatus::Running),
                 });
             }
             let paths = if activity.metadata.targets.is_empty() {
