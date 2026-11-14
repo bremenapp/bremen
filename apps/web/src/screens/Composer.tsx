@@ -3,7 +3,7 @@
 // running, and how long the task worked.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { replyFlight, stillMotion } from "../app/flight";
-import { clock, countdown, counted, modelTitle, tokenCount } from "../app/format";
+import { clock, countdown, counted, modelTitle, serverEndpoints, tokenCount } from "../app/format";
 import { callByAttempt, type RoleCallEntry } from "../app/directChat";
 import { creationActive, providers, type QueuedMessage } from "../app/model";
 import type { TaskView } from "../app/taskView";
@@ -91,8 +91,9 @@ function MessageField({ task, to, openCall }: {
   const canAct = useCanAct(task);
   const sendable = canAct && (s.draft.trim() !== "" || s.attachments.length > 0);
   const stoppable = s.control?.can_cancel === true;
-  // The Lead's suggested next message takes the placeholder's place; Tab fills it in.
-  const suggestion = s.draft === "" && s.control?.next_instruction ? s.control.next_instruction : null;
+  // The Lead's suggested next message takes the placeholder's place; Tab fills
+  // it in. A message to one role's call is not the Lead's to suggest.
+  const suggestion = to === null && s.draft === "" && s.control?.next_instruction ? s.control.next_instruction : null;
   // @ lists the task's work folder.
   const mentions = useMentions(model, bare ? null : s.workspace?.path ?? null, field, (text) => task.setDraft(text));
   const mentionsNow = useRef(mentions);
@@ -360,7 +361,7 @@ function AloneActions({ task, role, noFolder }: { task: TaskView; role: RoleIden
     <>
       <Chooser width={260} filterPrompt="Filter models" disabled={!idle} tactile="plain"
         label={`${role.name}, ${chosen ? modelTitle(chosen.model) : ""}`}
-        sections={() => modelSections(capabilities, chosen, (c) => task.setChatModel(c.model))}>
+        sections={() => modelSections(capabilities, chosen, (c) => task.setChatModel(c))}>
         <RoleChip symbol={role.symbol} name={role.name} model={chosen} />
       </Chooser>
       {noFolder ? (
@@ -514,5 +515,5 @@ export function ServerStrip({ task }: { task: TaskView }) {
 }
 
 function endpoints(server: { endpoints: readonly { address: string; port: number }[] }): string {
-  return server.endpoints.map((e) => `${e.address}:${e.port}`).join(", ");
+  return serverEndpoints(server.endpoints);
 }

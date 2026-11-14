@@ -23,10 +23,11 @@ export interface PanelState {
 export type Panel = Store<PanelState>;
 
 // Each split pane has its own column. A pane that changes task keeps whether
-// the panel and terminal show and the panel's tab; the file belongs to the
-// task and closes.
-export function newPanel(from?: PanelState): Panel {
-  return new Store<PanelState>({ open: from?.open ?? false, tab: from?.tab ?? "changes", file: null, terminal: from?.terminal ?? false });
+// the panel shows and its tab; the file belongs to the task and closes. The
+// terminal shows only if this task's terminal was shown before: showing it
+// starts the task's shell.
+export function newPanel(from?: PanelState, terminalShown = false): Panel {
+  return new Store<PanelState>({ open: from?.open ?? false, tab: from?.tab ?? "changes", file: null, terminal: (from?.terminal ?? false) && terminalShown });
 }
 export function togglePane(panel: Panel): void {
   panel.set({ open: !panel.state.open, file: null });

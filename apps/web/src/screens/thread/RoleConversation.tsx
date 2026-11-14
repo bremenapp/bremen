@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import {
   attemptFilesKey, canRewind, loadAttemptFiles, missingReason, noAttemptFiles, showsChanges, type AttemptFiles,
 } from "../../app/attemptFiles";
-import { clock } from "../../app/format";
+import { clock, modelTitle } from "../../app/format";
 import type { TaskView } from "../../app/taskView";
 import { useCanAct } from "../paneHooks";
 import { useStore, useStoreKeys } from "../../app/store";
@@ -72,7 +72,7 @@ function Conversation({ task, branch, render, openFile, back }: {
           <div class="role-head">
             <RoleTile symbol={branch.symbol} size={28} working={branch.state === "now"} />
             <span class="role-name">{branch.role}</span>
-            <span class="role-model"><ProviderMark provider={branch.provider} size={6} /><span>{branch.model}</span></span>
+            <span class="role-model"><ProviderMark provider={branch.provider} size={6} /><span>{modelTitle(branch.model)}</span></span>
             <span class="spacer" />
             {task.canRestoreFiles(s) && canRewind(files) && checkpoint != null ? (
               <Button tactile="ghost" class="role-action" tip="Restore files to before this call, including later calls and your edits."

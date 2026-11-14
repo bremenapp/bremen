@@ -2,6 +2,7 @@
 // a shell's end and Restart.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { newPanel, toggleTerminal } from "../src/app/pane";
 import { TerminalLink, type TerminalScreen } from "../src/app/terminal";
 import type { NativeRequest } from "../src/native/requests";
 
@@ -130,4 +131,12 @@ test("dropped output resets the screen before the rest is drawn", async () => {
   link.stop();
   assert.equal(view.resets(), 2);
   assert.deepEqual(view.drawn, [[120]]);
+});
+
+test("a pane moving to another task shows its terminal only where it was shown", () => {
+  const first = newPanel();
+  toggleTerminal(first);
+  assert.equal(newPanel(first.state, false).state.terminal, false);
+  assert.equal(newPanel(first.state, true).state.terminal, true);
+  assert.equal(newPanel(first.state, false).state.open, first.state.open);
 });

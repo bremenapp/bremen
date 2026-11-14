@@ -296,3 +296,43 @@ int main(void) {
     terminal.close()?;
     Ok(())
 }
+
+#[test]
+fn a_helper_detached_from_the_shell_is_idle_but_still_stopped() -> Result<()> {
+    let (_root, mut store, task) = fixture()?;
+    let mut terminal = shell(&mut store, task.id)?;
+    // The subshell exits at once, so launchd adopts the helper inside the
+    // session, as a prompt's git status daemon is.
+    send(
+        &terminal,
+        b"( /bin/sleep 30 & print -r -- $! > helper ); print -r -- done > ready\n",
+    )?;
+    until(|| Ok(task.workspace.join("ready").exists()))?;
+    let helper: i32 = fs::read_to_string(task.workspace.join("helper"))?
+        .trim()
+        .parse()?;
+    until(|| Ok(!terminal.state()?.foreground_job))?;
+    assert!(!terminal.has_work()?);
+    terminal.close()?;
+    assert!(!supervisor::terminal_test_alive(helper)?);
+    Ok(())
+}
+
+#[test]
+fn a_session_with_unread_output_still_stops() -> Result<()> {
+    let (_root, mut store, task) = fixture()?;
+    let mut terminal = shell(&mut store, task.id)?;
+    // A foreground job that ignores hangup keeps the PTY full until it is
+    // killed. The exiting shell then waits for that output to be read, which
+    // cleanup must keep doing while it waits for the session to stop.
+    send(
+        &terminal,
+        b"print -r -- ok > ready; /bin/sh -c 'trap \"\" HUP TERM; exec /usr/bin/yes'\n",
+    )?;
+    until(|| Ok(task.workspace.join("ready").exists()))?;
+    until(|| Ok(terminal.state()?.foreground_job))?;
+    let started = Instant::now();
+    terminal.close()?;
+    assert!(started.elapsed() < Duration::from_secs(4));
+    Ok(())
+}

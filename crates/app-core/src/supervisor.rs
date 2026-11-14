@@ -148,6 +148,7 @@ impl Claim {
 #[derive(Clone)]
 struct Observed {
     identity: ProcessIdentity,
+    parent: i32,
     pgid: i32,
     zombie: bool,
 }
@@ -190,6 +191,7 @@ fn observe(pid: i32) -> Result<Option<Observed>> {
             started_seconds: info.pbi_start_tvsec,
             started_microseconds: info.pbi_start_tvusec,
         },
+        parent: info.pbi_ppid as i32,
         pgid: info.pbi_pgid as i32,
         zombie: info.pbi_status == libc::SZOMB,
     }))
@@ -303,6 +305,40 @@ fn group(pgid: i32) -> Result<Vec<Observed>> {
 /// its allocated PID anchors the session ID against reuse. A process that calls
 /// setsid leaves this ownership boundary, just as a detached CLI child does.
 pub(crate) fn terminal_members(child: &Child) -> Result<Vec<ProcessIdentity>> {
+    Ok(session_members(child)?
+        .into_iter()
+        .map(|member| member.identity)
+        .collect())
+}
+
+/// Whether the shell has work of its own: a live descendant of the shell.
+/// Helpers that detach from the shell but keep its session (a prompt's git
+/// status daemon is reparented to launchd) are not the user's jobs; they stop
+/// with the session on cleanup without asking.
+pub(crate) fn terminal_jobs(child: &Child) -> Result<bool> {
+    let shell = child.id() as i32;
+    let members = session_members(child)?;
+    let parents: std::collections::HashMap<i32, i32> = members
+        .iter()
+        .map(|member| (member.identity.pid, member.parent))
+        .collect();
+    Ok(members.iter().any(|member| {
+        let mut pid = member.identity.pid;
+        // Each step moves to a recorded parent; the bound rejects a PID cycle.
+        for _ in 0..=members.len() {
+            if pid == shell {
+                return member.identity.pid != shell;
+            }
+            match parents.get(&pid) {
+                Some(&parent) => pid = parent,
+                None => return false,
+            }
+        }
+        false
+    }))
+}
+
+fn session_members(child: &Child) -> Result<Vec<Observed>> {
     peek_exit(child)?;
     let session = child.id() as i32;
     let mut members = Vec::new();
@@ -322,7 +358,7 @@ pub(crate) fn terminal_members(child: &Child) -> Result<Vec<ProcessIdentity>> {
             && still_owned
             && observe(pid)?.is_some_and(|after| after.identity == before.identity)
         {
-            members.push(before.identity);
+            members.push(before);
         }
     }
     Ok(members)
@@ -346,7 +382,13 @@ pub(crate) fn terminal_test_alive(pid: i32) -> Result<bool> {
     Ok(observe(pid)?.is_some_and(|p| !p.zombie))
 }
 
-pub(crate) fn stop_terminal(child: &mut Child) -> Result<()> {
+/// `drain` keeps reading the PTY while the session stops: an exiting process
+/// waits until its pending terminal output is read, so an unread master would
+/// leave the shell exiting past every deadline.
+pub(crate) fn stop_terminal(
+    child: &mut Child,
+    mut drain: impl FnMut() -> Result<()>,
+) -> Result<()> {
     // Interactive shells commonly ignore SIGTERM while awaiting input. HUP is
     // the terminal's normal hangup signal; give it a short graceful first pass.
     for (signal, wait) in [
@@ -356,6 +398,7 @@ pub(crate) fn stop_terminal(child: &mut Child) -> Result<()> {
     ] {
         let deadline = Instant::now() + wait;
         loop {
+            drain()?;
             let members = terminal_members(child)?;
             if members.is_empty() && peek_exit(child)?.is_some() {
                 // A second enumeration rejects a fork that raced the first.

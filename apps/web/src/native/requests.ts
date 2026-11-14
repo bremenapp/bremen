@@ -215,7 +215,7 @@ export const requests = {
       project: a.project, base: a.base ?? "", who: a.who, request: a.request, attachments: a.attachments ?? [],
     }),
   chatSettings: (taskID: number) => request("chat_settings", ChatSettingsReply, { task_id: taskID }),
-  // Omit effort for the verified CLI/documented default; no extra Chat effort setting is needed.
+  // Omit effort for the verified CLI/documented default when the current effort does not carry over.
   setChatModel: (a: { taskID: number; session: string; revision: number; model: ModelIdentity; effort?: Effort }) =>
     request("set_chat_model", ChatSettingsReply, {
       task_id: a.taskID, session: a.session, revision: a.revision, model: a.model, effort: a.effort,
