@@ -577,13 +577,17 @@ fn concrete_model_defined_effort_and_legacy_fixed_levels_survive_reopen() {
         (model("a"), Effort::Level("high".into()))
     );
     assert_eq!(p.store.crew_revision(concrete.reference).unwrap(), concrete);
-    assert!(p
-        .store
-        .default_crew()
-        .unwrap()
-        .config
-        .configured_execution("orchestrator", None)
-        .is_err());
+    // A role without a model says which role and where to choose one.
+    assert_eq!(
+        p.store
+            .default_crew()
+            .unwrap()
+            .config
+            .configured_execution("orchestrator", None)
+            .unwrap_err()
+            .to_string(),
+        "Choose a model for Lead in Teams, then try again."
+    );
 }
 
 #[test]
