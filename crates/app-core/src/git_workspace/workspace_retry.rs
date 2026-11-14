@@ -129,7 +129,7 @@ impl Store {
             preview.token == expected,
             "The worktree retry changed. Review it again."
         );
-        let mut lock = Lock::acquire(self)?;
+        let mut lock = Lock::acquire_waiting(self)?;
         lock.creation = Some(control.clone());
         control.check()?;
         let old = load(&self.db, task_id)?.context("The worktree record is missing")?;

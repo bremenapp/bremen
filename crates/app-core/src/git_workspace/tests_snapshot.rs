@@ -404,7 +404,7 @@ fn ignored_obstructions_are_never_overwritten_or_removed() {
 fn failed_start_is_recorded_once_and_does_not_block_execution() {
     let mut p = Project::new();
     let task = p.create();
-    let lock = Lock::at(&p.store.path.with_extension("git-lock")).unwrap();
+    let lock = foreign_lock(&p.store);
     let a = start(&mut p, &task, true);
     let before = p
         .store
@@ -1098,4 +1098,25 @@ fn terminal_overlap_is_reported_after_admission_and_restore_waits_for_session_cl
     );
     assert!(!p.store.attempt_diff(task.id, next.id)?.terminal_overlap);
     Ok(())
+}
+
+#[test]
+fn start_snapshot_waits_for_a_git_read_on_another_thread() {
+    let mut p = Project::new();
+    let task = p.create();
+    let read = Lock::acquire(&p.store).unwrap();
+    let reader = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        drop(read);
+    });
+    let a = start(&mut p, &task, true);
+    reader.join().unwrap();
+    let start = p
+        .store
+        .attempt_snapshots(task.id, a.id)
+        .unwrap()
+        .start
+        .unwrap();
+    commit(&start);
+    finish(&mut p, &a);
 }
