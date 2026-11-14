@@ -229,10 +229,8 @@ fn foreign_lock(store: &Store) -> File {
         .open(store.path.with_extension("git-lock"))
         .unwrap();
     // SAFETY: the File owns a live descriptor for this call.
-    assert_eq!(
-        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-        0
-    );
+    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    assert_eq!(locked, 0);
     file
 }
 fn permission() -> CommandPermission {
