@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CommandRecord, ThreadRender, TrunkBlock } from "../src/native/types";
-import { actionRows, commandState } from "../src/screens/thread/RoleConversation";
+import { actionRows, commandState, foldedCommands } from "../src/screens/thread/RoleConversation";
 
 const record = (fields: Partial<CommandRecord>): CommandRecord => ({ id: "c", command: "sleep 300", running: false, failed: false, ...fields });
 
@@ -25,12 +25,26 @@ test("the Actions list shows each command once and keeps the role's other steps"
     { tools: { id: "t2", tally: { ...tally, records: [live] } } },
   ];
   const line = (id: string, verb: string, failed = false) => ({ id, verb, text: "", mono: false, failed });
+  // The summary keeps only recent finished commands; the list must not rely on it.
   const render = {
     activity: [line("t1a", "Ran"), line("t1b", "Ran"), line("t1-failed", "Failed", true), line("t2d", "Running"), line("p", "Wrote")],
-    work: { all: { phrases: [], commands: [stopped, broken], thought: "Worked", now: "Working" } },
+    work: { all: { phrases: [], commands: [broken], thought: "Worked", now: "Working" } },
   } as unknown as ThreadRender;
 
   const rows = actionRows(render, blocks);
   assert.deepEqual(rows.steps.map((l) => l.id), ["t1-failed", "p"], "command lines are left to the command list");
   assert.deepEqual(rows.commands.map((c) => commandState(c)), ["unobserved", "failed", "running"]);
+});
+
+test("earlier commands fold behind one control and every command stays reachable", () => {
+  const ran = (id: string, fields: Partial<CommandRecord> = {}) => record({ id, command: id, ...fields });
+  const commands = [ran("a", { running: true }), ran("b", { failed: true }), ran("c"), ran("d"), ran("e", { unobserved: true }), ran("f")];
+
+  // The list holds every command, past the summary's last three.
+  const tally = { records: commands, read: [], searches: 0, modified: [], commands: 6, failed: 1, declined: 0 };
+  const render = { activity: [], work: { all: { phrases: [], commands: commands.slice(3), thought: "Worked", now: "Working" } } } as unknown as ThreadRender;
+  assert.equal(actionRows(render, [{ tools: { id: "t", tally } }]).commands.length, 6);
+  // Folded, the last three and a running command stay in view; opening shows the list.
+  assert.deepEqual(foldedCommands(commands).map((c) => c.id), ["a", "d", "e", "f"], "the last three and a running command stay in view");
+  assert.equal(foldedCommands(commands.slice(3)).length, 3, "three commands fold nothing away");
 });

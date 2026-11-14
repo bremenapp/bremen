@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import {
   attemptFilesKey, canRewind, loadAttemptFiles, missingReason, noAttemptFiles, showsChanges, type AttemptFiles,
 } from "../../app/attemptFiles";
-import { clock } from "../../app/format";
+import { clock, counted } from "../../app/format";
 import type { TaskView } from "../../app/taskView";
 import { useCanAct } from "../paneHooks";
 import { useStore, useStoreKeys } from "../../app/store";
@@ -143,13 +143,28 @@ interface ActionRows { readonly steps: readonly ActivityLine[]; readonly command
 // What the role did, each command once: activity lines name commands too, so
 // they leave those to the command list, which carries each one's state. A
 // command's line id is its tools block id then its record id (thread/render.rs).
-// The list keeps its latest finished commands and adds the ones still running.
+// The list holds every command of the call in the order the role ran them.
 export function actionRows(render: ThreadRender, blocks: readonly TrunkBlock[]): ActionRows {
-  const tools = steps(blocks).flatMap((block) => ("tools" in block ? [block.tools] : []));
-  const commandLines = new Set(tools.flatMap((t) => t.tally.records.map((record) => `${t.id}${record.id}`)));
-  const finished = render.work.all?.commands ?? [];
-  const running = tools.flatMap((t) => t.tally.records.filter((record) => record.running));
-  return { steps: render.activity.filter((line) => !commandLines.has(line.id)), commands: [...finished, ...running] };
+  const commandLines = new Set<string>();
+  const commands = new Map<string, CommandRecord>();
+  for (const block of steps(blocks)) {
+    if (!("tools" in block)) continue;
+    for (const record of block.tools.tally.records) {
+      commandLines.add(`${block.tools.id}${record.id}`);
+      commands.set(record.id, record);
+    }
+  }
+  return { steps: render.activity.filter((line) => !commandLines.has(line.id)), commands: [...commands.values()] };
+}
+
+// Product decision: the last three commands and every running one stay in
+// view; earlier ones fold behind one control at the top of the commands.
+const RECENT_COMMANDS = 3;
+
+// The commands the folded list shows.
+export function foldedCommands(commands: readonly CommandRecord[]): readonly CommandRecord[] {
+  const recent = commands.length - RECENT_COMMANDS;
+  return commands.filter((record, index) => index >= recent || record.running);
 }
 
 // What the role did: its steps, then its commands with how long a running one has taken.
@@ -158,10 +173,13 @@ function ActionList({ rows, root, running }: {
 }) {
   // Paths read from the task's folder, and a reply's first line reads as words, not markdown.
   const folder = root ? root.replace(/\/?$/, "/") : null;
-  const shown = (line: ActivityLine) => {
+  const clean = (line: ActivityLine) => {
     const text = line.mono ? line.text : line.text.replace(/[*_`]+/g, "");
     return folder ? text.replaceAll(folder, "") : text;
   };
+  const [open, setOpen] = useState(false);
+  const folded = foldedCommands(rows.commands);
+  const earlier = rows.commands.length - folded.length;
   return (
     <div class="role-action-list">
       {rows.steps.map((line) => (
@@ -170,12 +188,17 @@ function ActionList({ rows, root, running }: {
           <span class="role-action-mark"><span class={line.failed ? "failed" : ""}><Icon name={line.failed ? "xmark" : "checkmark"} size={9} /></span></span>
           <span class="role-action-text">
             <span class={line.failed ? "failed" : ""}>{line.verb}</span>{" "}
-            <span class={line.mono ? "mono" : ""}>{shown(line)}</span>
+            <span class={line.mono ? "mono" : ""}>{clean(line)}</span>
           </span>
         </div>
       ))}
-      {rows.commands.map((record) => {
-        const started = running.find((c) => c.record_id === record.id)?.started_ms;
+      {earlier > 0 ? (
+        <Button tactile="ghost" class="role-action-earlier" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? "Hide earlier commands" : `Show ${counted(earlier, "earlier command")}`}
+        </Button>
+      ) : null}
+      {(open ? rows.commands : folded).map((record) => {
+        const started = record.running ? running.find((c) => c.record_id === record.id)?.started_ms : undefined;
         const state = commandState(record);
         return (
           <div key={record.id} class="role-action-line copy-host">
