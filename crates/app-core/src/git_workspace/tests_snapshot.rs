@@ -1104,11 +1104,7 @@ fn terminal_overlap_is_reported_after_admission_and_restore_waits_for_session_cl
 fn start_snapshot_waits_for_a_git_read_on_another_thread() {
     let mut p = Project::new();
     let task = p.create();
-    let read = Lock::acquire(&p.store).unwrap();
-    let reader = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(300));
-        drop(read);
-    });
+    let reader = read_on_another_thread(&p.store, Duration::from_millis(300));
     let a = start(&mut p, &task, true);
     reader.join().unwrap();
     let start = p

@@ -233,6 +233,14 @@ fn foreign_lock(store: &Store) -> File {
     assert_eq!(locked, 0);
     file
 }
+/// A Git read on another thread of this host that ends after `wait`.
+fn read_on_another_thread(store: &Store, wait: Duration) -> thread::JoinHandle<()> {
+    let read = Lock::acquire(store).unwrap();
+    thread::spawn(move || {
+        thread::sleep(wait);
+        drop(read);
+    })
+}
 fn permission() -> CommandPermission {
     CommandPermission {
         policy_revision: "fixture".into(),
@@ -2241,11 +2249,7 @@ fn execution_waits_for_a_git_read_on_another_thread_but_not_for_another_process(
     let mut p = Project::new();
     let task = p.create();
     // A screen read of the new task's changes on the host thread.
-    let read = Lock::acquire(&p.store)?;
-    let reader = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(300));
-        drop(read);
-    });
+    let reader = read_on_another_thread(&p.store, Duration::from_millis(300));
     let started = Instant::now();
     p.store
         .continue_git_workspace(task.id)?

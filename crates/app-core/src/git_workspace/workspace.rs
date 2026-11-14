@@ -238,12 +238,12 @@ impl Lock {
         Self::at_waiting(&store.path.with_extension("git-lock"))
     }
     pub(crate) fn at(path: &Path) -> Result<Self> {
-        Self::open(path, None)
+        Self::open(path, Instant::now())
     }
     pub(crate) fn at_waiting(path: &Path) -> Result<Self> {
-        Self::open(path, Some(Instant::now() + THREAD_WAIT))
+        Self::open(path, Instant::now() + THREAD_WAIT)
     }
-    fn open(path: &Path, deadline: Option<Instant>) -> Result<Self> {
+    fn open(path: &Path, deadline: Instant) -> Result<Self> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -258,9 +258,7 @@ impl Lock {
             .lock()
             .expect("Git lock claims are only inserted and removed");
         while claimed.contains(&claim) {
-            let left = deadline.map_or(Duration::ZERO, |deadline| {
-                deadline.saturating_duration_since(Instant::now())
-            });
+            let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err(GitWorkspaceBusy.into());
             }
