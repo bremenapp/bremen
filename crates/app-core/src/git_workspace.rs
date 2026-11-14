@@ -2,7 +2,8 @@
 //! files and index are never copied or changed. Git owns checkout and staging;
 //! previews use disposable indexes and object storage.
 //! Local Git metadata operations share an inherited OS lock, including after
-//! host death. Fetches use their own lock and private destination refs.
+//! host death; threads of one host take turns before taking it. Fetches use
+//! their own lock and private destination refs.
 use crate::store::Store;
 use crate::{CrewSelection, Task};
 use anyhow::{ensure, Context, Result};
