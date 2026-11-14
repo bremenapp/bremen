@@ -248,6 +248,8 @@ impl RenderFacts {
                         }
                     }
                     for record in &tally.records {
+                        // The role's Actions list matches this id to leave
+                        // each command to its status-marked command row.
                         facts.activity.push(
                             ActivityLine::new(
                                 format!("{id}{}", record.id),

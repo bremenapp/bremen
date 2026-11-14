@@ -75,6 +75,15 @@ impl CompatibilityError {
 impl std::fmt::Display for CompatibilityError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = self.provider.properties().cli_name;
+        // A signed-out CLI needs the user to sign in, not a closer look at
+        // the feature the check stopped on.
+        if self.stop_reason == Some(crate::LeadStopReason::SignedOut) {
+            return write!(
+                f,
+                "{name} is signed out. Run \"{}\" in Terminal, then connect again.",
+                self.provider.login_command()
+            );
+        }
         write!(
             f,
             "{name} {} cannot connect because {} could not be verified.",
@@ -365,7 +374,6 @@ mod tests {
             );
         }
         for error in [
-            anyhow::Error::new(crate::LeadStopReason::SignedOut),
             anyhow::anyhow!("pipe closed").context(crate::providers::ConnectionLost("closed")),
             std::io::Error::from(std::io::ErrorKind::TimedOut).into(),
         ] {
@@ -378,6 +386,33 @@ mod tests {
             !message(crate::claude::CLI_VERSION, anyhow::anyhow!("missing field"))
                 .contains("Tested versions")
         );
+    }
+
+    #[test]
+    fn a_signed_out_cli_says_how_to_sign_in() {
+        for (provider, expected) in [
+            (
+                Provider::Claude,
+                "Claude Code is signed out. Run \"claude auth login\" in Terminal, then connect again.",
+            ),
+            (
+                Provider::Codex,
+                "Codex is signed out. Run \"codex login\" in Terminal, then connect again.",
+            ),
+        ] {
+            let error = Check::new(provider, "0.1.0")
+                .require::<()>(
+                    "account identity",
+                    Err(crate::LeadStopReason::SignedOut.into()),
+                )
+                .unwrap_err();
+            assert_eq!(error.to_string(), expected);
+            // The classification survives for the retry rules.
+            assert_eq!(
+                crate::LeadStopReason::from_error(&error),
+                crate::LeadStopReason::SignedOut
+            );
+        }
     }
 
     #[test]

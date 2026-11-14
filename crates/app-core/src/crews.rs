@@ -367,16 +367,21 @@ impl CrewConfig {
         function: Option<&str>,
     ) -> Result<(ModelId, Effort)> {
         self.ensure_role_tools(role)?;
-        ensure!(
-            !self.role(role)?.effort_requires_selection,
-            "choose an effort supported by the role's current model before starting work"
-        );
+        let member = self.role(role)?;
         let choices = self.execution_preferences(role, function)?;
-        let (Preference::Fixed(model), Preference::Fixed(effort)) = (choices.model, choices.effort)
-        else {
-            anyhow::bail!("configure a concrete team model and effort before orchestration");
-        };
-        Ok((model, effort))
+        // Shown to the user as is: name the role and where to fix it.
+        let name = &member.name;
+        match (choices.model, choices.effort) {
+            (Preference::Fixed(model), Preference::Fixed(effort))
+                if !member.effort_requires_selection =>
+            {
+                Ok((model, effort))
+            }
+            (Preference::Fixed(_), _) => {
+                bail!("Choose an effort for {name} in Teams, then try again.")
+            }
+            _ => bail!("Choose a model for {name} in Teams, then try again."),
+        }
     }
 
     // No supported adapter currently exposes screen tools under the app's
