@@ -1,11 +1,13 @@
 // A unified diff, one column: the line's number and its text on the added or
 // removed tint. The first hunk starts the list; a later one marks the lines
-// skipped with its context, or ⋯. With `review`, a press on a line's number
+// skipped with its context, or ⋯. A removed line and the added line that
+// replaces it show the words that differ on a stronger tint. With `review`, a
+// press on a line's number (a + while the pointer or focus is on the line)
 // starts a comment on that line, and a Shift-press extends it to a range.
 import { Fragment } from "preact";
 import { memo } from "preact/compat";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { diffLines, type DiffLine } from "../app/diff";
+import { diffLines, wordRuns, type DiffLine } from "../app/diff";
 import { addComment, editComment, lineRange, removeComments, reviews, type ReviewBasis, type ReviewComment } from "../app/review";
 import { useStore } from "../app/store";
 import { sendsOnReturn } from "./sendsOnReturn";
@@ -24,6 +26,7 @@ const sameBasis = (a: ReviewBasis, b: ReviewBasis) => a.kind === "call"
 
 export const DiffView = memo(function DiffView({ patch, review, line }: { patch: string; review?: DiffReview; line?: number }) {
   const lines = useMemo(() => diffLines(patch), [patch]);
+  const words = useMemo(() => wordRuns(lines), [lines]);
   const first = lines[0]?.id ?? 0;
   const all = useStore(reviews, (s) => s.comments);
   // This file's comments by the index of the row they end on; one whose rows
@@ -64,15 +67,19 @@ export const DiffView = memo(function DiffView({ patch, review, line }: { patch:
           if (row.id <= first + 3 && row.text === "") return null;
           return <div key={row.id} class="diff-hunk">{row.text === "" ? "⋯" : row.text}</div>;
         }
+        const runs = words.get(row.id);
         const here = line !== undefined && (row.new ?? row.old) === line && (row.new !== null || row.kind === "removed");
         return (
           <Fragment key={row.id}>
             <div class={`diff-line ${row.kind}${chosen(index) ? " chosen" : ""}`} ref={here ? target : undefined}>
               {review ? (
                 <button type="button" class="diff-number" aria-label={`Comment on line ${row.new ?? row.old}`}
-                  onClick={(event) => press(index, event.shiftKey)}>{row.new ?? row.old}</button>
+                  onClick={(event) => press(index, event.shiftKey)}>
+                  <span class="diff-digits">{row.new ?? row.old}</span><span class="diff-plus" aria-hidden="true">+</span>
+                </button>
               ) : <span class="diff-number">{row.new ?? row.old}</span>}
-              <span class="diff-text">{row.text === "" ? " " : row.text}</span>
+              <span class="diff-text">{runs ? runs.map((run, at) => run.changed
+                ? <mark key={at} class="diff-word">{run.text}</mark> : run.text) : row.text || " "}</span>
             </div>
             {placed.get(index)?.map(card)}
             {review && range && range.to === index ? (

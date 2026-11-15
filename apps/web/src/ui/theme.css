@@ -37,6 +37,9 @@
   /* Changed lines in a diff. */
   --added-fill: #E6F0E9;
   --removed-fill: #F7EBE8;
+  /* The words that changed inside a changed line. */
+  --added-word: #C5E3CF;
+  --removed-word: #F0CFC8;
   /* Ink for primary actions and recommendations, so color is left to status. */
   --brand: #18191C;
   --on-brand: #FFFFFF;
@@ -134,6 +137,8 @@
     --merged: #A371F7;
     --added-fill: #1D2824;
     --removed-fill: #281D1E;
+    --added-word: #2A4A38;
+    --removed-word: #4A2A2C;
     --brand: #ECECEA;
     --on-brand: #18191C;
     --brass: #C79A4E;

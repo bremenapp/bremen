@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { diffLines } from "../src/app/diff";
+import { diffLines, wordRuns } from "../src/app/diff";
 import { previewKind } from "../src/app/preview";
 
 const PATCH = [
@@ -42,4 +42,56 @@ test("previews follow the extension", () => {
   assert.equal(previewKind("fix.patch"), "patch");
   assert.equal(previewKind("main.rs"), null);
   assert.equal(previewKind("folder.d/Makefile"), null);
+});
+
+// The runs of every paired line, by the line's text, as [text, changed] pairs.
+const runsOf = (before: string[], after: string[]) => {
+  const patch = ["@@ -1,9 +1,9 @@", ...before.map((t) => `-${t}`), ...after.map((t) => `+${t}`)].join("\n");
+  const lines = diffLines(patch);
+  const found = wordRuns(lines);
+  return lines.filter((l) => l.kind !== "hunk").map((l) => found.get(l.id)?.map((r) => [r.text, r.changed]));
+};
+
+test("only the words that differ are marked in a paired line", () => {
+  assert.deepEqual(runsOf(["let total = price * count;"], ["let total = price * qty + tax;"]), [
+    [["let total = price * ", false], ["count", true], [";", false]],
+    [["let total = price * ", false], ["qty + tax", true], [";", false]],
+  ]);
+});
+
+test("a space between two changed words is marked with them", () => {
+  assert.deepEqual(runsOf(["call one two done"], ["call 1 2 done"])[0], [["call ", false], ["one two", true], [" done", false]]);
+});
+
+test("the i-th removed line pairs with the i-th added line, and extras stay whole", () => {
+  const [a, b, c, d, e] = runsOf(["const a = 1;", "const b = 2;"], ["const a = 10;", "const b = 20;", "const c = 30;"]);
+  assert.deepEqual(a, [["const a = ", false], ["1", true], [";", false]]);
+  assert.deepEqual(b, [["const b = ", false], ["2", true], [";", false]]);
+  assert.deepEqual(c, [["const a = ", false], ["10", true], [";", false]]);
+  assert.deepEqual(d, [["const b = ", false], ["20", true], [";", false]]);
+  assert.equal(e, undefined);
+});
+
+test("a rewritten line or a lone added or removed line is not compared", () => {
+  assert.deepEqual(runsOf(["alpha beta gamma delta"], ["one two three four"]), [undefined, undefined]);
+  assert.deepEqual(runsOf([], ["new line"]), [undefined]);
+  assert.deepEqual(runsOf(["old line"], []), [undefined]);
+});
+
+test("a line of more than 150 words is left whole", () => {
+  const long = Array.from({ length: 80 }, (_, i) => `w${i}`).join(" ");
+  assert.deepEqual(runsOf([long], [`${long} x`]), [undefined, undefined]);
+  const ok = Array.from({ length: 70 }, (_, i) => `w${i}`).join(" ");
+  assert.notEqual(runsOf([ok], [`${ok} x`])[0], undefined);
+});
+
+test("a patch compares at most 200 pairs", () => {
+  const before = Array.from({ length: 250 }, (_, i) => `const v${i} = 1;`);
+  const after = Array.from({ length: 250 }, (_, i) => `const v${i} = 2;`);
+  const marked = runsOf(before, after).filter(Boolean).length;
+  assert.equal(marked, 400);
+});
+
+test("Korean words and unchanged lines are handled", () => {
+  assert.deepEqual(runsOf(["사용자 이름은 철수 입니다"], ["사용자 이름은 영희 입니다"])[0], [["사용자 이름은 ", false], ["철수", true], [" 입니다", false]]);
 });
