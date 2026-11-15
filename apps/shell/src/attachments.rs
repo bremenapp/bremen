@@ -3,6 +3,7 @@
 //! and the browser's tabs show other people's pages. It serves files inside
 //! the data folder's attachments and nothing else. The URL's path is the
 //! file's absolute path, percent-encoded by the page's `convertFileSrc`.
+//! Tauri's asset protocol is not used, since it cannot be held to one window.
 use crate::commands::data_directory;
 use crate::window::MAIN;
 use percent_encoding::percent_decode_str;

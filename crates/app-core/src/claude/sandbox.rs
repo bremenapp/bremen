@@ -1,6 +1,8 @@
 //! Claude Code's own command sandbox bounds every Claude run. Flag settings
 //! outrank user and project settings for its switches; path lists from every
-//! source are merged, and a write denial always wins over a grant.
+//! source are merged, and a write denial always wins over a grant. A run that
+//! does not write the task keeps Read, search and Bash but loses the edit
+//! tools, apart from the Task Lead's built-in tool exclusion in `native`.
 use crate::supervisor::ProcessCommand;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};

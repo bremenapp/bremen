@@ -89,7 +89,15 @@ def quota():
   q.pop('seven_day')
   q['limits']=[]
  if mode()=='scoped':q['seven_day_sonnet']={'utilization':5,'resets_at':q['seven_day']['resets_at']}
- return {'subscription_type':'pro','rate_limits_available':True,'rate_limits':None if mode()=='null-quota' or os.environ.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC') else q}
+ return {'subscription_type':'pro','rate_limits_available':mode()!='no-rate-limits','rate_limits':None if mode()=='null-quota' or os.environ.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC') else q}
+def account():
+ # Signed-out, API-key and Bedrock answers are the tested CLI's captures in
+ # tests/cli_contracts/output.json; a Team plan needs a real account.
+ captured={'signed-out':{'tokenSource':'none','apiProvider':'firstParty'},
+  'apikey':{'tokenSource':'none','apiKeySource':'ANTHROPIC_API_KEY','apiProvider':'firstParty'},
+  'bedrock':{'apiProvider':'bedrock'}}
+ if mode() in captured:return captured[mode()]
+ return {'email':account_identity(),'organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':'Claude Team' if mode()=='plan-team' else 'Claude Pro','tokenSource':'claude.ai','apiProvider':'firstParty','apiKeySource':'none'}
 def models():
  if (root/'model-defined').exists():return [{'value':'haiku','resolvedModel':model}]
  if mode() in ['fast-model-specific','fast-model-probe-fails']:
@@ -319,7 +327,7 @@ for line in sys.stdin:
   if mode() in ['fast-model-specific','fast-model-probe-fails']:
    with (state/'metadata-models').open('a') as log:log.write(model+'\n')
   fast_supported=mode() in ['fast-enabled','fast-fallback','fast-fallback-no-retry','fast-missing-extra'] or (mode() in ['fast-model-specific','fast-model-probe-fails'] and model=='opus-fast')
-  reply(i,{'fast_mode_state':'on' if settings.get('fastMode') and fast_supported else 'off','fast_mode_disabled_reason':None if fast_supported else ('model_not_allowed' if mode() in ['fast-model-specific','fast-model-probe-fails'] else 'unknown'),'current_permission_mode':'bypassPermissions' if mode()=='wrong-permission-mode' else permission_mode,'account':{'email':account_identity(),'organization':'different' if mode()=='wrong-account' else 'fixture-org','subscriptionType':None if mode()=='signed-out' else 'Claude Pro','apiProvider':'firstParty','apiKeySource':'env' if mode()=='apikey' else 'none'},'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
+  reply(i,{'fast_mode_state':'on' if settings.get('fastMode') and fast_supported else 'off','fast_mode_disabled_reason':None if fast_supported else ('model_not_allowed' if mode() in ['fast-model-specific','fast-model-probe-fails'] else 'unknown'),'current_permission_mode':'bypassPermissions' if mode()=='wrong-permission-mode' else permission_mode,'account':account(),'models':models(),'agents':[{'name':k,'model':v['model'],'description':v['description']} for k,v in r.get('agents',{}).items()]})
   if leftover:
    init()
    send({'type':'result','uuid':'leftover-result','session_id':session,'subtype':'success','is_error':False,'num_turns':1 if mode().endswith('-model-turn') else 0,'origin':{'kind':'task-notification'},'modelUsage':{},'result':''})

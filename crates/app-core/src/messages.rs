@@ -1,5 +1,7 @@
 //! Durable user input, separate from replaceable workflow proposals and the
 //! bounded display journal. Receiving input never proves an old writer stopped.
+//! Delivery to the CLI moves from pending to sending to delivered. Only a definite failure
+//! returns a message to pending; one left sending may have reached the CLI.
 use crate::store;
 use crate::store::Store;
 use anyhow::{ensure, Context, Result};

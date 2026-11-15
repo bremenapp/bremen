@@ -1,4 +1,8 @@
 //! Enforce the role's filesystem boundary while retaining platform rules.
+//! A run that does not write the task extends `:read-only`, a writing run
+//! `:workspace`, and every run denies Bremen's control database. The profile
+//! and the switch from inline extra permissions to `request_permissions` are
+//! checked before the model runs.
 use super::{ensure, json, Context, Path, PathBuf, ProcessCommand, Result, Store, Value};
 use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;

@@ -1,4 +1,5 @@
-//! Local, model-free startup checks for the selected Codex executable.
+//! Local, model-free startup checks for the selected Codex executable. It also
+//! turns Codex subagents off for the Task Lead and checks that before input.
 use super::{
     ensure, json, Command, CommandExt, Context, Duration, Instant, MetadataProcess, Path, PathBuf,
     Result, Stdio, Value, Wire, DISABLED, RPC_WAIT,

@@ -1,3 +1,6 @@
+//! Per-call workspace snapshots: start and end trees, and a backup before each
+//! restore, pinned by hidden refs. They serve call diffs, restore, undo and ref
+//! cleanup.
 use super::workspace::{
     args, diff_trees, entry, git, identity, load, metadata, oid, paths, relative, tree, validate,
     without_filters, GitFiles, Lock,

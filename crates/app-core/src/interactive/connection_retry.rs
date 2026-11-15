@@ -1,3 +1,8 @@
+//! Waiting out a lost connection in the same worker. After confirmed transport
+//! loss it reads official account metadata again with backoff, then resumes
+//! through normal admission on the same account and model. It continues only when
+//! input delivery is certain and nothing else holds the task; Stop, quit or a
+//! signed-out account ends the wait. A restart never restores this worker.
 use super::{flow, Arc, Context, Path, Result, RuntimeSettings, Shared, Store, TaskState};
 use crate::LeadStopReason;
 use std::time::Duration;

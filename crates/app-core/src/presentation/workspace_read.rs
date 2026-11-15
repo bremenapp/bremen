@@ -1,3 +1,6 @@
+//! The task activity version read before and after a Changes diff. If events or
+//! provider tools changed meanwhile, the diff may be partial, so the screen shows
+//! the panel as updating instead.
 use crate::Store;
 
 impl Store {

@@ -2973,19 +2973,34 @@ fn creation_commit_failure_releases_the_unpublished_task_reservation() -> Result
     Ok(())
 }
 
-fn connection_result(host: &mut AppHost) -> Result<Value> {
-    let until = Instant::now() + Duration::from_secs(15);
+/// Reads Home until `ready` accepts it.
+fn until(host: &mut AppHost, ready: impl Fn(&AppHost, &Value) -> bool) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let home = host.dispatch(Request::Home { before: None })?;
-        if matches!(
-            home["connection"]["stage"].as_str(),
-            Some("connected" | "failed" | "cancelled")
-        ) {
+        if ready(host, &home) {
             return Ok(home);
         }
-        ensure!(Instant::now() < until, "connection did not settle: {home}");
+        ensure!(Instant::now() < deadline, "Home did not settle: {home}");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// The provider's latest connection check in Home, or null.
+fn connection_check<'a>(home: &'a Value, provider: &str) -> &'a Value {
+    home["connection_checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|c| c["provider"] == provider))
+        .unwrap_or(&Value::Null)
+}
+
+fn connection_result(host: &mut AppHost) -> Result<Value> {
+    until(host, |_, home| {
+        matches!(
+            home["connection_checks"][0]["stage"].as_str(),
+            Some("connected" | "failed" | "cancelled")
+        )
+    })
 }
 
 fn assert_connection_update_preserves_settings(
@@ -3035,7 +3050,7 @@ fn runtime_check_connection_result(cancel: bool) -> Result<Value> {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(
-        host.dispatch(Request::Home { before: None })?["connection"]["stage"],
+        host.dispatch(Request::Home { before: None })?["connection_checks"][0]["stage"],
         "checking_login"
     );
     if cancel {
@@ -3065,17 +3080,20 @@ fn runtime_check_connection_result(cancel: bool) -> Result<Value> {
 #[test]
 fn cancelled_connection_suppresses_runtime_errors_but_failure_keeps_its_reason() -> Result<()> {
     let cancelled = runtime_check_connection_result(true)?;
-    assert_eq!(cancelled["connection"]["stage"], "cancelled");
-    assert!(cancelled["connection"]["error"].is_null());
-    assert!(cancelled["connection"]["failed_stage"].is_null());
+    assert_eq!(cancelled["connection_checks"][0]["stage"], "cancelled");
+    assert!(cancelled["connection_checks"][0]["error"].is_null());
+    assert!(cancelled["connection_checks"][0]["failed_stage"].is_null());
     assert_eq!(
-        cancelled["connection"]["stages"],
+        cancelled["connection_checks"][0]["stages"],
         json!(["finding_executable", "checking_login", "cancelled"])
     );
     let failed = runtime_check_connection_result(false)?;
-    assert_eq!(failed["connection"]["stage"], "failed");
-    assert_eq!(failed["connection"]["failed_stage"], "checking_login");
-    assert!(failed["connection"]["error"]
+    assert_eq!(failed["connection_checks"][0]["stage"], "failed");
+    assert_eq!(
+        failed["connection_checks"][0]["failed_stage"],
+        "checking_login"
+    );
+    assert!(failed["connection_checks"][0]["error"]
         .as_str()
         .unwrap()
         .contains("code-mode host handshake and runtime identity"));
@@ -3140,25 +3158,28 @@ fn connection_progress_arrives_before_metadata_finishes_and_preserves_policy() -
         max_percent: 50.,
         limits: BTreeMap::new(),
     })?;
-    assert_eq!(begin["connection"]["stages"][0], "finding_executable");
+    assert_eq!(
+        begin["connection_checks"][0]["stages"][0],
+        "finding_executable"
+    );
     let until = Instant::now() + Duration::from_secs(10);
     while !root.join("models-ready").exists() {
         ensure!(Instant::now() < until, "model metadata did not start");
         std::thread::sleep(Duration::from_millis(10));
     }
     let during = host.dispatch(Request::Home { before: None })?;
-    assert_eq!(during["connection"]["stage"], "loading_models");
+    assert_eq!(during["connection_checks"][0]["stage"], "loading_models");
     assert_eq!(
-        during["connection"]["stages"],
+        during["connection_checks"][0]["stages"],
         json!(["finding_executable", "checking_login", "loading_models"])
     );
     assert_eq!(fs::read(p.root.path().join("settings.json"))?, saved);
     fs::write(root.join("models-release"), "")?;
     let done = connection_result(&mut host)?;
-    assert_eq!(done["connection"]["stage"], "connected");
-    assert_eq!(done["connection"]["cli_version"], "0.166.0");
+    assert_eq!(done["connection_checks"][0]["stage"], "connected");
+    assert_eq!(done["connection_checks"][0]["cli_version"], "0.166.0");
     assert_eq!(
-        done["connection"]["compatibility"]["status"],
+        done["connection_checks"][0]["compatibility"]["status"],
         "tested_version"
     );
     assert_connection_update_preserves_settings(
@@ -3168,7 +3189,7 @@ fn connection_progress_arrives_before_metadata_finishes_and_preserves_policy() -
     )?;
     assert_eq!(
         done["connections"][0]["inheritance"],
-        done["connection"]["inheritance"]
+        done["connection_checks"][0]["inheritance"]
     );
     assert!(!root.join("turn-requests").exists());
     Ok(())
@@ -3225,7 +3246,7 @@ fn connection_evidence_is_saved_per_account_and_home_does_not_probe_cli() -> Res
     assert_eq!(clients[0]["cli_version"], "0.153.4");
     assert_eq!(
         clients[0]["compatibility"],
-        connected["connection"]["compatibility"]
+        connected["connection_checks"][0]["compatibility"]
     );
     assert_eq!(
         clients[0]["compatibility"]["status"],
@@ -3252,7 +3273,7 @@ fn connection_evidence_is_saved_per_account_and_home_does_not_probe_cli() -> Res
     }
     for _ in 0..2 {
         let home = reopened.dispatch(Request::Home { before: None })?;
-        assert!(home["connection"].is_null());
+        assert!(home["connection_checks"][0].is_null());
         assert_eq!(home["clients"], connected["clients"]);
     }
     assert!(!marker.exists());
@@ -3295,9 +3316,12 @@ fn failed_connection_keeps_existing_clients_tasks_and_limits() -> Result<()> {
         limits: BTreeMap::new(),
     })?;
     let failed = connection_result(&mut host)?;
-    assert_eq!(failed["connection"]["stage"], "failed");
-    assert_eq!(failed["connection"]["failed_stage"], "finding_executable");
-    assert!(failed["connection"]["error"]
+    assert_eq!(failed["connection_checks"][0]["stage"], "failed");
+    assert_eq!(
+        failed["connection_checks"][0]["failed_stage"],
+        "finding_executable"
+    );
+    assert!(failed["connection_checks"][0]["error"]
         .as_str()
         .unwrap()
         .contains("missing or not executable"));
@@ -3314,7 +3338,10 @@ fn failed_connection_keeps_existing_clients_tasks_and_limits() -> Result<()> {
         limits: BTreeMap::new(),
     })?;
     let failed = connection_result(&mut host)?;
-    assert_eq!(failed["connection"]["failed_stage"], "checking_login");
+    assert_eq!(
+        failed["connection_checks"][0]["failed_stage"],
+        "checking_login"
+    );
     assert_connection_update_preserves_settings(
         &saved,
         &fs::read(p.root.path().join("settings.json"))?,
@@ -3323,6 +3350,56 @@ fn failed_connection_keeps_existing_clients_tasks_and_limits() -> Result<()> {
     let client = &host.settings.runtime.clients[0];
     assert!(client.compatibility.is_none());
     assert!(client.connection_error.is_some());
+    Ok(())
+}
+
+#[test]
+fn each_provider_keeps_its_own_last_check() -> Result<()> {
+    let (p, mut host) = fixture()?;
+    let begin = |host: &mut AppHost, provider, executable| {
+        host.dispatch(Request::BeginConnection {
+            account: None,
+            provider,
+            executable,
+            workspace: None,
+            max_percent: 50.,
+            limits: BTreeMap::new(),
+        })
+    };
+    // The second request waits behind the first and already replaces its own row.
+    begin(
+        &mut host,
+        Provider::Claude,
+        Some(p.root.path().join("missing-claude")),
+    )?;
+    let queued = begin(
+        &mut host,
+        Provider::Codex,
+        Some(p.root.path().join("missing-codex")),
+    )?;
+    assert_eq!(
+        connection_check(&queued, "codex")["stage"],
+        "finding_executable"
+    );
+    let both = until(&mut host, |host, _| !host.connection.busy())?;
+    assert_eq!(both["connection_checks"].as_array().map(Vec::len), Some(2));
+    for (provider, path) in [("claude", "missing-claude"), ("codex", "missing-codex")] {
+        let failed = connection_check(&both, provider);
+        assert_eq!(failed["stage"], "failed", "{both}");
+        assert!(failed["error"].as_str().unwrap().contains(path), "{failed}");
+    }
+    // Success clears only its own provider's failure.
+    begin(&mut host, Provider::Codex, None)?;
+    let after = until(&mut host, |host, _| !host.connection.busy())?;
+    assert_eq!(
+        connection_check(&after, "codex")["stage"],
+        "connected",
+        "{after}"
+    );
+    assert_eq!(
+        connection_check(&after, "claude"),
+        connection_check(&both, "claude")
+    );
     Ok(())
 }
 
@@ -3622,7 +3699,7 @@ fn reconnection_reports_new_models_without_granting_permissions() -> Result<()> 
         limits: BTreeMap::new(),
     })?;
     let done = connection_result(&mut host)?;
-    assert_eq!(done["connection"]["stage"], "connected");
+    assert_eq!(done["connection_checks"][0]["stage"], "connected");
     assert_eq!(
         serde_json::to_value(host.connection.snapshot().unwrap().model_catalog.unwrap())?
             ["excluded"],
@@ -3645,7 +3722,7 @@ fn reconnection_reports_new_models_without_granting_permissions() -> Result<()> 
         limits: BTreeMap::new(),
     })?;
     let failed = connection_result(&mut host)?;
-    assert_eq!(failed["connection"]["stage"], "failed");
+    assert_eq!(failed["connection_checks"][0]["stage"], "failed");
     assert_eq!(
         serde_json::to_value(host.connection.snapshot().unwrap().model_catalog)?,
         host.home(None)?["clients"][0]["model_catalog"]

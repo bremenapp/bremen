@@ -1,4 +1,9 @@
 //! Plain task instructions. The session retains earlier tool calls and reports.
+//! A role call gets the Lead's instructions unchanged and the report contract for its purpose;
+//! a user's direct turn gets a note that the user is talking instead. A new Lead session gets
+//! the task, the team roster, the previous Lead response and the newest role reports within a
+//! byte budget, marking what was cut and how to read it in full. A resumed session gets only
+//! new input, and the roster again only when the task's team revision changed.
 use super::{
     Assignment, CrewConfig, ModelRequest, Prompt, PromptInput, PromptShape, Purpose, Result,
     RoleCall, Store, Workflow,

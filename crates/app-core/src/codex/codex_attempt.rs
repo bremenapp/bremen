@@ -1,3 +1,7 @@
+//! One Codex app-server execution, from discovery and spawn to confirmed stop.
+//! A new or resumed thread gets developer instructions that keep the
+//! configured ones first, then the task rules and the `request_permissions`
+//! guidance of the role's permission profile.
 use super::compatibility;
 use super::isolation;
 use super::native;
