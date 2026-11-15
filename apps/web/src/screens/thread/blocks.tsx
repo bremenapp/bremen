@@ -3,7 +3,7 @@
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import { basename, clock, seconds as duration } from "../../app/format";
 import { blockID, type ApprovalBlock } from "../../app/thread";
-import type { Phrase, ProseAuthor, ThreadRender, TimelineCheck, TrunkBlock } from "../../native/types";
+import type { CommandRecord, Phrase, ProseAuthor, ThreadRender, TimelineCheck, TrunkBlock } from "../../native/types";
 import { Chevron, Copyable, CopyButton, Icon, LogToggle, ProviderMark, Spinner } from "../../ui/common";
 import { Markdown } from "../../ui/Markdown";
 import { RowContext } from "./context";
@@ -35,8 +35,15 @@ export function shownBlocks(
 }
 function hasDetail(block: TrunkBlock, live: boolean, opened: ReadonlySet<string>, render: ThreadRender): boolean {
   if ("thinking" in block) return opened.has(block.thinking.id) || (block.thinking.streaming && live);
-  if ("work" in block) return opened.has(block.work.id) || (render.work[block.work.id]?.commands.length ?? 0) > 0;
+  if ("work" in block) return opened.has(block.work.id) || previewCommands(block.work.id, live, render).length > 0;
   return true;
+}
+
+// The commands a folded work line keeps in sight, the latest three, while its
+// Lead entry runs. Product decision: they show what the Lead is doing now, so
+// a finished entry drops them and each step reads as its one line.
+export function previewCommands(id: string, live: boolean, render: ThreadRender): readonly CommandRecord[] {
+  return live ? render.work[id]?.commands ?? [] : [];
 }
 
 export function BlockList({ blocks, live, liveLabel, part = "all" }: {
@@ -168,7 +175,7 @@ function Toggle({ block, live, liveLabel, last }: { block: TrunkBlock; live: boo
   return null;
 }
 
-// What a step's toggle opens; work keeps its latest commands in sight while folded.
+// What a step's toggle opens, and what folded work keeps in sight (previewCommands).
 function Detail({ block, live }: { block: TrunkBlock; live: boolean }) {
   const row = useContext(RowContext);
   if ("thinking" in block) {
@@ -178,8 +185,7 @@ function Detail({ block, live }: { block: TrunkBlock; live: boolean }) {
   if ("work" in block) {
     const { id } = block.work;
     if (!row.opened.has(id)) {
-      // Reading folds away; the commands it ran stay in sight, the latest three.
-      const commands = row.render.work[id]?.commands ?? [];
+      const commands = previewCommands(id, live, row.render);
       if (commands.length === 0) return null;
       return (
         <div class="work-commands">
