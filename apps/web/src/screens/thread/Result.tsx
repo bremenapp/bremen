@@ -1,6 +1,7 @@
 // What the work produced, under the Lead's last message: its pull requests and
 // the changed files with their branch. A file opens its diff; the header opens
 // Changes, where Finder and Terminal are. Below them, a rewind's state.
+import { lineCounts } from "../../app/diff";
 import { basename, dirname } from "../../app/format";
 import { restoreAction, restoreFailed, restoreText } from "../../app/model";
 import type { TaskView } from "../../app/taskView";
@@ -48,8 +49,7 @@ function ResultChips({ task, openFile }: { task: TaskView; openFile: (path: stri
 // Product decision: up to five files show; the rest wait in Changes.
 const SHOWN_FILES = 5;
 function ChangedFiles({ files, branch, open }: { files: readonly FileChange[]; branch: string | null; open: (path: string | null) => void }) {
-  const added = files.reduce((sum, f) => sum + (f.additions ?? 0), 0);
-  const removed = files.reduce((sum, f) => sum + (f.deletions ?? 0), 0);
+  const lines = lineCounts(files);
   return (
     <div class="changed-files">
       <button type="button" class="tactile row changed-head" onClick={() => open(null)} aria-description="Opens Changes">
@@ -57,7 +57,7 @@ function ChangedFiles({ files, branch, open }: { files: readonly FileChange[]; b
         <Icon name="checkmark" size={10} />
         <span class="changed-title">Task complete</span>
         <span class="changed-count">{files.length === 1 ? "1 file changed" : `${files.length} files changed`}</span>
-        <FileCounts file={{ additions: added, deletions: removed }} />
+        <FileCounts file={lines} />
         <span class="spacer" />
         {branch ? <><span class="fog"><Glyph kind="branch" size={12} /></span><span class="changed-branch">{branch}</span></> : null}
       </button>

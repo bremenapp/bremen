@@ -91,8 +91,8 @@ test("an attempt keeps the account name it ran under, and one account needs no n
   const identity = (account: string) => ({ provider: "openai", account, product: "codex", model: "m" });
   const attempt = (id: number, account: string, label: string | null) => ({
     submitted_turns: 1, usage: [],
-    attempt: { id, account_label: label, assignment: { role: "implementation", model: identity(account), billing: "Subscription", selection: null },
-      ended_ms: 1, outcome: null, stop: null },
+    attempt: { id, account_label: label, assignment: { role: "implementation", model: identity(account), billing: "Subscription", selection: null, writes_workspace: false },
+      started_ms: 0, ended_ms: 1, outcome: null, stop: null },
   });
   const report = (attempts: unknown[], labels: unknown[] = []) =>
     ({ account_labels: labels, attempts, tokens: [] }) as unknown as TaskUsageReport;

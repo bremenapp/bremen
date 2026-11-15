@@ -3,6 +3,13 @@
 // Every line keeps both its old and its new number, where it has them.
 import type { FileChange } from "../native/types";
 
+// The lines a set of files added and removed; unknown counts add nothing.
+export function lineCounts(files: readonly { additions?: number | null; deletions?: number | null }[]): { additions: number; deletions: number } {
+  let additions = 0, deletions = 0;
+  for (const file of files) { additions += file.additions ?? 0; deletions += file.deletions ?? 0; }
+  return { additions, deletions };
+}
+
 export type DiffKind = "context" | "added" | "removed" | "hunk";
 export interface DiffLine {
   // The line's index in the patch, stable while the patch is.

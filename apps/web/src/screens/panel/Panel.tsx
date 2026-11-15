@@ -1,5 +1,6 @@
-// The panel on the right: the plan and what changed. A changed file opens its
-// diff, or the file itself when it is a page, picture, Markdown or patch.
+// The panel on the right: the plan, what changed and the tokens each role used.
+// A changed file opens its diff, or the file itself when it is a page, picture,
+// Markdown or patch.
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { basename, dirname } from "../../app/format";
@@ -18,6 +19,7 @@ import { FilePreview } from "../../ui/FilePreview";
 import { RoleTile } from "../../ui/RoleTile";
 import { Button, Copyable, CopyButton, Glyph, Icon, Spinner } from "../../ui/common";
 import { showMenu } from "../../ui/menu";
+import { RecordPanel } from "./Record";
 import { TerminalView } from "./Terminal";
 
 const NO_FILES: readonly FileChange[] = [];
@@ -65,6 +67,8 @@ export function TaskPanel({ view, file, select, panel, terminal, bare }: {
   let body;
   if (tab === "plan") {
     body = <PlanPanel view={view} />;
+  } else if (tab === "record") {
+    body = <RecordPanel view={view} select={select} />;
   } else if (file && "call" in file) {
     // The call patch is historical; a live workspace preview could show later edits.
     body = <FileDiff file={file.call} root={null} context="Call changes" back={() => select(null)}
@@ -89,6 +93,7 @@ export function TaskPanel({ view, file, select, panel, terminal, bare }: {
       <header class="panel-bar" role={panel ? "tablist" : undefined}>
         {panel ? tabButton("Plan", "plan") : null}
         {panel ? tabButton("Changes", "changes", files.length) : null}
+        {panel ? tabButton("Record", "record") : null}
         <span class="spacer" />
         <ColumnButtons column={view.panel} panel={panel} terminal={terminal} bare={bare} />
       </header>
