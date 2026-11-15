@@ -121,6 +121,7 @@ function useBottomHeight(screen: { current: HTMLDivElement | null }) {
 // Give the waiting sheet room to grow before the thread takes the rest.
 // With a role conversation open, the box writes to that role; the Lead's
 // question waits in the Lead's conversation, but an approval comes first.
+// A Lead reply without choices keeps the composer.
 function TaskBottom({ task, role, openRole }: {
   task: TaskView; role: string | null; openRole: (entry: string | null) => void;
 }) {
@@ -128,7 +129,7 @@ function TaskBottom({ task, role, openRole }: {
   // Thread updates stream in; redraw only when the open call itself changes.
   const to = useStore(task.store, () => (role === null ? null : callByEntry(task, role)), sameCall);
   const strip = role === null;
-  const waits = useStore(task.store, (s) => task.waitsForUser(s) && (to === null || s.control?.pending != null));
+  const waits = useStore(task.store, (s) => task.asksInSheet(s) && (to === null || s.control?.pending != null));
   const limitWaiting = useStore(task.store, (s) => s.control?.limit_question?.waiting === true);
   // The task's own failures sit under it; the app's sit under the focused pane.
   const focused = useStore(model.store, (s) => model.focused(s) === task);

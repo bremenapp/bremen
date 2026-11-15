@@ -300,13 +300,13 @@ function TextView({ root, path, line }: { root: string; path: string; line: numb
 }
 
 // The task's unsent diff comments, sent together to the Lead as one message.
-// While the Lead waits on a question, the answer comes first.
+// While a sheet waits for an answer, the answer comes first.
 function ReviewBar({ view }: { view: TaskView }) {
   const all = useStore(reviews, (r) => r.comments);
   const comments = all.filter((c) => c.task === view.id);
   const ids = comments.map((c) => c.id);
   const ready = useStore(view.store, (s) => view.canSendReview(s));
-  const waits = useStore(view.store, (s) => view.waitsForUser(s));
+  const waits = useStore(view.store, (s) => view.asksInSheet(s));
   useCanAct(view);
   if (comments.length === 0) return null;
   const send = () => view.sendReview(reviewMessage(comments), () => removeComments(ids));

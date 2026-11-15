@@ -191,15 +191,14 @@ function QuestionChoices({ task, question, options }: { task: TaskView; question
   const draft = questionDraft(options, chosen);
   return (
     <div class="sheet-body">
-      {/* Without choices this is the Lead's reply, already in the thread above. */}
-      {options.length > 0 ? <SheetQuestion text={question} /> : <div class="sheet-gap" />}
+      <SheetQuestion text={question} />
       {draft && root ? <DraftPreview root={root} path={draft} /> : null}
       {options.map((option, index) => (
         <ChoiceRow key={index} index={index + 1} title={option.label} note={option.description}
           recommended={option.recommended} selected={chosen === index}
           action={() => { setChosen(index); setTyped(""); }} />
       ))}
-      <OwnAnswerRow index={options.length ? options.length + 1 : null} prompt="Type your own answer" value={typed}
+      <OwnAnswerRow index={options.length + 1} prompt="Type your own answer" value={typed}
         set={(value) => { setTyped(value); if (value) setChosen(null); }} submit={answer} />
       <SheetFooter skip={() => task.answerText("Skip")} enabled={ready} answer={answer} />
     </div>
