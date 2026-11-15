@@ -3,7 +3,7 @@
 // stops reading only; the shell and its output stay with the core until the
 // task ends. Reads and writes name the shell by id and reads carry a byte
 // offset, so a restarted shell starts over.
-import { call } from "../native/host";
+import { call, NativeFailure } from "../native/host";
 import { requests } from "../native/requests";
 import type { TerminalState } from "../native/types";
 
@@ -171,12 +171,13 @@ export class TerminalLink {
     }
   }
 
-  // A shell restarted elsewhere or a stale cursor is rejoined once; anything
-  // else is shown with the shell's last state.
+  // A failure the core flags stale_terminal (a shell restarted elsewhere or a
+  // stale cursor) is rejoined once; anything else is shown as its message.
   private fail(error: unknown): void {
     if (this.stopped) return;
     const message = error instanceof Error ? error.message : String(error);
-    if (!this.reopened && this.id !== null && /restarted|cursor changed/i.test(message)) {
+    const stale = error instanceof NativeFailure && error.detail.staleTerminal === true;
+    if (stale && !this.reopened && this.id !== null) {
       this.reopened = true;
       this.id = null;
       void this.start();
