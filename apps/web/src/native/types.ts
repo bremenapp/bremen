@@ -650,6 +650,9 @@ export type ThreadMatch = Infer<typeof ThreadMatch>;
 export const ThreadMatches = obj({ matches: arr(ThreadMatch) });
 // The task's whole saved conversation as Markdown, for copying it.
 export const ThreadMarkdown = obj({ markdown: str });
+// The thread ordinal of the role call a cited attempt of this task belongs
+// to (a direct reply's is the call it answers); null for any other id.
+export const ThreadCall = obj({ ordinal: nullable(int) });
 
 // ---- Home ------------------------------------------------------------------
 

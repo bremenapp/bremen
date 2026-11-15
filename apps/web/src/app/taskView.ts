@@ -3,6 +3,7 @@
 // reading and acting on its own task; the app model owns the panes. Task
 // screens take a TaskView instead of the app model, and a pane that shows
 // another task gets a new one.
+import { citedCalls } from "./callLinks";
 import { fly } from "./flight";
 import { call, NativeFailure } from "../native/host";
 import { actions, requests, type NativeRequest, type TaskAction } from "../native/requests";
@@ -550,6 +551,22 @@ export class TaskView {
     if (!this.live || !this.thread.opened) return Promise.resolve(false);
     return this.page(requests.threadAround(this.id, ordinal, count), "window");
   }
+  // The thread entry of a role call the Lead cites, loading the items around
+  // it first when it is not loaded. Null when the id names no role call of
+  // this task, or when the task changed while the call was on its way.
+  callEntry(attempt: number): Promise<string | null> {
+    const loaded = citedCalls(this.thread.items).get(attempt);
+    if (loaded) return Promise.resolve(loaded.entry);
+    if (!this.live || !this.thread.opened) return Promise.resolve(null);
+    const epoch = this.generation;
+    return call(requests.threadCall(this.id, attempt)).then(
+      ({ ordinal }) => ordinal === null || this.generation !== epoch ? false : this.around(ordinal),
+      (error) => {
+        if (this.generation === epoch && this.live) this.failed(error);
+        return false;
+      },
+    ).then((shown) => (shown ? citedCalls(this.thread.items).get(attempt)?.entry ?? null : null));
+  }
   // Back from a window away from the end: the latest items again.
   latest(count = 40): Promise<boolean> {
     if (!this.live || !this.thread.hasLater) return Promise.resolve(false);
@@ -751,8 +768,9 @@ export class TaskView {
         }
         if (!reopened && this.generation === epoch && this.live) {
           this.set({ control: value.control });
-          // A window away from the end would leave the message out of it.
-          void this.latest();
+          // A window away from the end would leave the message out of it. A
+          // message to a role shows under its call, which the window holds.
+          if (to === undefined) void this.latest();
           this.poll();
           this.app.refreshHome();
         }

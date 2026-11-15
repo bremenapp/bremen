@@ -12,7 +12,7 @@
 .md li::marker { color: var(--fog); font-variant-numeric: tabular-nums; }
 .md blockquote { margin: 0 0 10px; padding-left: 10px; border-left: 3px solid var(--rule); color: var(--fog); }
 .md a { color: inherit; text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 2px; }
-/* A cited call that is not loaded, or a link within the page, reads as text. */
+/* A link within the page that cites no call reads as text. */
 .md a.call-missing { text-decoration: none; cursor: text; }
 .md strong { font-weight: 600; }
 .md code { font: 0.92em var(--mono); background: var(--soft); border-radius: 4px; padding: 1px 4px; }

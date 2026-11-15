@@ -514,6 +514,50 @@ test("reading back asks for the page before once at a time, joins it above, and 
   assert.equal(pane(model).store.state.historyLoading, false);
 });
 
+// A Lead citation of a call outside the loaded items loads the items around
+// the call, then names its entry; a direct reply names the call it answers.
+test("a cited call outside the loaded items opens after the items around it load", async () => {
+  const host = quiet(setup());
+  const model = await opened(host);
+  const page = (items: unknown[], more: Record<string, unknown> = {}) =>
+    ({ items, deleted: [], total: 9, head_revision: 5, has_earlier: true, queued: [], changes_revision: 0, ...more });
+  const branch = (attempt: number, replies: number[] = []): Record<string, unknown> => ({
+    attemptID: attempt, title: "", role: "Coding", symbol: "code", model: "m", provider: "p", state: "done", redo: 0, blocks: [],
+    replies: replies.map((id) => ({ id, question: "q", attempts: [branch(id)] })),
+  });
+  const call = { id: "branch-3", ordinal: 4, revision: 1, value: { branch: { _0: branch(3, [7]) } }, summary_text: null,
+    render: { activity: [], work: {}, files: [], streaming: false } };
+  model.openTask(1);
+  await host.reply("open_task", view([], { thread: page([userItem("i", 9, "nine")]) }));
+  const entry = pane(model).callEntry(7);
+  await waitFor(() => host.count("thread_call") === 1, "thread_call");
+  assert.deepEqual([host.request("thread_call").task_id, host.request("thread_call").attempt_id], [1, 7]);
+  await host.reply("thread_call", { ordinal: 4 });
+  assert.equal(host.request("thread_around").ordinal, 4);
+  await host.reply("thread_around", page([call], { has_later: true }));
+  assert.equal(await entry, "branch-3");
+  // A loaded call needs no request.
+  assert.equal(await pane(model).callEntry(3), "branch-3");
+  assert.equal(host.sentCount("thread_call"), 1);
+  // An id that names no role call of this task loads nothing and opens nothing.
+  const none = pane(model).callEntry(99);
+  await waitFor(() => host.count("thread_call") === 1, "thread_call");
+  await host.reply("thread_call", { ordinal: null });
+  assert.equal(await none, null);
+  assert.equal(host.sentCount("thread_around"), 1);
+  assert.deepEqual(pane(model).thread.items.map((e) => e.id), ["branch-3"]);
+  // A message to the opened call shows under it, so the window stays; a
+  // message to the Lead goes back to the latest items.
+  pane(model).setDraft("Why that test?");
+  pane(model).sendMessage(3);
+  await host.reply("action", { control: control() });
+  assert.equal(host.sentCount("thread_earlier"), 0);
+  pane(model).setDraft("Carry on");
+  pane(model).sendMessage();
+  await host.reply("action", { control: control() });
+  assert.equal(host.request("thread_earlier").before_ordinal, Number.MAX_SAFE_INTEGER);
+});
+
 // A find match far from the loaded pages opens a window around it.
 test("a window around a match grows downward a page at a time and gives way to the latest items", async () => {
   const host = quiet(setup());

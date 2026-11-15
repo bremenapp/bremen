@@ -1,8 +1,9 @@
 // The Lead cites the role call a claim rests on as a Markdown link to
 // `#call-<attempt_id>`, an id Bremen gave it with the call's report. The link
-// opens that call's conversation in the pane. Only the id the Lead wrote is
-// read, never the words around it, and an id that names no loaded call of this
-// task opens nothing.
+// opens that call's conversation in the pane, loading the items around a call
+// that is not loaded (TaskView.callEntry). Only the id the Lead wrote is read,
+// never the words around it, and an id that names no role call of this task
+// opens nothing.
 import { replyAttempts, type TrunkEntry } from "./thread";
 
 const CITATION = /^#call-(\d{1,15})$/;
