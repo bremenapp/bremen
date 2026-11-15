@@ -114,7 +114,6 @@ test("comments go as an ordinary message, never as a sheet's answer, and answer 
   await settle();
   await settle();
   assert.equal(pane(model).waitsForUser(), true);
-  assert.equal(pane(model).repliesInComposer(), true);
   assert.equal(pane(model).asksInSheet(), false);
   let replied = 0;
   pane(model).sendReview("1. a.rs, new line 3\nFix", () => replied++);

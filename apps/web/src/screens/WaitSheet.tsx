@@ -70,8 +70,7 @@ function SheetContent({ task }: { task: TaskView }) {
   if (control?.limit_question) return <LimitCard key={JSON.stringify(control.limit_question)} task={task} question={control.limit_question} />;
   // Each proposal is a new question: edits never carry over to the next one.
   if (control?.team_proposal) return <TeamProposalCard key={control.workflow_revision} task={task} proposal={control.team_proposal} />;
-  // A Lead reply without choices is answered in the composer instead.
-  if (control?.question != null && control.question_options.length > 0) return <QuestionChoices task={task} question={control.question} options={control.question_options} />;
+  if (control?.question != null) return <QuestionChoices task={task} question={control.question} options={control.question_options} />;
   return null;
 }
 

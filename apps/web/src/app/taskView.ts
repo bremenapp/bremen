@@ -125,24 +125,19 @@ export class TaskView {
     return state.control?.running === false && this.app.taskRow(this.id)?.status?.kind === "done"
       && (state.changes?.files.length ?? 0) > 0;
   }
+  // A Lead reply without choices also waits for the user, in the composer.
   waitsForUser(state = this.s): boolean {
+    return this.asksInSheet(state) || (state.control?.question ?? "").trim() !== "";
+  }
+  // What takes the composer's place as a sheet. The Lead asks with tools in two
+  // to four choices, so a question without choices is the Lead's prose reply,
+  // already in the thread and answered in the composer.
+  asksInSheet(state = this.s): boolean {
     const control = state.control;
     if (!control) return false;
     return control.pending !== null || (control.recovery !== null && control.running !== true)
       || control.limit_question !== null || control.workspace_conflict !== null
-      || (control.question ?? "").trim() !== "";
-  }
-  // A Lead reply without choices is already in the thread, so the user answers
-  // it in the composer like any message. The task still waits for them.
-  repliesInComposer(state = this.s): boolean {
-    const control = state.control;
-    return control !== null && this.waitsForUser(state) && control.pending === null
-      && !(control.recovery !== null && control.running !== true) && control.limit_question === null
-      && control.workspace_conflict === null && !control.team_proposal && control.question_options.length === 0;
-  }
-  // Everything else the task waits on takes the composer's place as a sheet.
-  asksInSheet(state = this.s): boolean {
-    return this.waitsForUser(state) && !this.repliesInComposer(state);
+      || (control.question != null && (control.question_options.length > 0 || !!control.team_proposal));
   }
   // The role a waiting request came from: the one at work, since the Lead waits on
   // the role it called. A question in the thread is the Lead's.
