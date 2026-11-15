@@ -4,6 +4,7 @@ use super::{ApprovalDecision, Provider, ProviderEvent};
 use crate::claude::{self, ClaudeEvent};
 use crate::codex::{self, CodexEvent};
 use crate::content::ContentEvent;
+use crate::timeline::{ApprovalAnswer, ApprovalOutcome};
 use serde_json::Value;
 
 pub(crate) enum EventView<'a> {
@@ -16,11 +17,11 @@ pub(crate) enum EventView<'a> {
         title: &'static str,
         detail: String,
     },
-    /// The provider settled a request elsewhere without reporting a decision.
-    ApprovalRevoked,
-    /// The app answered a request, or the request was withdrawn.
+    /// The app answered a request, or the request was withdrawn. `answer` is
+    /// None for a question, whose answer is not an approval.
     ApprovalResolved {
         title: &'static str,
+        answer: Option<ApprovalAnswer>,
     },
     SubagentProgress {
         run_id: i64,
@@ -69,9 +70,18 @@ fn codex_view(event: &CodexEvent) -> EventView<'_> {
                     .into(),
             }
         }
-        CodexEvent::ApprovalRevoked(_) => EventView::ApprovalRevoked,
-        CodexEvent::ApprovalResolved { decision, .. } => EventView::ApprovalResolved {
+        // The provider settled the request elsewhere without reporting a decision.
+        CodexEvent::ApprovalRevoked(request) => EventView::ApprovalResolved {
+            title: "Provider resolved approval request",
+            answer: answer(codex_asked(request), None, None),
+        },
+        CodexEvent::ApprovalResolved {
+            request,
+            decision,
+            choice,
+        } => EventView::ApprovalResolved {
             title: resolved_title(Provider::Codex, Some(*decision)),
+            answer: answer(codex_asked(request), Some(*decision), *choice),
         },
         CodexEvent::Turn { status, .. } => match status {
             codex::TurnStatus::Running => EventView::Pending,
@@ -107,8 +117,13 @@ fn claude_view(event: &ClaudeEvent) -> EventView<'_> {
             title: "Awaiting Claude tool approval",
             detail: request.params.to_string(),
         },
-        ClaudeEvent::ApprovalResolved { decision, .. } => EventView::ApprovalResolved {
+        ClaudeEvent::ApprovalResolved {
+            request,
+            decision,
+            choice,
+        } => EventView::ApprovalResolved {
             title: resolved_title(Provider::Claude, *decision),
+            answer: answer(claude_asked(&request.params), *decision, *choice),
         },
         ClaudeEvent::SubagentProgress { run_id, text } => EventView::SubagentProgress {
             run_id: *run_id,
@@ -145,4 +160,80 @@ fn resolved_title(provider: Provider, decision: Option<ApprovalDecision>) -> &'s
         (Provider::Claude, Some(Decline)) => "Claude denial sent",
         (Provider::Claude, _) => "Claude approval request cancelled",
     }
+}
+
+// How an approval request ended; None when it was a question. A request with
+// no decision was withdrawn before the user answered.
+fn answer(
+    asked: Option<String>,
+    decision: Option<ApprovalDecision>,
+    choice: Option<&str>,
+) -> Option<ApprovalAnswer> {
+    Some(ApprovalAnswer {
+        outcome: match decision {
+            Some(ApprovalDecision::Approve) => ApprovalOutcome::Allowed,
+            Some(ApprovalDecision::Decline) => ApprovalOutcome::Declined,
+            Some(ApprovalDecision::Cancel) => ApprovalOutcome::Cancelled,
+            None => ApprovalOutcome::Withdrawn,
+        },
+        choice: choice.map(str::to_owned),
+        asked: asked?,
+    })
+}
+
+// What a Codex approval asks for; None for a question or form.
+fn codex_asked(request: &codex::CodexApproval) -> Option<String> {
+    let params = &request.params;
+    let text = |key: &str| params.get(key).and_then(Value::as_str);
+    Some(match request.method.as_str() {
+        "item/commandExecution/requestApproval" => text("command").unwrap_or("a command").into(),
+        "item/fileChange/requestApproval" => {
+            text("grantRoot").map_or_else(|| "file changes".into(), |root| format!("write {root}"))
+        }
+        "item/permissions/requestApproval" => {
+            let permissions = &params["permissions"];
+            let files = permissions
+                .get("fileSystem")
+                .or_else(|| permissions.get("file_system"));
+            let mut access: Vec<String> = ["write", "read"]
+                .into_iter()
+                .flat_map(|kind| {
+                    files
+                        .and_then(|f| f[kind].as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(move |path| format!("{kind} {path}"))
+                })
+                .collect();
+            if !permissions["network"].is_null() {
+                access.push("network".into());
+            }
+            if access.is_empty() {
+                "access".into()
+            } else {
+                access.join(", ")
+            }
+        }
+        _ => return None,
+    })
+}
+
+// What a Claude tool approval asks for: a command, or the tool and its target.
+// None for AskUserQuestion, which is a question.
+fn claude_asked(params: &Value) -> Option<String> {
+    let tool = params["tool_name"].as_str().unwrap_or("a tool");
+    if tool == "AskUserQuestion" {
+        return None;
+    }
+    let input = &params["input"];
+    if let Some(command) = input["command"].as_str() {
+        return Some(command.into());
+    }
+    Some(
+        ["file_path", "notebook_path", "path", "url", "pattern"]
+            .into_iter()
+            .find_map(|key| input[key].as_str())
+            .map_or_else(|| tool.into(), |target| format!("{tool} {target}")),
+    )
 }

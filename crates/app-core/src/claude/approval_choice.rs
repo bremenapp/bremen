@@ -3,38 +3,59 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 
 pub(crate) fn choices(params: &Value) -> Vec<ApprovalChoice> {
+    options(params)
+        .into_iter()
+        .map(|(choice, _)| choice)
+        .collect()
+}
+
+/// The chosen option in past tense, for the thread's record of the answer.
+pub(crate) fn answered(params: &Value, response: &Value) -> Option<&'static str> {
+    options(params)
+        .into_iter()
+        .find(|(choice, _)| &choice.response == response)
+        .map(|(_, done)| done)
+}
+
+// Each option offered for the tool, with how its answer reads once sent.
+fn options(params: &Value) -> Vec<(ApprovalChoice, &'static str)> {
     if params["tool_name"] == "AskUserQuestion" {
         return Vec::new();
     }
-    let mut choices = vec![
-        ApprovalChoice {
-            label: "Allow once".into(),
-            response: json!({"behavior":"allow"}),
-        },
-        ApprovalChoice {
-            label: "Decline".into(),
-            response: json!({"behavior":"deny"}),
-        },
-        ApprovalChoice {
-            label: "Cancel".into(),
-            response: json!({"behavior":"deny","interrupt":true}),
-        },
+    let option = |label: &str, done: &'static str, response: Value| {
+        (
+            ApprovalChoice {
+                label: label.into(),
+                response,
+            },
+            done,
+        )
+    };
+    let mut options = vec![
+        option("Allow once", "Allowed once", json!({"behavior":"allow"})),
+        option("Decline", "Declined", json!({"behavior":"deny"})),
+        option(
+            "Cancel",
+            "Cancelled",
+            json!({"behavior":"deny","interrupt":true}),
+        ),
     ];
     if params["suppress_always_allow_rule"] != true && params["suppressAlwaysAllowRule"] != true {
         if let Some(updates) = params["permission_suggestions"]
             .as_array()
             .filter(|v| !v.is_empty())
         {
-            choices.insert(
+            options.insert(
                 1,
-                ApprovalChoice {
-                    label: "Allow and save the suggested permissions".into(),
-                    response: json!({"behavior":"allow","updatedPermissions":updates}),
-                },
+                option(
+                    "Allow and save the suggested permissions",
+                    "Allowed and saved the suggested permissions",
+                    json!({"behavior":"allow","updatedPermissions":updates}),
+                ),
             );
         }
     }
-    choices
+    options
 }
 pub(crate) fn response(params: &Value, response: &Value) -> Result<ApprovalResponse> {
     ensure!(

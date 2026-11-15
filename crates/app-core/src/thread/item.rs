@@ -1,6 +1,8 @@
 use super::render::RenderFacts;
 use crate::attachment::ATTACHED_FILES;
-use crate::timeline::{AttemptEndReason, TimelineCheck, TimelineReference, ToolTarget};
+use crate::timeline::{
+    ApprovalOutcome, AttemptEndReason, TimelineCheck, TimelineReference, ToolTarget,
+};
 use crate::Effort;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -83,7 +85,7 @@ impl Words {
             | Item::Problem { text, .. }
             | Item::Question { text, .. } => vec![text],
             Item::User { text, .. } => vec![message(text).0],
-            Item::Lead { lead } => lead.blocks.iter().filter_map(Block::shown_text).collect(),
+            Item::Lead { lead } => lead.blocks.iter().flat_map(Block::shown_text).collect(),
             Item::Branch { branch } => {
                 let mut shown = vec![branch.role.as_str()];
                 shown.extend(ask(branch));
@@ -323,6 +325,14 @@ pub enum Block {
         id: String,
         text: String,
     },
+    /// The answer sent to the turn's approval request: `verb` is the chosen
+    /// option in past tense, or the outcome when the option gave no words.
+    Approval {
+        id: String,
+        outcome: ApprovalOutcome,
+        verb: String,
+        asked: String,
+    },
     Output {
         id: String,
         text: String,
@@ -352,18 +362,18 @@ pub enum Block {
 }
 impl Block {
     // An error shows its first line; the rest opens under Log.
-    fn shown_text(&self) -> Option<&str> {
+    fn shown_text(&self) -> Vec<&str> {
         match self {
             Self::Prose { text, .. }
             | Self::Status { text, .. }
-            | Self::ModelChange { text, .. } => Some(text),
-            Self::Error { text, .. } => Some(
-                text.trim()
-                    .split('\n')
-                    .find(|line| !line.is_empty())
-                    .unwrap_or(text),
-            ),
-            _ => None,
+            | Self::ModelChange { text, .. } => vec![text],
+            Self::Approval { verb, asked, .. } => vec![verb, asked],
+            Self::Error { text, .. } => vec![text
+                .trim()
+                .split('\n')
+                .find(|line| !line.is_empty())
+                .unwrap_or(text)],
+            _ => vec![],
         }
     }
     pub(super) fn id(&self) -> String {
@@ -373,6 +383,7 @@ impl Block {
             | Self::Tools { id, .. }
             | Self::ModelChange { id, .. }
             | Self::Status { id, .. }
+            | Self::Approval { id, .. }
             | Self::Output { id, .. }
             | Self::Error { id, .. }
             | Self::Files { id, .. }

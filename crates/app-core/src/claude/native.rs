@@ -773,9 +773,17 @@ impl ClaudeAttempt {
             .context("The Claude tool record is missing")?
             .permission = Some(allow);
         self.native.approvals.remove(index);
+        // The platform's own option, unless the app sent another decision.
+        let choice = content
+            .filter(|selected| {
+                super::approval_choice_response(&request.params, selected)
+                    .is_ok_and(|choice| choice.decision == decision)
+            })
+            .and_then(|selected| super::approval_choice::answered(&request.params, selected));
         self.emit(ClaudeEvent::ApprovalResolved {
             request: request.clone(),
             decision: Some(decision),
+            choice,
         });
         Ok(())
     }
@@ -799,6 +807,7 @@ impl ClaudeAttempt {
             self.emit(ClaudeEvent::ApprovalResolved {
                 request,
                 decision: None,
+                choice: None,
             });
         }
         Ok(())
@@ -815,6 +824,7 @@ impl ClaudeAttempt {
             self.emit(ClaudeEvent::ApprovalResolved {
                 request,
                 decision: None,
+                choice: None,
             });
         }
         Ok(())

@@ -9,7 +9,7 @@ import { clock, counted, modelTitle } from "../../app/format";
 import type { TaskView } from "../../app/taskView";
 import { useCanAct } from "../paneHooks";
 import { useStore, useStoreKeys } from "../../app/store";
-import { proseWords, steps } from "../../app/thread";
+import { approvals, proseWords, steps, type ApprovalBlock } from "../../app/thread";
 import type { ReviewBasis } from "../../app/review";
 import type { CommandRecord, FileChange, RunningCommandData as RunningCommand, ThreadRender, TrunkBlock, TrunkBranch } from "../../native/types";
 import { RoleTile } from "../../ui/RoleTile";
@@ -87,7 +87,7 @@ function Conversation({ task, branch, render, openFile, back }: {
           <AuthorRow symbol="compass" name="Lead">
             <Copyable class="role-ask selectable" text={branch.title} />
           </AuthorRow>
-          {rows.steps.length > 0 || rows.commands.length > 0 ? (
+          {rows.answers.length > 0 || rows.steps.length > 0 || rows.commands.length > 0 ? (
             <div class="role-actions">
               <button type="button" class="role-actions-toggle" aria-expanded={actions} onClick={() => setActions(!actions)}>
                 <span>Actions</span>
@@ -124,26 +124,38 @@ function Conversation({ task, branch, render, openFile, back }: {
   );
 }
 
-// What the role said in one turn: its answer to the Lead or a direct reply.
+// What the role said in one direct reply, after the answers its requests got.
 function RoleWords({ branch, rowState }: { branch: TrunkBranch; rowState: RowState }) {
   const words = useMemo(() => steps(branch.blocks).filter((b) => "prose" in b), [branch.blocks]);
-  if (words.length === 0) return null;
+  const answers = useMemo(() => approvals(branch.blocks), [branch.blocks]);
   return (
-    <AuthorRow symbol={branch.symbol} name={branch.role}>
-      <RowContext.Provider value={rowState}>
-        <BlockList blocks={words} live={branch.state === "now"} />
-      </RowContext.Provider>
-    </AuthorRow>
+    <>
+      {answers.length > 0 ? (
+        <div class="role-action-list">{answers.map((answer) => <ApprovalLine key={answer.id} answer={answer} />)}</div>
+      ) : null}
+      {words.length > 0 ? (
+        <AuthorRow symbol={branch.symbol} name={branch.role}>
+          <RowContext.Provider value={rowState}>
+            <BlockList blocks={words} live={branch.state === "now"} />
+          </RowContext.Provider>
+        </AuthorRow>
+      ) : null}
+    </>
   );
 }
 
 type ActivityLine = ThreadRender["activity"][number];
-interface ActionRows { readonly steps: readonly ActivityLine[]; readonly commands: readonly CommandRecord[] }
+interface ActionRows {
+  readonly answers: readonly ApprovalBlock[];
+  readonly steps: readonly ActivityLine[];
+  readonly commands: readonly CommandRecord[];
+}
 
 // What the role did, each command once: activity lines name commands too, so
 // they leave those to the command list, which carries each one's state. A
 // command's line id is its tools block id then its record id (thread/render.rs).
-// The list holds every command of the call in the order the role ran them.
+// The list holds every command of the call in the order the role ran them, and
+// first every answer the user sent to its requests, which never fold away.
 export function actionRows(render: ThreadRender, blocks: readonly TrunkBlock[]): ActionRows {
   const commandLines = new Set<string>();
   const commands = new Map<string, CommandRecord>();
@@ -154,7 +166,11 @@ export function actionRows(render: ThreadRender, blocks: readonly TrunkBlock[]):
       commands.set(record.id, record);
     }
   }
-  return { steps: render.activity.filter((line) => !commandLines.has(line.id)), commands: [...commands.values()] };
+  return {
+    answers: approvals(blocks),
+    steps: render.activity.filter((line) => !commandLines.has(line.id)),
+    commands: [...commands.values()],
+  };
 }
 
 // Product decision: the last three commands and every running one stay in
@@ -182,6 +198,7 @@ function ActionList({ rows, root, running }: {
   const earlier = rows.commands.length - folded.length;
   return (
     <div class="role-action-list">
+      {rows.answers.map((answer) => <ApprovalLine key={answer.id} answer={answer} />)}
       {rows.steps.map((line) => (
         <div key={line.id} class="role-action-line">
           {/* A failure line takes the failed command's mark, never a check. */}
@@ -216,6 +233,19 @@ function ActionList({ rows, root, running }: {
           </div>
         );
       })}
+    </div>
+  );
+}
+
+// The answer a request got: a check when allowed, a cross when declined or
+// cancelled, a dash when the request was withdrawn before an answer.
+function ApprovalLine({ answer }: { answer: ApprovalBlock }) {
+  const icon = answer.outcome === "allowed" ? "checkmark" : answer.outcome === "withdrawn" ? "minusCircle" : "xmark";
+  return (
+    <div class="role-action-line copy-host">
+      <span class="role-action-mark"><Icon name={icon} size={icon === "minusCircle" ? 11 : 9} /></span>
+      <span class="role-action-text selectable">{answer.verb} <span class="mono">{answer.asked}</span></span>
+      <CopyButton text={() => answer.asked} reveal />
     </div>
   );
 }

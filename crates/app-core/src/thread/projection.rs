@@ -5,6 +5,7 @@ use super::{
     TimelineTask, ToolActivity, ToolKind, ToolTally, ToolTarget,
 };
 use crate::content::{ContentOperation, ContentStatus};
+use crate::timeline::ApprovalOutcome;
 use crate::{AgentToolStatus, RoleSymbol};
 #[cfg(test)]
 use std::collections::BTreeSet;
@@ -716,6 +717,26 @@ pub(super) fn blocks(
                         Block::Status { id, text }
                     },
                 );
+            }
+            // Only answers recorded with their request; a question has none.
+            TimelineKind::Approval => {
+                if let Some(TimelinePayload::Approval { answer }) = &row.payload {
+                    tools.flush(&mut out, ended);
+                    out.push(Block::Approval {
+                        id,
+                        outcome: answer.outcome,
+                        verb: answer.choice.clone().unwrap_or_else(|| {
+                            match answer.outcome {
+                                ApprovalOutcome::Allowed => "Allowed",
+                                ApprovalOutcome::Declined => "Declined",
+                                ApprovalOutcome::Cancelled => "Cancelled",
+                                ApprovalOutcome::Withdrawn => "Request withdrawn",
+                            }
+                            .into()
+                        }),
+                        asked: answer.asked.clone(),
+                    });
+                }
             }
             TimelineKind::Cleanup if text.starts_with("Stop confirmed") => {
                 tools.flush(&mut out, ended);
