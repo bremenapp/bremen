@@ -1,9 +1,17 @@
 /* Diffs and file previews. */
-.diff { font: 12px/1.45 var(--mono); padding-bottom: 16px; color: var(--ink); }
-.diff-hunk { height: 22px; line-height: 22px; padding-left: 62px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.diff-line { display: flex; gap: 12px; padding: 2px 16px 2px 0; align-items: flex-start; }
-.diff-line.added { background: var(--added-fill); }
-.diff-line.removed { background: var(--removed-fill); }
+/* The number, the sign and the gaps before the text: 32 + 8 + 8 + 8. */
+.diff { --diff-gutter: 56px; font: 12px/1.45 var(--mono); padding-bottom: 16px; color: var(--ink); }
+.diff-hunk { height: 22px; line-height: 22px; padding-left: var(--diff-gutter); color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Product decision: a changed line has a 2pt edge in its color and a + or −
+   between its number and text, so the change shows without telling tints
+   apart. The sign is drawn by CSS, so copied text stays the file's own. */
+.diff-line { display: flex; gap: 8px; padding: 2px 16px 2px 0; align-items: flex-start; }
+.diff-line::before { content: ""; order: 1; flex: none; width: 8px; }
+.diff-line > .diff-text { order: 2; }
+.diff-line.added { background: var(--added-fill); box-shadow: inset 2px 0 var(--added); }
+.diff-line.removed { background: var(--removed-fill); box-shadow: inset 2px 0 var(--red); }
+.diff-line.added::before { content: "+"; color: var(--added-text); }
+.diff-line.removed::before { content: "−"; color: var(--removed-text); }
 .diff-word { color: inherit; border-radius: 2px; }
 .diff-line.added .diff-word { background: var(--added-word); }
 .diff-line.removed .diff-word { background: var(--removed-word); }
@@ -65,11 +73,15 @@
   text-align: left;
 }
 .file-letter { flex: none; width: 12px; font-size: 12px; font-weight: 500; color: var(--fog); }
+.file-row.added .file-letter { color: var(--added-text); }
+.file-row.deleted .file-letter { color: var(--removed-text); }
+.file-row.deleted .file-name { text-decoration: line-through; text-decoration-color: var(--fog); }
 .file-names { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .file-name { font-size: 14px; font-weight: 500; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 17.5px; }
 .file-folder { font-size: 12px; color: var(--fog); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 17.5px; }
 .file-counts { flex: none; display: inline-flex; gap: 6px; font-size: 12px; }
-.file-counts .quiet { color: var(--quiet); }
+.line-added { color: var(--added-text); }
+.line-removed { color: var(--removed-text); }
 
 /* Diff comments: the line's number starts one, and the rows chosen are tinted. */
 .reviewable .diff-number { all: unset; flex: none; width: 32px; text-align: right; color: var(--fog); cursor: pointer; border-radius: 3px; }
@@ -79,7 +91,7 @@
 .reviewable .diff-line:hover .diff-digits, .reviewable .diff-number:focus-visible .diff-digits { display: none; }
 .reviewable .diff-line:hover .diff-plus, .reviewable .diff-number:focus-visible .diff-plus { display: inline-block; width: 16px; height: 16px; line-height: 16px; text-align: center; border-radius: 4px; background: var(--brand); color: var(--on-brand); font-weight: 600; }
 .diff-line.chosen { box-shadow: inset 2px 0 var(--ink); background-image: linear-gradient(color-mix(in srgb, var(--ink) 6%, transparent) 0 0); }
-.diff-comment { margin: 6px 16px 8px 44px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--rule); background: var(--card); font: 14px/1.45 var(--text); display: flex; flex-direction: column; gap: 6px; }
+.diff-comment { margin: 6px 16px 8px var(--diff-gutter); padding: 8px 10px; border-radius: 8px; border: 1px solid var(--rule); background: var(--card); font: 14px/1.45 var(--text); display: flex; flex-direction: column; gap: 6px; }
 .diff-comment-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fog); }
 .diff-comment-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .diff-comment-action { all: unset; font-size: 12px; color: var(--quiet); }
