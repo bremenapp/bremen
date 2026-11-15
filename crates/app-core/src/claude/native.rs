@@ -82,10 +82,15 @@ pub(super) fn system_prompt_addition(rules: &str, disallowed: &[impl AsRef<str>]
     format!("The host coordinates this task's team, usage and handoffs. {tools} Follow existing permission settings and approval requests. Report actual results separately from your assessment. A review or read-only role must remain read-only.\n\n{rules}")
 }
 
-// These built-ins overlap Bremen's Task Lead responsibilities. ListAgents and
-// SendMessage also reach the user's other Claude sessions on this Mac and
-// Remote Control sessions, outside the task's team. Keep this a denylist so
-// new built-ins and user extensions remain available by default.
+// The product contract states this rule and leaves the names to this list,
+// which changes with Claude Code versions. Three groups:
+// - Overlap with Bremen's role tools: Artifact*, Workflow, ScheduleWakeup,
+//   ReportFindings, and Agent (the Lead delegates through Bremen's roles).
+// - Reach outside the task's team: ListAgents and SendMessage reach the
+//   user's other Claude sessions on this Mac and Remote Control sessions.
+// - Command execution (Bash, Monitor): see the note on those entries below.
+// Keep this a denylist so new built-ins and user extensions remain available
+// by default.
 pub(super) const LEAD_DISALLOWED_TOOLS: &[&str] = &[
     "Artifact",
     "ArtifactCheck",
@@ -104,7 +109,9 @@ pub(super) const LEAD_DISALLOWED_TOOLS: &[&str] = &[
     "Monitor",
 ];
 
-// Roles keep platform subagents for delegation within their assigned work.
+// Team roles (not a role working alone) lose the same set except Agent, Bash
+// and Monitor. They keep platform subagents and command tools for their
+// assigned work.
 // Without ListAgents and SendMessage, a role cannot continue a running
 // subagent, but Agent still returns each subagent's result.
 pub(super) const ROLE_DISALLOWED_TOOLS: &[&str] = &[
