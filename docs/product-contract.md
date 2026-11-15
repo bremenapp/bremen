@@ -83,8 +83,8 @@
 
 ## 실행·권한·종료
 
-- Claude는 auto 모드, Codex는 on-request 승인·네트워크 허용을 사용하고 Task Lead는 공식 샌드박스·권한 설정으로 워크트리·Git 메타데이터 쓰기를 막으며 역할 하나와 `work` 역할은 쓰기를 허용하되, Claude Task Lead는 Artifact·ArtifactCheck·ArtifactComments·ArtifactData·Workflow·ScheduleWakeup·Agent·ListAgents·SendMessage·ReportFindings 열 도구를, `read_only`·`work`·`review` 역할은 Agent를 뺀 아홉 도구를 공식 거부 목록으로 문맥에서 제외하며, 그중 ListAgents·SendMessage는 같은 Mac의 다른 Claude 세션과 Remote Control 세션에 닿으므로 뺀다. 역할의 서브에이전트는 플랫폼 동작을 존중해 유지하고 나머지 내장 도구·스킬·사용자 확장과 역할 하나의 기존 상속을 보존하며, 첫 모델 요청이 init 검사보다 먼저 나가더라도 읽기 전용 실행은 입력 전에 검증한 샌드박스·쓰기 도구 거부로 워크트리·Git 메타데이터 수정을 막는다.
-- 새 Lead 실행마다 읽기 전용 정책을 적용하며 기존 실행 기록과 작업의 설정 사본은 바꾸지 않고, Claude 도구 거부 목록은 새 Task Lead·역할 세션부터 적용하고 진행 중인 실행과 재개 세션은 시작할 때의 적용 여부와 목록을 유지한다. 제공사의 사용자 설정·지침 파일·설정 파일의 hook과 공식 승인 경로를 재사용하며, Claude의 사용자 플러그인(포함된 hook·에이전트)·스킬·MCP 상속은 작업 생성 때 고정한 설정을 따른다.
+- Claude는 auto 모드, Codex는 on-request 승인·네트워크 허용을 사용하고 Task Lead는 공식 샌드박스·권한 설정으로 워크트리·Git 메타데이터 쓰기를 막으며 역할 하나와 `work` 역할은 쓰기를 허용하되, Claude Task Lead는 Artifact·ArtifactCheck·ArtifactComments·ArtifactData·Workflow·ScheduleWakeup·Agent·ListAgents·SendMessage·ReportFindings 열 도구를, 혼자 일하는 역할을 뺀 팀의 다른 역할은 Agent를 뺀 아홉 도구를 공식 거부 목록으로 문맥에서 제외하며, 그중 ListAgents·SendMessage는 같은 Mac의 다른 Claude 세션과 Remote Control 세션에 닿으므로 뺀다. 역할의 서브에이전트는 플랫폼 동작을 존중해 유지하고 나머지 내장 도구·스킬·사용자 확장과 역할 하나의 기존 상속을 보존하며, 첫 모델 요청이 init 검사보다 먼저 나가더라도 읽기 전용 실행은 입력 전에 검증한 샌드박스·쓰기 도구 거부로 워크트리·Git 메타데이터 수정을 막는다.
+- 새 Lead 실행마다 읽기 전용 정책을 적용하며 기존 실행 기록과 작업의 설정 사본은 바꾸지 않고, Claude 도구 거부 목록은 새 Task Lead·역할 세션부터 적용하고 진행 중인 실행과 재개 세션은 시작할 때의 적용 여부를 유지하되 목록은 실행하는 앱 버전의 것을 쓴다. 제공사의 사용자 설정·지침 파일·설정 파일의 hook과 공식 승인 경로를 재사용하며, Claude의 사용자 플러그인(포함된 hook·에이전트)·스킬·MCP 상속은 작업 생성 때 고정한 설정을 따른다.
 - Codex Task Lead는 Claude Task Lead가 Agent를 빼듯이 Codex 하위 에이전트 없이 실행한다. 모델별 multi-agent 버전이 `multi_agent` 기능보다 우선하므로 `agents.enabled=false`와 `multi_agent`·`multi_agent_v2` 끄기를 함께 넣고 입력 전에 확인한다.
 - Codex의 다른 세션은 하위 에이전트 생성·대기·종료를 유지하되 multi-agent v1의 `resume_agent`를 막는다. 이 도구는 같은 Codex 홈에 저장된 다른 대화를 ID로 다시 열어 붙이고, 작업을 지울 때 그 대화까지 지울 수 있다.
 - 이 차단에는 공식 session-flag `PreToolUse` hook과 그 hook 하나의 신뢰 해시를 실행 인자로 넣고 `bypass_hook_trust`는 쓰지 않는다. 입력 전에 hook이 신뢰된 상태로 켜졌는지 확인한다.
@@ -170,9 +170,10 @@
 - 작업이 멈춰 있고 워크트리가 있으면 그 역할 대화 머리에 Rewind files를 두고, 누르면 확인 없이 작업 폴더를 그 호출 직전으로 되돌린다. 이후 호출의 변경과 사용자 편집도 함께 되돌아간다.
 - 되돌린 뒤에는 스레드 끝 한 줄에 되돌린 지점의 역할, 함께 되돌아간 이후 쓰기 호출 수, Undo를 두고 성공한 알림 줄은 다음 실행이 시작되면 숨긴다. 실패한 줄은 복구할 때까지 유지하고 백업이 있을 때 Undo를, 없을 때 Try again을 두며 앱이 되돌리는 도중 꺼졌어도 다시 열면 이 줄을 보이고, 끝나지 않은 되돌리기가 있는 폴더에서는 새 실행을 시작하지 않는다.
 - 짧은 상태는 줄 하나를 차지하지 않고 긴 글은 한 줄로 자르지 않는다. 생각·작업 요약은 이름 줄에 붙이고, 지시는 세 줄까지 감싸며, 역할의 보고는 두 줄, 보낸 메시지는 여덟 줄을 넘으면 접어 마지막 줄 끝의 Show more로 펼친다.
-- 승인 요청에 보낸 답은 역할 대화의 Actions 맨 위에 요청마다 한 줄로 남기고 접지 않으며, 줄에는 고른 선택지를 과거형(Allowed for this session 등)으로, 요청한 명령·파일·접근을 그 뒤에 둔다.
-- Lead 대화의 역할 호출 줄 아래에는 그 호출과 직접 대화의 승인 답을 결과별로 센 한 줄을 두고, Lead 자신의 요청에 보낸 답은 Lead의 말 사이에 한 줄로 둔다.
-- 앱이 사용자가 고른 선택지와 다른 결정을 보냈으면 그 줄은 보낸 결정을 쓰고, 답하기 전에 제공사가 거두거나 턴이 끝난 요청은 Request withdrawn으로 남긴다. 질문의 답은 승인 기록으로 남기지 않는다.
+- 승인 요청과 질문에 보낸 답은 역할 대화의 Actions 맨 위에 요청이나 질문마다 한 줄로 남기고 접지 않는다. 승인 줄은 고른 선택지를 과거형(Allowed for this session 등)으로 쓰고 요청한 명령·파일·접근을 그 뒤에 두며, 질문 줄은 Answered나 Skipped 뒤에 질문과 보낸 답을 둔다.
+- Lead 대화의 역할 호출 줄 아래에는 그 호출과 직접 대화의 답을 승인과 질문으로 나눠 결과별로 센 한 줄(Allowed 1 request · Answered 2 questions)을 두고, Lead 자신의 요청이나 질문에 보낸 답은 Lead의 말 사이에 한 줄로 둔다.
+- 앱이 사용자가 고른 선택지와 다른 결정을 보냈으면 그 줄은 보낸 결정을 쓰고, 답하기 전에 제공사가 거두거나 턴이 끝난 요청은 Request withdrawn으로 남긴다.
+- 비밀 입력으로 받은 답은 저장하지 않고 hidden으로 보인다. MCP 양식은 입력값을 저장하지 않고 서버의 메시지와 결과(Submitted, Declined 등)만 남긴다.
 - 역할 대화의 작성기는 카드 안에 받는 역할의 표식과 이름을 둔다. 역할이 직접 답한 뒤에는 넘길 때까지 작성기 위 한 줄에 Send to Lead를 두고, Lead 작성기에는 넘기지 않은 대화마다 칩을, Lead 대화의 역할 호출 줄 아래에는 직접 대화 기록을 둔다.
 - Lead의 질문 시트는 Lead 대화에서만 작성기 자리를 차지하고, 승인 요청은 어느 대화에서든 먼저 보인다.
 - 작성기는 Send 하나를 두고, 실행 중 빈 입력에서는 Stop을 표시한다. 질문·승인 시트는 접을 수 있으며 남은 항목 수를 표시한다.

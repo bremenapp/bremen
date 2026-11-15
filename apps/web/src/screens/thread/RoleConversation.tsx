@@ -1,6 +1,7 @@
 // A role's conversation in the center column: the Lead's instructions, what the
 // role did, what it said, and the user's direct conversation with it. The
-// message box under it writes to this role call.
+// message box under it writes to this role call. A file the call changed
+// opens in the right panel, as the task's own changed files do.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   attemptFilesKey, canRewind, loadAttemptFiles, missingReason, noAttemptFiles, showsChanges, type AttemptFiles,
@@ -15,7 +16,7 @@ import type { CommandRecord, FileChange, RunningCommandData as RunningCommand, T
 import { RoleTile } from "../../ui/RoleTile";
 import { Button, Copyable, CopyButton, Icon, IconAction, ProviderMark, Spinner, useNow } from "../../ui/common";
 import { FileRow } from "../../ui/FileRow";
-import { BlockList } from "./blocks";
+import { ApprovalText, BlockList } from "./blocks";
 import { RowContext, type RowState } from "./context";
 import { AuthorRow, UserBubble } from "./rows";
 import { ThreadScroll } from "./scroll";
@@ -237,14 +238,16 @@ function ActionList({ rows, root, running }: {
   );
 }
 
-// The answer a request got: a check when allowed, a cross when declined or
-// cancelled, a dash when the request was withdrawn before an answer.
+// The answer a request or question got: a check when allowed or answered, a
+// cross when declined or cancelled, a dash when skipped or withdrawn before an
+// answer.
 function ApprovalLine({ answer }: { answer: ApprovalBlock }) {
-  const icon = answer.outcome === "allowed" ? "checkmark" : answer.outcome === "withdrawn" ? "minusCircle" : "xmark";
+  const icon = answer.outcome === "allowed" || answer.outcome === "answered" ? "checkmark"
+    : answer.outcome === "withdrawn" || answer.outcome === "skipped" ? "minusCircle" : "xmark";
   return (
     <div class="role-action-line copy-host">
       <span class="role-action-mark"><Icon name={icon} size={icon === "minusCircle" ? 11 : 9} /></span>
-      <span class="role-action-text selectable">{answer.verb} <span class="mono">{answer.asked}</span></span>
+      <span class="role-action-text selectable"><ApprovalText answer={answer} /></span>
       <CopyButton text={() => answer.asked} reveal />
     </div>
   );

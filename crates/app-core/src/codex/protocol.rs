@@ -1,3 +1,7 @@
+//! Codex app-server replies: account, models, quota buckets, usage and the
+//! saved thread state. A bucket's `primary` and `secondary` durations are its
+//! real limit windows. Admission also needs the account's ordinary-usage
+//! allowance, only `codex` product buckets, and no explicit block.
 use crate::policy;
 use crate::{
     Assignment, Bucket, NativePlanStatus, NativePlanStep, Policy, QuotaLimitReached,
@@ -742,6 +746,8 @@ pub enum CodexEvent {
         decision: crate::providers::ApprovalDecision,
         /// The chosen option in past tense, when the app sent that option.
         choice: Option<&'static str>,
+        /// The answers sent to a question, when the app sent the user's own.
+        answers: Option<serde_json::Value>,
     },
     Tool(crate::AgentToolRun),
     Message {

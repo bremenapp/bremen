@@ -174,8 +174,8 @@ test("back at the end, only the latest items stay and the rest come back a page 
 });
 
 test("a role call's line counts the answers its requests got, direct replies included", () => {
-  const answer = (id: string, outcome: ApprovalOutcome): TrunkBlock =>
-    ({ approval: { id, outcome, verb: outcome, asked: "cargo test" } });
+  const answer = (id: string, outcome: ApprovalOutcome, question = false): TrunkBlock =>
+    ({ approval: { id, outcome, verb: outcome, asked: "cargo test", question, reply: null } });
   const branch = (blocks: TrunkBlock[], replies: TrunkBranch[] = []): TrunkBranch => ({
     attemptID: 1, title: "Fix it", role: "Builder", symbol: "code", model: "m", provider: "openai",
     state: "done", redo: 0, blocks, replies: replies.length ? [{ id: 1, question: "Again?", attempts: replies }] : [],
@@ -188,4 +188,9 @@ test("a role call's line counts the answers its requests got, direct replies inc
     "Allowed 2 requests · Declined 1 · Cancelled 1 · Withdrawn 1",
   );
   assert.equal(approvalSummary(branch([answer("a", "declined")])), "Declined 1 request");
+  // Questions follow the requests with their own noun; a declined form is a question's.
+  const asked = [answer("a", "allowed"), answer("b", "answered", true), answer("c", "skipped", true), answer("d", "declined", true)];
+  assert.equal(approvalSummary(branch(asked, [branch([answer("e", "answered", true)])])),
+    "Allowed 1 request · Answered 2 questions · Skipped 1 · Declined 1");
+  assert.equal(approvalSummary(branch([answer("a", "skipped", true)])), "Skipped 1 question");
 });

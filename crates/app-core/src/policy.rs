@@ -1,3 +1,6 @@
+//! Whether one call may run now, from trusted settings and fresh usage. A saved
+//! limit sets its window's cap and freshness; a Claude window without one does
+//! not count. Without any counted observation, admission stops.
 use crate::providers::Provider;
 use crate::{Assignment, Billing, ModelId};
 use anyhow::{ensure, Context, Result};

@@ -15,7 +15,7 @@
 
 Bremen은 Lead를 통해 여러 AI 모델로 구성된 팀에 일을 맡기는 로컬 macOS 앱이다. 사용자가 목표를 전하면 Lead가 필요한 역할에 일을 맡기고 결과를 종합한다. Bremen은 공식 코딩 CLI를 연결하고 그 도구·설정·승인 흐름을 사용한다.
 
-Bremen 0.1은 Lead와 팀 작업, 혼자 일하는 역할 하나에 하나의 작업 실행 경로를 사용한다. 결정과 한계는 [제품 기준](docs/product-contract.md), 현재 코드 배치는 [구조](docs/architecture.md)에 정리한다.
+Bremen 0.1은 Lead와 팀 작업, 혼자 일하는 역할 하나에 하나의 작업 실행 경로를 사용한다. 결정과 한계는 [제품 기준](docs/product-contract.md), 계층과 구조 불변 규칙은 [구조](docs/architecture.md)에 정리한다.
 
 ## 사용 흐름
 

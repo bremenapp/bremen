@@ -1,6 +1,7 @@
 //! What each saved role and team has done, counted from saved calls without a
 //! model. Deleting a task keeps its calls here as numbers only: role, team,
 //! model, times, outcome and tokens, never request or report text.
+//! A read combines these kept calls with the calls of tasks that still exist.
 use crate::{store, Attempt, CrewRef, CrewRevision, ModelId, Outcome, Store, Usage};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection};

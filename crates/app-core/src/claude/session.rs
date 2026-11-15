@@ -1,3 +1,7 @@
+//! Which saved Claude session a run resumes, and the usage it adds on top of
+//! that session. The Lead, even when read-only, a run that writes the task
+//! and a user's direct turn to a role resume their last cleanly finished
+//! session; Review and other read-only role calls start a new one each time.
 use super::{
     ensure, Attempt, ClaudeState, Cost, Outcome, Result, StopEvidence, Store, TurnStatus, Usage,
 };

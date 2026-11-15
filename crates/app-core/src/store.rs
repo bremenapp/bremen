@@ -1,3 +1,6 @@
+//! The SQLite task store: tasks, calls, workspace leases, checkpoints, events and
+//! the admission that starts a call. An older store may still hold the retired
+//! `conversations` table; its hidden execution tasks stay out of task lists.
 use crate::policy;
 use crate::providers::ConnectionCache;
 use crate::{

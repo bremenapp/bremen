@@ -117,6 +117,23 @@ fn answered(outcome: ApprovalOutcome, verb: &str, asked: &str) -> Option<Approva
         outcome,
         verb: verb.into(),
         asked: asked.into(),
+        question: false,
+        reply: None,
+    })
+}
+
+fn replied(
+    outcome: ApprovalOutcome,
+    verb: &str,
+    asked: &str,
+    reply: Option<&str>,
+) -> Option<ApprovalAnswer> {
+    Some(ApprovalAnswer {
+        outcome,
+        verb: verb.into(),
+        asked: asked.into(),
+        question: true,
+        reply: reply.map(Into::into),
     })
 }
 
@@ -165,6 +182,7 @@ fn approval_events_keep_their_titles_and_details() {
             request: bare.clone(),
             decision,
             choice: None,
+            answers: None,
         };
         assert_eq!(
             titles(&c.send(ProviderEvent::Codex(&event))),
@@ -201,6 +219,7 @@ fn approval_events_keep_their_titles_and_details() {
             request: claude.clone(),
             decision,
             choice: None,
+            answers: None,
         };
         assert_eq!(
             titles(&c.send(ProviderEvent::Claude(&event))),
@@ -210,7 +229,7 @@ fn approval_events_keep_their_titles_and_details() {
 }
 
 // Each answer keeps what was asked and the chosen option, so the thread can
-// say which request got which answer. Questions record no answer.
+// say which request got which answer.
 #[test]
 fn approval_answers_record_the_request_and_the_choice() {
     use ApprovalOutcome::{Allowed, Cancelled, Declined, Withdrawn};
@@ -222,6 +241,7 @@ fn approval_answers_record_the_request_and_the_choice() {
         request,
         decision,
         choice,
+        answers: None,
     };
     let command = codex("commandExecution", json!({"command":"cargo test"}));
     let long = codex(
@@ -233,7 +253,6 @@ fn approval_answers_record_the_request_and_the_choice() {
         "permissions",
         json!({"permissions":{"fileSystem":{"write":["/out"],"read":["/in"]},"network":{"enabled":true}}}),
     );
-    let question = CodexApproval::fixture("item/tool/requestUserInput", json!({}));
     let cases = [
         (
             resolved(
@@ -271,7 +290,6 @@ fn approval_answers_record_the_request_and_the_choice() {
             CodexEvent::ApprovalRevoked(command),
             answered(Withdrawn, "Request withdrawn", "cargo test"),
         ),
-        (resolved(question, ApprovalDecision::Approve, None), None),
     ];
     for (event, answer) in cases {
         assert_eq!(answers(&c.send(ProviderEvent::Codex(&event))), [answer]);
@@ -282,6 +300,7 @@ fn approval_answers_record_the_request_and_the_choice() {
         request,
         decision,
         choice,
+        answers: None,
     };
     let cases = [
         (
@@ -308,17 +327,135 @@ fn approval_answers_record_the_request_and_the_choice() {
             ),
             answered(Withdrawn, "Request withdrawn", "WebSearch"),
         ),
-        (
-            resolved(
-                claude(json!({"tool_name":"AskUserQuestion","input":{}})),
-                Some(ApprovalDecision::Approve),
-                None,
-            ),
-            None,
-        ),
     ];
     for (event, answer) in cases {
         assert_eq!(answers(&c.send(ProviderEvent::Claude(&event))), [answer]);
+    }
+}
+
+// A question request records one line per question with the answer sent to
+// it. Secret answers and form values are never kept.
+#[test]
+fn question_answers_record_each_question_and_its_answer() {
+    use ApprovalOutcome::{Answered, Cancelled, Declined, Skipped, Withdrawn};
+    let mut c = Capture::new();
+    let codex = CodexApproval::fixture(
+        "item/tool/requestUserInput",
+        json!({"questions":[
+            {"id":"branch","header":"Branch","question":"Which branch?"},
+            {"id":"token","header":"Token","question":"API token?","isSecret":true},
+            {"id":"notes","header":"Notes\nmore","question":""},
+        ]}),
+    );
+    let resolved = |decision, answers| CodexEvent::ApprovalResolved {
+        request: codex.clone(),
+        decision,
+        choice: None,
+        answers,
+    };
+    let sent =
+        json!({"answers":{"branch":{"answers":["main","dev"]},"token":{"answers":["sk-1"]}}});
+    let cases = [
+        (
+            resolved(ApprovalDecision::Approve, Some(sent)),
+            vec![
+                replied(Answered, "Answered", "Which branch?", Some("main, dev")),
+                replied(Answered, "Answered", "API token?", Some("hidden")),
+                replied(Skipped, "Skipped", "Notes …", None),
+            ],
+        ),
+        (
+            resolved(ApprovalDecision::Decline, None),
+            vec![
+                replied(Skipped, "Skipped", "Which branch?", None),
+                replied(Skipped, "Skipped", "API token?", None),
+                replied(Skipped, "Skipped", "Notes …", None),
+            ],
+        ),
+        (
+            resolved(ApprovalDecision::Cancel, None),
+            vec![
+                replied(Cancelled, "Cancelled", "Which branch?", None),
+                replied(Cancelled, "Cancelled", "API token?", None),
+                replied(Cancelled, "Cancelled", "Notes …", None),
+            ],
+        ),
+    ];
+    for (event, expected) in cases {
+        assert_eq!(answers(&c.send(ProviderEvent::Codex(&event))), expected);
+    }
+    let entries = c.send(ProviderEvent::Codex(&CodexEvent::ApprovalRevoked(
+        codex.clone(),
+    )));
+    assert_eq!(
+        answers(&entries)[0],
+        replied(Withdrawn, "Request withdrawn", "Which branch?", None)
+    );
+
+    let form = |mode| {
+        CodexApproval::fixture(
+            "mcpServer/elicitation/request",
+            json!({"mode":mode,"message":"Connect to Linear","requestedSchema":{"type":"object","properties":{}}}),
+        )
+    };
+    for (mode, decision, expected) in [
+        (
+            "form",
+            ApprovalDecision::Approve,
+            replied(Answered, "Submitted", "Connect to Linear", None),
+        ),
+        (
+            "url",
+            ApprovalDecision::Approve,
+            replied(Answered, "Completed", "Connect to Linear", None),
+        ),
+        (
+            "form",
+            ApprovalDecision::Decline,
+            replied(Declined, "Declined", "Connect to Linear", None),
+        ),
+    ] {
+        let event = CodexEvent::ApprovalResolved {
+            request: form(mode),
+            decision,
+            choice: None,
+            answers: None,
+        };
+        assert_eq!(answers(&c.send(ProviderEvent::Codex(&event))), [expected]);
+    }
+
+    let claude =
+        ClaudeApproval::fixture(json!({"tool_name":"AskUserQuestion","input":{"questions":[
+            {"question":"Which branch?","header":"Branch","options":[{"label":"main"}]},
+            {"question":"Run migrations?","header":"Migrate","options":[{"label":"Yes"}]},
+        ]}}));
+    let resolved = |decision, answers| ClaudeEvent::ApprovalResolved {
+        request: claude.clone(),
+        decision,
+        choice: None,
+        answers,
+    };
+    let cases = [
+        (
+            resolved(
+                Some(ApprovalDecision::Approve),
+                Some(json!({"answers":{"Which branch?":"main"}})),
+            ),
+            vec![
+                replied(Answered, "Answered", "Which branch?", Some("main")),
+                replied(Skipped, "Skipped", "Run migrations?", None),
+            ],
+        ),
+        (
+            resolved(None, None),
+            vec![
+                replied(Withdrawn, "Request withdrawn", "Which branch?", None),
+                replied(Withdrawn, "Request withdrawn", "Run migrations?", None),
+            ],
+        ),
+    ];
+    for (event, expected) in cases {
+        assert_eq!(answers(&c.send(ProviderEvent::Claude(&event))), expected);
     }
 }
 

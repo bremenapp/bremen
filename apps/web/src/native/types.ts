@@ -465,8 +465,8 @@ export const TimelineCheck = obj({
 });
 export type TimelineCheck = Infer<typeof TimelineCheck>;
 
-// In the order a role call's line counts them.
-export const APPROVAL_OUTCOMES = ["allowed", "declined", "cancelled", "withdrawn"] as const;
+// answered and skipped belong to questions; the others to either kind.
+export const APPROVAL_OUTCOMES = ["allowed", "declined", "cancelled", "withdrawn", "answered", "skipped"] as const;
 export type ApprovalOutcome = (typeof APPROVAL_OUTCOMES)[number];
 export type TrunkBlock =
   | { readonly prose: { readonly id: string; readonly text: string; readonly streaming: boolean; readonly interrupted: boolean; readonly author?: ProseAuthor | null } }
@@ -476,12 +476,15 @@ export type TrunkBlock =
   | { readonly modelChange: { readonly id: string; readonly text: string } }
   // Bremen's own step between turns, such as an accepted decision.
   | { readonly status: { readonly id: string; readonly text: string } }
-  // The answer sent to an approval request in the turn. verb is the chosen option
-  // in past tense ("Allowed for this session"), or the outcome when the option
-  // gave no words or the app sent another decision; asked is the command, file
-  // or access it asked for, on one line. withdrawn: the provider withdrew the
-  // request or its turn ended before an answer.
-  | { readonly approval: { readonly id: string; readonly outcome: ApprovalOutcome; readonly verb: string; readonly asked: string } }
+  // The answer sent to an approval request in the turn, or to one question of a
+  // request. verb is the chosen option in past tense ("Allowed for this
+  // session"), or the outcome when the option gave no words or the app sent
+  // another decision; asked is the command, file or access it asked for, or the
+  // question or form message, on one line. question: a question or form. reply:
+  // the answer sent to a question, on one line, "hidden" for a secret; forms
+  // keep none. withdrawn: the provider withdrew the request or its turn ended
+  // before an answer.
+  | { readonly approval: { readonly id: string; readonly outcome: ApprovalOutcome; readonly verb: string; readonly asked: string; readonly question: boolean; readonly reply: string | null } }
   // Command output, folded by default.
   | { readonly output: { readonly id: string; readonly text: string; readonly streaming: boolean } }
   | { readonly error: { readonly id: string; readonly text: string } }
@@ -496,7 +499,7 @@ export const TrunkBlock: Schema<TrunkBlock> = cases({
   tools: obj({ id: str, tally: ToolTally }),
   modelChange: obj({ id: str, text: str }),
   status: obj({ id: str, text: str }),
-  approval: obj({ id: str, outcome: lit(...APPROVAL_OUTCOMES), verb: str, asked: str }),
+  approval: obj({ id: str, outcome: lit(...APPROVAL_OUTCOMES), verb: str, asked: str, question: bool, reply: nullable(str) }),
   output: obj({ id: str, text: str, streaming: bool }),
   error: obj({ id: str, text: str }),
   files: obj({ id: str, files: arr(FileTouch) }),
@@ -1373,7 +1376,8 @@ export type { JSONValue };
 // its task/Chat workspace. Detaching the task or hiding the window keeps it.
 // Archive, Trash, Delete, workspace restore/move and app exit stop its session.
 // Shell exit is retained until an explicit restart; app restart retains neither
-// shell nor output. id changes after restart and rejects stale input/cursors.
+// shell nor output. id changes after restart. A request with an old id or a
+// cursor past the output fails with stale_terminal; rejoin with terminal_open.
 // Bytes never enter task history, provider input, Lead or role tools.
 export const TerminalState = obj({
   id: str,

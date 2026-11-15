@@ -1,3 +1,7 @@
+//! Claude Code control-protocol replies: account, models, usage windows and
+//! the saved session state. An account-wide window keeps its own ID and
+//! display facts; an explicit refusal or a model-scoped window without a
+//! verified model mapping blocks admission.
 use crate::policy;
 use crate::providers::Refusal;
 use crate::{
@@ -1050,6 +1054,8 @@ pub enum ClaudeEvent {
         decision: Option<crate::providers::ApprovalDecision>,
         /// The chosen option in past tense, when the app sent that option.
         choice: Option<&'static str>,
+        /// The answers sent to `AskUserQuestion`, when the app sent the user's own.
+        answers: Option<serde_json::Value>,
     },
     Tool(crate::AgentToolRun),
     SubagentProgress {

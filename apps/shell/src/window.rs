@@ -1,4 +1,5 @@
-//! The app's life: the one window, its events, and quitting.
+//! The app's life: the one window, its events, and quitting. On exit the
+//! browser driver closes before the core stops.
 use crate::{attachments, browser, commands, link, menu, native, preview, tray};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
