@@ -367,6 +367,24 @@ fn prose(items: &[Item]) -> Vec<String> {
         .collect()
 }
 #[test]
+fn an_answered_team_proposal_shows_its_heading_once() {
+    let detail = "Team for this task:\n- Coding: Builds the screens";
+    let mut event = row_fixture(1, 1, TimelineKind::Response, "Team for this task");
+    event.detail = detail.into();
+    let mut row = Row::new(&event);
+    row.apply(&event);
+    let mut chapter = chapter_fixture(1, "lead", None);
+    chapter.ended_ms = Some(2);
+    let input = Input {
+        rows: vec![row],
+        chapters: BTreeMap::from([(1, chapter)]),
+        lead_role: Some("lead".into()),
+        ..Default::default()
+    };
+    assert_eq!(prose(&projection::items(&input)), [detail]);
+}
+
+#[test]
 fn questions_preserve_structured_choices_and_do_not_swallow_short_prefixes() {
     let choices = "- Keep: Keep the current behavior\n- Trim: Trim surrounding whitespace";
     let long = format!("{} Which option?", "검토".repeat(2000));
