@@ -782,7 +782,11 @@ fn native_unapproved_results_and_unfinished_tools_cannot_certify_cleanup() {
             ))
             .unwrap();
             for (id, event, beat) in [
-                ("hook-UserPromptSubmit-run-1-heartbeat-0", "UserPromptSubmit", false),
+                (
+                    "hook-UserPromptSubmit-run-1-heartbeat-0",
+                    "UserPromptSubmit",
+                    false,
+                ),
                 ("hook-SessionStart-run-1-heartbeat-0", "SessionStart", true),
                 ("hook-Stop-run-1-heartbeat-0", "PreToolUse", true),
                 ("hook-Stop-run-2-heartbeat-0", "Stop", true),
@@ -790,6 +794,15 @@ fn native_unapproved_results_and_unfinished_tools_cannot_certify_cleanup() {
             ] {
                 assert!(s.native_progress(&hook(id, event, beat)).is_err(), "{id}");
             }
+            // A plugin's own call denied without asking ran nothing; any other
+            // unknown denial is still a protocol error.
+            let denied = |id: &str| {
+                json!({"type":"system","subtype":"permission_denied","session_id":s.state.session_id,
+                    "tool_name":"Write","tool_use_id":id,"decision_reason_type":"rule"})
+            };
+            let (plugin, unknown) = (denied("toolu_plugin_0123"), denied("toolu_unknown"));
+            s.native_denied(&plugin).unwrap();
+            assert!(s.native_denied(&unknown).is_err());
         } else if kind == "missing" || kind == "late" {
             s.state.turn_status = Some(TurnStatus::Completed);
             if kind == "late" {

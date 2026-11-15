@@ -391,6 +391,9 @@ fn clipped(text: &str) -> String {
     text[..end].into()
 }
 
+/// Claude Code's id prefix for a tool call a plugin made, not the model.
+const PLUGIN_CALL: &str = "toolu_plugin_";
+
 /// Hook events whose long runs Claude Code reports with a heartbeat.
 const HEARTBEAT_HOOKS: [&str; 7] = [
     "UserPromptSubmit",
@@ -896,7 +899,14 @@ impl ClaudeAttempt {
     }
 
     pub(super) fn native_denied(&mut self, value: &Value) -> Result<()> {
-        self.check_child_permission(protocol::text(value, "tool_use_id")?, value)?;
+        let id = protocol::text(value, "tool_use_id")?;
+        // A plugin's own call (`$.tool.call`) that needs a person is denied
+        // without asking since Claude Code 2.1.321. Nothing ran, and the
+        // model never saw the call.
+        if id.starts_with(PLUGIN_CALL) && !self.native.tools.contains_key(id) {
+            return Ok(());
+        }
+        self.check_child_permission(id, value)?;
         let tool = self
             .native
             .tools
