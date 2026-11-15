@@ -83,8 +83,8 @@
 
 ## 실행·권한·종료
 
-- Claude는 auto 모드, Codex는 on-request 승인·네트워크 허용을 사용하고 Task Lead는 공식 샌드박스·권한 설정으로 워크트리·Git 메타데이터 쓰기를 막으며 역할 하나와 `work` 역할은 쓰기를 허용하되, Claude Task Lead는 Artifact·ArtifactCheck·ArtifactComments·ArtifactData·Workflow·ScheduleWakeup·Agent·ListAgents·SendMessage·ReportFindings 열 도구를, `read_only`·`work`·`review` 역할은 Agent를 뺀 아홉 도구를 공식 거부 목록으로 문맥에서 제외하며, 그중 ListAgents·SendMessage는 같은 Mac의 다른 Claude 세션과 Remote Control 세션에 닿으므로 뺀다. 역할의 서브에이전트는 플랫폼 동작을 존중해 유지하고 나머지 내장 도구·스킬·사용자 확장과 역할 하나의 기존 상속을 보존하며, 첫 모델 요청이 init 검사보다 먼저 나가더라도 읽기 전용 실행은 입력 전에 검증한 샌드박스·쓰기 도구 거부로 워크트리·Git 메타데이터 수정을 막는다.
-- 새 Lead 실행마다 읽기 전용 정책을 적용하며 기존 실행 기록과 작업의 설정 사본은 바꾸지 않고, Claude 도구 거부 목록은 새 Task Lead·역할 세션부터 적용하고 진행 중인 실행과 재개 세션은 시작할 때의 적용 여부와 목록을 유지한다. 제공사의 사용자 설정·지침 파일·설정 파일의 hook과 공식 승인 경로를 재사용하며, Claude의 사용자 플러그인(포함된 hook·에이전트)·스킬·MCP 상속은 작업 생성 때 고정한 설정을 따른다.
+- Claude는 auto 모드, Codex는 on-request 승인·네트워크 허용을 사용하고 Task Lead는 공식 샌드박스·권한 설정으로 워크트리·Git 메타데이터 쓰기를 막으며 역할 하나와 `work` 역할은 쓰기를 허용하되, Claude Task Lead는 Artifact·ArtifactCheck·ArtifactComments·ArtifactData·Workflow·ScheduleWakeup·Agent·ListAgents·SendMessage·ReportFindings 열 도구를, 혼자 일하는 역할을 뺀 팀의 다른 역할은 Agent를 뺀 아홉 도구를 공식 거부 목록으로 문맥에서 제외하며, 그중 ListAgents·SendMessage는 같은 Mac의 다른 Claude 세션과 Remote Control 세션에 닿으므로 뺀다. 역할의 서브에이전트는 플랫폼 동작을 존중해 유지하고 나머지 내장 도구·스킬·사용자 확장과 역할 하나의 기존 상속을 보존하며, 첫 모델 요청이 init 검사보다 먼저 나가더라도 읽기 전용 실행은 입력 전에 검증한 샌드박스·쓰기 도구 거부로 워크트리·Git 메타데이터 수정을 막는다.
+- 새 Lead 실행마다 읽기 전용 정책을 적용하며 기존 실행 기록과 작업의 설정 사본은 바꾸지 않고, Claude 도구 거부 목록은 새 Task Lead·역할 세션부터 적용하고 진행 중인 실행과 재개 세션은 시작할 때의 적용 여부를 유지하되 목록은 실행하는 앱 버전의 것을 쓴다. 제공사의 사용자 설정·지침 파일·설정 파일의 hook과 공식 승인 경로를 재사용하며, Claude의 사용자 플러그인(포함된 hook·에이전트)·스킬·MCP 상속은 작업 생성 때 고정한 설정을 따른다.
 - Codex Task Lead는 Claude Task Lead가 Agent를 빼듯이 Codex 하위 에이전트 없이 실행한다. 모델별 multi-agent 버전이 `multi_agent` 기능보다 우선하므로 `agents.enabled=false`와 `multi_agent`·`multi_agent_v2` 끄기를 함께 넣고 입력 전에 확인한다.
 - Codex의 다른 세션은 하위 에이전트 생성·대기·종료를 유지하되 multi-agent v1의 `resume_agent`를 막는다. 이 도구는 같은 Codex 홈에 저장된 다른 대화를 ID로 다시 열어 붙이고, 작업을 지울 때 그 대화까지 지울 수 있다.
 - 이 차단에는 공식 session-flag `PreToolUse` hook과 그 hook 하나의 신뢰 해시를 실행 인자로 넣고 `bypass_hook_trust`는 쓰지 않는다. 입력 전에 hook이 신뢰된 상태로 켜졌는지 확인한다.

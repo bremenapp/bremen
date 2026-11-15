@@ -2,6 +2,8 @@
 //! same time do not take each other's. The port follows from the task's ID,
 //! so it stays the same across restarts without a stored copy. What runs on
 //! it, if anything, is the role's call.
+//! Claude and Codex launches pass the first port in `BREMEN_PORT`, the session
+//! instructions name the range, and the browser opens the first port by default.
 use crate::supervisor::ProcessCommand;
 
 /// The variable that carries the first port to the task's CLI processes.

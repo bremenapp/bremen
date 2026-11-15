@@ -12,7 +12,12 @@ declare const __VALIDATE__: boolean;
 export class NativeFailure extends Error {
   constructor(
     message: string,
-    readonly detail: { invalidResponse?: boolean; staleQuestion?: boolean; folderAccess?: "pending" | "denied" } = {},
+    readonly detail: {
+      invalidResponse?: boolean;
+      staleQuestion?: boolean;
+      staleTerminal?: boolean;
+      folderAccess?: "pending" | "denied";
+    } = {},
   ) {
     super(message);
   }
@@ -35,7 +40,9 @@ export async function call<Reply>(request: NativeRequest<Reply>): Promise<Reply>
     throw new NativeFailure(error instanceof Error ? error.message : String(error));
   }
   if (typeof value !== "object" || value === null) throw new NativeFailure(invalid, { invalidResponse: true });
-  const reply = value as { ok?: unknown; data?: unknown; error?: unknown; stale_question?: unknown; folder_access?: unknown };
+  const reply = value as {
+    ok?: unknown; data?: unknown; error?: unknown; stale_question?: unknown; stale_terminal?: unknown; folder_access?: unknown;
+  };
   if (reply.ok === true) {
     if (!__VALIDATE__) return reply.data as Reply;
     try {
@@ -49,6 +56,7 @@ export async function call<Reply>(request: NativeRequest<Reply>): Promise<Reply>
   const access = reply.folder_access;
   throw new NativeFailure(reply.error, {
     staleQuestion: reply.stale_question === true,
+    staleTerminal: reply.stale_terminal === true,
     folderAccess: access === "pending" || access === "denied" ? access : undefined,
   });
 }

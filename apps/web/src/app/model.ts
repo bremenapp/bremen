@@ -1,5 +1,10 @@
 // The page's app state and its link to the core: what the screens show and
 // when they read the core. The shell keeps only the window and macOS services.
+// AppModel holds what spans the window: Home, New task, Settings, Teams, the
+// panes and the focus. A task's draft, attachments and message receipts stay
+// here by task ID, so a pane that shows the task again picks them up. A
+// `core-changed` notice marks what to read again; a pane reads only when its
+// own task changed, and one timer here and one in each pane batch the reads.
 import { call, native, NativeFailure, type ShellEvents } from "../native/host";
 import { requests, type LimitChoice, type NativeRequest, type RoleBinding, type TeamApproval } from "../native/requests";
 import type { JSONValue } from "../native/schema";

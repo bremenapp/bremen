@@ -42,6 +42,58 @@ fn tool_entry(seq: i64, attempt: i64, item: &str, status: &str) -> TimelineEntry
     entry
 }
 
+// The Lead's own approval after a role call belongs to the Lead turn that
+// follows the call's line, under the Lead's name, after its words.
+#[test]
+fn a_lead_approval_after_a_role_call_opens_under_the_following_lead_turn() {
+    let (_root, store, task) = project();
+    let mut page = store.timeline(task, None, 40).unwrap();
+    let mut call = row_fixture(3, 1, TimelineKind::Handoff, "Quick");
+    call.payload = Some(
+        serde_json::from_value(serde_json::json!({
+            "kind":"role_call","role":"quick","instructions":"Fix the greeting","purpose":"work"
+        }))
+        .unwrap(),
+    );
+    let mut declined = row_fixture(6, 1, TimelineKind::Approval, "Denial sent");
+    declined.payload = Some(TimelinePayload::Approval {
+        answer: crate::timeline::ApprovalAnswer {
+            outcome: crate::timeline::ApprovalOutcome::Declined,
+            verb: "Declined".into(),
+            asked: "write /home/check.txt".into(),
+            question: false,
+            reply: None,
+        },
+    });
+    page.entries.extend([
+        row_fixture(2, 1, TimelineKind::Answer, "I will ask Quick."),
+        call,
+        row_fixture(4, 2, TimelineKind::Answer, "Fixed."),
+        row_fixture(5, 1, TimelineKind::Answer, "Now I record the check."),
+        declined,
+    ]);
+    page.chapters = vec![completed(1, "lead", None), completed(2, "quick", Some(1))];
+    storage::replay_fixture(&store.db, task, &page, "lead").unwrap();
+    let shown = store.thread_open(task, 40).unwrap();
+    let [_, before, worker, after] = shown.items.as_slice() else {
+        panic!("expected the request, two Lead turns and the call")
+    };
+    let (Item::Lead { lead: before }, Item::Branch { .. }, Item::Lead { lead: after }) =
+        (&before.value, &worker.value, &after.value)
+    else {
+        panic!("the call's line must sit between the two Lead turns")
+    };
+    assert!(!before
+        .blocks
+        .iter()
+        .any(|b| matches!(b, Block::Approval { .. })));
+    assert!(matches!(
+        after.blocks.as_slice(),
+        [Block::Prose { .. }, Block::Approval { verb, asked, .. }]
+            if verb == "Declined" && asked == "write /home/check.txt"
+    ));
+}
+
 #[test]
 fn lead_segments_keep_the_worker_instruction_report_and_changed_files_between_them() {
     let (_root, store, task) = project();

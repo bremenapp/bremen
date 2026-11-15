@@ -1,3 +1,7 @@
+//! Codex app-server replies: account, models, quota buckets, usage and the
+//! saved thread state. A bucket's `primary` and `secondary` durations are its
+//! real limit windows. Admission also needs the account's ordinary-usage
+//! allowance, only `codex` product buckets, and no explicit block.
 use crate::policy;
 use crate::{
     Assignment, Bucket, NativePlanStatus, NativePlanStep, Policy, QuotaLimitReached,

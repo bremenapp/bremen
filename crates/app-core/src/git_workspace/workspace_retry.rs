@@ -1,3 +1,7 @@
+//! Explicit retry of an interrupted checkout. The user confirms a token over the
+//! checked record and commit; the retry then gives the task a new path and
+//! branch. The old record stays in `git_workspace_retries`. The commit to check
+//! out is kept apart from `source_head`, the base of the task's whole diff.
 use super::workspace::{identity, load, metadata, oid, relative, save, validate};
 use super::{GitCreationControl, Lock};
 use crate::{store, GitWorkspacePhase, Store, Task};

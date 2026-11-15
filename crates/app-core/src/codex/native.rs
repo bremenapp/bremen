@@ -1,3 +1,6 @@
+//! Codex's native turn: app-server permission requests, tool items, child
+//! agents, and the saved thread a run resumes. A read-only Lead resumes its
+//! thread like a work role; Review starts a new one each time.
 use super::{
     ensure, json, AgentStop, AgentTool, AgentToolRun, AgentToolStatus, ApprovalDecision, Attempt,
     CodexAttempt, CodexEvent, CodexState, Context, Duration, HashSet, Instant, Outcome, Result,

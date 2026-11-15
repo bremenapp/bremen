@@ -1,4 +1,6 @@
-//! A project's browser window and its state.
+//! A project's browser window and its state. It applies the core's rules to
+//! `WebKit`: a profile per project, frames that load only web pages, new
+//! windows opened in place, and downloads in Bremen's folder for the project.
 use super::chrome;
 use anyhow::{Context, Result};
 use app_desktop::browser;

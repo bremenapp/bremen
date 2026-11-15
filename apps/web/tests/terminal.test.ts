@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { newPanel, toggleTerminal } from "../src/app/pane";
 import { TerminalLink, type TerminalScreen } from "../src/app/terminal";
+import { NativeFailure } from "../src/native/host";
 import type { NativeRequest } from "../src/native/requests";
 
 type Body = Record<string, unknown> & { op: string };
@@ -96,23 +97,38 @@ test("an ended shell stops reading and Restart starts a new one from the top", a
   assert.ok(sent.some((b) => b.op === "terminal_read" && b.terminal_id === "b" && b.offset === 0));
 });
 
-test("a shell restarted elsewhere is rejoined once", async () => {
+// The core's stale_terminal flag decides a rejoin; the message is only shown.
+function rejoin(failure: NativeFailure) {
   let opens = 0;
   const { send } = fake((body) => {
     if (body.op === "terminal_open") {
       opens += 1;
       return state(opens === 1 ? "a" : "b");
     }
-    if (body.terminal_id === "a") return new Error("The terminal restarted. Reopen it before continuing.");
+    if (body.terminal_id === "a") return failure;
     return { state: state("b"), offset: 0, next_offset: 0, bytes: [], truncated: false };
   });
   const view = screen();
   const link = new TerminalLink(1, "s", view.value, { columns: 80, rows: 24 }, send, () => false);
+  return { link, view, opens: () => opens };
+}
+
+test("a shell restarted elsewhere is rejoined once", async () => {
+  const { link, view, opens } = rejoin(new NativeFailure("Any wording", { staleTerminal: true }));
   await link.start();
   await settle();
   link.stop();
-  assert.equal(opens, 2);
+  assert.equal(opens(), 2);
   assert.deepEqual(view.shown(), state("b"));
+});
+
+test("an error without the stale flag is shown, whatever it says", async () => {
+  const { link, view, opens } = rejoin(new NativeFailure("The terminal restarted. Reopen it before continuing."));
+  await link.start();
+  await settle();
+  link.stop();
+  assert.equal(opens(), 1);
+  assert.equal(view.shown(), "The terminal restarted. Reopen it before continuing.");
 });
 
 test("dropped output resets the screen before the rest is drawn", async () => {

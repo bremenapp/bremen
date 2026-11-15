@@ -1,5 +1,6 @@
 // One task's received display items and view choices. No event assembly, chapter
 // projection, retention window or interpretation of provider text lives here.
+// The items are many, so they stay here rather than in the task's store.
 import { capitalized, counted } from "./format";
 import { type ApprovalOutcome, type FileTouch, type ThreadBatch, type ThreadItem, type TrunkBlock, type TrunkBranch, type TrunkItem } from "../native/types";
 

@@ -16,11 +16,11 @@ test("a request carries its operation and omits unset fields", async () => {
 });
 
 test("core failures keep their message and flags", async () => {
-  setTransport(async () => ({ ok: false, error: "Gone", stale_question: true, folder_access: "pending" }));
+  setTransport(async () => ({ ok: false, error: "Gone", stale_question: true, stale_terminal: true, folder_access: "pending" }));
   await assert.rejects(call(requests.storage()), (error: unknown) => {
     assert.ok(error instanceof NativeFailure);
     assert.equal(error.message, "Gone");
-    assert.deepEqual(error.detail, { staleQuestion: true, folderAccess: "pending" });
+    assert.deepEqual(error.detail, { staleQuestion: true, staleTerminal: true, folderAccess: "pending" });
     return true;
   });
 });
