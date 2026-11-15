@@ -585,7 +585,7 @@ fn native_read_only_assignment_denies_edits_and_launches_a_task_denying_sandbox(
     // Only the task is unwritten; the run's temporary directory stays usable.
     assert_eq!(
         settings["sandbox"],
-        json!({"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,
+        json!({"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,
                "network":{"allowedDomains":["*"]},"enableWeakerNetworkIsolation":true,
                "filesystem":{"denyWrite":[p.task.workspace]}})
     );
@@ -618,7 +618,7 @@ fn work_assignment_asks_before_leaving_the_sandbox_or_editing_user_settings() {
         serde_json::from_slice(&fs::read(profile.join("launch-settings")).unwrap()).unwrap();
     assert_eq!(
         settings["sandbox"],
-        json!({"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":true,
+        json!({"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":true,
                "network":{"allowedDomains":["*"]},"enableWeakerNetworkIsolation":true})
     );
     let ask = settings["permissions"]["ask"].as_array().unwrap();

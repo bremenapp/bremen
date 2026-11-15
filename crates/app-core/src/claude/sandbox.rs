@@ -89,10 +89,13 @@ pub(super) fn apply(
         serde_json::from_str(spec.args[index].to_str().context("invalid settings")?)?;
     // Network stays as open as before the sandbox: an empty allowlist would
     // ask per host (a classifier call in auto mode), and Go clients such as
-    // gh need the system trust service to verify TLS.
+    // gh need the system trust service to verify TLS. A sandboxed command runs
+    // without a permission check (a classifier call in auto mode); Claude Code
+    // 2.1.325 turned that default off.
     let mut sandbox = json!({
         "enabled": true,
         "failIfUnavailable": true,
+        "autoAllowBashIfSandboxed": true,
         "allowUnsandboxedCommands": writes,
         "network": {"allowedDomains": ["*"]},
         "enableWeakerNetworkIsolation": true,
