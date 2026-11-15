@@ -1,21 +1,6 @@
 use super::*;
 use crate::cli_checks::{Observation, Recovery};
 
-fn until(host: &mut AppHost, ready: impl Fn(&AppHost, &Value) -> bool) -> Result<Value> {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        let home = host.dispatch(Request::Home { before: None })?;
-        if ready(host, &home) {
-            return Ok(home);
-        }
-        ensure!(
-            Instant::now() < deadline,
-            "CLI maintenance did not finish: {home}"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 fn provider_fixture(provider: FixtureProvider) -> Result<(Project, AppHost, PathBuf)> {
     let p = Project::try_new()?;
     let peer = p.fixture(provider)?;
@@ -137,10 +122,12 @@ fn cli_checks_preserves_account_mismatch_from_checks_and_reconnection() -> Resul
         max_percent: 73.,
         limits: BTreeMap::new(),
     })?;
-    let rechecked = until(&mut host, |_, home| home["connection"]["stage"] == "failed")?;
+    let rechecked = until(&mut host, |_, home| {
+        home["connection_checks"][0]["stage"] == "failed"
+    })?;
     assert_eq!(
         host.cli_checks.rows[0].required_error.as_deref(),
-        rechecked["connection"]["error"].as_str()
+        rechecked["connection_checks"][0]["error"].as_str()
     );
     assert_eq!(host.cli_checks.rows[0].recovery.account, client.account);
     assert_eq!(host.settings.runtime.clients[0].account, client.account);
