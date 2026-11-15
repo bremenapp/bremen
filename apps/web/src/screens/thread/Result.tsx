@@ -1,16 +1,16 @@
 // What the work produced, under the Lead's last message: its pull requests and
-// the changed files with their branch. A file opens its diff; the header opens
+// the changed files with their branch, drawn as every changed-file list is. A
+// file opens its diff and stays marked while it shows; the header opens
 // Changes, where Finder and Terminal are. Below them, a rewind's state.
 import { lineCounts } from "../../app/diff";
-import { basename, dirname } from "../../app/format";
 import { restoreAction, restoreFailed, restoreText } from "../../app/model";
 import type { TaskView } from "../../app/taskView";
 import { useCanAct } from "../paneHooks";
 import { useStore, useStoreKeys } from "../../app/store";
 import { native } from "../../native/host";
 import type { FileChange, TaskPullRequest } from "../../native/types";
-import { Glyph, Icon, Spinner, lineWidth } from "../../ui/common";
-import { FileCounts } from "../../ui/FileRow";
+import { Button, Glyph, Icon, Spinner, lineWidth } from "../../ui/common";
+import { FileCounts, FileRow } from "../../ui/FileRow";
 
 export function Result({ task, openFile }: { task: TaskView; openFile: (path: string | null) => void }) {
   return (
@@ -26,6 +26,7 @@ function ResultChips({ task, openFile }: { task: TaskView; openFile: (path: stri
   const stopped = useStore(task.store, (s) => s.control?.running === false);
   const files = useStore(task.store, (s) => s.changes?.files);
   const branch = useStore(task.store, (s) => s.workspace?.branch ?? null);
+  const shown = useStore(task.panel, (p) => (p.open && p.file && "path" in p.file ? p.file.path : null));
   if (!stopped || row?.status?.kind !== "done") return null;
   const prs = row.pull_requests;
   return (
@@ -41,14 +42,16 @@ function ResultChips({ task, openFile }: { task: TaskView; openFile: (path: stri
           ))}
         </div>
       ) : null}
-      {files && files.length > 0 ? <ChangedFiles files={files} branch={branch} open={openFile} /> : null}
+      {files && files.length > 0 ? <ChangedFiles files={files} branch={branch} shown={shown} open={openFile} /> : null}
     </div>
   );
 }
 
 // Product decision: up to five files show; the rest wait in Changes.
 const SHOWN_FILES = 5;
-function ChangedFiles({ files, branch, open }: { files: readonly FileChange[]; branch: string | null; open: (path: string | null) => void }) {
+function ChangedFiles({ files, branch, shown, open }: {
+  files: readonly FileChange[]; branch: string | null; shown: string | null; open: (path: string | null) => void;
+}) {
   const lines = lineCounts(files);
   return (
     <div class="changed-files">
@@ -61,18 +64,9 @@ function ChangedFiles({ files, branch, open }: { files: readonly FileChange[]; b
         <span class="spacer" />
         {branch ? <><span class="fog"><Glyph kind="branch" size={12} /></span><span class="changed-branch">{branch}</span></> : null}
       </button>
-      {files.slice(0, SHOWN_FILES).map((file) => {
-        const folder = dirname(file.display_path);
-        return (
-          <button key={file.display_path} type="button" class="tactile row changed-file" onClick={() => open(file.display_path)}
-            aria-description="Opens the diff">
-            <span class="changed-name">{basename(file.display_path)}</span>
-            {folder ? <span class="changed-folder">{folder}</span> : null}
-            <span class="spacer" />
-            <FileCounts file={file} />
-          </button>
-        );
-      })}
+      {files.slice(0, SHOWN_FILES).map((file) => (
+        <FileRow key={file.display_path} file={file} open={() => open(file.display_path)} selected={file.display_path === shown} />
+      ))}
       {files.length > SHOWN_FILES ? (
         <button type="button" class="tactile row changed-more" onClick={() => open(null)}>{files.length - SHOWN_FILES} more</button>
       ) : null}
@@ -115,9 +109,9 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
     body = (
       <>
         <span data-tip={failure.message}>Couldn't rewind files before {failure.role}'s call</span>
-        <button type="button" class="restore-action" disabled={!enabled} onClick={() => task.recoverFiles()}>
+        <Button tactile="ghost" class="restore-action" disabled={!enabled} onClick={() => task.recoverFiles()}>
           {failure.undo === null ? "Try again" : "Undo"}
-        </button>
+        </Button>
       </>
     );
   } else if (status) {
@@ -128,7 +122,7 @@ function WorkspaceRestoreLine({ task }: { task: TaskView }) {
       <>
         <span data-tip={tip}>{restoreText(status)}</span>
         {action && s.control?.running !== true ? (
-          <button type="button" class="restore-action" disabled={!enabled} onClick={() => task.recoverFiles()}>{action}</button>
+          <Button tactile="ghost" class="restore-action" disabled={!enabled} onClick={() => task.recoverFiles()}>{action}</Button>
         ) : null}
       </>
     );

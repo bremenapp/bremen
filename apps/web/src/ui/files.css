@@ -75,6 +75,8 @@
 .file-letter { flex: none; width: 12px; font-size: 12px; font-weight: 500; color: var(--fog); }
 .file-row.added .file-letter { color: var(--added-text); }
 .file-row.deleted .file-letter { color: var(--removed-text); }
+/* The open file: the selection reaches past the row's text, as in the sidebar. */
+.file-row.selected { margin: 0 -8px; padding: 9px 8px; width: calc(100% + 16px); border-radius: 6px; background: var(--selection); }
 .file-row.deleted .file-name { text-decoration: line-through; text-decoration-color: var(--fog); }
 .file-names { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .file-name { font-size: 14px; font-weight: 500; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 17.5px; }

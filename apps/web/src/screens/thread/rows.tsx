@@ -44,6 +44,8 @@ export interface RowProps {
   // `refold` so the thread shows or hides them.
   readonly caught?: Catch;
   readonly refold: () => void;
+  // A rewind took this call's file changes back.
+  readonly rewound: boolean;
 }
 
 // Rows redraw only when their entry's revision or their neighbours change,
@@ -69,9 +71,9 @@ export const Row = memo(function Row(props: RowProps) {
   );
 }, (a, b) => a.entry.revision === b.entry.revision && a.entry.id === b.entry.id && a.continues === b.continues
   && a.joined === b.joined && a.doneShown === b.doneShown && a.choosingTeam === b.choosingTeam && a.alone?.id === b.alone?.id && a.alone?.name === b.alone?.name && a.opened === b.opened
-  && a.leadWorking === b.leadWorking && a.lastUser === b.lastUser && a.caught === b.caught);
+  && a.leadWorking === b.leadWorking && a.lastUser === b.lastUser && a.caught === b.caught && a.rewound === b.rewound);
 
-function content({ entry, continues, joined, alone, leadWorking, choosingTeam, openRole, lastUser, caught, refold }: RowProps): JSX.Element {
+function content({ entry, continues, joined, alone, leadWorking, choosingTeam, openRole, lastUser, caught, refold, rewound }: RowProps): JSX.Element {
   const value = entry.value;
   if ("gap" in value) {
     return <div class="gap-line"><Icon name="triangle" size={11} />{value.gap.text}</div>;
@@ -91,7 +93,7 @@ function content({ entry, continues, joined, alone, leadWorking, choosingTeam, o
   }
   if ("lead" in value) return <LeadView lead={value.lead._0} continues={continues} joined={joined} alone={alone} working={leadWorking} choosingTeam={choosingTeam} />;
   return <BranchView id={entry.id} branch={value.branch._0} summary={entry.summaryText} render={entry.render} openRole={openRole}
-    caught={caught} refold={refold} />;
+    caught={caught} refold={refold} rewound={rewound} />;
 }
 
 // A message: the tile, the name beside it, and the words under the name.
@@ -138,12 +140,13 @@ function LeadView({ lead, continues, joined, alone, working, choosingTeam }: {
 // Work the Lead handed to a role, under the Lead's words and one step below
 // them: the role's name runs into what it was asked, wrapping rather than cut,
 // then what it is doing or its report. The name opens the role's conversation.
+// A call whose file changes a rewind took back steps back and says so.
 // Product decision: the request shows its first line, up to three lines wrapped;
 // the report folds after two lines and opens in place.
 const REPORT_LINES = 2;
-function BranchView({ id, branch, summary, render, openRole, caught, refold }: {
+function BranchView({ id, branch, summary, render, openRole, caught, refold, rewound }: {
   id: string; branch: TrunkBranch; summary: string | null; render: ThreadRender; openRole: (id: string) => void;
-  caught?: Catch; refold: () => void;
+  caught?: Catch; refold: () => void; rewound: boolean;
 }) {
   const failed = branch.endReason === "error";
   // The Lead's instructions; the core falls back to the role's name without them.
@@ -152,13 +155,14 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold }: {
   const report = summary && !failed ? summary : branch.summary;
   const approvals = approvalSummary(branch);
   return (
-    <div class="relay continuing copy-host">
+    <div class={`relay continuing copy-host${rewound ? " rewound" : ""}`}>
       <span class="relay-tile" onClick={() => openRole(id)}><RoleTile symbol={branch.symbol} size={22} working={branch.state === "now"} /></span>
       <div class="relay-body">
         <button type="button" class="relay-ask" onClick={() => openRole(id)} aria-description={`Opens ${branch.role}'s conversation`}>
           <span class="relay-role">{branch.role}</span>
           {ask ? <span class="relay-question">{`  ${ask}`}</span> : null}
         </button>
+        {rewound ? <div class="relay-rewound">Files rewound</div> : null}
         {caught ? <div class="catches">{caught.problems.map((p) => <CaughtLine key={p.id} problem={p} />)}</div> : null}
         {branch.state === "now" ? (
           <div class="relay-live">
@@ -192,8 +196,8 @@ function BranchView({ id, branch, summary, render, openRole, caught, refold }: {
 }
 
 // The problems a Review call found that block accepting the work, one line
-// each: an open ring with its place, or a check with who fixed it. A fixed
-// line opens on the lines that fixed it.
+// each: an open ring or a check, the problem, and its place at the line's end.
+// A fixed line opens on who fixed it and the lines that changed.
 // Problems seen open in this page. Product decision: the ring turns into a
 // check only when the reader saw it open, once; Reduce Motion keeps it still.
 const seenOpen = new Set<number>();
@@ -207,27 +211,28 @@ function CaughtLine({ problem }: { problem: BlockingProblem }) {
     else seenOpen.add(problem.id);
   }, [fixed]);
   const place = problem.path ? `${problem.path}${problem.line != null ? `:${problem.line}` : ""}` : null;
-  const patch = problem.fix?.patch;
+  const fix = fixed ? problem.fix : undefined;
   const key = `catch-${problem.id}`;
-  const open = !!patch && row.opened.has(key);
+  const open = !!fix && row.opened.has(key);
   const line = (
     <>
       <span class={`catch-mark${turning ? " turning" : ""}`} aria-label={fixed ? "Fixed" : "Open"}>
         {fixed ? <Icon name="checkmark" size={10} /> : <span class="catch-ring" />}
       </span>
       <span class="catch-text">{problem.text}</span>
-      {fixed ? <FixedBy fix={problem.fix} /> : place ? <code class="catch-place">{place}</code> : null}
+      {fix ? <Chevron open={open} /> : null}
+      {place ? <code class="catch-place">{place}</code> : null}
     </>
   );
   return (
     <div class={`catch${fixed ? " fixed" : ""}`}>
-      {patch
+      {fix
         ? <button type="button" class="catch-line" aria-expanded={open} onClick={() => row.toggle(key)}>{line}</button>
         : <div class="catch-line">{line}</div>}
-      {open && patch ? (
+      {open ? (
         <div class="catch-code">
-          {place ? <code class="catch-place">{place}</code> : null}
-          <DiffView patch={patch} />
+          <FixedBy fix={fix} />
+          {fix.patch ? <DiffView patch={fix.patch} /> : null}
         </div>
       ) : null}
     </div>
@@ -260,8 +265,7 @@ export function QueuedView({ call }: { call: QueuedRoleData }) {
 
 // Who fixed it: the roles of the writing calls between the two looks. With a
 // terminal open the change may be the user's too, so it is only placed in time.
-function FixedBy({ fix }: { fix?: BlockingProblem["fix"] }) {
-  if (!fix) return <span class="catch-by">Fixed</span>;
+function FixedBy({ fix }: { fix: NonNullable<BlockingProblem["fix"]> }) {
   const roles = fix.roles.join(" and ");
   return (
     <span class="catch-by">

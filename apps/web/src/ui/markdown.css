@@ -6,7 +6,9 @@
 .md h1 { font-size: 16px; font-weight: 600; margin: 0 0 10px; }
 .md h2, .md h3, .md h4, .md h5, .md h6 { font-weight: 600; margin: 4px 0 6px; }
 .md h2 { margin-bottom: 8px; }
+/* A list's markers stay inside the text column; three-digit numbers need the wider ol indent. */
 .md ul, .md ol { margin: 0 0 10px; padding-left: 22px; }
+.md ol { padding-left: 2.4em; }
 .md li { margin: 2px 0; }
 .md li > ul, .md li > ol { margin: 2px 0 0; }
 .md li::marker { color: var(--fog); font-variant-numeric: tabular-nums; }

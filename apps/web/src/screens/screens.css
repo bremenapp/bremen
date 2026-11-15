@@ -254,22 +254,25 @@
 .relay-report.failed { color: var(--red); }
 /* A queued work call has not started; its tile stays still and faint. */
 .relay.queued .relay-tile { opacity: 0.5; }
+/* A call whose file changes a rewind took back. */
+.relay.rewound .relay-report, .relay.rewound .relay-question { color: var(--fog); }
+.relay-rewound { font-size: 12px; color: var(--quiet); }
 .relay-replies { all: unset; align-self: flex-start; margin-top: 4px; font-size: 12px; color: var(--quiet); cursor: default; }
 /* What a Review call caught: lines and type only, no box and no status colour;
    a fix's line counts take the diff's colors like every other count.
-   Product decision: a problem is one 14px line under the ask; its place, or who
-   fixed it, sits at the end in 12px; a fixed one opens on its diff lines. */
+   Product decision: a problem is one 14px line under the ask with its place at
+   the end in 12px; a fixed one opens on who fixed it and its diff lines. */
 .catches { display: flex; flex-direction: column; gap: 2px; }
 .catch-line { all: unset; box-sizing: border-box; width: 100%; display: flex; gap: 8px; align-items: flex-start; font-size: 14px; line-height: 22px; cursor: default; }
 .catch-mark { width: 14px; height: 22px; flex: none; display: grid; place-items: center; color: var(--ink); }
 .catch-ring { width: 9px; height: 9px; border-radius: 50%; box-shadow: inset 0 0 0 1.4px var(--quiet); }
-.catch-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.catch-text { min-width: 0; overflow-wrap: anywhere; }
+.catch-line .chevron { flex: none; height: 22px; align-items: center; }
 .catch.fixed .catch-text { color: var(--quiet); }
-.catch-place { flex: none; font: 12px/22px var(--mono); color: var(--fog); }
-.catch-by { flex: none; font-size: 12px; color: var(--fog); white-space: nowrap; }
+.catch-place { flex: none; margin-left: auto; padding-left: 8px; font: 12px/22px var(--mono); color: var(--fog); }
+.catch-by { padding-left: 10px; font-size: 12px; line-height: 22px; color: var(--fog); }
 .catch-counts { margin-left: 6px; font-family: var(--mono); }
 .catch-code { margin: 2px 0 4px 22px; border-left: 1px solid var(--rule); display: flex; flex-direction: column; }
-.catch-code > .catch-place { padding-left: 10px; }
 .catch-code .diff { padding-bottom: 0; }
 .catch-loop { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 12px; color: var(--fog); }
 /* The one motion: a ring the reader saw open draws its check. */
@@ -436,7 +439,10 @@
 .attachment-thumb { width: 34px; height: 34px; border-radius: 5px; overflow: hidden; background: var(--soft); display: grid; place-items: center; color: var(--fog); }
 .attachment-thumb img { width: 100%; height: 100%; object-fit: cover; }
 .attachment-name { font-size: 12px; white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
-.attachment-remove { all: unset; display: inline-flex; color: var(--fog); }
+/* Product decision: the remove control is a 24pt target around its 9pt mark. */
+.attachment-remove { all: unset; flex: none; width: 24px; height: 24px; margin-right: -6px; display: inline-grid; place-items: center; border-radius: 6px; color: var(--fog); }
+.attachment-remove:hover { color: var(--ink); background: var(--soft); }
+.attachment-remove:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .queue-tray { margin: 0 10px -10px; padding: 10px 14px 18px; border-radius: 16px 16px 0 0; background: var(--soft); display: flex; flex-direction: column; gap: 6px; }
 .queue-count { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--fog); font-variant-numeric: tabular-nums; }
 .queue-item { position: relative; padding-left: 16px; }
@@ -453,7 +459,8 @@
 .chip-title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chooser-button .chip .icon, .make-task .icon, .branch-choice .icon { color: var(--quiet); }
 .chooser-button { border-radius: 8px; }
-.make-task { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--quiet); }
+.make-task { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--quiet); white-space: nowrap; }
+.usage-strip > * { white-space: nowrap; }
 .usage-strip { min-height: 18px; margin-bottom: 8px; padding: 0 6px; display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--fog); font-variant-numeric: tabular-nums; }
 .usage-strip-time { display: inline-flex; align-items: center; gap: 6px; }
 .error-banner { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: var(--red); }
@@ -563,7 +570,8 @@
 .turn-footer { display: flex; align-items: center; gap: 8px; padding-left: 40px; margin-top: -10px; min-height: 22px;
   font-size: 12px; color: var(--fog); font-variant-numeric: tabular-nums; }
 .turn-files { display: flex; gap: 6px; min-width: 0; }
-.turn-file-names { font: 12px var(--mono); color: var(--quiet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.turn-file-names { color: var(--quiet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.turn-rewound { white-space: nowrap; }
 
 /* A new attachment grows in from where the text would have gone, so a long
    paste that became a file is seen to arrive. */
