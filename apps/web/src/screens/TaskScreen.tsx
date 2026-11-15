@@ -155,13 +155,16 @@ function TaskBottom({ task, role, openRole }: {
   );
 }
 
-// A role call the Lead cites opens its conversation in this pane while the
-// call is loaded. The links are set again only when the loaded calls change,
-// not on every refresh.
-function useCallLinks(task: TaskView, open: (entry: string) => void): Store<{ links: CallLinks | null }> {
+// A role call the Lead cites opens its conversation in this pane, after the
+// items around it load when it is not loaded. The links are set again only
+// when the loaded calls change, not on every refresh.
+function useCallLinks(task: TaskView, openRole: (entry: string) => void): Store<{ links: CallLinks | null }> {
   const links = useMemo(() => new Store<{ links: CallLinks | null }>({ links: null }), []);
   useEffect(() => {
     let version = -1;
+    const open = (attempt: number) => void task.callEntry(attempt).then((entry) => {
+      if (entry !== null) openRole(entry);
+    });
     const publish = () => {
       if (task.store.state.threadVersion === version) return;
       version = task.store.state.threadVersion;
