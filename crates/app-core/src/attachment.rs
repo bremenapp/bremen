@@ -1,3 +1,7 @@
+//! Files attached to a task or a new-task draft, copied into private app storage with their
+//! hash and name so later changes to the source never reach the model. Only the attachments a
+//! new task selected go into its first input. Draft files no task claimed are removed after the
+//! trash retention period.
 use crate::{store, Store};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};

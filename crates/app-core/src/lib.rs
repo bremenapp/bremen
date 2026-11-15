@@ -104,7 +104,7 @@ pub mod task_port;
 #[cfg(target_os = "macos")]
 mod terminal;
 #[cfg(target_os = "macos")]
-pub use terminal::{TerminalRead, TerminalState};
+pub use terminal::{StaleTerminal, TerminalRead, TerminalState};
 pub mod thread;
 pub mod timeline;
 pub mod trash;

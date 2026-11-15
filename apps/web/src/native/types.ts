@@ -1374,7 +1374,8 @@ export type { JSONValue };
 // its task/Chat workspace. Detaching the task or hiding the window keeps it.
 // Archive, Trash, Delete, workspace restore/move and app exit stop its session.
 // Shell exit is retained until an explicit restart; app restart retains neither
-// shell nor output. id changes after restart and rejects stale input/cursors.
+// shell nor output. id changes after restart. A request with an old id or a
+// cursor past the output fails with stale_terminal; rejoin with terminal_open.
 // Bytes never enter task history, provider input, Lead or role tools.
 export const TerminalState = obj({
   id: str,

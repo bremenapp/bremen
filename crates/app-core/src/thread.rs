@@ -1,5 +1,8 @@
 //! Materialized items for the central thread. The journal remains execution evidence;
 //! an item is a revisioned display value, independent of journal chunk boundaries.
+//! A tool's observations merge into one item keyed by call, turn and item ID,
+//! which keeps its first position and shows the latest state. Opening a task
+//! merges duplicate tool rows left by older caches; the journal stays as it is.
 use crate::timeline::{
     AttemptChapter, AttemptEndReason, CheckState, MessageDelivery, MessageDeliveryState,
     TimelineCheck, TimelineEntry, TimelineKind, TimelinePayload, TimelineReference, TimelineTask,

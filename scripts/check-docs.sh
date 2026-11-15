@@ -5,8 +5,9 @@ set -eu
 #
 # Checks the documents that AGENTS.md lists: the repository has only those
 # Markdown files; their relative links, anchors and images exist; every path
-# docs/architecture.md names in backticks exists; no document carries a date or
-# a pull request link; and each product-contract bullet has at most two
+# docs/architecture.md names in backticks exists and the file stays within
+# 8 KiB; no document carries a date or a pull request link; and each bullet in
+# the product contract and the architecture document has at most two
 # sentences. Code comments that cite docs/*.md#anchor must resolve too.
 # Prints one line, or file:line: problem for each failure.
 
@@ -18,6 +19,7 @@ import sys
 from pathlib import Path
 
 DOCS = ["README.md", "README.ko.md", "AGENTS.md", "docs/product-contract.md", "docs/architecture.md"]
+ARCHITECTURE_LIMIT = 8 * 1024
 problems = []
 
 
@@ -69,6 +71,8 @@ for missing in sorted(set(DOCS) - markdown):
     report(missing, 1, "listed document is missing")
 
 for doc in sorted(set(DOCS) & markdown):
+    if doc == "docs/architecture.md" and (size := Path(doc).stat().st_size) > ARCHITECTURE_LIMIT:
+        report(doc, 1, f"{size} bytes, over {ARCHITECTURE_LIMIT}; move module detail into the module's header comment")
     fenced = False
     for number, line in enumerate(Path(doc).read_text().splitlines(), 1):
         if line.startswith("```"):
@@ -89,7 +93,7 @@ for doc in sorted(set(DOCS) & markdown):
             for path in re.findall(r"`([^`\s]*/[^`\s]*)`", line):
                 if not Path(path).exists():
                     report(doc, number, f"names {path}, which does not exist")
-        if doc == "docs/product-contract.md" and line.startswith("- "):
+        if doc in ("docs/product-contract.md", "docs/architecture.md") and line.startswith("- "):
             text = re.sub(r"\]\([^)]*\)", "]", prose)
             sentences = len(re.findall(r"(?<!\d)[.!?](?=\s|$)", text))
             if sentences > 2:

@@ -1,5 +1,8 @@
 //! Usage-report reads and transactional display invalidation. Revisions never
 //! grant execution authority; admission always reads the original records.
+//! Task time is the union of call intervals, so overlapping roles and idle gaps add
+//! nothing. Tokens are reported input plus output; cache and reasoning counts are
+//! not added again.
 use crate::store;
 use crate::{
     Attempt, AttemptReport, CallSubtotal, ProcessPhase, ProcessRecord, PromptInput,

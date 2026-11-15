@@ -1,4 +1,7 @@
 //! Recoverable task deletion. Files remain at their original paths until expiry.
+//! Expiry, or deleting from Trash, purges a task. Provider conversations,
+//! snapshots and the managed workspace go before the records; the record book
+//! keeps the task's call numbers.
 use crate::store;
 use crate::store::Store;
 use crate::Task;

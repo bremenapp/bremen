@@ -1,5 +1,6 @@
 //! Official `request_user_input` replies. Question text and options stay provider
 //! data; the host never chooses an answer or resolves the request on a timer.
+//! Each answer must name a question ID from the request and hold non-empty text.
 use crate::providers::ApprovalDecision;
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;

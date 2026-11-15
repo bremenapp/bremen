@@ -58,7 +58,13 @@ fn output_is_bounded_raw_bytes_with_stale_cursor_and_restart_separation() -> Res
         next.bytes,
         bytes[next.offset as usize..next.next_offset as usize]
     );
-    assert!(output.read(state, output.total + 1).is_err());
+    assert!(matches!(
+        output
+            .read(state, output.total + 1)
+            .unwrap_err()
+            .downcast_ref(),
+        Some(StaleTerminal::Cursor)
+    ));
     Ok(())
 }
 

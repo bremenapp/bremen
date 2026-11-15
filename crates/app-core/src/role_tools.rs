@@ -1,4 +1,10 @@
 //! Team tools transport plain instructions and reports. The CLI owns planning.
+//! The Lead's tools name no role, because Codex fixes a thread's tools when it starts. The
+//! roster travels in the Lead's input instead, so a session keeps working when the team
+//! changes. `team_call` takes a role id, or a name only one callable role has, never the Lead.
+//! While a browser driver is attached, a new run also gets the browser: the Lead with its team
+//! tools, a team's role alone. A role working alone gets no app tools, and a role whose CLI
+//! cannot take host tools runs without the browser.
 #[cfg(test)]
 mod tests {
     use super::*;
