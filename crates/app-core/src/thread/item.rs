@@ -330,13 +330,15 @@ pub enum Block {
         id: String,
         text: String,
     },
-    /// The answer sent to the turn's approval request, as the timeline
-    /// recorded it (`timeline::ApprovalAnswer`).
+    /// The answer sent to the turn's approval request or to one of its
+    /// questions, as the timeline recorded it (`timeline::ApprovalAnswer`).
     Approval {
         id: String,
         outcome: ApprovalOutcome,
         verb: String,
         asked: String,
+        question: bool,
+        reply: Option<String>,
     },
     Output {
         id: String,
@@ -367,13 +369,15 @@ pub enum Block {
 }
 impl Block {
     // An error shows its first line; the rest opens under Log. An approval
-    // answer shows the answer and what it was for.
-    fn shown_text(&self) -> [Option<&str>; 2] {
+    // answer shows the answer, what it was for and the reply to a question.
+    fn shown_text(&self) -> [Option<&str>; 3] {
         match self {
             Self::Prose { text, .. }
             | Self::Status { text, .. }
-            | Self::ModelChange { text, .. } => [Some(text), None],
-            Self::Approval { verb, asked, .. } => [Some(verb), Some(asked)],
+            | Self::ModelChange { text, .. } => [Some(text), None, None],
+            Self::Approval {
+                verb, asked, reply, ..
+            } => [Some(verb), Some(asked), reply.as_deref()],
             Self::Error { text, .. } => [
                 Some(
                     text.trim()
@@ -382,8 +386,9 @@ impl Block {
                         .unwrap_or(text),
                 ),
                 None,
+                None,
             ],
-            _ => [None, None],
+            _ => [None, None, None],
         }
     }
     pub(super) fn id(&self) -> String {

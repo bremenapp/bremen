@@ -417,21 +417,27 @@ impl Store {
                     e.source = Some(super::source(&self.db, a.id)?);
                     self.observe_timeline(a.task_id, e)?;
                 }
-                EventView::ApprovalResolved { title, answer } => {
-                    let mut e = super::entry(TimelineKind::Approval, title.into());
-                    e.source = Some(super::source(&self.db, a.id)?);
-                    e.payload = answer.map(|mut answer| {
-                        // One line, bounded like a plan step.
-                        let mut lines = answer.asked.lines().filter(|l| !l.trim().is_empty());
-                        let (line, cut) = super::clip(lines.next().unwrap_or_default(), 256);
-                        answer.asked = if cut || lines.next().is_some() {
-                            format!("{line} …")
-                        } else {
-                            line
-                        };
-                        TimelinePayload::Approval { answer }
-                    });
-                    self.observe_timeline(a.task_id, e)?;
+                EventView::ApprovalResolved { title, answers } => {
+                    let source = super::source(&self.db, a.id)?;
+                    // One entry per answer; a request nothing was recorded for
+                    // keeps its title alone.
+                    let mut payloads = answers
+                        .into_iter()
+                        .map(|mut answer| {
+                            answer.asked = one_line(&answer.asked);
+                            answer.reply = answer.reply.as_deref().map(one_line);
+                            Some(TimelinePayload::Approval { answer })
+                        })
+                        .collect::<Vec<_>>();
+                    if payloads.is_empty() {
+                        payloads.push(None);
+                    }
+                    for payload in payloads {
+                        let mut e = super::entry(TimelineKind::Approval, title.into());
+                        e.source = Some(source.clone());
+                        e.payload = payload;
+                        self.observe_timeline(a.task_id, e)?;
+                    }
                 }
                 EventView::SubagentProgress { run_id, text } => {
                     let mut e = super::entry(TimelineKind::Tool, "Subagent progress".into());
@@ -470,5 +476,16 @@ impl Store {
             _ => self.flush_timeline()?,
         }
         Ok(())
+    }
+}
+
+// The first line of a request's text, bounded like a plan step.
+fn one_line(text: &str) -> String {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let (line, cut) = super::clip(lines.next().unwrap_or_default(), 256);
+    if cut || lines.next().is_some() {
+        format!("{line} …")
+    } else {
+        line
     }
 }

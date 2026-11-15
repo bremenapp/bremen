@@ -61,6 +61,8 @@ fn a_lead_approval_after_a_role_call_opens_under_the_following_lead_turn() {
             outcome: crate::timeline::ApprovalOutcome::Declined,
             verb: "Declined".into(),
             asked: "write /home/check.txt".into(),
+            question: false,
+            reply: None,
         },
     });
     page.entries.extend([

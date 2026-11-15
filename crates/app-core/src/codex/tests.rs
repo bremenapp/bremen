@@ -2868,6 +2868,17 @@ fn user_input_questions_use_native_receipts_and_question_ids() -> Result<()> {
         assert!(s
             .answer_approval_content(&mut p.store, &request, decision, content.as_ref())
             .is_err());
+        // The record of the answer carries what the user sent, and nothing
+        // for a skipped question.
+        let sent = loop {
+            assert!(Instant::now() < deadline);
+            if let Some(CodexEvent::ApprovalResolved { answers, .. }) =
+                s.next_event(&mut p.store, Duration::from_millis(10))?
+            {
+                break answers;
+            }
+        };
+        assert_eq!(sent, content);
         completed(&mut s, &mut p.store);
         let answer: Value =
             serde_json::from_slice(&fs::read(p.root.path().join("native-approval-answer"))?)?;

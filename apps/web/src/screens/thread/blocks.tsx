@@ -2,7 +2,7 @@
 // command output, approval answers, errors, files and checks.
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import { basename, clock, seconds as duration } from "../../app/format";
-import { blockID } from "../../app/thread";
+import { blockID, type ApprovalBlock } from "../../app/thread";
 import type { Phrase, ProseAuthor, ThreadRender, TimelineCheck, TrunkBlock } from "../../native/types";
 import { Chevron, Copyable, CopyButton, Icon, LogToggle, ProviderMark, Spinner } from "../../ui/common";
 import { Markdown } from "../../ui/Markdown";
@@ -89,11 +89,8 @@ function BlockView({ block, live, liveLabel, last }: { block: TrunkBlock; live: 
     return <div class="model-change"><Icon name="arrowSwap" size={11} />{block.modelChange.text}</div>;
   }
   if ("status" in block) return <div class="status-line">{block.status.text}</div>;
-  if ("approval" in block) {
-    // The Lead's own request, answered between its words.
-    const { verb, asked } = block.approval;
-    return <div class="status-line selectable">{verb} <span class="mono">{asked}</span></div>;
-  }
+  // The Lead's own request or question, answered between its words.
+  if ("approval" in block) return <div class="status-line selectable"><ApprovalText answer={block.approval} /></div>;
   if ("output" in block) {
     const { id, text, streaming } = block.output;
     const open = row.opened.has(id);
@@ -300,3 +297,13 @@ function AuthorLine({ author }: { author: ProseAuthor }) {
   );
 }
 
+// "Allowed once git push" or "Answered Which branch? — main": a command or
+// file is code, a question is prose, and its reply follows a dash.
+export function ApprovalText({ answer }: { answer: ApprovalBlock }) {
+  return (
+    <>
+      {answer.verb} {answer.question ? answer.asked : <span class="mono">{answer.asked}</span>}
+      {answer.reply !== null ? ` — ${answer.reply}` : null}
+    </>
+  );
+}

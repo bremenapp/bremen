@@ -746,6 +746,8 @@ pub enum CodexEvent {
         decision: crate::providers::ApprovalDecision,
         /// The chosen option in past tense, when the app sent that option.
         choice: Option<&'static str>,
+        /// The answers sent to a question, when the app sent the user's own.
+        answers: Option<serde_json::Value>,
     },
     Tool(crate::AgentToolRun),
     Message {
