@@ -41,11 +41,8 @@ fn unread(flow: &Workflow) -> bool {
 }
 
 const STARTED: &str = "Its report comes to you as data in a later input, together with the other reports. Start any other independent role now, then end your turn; do not wait or poll.";
-/// A finish that cannot close the task yet is noted, not refused: the Lead
-/// repeats refusals to the user. The user's newer message, or the remaining
-/// reports, start its next turn anyway.
-const FINISH_LATER: &str =
-    "Noted. The user added to the request; answer their message before finishing.";
+const FINISHED: &str = "Task finished. Give the user your final response.";
+/// A finish while roles work: their reports start the Lead's next turn.
 const FINISH_AFTER_REPORTS: &str =
     "Noted. The remaining reports come in your next input; give your final answer there.";
 
@@ -630,8 +627,12 @@ impl<'a, H: Host> Pool<'a, H> {
                 Ok(())
             }
             crate::role_tools::FINISH => {
+                // A finish that cannot close the task yet is not refused: the
+                // Lead repeats refusals to the user. While the user's newer
+                // message waits, it hears what any finish hears; it cannot see
+                // that message yet, and the message starts its next turn.
                 let later = if store.pending_messages(flow.task_id)? != 0 {
-                    Some(FINISH_LATER)
+                    Some(FINISHED)
                 } else {
                     self.busy(flow).then_some(FINISH_AFTER_REPORTS)
                 };
@@ -648,7 +649,7 @@ impl<'a, H: Host> Pool<'a, H> {
                 let message = result
                     .err()
                     .map(|e| e.to_string())
-                    .unwrap_or_else(|| "Task finished. Give the user your final response.".into());
+                    .unwrap_or_else(|| FINISHED.into());
                 live.session
                     .role_result(&call.receipt, &message, live.finished)
             }

@@ -1010,11 +1010,12 @@ fn a_finish_after_the_user_wrote_again_is_noted_and_the_message_comes_next() -> 
             assert!(replies[0]
                 .to_string()
                 .contains("the user added to the request"));
-            // The finish needs no refusal: the message starts the next turn.
+            // The finish reads like any finish: the Lead cannot see the
+            // message yet, and the message starts the next turn anyway.
             assert!(succeeded(which, &replies[1]), "{replies:#?}");
             assert!(replies[1]
                 .to_string()
-                .contains("answer their message before finishing"));
+                .contains("Task finished. Give the user your final response."));
         }
         // The user's message starts the next turn, and that turn finishes.
         let inputs = evidence(&p, which, "crew-inputs")?;
