@@ -196,6 +196,9 @@ fn completion_protocol_is_attached_to_the_lead_not_delegated_roles() -> Result<(
     let mut assignment = f.flow.source.assignment(f.flow.crew);
     let rules = prompt::session_rules(&assignment, &crew.config)?;
     assert!(rules.contains("call team_finish before your final report"));
+    // Starting roles and finishing must not pull the Lead two ways: while
+    // they work, the turn ends without a finish to explain.
+    assert!(rules.contains("end your turn without team_finish"));
     assert!(rules
         .contains("Delegate implementation, builds and tests to roles called with purpose=work"));
     assert!(rules.contains("with team_history"));
