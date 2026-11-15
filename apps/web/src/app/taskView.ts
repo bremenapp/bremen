@@ -132,6 +132,18 @@ export class TaskView {
       || control.limit_question !== null || control.workspace_conflict !== null
       || (control.question ?? "").trim() !== "";
   }
+  // A Lead reply without choices is already in the thread, so the user answers
+  // it in the composer like any message. The task still waits for them.
+  repliesInComposer(state = this.s): boolean {
+    const control = state.control;
+    return control !== null && this.waitsForUser(state) && control.pending === null
+      && !(control.recovery !== null && control.running !== true) && control.limit_question === null
+      && control.workspace_conflict === null && !control.team_proposal && control.question_options.length === 0;
+  }
+  // Everything else the task waits on takes the composer's place as a sheet.
+  asksInSheet(state = this.s): boolean {
+    return this.waitsForUser(state) && !this.repliesInComposer(state);
+  }
   // The role a waiting request came from: the one at work, since the Lead waits on
   // the role it called. A question in the thread is the Lead's.
   askingRole(state = this.s): { name: string; symbol: RoleSymbol } {
@@ -707,9 +719,10 @@ export class TaskView {
     this.send(text);
   }
   // Diff comments go as an ordinary message: the core queues it while the task
-  // runs and starts a turn when it is idle. Never as an answer to a question.
+  // runs and starts a turn when it is idle. They never answer a sheet; a Lead
+  // reply without choices takes them as the answer, like the composer.
   canSendReview(state = this.s): boolean {
-    return this.canAct(state) && state.control !== null && !this.waitsForUser(state);
+    return this.canAct(state) && state.control !== null && !this.asksInSheet(state);
   }
   sendReview(text: string, sent: () => void): void {
     if (this.canSendReview()) this.send(text, undefined, sent);

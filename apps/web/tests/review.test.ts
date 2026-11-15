@@ -58,14 +58,15 @@ const shell = installShell();
 const { AppModel } = await import("../src/app/model");
 const pane = (model: InstanceType<typeof AppModel>) => model.focused()!;
 
-test("comments go as an ordinary message whether the task runs or not, never as an answer", async () => {
+test("comments go as an ordinary message, never as a sheet's answer, and answer a reply without choices", async () => {
   let running = false;
   let question: string | null = null;
+  let options: Record<string, unknown>[] = [];
   const sent: { op: string; action?: Record<string, unknown> }[] = [];
   shell.commands.bootstrap = () => ({ dataDirectory: "/data" });
   shell.core = (request) => {
     sent.push(request as never);
-    const now = () => control({ running, question });
+    const now = () => control({ running, question, question_options: options });
     switch (request.op) {
       case "open": case "home": return { ok: true, data: home({ tasks: [task(7)] }) };
       case "open_task": case "poll": return { ok: true, data: view([userItem("u1", 1, "Hi")], { control: now() }) };
@@ -96,11 +97,30 @@ test("comments go as an ordinary message whether the task runs or not, never as 
   }
   running = false;
   question = "Which one?";
+  options = [{ label: "A", description: "", recommended: false }];
   pane(model).poll();
   await settle();
   await settle();
+  assert.equal(pane(model).asksInSheet(), true);
   assert.equal(pane(model).canSendReview(), false);
   pane(model).sendReview("ignored", () => assert.fail("must not send while the Lead asks"));
   await settle();
   assert.equal(sent.filter((r) => r.op === "action").length, 0);
+
+  // A report that ends the Lead's turn without finishing waits for a reply in the composer.
+  question = "Two tests still fail. Should I fix them?";
+  options = [];
+  pane(model).poll();
+  await settle();
+  await settle();
+  assert.equal(pane(model).waitsForUser(), true);
+  assert.equal(pane(model).repliesInComposer(), true);
+  assert.equal(pane(model).asksInSheet(), false);
+  let replied = 0;
+  pane(model).sendReview("1. a.rs, new line 3\nFix", () => replied++);
+  await settle();
+  await settle();
+  const reply = sent.filter((r) => r.op === "action").pop()!.action!;
+  assert.equal(reply.reply_to, 1, "the comments answer the Lead's reply");
+  assert.equal(replied, 1);
 });
