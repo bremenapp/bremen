@@ -1317,11 +1317,13 @@ export function connectionRunning(connection: CLIConnectionProgress | null | und
 export function connectionCheck(home: HomeReply | null, provider: string): CLIConnectionProgress | null {
   return home?.connection_checks?.find((check) => check.provider === provider) ?? null;
 }
-// Why the provider's last connection check failed. Asking again hides it at once.
+// Why the provider's last connection check failed, whether the user started it
+// or the app ran it on its own. Asking again hides it at once.
 export function connectionFailure(state: Pick<AppState, "home" | "connectionAsked">, provider: string): string | null {
+  if (state.connectionAsked === provider) return null;
   const check = connectionCheck(state.home, provider);
-  if (state.connectionAsked === provider || check?.stage !== "failed") return null;
-  return check.error ?? null;
+  if (check != null) return check.stage === "failed" ? check.error ?? null : null;
+  return state.home?.clients.find((c) => c.provider === provider)?.connection_error ?? null;
 }
 // Deleted or expired; the next maintenance pass removes it.
 export function trashRemoving(row: TrashReply["tasks"][number]): boolean {

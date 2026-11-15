@@ -740,6 +740,9 @@ export const ClientConfiguration = obj({
   // A profile without an account is a durable registration awaiting login.
   // It is never an executable model choice. No credential is included here.
   label: optional(str),
+  // Why the latest required connection check failed, including the checks the
+  // app runs on its own at launch and before a task. nil after a passing check.
+  connection_error: optional(str),
 });
 export type ClientConfiguration = Infer<typeof ClientConfiguration>;
 

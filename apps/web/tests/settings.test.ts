@@ -366,6 +366,25 @@ test("a failed connection shows its reason on its own row until the user asks ag
   assert.equal(model.store.state.error, "Another connection check is running.");
 });
 
+test("a check the app ran on its own shows its failure until a check of this session answers", async () => {
+  const saved = "Claude Code signed out. Run \"claude auth login\" in Terminal, then connect again.";
+  const client = (connection_error?: string) =>
+    ({ provider: "claude", executable: "/usr/local/bin/claude", account: "account", connection_error });
+  const host = quiet(setup());
+  const model = await opened(host, home({ clients: [client(saved)] }));
+  const reason = (provider: string) => connectionFailure(model.store.state, provider);
+  assert.equal(reason("claude"), saved);
+  // Asking again hides it; a passing check of this session replaces it.
+  model.beginConnection("claude");
+  assert.equal(reason("claude"), null);
+  await host.reply("begin_connection", home({ clients: [client(saved)], connection_checks: [progress("claude", "checking_login")] }));
+  assert.equal(reason("claude"), null);
+  host.auto.home = () => home({ clients: [client()], connection_checks: [progress("claude", "connected")] });
+  model.refreshHome();
+  await waitFor(() => connectionCheck(model.store.state.home, "claude")?.stage === "connected", "connected");
+  assert.equal(reason("claude"), null);
+});
+
 test("both providers' failures stay on their own rows, and a success clears only its own", async () => {
   const claude = "Could not find the Claude CLI. Install it, then try again.";
   const codex = "Could not find the Codex CLI. Install it, then try again.";
