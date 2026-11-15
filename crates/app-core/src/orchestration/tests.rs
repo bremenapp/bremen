@@ -194,7 +194,7 @@ fn completion_protocol_is_attached_to_the_lead_not_delegated_roles() -> Result<(
     assert!(rules.contains("call team_finish before your final report"));
     assert!(rules
         .contains("Delegate implementation, builds and tests to roles called with purpose=work"));
-    assert!(rules.contains("keep the Lead read-only and verify their results and evidence"));
+    assert!(rules.contains("with team_history"));
     assignment.role = crew
         .config
         .roles
