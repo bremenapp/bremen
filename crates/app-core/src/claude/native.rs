@@ -391,6 +391,40 @@ fn clipped(text: &str) -> String {
     text[..end].into()
 }
 
+/// Claude Code's id prefix for a tool call a plugin made, not the model.
+const PLUGIN_CALL: &str = "toolu_plugin_";
+
+/// Hook events whose long runs Claude Code reports with a heartbeat.
+const HEARTBEAT_HOOKS: [&str; 7] = [
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "Stop",
+    "PreCompact",
+    "PostCompact",
+];
+
+/// Since 2.1.323 Claude Code beats on a long hook as
+/// `hook-<event>-<run id>-heartbeat-<n>` with `heartbeat: true`, the event as
+/// `tool_name` and the hook run (not a tool) as parent. It reports elapsed
+/// time only and can arrive before `init`.
+fn is_hook_heartbeat(value: &Value, id: &str, parent: Option<&str>) -> bool {
+    let (Some(parent), Some(event)) = (parent, value.get("tool_name").and_then(Value::as_str))
+    else {
+        return false;
+    };
+    value.get("heartbeat").and_then(Value::as_bool) == Some(true)
+        && HEARTBEAT_HOOKS.contains(&event)
+        && id
+            .strip_prefix("hook-")
+            .and_then(|rest| rest.strip_prefix(event))
+            .and_then(|rest| rest.strip_prefix('-'))
+            .and_then(|rest| rest.strip_prefix(parent))
+            .and_then(|rest| rest.strip_prefix("-heartbeat-"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 impl ClaudeAttempt {
     pub(super) fn refresh_native_quota(&mut self, store: &mut Store) -> Result<bool> {
         if self.state.turn_status != Some(TurnStatus::Running)
@@ -865,7 +899,14 @@ impl ClaudeAttempt {
     }
 
     pub(super) fn native_denied(&mut self, value: &Value) -> Result<()> {
-        self.check_child_permission(protocol::text(value, "tool_use_id")?, value)?;
+        let id = protocol::text(value, "tool_use_id")?;
+        // A plugin's own call (`$.tool.call`) that needs a person is denied
+        // without asking since Claude Code 2.1.321. Nothing ran, and the
+        // model never saw the call.
+        if id.starts_with(PLUGIN_CALL) && !self.native.tools.contains_key(id) {
+            return Ok(());
+        }
+        self.check_child_permission(id, value)?;
         let tool = self
             .native
             .tools
@@ -892,6 +933,9 @@ impl ClaudeAttempt {
         });
         if heartbeat.is_some_and(|tool| !self.turn_closed() && self.native.tools.contains_key(tool))
         {
+            return Ok(());
+        }
+        if !self.turn_closed() && is_hook_heartbeat(value, id, parent) {
             return Ok(());
         }
         let tool = self.native.tools.get(id);
