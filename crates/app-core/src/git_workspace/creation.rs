@@ -131,10 +131,10 @@ impl Store {
         control: &GitCreationControl,
     ) -> Result<Option<GitStart>> {
         control.check()?;
-        let Some(summary) = self.git_source_summary(source)? else {
+        let Some(summary) = self.source_summary(source, true)? else {
             return Ok(None);
         };
-        let mut lock = Lock::acquire(self)?;
+        let mut lock = Lock::acquire_waiting(self)?;
         lock.creation = Some(control.clone());
         let mut selected = if base.trim().is_empty() {
             summary

@@ -1118,20 +1118,28 @@ impl TaskController {
                             );
                         }
                     }
+                    // Preparing the workspace can wait for a Git read on the host
+                    // thread, which also takes the shared state, so it runs first.
+                    // A message that arrives after this check is prepared by `run`.
+                    let closed = shared.lock().closed;
+                    let prepared = (|| -> Result<()> {
+                        let mut store = Store::open(&path)?;
+                        if !closed && store.pending_messages(task_id)? != 0 {
+                            store.continue_git_workspace(task_id)?;
+                        }
+                        Ok(())
+                    })();
                     let mut state = shared.lock();
                     // Serialize the final inbox check with receipt, so a message
                     // racing worker shutdown either joins this worker or starts the next.
                     if !state.closed {
-                        let next = (|| -> Result<Option<i64>> {
+                        let next = prepared.and_then(|()| -> Result<Option<i64>> {
                             let mut store = Store::open(&path)?;
-                            if store.pending_messages(task_id)? != 0 {
-                                store.continue_git_workspace(task_id)?;
-                            }
                             let mut saved = store.workflow(task_id)?.context("missing workflow")?;
                             Ok(store
                                 .apply_pending_messages(&mut saved)?
                                 .then_some(saved.revision))
-                        })();
+                        });
                         match next {
                             Ok(Some(next)) => {
                                 revision = next;
