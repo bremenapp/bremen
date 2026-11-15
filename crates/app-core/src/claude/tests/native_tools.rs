@@ -26,6 +26,13 @@ fn launch_args(p: &Project) -> Vec<String> {
     serde_json::from_slice(&fs::read(p.root.path().join("launch-args")).unwrap()).unwrap()
 }
 
+fn disallowed_arg(p: &Project) -> Option<String> {
+    launch_args(p)
+        .windows(2)
+        .find(|pair| pair[0] == "--disallowedTools")
+        .map(|pair| pair[1].clone())
+}
+
 #[test]
 fn task_lead_and_roles_exclude_their_overlapping_builtin_tools() {
     for inherit in [true, false] {
@@ -46,16 +53,12 @@ fn task_lead_and_roles_exclude_their_overlapping_builtin_tools() {
             .unwrap();
             let mut session = connect(&mut p);
             let args = launch_args(&p);
-            let denied = args
-                .windows(2)
-                .find(|pair| pair[0] == "--disallowedTools")
-                .map(|pair| pair[1].as_str());
             assert_eq!(
-                denied,
+                disallowed_arg(&p),
                 if lead {
-                    Some("Artifact,ArtifactCheck,ArtifactComments,ArtifactData,Workflow,ScheduleWakeup,Agent,ListAgents,SendMessage,ReportFindings")
+                    Some(claude::native::LEAD_DISALLOWED_TOOLS.join(","))
                 } else if role {
-                    Some("Artifact,ArtifactCheck,ArtifactComments,ArtifactData,Workflow,ScheduleWakeup,ListAgents,SendMessage,ReportFindings")
+                    Some(claude::native::ROLE_DISALLOWED_TOOLS.join(","))
                 } else {
                     None
                 }
@@ -72,6 +75,14 @@ fn task_lead_and_roles_exclude_their_overlapping_builtin_tools() {
             assert_eq!(prompt.contains("Use Bremen's role tools"), lead);
             assert_eq!(prompt.contains("report the results to Bremen"), role);
             assert_eq!(session.state.lead_tools_restricted, lead);
+            assert_eq!(
+                session
+                    .state
+                    .disallowed_tools
+                    .as_ref()
+                    .map(|tools| tools.join(",")),
+                Some(disallowed_arg(&p).unwrap_or_default())
+            );
             assert_eq!(session.state.role_tools_restricted, role);
             assert!(!p.root.path().join("submitted").exists());
             // Roles retain Agent; Chat retains every built-in.
@@ -333,7 +344,6 @@ fn task_lead_tool_inventory_rejects_each_excluded_name_and_malformed_lists() {
         assert!(verify_lead_tools(&malformed).is_err());
     }
     assert!(verify_lead_tools(&json!([
-        "Bash",
         "Read",
         "Grep",
         "Glob",
@@ -344,6 +354,7 @@ fn task_lead_tool_inventory_rejects_each_excluded_name_and_malformed_lists() {
         "WebSearch",
         "mcp__app_team__team_role_1",
         "mcp__plugin__Agent",
+        "mcp__plugin__Bash",
         "FutureBuiltin"
     ]))
     .is_ok());
@@ -1177,7 +1188,8 @@ fn native_launch_preserves_platform_tools_permissions_and_background_settings() 
         crate::claude::claude_attempt::command(Path::new("/fixture/claude"), None, None).unwrap();
     spec.env_remove
         .push("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into());
-    let addition = super::super::native::system_prompt_addition("Execute the app task.", &[]);
+    let addition =
+        super::super::native::system_prompt_addition("Execute the app task.", &[] as &[&str]);
     super::super::native::configure(&mut spec, &addition).unwrap();
     for flag in [
         "--tools",
@@ -1239,31 +1251,32 @@ fn finish_native_turn(p: &mut Project, s: &mut ClaudeAttempt) -> ClaudeApproval 
 
 #[test]
 fn resumed_task_lead_keeps_its_original_tool_policy() {
-    for legacy in [false, true] {
+    let current = claude::native::LEAD_DISALLOWED_TOOLS.join(",");
+    // Saved fields missing from each earlier Lead session, and the exclusion
+    // it resumes with. The list saved before Lead sessions stored it kept Bash.
+    for (missing, denied) in [
+        (&[][..], Some(current.as_str())),
+        (&["disallowed_tools"][..], Some("Artifact,ArtifactCheck,ArtifactComments,ArtifactData,Workflow,ScheduleWakeup,Agent,ListAgents,SendMessage,ReportFindings")),
+        (&["lead_tools_restricted", "disallowed_tools"][..], None),
+    ] {
         let mut p = task_lead(false);
         let mut first = connect(&mut p);
         finish_native_turn(&mut p, &mut first);
-        if legacy {
-            // An older session has no saved exclusion policy. Resuming must
-            // not replace the tool context it started with.
-            let mut saved = serde_json::to_value(&first.state).unwrap();
-            saved
-                .as_object_mut()
-                .unwrap()
-                .remove("lead_tools_restricted");
-            first.state = serde_json::from_value(saved).unwrap();
+        // Resuming must not replace the tool context an older session
+        // started with.
+        let mut saved = serde_json::to_value(&first.state).unwrap();
+        for field in missing {
+            saved.as_object_mut().unwrap().remove(*field);
         }
+        first.state = serde_json::from_value(saved).unwrap();
         assert!(first.close(&mut p.store).unwrap().confirmed());
         let assignment = p.attempt.assignment.clone();
         next_attempt(&mut p, assignment);
         let mut resumed = connect(&mut p);
         assert!(resumed.state.resumed);
         assert_eq!(resumed.state.session_id, first.state.session_id);
-        assert_eq!(resumed.state.lead_tools_restricted, !legacy);
-        assert_eq!(
-            launch_args(&p).iter().any(|arg| arg == "--disallowedTools"),
-            !legacy
-        );
+        assert_eq!(resumed.state.lead_tools_restricted, denied.is_some());
+        assert_eq!(disallowed_arg(&p).as_deref(), denied);
         resumed.abort(&mut p.store, Outcome::Cancelled).unwrap();
     }
 }
@@ -1276,10 +1289,9 @@ fn resumed_task_role_keeps_its_original_tool_policy() {
         finish_native_turn(&mut p, &mut first);
         if legacy {
             let mut saved = serde_json::to_value(&first.state).unwrap();
-            saved
-                .as_object_mut()
-                .unwrap()
-                .remove("role_tools_restricted");
+            for field in ["role_tools_restricted", "disallowed_tools"] {
+                saved.as_object_mut().unwrap().remove(field);
+            }
             first.state = serde_json::from_value(saved).unwrap();
         }
         assert!(first.close(&mut p.store).unwrap().confirmed());
@@ -1290,10 +1302,10 @@ fn resumed_task_role_keeps_its_original_tool_policy() {
         assert_eq!(resumed.state.session_id, first.state.session_id);
         assert!(!resumed.state.lead_tools_restricted);
         assert_eq!(resumed.state.role_tools_restricted, !legacy);
-        let args = launch_args(&p);
-        assert_eq!(args.windows(2).find(|pair| pair[0] == "--disallowedTools")
-            .map(|pair| pair[1].as_str()),
-            (!legacy).then_some("Artifact,ArtifactCheck,ArtifactComments,ArtifactData,Workflow,ScheduleWakeup,ListAgents,SendMessage,ReportFindings"));
+        assert_eq!(
+            disallowed_arg(&p).as_deref(),
+            (!legacy).then_some("Artifact,ArtifactCheck,ArtifactComments,ArtifactData,Workflow,ScheduleWakeup,ListAgents,SendMessage,ReportFindings")
+        );
         // A legacy init may still expose all nine tools.
         finish_native_turn(&mut p, &mut resumed);
         assert!(resumed.close(&mut p.store).unwrap().confirmed());

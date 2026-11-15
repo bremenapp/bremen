@@ -1,7 +1,7 @@
 """Exercise the installed app-server's subagent boundaries against a loopback Responses fixture.
 
-With `lead`, Rust supplies the Lead's arguments, and each mock model tries to
-spawn a subagent. Otherwise Rust supplies only the hook arguments Bremen adds
+With `lead`, Rust supplies the Lead's arguments, each mock model tries to
+spawn a subagent, and one tries to run a command. Otherwise Rust supplies only the hook arguments Bremen adds
 to an execution. One
 app-server stores a conversation and exits. A second app-server, started with
 those arguments in the same isolated CODEX_HOME, reports its configuration and
@@ -190,9 +190,32 @@ def lead():
             results[model] = outputs
             assert outputs == ['unsupported call: ' + namespace + 'spawn_agent'], results
         assert lead.request('thread/loaded/list', {})['data'].__len__() == 2
+        # Without a shell the Lead cannot run a build or test, directly or
+        # through code mode, and the model never sees a command tool.
+        marker = workspace / 'lead-ran-a-command'
+        command = {'cmd': f'touch {marker}'}
+        plan[:] = [
+            lambda _: {'type': 'function_call', 'name': 'exec_command', 'arguments': json.dumps(command)},
+            lambda _: {'type': 'custom_tool_call', 'name': 'exec',
+                'input': 'text(JSON.stringify(await tools.exec_command(' + json.dumps(command) + ')));'},
+        ]
+        requests.clear()
+        lead.turn(lead.thread(), TASK)
+        outputs = {item['call_id']: json.dumps(item.get('output')) for request in requests
+            for item in request.get('input', []) if item.get('type', '').endswith('_output')}
+        assert set(outputs) == {'c0', 'c1'}, outputs
+        assert 'unsupported call: exec_command' in outputs['c0'], outputs
+        assert 'tools.exec_command is not a function' in outputs['c1'], outputs
+        assert not marker.exists(), outputs
+        # A function tool or a code-mode declaration; code mode's own help
+        # also names exec_command as an example.
+        offered = [text for request in requests for text in [json.dumps(request.get('tools')),
+            json.dumps([item for item in request['input'] if item.get('type') == 'additional_tools'])]
+            if re.search(r'"name": "(exec_command|write_stdin|shell)"|\b(exec_command|write_stdin)\(args', text)]
+        assert not offered, 'the Lead is offered a command tool'
     finally:
         lead.stop()
-    print(json.dumps({'status': 'Official app-server: the Lead arguments remove spawn_agent for multi-agent v1 and v2 models.'}))
+    print(json.dumps({'status': 'Official app-server: the Lead arguments remove spawn_agent for multi-agent v1 and v2 models and offer no command tool.'}))
 
 
 try:

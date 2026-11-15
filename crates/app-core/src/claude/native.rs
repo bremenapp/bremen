@@ -1,8 +1,9 @@
 //! Claude's native turn: the tools and extensions a run starts with, its
 //! permission requests and tool events, and quota enforcement while it runs.
-//! A standalone Chat keeps the built-ins that task roles lose. Stale usage
-//! metadata is read again without dropping the turn or its pending approvals;
-//! a real quota denial is recorded before the stop.
+//! A standalone Chat keeps the built-ins that task roles lose, and a resumed
+//! session keeps the exclusion it started with. Stale usage metadata is read
+//! again without dropping the turn or its pending approvals; a real quota
+//! denial is recorded before the stop.
 use super::{
     ensure, json, subagents, AgentStop, AgentTool, AgentToolRun, AgentToolStatus, ApprovalDecision,
     BTreeMap, ClaudeAttempt, ClaudeEvent, Context, Instant, Outcome, ProcessCommand, Result,
@@ -70,8 +71,8 @@ pub(super) struct Tool {
 /// prompt is the layer Claude Code caches ahead of the project context and
 /// the conversation, and a resumed conversation keeps the prompt it started
 /// with until compaction.
-pub(super) fn system_prompt_addition(rules: &str, disallowed: &[&str]) -> String {
-    let tools = if disallowed.contains(&"Agent") {
+pub(super) fn system_prompt_addition(rules: &str, disallowed: &[impl AsRef<str>]) -> String {
+    let tools = if excludes(disallowed, "Agent") {
         "Use Bremen's role tools for delegation, questions, plans and completion. Use the platform's reading tools, skills and integrations within the assigned role and user authorization."
     } else if !disallowed.is_empty() {
         "Use the platform's tools, skills, integrations and internal delegation within the assigned role and user authorization, and report the results to Bremen."
@@ -96,6 +97,11 @@ pub(super) const LEAD_DISALLOWED_TOOLS: &[&str] = &[
     "ListAgents",
     "SendMessage",
     "ReportFindings",
+    // The Task Lead leaves builds and tests to `work` roles and reads their
+    // saved commands, exit codes and output through `team_history`, so it
+    // runs no command. Without Bash, Claude offers Glob and Grep.
+    "Bash",
+    "Monitor",
 ];
 
 // Roles keep platform subagents for delegation within their assigned work.
@@ -113,42 +119,86 @@ pub(super) const ROLE_DISALLOWED_TOOLS: &[&str] = &[
     "ReportFindings",
 ];
 
-pub(super) fn disallowed_tools(lead: bool, role: bool) -> &'static [&'static str] {
-    if lead {
+/// The exclusion a new session starts with.
+pub(super) fn disallowed_tools(lead: bool, role: bool) -> Vec<String> {
+    let tools = if lead {
         LEAD_DISALLOWED_TOOLS
     } else if role {
         ROLE_DISALLOWED_TOOLS
     } else {
         &[]
-    }
+    };
+    tools.iter().map(ToString::to_string).collect()
 }
 
-fn tool_scope(disallowed: &[&str]) -> &'static str {
-    if disallowed.contains(&"Agent") {
+/// The exclusion a session started with, which it keeps on resume. Sessions
+/// saved before the list was stored get the lists in use then.
+pub(super) fn saved_disallowed_tools(state: &super::ClaudeState) -> Vec<String> {
+    if let Some(tools) = &state.disallowed_tools {
+        return tools.clone();
+    }
+    let tools: &[&str] = if state.lead_tools_restricted {
+        &[
+            "Artifact",
+            "ArtifactCheck",
+            "ArtifactComments",
+            "ArtifactData",
+            "Workflow",
+            "ScheduleWakeup",
+            "Agent",
+            "ListAgents",
+            "SendMessage",
+            "ReportFindings",
+        ]
+    } else if state.role_tools_restricted {
+        &[
+            "Artifact",
+            "ArtifactCheck",
+            "ArtifactComments",
+            "ArtifactData",
+            "Workflow",
+            "ScheduleWakeup",
+            "ListAgents",
+            "SendMessage",
+            "ReportFindings",
+        ]
+    } else {
+        &[]
+    };
+    tools.iter().map(ToString::to_string).collect()
+}
+
+fn excludes(disallowed: &[impl AsRef<str>], name: &str) -> bool {
+    disallowed.iter().any(|tool| tool.as_ref() == name)
+}
+
+fn tool_scope(disallowed: &[impl AsRef<str>]) -> &'static str {
+    if excludes(disallowed, "Agent") {
         "Task Lead"
     } else {
         "Task role"
     }
 }
 
-pub(super) fn restrict_tools(spec: &mut ProcessCommand, disallowed: &[&str]) {
+pub(super) fn restrict_tools(spec: &mut ProcessCommand, disallowed: &[impl AsRef<str>]) {
     // Bare names remove definitions from Claude's context. --allowedTools
     // would grant permissions, and --tools would replace the inherited set.
+    let names: Vec<&str> = disallowed.iter().map(AsRef::as_ref).collect();
     spec.args
-        .extend(["--disallowedTools".into(), disallowed.join(",").into()]);
+        .extend(["--disallowedTools".into(), names.join(",").into()]);
 }
 
-pub(super) fn verify_tool_rules(value: &Value, disallowed: &[&str]) -> Result<()> {
+pub(super) fn verify_tool_rules(value: &Value, disallowed: &[impl AsRef<str>]) -> Result<()> {
     let rules = value
         .pointer("/state/rules")
         .and_then(Value::as_array)
         .context("Claude Code's permission rules are unavailable")?;
     let scope = tool_scope(disallowed);
-    for name in disallowed {
+    for name in disallowed.iter().map(AsRef::as_ref) {
         ensure!(
             rules.iter().any(|rule| rule["behavior"] == "deny"
                 && rule["source"] == "cliArg"
-                && rule["rule"] == *name
+                && rule["rule"] == name
                 && rule.get("notInEffect").is_none_or(|value| value == false)),
             "Claude Code does not apply the {scope} tool exclusion for {name}"
         );
@@ -156,7 +206,7 @@ pub(super) fn verify_tool_rules(value: &Value, disallowed: &[&str]) -> Result<()
     Ok(())
 }
 
-pub(super) fn verify_tools(value: &Value, disallowed: &[&str]) -> Result<()> {
+pub(super) fn verify_tools(value: &Value, disallowed: &[impl AsRef<str>]) -> Result<()> {
     let tools = value
         .as_array()
         .context("The Claude tool list is unavailable")?;
@@ -165,7 +215,7 @@ pub(super) fn verify_tools(value: &Value, disallowed: &[&str]) -> Result<()> {
         let name = tool.as_str().context("Invalid Claude tool name")?;
         // system/init uses the compatibility name Task for Agent.
         ensure!(
-            !(name == "Task" && disallowed.contains(&"Agent")) && !disallowed.contains(&name),
+            !(name == "Task" && excludes(disallowed, "Agent")) && !excludes(disallowed, name),
             "Claude Code exposed the excluded {scope} tool {name}"
         );
     }

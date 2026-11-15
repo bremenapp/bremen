@@ -43,7 +43,8 @@ class Api(http.server.BaseHTTPRequestHandler):
                     if c.get("type") == "tool_result":
                         content = c["content"] if isinstance(c["content"], str) else " ".join(x.get("text", "") for x in c["content"])
                         results[c["tool_use_id"]] = {"error": bool(c.get("is_error")), "content": content}
-            main = any(t.get("name") == "Bash" for t in body.get("tools") or [])
+            # The Task Lead has no Bash; every main request offers Read.
+            main = any(t.get("name") == "Read" for t in body.get("tools") or [])
             if main:
                 api_tools.update(t["name"] for t in body["tools"] if "name" in t)
             if main and calls:

@@ -1,5 +1,6 @@
 //! Local, model-free startup checks for the selected Codex executable. It also
-//! turns Codex subagents off for the Task Lead and checks that before input.
+//! turns Codex subagents and the shell off for the Task Lead and checks that
+//! before input.
 use super::{
     ensure, json, Command, CommandExt, Context, Duration, Instant, MetadataProcess, Path, PathBuf,
     Result, Stdio, Value, Wire, DISABLED, RPC_WAIT,
@@ -254,6 +255,13 @@ fn read_frame_bytes(
 #[cfg(test)]
 mod tests;
 
+fn feature_off(config: &Value, feature: &str) -> bool {
+    config
+        .pointer(&format!("/features/{feature}"))
+        .and_then(Value::as_bool)
+        == Some(false)
+}
+
 /// Metadata discovery has no thread and cannot execute configured MCP tools.
 /// A metadata probe must show every optional feature, delegation, notification
 /// and web search disabled. An execution keeps the profile and disables only
@@ -267,11 +275,7 @@ pub(super) fn settings(config: &Value, probe: bool) -> Result<()> {
     if !probe {
         for feature in ["browser_use", "browser_use_external", "computer_use"] {
             ensure!(
-                config
-                    .get("features")
-                    .and_then(|v| v.get(feature))
-                    .and_then(Value::as_bool)
-                    == Some(false),
+                feature_off(config, feature),
                 "Codex Computer Use isolation was not applied: {feature}"
             );
         }
@@ -283,11 +287,7 @@ pub(super) fn settings(config: &Value, probe: bool) -> Result<()> {
     );
     for feature in DISABLED {
         ensure!(
-            config
-                .get("features")
-                .and_then(|v| v.get(*feature))
-                .and_then(Value::as_bool)
-                == Some(false),
+            feature_off(config, feature),
             "Codex feature isolation was not applied: {feature}"
         );
     }
@@ -306,9 +306,19 @@ pub(super) fn settings(config: &Value, probe: bool) -> Result<()> {
 /// multi-agent version wins over the `multi_agent` feature, so only
 /// `agents.enabled=false` removes the tools; `multi_agent_v2` is turned off
 /// too because it would select v2 again.
-const LEAD_DISABLED: [&str; 2] = ["multi_agent", "multi_agent_v2"];
+///
+/// It also leaves builds and tests to `work` roles and reads their saved
+/// commands, exit codes and output through `team_history`, so it runs without
+/// `shell_tool` and `unified_exec`, as the Claude Lead runs without Bash.
+/// Codex has no other tool that runs a command or reads a file.
+const LEAD_DISABLED: [&str; 4] = [
+    "multi_agent",
+    "multi_agent_v2",
+    "shell_tool",
+    "unified_exec",
+];
 
-pub(super) fn disable_lead_agents(spec: &mut crate::supervisor::ProcessCommand) {
+pub(super) fn restrict_lead(spec: &mut crate::supervisor::ProcessCommand) {
     spec.args
         .extend(["-c".into(), "agents.enabled=false".into()]);
     for feature in LEAD_DISABLED {
@@ -318,15 +328,14 @@ pub(super) fn disable_lead_agents(spec: &mut crate::supervisor::ProcessCommand) 
 
 pub(super) fn lead_settings(config: &Value) -> Result<()> {
     ensure!(
-        config.pointer("/agents/enabled").and_then(Value::as_bool) == Some(false)
-            && LEAD_DISABLED.iter().all(|feature| {
-                config
-                    .get("features")
-                    .and_then(|v| v.get(*feature))
-                    .and_then(Value::as_bool)
-                    == Some(false)
-            }),
+        config.pointer("/agents/enabled").and_then(Value::as_bool) == Some(false),
         "Codex subagents were not turned off for the Task Lead"
     );
+    for feature in LEAD_DISABLED {
+        ensure!(
+            feature_off(config, feature),
+            "Codex did not turn off {feature} for the Task Lead"
+        );
+    }
     Ok(())
 }

@@ -1044,6 +1044,10 @@ pub struct ClaudeState {
     /// Missing in older role sessions, which retain their inherited tool set.
     #[serde(default)]
     pub role_tools_restricted: bool,
+    /// The built-in tools this session excludes from its context, kept on
+    /// resume. Missing in sessions saved before the list was stored.
+    #[serde(default)]
+    pub disallowed_tools: Option<Vec<String>>,
 }
 #[derive(Clone, Debug)]
 pub enum ClaudeEvent {

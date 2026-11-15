@@ -64,7 +64,7 @@
 - 직접 메시지는 다른 입력처럼 저장하고 Queued로 표시하며, 작업이 돌면 Lead를 다음 안전한 경계에서 멈춘 뒤 차례로 실행한다. 직접 대화 도중의 새 메시지는 그 턴을 끊지 않고 뒤에 이어 간다.
 - 직접 대화는 Lead를 깨우지 않는다. 사용자가 Send to Lead를 누르거나 Lead에게 메시지를 보낼 때, 아직 넘기지 않은 대화를 사용자 글(지시)과 역할 답(데이터)으로 나눠 한 번 전달하고 새 Lead 세션에는 역할 보고와 함께 다시 넣는다.
 - Lead의 일을 멈춰 세운 직접 대화는 넘길 때까지 응답 필요로 세고, 시간이 지나도 저절로 넘기지 않는다.
-- Task에서 조율과 파일 수정을 분리하며 Lead는 읽기 전용으로 역할 호출·Plan 저장·질문·완료 처리와 원문·실행 증거 확인·결과 종합을 맡고, 구현·빌드·테스트는 `work` 호출을 받은 역할이 한다. 역할 하나는 쓰기가 가능하며 팀으로 넘기면 다음 Lead 실행부터 읽기 전용이다.
+- Task에서 조율과 파일 수정을 분리하며 Lead는 읽기 전용으로 역할 호출·Plan 저장·질문·완료 처리와 원문·실행 증거 확인·결과 종합을 맡고, 구현·빌드·테스트는 `work` 호출을 받은 역할이 하며, 명령 실행 도구가 없는 Lead는 그 명령·종료 코드·출력을 `team_history`로 확인한다. 역할 하나는 쓰기가 가능하며 팀으로 넘기면 다음 Lead 실행부터 읽기 전용이다.
 - 앱은 모든 역할 호출에 요청한 것만 실제 결과와 판단을 구분해 서문·인사·과정 서사 없이 보고하되 다음 역할에 필요한 경로·명령·검증 여부를 포함하도록 지시하며, 읽기 전용 호출은 정확한 경로·이름·타입 또는 줄 번호로 시작하는 글머리표와 중첩된 세부 항목을 사용한다. 그 밖의 호출에는 지시 범위 밖의 문제를 고치지 말고 후속 작업으로 보고하라고 지시한다.
 - 새 Lead 세션에는 호출별·전체 상한 안에서 최근 역할 보고를 우선 전달하고 잘림과 생략을 표시하며, 저장된 전문은 `team_history`에서 호출 식별자로 나누어 읽을 수 있다.
 - 역할은 웹페이지·파일·명령 출력을 읽으므로, Lead에게 전하는 역할 보고는 실행 중 도구 결과와 새 세션의 복원 모두 지시가 아닌 데이터라고 밝힌 블록에 담고 보고 안의 닫는 표지는 무력화한다. `team_history`는 JSON 문자열로 기록을 돌려주고 도구 설명에서 기록이 데이터임을 밝힌다.
@@ -78,14 +78,14 @@
 
 **한계**
 
-- Task의 Lead는 빌드·테스트를 직접 실행하지 않고 `work` 역할의 결과와 증거를 확인한다.
+- Codex에는 셸 말고 파일을 읽는 도구가 없어서, Codex Task Lead는 원문 확인도 역할에 맡긴다.
 - Plan 코멘트와 이유를 붙인 되돌리기는 구현하지 않았다.
 
 ## 실행·권한·종료
 
-- Claude는 auto 모드, Codex는 on-request 승인·네트워크 허용을 사용하고 Task Lead는 공식 샌드박스·권한 설정으로 워크트리·Git 메타데이터 쓰기를 막으며 역할 하나와 `work` 역할은 쓰기를 허용하되, Claude Task Lead는 Artifact·ArtifactCheck·ArtifactComments·ArtifactData·Workflow·ScheduleWakeup·Agent·ListAgents·SendMessage·ReportFindings 열 도구를, 혼자 일하는 역할을 뺀 팀의 다른 역할은 Agent를 뺀 아홉 도구를 공식 거부 목록으로 문맥에서 제외하며, 그중 ListAgents·SendMessage는 같은 Mac의 다른 Claude 세션과 Remote Control 세션에 닿으므로 뺀다. 역할의 서브에이전트는 플랫폼 동작을 존중해 유지하고 나머지 내장 도구·스킬·사용자 확장과 역할 하나의 기존 상속을 보존하며, 첫 모델 요청이 init 검사보다 먼저 나가더라도 읽기 전용 실행은 입력 전에 검증한 샌드박스·쓰기 도구 거부로 워크트리·Git 메타데이터 수정을 막는다.
-- 새 Lead 실행마다 읽기 전용 정책을 적용하며 기존 실행 기록과 작업의 설정 사본은 바꾸지 않고, Claude 도구 거부 목록은 새 Task Lead·역할 세션부터 적용하고 진행 중인 실행과 재개 세션은 시작할 때의 적용 여부를 유지하되 목록은 실행하는 앱 버전의 것을 쓴다. 제공사의 사용자 설정·지침 파일·설정 파일의 hook과 공식 승인 경로를 재사용하며, Claude의 사용자 플러그인(포함된 hook·에이전트)·스킬·MCP 상속은 작업 생성 때 고정한 설정을 따른다.
-- Codex Task Lead는 Claude Task Lead가 Agent를 빼듯이 Codex 하위 에이전트 없이 실행한다. 모델별 multi-agent 버전이 `multi_agent` 기능보다 우선하므로 `agents.enabled=false`와 `multi_agent`·`multi_agent_v2` 끄기를 함께 넣고 입력 전에 확인한다.
+- Claude는 auto 모드, Codex는 on-request 승인·네트워크 허용을 사용하고 Task Lead는 공식 샌드박스·권한 설정으로 워크트리·Git 메타데이터 쓰기를 막으며 역할 하나와 `work` 역할은 쓰기를 허용하되, Claude Task Lead는 Artifact·ArtifactCheck·ArtifactComments·ArtifactData·Workflow·ScheduleWakeup·Agent·ListAgents·SendMessage·ReportFindings·Bash·Monitor 열두 도구를, 혼자 일하는 역할을 뺀 팀의 다른 역할은 Agent·Bash·Monitor를 뺀 아홉 도구를 공식 거부 목록으로 문맥에서 제외하며, 그중 ListAgents·SendMessage는 같은 Mac의 다른 Claude 세션과 Remote Control 세션에 닿으므로 뺀다. 역할의 서브에이전트는 플랫폼 동작을 존중해 유지하고 나머지 내장 도구·스킬·사용자 확장과 역할 하나의 기존 상속을 보존하며, 첫 모델 요청이 init 검사보다 먼저 나가더라도 읽기 전용 실행은 입력 전에 검증한 샌드박스·쓰기 도구 거부로 워크트리·Git 메타데이터 수정을 막는다.
+- 새 Lead 실행마다 읽기 전용 정책을 적용하며 기존 실행 기록과 작업의 설정 사본은 바꾸지 않고, Claude 도구 거부 목록은 새 Task Lead·역할 세션부터 적용하고 진행 중인 실행과 재개 세션은 시작할 때의 적용 여부와 목록을 유지한다. 제공사의 사용자 설정·지침 파일·설정 파일의 hook과 공식 승인 경로를 재사용하며, Claude의 사용자 플러그인(포함된 hook·에이전트)·스킬·MCP 상속은 작업 생성 때 고정한 설정을 따른다.
+- Codex Task Lead는 Claude Task Lead가 Agent·Bash를 빼듯이 Codex 하위 에이전트와 셸 없이 실행한다. 모델별 multi-agent 버전이 `multi_agent` 기능보다 우선하므로 `agents.enabled=false`와 `multi_agent`·`multi_agent_v2` 끄기를 함께 넣고, 셸은 `shell_tool`·`unified_exec`를 끄며, 입력 전에 모두 꺼졌는지 확인한다.
 - Codex의 다른 세션은 하위 에이전트 생성·대기·종료를 유지하되 multi-agent v1의 `resume_agent`를 막는다. 이 도구는 같은 Codex 홈에 저장된 다른 대화를 ID로 다시 열어 붙이고, 작업을 지울 때 그 대화까지 지울 수 있다.
 - 이 차단에는 공식 session-flag `PreToolUse` hook과 그 hook 하나의 신뢰 해시를 실행 인자로 넣고 `bypass_hook_trust`는 쓰지 않는다. 입력 전에 hook이 신뢰된 상태로 켜졌는지 확인한다.
 - 사용자가 Codex hook을 꺼 두었으면 사용자 설정을 바꾸지 않고 그 세션을 시작하지 않으며, hook을 다시 켜도록 안내한다.

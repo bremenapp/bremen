@@ -122,7 +122,14 @@ impl Claude {
 fn claude_task_lead_excludes_tools_from_init_and_api_context() -> Result<()> {
     let c = Claude::try_new()?;
     let inherited = c.run(false, json!([]))?;
-    let lead = c.run_with_policy(false, json!([]), &[], native::LEAD_DISALLOWED_TOOLS)?;
+    // A read-only sandbox still runs this command, as a test run would.
+    let command = bash("lead", "printf '%s%s' BREMEN_LEAD_ RAN".into(), false);
+    let lead = c.run_with_policy(false, json!([command]), &[], native::LEAD_DISALLOWED_TOOLS)?;
+    assert!(
+        lead["results"]["lead"]["error"].as_bool().unwrap(),
+        "{lead}"
+    );
+    assert!(!output(&lead, "lead").contains("BREMEN_LEAD_RAN"));
     for key in ["init_tools", "api_tools"] {
         let names = |log: &Value| -> Vec<String> {
             log[key]
@@ -149,8 +156,17 @@ fn claude_task_lead_excludes_tools_from_init_and_api_context() -> Result<()> {
                 assert!(after.contains(&name), "{key}: lost {name}");
             }
         }
-        assert!(after.contains(&"Bash".into()), "{key}");
         assert!(after.contains(&"Read".into()), "{key}");
+    }
+    // Without a command tool, Claude offers its own search tools.
+    for name in ["Glob", "Grep"] {
+        assert!(
+            lead["init_tools"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(name)),
+            "{name}"
+        );
     }
     Ok(())
 }
