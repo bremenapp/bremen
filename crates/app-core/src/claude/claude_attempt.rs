@@ -637,13 +637,7 @@ impl ClaudeDiscovery {
         let usage = wire.call("get_usage", json!({"skip_behaviors":true}), wire::metadata)?;
         check.require(
             "subscription limit availability",
-            (|| {
-                ensure!(
-                    usage.get("rate_limits_available").and_then(Value::as_bool) == Some(true),
-                    "subscription limits unavailable"
-                );
-                Ok(())
-            })(),
+            protocol::rate_limits_available(&usage),
         )?;
         let quota = check.require(
             "subscription usage and billing evidence",
@@ -916,11 +910,7 @@ impl ClaudeDiscovery {
         )?;
         check.require(
             "subscription limit availability",
-            if usage.get("rate_limits_available").and_then(Value::as_bool) == Some(true) {
-                Ok(())
-            } else {
-                Err(anyhow::anyhow!("subscription limits unavailable"))
-            },
+            protocol::rate_limits_available(&usage),
         )?;
         let quota = check.require(
             "subscription usage and billing evidence",

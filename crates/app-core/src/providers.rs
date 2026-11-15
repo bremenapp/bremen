@@ -10,6 +10,7 @@ pub use catalog::{
     ModelExclusionReason,
 };
 mod inheritance;
+pub(crate) use compatibility::Refusal;
 pub use compatibility::{CliCompatibility, CompatibilityError, CompatibilityStatus};
 pub(crate) mod launcher;
 pub use launcher::user_path;

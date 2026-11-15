@@ -1314,11 +1314,14 @@ export function creationActive(creation: TaskCreation): boolean {
 export function connectionRunning(connection: CLIConnectionProgress | null | undefined): boolean {
   return connection != null && !["connected", "failed", "cancelled"].includes(connection.stage);
 }
+export function connectionCheck(home: HomeReply | null, provider: string): CLIConnectionProgress | null {
+  return home?.connection_checks?.find((check) => check.provider === provider) ?? null;
+}
 // Why the provider's last connection check failed. Asking again hides it at once.
 export function connectionFailure(state: Pick<AppState, "home" | "connectionAsked">, provider: string): string | null {
-  const connection = state.home?.connection;
-  if (state.connectionAsked === provider || connection?.provider !== provider || connection.stage !== "failed") return null;
-  return connection.error ?? null;
+  const check = connectionCheck(state.home, provider);
+  if (state.connectionAsked === provider || check?.stage !== "failed") return null;
+  return check.error ?? null;
 }
 // Deleted or expired; the next maintenance pass removes it.
 export function trashRemoving(row: TrashReply["tasks"][number]): boolean {

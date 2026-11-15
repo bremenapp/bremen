@@ -277,15 +277,47 @@ fn metadata_probe_skips_system_events_before_the_initialize_reply() -> Result<()
 }
 
 #[test]
-fn a_signed_out_account_is_classified_as_signed_out() {
-    // Claude Code 2.1.305 with an empty configuration directory.
-    let error = protocol::account(&json!({"account":{
-        "apiProvider":"firstParty", "tokenSource":"none"
-    }}))
-    .unwrap_err();
+fn captured_accounts_are_classified_by_their_fields() {
+    use crate::providers::compatibility::FailureCause;
+    use crate::providers::Refusal;
+    let output: Value =
+        serde_json::from_str(include_str!("../../tests/cli_contracts/output.json")).unwrap();
+    let cause = |result: Result<()>| FailureCause::of(&result.unwrap_err());
+    for (name, account) in [
+        ("signed-out", FailureCause::SignedOut),
+        ("api-key", FailureCause::Refused(Refusal::SignInMethod)),
+        ("bedrock", FailureCause::Refused(Refusal::SignInMethod)),
+    ] {
+        let captured = &output["claude"]["accounts"][name];
+        assert_eq!(
+            cause(protocol::account(captured).map(drop)),
+            account,
+            "{name}"
+        );
+        // None of these sign-ins carries subscription limits.
+        assert_eq!(
+            cause(protocol::rate_limits_available(&captured["usage"])),
+            FailureCause::Refused(Refusal::SignInMethod),
+            "{name}"
+        );
+    }
+    // Not captured: these need real accounts. The names are the ones the
+    // tested binary maps from its plan types.
+    for plan in ["Claude Team", "Claude Enterprise", "Claude API"] {
+        let account = json!({"account":{
+            "email":"test@example.invalid", "organization":"fixture-org",
+            "subscriptionType":plan, "apiProvider":"firstParty", "tokenSource":"claude.ai"
+        }});
+        assert_eq!(
+            cause(protocol::account(&account).map(drop)),
+            FailureCause::Refused(Refusal::Plan),
+            "{plan}"
+        );
+    }
+    // An answer without the field is not a refusal; the version may explain it.
     assert_eq!(
-        crate::LeadStopReason::from_error(&error),
-        crate::LeadStopReason::SignedOut
+        cause(protocol::rate_limits_available(&json!({}))),
+        FailureCause::Unverified
     );
 }
 
