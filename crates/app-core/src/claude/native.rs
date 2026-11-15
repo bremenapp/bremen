@@ -1,3 +1,8 @@
+//! Claude's native turn: the tools and extensions a run starts with, its
+//! permission requests and tool events, and quota enforcement while it runs.
+//! A standalone Chat keeps the built-ins that task roles lose. Stale usage
+//! metadata is read again without dropping the turn or its pending approvals;
+//! a real quota denial is recorded before the stop.
 use super::{
     ensure, json, subagents, AgentStop, AgentTool, AgentToolRun, AgentToolStatus, ApprovalDecision,
     BTreeMap, ClaudeAttempt, ClaudeEvent, Context, Instant, Outcome, ProcessCommand, Result,

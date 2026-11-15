@@ -1,6 +1,7 @@
 // A role's conversation in the center column: the Lead's instructions, what the
 // role did, what it said, and the user's direct conversation with it. The
-// message box under it writes to this role call.
+// message box under it writes to this role call. A file the call changed
+// opens in the right panel, as the task's own changed files do.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   attemptFilesKey, canRewind, loadAttemptFiles, missingReason, noAttemptFiles, showsChanges, type AttemptFiles,

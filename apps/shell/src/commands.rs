@@ -1,5 +1,6 @@
 //! What the page may ask of the shell. The main window's capability grants
-//! these commands alone; plugins are called from here, never from the page.
+//! these commands, event listening, and the title bar's drag and zoom; other
+//! plugins are called from here, never from the page.
 use crate::window::hide;
 use crate::{native, tray};
 use app_desktop::Product;

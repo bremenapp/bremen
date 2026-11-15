@@ -1,3 +1,6 @@
+//! A task's own execution settings, such as whether its CLI runs inherit the
+//! user's extensions. Every run of the task, a resume or a hand-off to a team
+//! included, reads the same copy.
 use crate::Store;
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
