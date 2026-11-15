@@ -1054,6 +1054,8 @@ pub enum ClaudeEvent {
         decision: Option<crate::providers::ApprovalDecision>,
         /// The chosen option in past tense, when the app sent that option.
         choice: Option<&'static str>,
+        /// The answers sent to `AskUserQuestion`, when the app sent the user's own.
+        answers: Option<serde_json::Value>,
     },
     Tool(crate::AgentToolRun),
     SubagentProgress {

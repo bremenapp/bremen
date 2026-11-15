@@ -50,19 +50,21 @@ test("earlier commands fold behind one control and every command stays reachable
 });
 
 test("every answer the user sent to the call's requests leads the Actions list and never folds", () => {
-  const answer = (id: string, outcome: ApprovalOutcome, verb: string, asked: string): TrunkBlock =>
-    ({ approval: { id, outcome, verb, asked } });
+  const answer = (id: string, outcome: ApprovalOutcome, verb: string, asked: string, reply: string | null = null): TrunkBlock =>
+    ({ approval: { id, outcome, verb, asked, question: reply !== null, reply } });
   const tally = { records: [record({ id: "a", command: "cargo test" })], read: [], searches: 0, modified: [], commands: 1, failed: 0, declined: 0 };
   const blocks: TrunkBlock[] = [
     answer("1", "allowed", "Allowed for this session", "cargo test"),
     { work: { id: "w", steps: [{ tools: { id: "t", tally } }] } },
     answer("2", "declined", "Declined", "git push"),
     answer("3", "withdrawn", "Request withdrawn", "Write /a.rs"),
+    answer("4", "answered", "Answered", "Which branch?", "main"),
   ];
   const render = { activity: [], work: {} } as unknown as ThreadRender;
   const rows = actionRows(render, blocks);
   assert.deepEqual(rows.answers.map((a) => `${a.verb} ${a.asked}`), [
-    "Allowed for this session cargo test", "Declined git push", "Request withdrawn Write /a.rs",
+    "Allowed for this session cargo test", "Declined git push", "Request withdrawn Write /a.rs", "Answered Which branch?",
   ]);
+  assert.equal(rows.answers[3]?.reply, "main");
   assert.equal(rows.commands.length, 1);
 });
